@@ -85,6 +85,124 @@ fn compound_test_cfg_in_another_file_has_development_ownership() {
 }
 
 #[test]
+fn documented_items_preserve_real_dependency_references() {
+    for source in [
+        "//! Crate docs\n/// Reexport docs\npub use dep::Thing;",
+        "/// Function docs\npub fn run() { dep::run(); }",
+        "/// Type docs\npub struct Holder { pub value: dep::Thing }",
+        "/// Module docs\nmod local { pub fn run() { dep::run(); } }",
+        "#[cfg(any(test,not(test)))]\n/// Conditionally documented\npub use dep::Thing;",
+        "/** Block documentation */\npub use dep::Thing;",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        write(
+            root.path(),
+            "Cargo.toml",
+            "[package]\nname='semantic_fixture'\nversion='0.1.0'\nedition='2021'\n[dependencies]\ndep='1.0.0'\n",
+        );
+        write(root.path(), "src/lib.rs", source);
+        let report = analyze_machete(&options(root.path())).unwrap();
+        assert_eq!(
+            report.dependencies[0].status,
+            DependencyStatus::Used,
+            "{source}: {:?}",
+            report.diagnostics
+        );
+        assert!(
+            report
+                .evidence
+                .iter()
+                .any(|evidence| evidence.alias == "dep" && evidence.line > 1)
+        );
+    }
+}
+
+#[test]
+fn harmless_conditional_lint_attributes_do_not_make_inventory_incomplete() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "Cargo.toml",
+        "[package]\nname='semantic_fixture'\nversion='0.1.0'\nedition='2021'\n[dependencies]\ndep='1.0.0'\n",
+    );
+    write(
+        root.path(),
+        "src/lib.rs",
+        "#![cfg_attr(feature=\"strict\", deny(warnings))]\n/// Reexport\npub use dep::Thing;\n",
+    );
+    let report = analyze_machete(&options(root.path())).unwrap();
+    assert_eq!(report.dependencies[0].status, DependencyStatus::Used);
+    assert!(report.complete, "{:?}", report.diagnostics);
+    assert!(
+        !report
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.contains("conditional module path"))
+    );
+}
+
+#[test]
+fn maud_splices_require_supported_dependency_identity_and_preserve_scope() {
+    for (dependency, prefix, expected) in [
+        ("maud='0.27.0'", "use maud::html;", DependencyStatus::Used),
+        (
+            "markup={package='maud',version='0.27.0'}",
+            "use markup::html;",
+            DependencyStatus::Used,
+        ),
+        (
+            "maud='0.28.0'",
+            "use maud::html;",
+            DependencyStatus::Incomplete,
+        ),
+        (
+            "other='0.27.0'",
+            "use other::html;",
+            DependencyStatus::Incomplete,
+        ),
+        (
+            "maud='0.27.0'",
+            "macro_rules! html { ($($tokens:tt)*) => { stringify!($($tokens)*) } }",
+            DependencyStatus::Incomplete,
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        write(
+            root.path(),
+            "Cargo.toml",
+            &format!(
+                "[package]\nname='semantic_fixture'\nversion='0.1.0'\nedition='2021'\n[dependencies]\n{dependency}\ndep='1.0.0'\n"
+            ),
+        );
+        write(
+            root.path(),
+            "src/lib.rs",
+            &format!(
+                "{prefix}\nfn render() {{ html! {{ form hx-post={{ \"/new\"(true) }} {{ input value={{ (value.unwrap_or_else(|| {{ dep::run() }})) }}; button {{ \"Create\" }} }} }} }}"
+            ),
+        );
+        let report = analyze_machete(&options(root.path())).unwrap();
+        assert_eq!(
+            report
+                .dependencies
+                .iter()
+                .find(|dependency| dependency.dependency == "dep")
+                .unwrap()
+                .status,
+            expected,
+            "{prefix}: {:?}",
+            report.diagnostics
+        );
+        assert!(
+            report
+                .macro_coverage
+                .iter()
+                .any(|coverage| !coverage.resolved)
+        );
+    }
+}
+
+#[test]
 fn external_modules_in_associated_bodies_cannot_make_dependencies_removable() {
     for source in [
         "pub struct Runner; impl Runner { pub fn run() { #[path=\"hidden.rs\"] mod hidden; hidden::run(); } }",

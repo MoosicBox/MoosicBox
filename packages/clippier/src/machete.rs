@@ -8,6 +8,7 @@ mod conditions;
 mod discover;
 mod evidence;
 pub mod generated;
+mod maud;
 mod metadata;
 mod module_graph;
 mod resolution;
@@ -212,6 +213,25 @@ pub struct MacheteDependency {
     pub reason: String,
 }
 
+/// Per-source macro expansion coverage, including unresolved invocation origins.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct MacroExpansionCoverage {
+    /// Source file containing the invocation.
+    pub file: PathBuf,
+    /// Lexical scope identity within this source parse.
+    pub scope: usize,
+    /// One-based source line.
+    pub line: usize,
+    /// One-based source column.
+    pub column: usize,
+    /// Macro path as written at the invocation.
+    pub name: String,
+    /// Whether supported language semantics were resolved without expansion gaps.
+    pub resolved: bool,
+    /// Explanation of the supported semantics or remaining blocker.
+    pub reason: String,
+}
+
 /// Stable, serializable analysis/application result.
 #[derive(Debug, Clone, Serialize)]
 pub struct MacheteReport {
@@ -221,6 +241,8 @@ pub struct MacheteReport {
     pub dependencies: Vec<MacheteDependency>,
     /// Structured observations, owned by individual dependency declarations.
     pub evidence: Vec<DependencyEvidence>,
+    /// Macro coverage with exact origins; unresolved expansions are not inferred usage.
+    pub macro_coverage: Vec<MacroExpansionCoverage>,
     /// Scope and explicit limitations of this analysis.
     pub coverage: AnalysisCoverage,
     /// Ordered diagnostics explaining incomplete evidence.

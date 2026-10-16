@@ -467,6 +467,7 @@ fn report_adapter_never_treats_feature_or_uncertain_observations_as_source_usage
         uncertainty: Vec::new(),
     };
     let mut report = MacheteReport {
+        macro_coverage: Vec::new(),
         root: "/workspace".into(),
         dependencies: Vec::new(),
         evidence: vec![evidence],

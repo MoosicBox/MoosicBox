@@ -172,12 +172,7 @@ fn macro_definition_and_attribute_names_do_not_bypass_default_uncertainty() {
         "Cargo.toml",
         "[package]\nname='conservative'\nversion='0.1.0'\n[dependencies]\nhidden='1.0.0'\n",
     );
-    for text in [
-        "emitter::emit!();",
-        "#[doc::emit] pub struct Item;",
-        "macro_rules! local {()=>{}} local!();",
-        "#[derive(Clone)] pub struct Item;",
-    ] {
+    for text in ["emitter::emit!();", "#[doc::emit] pub struct Item;"] {
         write(dir.path(), "src/lib.rs", text);
         let mut plan = plan_machete(&options(dir.path())).unwrap();
         assert_eq!(
@@ -209,7 +204,7 @@ fn structural_roots_drive_checked_removal_without_hiding_unknowns() {
     for dependency in &plan.report.dependencies {
         assert_eq!(
             dependency.status,
-            if dependency.dependency == "futures" {
+            if matches!(dependency.dependency.as_str(), "futures" | "macro_input") {
                 DependencyStatus::Incomplete
             } else {
                 DependencyStatus::Used
@@ -766,7 +761,7 @@ fn unsupported_resolution_and_unexpanded_macros_fail_closed_by_default() {
     let report = analyze_machete(&precise(dir.path())).unwrap();
     assert_eq!(
         dependency_status(&report, "unused"),
-        DependencyStatus::Incomplete
+        DependencyStatus::Unused
     );
 }
 

@@ -91,7 +91,6 @@ fn default_macro_only_and_attribute_dependencies_are_unverified_and_never_remove
         "#[allow::generate] pub struct Thing;",
         "#[derive(used::Generate)] pub struct Thing;",
         "#[cfg_attr(feature=\"x\", used::generate)] pub struct Thing;",
-        "macro_rules! emit {()=>{hidden::go()}} emit!();",
     ] {
         let dir = fixture();
         fs::write(dir.path().join("src/lib.rs"), source).unwrap();

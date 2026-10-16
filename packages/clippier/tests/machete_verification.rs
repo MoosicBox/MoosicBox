@@ -12,6 +12,64 @@ use clippier::machete::{
 };
 use std::fs;
 
+/// Coordinator-only real stable compiler exercise; no network dependencies.
+#[cfg(unix)]
+#[test]
+#[ignore = "explicit compiler execution; coordinator supplies installed toolchain paths"]
+fn real_compiler_dependency_lint_distinguishes_expansion_from_stringification() {
+    use clippier::machete::generated::GeneratedTargetRole;
+    use clippier::machete::verify::{CompilerDependencyOptions, capture_unused_crate_dependencies};
+    let cargo = std::env::var_os("CLIPPIER_TEST_CARGO").expect("select CLIPPIER_TEST_CARGO");
+    let rustc = std::env::var_os("CLIPPIER_TEST_RUSTC").expect("select CLIPPIER_TEST_RUSTC");
+    let root = tempfile::tempdir().unwrap();
+    for directory in ["src", "used/src", "unused/src"] {
+        fs::create_dir_all(root.path().join(directory)).unwrap();
+    }
+    fs::write(root.path().join("Cargo.toml"), "[package]\nname='semantic-consumer'\nversion='0.1.0'\nedition='2021'\n[workspace]\nexclude=['used','unused']\n[dependencies]\nused={path='used'}\nunused={path='unused'}\n").unwrap();
+    for name in ["used", "unused"] {
+        fs::write(
+            root.path().join(name).join("Cargo.toml"),
+            format!("[package]\nname='{name}'\nversion='0.1.0'\nedition='2021'\n"),
+        )
+        .unwrap();
+        fs::write(
+            root.path().join(name).join("src/lib.rs"),
+            "pub fn answer() -> u32 { 42 }\n",
+        )
+        .unwrap();
+    }
+    fs::write(root.path().join("src/lib.rs"), "#![allow(unused_crate_dependencies)]\nmacro_rules! generate { () => { pub fn answer() -> u32 { used::answer() } } }\ngenerate!();\npub const TEXT: &str = stringify!(unused);\n").unwrap();
+    let lock = "version=4\n[[package]]\nname='semantic-consumer'\nversion='0.1.0'\ndependencies=['used','unused']\n[[package]]\nname='used'\nversion='0.1.0'\n[[package]]\nname='unused'\nversion='0.1.0'\n";
+    fs::write(root.path().join("Cargo.lock"), lock).unwrap();
+    let report = capture_unused_crate_dependencies(
+        root.path(),
+        &CompilerDependencyOptions {
+            verification: VerificationOptions {
+                allow_execution: true,
+                cargo_path: cargo.into(),
+                rustc_path: rustc.into(),
+                timeout_ms: 60_000,
+                ..Default::default()
+            },
+            profile: VerificationProfile {
+                name: "library".into(),
+                ..Default::default()
+            },
+            package: "semantic-consumer".into(),
+            owner_manifest: "Cargo.toml".into(),
+            target: GeneratedTargetRole::Library,
+        },
+    )
+    .unwrap();
+    assert_eq!(report.units.len(), 1, "{report:?}");
+    assert!(report.units[0].unused_externs.contains("unused"));
+    assert!(!report.units[0].unused_externs.contains("used"));
+    assert_eq!(
+        fs::read_to_string(root.path().join("Cargo.lock")).unwrap(),
+        lock
+    );
+}
+
 fn scoped_generated_fixture() -> (
     tempfile::TempDir,
     clippier::machete::generated::ScopedGeneratedEvidence,

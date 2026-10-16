@@ -1,90 +1,12 @@
 {
   "description": "Explicit native safety differences from preserved behavioral source oracles; original expectations remain unchanged.",
   "cases": {
-    "upstream:test_just_unused:57": {
-      "reason": "Unexpanded macros/attributes cannot establish global dependency absence; unreferenced declarations remain protected.",
-      "changes": [
-        {
-          "manifest": "Cargo.toml",
-          "dependency": "log",
-          "kind": "NORMAL",
-          "target": null,
-          "from": "UNUSED",
-          "to": "INCOMPLETE"
-        }
-      ]
-    },
-    "upstream:test_just_unused:58": {
-      "reason": "Unexpanded macros/attributes cannot establish global dependency absence; unreferenced declarations remain protected.",
-      "changes": [
-        {
-          "manifest": "Cargo.toml",
-          "dependency": "log",
-          "kind": "NORMAL",
-          "target": null,
-          "from": "UNUSED",
-          "to": "INCOMPLETE"
-        }
-      ]
-    },
-    "upstream:test_just_unused_with_manifest:59": {
-      "reason": "Unexpanded macros/attributes cannot establish global dependency absence; unreferenced declarations remain protected.",
-      "changes": [
-        {
-          "manifest": "program/Cargo.toml",
-          "dependency": "log",
-          "kind": "NORMAL",
-          "target": null,
-          "from": "UNUSED",
-          "to": "INCOMPLETE"
-        }
-      ]
-    },
-    "upstream:test_just_unused_with_manifest:60": {
-      "reason": "Unexpanded macros/attributes cannot establish global dependency absence; unreferenced declarations remain protected.",
-      "changes": [
-        {
-          "manifest": "program/Cargo.toml",
-          "dependency": "log",
-          "kind": "NORMAL",
-          "target": null,
-          "from": "UNUSED",
-          "to": "INCOMPLETE"
-        }
-      ]
-    },
     "upstream:lexical-08:7": {
       "reason": "Malformed single-colon use syntax is incomplete evidence, not proof of either usage or absence.",
       "changes": [
         {
           "manifest": "Cargo.toml",
           "dependency": "log",
-          "kind": "NORMAL",
-          "target": null,
-          "from": "UNUSED",
-          "to": "INCOMPLETE"
-        }
-      ]
-    },
-    "upstream:test_unused_transitive:65": {
-      "reason": "Unexpanded macros/attributes cannot establish global dependency absence; unreferenced declarations remain protected.",
-      "changes": [
-        {
-          "manifest": "Cargo.toml",
-          "dependency": "lib1",
-          "kind": "NORMAL",
-          "target": null,
-          "from": "UNUSED",
-          "to": "INCOMPLETE"
-        }
-      ]
-    },
-    "upstream:test_unused_transitive:66": {
-      "reason": "Unexpanded macros/attributes cannot establish global dependency absence; unreferenced declarations remain protected.",
-      "changes": [
-        {
-          "manifest": "Cargo.toml",
-          "dependency": "lib1",
           "kind": "NORMAL",
           "target": null,
           "from": "UNUSED",
@@ -176,19 +98,6 @@
         {
           "manifest": "inner/Cargo.toml",
           "dependency": "rand",
-          "kind": "NORMAL",
-          "target": null,
-          "from": "UNUSED",
-          "to": "INCOMPLETE"
-        }
-      ]
-    },
-    "upstream:test_workspace_from_relative_path:82": {
-      "reason": "Unexpanded macros/attributes cannot establish global dependency absence; unreferenced declarations remain protected.",
-      "changes": [
-        {
-          "manifest": "program/Cargo.toml",
-          "dependency": "log",
           "kind": "NORMAL",
           "target": null,
           "from": "UNUSED",

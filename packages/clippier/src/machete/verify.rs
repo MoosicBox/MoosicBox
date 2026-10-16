@@ -11,7 +11,7 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -656,6 +656,322 @@ pub fn expand_machete_project(
     })
 }
 
+/// One explicit compilation unit for compiler dependency observations.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompilerDependencyOptions {
+    /// Explicit execution consent, installed toolchain and resource limits.
+    pub verification: VerificationOptions,
+    /// Finite feature/target/build configuration; all-targets is not supported.
+    pub profile: VerificationProfile,
+    /// Exact Cargo package selector for this unit.
+    pub package: String,
+    /// Root-relative owning Cargo.toml, independently established by discovery.
+    pub owner_manifest: PathBuf,
+    /// Exact Cargo target role/name. Build-script targets are unsupported.
+    pub target: super::generated::GeneratedTargetRole,
+}
+
+/// Rustc's explicit unused-extern observations for one successful compilation.
+/// An empty set is not evidence that any dependency is used or removable.
+#[derive(Debug, Clone, Serialize)]
+pub struct CompilerUnitObservation {
+    /// Cargo's opaque resolved package identity.
+    pub package_id: String,
+    /// Compiler target crate name as reported by Cargo.
+    pub target_name: String,
+    /// Cargo target kinds, including proc-macro when applicable.
+    pub target_kinds: BTreeSet<String>,
+    /// Root-relative source file for the selected unit.
+    pub source_path: PathBuf,
+    /// Enabled unit features from the compiler artifact event.
+    pub features: BTreeSet<String>,
+    /// Extern-prelude names explicitly diagnosed by `unused_crate_dependencies`.
+    pub unused_externs: BTreeSet<String>,
+}
+
+/// Compiler-derived observations, not a full reference graph or apply certificate.
+#[derive(Debug, Clone, Serialize)]
+pub struct CompilerDependencyReport {
+    /// Exact selected unit and execution policy.
+    pub options: CompilerDependencyOptions,
+    /// Executable identities, not a claim to hash the complete sysroot.
+    pub cargo_identity: String,
+    /// Selected compiler executable SHA-256.
+    pub rustc_identity: String,
+    /// Declared copied-file inventory; arbitrary external input closure is not proven.
+    pub inputs: Vec<super::generated::InputFingerprint>,
+    /// Bounded command transport, including failures.
+    pub command: VerificationCommandReport,
+    /// Present only after successful, untruncated, recognized compiler protocol.
+    pub units: Vec<CompilerUnitObservation>,
+    /// Explicit protocol, configuration and semantic limitations.
+    pub diagnostics: Vec<String>,
+}
+
+/// Capture actual compiler unused-extern observations after macro expansion.
+///
+/// Uses a single offline, locked Cargo compilation for the selected unit, not
+/// per-dependency removal builds. Forced lint warnings cannot be hidden by source
+/// allow attributes. Only explicit compiler diagnostics are observations: silence
+/// never proves usage. Build/feature/link effects and other configurations remain
+/// outside this result, which never authorizes global apply or closes static gaps.
+/// Copies are not an OS sandbox. No process starts without execution consent.
+///
+/// # Errors
+/// * Missing consent, ambiguous/unsupported target selection or invalid policy.
+/// * Unsafe project/configuration, changed copied inputs or tool executable identity.
+/// * Filesystem errors or bounded provenance limits. Compiler failures are reports.
+pub fn capture_unused_crate_dependencies(
+    root: &Path,
+    options: &CompilerDependencyOptions,
+) -> Result<CompilerDependencyReport, BoxError> {
+    let (policy, profile, args) = compiler_dependency_command(options)?;
+    let root = root.canonicalize()?;
+    let isolation = tempfile::tempdir()?;
+    let project = isolation.path().join("project");
+    copy_project(&root, &project, &root)?;
+    if !project.join(&options.owner_manifest).is_file() {
+        return Err("compiler dependency owner manifest is missing".into());
+    }
+    let mut inputs = Vec::new();
+    fingerprint_copy(&project, &project, &mut inputs, &mut 0)?;
+    validate_capture_inputs(&root, &inputs)?;
+    let cargo_identity = bounded_identity(&policy.cargo_path)?;
+    let rustc_identity = bounded_identity(&policy.rustc_path)?;
+    let command = execute(&project, isolation.path(), &args, &policy)?;
+    validate_capture_inputs(&root, &inputs)?;
+    validate_capture_inputs(&project, &inputs)?;
+    if bounded_identity(&policy.cargo_path)? != cargo_identity
+        || bounded_identity(&policy.rustc_path)? != rustc_identity
+    {
+        return Err("toolchain changed during compiler dependency capture".into());
+    }
+    let mut diagnostics = vec![
+        "Compiler unused-extern observations apply only to the selected unit/configuration; silence is not usage proof. No global apply is authorized.".into(),
+        "Copied file snapshots and executable hashes do not establish arbitrary proc-macro/build-script external input closure or full sysroot identity.".into(),
+    ];
+    let units = match compiler_dependency_observations(&command, &project, options) {
+        Ok(unit) => vec![unit],
+        Err(reason) => {
+            diagnostics.push(reason);
+            Vec::new()
+        }
+    };
+    let mut captured_options = options.clone();
+    captured_options.profile = profile;
+    Ok(CompilerDependencyReport {
+        options: captured_options,
+        cargo_identity,
+        rustc_identity,
+        inputs,
+        command,
+        units,
+        diagnostics,
+    })
+}
+
+fn compiler_dependency_command(
+    options: &CompilerDependencyOptions,
+) -> Result<(VerificationOptions, VerificationProfile, Vec<String>), BoxError> {
+    use super::generated::GeneratedTargetRole;
+    let mut profile = options.profile.clone();
+    if options.package.trim().is_empty()
+        || options.package.starts_with('-')
+        || options.package.chars().any(char::is_control)
+        || (!profile.packages.is_empty() && profile.packages != [options.package.clone()])
+        || profile.all_targets
+        || matches!(profile.operation, VerificationOperation::TestNoRun)
+    {
+        return Err("compiler dependency capture requires one explicit package and non-test-no-run unit profile".into());
+    }
+    if options
+        .owner_manifest
+        .file_name()
+        .is_none_or(|name| name != "Cargo.toml")
+        || options
+            .owner_manifest
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err("compiler dependency owner must be a normal root-relative Cargo.toml".into());
+    }
+    profile.packages = vec![options.package.clone()];
+    let mut policy = options.verification.clone();
+    policy.profiles = vec![profile.clone()];
+    validate_options(&policy)?;
+    let mut args = arguments(&profile);
+    args[0] = "rustc".into();
+    args.push("--message-format=json".into());
+    match &options.target {
+        GeneratedTargetRole::Library => args.push("--lib".into()),
+        GeneratedTargetRole::Binary(name)
+        | GeneratedTargetRole::Test(name)
+        | GeneratedTargetRole::Example(name)
+        | GeneratedTargetRole::Bench(name) => {
+            if name.trim().is_empty() || name.starts_with('-') || name.chars().any(char::is_control)
+            {
+                return Err(
+                    "compiler dependency target requires an explicit valid target name".into(),
+                );
+            }
+            let flag = match &options.target {
+                GeneratedTargetRole::Binary(_) => "--bin",
+                GeneratedTargetRole::Test(_) => "--test",
+                GeneratedTargetRole::Example(_) => "--example",
+                _ => "--bench",
+            };
+            args.extend([flag.into(), name.clone()]);
+        }
+        GeneratedTargetRole::BuildScript => {
+            return Err("direct build-script semantic capture is unsupported".into());
+        }
+    }
+    args.extend(["--".into(), "--force-warn=unused-crate-dependencies".into()]);
+    Ok((policy, profile, args))
+}
+
+fn selected_compiler_target(
+    target: &serde_json::Value,
+    role: &super::generated::GeneratedTargetRole,
+) -> bool {
+    use super::generated::GeneratedTargetRole;
+    let Some(kinds) = target.get("kind").and_then(serde_json::Value::as_array) else {
+        return false;
+    };
+    let has = |kind: &str| kinds.iter().any(|value| value.as_str() == Some(kind));
+    match role {
+        GeneratedTargetRole::Library => {
+            has("lib")
+                || has("rlib")
+                || has("proc-macro")
+                || has("dylib")
+                || has("staticlib")
+                || has("cdylib")
+        }
+        GeneratedTargetRole::Binary(name) => has("bin") && target["name"].as_str() == Some(name),
+        GeneratedTargetRole::Test(name) => has("test") && target["name"].as_str() == Some(name),
+        GeneratedTargetRole::Example(name) => {
+            has("example") && target["name"].as_str() == Some(name)
+        }
+        GeneratedTargetRole::Bench(name) => has("bench") && target["name"].as_str() == Some(name),
+        GeneratedTargetRole::BuildScript => false,
+    }
+}
+
+fn compiler_dependency_observations(
+    command: &VerificationCommandReport,
+    project: &Path,
+    options: &CompilerDependencyOptions,
+) -> Result<CompilerUnitObservation, String> {
+    if !matches!(command.status, VerificationStatus::Passed) || command.output_truncated {
+        return Err("Compiler dependency capture failed or was truncated; no semantic observations accepted.".into());
+    }
+    let mut artifacts = Vec::new();
+    let mut messages = Vec::new();
+    let mut finished = false;
+    for line in command
+        .stdout
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+    {
+        let event: serde_json::Value = serde_json::from_str(line)
+            .map_err(|_| "Unrecognized Cargo JSON output; no semantic observations accepted.")?;
+        match event["reason"].as_str() {
+            Some("build-finished") => finished = event["success"].as_bool() == Some(true),
+            Some("compiler-message") => messages.push(event),
+            Some("compiler-artifact") => {
+                if event["manifest_path"]
+                    .as_str()
+                    .is_some_and(|path| Path::new(path) == project.join(&options.owner_manifest))
+                    && selected_compiler_target(&event["target"], &options.target)
+                {
+                    artifacts.push(event);
+                }
+            }
+            Some("build-script-executed") => (),
+            _ => {
+                return Err(
+                    "Unsupported Cargo message protocol; no semantic observations accepted.".into(),
+                );
+            }
+        }
+    }
+    if !finished || artifacts.len() != 1 || artifacts[0]["fresh"].as_bool() != Some(false) {
+        return Err("Expected one freshly compiled selected unit and successful build-finished event; capture is incomplete.".into());
+    }
+    let artifact = &artifacts[0];
+    let string = |value: &serde_json::Value| {
+        value
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "Incomplete compiler artifact identity".to_owned())
+    };
+    let package_id = string(&artifact["package_id"])?;
+    let target_name = string(&artifact["target"]["name"])?;
+    let source = string(&artifact["target"]["src_path"])?;
+    let source_path = Path::new(&source)
+        .strip_prefix(project)
+        .map_err(|_| "Compiler unit source escapes copied project")?
+        .to_owned();
+    let strings = |value: &serde_json::Value| -> Result<BTreeSet<String>, String> {
+        value
+            .as_array()
+            .ok_or_else(|| "Incomplete compiler artifact values".to_owned())?
+            .iter()
+            .map(&string)
+            .collect()
+    };
+    let unused_externs = compiler_unused_diagnostics(&messages, artifact, &target_name)?;
+    Ok(CompilerUnitObservation {
+        package_id,
+        target_name,
+        source_path,
+        target_kinds: strings(&artifact["target"]["kind"])?,
+        features: strings(&artifact["features"])?,
+        unused_externs,
+    })
+}
+
+fn compiler_unused_diagnostics(
+    messages: &[serde_json::Value],
+    artifact: &serde_json::Value,
+    target_name: &str,
+) -> Result<BTreeSet<String>, String> {
+    let mut unused_externs = BTreeSet::new();
+    for message in messages {
+        let diagnostic = &message["message"];
+        if diagnostic["code"]["code"].as_str() == Some("unknown_lints") {
+            return Err(
+                "Compiler reported an unknown lint; no dependency observations accepted.".into(),
+            );
+        }
+        if message["package_id"] != artifact["package_id"]
+            || message["target"] != artifact["target"]
+            || diagnostic["code"]["code"].as_str() != Some("unused_crate_dependencies")
+        {
+            continue;
+        }
+        let text = diagnostic["message"]
+            .as_str()
+            .ok_or("Missing compiler dependency diagnostic text")?;
+        let (name, owner) = text
+            .strip_prefix("extern crate `")
+            .and_then(|rest| rest.split_once("` is unused in crate `"))
+            .ok_or("Unsupported unused-crate diagnostic format; no observations accepted")?;
+        let valid_name = |name: &str| {
+            !name.is_empty() && name.chars().all(|ch| ch == '_' || ch.is_alphanumeric())
+        };
+        if !valid_name(name)
+            || owner.strip_suffix('`') != Some(target_name.replace('-', "_").as_str())
+        {
+            return Err("Invalid unused-crate diagnostic names; no observations accepted".into());
+        }
+        unused_externs.insert(name.to_owned());
+    }
+    Ok(unused_externs)
+}
+
 /// Revalidate a library expansion capture against the selected profile and tools.
 ///
 /// This performs file I/O only: no Cargo, compiler, macro or build script executes.
@@ -1149,6 +1465,126 @@ mod tests {
             }],
             ..VerificationOptions::default()
         }
+    }
+
+    fn compiler_dependency_fixture() -> (CompilerDependencyOptions, VerificationCommandReport) {
+        let options = CompilerDependencyOptions {
+            verification: VerificationOptions::default(),
+            profile: VerificationProfile {
+                name: "unit".into(),
+                ..Default::default()
+            },
+            package: "consumer".into(),
+            owner_manifest: "Cargo.toml".into(),
+            target: super::super::generated::GeneratedTargetRole::Library,
+        };
+        let target = serde_json::json!({"name":"consumer", "kind":["lib"], "src_path":"/project/src/lib.rs"});
+        let artifact = serde_json::json!({"reason":"compiler-artifact", "package_id":"consumer-id", "target":target, "manifest_path":"/project/Cargo.toml", "features":["enabled"], "fresh":false});
+        let message = serde_json::json!({"reason":"compiler-message", "package_id":"consumer-id", "target":target, "message":{"code":{"code":"unused_crate_dependencies"}, "message":"extern crate `unused_alias` is unused in crate `consumer`"}});
+        let finished = serde_json::json!({"reason":"build-finished", "success":true});
+        let command = VerificationCommandReport {
+            arguments: Vec::new(),
+            status: VerificationStatus::Passed,
+            exit_code: Some(0),
+            stdout: format!("{message}\n{artifact}\n{finished}\n"),
+            stderr: String::new(),
+            output_truncated: false,
+        };
+        (options, command)
+    }
+
+    #[test]
+    fn compiler_dependency_protocol_accepts_only_explicit_scoped_observations() {
+        let (options, mut command) = compiler_dependency_fixture();
+        let unrelated = command
+            .stdout
+            .lines()
+            .next()
+            .unwrap()
+            .replace("consumer-id", "other-package");
+        command.stdout = format!("{unrelated}\n{}", command.stdout);
+        let observation =
+            compiler_dependency_observations(&command, Path::new("/project"), &options).unwrap();
+        assert_eq!(
+            observation.unused_externs,
+            BTreeSet::from(["unused_alias".into()])
+        );
+        assert_eq!(observation.features, BTreeSet::from(["enabled".into()]));
+        command.stdout = command
+            .stdout
+            .lines()
+            .filter(|line| !line.contains("compiler-message"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let observation =
+            compiler_dependency_observations(&command, Path::new("/project"), &options).unwrap();
+        assert!(observation.unused_externs.is_empty());
+        let mut wrong = options;
+        wrong.owner_manifest = "other/Cargo.toml".into();
+        assert!(compiler_dependency_observations(&command, Path::new("/project"), &wrong).is_err());
+    }
+
+    #[test]
+    fn compiler_dependency_protocol_rejects_incomplete_or_unrecognized_capture() {
+        let (options, command) = compiler_dependency_fixture();
+        for (old, new) in [
+            ("\"fresh\":false", "\"fresh\":true"),
+            ("\"success\":true", "\"success\":false"),
+            ("unused_crate_dependencies", "unknown_lints"),
+            (
+                "extern crate `unused_alias` is unused in crate `consumer`",
+                "changed diagnostic format",
+            ),
+            ("/project/src/lib.rs", "/outside/lib.rs"),
+            ("crate `consumer`", "crate `wrong`"),
+        ] {
+            let mut changed = command.clone();
+            assert!(changed.stdout.contains(old));
+            changed.stdout = changed.stdout.replace(old, new);
+            assert!(
+                compiler_dependency_observations(&changed, Path::new("/project"), &options)
+                    .is_err()
+            );
+        }
+        let mut changed = command.clone();
+        changed.output_truncated = true;
+        assert!(
+            compiler_dependency_observations(&changed, Path::new("/project"), &options).is_err()
+        );
+        changed = command;
+        changed.status = VerificationStatus::Failed;
+        assert!(
+            compiler_dependency_observations(&changed, Path::new("/project"), &options).is_err()
+        );
+    }
+
+    #[test]
+    fn compiler_dependency_command_is_consent_gated_and_selects_one_unit() {
+        let tool = tempfile::tempdir().unwrap();
+        let (mut options, _) = compiler_dependency_fixture();
+        assert!(compiler_dependency_command(&options).is_err());
+        options.verification = toolchain(tool.path(), "#!/bin/sh\nexit 0\n");
+        let (_, _, args) = compiler_dependency_command(&options).unwrap();
+        assert_eq!(args[0], "rustc");
+        for flag in [
+            "--offline",
+            "--locked",
+            "--lib",
+            "--message-format=json",
+            "--force-warn=unused-crate-dependencies",
+        ] {
+            assert!(args.iter().any(|arg| arg == flag));
+        }
+        options.target = super::super::generated::GeneratedTargetRole::Binary("tool".into());
+        assert!(
+            compiler_dependency_command(&options)
+                .unwrap()
+                .2
+                .windows(2)
+                .any(|pair| pair == ["--bin", "tool"])
+        );
+        options.target = super::super::generated::GeneratedTargetRole::BuildScript;
+        assert!(compiler_dependency_command(&options).is_err());
     }
 
     #[test]

@@ -189,17 +189,62 @@ pub(super) fn resolve_parsed(
     BTreeSet<String>,
     Option<syntax::SyntaxIndex>,
 ) {
+    resolve_parsed_with_macros(
+        text,
+        tokens,
+        positions,
+        conditions,
+        precision,
+        parsed,
+        &BTreeSet::new(),
+    )
+}
+
+pub(super) fn resolve_parsed_with_macros(
+    text: &str,
+    tokens: &[String],
+    positions: &[usize],
+    conditions: &[Vec<String>],
+    precision: bool,
+    parsed: Option<&syn::File>,
+    supported_maud_aliases: &BTreeSet<String>,
+) -> (
+    Vec<Observation>,
+    BTreeSet<String>,
+    Option<syntax::SyntaxIndex>,
+) {
     if precision {
-        let analyzed = parsed.map_or_else(
-            || syntax::analyze(text, positions, conditions),
-            |file| Ok(syntax::analyze_parsed(text, file, positions, conditions)),
-        );
+        let analyzed = if supported_maud_aliases.is_empty() {
+            parsed.map_or_else(
+                || syntax::analyze(text, positions, conditions),
+                |file| Ok(syntax::analyze_parsed(text, file, positions, conditions)),
+            )
+        } else {
+            parsed.map_or_else(
+                || {
+                    syn::parse_file(text).map(|file| {
+                        syntax::analyze_parsed_with_macros(
+                            text,
+                            &file,
+                            positions,
+                            conditions,
+                            supported_maud_aliases,
+                        )
+                    })
+                },
+                |file| {
+                    Ok(syntax::analyze_parsed_with_macros(
+                        text,
+                        file,
+                        positions,
+                        conditions,
+                        supported_maud_aliases,
+                    ))
+                },
+            )
+        };
         match analyzed {
-            Ok((mut observations, gaps, index)) => {
-                // Macro token trees are intentionally not interpreted as Rust AST.
-                // Retain their lexical evidence and expansion uncertainty.
-                let (lexical, _) = lexical_resolve(text, tokens, positions, conditions, false);
-                observations.extend(lexical.into_iter().filter(|o| !o.uncertainty.is_empty()));
+            Ok((observations, gaps, index)) => {
                 return (observations, gaps, Some(index));
             }
             Err(error) => {

@@ -28,6 +28,8 @@ struct Inventory {
     source_kind: Option<DependencyKind>,
     conditions: super::conditions::ConditionQueries,
     source_evidence: BTreeMap<PathBuf, std::rc::Rc<source::Evidence>>,
+    macro_coverage: BTreeSet<super::MacroExpansionCoverage>,
+    supported_maud_aliases: BTreeSet<String>,
     observations: Vec<(PathBuf, DependencyKind, super::resolution::Observation)>,
     observation_targets: BTreeMap<usize, (String, Option<String>)>,
 }
@@ -484,19 +486,24 @@ fn resolved_import_gaps(
         }
     }
     for (import_id, import) in syntax.imports.iter().enumerate() {
-        if import.absolute || import.glob || !import.conditions.is_empty() {
+        if import.absolute || import.glob {
             continue;
         }
+        let mut guard = instance.conditions.clone();
+        guard.extend(import.conditions.iter().cloned());
         let Some((name, prefix)) = import.path.split_last() else {
             continue;
         };
-        let Some(owner) = graph.child_module(instance.module, &syntax.scopes[import.scope].module)
-        else {
+        let Some(owner) = graph.child_module_guarded(
+            instance.module,
+            &syntax.scopes[import.scope].module,
+            &guard,
+        ) else {
             continue;
         };
         let resolved = [Namespace::Type, Namespace::Value, Namespace::Macro]
             .into_iter()
-            .flat_map(|namespace| graph.imported(owner, prefix, name, namespace))
+            .flat_map(|namespace| graph.imported_guarded(owner, prefix, name, namespace, &guard))
             .collect::<Vec<_>>();
         let required_namespaces_resolved = references_by_import
             .get(&import_id)
@@ -509,10 +516,13 @@ fn resolved_import_gaps(
                     SyntaxNamespace::Macro => Namespace::Macro,
                     SyntaxNamespace::Lifetime => return false,
                 };
-                let bindings = graph.imported(owner, prefix, name, namespace);
+                let mut reference_guard = guard.clone();
+                reference_guard.extend(reference.conditions.iter().cloned());
+                let bindings =
+                    graph.imported_guarded(owner, prefix, name, namespace, &reference_guard);
                 if bindings.is_empty()
                     && namespace == Namespace::Type
-                    && graph.glob_resolved(owner, prefix)
+                    && graph.glob_resolved_guarded(owner, prefix, &reference_guard)
                     && resolved
                         .iter()
                         .all(|binding| binding.definition.2 == Namespace::Value)
@@ -562,27 +572,33 @@ fn value_only_external_references(
             continue;
         }
         let import = &syntax.imports[import_id];
-        if import.absolute || import.glob || !import.conditions.is_empty() {
+        let mut guard = instance.conditions.clone();
+        guard.extend(import.conditions.iter().cloned());
+        guard.extend(reference.conditions.iter().cloned());
+        if import.absolute || import.glob {
             continue;
         }
         let Some((name, prefix)) = import.path.split_last() else {
             continue;
         };
-        let Some(owner) = graph.child_module(instance.module, &syntax.scopes[import.scope].module)
-        else {
+        let Some(owner) = graph.child_module_guarded(
+            instance.module,
+            &syntax.scopes[import.scope].module,
+            &guard,
+        ) else {
             continue;
         };
-        if !graph.glob_resolved(owner, prefix)
+        if !graph.glob_name_closed(owner, prefix, name, &guard)
             || !graph
-                .imported(owner, prefix, name, Namespace::Type)
+                .imported_guarded(owner, prefix, name, Namespace::Type, &guard)
                 .is_empty()
             || !graph
-                .imported(owner, prefix, name, Namespace::Macro)
+                .imported_guarded(owner, prefix, name, Namespace::Macro, &guard)
                 .is_empty()
         {
             continue;
         }
-        let values = graph.imported(owner, prefix, name, Namespace::Value);
+        let values = graph.imported_guarded(owner, prefix, name, Namespace::Value, &guard);
         if values.is_empty() || values.iter().any(|binding| binding.conditional) {
             continue;
         }
@@ -622,34 +638,40 @@ fn local_reference_positions(
                 SyntaxNamespace::Lifetime => continue,
             }
         };
-        let Some(owner) =
-            graph.child_module(instance.module, &syntax.scopes[reference.scope].module)
-        else {
+        let mut guard = instance.conditions.clone();
+        guard.extend(reference.conditions.iter().cloned());
+        let Some(owner) = graph.child_module_guarded(
+            instance.module,
+            &syntax.scopes[reference.scope].module,
+            &guard,
+        ) else {
             continue;
         };
-        if graph
-            .sources
-            .iter()
-            .filter(|source| source.path == *path)
-            .count()
-            == 1
-            && graph.module_at(path, reference.line) != Some(owner)
+        if graph.module_at_position(instance.module, path, reference.line, reference.column)
+            != owner
         {
             continue;
         }
-        let mut bindings = graph.lookup(owner, name, namespace);
+        let mut bindings = graph.lookup_guarded(owner, name, namespace, &guard);
         let mut scope = Some(reference.scope);
         while bindings.is_empty() {
             let Some(current) = scope else {
                 break;
             };
-            for import in syntax.imports.iter().filter(|import| {
-                import.scope == current
-                    && import.glob
-                    && !import.absolute
-                    && import.conditions.is_empty()
-            }) {
-                bindings.extend(graph.imported(owner, &import.path, name, namespace));
+            for import in syntax
+                .imports
+                .iter()
+                .filter(|import| import.scope == current && import.glob && !import.absolute)
+            {
+                let mut import_guard = guard.clone();
+                import_guard.extend(import.conditions.iter().cloned());
+                bindings.extend(graph.imported_guarded(
+                    owner,
+                    &import.path,
+                    name,
+                    namespace,
+                    &import_guard,
+                ));
             }
             scope = syntax.scopes[current].parent;
         }
@@ -681,6 +703,24 @@ fn source_diagnostics(
     resolved_import_gaps: &BTreeSet<String>,
 ) -> Result<(), BoxError> {
     let (evidence, instance, graph) = context;
+    if let Some(syntax) = &evidence.syntax {
+        inventory
+            .macro_coverage
+            .extend(
+                syntax
+                    .macro_coverage
+                    .iter()
+                    .map(|coverage| super::MacroExpansionCoverage {
+                        file: path.to_owned(),
+                        scope: coverage.scope,
+                        line: coverage.line,
+                        column: coverage.column,
+                        name: coverage.name.clone(),
+                        resolved: coverage.resolved,
+                        reason: coverage.reason.clone(),
+                    }),
+            );
+    }
     for reason in &evidence.incomplete {
         if resolved_import_gaps.contains(reason) {
             continue;
@@ -692,11 +732,18 @@ fn source_diagnostics(
                     .iter()
                     .filter(|import| import.glob)
                     .all(|import| {
+                        let mut guard = instance.conditions.clone();
+                        guard.extend(import.conditions.iter().cloned());
                         !import.absolute
-                            && import.conditions.is_empty()
                             && graph
-                                .child_module(instance.module, &syntax.scopes[import.scope].module)
-                                .is_some_and(|owner| graph.glob_resolved(owner, &import.path))
+                                .child_module_guarded(
+                                    instance.module,
+                                    &syntax.scopes[import.scope].module,
+                                    &guard,
+                                )
+                                .is_some_and(|owner| {
+                                    graph.glob_resolved_guarded(owner, &import.path, &guard)
+                                })
                     })
             })
         {
@@ -909,11 +956,12 @@ fn add_source(
     let evidence = if let Some(evidence) = inventory.source_evidence.get(&path) {
         std::rc::Rc::clone(evidence)
     } else {
-        let evidence = std::rc::Rc::new(source::inspect_parsed(
+        let evidence = std::rc::Rc::new(source::inspect_parsed_with_macros(
             source_text,
             inventory.precision,
             inventory.profile.as_ref(),
             graph.parsed(&path),
+            &inventory.supported_maud_aliases,
         ));
         inventory
             .source_evidence
@@ -1435,6 +1483,61 @@ fn capture(
             }
             inventory.profile = Some(profile);
         }
+        inventory.supported_maud_aliases.clear();
+        for (_, _, table) in sections(doc) {
+            for (alias, specification) in table.iter() {
+                let owner = if specification.get("workspace").and_then(Item::as_bool) == Some(true)
+                {
+                    owner_doc
+                        .get("workspace")
+                        .and_then(|workspace| workspace.get("dependencies"))
+                        .and_then(|dependencies| dependencies.get(alias))
+                } else {
+                    Some(specification)
+                };
+                if let Some(owner) = owner {
+                    let package = owner.get("package").and_then(Item::as_str).unwrap_or(alias);
+                    let version = owner
+                        .as_str()
+                        .or_else(|| owner.get("version").and_then(Item::as_str));
+                    if package == "maud"
+                        && version.is_some_and(|version| {
+                            let version = version.trim().trim_start_matches(['^', '=']);
+                            version == "0.27"
+                                || version.strip_prefix("0.27.").is_some_and(|patch| {
+                                    !patch.is_empty()
+                                        && patch.chars().all(|character| character.is_ascii_digit())
+                                })
+                        })
+                        && owner.get("path").is_none()
+                        && owner.get("git").is_none()
+                        && owner.get("registry").is_none()
+                        && owner_doc.get("replace").is_none()
+                        && root_doc.get("replace").is_none()
+                        && ![&owner_doc, &root_doc].iter().any(|document| {
+                            document
+                                .get("patch")
+                                .and_then(Item::as_table_like)
+                                .is_some_and(|registries| {
+                                    registries.iter().any(|(_, patches)| {
+                                        patches.as_table_like().is_some_and(|patches| {
+                                            patches.iter().any(|(key, patch)| {
+                                                key == "maud"
+                                                    || patch.get("package").and_then(Item::as_str)
+                                                        == Some("maud")
+                                            })
+                                        })
+                                    })
+                                })
+                        })
+                    {
+                        inventory
+                            .supported_maud_aliases
+                            .insert(alias.replace('-', "_"));
+                    }
+                }
+            }
+        }
         inventory.observations.clear();
         inventory.observation_targets.clear();
         inventory.source_evidence.clear();
@@ -1871,6 +1974,7 @@ fn capture(
             .iter()
             .any(|dependency| dependency.status == DependencyStatus::Incomplete);
     let mut report = MacheteReport {
+        macro_coverage: inventory.macro_coverage.iter().cloned().collect(),
         root,
         evidence: structured,
         coverage: super::AnalysisCoverage {

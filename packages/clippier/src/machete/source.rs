@@ -37,35 +37,68 @@ pub(super) fn inspect_parsed(
     profile: Option<&super::AnalysisProfile>,
     parsed: Option<&syn::File>,
 ) -> Evidence {
+    inspect_parsed_with_macros(text, precision, profile, parsed, &BTreeSet::new())
+}
+
+/// Inspect syntax with explicitly validated Maud 0.27 dependency aliases.
+pub(super) fn inspect_parsed_with_macros(
+    text: &str,
+    precision: bool,
+    profile: Option<&super::AnalysisProfile>,
+    parsed: Option<&syn::File>,
+    supported_maud_aliases: &BTreeSet<String>,
+) -> Evidence {
     let mut result = Evidence::default();
     let tokens = tokenize(text, &mut result);
     let (tokens, positions, conditions) =
         super::resolution::condition_tokens(tokens, &result.positions, profile);
     collect_names(&tokens, &mut result.names);
-    let (observations, gaps, syntax) = parsed.map_or_else(
-        || super::resolution::resolve(text, &tokens, &positions, &conditions, precision),
-        |parsed| {
-            super::resolution::resolve_parsed(
-                text,
-                &tokens,
-                &positions,
-                &conditions,
-                precision,
-                Some(parsed),
-            )
-        },
-    );
+    let (observations, gaps, syntax) = if supported_maud_aliases.is_empty() {
+        parsed.map_or_else(
+            || super::resolution::resolve(text, &tokens, &positions, &conditions, precision),
+            |parsed| {
+                super::resolution::resolve_parsed(
+                    text,
+                    &tokens,
+                    &positions,
+                    &conditions,
+                    precision,
+                    Some(parsed),
+                )
+            },
+        )
+    } else {
+        super::resolution::resolve_parsed_with_macros(
+            text,
+            &tokens,
+            &positions,
+            &conditions,
+            precision,
+            parsed,
+            supported_maud_aliases,
+        )
+    };
     result.syntax = syntax;
     if precision {
         result.names = observations
             .iter()
             .map(|observation| observation.name.clone())
             .collect();
-        result.incomplete.extend(gaps);
+        for reason in gaps {
+            if reason.starts_with("unexpanded Rust macro") {
+                result.uncertain.insert(
+                    "unexpanded Rust macro; see structured macro coverage for origins".into(),
+                );
+            } else {
+                result.incomplete.insert(reason);
+            }
+        }
     }
     result.observations = observations;
     collect_inventory(&tokens, &mut result);
-    collect_expansion_gaps(&tokens, &mut result);
+    if !precision || result.syntax.is_none() {
+        collect_expansion_gaps(&tokens, &mut result);
+    }
     if tokens
         .windows(2)
         .any(|pair| pair[0] == "use" && pair[1] == ":")

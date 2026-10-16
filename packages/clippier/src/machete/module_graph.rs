@@ -26,6 +26,7 @@ pub(super) struct Binding {
     /// The module whose descendants can access the binding; None means public.
     pub restricted_to: Option<ModuleId>,
     pub conditional: bool,
+    pub conditions: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -41,10 +42,13 @@ pub(super) struct ModuleRange {
     pub module: ModuleId,
     pub start_line: usize,
     pub end_line: usize,
+    pub start_column: usize,
+    pub end_column: usize,
 }
 
 #[derive(Default)]
 struct Module {
+    lexical: bool,
     parent: Option<ModuleId>,
     direct: BTreeMap<(String, Namespace), BTreeSet<Binding>>,
     bindings: BTreeMap<(String, Namespace), BTreeSet<Binding>>,
@@ -67,6 +71,7 @@ struct Import {
     absolute: bool,
     visibility: Option<ModuleId>,
     conditional: bool,
+    conditions: Vec<String>,
 }
 
 #[derive(Default)]
@@ -79,9 +84,11 @@ pub(super) struct ModuleGraph {
     parsed: BTreeMap<PathBuf, Rc<syn::File>>,
     active_files: BTreeSet<PathBuf>,
     opaque: BTreeSet<ModuleId>,
+    #[cfg(test)]
     glob_cache: std::cell::RefCell<BTreeMap<(ModuleId, Vec<String>), bool>>,
     work: usize,
     conditions: super::conditions::ConditionQueries,
+    active_conditions: Vec<String>,
 }
 
 fn name(ident: &syn::Ident) -> String {
@@ -157,6 +164,55 @@ fn attributes(
     }
 }
 
+/// Each path attribute is paired with the symbolic `cfg_attr` guards that enable it.
+fn path_alternatives(attrs: &[syn::Attribute]) -> Vec<(Option<String>, Vec<String>)> {
+    fn collect(meta: &syn::Meta, guards: &[String], out: &mut Vec<(String, Vec<String>)>) {
+        match meta {
+            syn::Meta::NameValue(value) if value.path.is_ident("path") => {
+                if let syn::Expr::Lit(value) = &value.value
+                    && let syn::Lit::Str(value) = &value.lit
+                {
+                    out.push((value.value(), guards.to_vec()));
+                }
+            }
+            syn::Meta::List(list) if list.path.is_ident("cfg_attr") => {
+                use syn::parse::Parser;
+                if let Ok(parts) =
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated
+                        .parse2(list.tokens.clone())
+                    && let Some(predicate) = parts.first()
+                {
+                    let mut guards = guards.to_vec();
+                    guards.push(predicate.to_token_stream().to_string());
+                    for nested in parts.iter().skip(1) {
+                        collect(nested, &guards, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut paths = Vec::new();
+    for attr in attrs {
+        collect(&attr.meta, &[], &mut paths);
+    }
+    if paths.is_empty() {
+        return vec![(None, Vec::new())];
+    }
+    let mut alternatives = paths
+        .iter()
+        .map(|(path, guards)| (Some(path.clone()), guards.clone()))
+        .collect::<Vec<_>>();
+    if !paths.iter().any(|(_, guards)| guards.is_empty()) {
+        let guards = paths
+            .iter()
+            .map(|(_, guards)| format!("not(all({}))", guards.join(",")))
+            .collect();
+        alternatives.push((None, guards));
+    }
+    alternatives
+}
+
 fn item_definition(item: &syn::Item) -> Option<(String, Vec<Namespace>)> {
     let (name, namespace) = match item {
         syn::Item::Struct(item) => {
@@ -220,6 +276,7 @@ impl ModuleGraph {
 
     /// Resolve only closed local export graphs. External imports, conditional
     /// exports and unexpanded item macros keep the result explicitly unknown.
+    #[cfg(test)]
     pub(super) fn glob_resolved(&self, owner: ModuleId, path: &[String]) -> bool {
         if let Some(result) = self.glob_cache.borrow().get(&(owner, path.to_vec())) {
             return *result;
@@ -231,6 +288,7 @@ impl ModuleGraph {
         result
     }
 
+    #[cfg(test)]
     fn glob_closed(&self, owner: ModuleId, path: &[String]) -> bool {
         let Some(source) = self.module_path(owner, path) else {
             return false;
@@ -284,24 +342,267 @@ impl ModuleGraph {
         true
     }
 
-    pub(super) fn imported(
+    fn name_candidates_closed(
+        &self,
+        module: ModuleId,
+        owner: ModuleId,
+        name: &str,
+        guards: &[String],
+    ) -> bool {
+        for namespace in [Namespace::Type, Namespace::Value, Namespace::Macro] {
+            let bindings = self
+                .lookup_guarded(module, name, namespace, guards)
+                .into_iter()
+                .filter(|binding| self.visible(binding, owner))
+                .collect::<Vec<_>>();
+            if bindings.iter().any(|binding| binding.conditional)
+                || bindings
+                    .iter()
+                    .map(|binding| &binding.definition)
+                    .collect::<BTreeSet<_>>()
+                    .len()
+                    > 1
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether the queried name has complete local glob provenance. Named
+    /// imports of other names cannot affect this answer. False does not assert
+    /// that a binding exists: it means expansion/external exports are required.
+    pub(super) fn glob_name_closed(
+        &self,
+        owner: ModuleId,
+        path: &[String],
+        name: &str,
+        conditions: &[String],
+    ) -> bool {
+        let Some(source) = self.child_module_guarded(owner, path, conditions) else {
+            return false;
+        };
+        let mut pending = vec![(source, name.to_owned(), conditions.to_vec())];
+        let mut seen = BTreeSet::new();
+        let mut queries = super::conditions::ConditionQueries::default();
+        while let Some((module, name, mut guards)) = pending.pop() {
+            guards.sort();
+            guards.dedup();
+            if !seen.insert((module, name.clone(), guards.clone())) {
+                continue;
+            }
+            if seen.len() > 4096 || self.opaque.contains(&module) {
+                return false;
+            }
+            if queries.satisfiability(&guards) == super::conditions::Satisfiability::Unsat {
+                continue;
+            }
+            if !self.name_candidates_closed(module, owner, &name, &guards) {
+                return false;
+            }
+            for import in self.imports.iter().filter(|import| import.owner == module) {
+                if import
+                    .visibility
+                    .is_some_and(|scope| !self.descendant(owner, scope))
+                {
+                    continue;
+                }
+                if !import.glob && import.alias.as_deref() != Some(name.as_str()) {
+                    continue;
+                }
+                let mut combined = guards.clone();
+                combined.extend(import.conditions.iter().cloned());
+                match queries.satisfiability(&combined) {
+                    super::conditions::Satisfiability::Unsat => continue,
+                    super::conditions::Satisfiability::Exhausted => return false,
+                    super::conditions::Satisfiability::Sat => {}
+                }
+                if import.absolute {
+                    return false;
+                }
+                let prefix = if import.glob {
+                    import.path.as_slice()
+                } else {
+                    &import.path[..import.path.len().saturating_sub(1)]
+                };
+                let Some(target) = self.child_module_guarded(module, prefix, &combined) else {
+                    return false;
+                };
+                let terminal = if import.glob {
+                    name.clone()
+                } else {
+                    let Some(terminal) = import.path.last() else {
+                        return false;
+                    };
+                    terminal.clone()
+                };
+                if !import.glob
+                    && [Namespace::Type, Namespace::Value, Namespace::Macro]
+                        .into_iter()
+                        .all(|namespace| {
+                            self.lookup_guarded(target, &terminal, namespace, &combined)
+                                .is_empty()
+                        })
+                {
+                    // A local explicit import cannot target a nonexistent name.
+                    return false;
+                }
+                pending.push((target, terminal, combined));
+            }
+        }
+        true
+    }
+
+    pub(super) fn glob_resolved_guarded(
+        &self,
+        owner: ModuleId,
+        path: &[String],
+        conditions: &[String],
+    ) -> bool {
+        let Some(source) = self.child_module_guarded(owner, path, conditions) else {
+            return false;
+        };
+        let mut pending = vec![source];
+        let mut seen = BTreeSet::new();
+        let mut queries = super::conditions::ConditionQueries::default();
+        while let Some(module) = pending.pop() {
+            if !seen.insert(module) {
+                continue;
+            }
+            if self.opaque.contains(&module) {
+                return false;
+            }
+            for key in self.modules[module]
+                .direct
+                .keys()
+                .chain(self.modules[module].bindings.keys())
+            {
+                let bindings = self.lookup_guarded(module, &key.0, key.1, conditions);
+                if bindings.iter().any(|binding| binding.conditional)
+                    || bindings
+                        .iter()
+                        .map(|binding| &binding.definition)
+                        .collect::<BTreeSet<_>>()
+                        .len()
+                        > 1
+                {
+                    return false;
+                }
+            }
+            for import in self.imports.iter().filter(|import| import.owner == module) {
+                let guards = conditions
+                    .iter()
+                    .chain(&import.conditions)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if queries.satisfiability(&guards) == super::conditions::Satisfiability::Unsat {
+                    continue;
+                }
+                if import.absolute {
+                    return false;
+                }
+                let prefix = if import.glob {
+                    import.path.as_slice()
+                } else {
+                    &import.path[..import.path.len().saturating_sub(1)]
+                };
+                let Some(target) = self.child_module_guarded(module, prefix, &guards) else {
+                    return false;
+                };
+                if import.glob {
+                    pending.push(target);
+                } else if let Some(name) = import.path.last()
+                    && [Namespace::Type, Namespace::Value, Namespace::Macro]
+                        .into_iter()
+                        .all(|namespace| {
+                            self.lookup_guarded(target, name, namespace, &guards)
+                                .is_empty()
+                        })
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    pub(super) fn child_module_guarded(
+        &self,
+        owner: ModuleId,
+        path: &[String],
+        conditions: &[String],
+    ) -> Option<ModuleId> {
+        let mut current = owner;
+        for (index, name) in path.iter().enumerate() {
+            match name.as_str() {
+                "crate" if index == 0 => current = 0,
+                "self" if index == 0 => {}
+                "super" => {
+                    current = self.modules[current].parent?;
+                    while self.modules[current].lexical {
+                        current = self.modules[current].parent?;
+                    }
+                }
+                _ => {
+                    let bindings = self.lookup_guarded(current, name, Namespace::Type, conditions);
+                    let mut targets = bindings
+                        .iter()
+                        .filter(|binding| self.visible(binding, owner) && !binding.conditional)
+                        .filter_map(|binding| binding.module);
+                    current = targets.next()?;
+                    if targets.any(|target| target != current) {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(current)
+    }
+
+    pub(super) fn imported_guarded(
         &self,
         owner: ModuleId,
         path: &[String],
         name: &str,
         namespace: Namespace,
+        conditions: &[String],
     ) -> BTreeSet<Binding> {
-        self.module_path(owner, path)
+        self.child_module_guarded(owner, path, conditions)
             .map_or_else(BTreeSet::new, |source| {
-                self.lookup(source, name, namespace)
+                self.lookup_guarded(source, name, namespace, conditions)
                     .into_iter()
                     .filter(|binding| self.visible(binding, owner))
                     .collect()
             })
     }
 
+    #[cfg(test)]
     pub(super) fn child_module(&self, owner: ModuleId, path: &[String]) -> Option<ModuleId> {
         self.module_path(owner, path)
+    }
+
+    pub(super) fn module_at_position(
+        &self,
+        root: ModuleId,
+        path: &Path,
+        line: usize,
+        column: usize,
+    ) -> ModuleId {
+        self.ranges
+            .iter()
+            .filter(|range| {
+                range.path == path
+                    && self.descendant(range.module, root)
+                    && (line, column) >= (range.start_line, range.start_column)
+                    && (line, column) <= (range.end_line, range.end_column)
+            })
+            .min_by_key(|range| {
+                (
+                    range.end_line - range.start_line,
+                    range.end_column.saturating_sub(range.start_column),
+                )
+            })
+            .map_or(root, |range| range.module)
     }
 
     pub(super) fn module_at(&self, path: &Path, line: usize) -> Option<ModuleId> {
@@ -318,6 +619,64 @@ impl ModuleGraph {
             })
     }
 
+    /// Resolve candidates under a reference's symbolic configuration. A
+    /// conditional explicit import shadows a glob only where its guard holds.
+    pub(super) fn lookup_guarded(
+        &self,
+        module: ModuleId,
+        name: &str,
+        namespace: Namespace,
+        conditions: &[String],
+    ) -> BTreeSet<Binding> {
+        let key = (name.to_owned(), namespace);
+        let mut queries = super::conditions::ConditionQueries::default();
+        let direct = self.modules[module]
+            .direct
+            .get(&key)
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        let exclusion = format!(
+            "not(any({}))",
+            direct
+                .iter()
+                .map(|binding| format!("all({})", binding.conditions.join(",")))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let mut result = BTreeSet::new();
+        for (binding, glob) in direct.into_iter().map(|binding| (binding, false)).chain(
+            self.modules[module]
+                .bindings
+                .get(&key)
+                .into_iter()
+                .flatten()
+                .map(|binding| (binding, true)),
+        ) {
+            let mut guards = conditions.to_vec();
+            guards.extend(binding.conditions.iter().cloned());
+            if glob {
+                guards.push(exclusion.clone());
+            }
+            if queries.satisfiability(&guards) == super::conditions::Satisfiability::Unsat {
+                continue;
+            }
+            let mut binding = binding.clone();
+            let implication = conditions
+                .iter()
+                .cloned()
+                .chain(std::iter::once(format!(
+                    "not(all({}))",
+                    binding.conditions.join(",")
+                )))
+                .collect::<Vec<_>>();
+            binding.conditional = binding.conditional
+                && queries.satisfiability(&implication) != super::conditions::Satisfiability::Unsat;
+            result.insert(binding);
+        }
+        result
+    }
+
     pub(super) fn lookup(
         &self,
         module: ModuleId,
@@ -325,12 +684,22 @@ impl ModuleGraph {
         namespace: Namespace,
     ) -> BTreeSet<Binding> {
         let key = (name.to_owned(), namespace);
-        // Explicit bindings take priority over glob imports in each namespace.
-        let candidates = self.modules[module]
+        let mut bindings = self.modules[module]
             .direct
             .get(&key)
-            .or_else(|| self.modules[module].bindings.get(&key));
-        candidates.cloned().unwrap_or_default()
+            .cloned()
+            .unwrap_or_default();
+        if !bindings.iter().any(|binding| !binding.conditional) {
+            bindings.extend(
+                self.modules[module]
+                    .bindings
+                    .get(&key)
+                    .into_iter()
+                    .flatten()
+                    .cloned(),
+            );
+        }
+        bindings
     }
 
     fn visibility(&self, owner: ModuleId, visibility: &syn::Visibility) -> Option<ModuleId> {
@@ -364,7 +733,12 @@ impl ModuleGraph {
             match name.as_str() {
                 "crate" if index == 0 => current = 0,
                 "self" if index == 0 => {}
-                "super" => current = self.modules[current].parent?,
+                "super" => {
+                    current = self.modules[current].parent?;
+                    while self.modules[current].lexical {
+                        current = self.modules[current].parent?;
+                    }
+                }
                 _ => {
                     let bindings = self.lookup(current, name, Namespace::Type);
                     let mut targets = bindings
@@ -399,6 +773,7 @@ impl ModuleGraph {
                 module: target,
                 restricted_to: visibility,
                 conditional,
+                conditions: self.active_conditions.clone(),
             });
     }
 
@@ -451,7 +826,6 @@ impl ModuleGraph {
                     profile.is_some_and(|p| evaluate_condition(c, p) == ConditionValue::False)
                 })
             {
-                self.block_module_diagnostics(&parsed, &path);
                 self.sources.push(SourceInstance {
                     path: path.clone(),
                     module,
@@ -459,6 +833,17 @@ impl ModuleGraph {
                 });
                 self.items(
                     &parsed.items,
+                    ItemContext {
+                        file: &path,
+                        directory,
+                        owner: module,
+                        inherited: &conditions,
+                        profile,
+                    },
+                    load,
+                )?;
+                self.block_modules(
+                    &parsed,
                     ItemContext {
                         file: &path,
                         directory,
@@ -486,35 +871,112 @@ impl ModuleGraph {
         }
     }
 
-    fn block_module_diagnostics(&mut self, parsed: &syn::File, file: &Path) {
+    fn block_modules(
+        &mut self,
+        parsed: &syn::File,
+        context: ItemContext<'_>,
+        load: &mut impl FnMut(&Path) -> Result<Option<String>, BoxError>,
+    ) -> Result<(), BoxError> {
         #[derive(Default)]
-        struct Modules {
-            lines: Vec<usize>,
-            blocks: usize,
+        struct Blocks {
+            blocks: Vec<(syn::Block, Vec<String>)>,
+            guards: Vec<String>,
         }
-        impl<'ast> syn::visit::Visit<'ast> for Modules {
-            fn visit_block(&mut self, block: &'ast syn::Block) {
-                self.blocks += 1;
-                syn::visit::visit_block(self, block);
-                self.blocks -= 1;
+        impl<'ast> syn::visit::Visit<'ast> for Blocks {
+            fn visit_item(&mut self, item: &'ast syn::Item) {
+                let old = self.guards.len();
+                let attrs = match item {
+                    syn::Item::Fn(item) => &item.attrs,
+                    syn::Item::Const(item) => &item.attrs,
+                    syn::Item::Static(item) => &item.attrs,
+                    syn::Item::Impl(item) => &item.attrs,
+                    syn::Item::Trait(item) => &item.attrs,
+                    _ => {
+                        syn::visit::visit_item(self, item);
+                        return;
+                    }
+                };
+                attributes(attrs, &mut self.guards, &mut None, None);
+                syn::visit::visit_item(self, item);
+                self.guards.truncate(old);
             }
-            fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
-                if self.blocks > 0 && module.content.is_none() {
-                    self.lines.push(module.span().start().line);
-                } else {
-                    syn::visit::visit_item_mod(self, module);
+            fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+                let old = self.guards.len();
+                attributes(&item.attrs, &mut self.guards, &mut None, None);
+                syn::visit::visit_impl_item_fn(self, item);
+                self.guards.truncate(old);
+            }
+            fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
+                let old = self.guards.len();
+                attributes(&item.attrs, &mut self.guards, &mut None, None);
+                syn::visit::visit_trait_item_fn(self, item);
+                self.guards.truncate(old);
+            }
+            fn visit_item_mod(&mut self, _item: &'ast syn::ItemMod) {}
+            fn visit_block(&mut self, block: &'ast syn::Block) {
+                if block
+                    .stmts
+                    .iter()
+                    .any(|statement| matches!(statement, syn::Stmt::Item(_)))
+                {
+                    self.blocks.push((block.clone(), self.guards.clone()));
                 }
+                syn::visit::visit_block(self, block);
             }
         }
         use syn::visit::Visit;
-        let mut modules = Modules::default();
-        modules.visit_file(parsed);
-        for line in modules.lines {
-            self.diagnostics.insert(format!(
-                "block-local module requires lexical module context: {}:{line}",
-                file.display()
-            ));
+        let mut blocks = Blocks::default();
+        blocks.visit_file(parsed);
+        for (block, guards) in blocks.blocks {
+            if self.modules.len() >= 4096 {
+                self.diagnostics
+                    .insert("source-instance work budget exhausted".into());
+                break;
+            }
+            let mut conditions = context.inherited.to_vec();
+            conditions.extend(guards);
+            if !self.satisfiable(&conditions) {
+                continue;
+            }
+            let owner = self
+                .module_at(context.file, block.span().start().line)
+                .unwrap_or(context.owner);
+            let lexical = self.modules.len();
+            self.modules.push(Module {
+                lexical: true,
+                parent: Some(owner),
+                ..Module::default()
+            });
+            self.ranges.push(ModuleRange {
+                path: context.file.to_owned(),
+                module: lexical,
+                start_line: block.span().start().line,
+                end_line: block.span().end().line,
+                start_column: block.span().start().column + 1,
+                end_column: block.span().end().column + 1,
+            });
+            let items = block
+                .stmts
+                .into_iter()
+                .filter_map(|statement| {
+                    if let syn::Stmt::Item(item) = statement {
+                        Some(item)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>();
+            self.items(
+                &items,
+                ItemContext {
+                    owner: lexical,
+                    inherited: &conditions,
+                    ..context
+                },
+                load,
+            )?;
         }
+        Ok(())
     }
 
     fn module_item(
@@ -532,6 +994,7 @@ impl ModuleGraph {
             profile,
         } = context;
         let (visibility, conditional, explicit_path) = policy;
+        self.active_conditions = conditions.to_vec();
         let name = name(&item.ident);
         let child = self.modules.len();
         self.modules.push(Module {
@@ -552,6 +1015,8 @@ impl ModuleGraph {
                 module: child,
                 start_line: brace.span.open().start().line,
                 end_line: brace.span.close().end().line,
+                start_column: brace.span.open().start().column + 1,
+                end_column: brace.span.close().end().column + 1,
             });
             self.items(
                 items,
@@ -564,12 +1029,28 @@ impl ModuleGraph {
                 },
                 load,
             )?;
+            self.block_modules(
+                &syn::File {
+                    shebang: None,
+                    attrs: Vec::new(),
+                    items: items.clone(),
+                },
+                ItemContext {
+                    file,
+                    directory: &directory.join(&name),
+                    owner: child,
+                    inherited: conditions,
+                    profile,
+                },
+                load,
+            )?;
         } else {
             let candidate = if let Some(path) = explicit_path {
-                let path_base = if self
-                    .sources
-                    .iter()
-                    .any(|source| source.path == file && source.module == owner)
+                let path_base = if self.modules[owner].lexical
+                    || self
+                        .sources
+                        .iter()
+                        .any(|source| source.path == file && source.module == owner)
                 {
                     file.parent().unwrap_or(directory)
                 } else {
@@ -616,22 +1097,107 @@ impl ModuleGraph {
             inherited,
             profile,
         } = context;
-        self.opaque.insert(owner);
+        // Macro definitions are not invocations and cannot add sibling items.
+        if let Some(ident) = &item.ident {
+            self.active_conditions = inherited.to_vec();
+            let target = if item
+                .attrs
+                .iter()
+                .any(|attr| attr.path().is_ident("macro_export"))
+            {
+                0
+            } else {
+                owner
+            };
+            self.insert(
+                target,
+                name(ident),
+                Namespace::Macro,
+                Some(target),
+                !inherited.is_empty(),
+                None,
+            );
+            return Ok(());
+        }
         if item.mac.path.is_ident("include") {
-            match syn::parse2::<syn::LitStr>(item.mac.tokens.clone()) {
-                Ok(literal) => {
-                    let included =
-                        normalize(&file.parent().unwrap_or(directory).join(literal.value()));
-                    self.file(&included, directory, owner, inherited, profile, load)?;
-                }
-                Err(_) => {
-                    self.diagnostics.insert(format!(
-                        "advisory: dynamic include requires expansion; unreferenced candidates remain protected: {}:{}",
-                        file.display(),
-                        item.span().start().line
-                    ));
+            if let Ok(literal) = syn::parse2::<syn::LitStr>(item.mac.tokens.clone()) {
+                let included = normalize(&file.parent().unwrap_or(directory).join(literal.value()));
+                self.file(&included, directory, owner, inherited, profile, load)?;
+            } else {
+                self.opaque.insert(owner);
+                self.diagnostics.insert(format!(
+                    "advisory: dynamic include requires expansion; unreferenced candidates remain protected: {}:{}",
+                    file.display(), item.span().start().line
+                ));
+            }
+        } else {
+            self.opaque.insert(owner);
+        }
+        Ok(())
+    }
+
+    fn module_alternatives(
+        &mut self,
+        item: &syn::ItemMod,
+        context: ItemContext<'_>,
+        visibility: Option<ModuleId>,
+        load: &mut impl FnMut(&Path) -> Result<Option<String>, BoxError>,
+    ) -> Result<(), BoxError> {
+        let ItemContext {
+            file,
+            inherited: conditions,
+            profile,
+            ..
+        } = context;
+        let alternatives = path_alternatives(&item.attrs);
+        let mut queries = super::conditions::ConditionQueries::default();
+        for (index, (path, guards)) in alternatives.iter().enumerate() {
+            for (other, other_guards) in alternatives.iter().skip(index + 1) {
+                if path.is_some() && other.is_some() && path != other {
+                    let conjunction = conditions
+                        .iter()
+                        .chain(guards)
+                        .chain(other_guards)
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    if queries.satisfiability(&conjunction)
+                        != super::conditions::Satisfiability::Unsat
+                    {
+                        self.diagnostics.insert(format!(
+                            "overlapping conditional module paths: {}:{}",
+                            file.display(),
+                            item.span().start().line
+                        ));
+                    }
                 }
             }
+        }
+        for (path, guards) in alternatives {
+            let mut guarded = conditions.to_vec();
+            guarded.extend(guards);
+            if !self.satisfiable(&guarded)
+                || guarded.iter().any(|condition| {
+                    profile.is_some_and(|profile| {
+                        evaluate_condition(condition, profile) == ConditionValue::False
+                    })
+                })
+            {
+                continue;
+            }
+            let conditional = guarded.iter().any(|condition| {
+                profile.is_none_or(|profile| {
+                    evaluate_condition(condition, profile) == ConditionValue::Unknown
+                })
+            });
+            self.module_item(
+                item,
+                ItemContext {
+                    inherited: &guarded,
+                    ..context
+                },
+                (visibility, conditional, path),
+                load,
+            )?;
         }
         Ok(())
     }
@@ -643,7 +1209,7 @@ impl ModuleGraph {
         load: &mut impl FnMut(&Path) -> Result<Option<String>, BoxError>,
     ) -> Result<(), BoxError> {
         let ItemContext {
-            file,
+            file: _,
             directory: _,
             owner,
             inherited,
@@ -670,20 +1236,8 @@ impl ModuleGraph {
                 syn::Item::Static(i) => (&i.attrs, &i.vis),
                 _ => continue,
             };
-            if attrs.iter().any(|attr| {
-                attr.path().is_ident("cfg_attr")
-                    && attr.meta.to_token_stream().to_string().contains("path")
-            }) {
-                self.diagnostics.insert(format!(
-                    "conditional module path requires configuration-specific expansion: {}:{}",
-                    file.display(),
-                    item.span().start().line
-                ));
-                self.opaque.insert(owner);
-            }
             let mut conditions = inherited.to_vec();
-            let mut explicit_path = None;
-            attributes(attrs, &mut conditions, &mut explicit_path, profile);
+            attributes(attrs, &mut conditions, &mut None, profile);
             if !self.satisfiable(&conditions)
                 || conditions.iter().any(|c| {
                     profile.is_some_and(|p| evaluate_condition(c, p) == ConditionValue::False)
@@ -695,14 +1249,15 @@ impl ModuleGraph {
                 profile.is_none_or(|p| evaluate_condition(c, p) == ConditionValue::Unknown)
             });
             let visibility = self.visibility(owner, visibility);
+            self.active_conditions.clone_from(&conditions);
             match item {
-                syn::Item::Mod(item) => self.module_item(
+                syn::Item::Mod(item) => self.module_alternatives(
                     item,
                     ItemContext {
                         inherited: &conditions,
                         ..context
                     },
-                    (visibility, conditional, explicit_path),
+                    visibility,
                     load,
                 )?,
                 syn::Item::Use(item) => {
@@ -759,6 +1314,7 @@ impl ModuleGraph {
                 absolute,
                 visibility,
                 conditional,
+                conditions: self.active_conditions.clone(),
             }),
             syn::UseTree::Name(name) => {
                 let alias = if name.ident == "self" {
@@ -775,6 +1331,7 @@ impl ModuleGraph {
                     absolute,
                     visibility,
                     conditional,
+                    conditions: self.active_conditions.clone(),
                 });
             }
             syn::UseTree::Rename(rename) => {
@@ -789,6 +1346,7 @@ impl ModuleGraph {
                     absolute,
                     visibility,
                     conditional,
+                    conditions: self.active_conditions.clone(),
                 });
             }
         }
@@ -829,7 +1387,8 @@ impl ModuleGraph {
                 };
                 (prefix, Some(last))
             };
-            let Some(source) = self.module_path(import.owner, prefix) else {
+            let Some(source) = self.child_module_guarded(import.owner, prefix, &import.conditions)
+            else {
                 continue;
             };
             let mut additions = Vec::new();
@@ -859,6 +1418,15 @@ impl ModuleGraph {
                             (Some(_), Some(b)) => Some(b),
                         };
                         binding.conditional |= import.conditional;
+                        binding.conditions.extend(import.conditions.iter().cloned());
+                        binding.conditions.sort();
+                        binding.conditions.dedup();
+                        if super::conditions::ConditionQueries::default()
+                            .satisfiability(&binding.conditions)
+                            == super::conditions::Satisfiability::Unsat
+                        {
+                            continue;
+                        }
                         let name = import.alias.clone().unwrap_or_else(|| name.clone());
                         if name != "_" {
                             additions.push(((name, namespace), binding));
@@ -1027,25 +1595,39 @@ mod tests {
     }
 
     #[test]
-    fn block_local_modules_and_unknown_paths_are_protected() {
+    fn conditional_paths_load_alternatives_and_block_modules_load_sources() {
         let graph = graph(&[
             (
                 "/src/lib.rs",
                 "fn run(){ #[path=\"hidden.rs\"] mod hidden; } #[cfg_attr(custom,path=\"alternate.rs\")] mod next;",
             ),
-            ("/src/next.rs", ""),
+            ("/src/hidden.rs", "pub fn run() {}"),
+            ("/src/next.rs", "pub struct Default;"),
+            ("/src/alternate.rs", "pub struct Alternate;"),
         ]);
+        assert!(graph.diagnostics.is_empty(), "{:?}", graph.diagnostics);
+        assert_eq!(graph.sources.len(), 4);
+        let alternate = graph
+            .sources
+            .iter()
+            .find(|source| source.path == Path::new("/src/alternate.rs"))
+            .unwrap();
         assert!(
-            graph
-                .diagnostics
+            alternate
+                .conditions
                 .iter()
-                .any(|diagnostic| diagnostic.contains("block-local module"))
+                .any(|condition| condition == "custom")
         );
+        let normal = graph
+            .sources
+            .iter()
+            .find(|source| source.path == Path::new("/src/next.rs"))
+            .unwrap();
         assert!(
-            graph
-                .diagnostics
+            normal
+                .conditions
                 .iter()
-                .any(|diagnostic| diagnostic.contains("conditional module path"))
+                .any(|condition| condition.contains("not(all(custom))"))
         );
     }
 
@@ -1078,20 +1660,23 @@ mod tests {
     }
 
     #[test]
-    fn external_modules_in_every_item_body_are_protected() {
+    fn external_modules_in_every_item_body_are_loaded() {
         for source in [
             "struct Runner; impl Runner { fn run() { #[path=\"hidden.rs\"] mod hidden; hidden::run(); } }",
             "trait Runner { fn run() { #[path=\"hidden.rs\"] mod hidden; hidden::run(); } }",
             "const VALUE: () = { #[path=\"hidden.rs\"] mod hidden; };",
             "static VALUE: () = { #[path=\"hidden.rs\"] mod hidden; };",
         ] {
-            let graph = graph(&[("/src/lib.rs", source)]);
+            let graph = graph(&[
+                ("/src/lib.rs", source),
+                ("/src/hidden.rs", "pub fn run() { dependency::run(); }"),
+            ]);
+            assert!(graph.diagnostics.is_empty(), "{:?}", graph.diagnostics);
             assert!(
                 graph
-                    .diagnostics
+                    .sources
                     .iter()
-                    .any(|diagnostic| diagnostic.contains("block-local module")),
-                "{source}"
+                    .any(|source| source.path == Path::new("/src/hidden.rs"))
             );
         }
     }
@@ -1128,6 +1713,111 @@ mod tests {
                 .all(|diagnostic| diagnostic.starts_with("advisory:"))
         );
         assert!(!graph.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn harmless_cfg_attr_and_macro_definitions_keep_local_exports_closed() {
+        let graph = graph(&[(
+            "/src/lib.rs",
+            "#[cfg_attr(feature=\"fail-on-warnings\", deny(warnings))] mod local { macro_rules! helper { () => {} } pub struct Item; } use local::*;",
+        )]);
+        assert!(graph.diagnostics.is_empty());
+        assert!(graph.glob_resolved(0, &["local".into()]));
+    }
+
+    #[test]
+    fn guarded_explicit_bindings_do_not_erase_complementary_globs() {
+        let graph = graph(&[(
+            "/src/lib.rs",
+            "mod a { pub struct Item; } mod b { pub struct Item; } use a::*; #[cfg(custom)] use b::Item;",
+        )]);
+        let under = graph.lookup_guarded(0, "Item", Namespace::Type, &["custom".into()]);
+        let outside = graph.lookup_guarded(0, "Item", Namespace::Type, &["not(custom)".into()]);
+        assert_eq!(under.len(), 1);
+        assert_eq!(outside.len(), 1);
+        assert_ne!(
+            under.first().unwrap().definition,
+            outside.first().unwrap().definition
+        );
+    }
+
+    #[test]
+    fn nested_cfg_attr_path_alternatives_preserve_conjunctions() {
+        let graph = graph(&[
+            (
+                "/src/lib.rs",
+                "#[cfg_attr(a,cfg_attr(b,path=\"alternate.rs\"))] mod next;",
+            ),
+            ("/src/next.rs", ""),
+            ("/src/alternate.rs", ""),
+        ]);
+        assert_eq!(graph.sources.len(), 3);
+        let source = graph
+            .sources
+            .iter()
+            .find(|source| source.path == Path::new("/src/alternate.rs"))
+            .unwrap();
+        assert!(source.conditions.contains(&"a".into()) && source.conditions.contains(&"b".into()));
+    }
+
+    #[test]
+    fn same_line_block_contexts_do_not_share_external_modules() {
+        let source = "fn first() { #[path=\"a.rs\"] mod local; local::run(); } fn second() { #[path=\"b.rs\"] mod local; local::run(); }";
+        let graph = graph(&[
+            ("/src/lib.rs", source),
+            ("/src/a.rs", "pub struct A;"),
+            ("/src/b.rs", "pub struct B;"),
+        ]);
+        assert!(graph.diagnostics.is_empty(), "{:?}", graph.diagnostics);
+        let first = graph.module_at_position(
+            0,
+            Path::new("/src/lib.rs"),
+            1,
+            source.find("local::run").unwrap() + 1,
+        );
+        let second = graph.module_at_position(
+            0,
+            Path::new("/src/lib.rs"),
+            1,
+            source.rfind("local::run").unwrap() + 1,
+        );
+        assert_ne!(first, second);
+        let a = graph.child_module(first, &["local".into()]).unwrap();
+        let b = graph.child_module(second, &["local".into()]).unwrap();
+        assert_eq!(graph.lookup(a, "A", Namespace::Type).len(), 1);
+        assert_eq!(graph.lookup(b, "B", Namespace::Type).len(), 1);
+    }
+
+    #[test]
+    fn named_external_imports_only_leave_their_own_name_open() {
+        let graph = graph(&[(
+            "/src/lib.rs",
+            "use std::collections::BTreeMap; mod tests { use super::*; }",
+        )]);
+        let tests = graph.child_module(0, &["tests".into()]).unwrap();
+        assert!(graph.glob_name_closed(tests, &["super".into()], "unrelated_dependency", &[]));
+        assert!(!graph.glob_name_closed(tests, &["super".into()], "BTreeMap", &[]));
+    }
+
+    #[test]
+    fn external_globs_and_renamed_external_collisions_remain_open() {
+        let graph = graph(&[(
+            "/src/lib.rs",
+            "mod named { pub use std::collections::BTreeMap as dep; } mod glob { pub use external::*; }",
+        )]);
+        assert!(graph.glob_name_closed(0, &["named".into()], "other", &[]));
+        assert!(!graph.glob_name_closed(0, &["named".into()], "dep", &[]));
+        assert!(!graph.glob_name_closed(0, &["glob".into()], "anything", &[]));
+    }
+
+    #[test]
+    fn per_name_closure_handles_cycles_and_inactive_external_globs() {
+        let graph = graph(&[(
+            "/src/lib.rs",
+            "mod a { pub use crate::b::*; pub struct Item; } mod b { pub use crate::a::*; #[cfg(custom)] pub use external::*; }",
+        )]);
+        assert!(graph.glob_name_closed(0, &["a".into()], "other", &["not(custom)".into()]));
+        assert!(!graph.glob_name_closed(0, &["a".into()], "other", &["custom".into()]));
     }
 
     #[test]
