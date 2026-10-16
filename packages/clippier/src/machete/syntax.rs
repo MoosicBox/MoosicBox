@@ -93,6 +93,7 @@ pub struct MacroCoverage {
 struct MacroArm {
     matcher: proc_macro2::TokenStream,
     body: proc_macro2::TokenStream,
+    definition_locals: BTreeSet<String>,
 }
 
 // proc_macro2 columns count Unicode scalar values, not UTF-8 bytes. Build this
@@ -137,18 +138,24 @@ pub(super) fn analyze_parsed(
     positions: &[usize],
     conditions: &[Vec<String>],
 ) -> (Vec<Observation>, BTreeSet<String>, SyntaxIndex) {
-    analyze_parsed_with_macros(text, file, positions, conditions, &BTreeSet::new())
+    analyze_parsed_with_limits(
+        text,
+        file,
+        positions,
+        conditions,
+        &super::super::MacroExpansionLimits::default(),
+    )
 }
 
-pub(super) fn analyze_parsed_with_macros(
+pub(super) fn analyze_parsed_with_limits(
     text: &str,
     file: &syn::File,
     positions: &[usize],
     conditions: &[Vec<String>],
-    supported_maud_aliases: &BTreeSet<String>,
+    limits: &super::super::MacroExpansionLimits,
 ) -> (Vec<Observation>, BTreeSet<String>, SyntaxIndex) {
     let mut resolver = Resolver {
-        supported_maud_aliases,
+        limits,
         locations: Locations::new(text),
         positions,
         conditions,
@@ -162,6 +169,11 @@ pub(super) fn analyze_parsed_with_macros(
         macros: BTreeMap::new(),
         expansion_depth: 0,
         expansion_conditions: Vec::new(),
+        emitted_tokens: 0,
+        expansions: 0,
+        expansion_failure: None,
+        macro_import_unknown: false,
+        unresolved_macros: 0,
     };
     resolver.items(&file.items);
     for attr in &file.attrs {
@@ -182,7 +194,7 @@ pub(super) fn analyze_parsed_with_macros(
 }
 
 struct Resolver<'a> {
-    supported_maud_aliases: &'a BTreeSet<String>,
+    limits: &'a super::super::MacroExpansionLimits,
     locations: Locations,
     positions: &'a [usize],
     conditions: &'a [Vec<String>],
@@ -193,6 +205,11 @@ struct Resolver<'a> {
     macros: BTreeMap<(usize, String), Vec<MacroArm>>,
     expansion_depth: usize,
     expansion_conditions: Vec<String>,
+    emitted_tokens: usize,
+    expansions: usize,
+    expansion_failure: Option<&'static str>,
+    macro_import_unknown: bool,
+    unresolved_macros: usize,
 }
 // syn preserves branch-local absolute use groups as Verbatim because UseTree
 // cannot represent their leading colons. Parse only that Rust grammar here;
@@ -291,6 +308,7 @@ fn macro_arms(tokens: proc_macro2::TokenStream) -> syn::Result<Vec<MacroArm>> {
             arms.push(MacroArm {
                 matcher: matcher.stream(),
                 body: body.stream(),
+                definition_locals: BTreeSet::new(),
             });
             if input.peek(syn::Token![;]) {
                 input.parse::<syn::Token![;]>()?;
@@ -399,7 +417,10 @@ fn repeated_type_arm(
     else {
         return None;
     };
-    if dollar.as_char() != '$' || !matches!(operator.as_char(), '*' | '+') {
+    if dollar.as_char() != '$'
+        || !matches!(operator.as_char(), '*' | '+')
+        || (operator.as_char() == '+' && values.is_empty())
+    {
         return None;
     }
     let mut output = proc_macro2::TokenStream::new();
@@ -522,32 +543,136 @@ fn match_arm(arm: &MacroArm, input: &proc_macro2::TokenStream) -> Option<proc_ma
     None
 }
 
-impl Resolver<'_> {
-    fn maud_macro(&self, path: &syn::Path) -> bool {
-        let names: Vec<_> = path
-            .segments
-            .iter()
-            .map(|segment| segment.ident.unraw().to_string())
-            .collect();
-        let external_root = |name: &str, absolute: bool| {
-            self.supported_maud_aliases.contains(name)
-                && (absolute || self.lookup(name, Namespace::Type).is_none())
-        };
-        match names.as_slice() {
-            [root, name] if name == "html" => external_root(root, path.leading_colon.is_some()),
-            [name] if path.leading_colon.is_none() => {
-                let Some(binding) = self.lookup(name, Namespace::Macro) else {
-                    return false;
-                };
-                let Some(id) = binding.import else {
-                    return false;
-                };
-                let import = &self.index.imports[id];
-                import.conditions.is_empty()
-                    && matches!(import.path.as_slice(), [root, name] if name == "html" && external_root(root, import.absolute))
-            }
-            _ => false,
+#[derive(Default)]
+struct ConditionalOutput(bool);
+impl<'ast> Visit<'ast> for ConditionalOutput {
+    fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
+        if attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr") {
+            self.0 = true;
         }
+    }
+}
+
+fn token_count(tokens: proc_macro2::TokenStream, maximum: usize) -> Option<usize> {
+    let mut pending = vec![tokens.into_iter()];
+    let mut count = 0_usize;
+    while let Some(tokens) = pending.last_mut() {
+        if let Some(token) = tokens.next() {
+            count = count.checked_add(1)?;
+            if count > maximum {
+                return None;
+            }
+            if let proc_macro2::TokenTree::Group(group) = token {
+                pending.push(group.stream().into_iter());
+            }
+        } else {
+            pending.pop();
+        }
+    }
+    Some(count)
+}
+
+impl Resolver<'_> {
+    fn visible_locals(&self) -> BTreeSet<String> {
+        let mut result = BTreeSet::new();
+        let mut scope = Some(self.scope);
+        while let Some(id) = scope {
+            for (name, namespace) in self.index.scopes[id].bindings.keys() {
+                if self.lookup(name, *namespace).is_some_and(|binding| {
+                    matches!(binding.kind, BindingKind::Local | BindingKind::Generic)
+                }) {
+                    result.insert(name.clone());
+                }
+            }
+            scope = self.index.scopes[id].parent;
+        }
+        result
+    }
+    fn hygiene_supported(&self, arm: &MacroArm) -> bool {
+        use proc_macro2::TokenTree;
+        let locals: BTreeSet<_> = arm
+            .definition_locals
+            .union(&self.visible_locals())
+            .cloned()
+            .collect();
+        let mut pending = vec![arm.body.clone().into_iter()];
+        while let Some(tokens) = pending.last_mut() {
+            match tokens.next() {
+                Some(TokenTree::Punct(p)) if p.as_char() == '$' => match tokens.next() {
+                    Some(TokenTree::Ident(name)) if name == "crate" => return false,
+                    Some(TokenTree::Group(group)) => pending.push(group.stream().into_iter()),
+                    _ => {}
+                },
+                Some(TokenTree::Punct(p)) if p.as_char() == '\'' => {
+                    if let Some(TokenTree::Ident(name)) = tokens.next()
+                        && name != "static"
+                        && name != "_"
+                    {
+                        return false;
+                    }
+                }
+                Some(TokenTree::Ident(name)) if locals.contains(&name.unraw().to_string()) => {
+                    return false;
+                }
+                Some(TokenTree::Group(group)) => pending.push(group.stream().into_iter()),
+                Some(_) => {}
+                None => {
+                    pending.pop();
+                }
+            }
+        }
+        true
+    }
+    fn macro_environment_closed(&self) -> bool {
+        if self.macro_import_unknown {
+            return false;
+        }
+        let mut scope = Some(self.scope);
+        while let Some(id) = scope {
+            if self
+                .index
+                .imports
+                .iter()
+                .any(|import| import.scope == id && import.glob)
+            {
+                return false;
+            }
+            scope = self.index.scopes[id].parent;
+        }
+        true
+    }
+    fn expand_arm(&mut self, arm: &MacroArm, mac: &syn::Macro) -> Option<proc_macro2::TokenStream> {
+        if !self.hygiene_supported(arm) {
+            self.expansion_failure =
+                Some("mixed-site local/generic or $crate hygiene requires compiler resolution");
+            return None;
+        }
+        let remaining = self.limits.max_tokens.saturating_sub(self.emitted_tokens);
+        let Some(body) = token_count(arm.body.clone(), remaining) else {
+            self.expansion_failure = Some("macro token budget preflight exhausted");
+            return None;
+        };
+        let Some(input) = token_count(mac.tokens.clone(), self.limits.max_tokens) else {
+            self.expansion_failure = Some("macro input token budget exhausted");
+            return None;
+        };
+        // Bound the supported transcribers before allocation: a body token may
+        // copy at most the entire input once. This intentionally conservative
+        // preflight keeps even discarded/repeated captures within memory bounds.
+        if body
+            .checked_mul(input.saturating_add(1))
+            .is_none_or(|bound| bound > remaining)
+        {
+            self.expansion_failure = Some("macro token budget preflight exhausted");
+            return None;
+        }
+        let expanded = match_arm(arm, &mac.tokens)?;
+        let Some(emitted) = token_count(expanded.clone(), remaining) else {
+            self.expansion_failure = Some("macro emitted token budget exhausted");
+            return None;
+        };
+        self.emitted_tokens += emitted;
+        Some(expanded)
     }
     fn attribute_meta(&mut self, meta: &syn::Meta) {
         let path = meta.path();
@@ -583,9 +708,10 @@ impl Resolver<'_> {
                                 | "Ord"
                                 | "PartialOrd"
                                 | "Hash"
-                        ) && self
-                            .lookup(&ident.unraw().to_string(), Namespace::Macro)
-                            .is_none()
+                        ) && self.macro_environment_closed()
+                            && self
+                                .lookup(&ident.unraw().to_string(), Namespace::Macro)
+                                .is_none()
                     });
                     if !builtin {
                         self.path(&path, Namespace::Macro, EvidenceKind::Macro);
@@ -651,6 +777,12 @@ impl Resolver<'_> {
         ));
     }
     fn macro_result(&mut self, mac: &syn::Macro, resolved: bool, reason: &str) {
+        if !resolved {
+            self.unresolved_macros += 1;
+            // Opaque expansions can introduce macro bindings affecting later
+            // invocations. Do not assume subsequent unbound names are builtins.
+            self.macro_import_unknown = true;
+        }
         let start = mac.path.span().start();
         let name = mac
             .path
@@ -669,27 +801,45 @@ impl Resolver<'_> {
         });
     }
     fn expanded(&mut self, tokens: proc_macro2::TokenStream, mac: &syn::Macro) -> bool {
-        if self.expansion_depth >= 32 {
+        let failures_before = self.unresolved_macros;
+        if self.expansion_depth >= self.limits.max_depth {
+            self.expansion_failure = Some("macro depth budget exhausted");
             return false;
         }
         let conditions = self.conditions(mac.path.span());
         let old_conditions = std::mem::replace(&mut self.expansion_conditions, conditions);
         self.expansion_depth += 1;
         let resolved = if let Ok(expr) = syn::parse2::<syn::Expr>(tokens.clone()) {
-            self.visit_expr(&expr);
-            true
-        } else if let Ok(file) = syn::parse2::<syn::File>(tokens) {
-            self.items(&file.items);
-            for item in &file.items {
-                self.visit_item(item);
+            let mut conditional = ConditionalOutput::default();
+            conditional.visit_expr(&expr);
+            if conditional.0 {
+                self.expansion_failure =
+                    Some("generated cfg attributes require compiler configuration resolution");
+                false
+            } else {
+                self.visit_expr(&expr);
+                true
             }
-            true
+        } else if let Ok(file) = syn::parse2::<syn::File>(tokens) {
+            let mut conditional = ConditionalOutput::default();
+            conditional.visit_file(&file);
+            if conditional.0 {
+                self.expansion_failure =
+                    Some("generated cfg attributes require compiler configuration resolution");
+                false
+            } else {
+                self.items(&file.items);
+                for item in &file.items {
+                    self.visit_item(item);
+                }
+                true
+            }
         } else {
             false
         };
         self.expansion_depth -= 1;
         self.expansion_conditions = old_conditions;
-        resolved
+        resolved && self.unresolved_macros == failures_before
     }
     fn local_macro(&self, name: &str) -> Option<Vec<MacroArm>> {
         let binding = self.lookup(name, Namespace::Macro)?;
@@ -1215,7 +1365,11 @@ impl<'ast> Visit<'ast> for Resolver<'_> {
                 }
             },
             syn::Item::Use(item) => self.observe_use(item),
-            syn::Item::ExternCrate(_) => {}
+            syn::Item::ExternCrate(item) => {
+                for attr in &item.attrs {
+                    self.visit_attribute(attr);
+                }
+            }
             syn::Item::Macro(item) => self.visit_item_macro(item),
             _ => {
                 let old = self.push(false);
@@ -1418,29 +1572,26 @@ impl<'ast> Visit<'ast> for Resolver<'_> {
             return;
         }
         self.path(&mac.path, Namespace::Macro, EvidenceKind::Macro);
-        if self.maud_macro(&mac.path) {
-            match super::super::maud::expressions(mac.tokens.clone()) {
-                Ok(expressions) => {
-                    for expression in expressions {
-                        self.visit_expr(&expression);
-                    }
-                    self.macro_result(
-                        mac,
-                        false,
-                        "Maud 0.27 Rust splices inspected; generated output remains unexpanded",
-                    );
-                }
-                Err(_) => self.macro_result(mac, false, "unsupported Maud 0.27 markup syntax"),
-            }
+        if self.expansions >= self.limits.max_expansions {
+            self.macro_result(mac, false, "macro expansion count budget exhausted");
             return;
         }
+        if self.expansion_depth >= self.limits.max_depth {
+            self.macro_result(mac, false, "macro depth budget exhausted");
+            return;
+        }
+        self.expansions += 1;
+        self.expansion_failure = None;
         if mac.path.segments.len() == 1 {
             let name = mac.path.segments[0].ident.unraw().to_string();
             if let Some(arms) = self.local_macro(&name) {
                 for arm in arms {
-                    if let Some(expanded) = match_arm(&arm, &mac.tokens) {
+                    if let Some(expanded) = self.expand_arm(&arm, mac) {
                         let resolved = self.expanded(expanded, mac);
-                        self.macro_result(mac, resolved, "local macro arm expansion");
+                        let reason = self
+                            .expansion_failure
+                            .unwrap_or("local macro arm expansion");
+                        self.macro_result(mac, resolved, reason);
                         return;
                     }
                     // A nontrivial earlier matcher may match first. Never skip it
@@ -1449,10 +1600,18 @@ impl<'ast> Visit<'ast> for Resolver<'_> {
                         break;
                     }
                 }
-                self.macro_result(mac, false, "unsupported local matcher or hygiene");
+                self.macro_result(
+                    mac,
+                    false,
+                    self.expansion_failure
+                        .unwrap_or("unsupported local matcher or hygiene"),
+                );
                 return;
             }
-            if self.lookup(&name, Namespace::Macro).is_none() && self.builtin_macro(mac, &name) {
+            if self.lookup(&name, Namespace::Macro).is_none()
+                && self.macro_environment_closed()
+                && self.builtin_macro(mac, &name)
+            {
                 self.macro_result(mac, true, "compiler builtin input semantics");
                 return;
             }
@@ -1463,8 +1622,22 @@ impl<'ast> Visit<'ast> for Resolver<'_> {
         if item.mac.path.is_ident("macro_rules") {
             if let Some(ident) = &item.ident {
                 let name = ident.unraw().to_string();
+                if !self.conditions(item.mac.path.span()).is_empty() {
+                    self.macro_import_unknown = true;
+                    self.bind(name, Namespace::Macro, BindingKind::Macro, None);
+                    self.macro_result(
+                        &item.mac,
+                        false,
+                        "conditional local macro definition requires configuration resolution",
+                    );
+                    return;
+                }
                 match macro_arms(item.mac.tokens.clone()) {
-                    Ok(arms) => {
+                    Ok(mut arms) => {
+                        let locals = self.visible_locals();
+                        for arm in &mut arms {
+                            arm.definition_locals.clone_from(&locals);
+                        }
                         self.macros.insert((self.scope, name), arms);
                     }
                     Err(error) => {
@@ -1495,6 +1668,9 @@ impl<'ast> Visit<'ast> for Resolver<'_> {
         }
     }
     fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
+        if attr.path().is_ident("macro_use") || attr.path().is_ident("no_implicit_prelude") {
+            self.macro_import_unknown = true;
+        }
         if !self.enabled(attr.span()) {
             return;
         }
@@ -1577,41 +1753,84 @@ mod tests {
         ));
     }
     #[test]
-    fn maud_splices_require_explicit_identity_and_unshadowed_macro_binding() {
-        let aliases = BTreeSet::from(["markup".to_owned()]);
+    fn general_expansion_budgets_are_cumulative_and_report_causes() {
+        use super::super::super::{MacroExpansionLimits, source::inspect_parsed_with_limits};
+        let source = "macro_rules! m { () => { used::run() } } fn f() { m!(); m!(); }";
+        let limits = MacroExpansionLimits {
+            max_depth: 8,
+            max_tokens: 1000,
+            max_expansions: 1,
+        };
+        let evidence = inspect_parsed_with_limits(source, true, None, None, &limits);
+        assert!(evidence.names.contains("used"));
+        assert!(
+            evidence
+                .syntax
+                .unwrap()
+                .macro_coverage
+                .iter()
+                .any(|coverage| !coverage.resolved && coverage.reason.contains("count budget"))
+        );
+        let limits = MacroExpansionLimits {
+            max_depth: 8,
+            max_tokens: 8,
+            max_expansions: 100,
+        };
+        let evidence = inspect_parsed_with_limits(source, true, None, None, &limits);
+        assert!(
+            evidence
+                .syntax
+                .unwrap()
+                .macro_coverage
+                .iter()
+                .any(|coverage| !coverage.resolved && coverage.reason.contains("token budget"))
+        );
+        let source = "macro_rules! m { () => { m!() } } fn f() { m!(); }";
+        let limits = MacroExpansionLimits {
+            max_depth: 2,
+            max_tokens: 1000,
+            max_expansions: 100,
+        };
+        let evidence = inspect_parsed_with_limits(source, true, None, None, &limits);
+        assert!(
+            evidence
+                .syntax
+                .unwrap()
+                .macro_coverage
+                .iter()
+                .any(|coverage| !coverage.resolved && coverage.reason.contains("depth budget"))
+        );
+    }
+    #[test]
+    fn mixed_site_hygiene_does_not_resolve_definition_locals_at_call_site() {
         for source in [
-            "use markup::html; fn f() { html! { input value={ (whoami::realname()) }; } }",
-            "use markup::html as render; fn f() { render! { (whoami::realname()) } }",
-            "fn f() { markup::html! { (whoami::realname()) } }",
+            "fn f() { let x = 0; macro_rules! m { () => { x } } { let x = 1; m!(); } }",
+            "macro_rules! m { () => { dep::run() } } fn f<dep>() { m!(); }",
+            "macro_rules! m { () => { $crate::dep::run() } } fn f() { m!(); }",
+            "macro_rules! m { () => { #[cfg(any())] fn generated() { hidden::run(); } } } m!();",
+            "use unknown::*; fn f() { stringify!(hidden::run()); }",
         ] {
-            let evidence = super::super::super::source::inspect_parsed_with_macros(
-                source, true, None, None, &aliases,
-            );
-            assert!(
-                evidence.names.contains("whoami"),
-                "{source}: {:?}",
-                evidence.names
-            );
-            assert!(!evidence.uncertain.is_empty());
+            let evidence = super::super::super::source::inspect_with(source, true, None);
+            assert!(!evidence.uncertain.is_empty(), "{source}");
+            assert!(!evidence.names.contains("hidden"));
         }
-        for source in [
-            "use unrelated::html; fn f() { html! { (whoami::realname()) } }",
-            "fn f() { html! { (whoami::realname()) } }",
-            "use markup::html; macro_rules! html { ($value:tt) => {} } fn f() { html! { (whoami::realname()) } }",
-            "mod markup {} fn f() { markup::html! { (whoami::realname()) } }",
-            "use unrelated as markup; fn f() { markup::html! { (whoami::realname()) } }",
-        ] {
-            let evidence = super::super::super::source::inspect_parsed_with_macros(
-                source, true, None, None, &aliases,
-            );
-            assert!(!evidence.names.contains("whoami"), "{source}");
-        }
+    }
+    #[test]
+    fn unknown_macro_input_is_not_a_package_specific_language() {
         let evidence = super::super::super::source::inspect_with(
-            "use markup::html; fn f() { html! { (whoami::realname()) } }",
+            "use arbitrary::html; fn f() { html! { input value={ (hidden::run()) }; } }",
             true,
             None,
         );
-        assert!(!evidence.names.contains("whoami"));
+        assert!(!evidence.names.contains("hidden"));
+        assert!(!evidence.uncertain.is_empty());
+        let evidence = super::super::super::source::inspect_with(
+            "fn f() { arbitrary! { crate = \"hidden\" } }",
+            true,
+            None,
+        );
+        assert!(!evidence.names.contains("hidden"));
+        assert!(!evidence.uncertain.is_empty());
     }
     #[test]
     fn documented_items_do_not_disappear() {

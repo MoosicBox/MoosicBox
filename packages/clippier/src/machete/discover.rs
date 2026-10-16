@@ -29,7 +29,7 @@ struct Inventory {
     conditions: super::conditions::ConditionQueries,
     source_evidence: BTreeMap<PathBuf, std::rc::Rc<source::Evidence>>,
     macro_coverage: BTreeSet<super::MacroExpansionCoverage>,
-    supported_maud_aliases: BTreeSet<String>,
+    macro_expansion: super::MacroExpansionLimits,
     observations: Vec<(PathBuf, DependencyKind, super::resolution::Observation)>,
     observation_targets: BTreeMap<usize, (String, Option<String>)>,
 }
@@ -424,6 +424,9 @@ fn effective(layers: &[(&PathBuf, &MacheteConfig)], options: &MacheteOptions) ->
     let mut out = MacheteConfig::default();
     for (base, config) in layers {
         out.profiles.extend(config.profiles.clone());
+        if config.macro_expansion.is_some() {
+            out.macro_expansion.clone_from(&config.macro_expansion);
+        }
         #[cfg(feature = "machete-verify")]
         if config.verification.is_some() {
             out.verification.clone_from(&config.verification);
@@ -956,12 +959,12 @@ fn add_source(
     let evidence = if let Some(evidence) = inventory.source_evidence.get(&path) {
         std::rc::Rc::clone(evidence)
     } else {
-        let evidence = std::rc::Rc::new(source::inspect_parsed_with_macros(
+        let evidence = std::rc::Rc::new(source::inspect_parsed_with_limits(
             source_text,
             inventory.precision,
             inventory.profile.as_ref(),
             graph.parsed(&path),
-            &inventory.supported_maud_aliases,
+            &inventory.macro_expansion,
         ));
         inventory
             .source_evidence
@@ -1483,61 +1486,7 @@ fn capture(
             }
             inventory.profile = Some(profile);
         }
-        inventory.supported_maud_aliases.clear();
-        for (_, _, table) in sections(doc) {
-            for (alias, specification) in table.iter() {
-                let owner = if specification.get("workspace").and_then(Item::as_bool) == Some(true)
-                {
-                    owner_doc
-                        .get("workspace")
-                        .and_then(|workspace| workspace.get("dependencies"))
-                        .and_then(|dependencies| dependencies.get(alias))
-                } else {
-                    Some(specification)
-                };
-                if let Some(owner) = owner {
-                    let package = owner.get("package").and_then(Item::as_str).unwrap_or(alias);
-                    let version = owner
-                        .as_str()
-                        .or_else(|| owner.get("version").and_then(Item::as_str));
-                    if package == "maud"
-                        && version.is_some_and(|version| {
-                            let version = version.trim().trim_start_matches(['^', '=']);
-                            version == "0.27"
-                                || version.strip_prefix("0.27.").is_some_and(|patch| {
-                                    !patch.is_empty()
-                                        && patch.chars().all(|character| character.is_ascii_digit())
-                                })
-                        })
-                        && owner.get("path").is_none()
-                        && owner.get("git").is_none()
-                        && owner.get("registry").is_none()
-                        && owner_doc.get("replace").is_none()
-                        && root_doc.get("replace").is_none()
-                        && ![&owner_doc, &root_doc].iter().any(|document| {
-                            document
-                                .get("patch")
-                                .and_then(Item::as_table_like)
-                                .is_some_and(|registries| {
-                                    registries.iter().any(|(_, patches)| {
-                                        patches.as_table_like().is_some_and(|patches| {
-                                            patches.iter().any(|(key, patch)| {
-                                                key == "maud"
-                                                    || patch.get("package").and_then(Item::as_str)
-                                                        == Some("maud")
-                                            })
-                                        })
-                                    })
-                                })
-                        })
-                    {
-                        inventory
-                            .supported_maud_aliases
-                            .insert(alias.replace('-', "_"));
-                    }
-                }
-            }
-        }
+        inventory.macro_expansion = config.macro_expansion.clone().unwrap_or_default();
         inventory.observations.clear();
         inventory.observation_targets.clear();
         inventory.source_evidence.clear();
@@ -1675,12 +1624,6 @@ fn capture(
                             });
                     }
                 }
-                let used_derives = (key == "serde"
-                    && ["Serialize", "Deserialize"].iter().any(|derive| {
-                        evidence.normal.contains(*derive) || evidence.dev.contains(*derive)
-                    }))
-                    || (key == "thiserror"
-                        && (evidence.normal.contains("Error") || evidence.dev.contains("Error")));
                 let feature_used = activated.as_ref().map_or_else(
                     || feature_reference(doc, key),
                     |(_, deps)| deps.contains(key),
@@ -1691,7 +1634,6 @@ fn capture(
                     || dev_contribution
                     || implicit_reference(key, doc)
                     || rule_excluded
-                    || used_derives
                     || match kind {
                         DependencyKind::Dev if options.precision => {
                             evidence.dev.iter().any(|observed| observed == &name)

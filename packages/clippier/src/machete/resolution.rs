@@ -189,32 +189,36 @@ pub(super) fn resolve_parsed(
     BTreeSet<String>,
     Option<syntax::SyntaxIndex>,
 ) {
-    resolve_parsed_with_macros(
+    resolve_parsed_with_limits(
         text,
         tokens,
         positions,
         conditions,
         precision,
         parsed,
-        &BTreeSet::new(),
+        &super::MacroExpansionLimits::default(),
     )
 }
 
-pub(super) fn resolve_parsed_with_macros(
+pub(super) fn resolve_parsed_with_limits(
     text: &str,
     tokens: &[String],
     positions: &[usize],
     conditions: &[Vec<String>],
     precision: bool,
     parsed: Option<&syn::File>,
-    supported_maud_aliases: &BTreeSet<String>,
+    limits: &super::MacroExpansionLimits,
 ) -> (
     Vec<Observation>,
     BTreeSet<String>,
     Option<syntax::SyntaxIndex>,
 ) {
     if precision {
-        let analyzed = if supported_maud_aliases.is_empty() {
+        let defaults = super::MacroExpansionLimits::default();
+        let analyzed = if limits.max_depth == defaults.max_depth
+            && limits.max_tokens == defaults.max_tokens
+            && limits.max_expansions == defaults.max_expansions
+        {
             parsed.map_or_else(
                 || syntax::analyze(text, positions, conditions),
                 |file| Ok(syntax::analyze_parsed(text, file, positions, conditions)),
@@ -223,22 +227,14 @@ pub(super) fn resolve_parsed_with_macros(
             parsed.map_or_else(
                 || {
                     syn::parse_file(text).map(|file| {
-                        syntax::analyze_parsed_with_macros(
-                            text,
-                            &file,
-                            positions,
-                            conditions,
-                            supported_maud_aliases,
+                        syntax::analyze_parsed_with_limits(
+                            text, &file, positions, conditions, limits,
                         )
                     })
                 },
                 |file| {
-                    Ok(syntax::analyze_parsed_with_macros(
-                        text,
-                        file,
-                        positions,
-                        conditions,
-                        supported_maud_aliases,
+                    Ok(syntax::analyze_parsed_with_limits(
+                        text, file, positions, conditions, limits,
                     ))
                 },
             )

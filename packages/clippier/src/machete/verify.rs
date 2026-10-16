@@ -80,6 +80,14 @@ pub struct VerificationOptions {
     pub timeout_ms: u64,
     /// Retained bytes per output stream; excess bytes are drained and discarded.
     pub max_output_bytes: usize,
+    /// Optional per-process virtual-memory ceiling in bytes (Linux only).
+    /// Applied before Cargo starts and inherited by compiler/build-script children.
+    pub max_memory_bytes: Option<u64>,
+    /// Optional compiler recursion limit injected into compilation units (nightly).
+    /// Conflicting source attributes are compiler errors, not silently rewritten.
+    pub macro_recursion_limit: Option<usize>,
+    /// Bounded input provenance for compiler expansion captures.
+    pub expansion_limits: MacroExpansionLimits,
 }
 impl Default for VerificationOptions {
     fn default() -> Self {
@@ -93,6 +101,9 @@ impl Default for VerificationOptions {
             individual: false,
             timeout_ms: 120_000,
             max_output_bytes: 64 * 1024,
+            max_memory_bytes: None,
+            macro_recursion_limit: None,
+            expansion_limits: MacroExpansionLimits::default(),
         }
     }
 }
@@ -456,6 +467,15 @@ fn validate_copied_evidence(
 }
 
 fn validate_options(options: &VerificationOptions) -> Result<(), BoxError> {
+    options.expansion_limits.validate()?;
+    if options.macro_recursion_limit == Some(0) {
+        return Err("macro_recursion_limit must be positive when configured".into());
+    }
+    if let Some(bytes) = options.max_memory_bytes
+        && (!cfg!(target_os = "linux") || bytes < 1024)
+    {
+        return Err("max_memory_bytes requires Linux and at least 1024 bytes".into());
+    }
     if !options.allow_execution {
         return Err("compiler verification requires explicit allow_execution (build scripts/proc macros may execute)".into());
     }
@@ -526,6 +546,107 @@ fn validate_options(options: &VerificationOptions) -> Result<(), BoxError> {
         }
     }
     Ok(())
+}
+
+/// Limits for general compiler expansion transport and copied-file provenance.
+/// These bound capture I/O, not arbitrary compiler/proc-macro memory allocation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MacroExpansionLimits {
+    /// Maximum bytes in any copied input file.
+    pub max_input_file_bytes: usize,
+    /// Maximum bytes across copied input files.
+    pub max_input_bytes: usize,
+    /// Maximum copied files and maximum total enumerated directory entries.
+    pub max_input_files: usize,
+    /// Maximum directory nesting below the selected root.
+    pub max_directory_depth: usize,
+}
+
+impl Default for MacroExpansionLimits {
+    fn default() -> Self {
+        Self {
+            max_input_file_bytes: 16 * 1024 * 1024,
+            max_input_bytes: 64 * 1024 * 1024,
+            max_input_files: 100_000,
+            max_directory_depth: 128,
+        }
+    }
+}
+
+impl MacroExpansionLimits {
+    fn validate(&self) -> Result<(), BoxError> {
+        if self.max_input_file_bytes == 0
+            || self.max_input_bytes == 0
+            || self.max_input_files == 0
+            || self.max_directory_depth == 0
+            || self.max_input_file_bytes > self.max_input_bytes
+            || self.max_input_bytes > 1024 * 1024 * 1024
+            || self.max_input_files > 1_000_000
+            || self.max_directory_depth > 256
+        {
+            return Err("invalid expansion limits: positive file/total/count/depth values required (total <= 1 GiB, files <= 1000000, depth <= 256)".into());
+        }
+        Ok(())
+    }
+}
+
+/// Explicit unit expansion, retaining selected target ownership separately from text.
+/// Expanded text is not a hygiene/name-resolution certificate.
+#[derive(Debug, Clone, Serialize)]
+pub struct UnitExpansionReport {
+    /// Root-relative owner selected before execution.
+    pub owner_manifest: PathBuf,
+    /// Exact selected unit role/name.
+    pub target: super::generated::GeneratedTargetRole,
+    /// Applied input capture bounds; timeout/output limits are in execution policy.
+    pub limits: MacroExpansionLimits,
+    /// Actual compiler command, output and declared-file provenance.
+    pub expansion: ExpansionReport,
+}
+
+/// Expand one explicitly selected unit using installed compiler capabilities.
+///
+/// Executes actual build scripts and proc macros only with explicit consent.
+/// Library, binary, test, example and bench selectors use one general pipeline;
+/// no dependency-specific token parser is involved. Stable rejection of the
+/// nightly expansion flag is returned honestly as unavailable output. Every call
+/// starts fresh; Cargo fingerprints and file snapshots do not establish external
+/// input closure and are never treated as a reusable semantic cache certificate.
+///
+/// # Errors
+/// * Invalid policy, target, ownership or limits; unsafe or changing inputs/tools.
+/// * Filesystem/provenance bounds. Compiler failure is represented in the report.
+pub fn expand_machete_unit(
+    root: &Path,
+    options: &CompilerDependencyOptions,
+    limits: &MacroExpansionLimits,
+) -> Result<UnitExpansionReport, BoxError> {
+    limits.validate()?;
+    let (policy, profile, mut args) = compiler_dependency_command(options)?;
+    args.retain(|arg| arg != "--message-format=json");
+    let last = args.last_mut().ok_or("missing compiler argument")?;
+    *last = "-Zunpretty=expanded".into();
+    let root = root.canonicalize()?;
+    let owner: toml::Value =
+        toml::from_str(&fs::read_to_string(root.join(&options.owner_manifest))?)?;
+    if owner
+        .get("package")
+        .and_then(|value| value.get("name"))
+        .and_then(toml::Value::as_str)
+        != Some(options.package.as_str())
+    {
+        return Err(
+            "expansion owner manifest does not declare the selected exact package name".into(),
+        );
+    }
+    let expansion = execute_expansion(&root, profile, policy, &args, limits)?;
+    Ok(UnitExpansionReport {
+        owner_manifest: options.owner_manifest.clone(),
+        target: options.target.clone(),
+        limits: limits.clone(),
+        expansion,
+    })
 }
 
 /// Explicit selected-toolchain expansion request. No automatic nightly selection.
@@ -606,25 +727,39 @@ pub fn expand_machete_project(
     if matches!(profile.operation, VerificationOperation::TestNoRun) {
         return Err("library expansion does not support test-no-run profiles".into());
     }
-    let root = root.canonicalize()?;
-    let isolation = tempfile::tempdir()?;
-    let project = isolation.path().join("project");
-    copy_project(&root, &project, &root)?;
-    let mut inputs = Vec::new();
-    fingerprint_copy(&project, &project, &mut inputs, &mut 0)?;
-    // Validate generation-time provenance against the source before executing.
-    for input in &inputs {
-        if fs::read(root.join(&input.path))? != input.bytes {
-            return Err("project changed during expansion capture".into());
-        }
-    }
-    let cargo_identity = bounded_identity(&policy.cargo_path)?;
-    let rustc_identity = bounded_identity(&policy.rustc_path)?;
     let mut args = arguments(&profile);
     args[0] = "rustc".into();
     args.extend(["--lib".into(), "--".into(), "-Zunpretty=expanded".into()]);
-    let command = execute(&project, isolation.path(), &args, &policy)?;
-    validate_capture_inputs(&root, &inputs)?;
+    execute_expansion(
+        root,
+        profile,
+        policy,
+        &args,
+        &options.verification.expansion_limits,
+    )
+}
+
+fn execute_expansion(
+    root: &Path,
+    profile: VerificationProfile,
+    policy: VerificationOptions,
+    args: &[String],
+    limits: &MacroExpansionLimits,
+) -> Result<ExpansionReport, BoxError> {
+    let root = root.canonicalize()?;
+    // Validate bounded inventory before copying or running a producer.
+    let mut inputs = Vec::new();
+    fingerprint_with_limits(&root, &root, &mut inputs, &mut 0, limits)?;
+    let isolation = tempfile::tempdir()?;
+    let project = isolation.path().join("project");
+    copy_project(&root, &project, &root)?;
+    validate_capture_inputs_with_limits(&project, &inputs, limits)?;
+    validate_capture_inputs_with_limits(&root, &inputs, limits)?;
+    let cargo_identity = bounded_identity(&policy.cargo_path)?;
+    let rustc_identity = bounded_identity(&policy.rustc_path)?;
+    let command = execute(&project, isolation.path(), args, &policy)?;
+    validate_capture_inputs_with_limits(&root, &inputs, limits)?;
+    validate_capture_inputs_with_limits(&project, &inputs, limits)?;
     if bounded_identity(&policy.cargo_path)? != cargo_identity
         || bounded_identity(&policy.rustc_path)? != rustc_identity
     {
@@ -639,7 +774,7 @@ pub fn expand_machete_project(
     } else {
         None
     };
-    let mut diagnostics = vec!["Expansion is compiler-specific positive evidence for one library/profile only. Generation snapshots cover copied files, not undeclared environment/system inputs. Temporary copies are not a security sandbox.".into()];
+    let mut diagnostics = vec!["Expansion is compiler-specific positive text evidence for one selected unit/profile only, not hygiene-preserving name resolution. Generation snapshots cover copied files, not undeclared environment/system inputs. No persistent cache reuse is authorized. Temporary copies are not a security sandbox.".into()];
     if expanded_rust.is_none() {
         diagnostics.push("Expansion unavailable: explicitly select an already installed nightly-capable Cargo/rustc pair and a locally available offline dependency set; stable rustc does not support -Zunpretty=expanded. No toolchain was selected, installed or bootstrapped automatically. Check command status/output; raise the bounded output limit for truncated output.".into());
     }
@@ -707,6 +842,350 @@ pub struct CompilerDependencyReport {
     pub units: Vec<CompilerUnitObservation>,
     /// Explicit protocol, configuration and semantic limitations.
     pub diagnostics: Vec<String>,
+}
+
+/// One actual compiler-supplied extern and its resolved artifact/package identity.
+#[derive(Debug, Clone, Serialize)]
+pub struct CompilerExternUsage {
+    /// Exact alias passed to rustc, not an inferred package spelling.
+    pub alias: String,
+    /// Cargo package identity associated with the supplied artifact.
+    pub package_id: String,
+    /// Supplied artifact path within the disposable target directory.
+    pub artifact: PathBuf,
+    /// SHA-256 of the exact supplied artifact bytes.
+    pub artifact_identity: String,
+    /// Compiler-owned exhaustive unused-extern protocol classified this alias used.
+    pub used: bool,
+}
+
+/// Unit-scoped semantic extern facts, never global dependency-removal permission.
+#[derive(Debug, Clone, Serialize)]
+pub struct CompilerResolvedReport {
+    /// Exact requested unit and execution policy.
+    pub options: CompilerDependencyOptions,
+    /// Selected Cargo executable identity.
+    pub cargo_identity: String,
+    /// Selected compiler executable identity.
+    pub rustc_identity: String,
+    /// Copied project inputs; external input closure is not asserted.
+    pub inputs: Vec<super::generated::InputFingerprint>,
+    /// Actual bounded execution result.
+    pub command: VerificationCommandReport,
+    /// Present only when the complete selected-unit protocol was accepted.
+    pub unit: Option<CompilerUnitObservation>,
+    /// Exact extern inventory classified by an explicit structured compiler event.
+    pub externs: Vec<CompilerExternUsage>,
+    /// Capture limitations or protocol rejection explanations.
+    pub diagnostics: Vec<String>,
+}
+
+/// Capture compiler-resolved extern usage for one explicitly selected unit.
+///
+/// Requires an installed compiler supporting structured `unused-externs` JSON.
+/// An explicit event, even with an empty unused array, is joined to the captured
+/// rustc extern inventory. Missing events never imply usage. Actual macro/build
+/// execution requires consent. Each call executes fresh; no output-cache/input
+/// closure or global removability claim is made.
+///
+/// # Errors
+/// * Invalid policy, unsafe paths, changed inputs/tools or provenance bounds.
+/// * Filesystem/wrapper errors. Unsupported compiler protocol yields no facts.
+#[cfg(unix)]
+pub fn capture_resolved_dependencies(
+    root: &Path,
+    options: &CompilerDependencyOptions,
+) -> Result<CompilerResolvedReport, BoxError> {
+    use std::os::unix::fs::PermissionsExt;
+    let (policy, profile, mut args) = compiler_dependency_command(options)?;
+    let flag = args.pop().ok_or("missing compiler lint argument")?;
+    args.extend([
+        "-Zunstable-options".into(),
+        "--json=unused-externs".into(),
+        flag,
+    ]);
+    let root = root.canonicalize()?;
+    let isolation = tempfile::tempdir()?;
+    let project = isolation.path().join("project");
+    copy_project(&root, &project, &root)?;
+    let mut inputs = Vec::new();
+    fingerprint_copy(&project, &project, &mut inputs, &mut 0)?;
+    validate_capture_inputs(&root, &inputs)?;
+    let invocations = isolation.path().join("invocations");
+    fs::create_dir(&invocations)?;
+    let wrapper = isolation.path().join("capture-rustc");
+    fs::write(
+        &wrapper,
+        "#!/bin/sh\nset -eu\numask 077\n{ printf '%s\\000' \"${CARGO_MANIFEST_DIR-}\" \"${CARGO_PKG_NAME-}\"; printf '%s\\000' \"$@\"; } > \"$CLIPPIER_CAPTURE_DIR/$$.args\"\nexec \"$@\"\n",
+    )?;
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700))?;
+    let cargo_identity = bounded_identity(&policy.cargo_path)?;
+    let rustc_identity = bounded_identity(&policy.rustc_path)?;
+    let command = execute_wrapped(&project, isolation.path(), &args, &policy, Some(&wrapper))?;
+    validate_capture_inputs(&root, &inputs)?;
+    validate_capture_inputs(&project, &inputs)?;
+    if bounded_identity(&policy.cargo_path)? != cargo_identity
+        || bounded_identity(&policy.rustc_path)? != rustc_identity
+    {
+        return Err("toolchain changed during resolved capture".into());
+    }
+    let mut diagnostics = vec!["Compiler extern usage is scoped to this unit/configuration only; build/feature/link effects and arbitrary external input closure remain separate. No global apply or persistent cache reuse is authorized.".into()];
+    let (unit, externs) = match resolved_capture(&command, &project, &invocations, options) {
+        Ok((unit, externs)) => (Some(unit), externs),
+        Err(reason) => {
+            diagnostics.push(reason);
+            (None, Vec::new())
+        }
+    };
+    let mut options = options.clone();
+    options.profile = profile;
+    Ok(CompilerResolvedReport {
+        options,
+        cargo_identity,
+        rustc_identity,
+        inputs,
+        command,
+        unit,
+        externs,
+        diagnostics,
+    })
+}
+
+/// Capture compiler-resolved extern usage (requires Unix supervision).
+///
+/// # Errors
+/// * Always: this platform does not support the required invocation wrapper.
+#[cfg(not(unix))]
+pub fn capture_resolved_dependencies(
+    _: &Path,
+    _: &CompilerDependencyOptions,
+) -> Result<CompilerResolvedReport, BoxError> {
+    Err("resolved compiler capture requires Unix".into())
+}
+
+fn resolved_capture(
+    command: &VerificationCommandReport,
+    project: &Path,
+    invocations: &Path,
+    options: &CompilerDependencyOptions,
+) -> Result<(CompilerUnitObservation, Vec<CompilerExternUsage>), String> {
+    let mut unit = compiler_dependency_observations(command, project, options)?;
+    let mut unused = None;
+    let mut artifacts: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+    for line in command
+        .stdout
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+    {
+        let event: serde_json::Value =
+            serde_json::from_str(line).map_err(|error| error.to_string())?;
+        if event["reason"] == "compiler-artifact" {
+            let package = event["package_id"]
+                .as_str()
+                .ok_or("artifact package identity missing")?;
+            for filename in event["filenames"]
+                .as_array()
+                .ok_or("artifact filenames missing")?
+            {
+                artifacts
+                    .entry(PathBuf::from(
+                        filename.as_str().ok_or("invalid artifact filename")?,
+                    ))
+                    .or_default()
+                    .insert(package.to_owned());
+            }
+        }
+        let message = &event["message"];
+        if event["reason"] == "compiler-message"
+            && event["package_id"].as_str() == Some(&unit.package_id)
+            && selected_compiler_target(&event["target"], &options.target)
+            && event["target"]["name"].as_str() == Some(&unit.target_name)
+            && event["target"]["src_path"]
+                .as_str()
+                .is_some_and(|path| Path::new(path) == project.join(&unit.source_path))
+            && message["$message_type"] == "unused_extern"
+        {
+            if unused.is_some() || message["lint_level"] != "force-warn" {
+                return Err("duplicate or non-forced structured unused-extern event".into());
+            }
+            let mut names = BTreeSet::new();
+            for name in message["unused_extern_names"]
+                .as_array()
+                .ok_or("unused-extern list missing")?
+            {
+                if !names.insert(
+                    name.as_str()
+                        .ok_or("invalid unused extern name")?
+                        .to_owned(),
+                ) {
+                    return Err("duplicate unused extern name".into());
+                }
+            }
+            unused = Some(names);
+        }
+    }
+    let unused =
+        unused.ok_or("missing explicit exhaustive unused-extern event; no usage facts accepted")?;
+    let inventory = selected_extern_inventory(invocations, project, options, &unit)?;
+    if !unused.iter().all(|name| inventory.contains_key(name)) {
+        return Err("compiler unused names are outside captured extern inventory".into());
+    }
+    unit.unused_externs.clone_from(&unused);
+    let mut externs = Vec::new();
+    for (alias, artifact) in inventory {
+        let packages = artifacts
+            .get(&artifact)
+            .ok_or("extern artifact has no Cargo package identity")?;
+        if packages.len() != 1
+            || !artifact.starts_with(
+                project
+                    .parent()
+                    .ok_or("isolation root missing")?
+                    .join("target"),
+            )
+        {
+            return Err("ambiguous or escaping extern artifact identity".into());
+        }
+        let package_id = packages.first().ok_or("extern package missing")?.clone();
+        let metadata = fs::symlink_metadata(&artifact).map_err(|error| error.to_string())?;
+        if !metadata.is_file()
+            || metadata.file_type().is_symlink()
+            || artifact.canonicalize().map_err(|error| error.to_string())? != artifact
+        {
+            return Err("extern artifact is not a canonical regular file".into());
+        }
+        let artifact_identity = bounded_identity(&artifact).map_err(|error| error.to_string())?;
+        externs.push(CompilerExternUsage {
+            used: !unused.contains(&alias),
+            alias,
+            package_id,
+            artifact,
+            artifact_identity,
+        });
+    }
+    Ok((unit, externs))
+}
+
+fn selected_extern_inventory(
+    directory: &Path,
+    project: &Path,
+    options: &CompilerDependencyOptions,
+    unit: &CompilerUnitObservation,
+) -> Result<BTreeMap<String, PathBuf>, String> {
+    let mut selected = None;
+    let mut total = 0_usize;
+    for (index, entry) in fs::read_dir(directory)
+        .map_err(|error| error.to_string())?
+        .enumerate()
+    {
+        if index >= 10_000 {
+            return Err("compiler invocation count bound exceeded".into());
+        }
+        let path = entry.map_err(|error| error.to_string())?.path();
+        let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            return Err("unsafe invocation capture file".into());
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(&path)
+            .map_err(|error| error.to_string())?
+            .take(1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        total = total.saturating_add(bytes.len());
+        if bytes.len() > 1024 * 1024 || total > 16 * 1024 * 1024 {
+            return Err("compiler invocation byte bound exceeded".into());
+        }
+        let fields = nul_fields(&bytes)?;
+        if fields.len() < 3 {
+            return Err("incomplete invocation capture".into());
+        }
+        if Path::new(&fields[0])
+            != project
+                .join(&options.owner_manifest)
+                .parent()
+                .ok_or("owner parent missing")?
+            || fields[1] != options.package
+        {
+            continue;
+        }
+        if fields[2] != options.verification.rustc_path.to_string_lossy() {
+            return Err("captured compiler executable differs from selected toolchain".into());
+        }
+        let args = &fields[3..];
+        if !args
+            .windows(2)
+            .any(|pair| pair[0] == "--crate-name" && pair[1] == unit.target_name.replace('-', "_"))
+        {
+            continue;
+        }
+        if !args.iter().any(|arg| {
+            Path::new(arg) == unit.source_path || Path::new(arg) == project.join(&unit.source_path)
+        }) {
+            continue;
+        }
+        if selected.is_some() {
+            return Err("multiple selected compiler invocations".into());
+        }
+        let required = [
+            "-Zunstable-options",
+            "--json=unused-externs",
+            "--force-warn=unused-crate-dependencies",
+        ];
+        if !required
+            .iter()
+            .all(|flag| args.iter().any(|arg| arg == flag))
+        {
+            return Err(
+                "selected invocation lacks required compiler semantic protocol flags".into(),
+            );
+        }
+        selected = Some(extern_arguments(args)?);
+    }
+    selected.ok_or_else(|| "no exact selected-unit compiler invocation captured".into())
+}
+
+fn nul_fields(bytes: &[u8]) -> Result<Vec<String>, String> {
+    if bytes.last() != Some(&0) {
+        return Err("unterminated invocation capture".into());
+    }
+    bytes[..bytes.len() - 1]
+        .split(|byte| *byte == 0)
+        .map(|field| {
+            String::from_utf8(field.to_vec()).map_err(|_| "non-UTF8 invocation unsupported".into())
+        })
+        .collect()
+}
+
+fn extern_arguments(args: &[String]) -> Result<BTreeMap<String, PathBuf>, String> {
+    let mut result = BTreeMap::new();
+    let mut index = 0;
+    while index < args.len() {
+        let value = if args[index] == "--extern" {
+            index += 1;
+            Some(args.get(index).ok_or("extern argument missing")?.as_str())
+        } else {
+            args[index].strip_prefix("--extern=")
+        };
+        if let Some(value) = value {
+            let (alias, path) = value
+                .split_once('=')
+                .ok_or("extern artifact path missing")?;
+            if alias.is_empty()
+                || !alias.chars().all(|ch| ch == '_' || ch.is_alphanumeric())
+                || !Path::new(path).is_absolute()
+                || result
+                    .insert(alias.to_owned(), PathBuf::from(path))
+                    .is_some()
+            {
+                return Err(
+                    "unsupported extern modifiers, alias, artifact path or duplicate".into(),
+                );
+            }
+        }
+        index += 1;
+    }
+    Ok(result)
 }
 
 /// Capture actual compiler unused-extern observations after macro expansion.
@@ -1023,10 +1502,18 @@ fn validate_capture_inputs(
     root: &Path,
     expected: &[super::generated::InputFingerprint],
 ) -> Result<(), BoxError> {
+    validate_capture_inputs_with_limits(root, expected, &MacroExpansionLimits::default())
+}
+
+fn validate_capture_inputs_with_limits(
+    root: &Path,
+    expected: &[super::generated::InputFingerprint],
+    limits: &MacroExpansionLimits,
+) -> Result<(), BoxError> {
     // Reapply the copy policy without copying bytes or executing producers.
     // Additions/deletions matter; pruned artifact trees deliberately do not.
     let mut actual = Vec::new();
-    fingerprint_copy(root, root, &mut actual, &mut 0)?;
+    fingerprint_with_limits(root, root, &mut actual, &mut 0, limits)?;
     if actual.len() != expected.len()
         || actual.iter().zip(expected).any(|(actual, expected)| {
             actual.path != expected.path || actual.bytes != expected.bytes
@@ -1069,9 +1556,44 @@ fn fingerprint_copy(
     result: &mut Vec<super::generated::InputFingerprint>,
     total: &mut usize,
 ) -> Result<(), BoxError> {
-    let mut entries = fs::read_dir(directory)?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<Result<Vec<_>, _>>()?;
+    fingerprint_with_limits(
+        root,
+        directory,
+        result,
+        total,
+        &MacroExpansionLimits::default(),
+    )
+}
+
+fn fingerprint_with_limits(
+    root: &Path,
+    directory: &Path,
+    result: &mut Vec<super::generated::InputFingerprint>,
+    total: &mut usize,
+    limits: &MacroExpansionLimits,
+) -> Result<(), BoxError> {
+    fingerprint_directory(root, directory, result, total, limits, &mut 0)
+}
+
+fn fingerprint_directory(
+    root: &Path,
+    directory: &Path,
+    result: &mut Vec<super::generated::InputFingerprint>,
+    total: &mut usize,
+    limits: &MacroExpansionLimits,
+    entries_seen: &mut usize,
+) -> Result<(), BoxError> {
+    if directory.strip_prefix(root)?.components().count() > limits.max_directory_depth {
+        return Err("expansion provenance directory depth limit exceeded".into());
+    }
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        if *entries_seen >= limits.max_input_files {
+            return Err("expansion provenance directory entry count limit exceeded".into());
+        }
+        *entries_seen += 1;
+        entries.push(entry?.path());
+    }
     entries.sort();
     for path in entries {
         let name = path.file_name().ok_or("input filename missing")?;
@@ -1088,21 +1610,26 @@ fn fingerprint_copy(
             );
         }
         if metadata.is_dir() {
-            fingerprint_copy(root, &path, result, total)?;
+            fingerprint_directory(root, &path, result, total, limits, entries_seen)?;
         } else {
             if name == "Cargo.toml" {
                 validate_manifest(&path, root)?;
             }
+            if result.len() >= limits.max_input_files {
+                return Err("expansion provenance input count limit exceeded".into());
+            }
             let size = usize::try_from(metadata.len())?;
-            if size > 16 * 1024 * 1024 || total.saturating_add(size) > 64 * 1024 * 1024 {
-                return Err("expansion provenance exceeds 16 MiB per input or 64 MiB total".into());
+            if size > limits.max_input_file_bytes
+                || total.saturating_add(size) > limits.max_input_bytes
+            {
+                return Err("expansion provenance input byte limit exceeded".into());
             }
             let mut bytes = Vec::new();
             fs::File::open(&path)?
-                .take(16 * 1024 * 1024 + 1)
+                .take(u64::try_from(limits.max_input_file_bytes)?.saturating_add(1))
                 .read_to_end(&mut bytes)?;
-            if bytes.len() > 16 * 1024 * 1024
-                || total.saturating_add(bytes.len()) > 64 * 1024 * 1024
+            if bytes.len() > limits.max_input_file_bytes
+                || total.saturating_add(bytes.len()) > limits.max_input_bytes
             {
                 return Err("expansion provenance grew beyond capture size limits".into());
             }
@@ -1276,7 +1803,23 @@ fn isolated_command(
 ) -> Result<Command, BoxError> {
     use std::os::unix::process::CommandExt;
     let tool_directory = options.rustc_path.parent().ok_or("rustc has no parent")?;
-    let mut command = Command::new(&options.cargo_path);
+    let mut command = options.max_memory_bytes.map_or_else(
+        || Command::new(&options.cargo_path),
+        |bytes| {
+            let mut command = Command::new("/bin/sh");
+            // Numeric positional arguments and exec preserve argument boundaries;
+            // never interpolate caller paths/arguments into shell source.
+            command
+                .args([
+                    "-c",
+                    "ulimit -v \"$1\" || exit 125; shift; exec \"$@\"",
+                    "clippier-memory-limit",
+                ])
+                .arg((bytes / 1024).to_string())
+                .arg(&options.cargo_path);
+            command
+        },
+    );
     command
         .args(args)
         .current_dir(project)
@@ -1295,11 +1838,15 @@ fn isolated_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
+    let mut rustflags = Vec::new();
     if let Some(linker) = &options.linker_path {
-        command.env(
-            "CARGO_ENCODED_RUSTFLAGS",
-            format!("-Clinker={}", linker.display()),
-        );
+        rustflags.push(format!("-Clinker={}", linker.display()));
+    }
+    if let Some(limit) = options.macro_recursion_limit {
+        rustflags.push(format!("-Zcrate-attr=recursion_limit=\"{limit}\""));
+    }
+    if !rustflags.is_empty() {
+        command.env("CARGO_ENCODED_RUSTFLAGS", rustflags.join("\x1f"));
     }
     Ok(command)
 }
@@ -1310,6 +1857,17 @@ fn execute(
     isolation: &Path,
     args: &[String],
     options: &VerificationOptions,
+) -> Result<VerificationCommandReport, BoxError> {
+    execute_wrapped(project, isolation, args, options, None)
+}
+
+#[cfg(unix)]
+fn execute_wrapped(
+    project: &Path,
+    isolation: &Path,
+    args: &[String],
+    options: &VerificationOptions,
+    wrapper: Option<&Path>,
 ) -> Result<VerificationCommandReport, BoxError> {
     reject_ancestor_configuration(project)?;
     let home = isolation.join("home");
@@ -1328,6 +1886,11 @@ fn execute(
         output_truncated: false,
     };
     let mut command = isolated_command(project, isolation, args, options)?;
+    if let Some(wrapper) = wrapper {
+        command
+            .env("RUSTC_WORKSPACE_WRAPPER", wrapper)
+            .env("CLIPPIER_CAPTURE_DIR", isolation.join("invocations"));
+    }
     let deadline = Instant::now()
         .checked_add(Duration::from_millis(options.timeout_ms))
         .ok_or("verification deadline overflows monotonic clock")?;
@@ -1494,6 +2057,122 @@ mod tests {
     }
 
     #[test]
+    fn resolved_protocol_requires_explicit_event_and_exact_artifact_inventory() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        let invocations = root.path().join("invocations");
+        let target_dir = root.path().join("target");
+        fs::create_dir(&project).unwrap();
+        fs::create_dir(&invocations).unwrap();
+        fs::create_dir(&target_dir).unwrap();
+        let dependency = target_dir.join("libdependency.rlib");
+        fs::write(&dependency, "artifact bytes").unwrap();
+        let (mut options, mut command) = compiler_dependency_fixture();
+        options.verification.rustc_path = "/tools/rustc".into();
+        command.stdout = command
+            .stdout
+            .replace("/project", project.to_str().unwrap());
+        // Protocol fixtures add complete Cargo artifact filenames and a structured
+        // empty list: this is a positive exhaustive event, not inferred silence.
+        let mut events: Vec<serde_json::Value> = command
+            .stdout
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        events.remove(0);
+        events[0]["filenames"] = serde_json::json!([]);
+        let target = events[0]["target"].clone();
+        let structured = serde_json::json!({"reason":"compiler-message", "package_id":"consumer-id", "target":target,
+            "message":{"$message_type":"unused_extern", "lint_level":"force-warn", "unused_extern_names":[]}});
+        events.insert(0, structured);
+        events.insert(0, serde_json::json!({"reason":"compiler-artifact", "package_id":"dep-id", "filenames":[dependency], "target":{"name":"dependency","kind":["lib"]}}));
+        command.stdout = events
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let fields = [
+            project.to_string_lossy().into_owned(),
+            "consumer".into(),
+            "/tools/rustc".into(),
+            "--crate-name".into(),
+            "consumer".into(),
+            "src/lib.rs".into(),
+            "-Zunstable-options".into(),
+            "--json=unused-externs".into(),
+            "--force-warn=unused-crate-dependencies".into(),
+            "--extern".into(),
+            format!("dependency={}", dependency.display()),
+        ];
+        let bytes = fields
+            .iter()
+            .flat_map(|field| field.as_bytes().iter().copied().chain(std::iter::once(0)))
+            .collect::<Vec<_>>();
+        fs::write(invocations.join("1.args"), bytes).unwrap();
+        let (_, facts) = resolved_capture(&command, &project, &invocations, &options).unwrap();
+        assert_eq!(facts.len(), 1);
+        assert!(facts[0].used);
+        assert_eq!(facts[0].package_id, "dep-id");
+        assert_eq!(
+            facts[0].artifact_identity,
+            bounded_identity(&dependency).unwrap()
+        );
+        events[1]["message"]["unused_extern_names"] = serde_json::json!(["dependency"]);
+        events[1]["message"]["lint_level"] = serde_json::json!("warn");
+        command.stdout = events
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(resolved_capture(&command, &project, &invocations, &options).is_err());
+        events[1]["message"]["lint_level"] = serde_json::json!("force-warn");
+        command.stdout = events
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !resolved_capture(&command, &project, &invocations, &options)
+                .unwrap()
+                .1[0]
+                .used
+        );
+        events[1]["message"]["unused_extern_names"] = serde_json::json!(["outside_inventory"]);
+        command.stdout = events
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(resolved_capture(&command, &project, &invocations, &options).is_err());
+        events.remove(1);
+        command.stdout = events
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(resolved_capture(&command, &project, &invocations, &options).is_err());
+    }
+
+    #[test]
+    fn extern_inventory_rejects_unsupported_modifiers_duplicates_and_truncation() {
+        for args in [
+            vec!["--extern", "priv:dep=/tmp/a"],
+            vec!["--extern", "dep"],
+            vec!["--extern=dep=/tmp/a", "--extern=dep=/tmp/b"],
+            vec!["--extern=dep=relative"],
+        ] {
+            let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            assert!(extern_arguments(&args).is_err());
+        }
+        assert!(nul_fields(b"not-terminated").is_err());
+        let args = vec!["--extern=alias=/tmp/with space/artifact".to_owned()];
+        assert_eq!(
+            extern_arguments(&args).unwrap()["alias"],
+            Path::new("/tmp/with space/artifact")
+        );
+    }
+
+    #[test]
     fn compiler_dependency_protocol_accepts_only_explicit_scoped_observations() {
         let (options, mut command) = compiler_dependency_fixture();
         let unrelated = command
@@ -1585,6 +2264,95 @@ mod tests {
         );
         options.target = super::super::generated::GeneratedTargetRole::BuildScript;
         assert!(compiler_dependency_command(&options).is_err());
+    }
+
+    #[test]
+    fn expansion_input_limits_cover_file_total_count_and_depth() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("nested")).unwrap();
+        fs::write(root.path().join("nested/a"), "1234").unwrap();
+        fs::write(root.path().join("b"), "5678").unwrap();
+        for limits in [
+            MacroExpansionLimits {
+                max_input_file_bytes: 3,
+                ..Default::default()
+            },
+            MacroExpansionLimits {
+                max_input_file_bytes: 4,
+                max_input_bytes: 7,
+                ..Default::default()
+            },
+            MacroExpansionLimits {
+                max_input_files: 1,
+                ..Default::default()
+            },
+        ] {
+            limits.validate().unwrap();
+            assert!(
+                fingerprint_with_limits(root.path(), root.path(), &mut Vec::new(), &mut 0, &limits)
+                    .is_err()
+            );
+        }
+        fs::create_dir(root.path().join("nested/deeper")).unwrap();
+        let limits = MacroExpansionLimits {
+            max_directory_depth: 1,
+            ..Default::default()
+        };
+        assert!(
+            fingerprint_with_limits(root.path(), root.path(), &mut Vec::new(), &mut 0, &limits)
+                .is_err()
+        );
+        assert!(
+            MacroExpansionLimits {
+                max_input_files: 0,
+                ..Default::default()
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn general_expansion_selects_binary_and_never_reuses_prior_output() {
+        let tools = tempfile::tempdir().unwrap();
+        let log = tools.path().join("calls");
+        let policy = toolchain(
+            tools.path(),
+            &format!(
+                "#!/bin/sh\nprintf 'called\\n' >> '{}'\ncase \"$*\" in *'--bin tool -- -Zunpretty=expanded'*) ;; *) exit 9;; esac\nprintf 'pub fn expanded() {{}}\\n'\n",
+                log.display()
+            ),
+        );
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("Cargo.toml"),
+            "[package]\nname='capture'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        let options = CompilerDependencyOptions {
+            verification: policy,
+            profile: VerificationProfile {
+                name: "binary".into(),
+                ..Default::default()
+            },
+            package: "capture".into(),
+            owner_manifest: "Cargo.toml".into(),
+            target: super::super::generated::GeneratedTargetRole::Binary("tool".into()),
+        };
+        for expected in 1..=2 {
+            let report =
+                expand_machete_unit(root.path(), &options, &MacroExpansionLimits::default())
+                    .unwrap();
+            assert!(report.expansion.expanded_rust.is_some());
+            assert_eq!(report.target, options.target);
+            assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), expected);
+        }
+        let limits = MacroExpansionLimits {
+            max_input_file_bytes: 1,
+            ..Default::default()
+        };
+        assert!(expand_machete_unit(root.path(), &options, &limits).is_err());
+        assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 2);
     }
 
     #[test]
@@ -1911,6 +2679,33 @@ mod tests {
             }
             assert!(!root.path().join("Cargo.lock").exists());
         }
+    }
+
+    #[test]
+    fn compiler_resource_limits_are_applied_and_invalid_limits_fail_closed() {
+        let tools = tempfile::tempdir().unwrap();
+        let mut policy = toolchain(
+            tools.path(),
+            "#!/bin/sh\nulimit -v\nprintf '%s' \"$CARGO_ENCODED_RUSTFLAGS\"\n",
+        );
+        policy.max_memory_bytes = Some(512 * 1024 * 1024);
+        policy.macro_recursion_limit = Some(73);
+        let isolation = tempfile::tempdir().unwrap();
+        let project = isolation.path().join("project");
+        fs::create_dir(&project).unwrap();
+        validate_options(&policy).unwrap();
+        let command = execute(&project, isolation.path(), &["check".into()], &policy).unwrap();
+        assert!(
+            matches!(command.status, VerificationStatus::Passed),
+            "{command:?}"
+        );
+        assert!(command.stdout.starts_with("524288\n"), "{}", command.stdout);
+        assert!(command.stdout.contains("recursion_limit=\"73\""));
+        policy.max_memory_bytes = Some(1);
+        assert!(validate_options(&policy).is_err());
+        policy.max_memory_bytes = None;
+        policy.macro_recursion_limit = Some(0);
+        assert!(validate_options(&policy).is_err());
     }
 
     #[test]

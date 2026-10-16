@@ -8,7 +8,6 @@ mod conditions;
 mod discover;
 mod evidence;
 pub mod generated;
-mod maud;
 mod metadata;
 mod module_graph;
 mod resolution;
@@ -72,6 +71,29 @@ pub enum MacheteProgress {
         /// Whether this package has no unresolved analysis limitations.
         complete: bool,
     },
+}
+
+/// Resource budgets for non-executing declarative macro analysis.
+/// Exhaustion retains an explicit coverage gap, never a proof of absence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct MacroExpansionLimits {
+    /// Maximum nested expansion depth.
+    pub max_depth: usize,
+    /// Maximum cumulative emitted token-tree nodes per source analysis.
+    pub max_tokens: usize,
+    /// Maximum expansion attempts per source analysis.
+    pub max_expansions: usize,
+}
+
+impl Default for MacroExpansionLimits {
+    fn default() -> Self {
+        Self {
+            max_depth: 32,
+            max_tokens: 1_000_000,
+            max_expansions: 10_000,
+        }
+    }
 }
 
 /// Read-only selectors. Empty lists select all; strings are glob patterns.
@@ -147,6 +169,8 @@ pub struct MacheteConfig {
     pub rules: Vec<MacheteRule>,
     /// Named finite environments, selected explicitly with analysis options.
     pub profiles: BTreeMap<String, AnalysisProfile>,
+    /// Nearest-layer resource budgets for static macro analysis.
+    pub macro_expansion: Option<MacroExpansionLimits>,
     /// Generated evidence JSON, relative to the declaring config file's directory.
     /// Explicit analysis evidence overrides this path; missing captures add no usage.
     /// The capture and producer fingerprints are snapshotted without executing them.

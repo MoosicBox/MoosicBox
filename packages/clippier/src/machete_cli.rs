@@ -39,12 +39,22 @@ enum Command {
     /// Explicitly execute isolated baseline and candidate Cargo verification
     #[cfg(feature = "machete-verify")]
     Verify,
-    /// Explicitly request compiler-specific library macro expansion in an isolated copy
+    /// Explicitly expand macros for a selected compilation unit in an isolated copy
     #[cfg(feature = "machete-verify")]
-    Expand,
+    Expand {
+        /// Select a compilation unit; omission retains legacy library selection
+        #[arg(long, value_enum)]
+        unit: Option<CompilerUnit>,
+        /// Target name, required for non-library units
+        #[arg(long)]
+        target_name: Option<String>,
+    },
     /// Capture rustc's unused-extern observations for one explicit compilation unit
     #[cfg(feature = "machete-verify")]
     CompilerDependencies {
+        /// Use exhaustive compiler extern JSON plus captured artifact identities (nightly)
+        #[arg(long)]
+        resolved: bool,
         /// Exact target kind (library, binary, test, example or bench)
         #[arg(long, value_enum)]
         unit: CompilerUnit,
@@ -700,7 +710,7 @@ fn run_special(cli: &MacheteCli, options: &MacheteOptions) -> Result<Option<u8>,
     #[cfg(feature = "machete-verify")]
     if matches!(
         cli.command,
-        Some(Command::Verify | Command::Expand | Command::CompilerDependencies { .. })
+        Some(Command::Verify | Command::Expand { .. } | Command::CompilerDependencies { .. })
     ) {
         return run_execution(cli, options).map(Some);
     }
@@ -718,10 +728,35 @@ fn run_execution(cli: &MacheteCli, options: &MacheteOptions) -> Result<u8, BoxEr
     let mut policy = clippier::machete::load_verification_options(options)?
         .ok_or("execution requires [machete.verification] in clippier.toml")?;
     policy.allow_execution = true;
-    if let Some(Command::CompilerDependencies { unit, target_name }) = &cli.command {
-        return run_compiler_dependencies(cli, options, policy, *unit, target_name.as_deref());
+    if let Some(Command::CompilerDependencies {
+        unit,
+        target_name,
+        resolved,
+    }) = &cli.command
+    {
+        return run_compiler_dependencies(
+            cli,
+            options,
+            policy,
+            *unit,
+            target_name.as_deref(),
+            *resolved,
+        );
     }
-    if matches!(cli.command, Some(Command::Expand)) {
+    if let Some(Command::Expand { unit, target_name }) = &cli.command {
+        if let Some(unit) = unit {
+            return run_compiler_dependencies(
+                cli,
+                options,
+                policy,
+                *unit,
+                target_name.as_deref(),
+                false,
+            );
+        }
+        if target_name.is_some() {
+            return Err("--target-name requires --unit".into());
+        }
         let profile = policy
             .profiles
             .first()
@@ -764,13 +799,14 @@ fn run_compiler_dependencies(
     policy: clippier::machete::verify::VerificationOptions,
     unit: CompilerUnit,
     target_name: Option<&str>,
+    resolved: bool,
 ) -> Result<u8, BoxError> {
     use clippier::machete::{
         generated::GeneratedTargetRole,
         verify::{CompilerDependencyOptions, capture_unused_crate_dependencies},
     };
     if policy.profiles.len() != 1 || options.packages.len() != 1 {
-        return Err("compiler-dependencies requires one configured verification profile and one exact --package".into());
+        return Err(format!("compiler-dependencies requires one configured verification profile and one exact --packages selector (got {} profiles, {} package selectors)", policy.profiles.len(), options.packages.len()).into());
     }
     let target = match unit {
         CompilerUnit::Library if target_name.is_none() => GeneratedTargetRole::Library,
@@ -804,16 +840,31 @@ fn run_compiler_dependencies(
         .strip_prefix(&analysis.root)?
         .to_owned();
     let profile = policy.profiles[0].clone();
-    let capture = capture_unused_crate_dependencies(
-        &analysis.root,
-        &CompilerDependencyOptions {
-            verification: policy,
-            profile,
-            package: options.packages[0].clone(),
-            owner_manifest,
-            target,
-        },
-    )?;
+    let capture_options = CompilerDependencyOptions {
+        verification: policy,
+        profile,
+        package: options.packages[0].clone(),
+        owner_manifest,
+        target,
+    };
+    if matches!(cli.command, Some(Command::Expand { .. })) {
+        let capture = clippier::machete::verify::expand_machete_unit(
+            &analysis.root,
+            &capture_options,
+            &capture_options.verification.expansion_limits,
+        )?;
+        emit_extra(&cli.flags, "expansion", &capture)?;
+        return Ok(u8::from(capture.expansion.expanded_rust.is_none()));
+    }
+    if resolved {
+        let capture = clippier::machete::verify::capture_resolved_dependencies(
+            &analysis.root,
+            &capture_options,
+        )?;
+        emit_extra(&cli.flags, "resolved_dependencies", &capture)?;
+        return Ok(u8::from(capture.unit.is_none()));
+    }
+    let capture = capture_unused_crate_dependencies(&analysis.root, &capture_options)?;
     emit_extra(&cli.flags, "compiler_dependencies", &capture)?;
     Ok(u8::from(capture.units.is_empty()))
 }

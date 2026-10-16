@@ -37,45 +37,55 @@ pub(super) fn inspect_parsed(
     profile: Option<&super::AnalysisProfile>,
     parsed: Option<&syn::File>,
 ) -> Evidence {
-    inspect_parsed_with_macros(text, precision, profile, parsed, &BTreeSet::new())
+    inspect_parsed_with_limits(
+        text,
+        precision,
+        profile,
+        parsed,
+        &super::MacroExpansionLimits::default(),
+    )
 }
 
-/// Inspect syntax with explicitly validated Maud 0.27 dependency aliases.
-pub(super) fn inspect_parsed_with_macros(
+/// Inspect syntax with cumulative local macro expansion limits.
+pub(super) fn inspect_parsed_with_limits(
     text: &str,
     precision: bool,
     profile: Option<&super::AnalysisProfile>,
     parsed: Option<&syn::File>,
-    supported_maud_aliases: &BTreeSet<String>,
+    limits: &super::MacroExpansionLimits,
 ) -> Evidence {
     let mut result = Evidence::default();
     let tokens = tokenize(text, &mut result);
     let (tokens, positions, conditions) =
         super::resolution::condition_tokens(tokens, &result.positions, profile);
     collect_names(&tokens, &mut result.names);
-    let (observations, gaps, syntax) = if supported_maud_aliases.is_empty() {
+    let defaults = super::MacroExpansionLimits::default();
+    let (observations, gaps, syntax) = if limits.max_depth == defaults.max_depth
+        && limits.max_tokens == defaults.max_tokens
+        && limits.max_expansions == defaults.max_expansions
+    {
         parsed.map_or_else(
             || super::resolution::resolve(text, &tokens, &positions, &conditions, precision),
-            |parsed| {
+            |file| {
                 super::resolution::resolve_parsed(
                     text,
                     &tokens,
                     &positions,
                     &conditions,
                     precision,
-                    Some(parsed),
+                    Some(file),
                 )
             },
         )
     } else {
-        super::resolution::resolve_parsed_with_macros(
+        super::resolution::resolve_parsed_with_limits(
             text,
             &tokens,
             &positions,
             &conditions,
             precision,
             parsed,
-            supported_maud_aliases,
+            limits,
         )
     };
     result.syntax = syntax;
@@ -423,7 +433,9 @@ fn collect_inventory(tokens: &[String], result: &mut Evidence) {
             if module_path_attribute {
                 explicit_module_path = true;
                 result.includes.insert(value.to_owned());
-            } else {
+            } else if result.syntax.is_none() {
+                // A procedural attribute's `crate = "..."` option is not Rust
+                // name resolution. Only legacy lexical mode retains that hint.
                 words(value, &mut result.names);
             }
         }

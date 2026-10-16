@@ -70,6 +70,183 @@ fn real_compiler_dependency_lint_distinguishes_expansion_from_stringification() 
     );
 }
 
+/// Explicit installed nightly exercise of the target-general expansion path.
+#[cfg(unix)]
+#[test]
+#[ignore = "explicit compiler/proc-macro execution; coordinator selects installed nightly tools"]
+fn real_unit_expansion_executes_proc_macro_for_binary() {
+    use clippier::machete::generated::GeneratedTargetRole;
+    use clippier::machete::verify::{
+        CompilerDependencyOptions, MacroExpansionLimits, expand_machete_unit,
+    };
+    let root = macro_fixture();
+    fs::write(
+        root.path().join("src/main.rs"),
+        "emitter::emit!();\nfn main() { let _ = answer(); }\n",
+    )
+    .unwrap();
+    let report = expand_machete_unit(
+        root.path(),
+        &CompilerDependencyOptions {
+            verification: VerificationOptions {
+                allow_execution: true,
+                cargo_path: std::env::var_os("CLIPPIER_TEST_CARGO")
+                    .expect("select installed nightly Cargo")
+                    .into(),
+                rustc_path: std::env::var_os("CLIPPIER_TEST_RUSTC")
+                    .expect("select matching installed nightly rustc")
+                    .into(),
+                linker_path: std::env::var_os("CLIPPIER_TEST_LINKER").map(Into::into),
+                timeout_ms: 60_000,
+                ..Default::default()
+            },
+            profile: VerificationProfile {
+                name: "binary-expansion".into(),
+                ..Default::default()
+            },
+            package: "macro-consumer".into(),
+            owner_manifest: "Cargo.toml".into(),
+            target: GeneratedTargetRole::Binary("macro-consumer".into()),
+        },
+        &MacroExpansionLimits::default(),
+    )
+    .unwrap();
+    let text = report
+        .expansion
+        .expanded_rust
+        .as_deref()
+        .expect("installed nightly expansion must succeed");
+    assert!(text.contains("hidden::answer"), "{text}");
+    assert!(
+        report
+            .expansion
+            .diagnostics
+            .iter()
+            .any(|message| message.contains("not hygiene-preserving"))
+    );
+    assert!(!root.path().join("target").exists());
+}
+
+/// Real exhaustive compiler protocol, including opaque proc-macro output.
+#[cfg(unix)]
+#[test]
+#[ignore = "explicit nightly compiler/proc-macro execution; coordinator supplies installed tools"]
+fn real_resolved_capture_distinguishes_proc_macro_use_from_stringification() {
+    use clippier::machete::generated::GeneratedTargetRole;
+    use clippier::machete::verify::{CompilerDependencyOptions, capture_resolved_dependencies};
+    let root = macro_fixture();
+    let options = CompilerDependencyOptions {
+        verification: VerificationOptions {
+            allow_execution: true,
+            cargo_path: std::env::var_os("CLIPPIER_TEST_CARGO")
+                .expect("select nightly Cargo")
+                .into(),
+            rustc_path: std::env::var_os("CLIPPIER_TEST_RUSTC")
+                .expect("select matching nightly rustc")
+                .into(),
+            linker_path: std::env::var_os("CLIPPIER_TEST_LINKER").map(Into::into),
+            timeout_ms: 60_000,
+            ..Default::default()
+        },
+        profile: VerificationProfile {
+            name: "resolved-library".into(),
+            ..Default::default()
+        },
+        package: "macro-consumer".into(),
+        owner_manifest: "Cargo.toml".into(),
+        target: GeneratedTargetRole::Library,
+    };
+    let report = capture_resolved_dependencies(root.path(), &options).unwrap();
+    assert!(report.unit.is_some(), "{report:?}");
+    assert!(
+        report
+            .externs
+            .iter()
+            .any(|fact| fact.alias == "hidden" && fact.used)
+    );
+    assert!(
+        report
+            .externs
+            .iter()
+            .any(|fact| fact.alias == "emitter" && fact.used)
+    );
+    fs::write(
+        root.path().join("src/lib.rs"),
+        "pub const TEXT: &str = stringify!(hidden::answer());\n",
+    )
+    .unwrap();
+    let report = capture_resolved_dependencies(root.path(), &options).unwrap();
+    assert!(report.unit.is_some(), "{report:?}");
+    assert!(
+        report
+            .externs
+            .iter()
+            .any(|fact| fact.alias == "hidden" && !fact.used)
+    );
+    assert!(!root.path().join("target").exists());
+    assert_resolved_cli(root.path(), options);
+}
+
+fn assert_resolved_cli(
+    root: &std::path::Path,
+    options: clippier::machete::verify::CompilerDependencyOptions,
+) {
+    // Exercise the generic protocol through the CLI with explicit resource limits.
+    let mut config = options.verification;
+    config.profiles = vec![options.profile];
+    config.max_memory_bytes = Some(8 * 1024 * 1024 * 1024);
+    config.macro_recursion_limit = Some(128);
+    let config_text = toml::to_string(&std::collections::BTreeMap::from([(
+        "machete",
+        std::collections::BTreeMap::from([("verification", &config)]),
+    )]))
+    .unwrap();
+    let parsed_config: clippier::machete::MacheteConfig =
+        toml::from_str::<toml::Value>(&config_text).unwrap()["machete"]
+            .clone()
+            .try_into()
+            .unwrap();
+    assert_eq!(
+        parsed_config.verification.unwrap().profiles.len(),
+        1,
+        "{config_text}"
+    );
+    fs::write(root.join("clippier.toml"), &config_text).unwrap();
+    fs::write(root.join("src/lib.rs"), "emitter::emit!();\n").unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .args([
+            "machete",
+            "compiler-dependencies",
+            "--resolved",
+            "--unit",
+            "library",
+            "--packages",
+            "macro-consumer",
+            "--allow-execution",
+            "--output",
+            "json",
+            "--no-progress",
+            "--manifest-path",
+        ])
+        .arg(root.join("Cargo.toml"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "status={:?} stdout={} stderr={}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let externs = json["resolved_dependencies"]["externs"].as_array().unwrap();
+    assert!(
+        externs
+            .iter()
+            .any(|item| item["alias"] == "hidden" && item["used"] == true)
+    );
+}
+
 fn scoped_generated_fixture() -> (
     tempfile::TempDir,
     clippier::machete::generated::ScopedGeneratedEvidence,

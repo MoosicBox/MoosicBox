@@ -93,6 +93,72 @@ These are example suppressions, not recommended defaults. Ancestor/root defaults
 and descendant configuration layers accumulate; ignored directories are relative
 to the directory declaring their `clippier.toml`.
 
+## General macro analysis and configurable limits
+
+There are no dependency-specific macro parsers. Ordinary analysis interprets
+supported Rust builtins and declarative macro forms, retaining explicit gaps for
+unsupported matchers, mixed-site hygiene, procedural macros and exhausted budgets.
+It never guesses dependency usage from arbitrary macro input tokens.
+
+```toml
+[machete.macro-expansion]
+max-depth = 32
+max-tokens = 1000000
+max-expansions = 10000
+```
+
+These are cumulative per-source budgets (token-tree nodes include nested groups).
+A zero budget disables the corresponding expansion work; exhaustion cannot make a
+dependency removable. The nearest configuration layer replaces this limits table.
+Parsed/static source evidence is reused within a package analysis; changed inputs
+are re-read on subsequent calls.
+
+For actual procedural expansion and compiler name resolution, explicitly select
+an installed compatible nightly Cargo/rustc pair in `[machete.verification]`, then:
+
+```bash
+clippier machete compiler-dependencies --resolved --unit library \
+  --packages my_package --allow-execution --output json
+clippier machete expand --unit binary --target-name my_binary \
+  --packages my_package --allow-execution --output json
+```
+
+Resolved capture joins the compiler's **explicit exhaustive unused-extern event**
+(including an empty unused set) with the actual rustc extern arguments and Cargo
+artifact/package identities. Missing, duplicate, truncated, failed or unsupported
+protocols produce no usage facts. This handles arbitrary proc-macro input languages
+through the actual compiler, not per-package adapters. It reports compiler extern
+usage for the selected unit/profile—not per-expression source locations, an entire
+workspace coverage certificate, or permission to remove dependencies globally.
+Expanded text alone is **not** hygiene-preserving semantic evidence.
+
+Compiler execution bounds can be configured separately:
+
+```toml
+[machete.verification]
+# Also configure absolute cargo_path/rustc_path and explicit profiles below.
+timeout_ms = 120000
+max_output_bytes = 1048576
+# Optional Linux per-process virtual-address-space ceiling, inherited by children:
+max_memory_bytes = 8589934592
+# Optional nightly recursion-limit injection; conflicting source attributes fail:
+macro_recursion_limit = 128
+
+[machete.verification.expansion_limits]
+max_input_file_bytes = 16777216
+max_input_bytes = 67108864
+max_input_files = 100000
+max_directory_depth = 128
+```
+
+The memory ceiling is not a total process-tree memory quota or a sandbox. Token
+budgets apply to the static interpreter; compiler captures use compiler recursion,
+time, memory and output bounds instead. Compiler captures execute fresh and do not
+reuse persisted outputs: file snapshots alone cannot validate undeclared filesystem,
+environment or nondeterministic proc-macro/build-script inputs. Cross-run semantic
+caching requires a tracked input/execution environment; this implementation does
+not claim that guarantee.
+
 ## What ordinary `clippier machete` enables
 
 The bare command enables structural scope/target analysis, collects evidence,

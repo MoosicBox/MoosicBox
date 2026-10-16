@@ -142,13 +142,60 @@ fn harmless_conditional_lint_attributes_do_not_make_inventory_incomplete() {
 }
 
 #[test]
-fn maud_splices_require_supported_dependency_identity_and_preserve_scope() {
+fn macro_resource_limits_are_configurable_and_exhaustion_is_not_absence() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "Cargo.toml",
+        "[package]\nname='semantic_fixture'\nversion='0.1.0'\nedition='2021'\n[dependencies]\ndep='1.0.0'\n",
+    );
+    write(
+        root.path(),
+        "src/lib.rs",
+        "macro_rules! run { () => { dep::run() } } fn main() { run!(); }",
+    );
+    for field in ["max-depth", "max-tokens", "max-expansions"] {
+        write(
+            root.path(),
+            "clippier.toml",
+            &format!("[machete.macro-expansion]\n{field}=0\n"),
+        );
+        let plan = plan_machete(&options(root.path())).unwrap();
+        assert_eq!(
+            plan.report.dependencies[0].status,
+            DependencyStatus::Incomplete,
+            "{field}"
+        );
+        assert!(plan.changes.is_empty());
+        assert!(
+            plan.report
+                .macro_coverage
+                .iter()
+                .any(|coverage| !coverage.resolved)
+        );
+        assert!(apply_machete_plan(&plan).is_err());
+    }
+    write(
+        root.path(),
+        "clippier.toml",
+        "[machete.macro-expansion]\nmax-depth=16\nmax-tokens=2048\nmax-expansions=32\n",
+    );
+    let report = analyze_machete(&options(root.path())).unwrap();
+    assert_eq!(report.dependencies[0].status, DependencyStatus::Used);
+}
+
+#[test]
+fn opaque_macro_input_is_not_parsed_using_package_specific_rules() {
     for (dependency, prefix, expected) in [
-        ("maud='0.27.0'", "use maud::html;", DependencyStatus::Used),
+        (
+            "maud='0.27.0'",
+            "use maud::html;",
+            DependencyStatus::Incomplete,
+        ),
         (
             "markup={package='maud',version='0.27.0'}",
             "use markup::html;",
-            DependencyStatus::Used,
+            DependencyStatus::Incomplete,
         ),
         (
             "maud='0.28.0'",
