@@ -286,10 +286,55 @@ fn root_manifest(requested: &Path, inventory: &mut Inventory) -> Result<PathBuf,
     Ok(requested.to_owned())
 }
 
+fn record_unavailable_member(
+    inventory: &mut Inventory,
+    member: &str,
+    directory: &Path,
+    source: &super::source_availability::SourcePathMatch,
+) {
+    inventory.diagnostics.insert(format!(
+        "Source unavailable: workspace member {member} requires {} (submodule {})",
+        directory.join("Cargo.toml").display(),
+        source.source_path.display()
+    ));
+}
+
+fn validate_members(
+    root: &Path,
+    members: &[String],
+    excluded: &[String],
+    inventory: &mut Inventory,
+    availability: &super::source_availability::SourceAvailabilityReport,
+) -> Result<(), BoxError> {
+    for member in members {
+        if member.contains("..") && !normalize(&root.join(member)).starts_with(root) {
+            return Err(format!("workspace member outside discovery root: {member}").into());
+        }
+        if !member.contains(['*', '?', '[', '{']) {
+            let directory = normalize(&root.join(member));
+            if !inventory.files.contains_key(&directory.join("Cargo.toml"))
+                && !ignored_directory(&directory, inventory)?
+                && !matches(excluded, member)?
+            {
+                if let Some(source) = super::source_availability::match_missing_path(
+                    availability,
+                    &directory.join("Cargo.toml"),
+                ) {
+                    record_unavailable_member(inventory, member, &directory, &source);
+                    continue;
+                }
+                return Err(format!("workspace member is missing or unsupported: {member}").into());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn manifests(
     root: &Path,
     root_path: &Path,
-    inventory: &Inventory,
+    inventory: &mut Inventory,
+    availability: &super::source_availability::SourceAvailabilityReport,
 ) -> Result<BTreeMap<PathBuf, DocumentMut>, BoxError> {
     let doc = document(inventory, root_path)?;
     let mut manifests = BTreeMap::new();
@@ -303,22 +348,7 @@ fn manifests(
         manifests.insert(root_path.to_owned(), doc.clone());
     }
     if doc.get("workspace").is_some() {
-        for member in &members {
-            if member.contains("..") && !normalize(&root.join(member)).starts_with(root) {
-                return Err(format!("workspace member outside discovery root: {member}").into());
-            }
-            if !member.contains(['*', '?', '[', '{']) {
-                let directory = normalize(&root.join(member));
-                if !inventory.files.contains_key(&directory.join("Cargo.toml"))
-                    && !ignored_directory(&directory, inventory)?
-                    && !matches(&excluded, member)?
-                {
-                    return Err(
-                        format!("workspace member is missing or unsupported: {member}").into(),
-                    );
-                }
-            }
-        }
+        validate_members(root, &members, &excluded, inventory, availability)?;
         for path in inventory
             .files
             .keys()
@@ -1363,7 +1393,8 @@ fn capture(
     inventory
         .files
         .insert(root.join("Cargo.lock"), optional(&root.join("Cargo.lock"))?);
-    let mut manifests = manifests(&root, &root_path, &inventory)?;
+    let source_availability = super::source_availability::discover(&root);
+    let mut manifests = manifests(&root, &root_path, &mut inventory, &source_availability)?;
     if requested == root_path {
         for path in inventory.files.keys().filter(|path| {
             path.starts_with(&root) && path.file_name().is_some_and(|name| name == "Cargo.toml")
@@ -1911,6 +1942,7 @@ fn capture(
     let mut report = MacheteReport {
         #[cfg(feature = "machete-verify")]
         compiler: None,
+        source_availability,
         macro_coverage: inventory.macro_coverage.iter().cloned().collect(),
         root,
         evidence: structured,

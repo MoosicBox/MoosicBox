@@ -116,6 +116,7 @@ fn compose(out: &mut Document, report: &MacheteReport) -> Result<(), BoxError> {
             "No files changed. Candidates are not validated removal edits."
         )?;
     }
+    render_source_availability(out, report)?;
     render_candidates(out, report)?;
     #[cfg(feature = "machete-verify")]
     render_blockers(out, report)?;
@@ -272,17 +273,88 @@ fn render_candidates(out: &mut Document, report: &MacheteReport) -> Result<(), B
     Ok(())
 }
 
+fn render_source_availability(out: &mut Document, report: &MacheteReport) -> Result<(), BoxError> {
+    use clippier::machete::source_availability::SourceContentState;
+    let unavailable: Vec<_> = report
+        .source_availability
+        .entries
+        .iter()
+        .filter(|entry| {
+            matches!(
+                entry.content,
+                SourceContentState::Absent
+                    | SourceContentState::Empty
+                    | SourceContentState::Broken
+                    | SourceContentState::UnsafePath
+            )
+        })
+        .collect();
+    if !unavailable.is_empty() {
+        out.role(Role::Warning);
+        writeln!(
+            out,
+            "\nWARNING: Local source availability (no submodules fetched):"
+        )?;
+        for entry in unavailable.iter().take(8) {
+            writeln!(out, "  {} — {:?}", entry.path.display(), entry.content)?;
+        }
+        writeln!(
+            out,
+            "  Available sources and independent compiler units are still analyzed."
+        )?;
+        writeln!(
+            out,
+            "  These paths alone do not prove which packages require them; exact build associations are recorded separately."
+        )?;
+    }
+    #[cfg(feature = "machete-verify")]
+    if let Some(compiler) = &report.compiler {
+        let mut counts = BTreeMap::new();
+        for unit in &compiler.unit_coverage {
+            *counts.entry(format!("{:?}", unit.state)).or_insert(0usize) += 1;
+        }
+        out.role(Role::Context);
+        for (state, count) in counts {
+            writeln!(out, "  Compiler units {state}: {count}")?;
+        }
+        if !compiler.capture.rejected_invocations.is_empty() {
+            out.role(Role::Warning);
+            writeln!(
+                out,
+                "WARNING: {} compiler captures could not be interpreted; exact affected units and bounded invocation evidence are in the saved report.",
+                compiler.capture.rejected_invocations.len()
+            )?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(feature = "machete-verify")]
 fn render_blockers(out: &mut Document, report: &MacheteReport) -> Result<(), BoxError> {
     #[cfg(feature = "machete-verify")]
     if let Some(compiler) = &report.compiler {
-        out.role(Role::Error);
+        let has_errors = compiler
+            .capture
+            .blockers
+            .iter()
+            .any(|blocker| blocker.code != "SOURCE_UNAVAILABLE");
+        out.role(if has_errors {
+            Role::Error
+        } else {
+            Role::Warning
+        });
         if !compiler.capture.blockers.is_empty() {
             writeln!(
                 out,
-                "\nERROR: Build blockers (independent completed units retained):"
+                "\n{}: Build blockers (independent completed units retained):",
+                if has_errors { "ERROR" } else { "WARNING" }
             )?;
             for blocker in compiler.capture.blockers.iter().take(5) {
+                out.role(if blocker.code == "SOURCE_UNAVAILABLE" {
+                    Role::Warning
+                } else {
+                    Role::Error
+                });
                 writeln!(
                     out,
                     "  {} · {} · {}",
@@ -322,10 +394,13 @@ fn render_status(out: &mut Document, report: &MacheteReport) -> Result<(), BoxEr
     let failed = {
         #[cfg(feature = "machete-verify")]
         {
-            report
-                .compiler
-                .as_ref()
-                .is_some_and(|compiler| !compiler.capture.blockers.is_empty())
+            report.compiler.as_ref().is_some_and(|compiler| {
+                compiler
+                    .capture
+                    .blockers
+                    .iter()
+                    .any(|blocker| blocker.code != "SOURCE_UNAVAILABLE")
+            })
         }
         #[cfg(not(feature = "machete-verify"))]
         {

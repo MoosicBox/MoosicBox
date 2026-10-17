@@ -1,7 +1,9 @@
 //! Structured compiler failures, separate from build chatter and coverage gaps.
+use super::super::super::source_availability::{SourceAvailabilityReport, match_missing_path};
 use super::{VerificationCommandReport, VerificationStatus, WorkspaceRequiredUnit};
 use serde::Serialize;
 use std::collections::BTreeSet;
+use std::path::Path;
 
 /// One root build failure in a named finite configuration.
 #[derive(Debug, Clone, Serialize)]
@@ -20,9 +22,139 @@ pub struct CompilerBlocker {
     pub message: String,
     /// Root-relative source location, when available.
     pub location: Option<String>,
+    /// Direct unavailable input paths named by this failing command. Path matches
+    /// do not imply dependency chains for other packages or targets.
+    pub unavailable_inputs: Vec<super::super::super::source_availability::SourcePathMatch>,
     /// Root package and dependency consumers potentially affected by this error.
     /// Actual uncovered units are listed separately; these are not extra errors.
     pub affected_packages: BTreeSet<String>,
+}
+
+/// Attribute only explicit required-input failures to observed absent/empty sources.
+///
+/// `project_root` is the root used in diagnostic absolute paths (for example the
+/// isolated build copy), not necessarily `report.root`. Relative inputs are
+/// interpreted under that root; callers must not supply a guessed working root.
+/// The raw message and all package/location evidence remain unchanged. Unknown
+/// diagnostic formats deliberately retain their original failure classification.
+/// No location, command argument, directory proximity or nearby error is evidence.
+/// Repeated calls deduplicate matches; this is annotation of a fixed capture, not
+/// a refresh of previously attributed observations.
+pub(super) fn annotate(
+    blockers: &mut [CompilerBlocker],
+    report: &SourceAvailabilityReport,
+    project_root: &Path,
+) {
+    for blocker in blockers {
+        // Capture/coverage failures themselves cannot be source-attributed.
+        if !matches!(
+            blocker.code,
+            "CARGO_ERROR"
+                | "BUILD_FAILED"
+                | "BUILD_SCRIPT_FAILED"
+                | "COMPILER_ERROR"
+                | "SOURCE_UNAVAILABLE"
+        ) {
+            continue;
+        }
+        for input in explicit_missing_inputs(&blocker.message) {
+            let path = Path::new(input);
+            let relative = if path.is_absolute() {
+                let Ok(relative) = path.strip_prefix(project_root) else {
+                    continue;
+                };
+                relative
+            } else {
+                path
+            };
+            // Pass only a lexical root-relative path: report.root may refer to
+            // the original while the diagnostic names the isolated copy.
+            if let Some(found) = match_missing_path(report, relative)
+                && !blocker.unavailable_inputs.contains(&found)
+            {
+                blocker.unavailable_inputs.push(found);
+            }
+        }
+        if !blocker.unavailable_inputs.is_empty() {
+            blocker.code = "SOURCE_UNAVAILABLE";
+        }
+    }
+}
+
+/// Deliberately small diagnostic grammar, not a quoted-path search. Whitespace
+/// between `CMake` words may wrap across lines; whitespace inside quotes is kept.
+fn explicit_missing_inputs(message: &str) -> Vec<&str> {
+    let mut inputs = Vec::new();
+    for (offset, _) in message.match_indices("CMake Error:") {
+        // Require a diagnostic header at a line boundary, not a quoted example
+        // or a command argument containing an error-like substring.
+        let line_start = message[..offset].rfind('\n').map_or(0, |index| index + 1);
+        if !message[line_start..offset].trim().is_empty() {
+            continue;
+        }
+        let text = &message[offset + "CMake Error:".len()..];
+        let Some(text) = consume_words(text, &["The", "source", "directory"]) else {
+            continue;
+        };
+        let Some((path, tail)) = quoted_input(text) else {
+            continue;
+        };
+        if consume_words(tail, &["does", "not", "exist."]).is_some()
+            || consume_words(
+                tail,
+                &["does", "not", "appear", "to", "contain", "CMakeLists.txt."],
+            )
+            .is_some()
+        {
+            inputs.push(path);
+        }
+    }
+    for line in message.lines() {
+        // Rust include!/include_str! missing-input messages name the exact file.
+        // Do not inspect span locations or match arbitrary 'No such file' text.
+        let line = line.trim();
+        let line = line.strip_prefix("error: ").unwrap_or(line);
+        let Some(text) = line.strip_prefix("couldn't read ") else {
+            continue;
+        };
+        let Some((path, tail)) = quoted_input(text) else {
+            continue;
+        };
+        if matches!(
+            tail.trim(),
+            ": No such file or directory (os error 2)" | ": No such file or directory"
+        ) {
+            inputs.push(path);
+        }
+    }
+    inputs
+}
+
+fn quoted_input(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim_start();
+    let quote = text.chars().next()?;
+    if !matches!(quote, '"' | '`') {
+        return None;
+    }
+    let text = &text[quote.len_utf8()..];
+    let end = text.find(quote)?;
+    let path = &text[..end];
+    if path.is_empty() || path.len() > 4096 || path.contains(['\n', '\r', '\0']) {
+        return None;
+    }
+    Some((path, &text[end + quote.len_utf8()..]))
+}
+
+fn consume_words<'a>(mut text: &'a str, words: &[&str]) -> Option<&'a str> {
+    for word in words {
+        text = text.trim_start();
+        text = text.strip_prefix(word)?;
+        // A complete word, not e.g. 'directory_backup' or 'exist.maybe'.
+        if text.chars().next().is_some_and(|ch| !ch.is_whitespace()) {
+            return None;
+        }
+    }
+    Some(text)
 }
 
 pub(super) fn collect(
@@ -63,6 +195,7 @@ pub(super) fn collect(
             .map(|unit| unit.package.clone());
         result.push(CompilerBlocker {
             code: "COMPILER_ERROR",
+            unavailable_inputs: Vec::new(),
             profile: profile.into(),
             package_id: id.map(str::to_owned),
             affected_packages: package.iter().cloned().collect(),
@@ -90,6 +223,7 @@ pub(super) fn collect(
         }
         result.push(CompilerBlocker {
             code: "CARGO_ERROR",
+            unavailable_inputs: Vec::new(),
             profile: profile.into(),
             package_id: None,
             affected_packages: package.iter().cloned().collect(),
@@ -104,12 +238,13 @@ pub(super) fn collect(
             code: if matches!(command.status, VerificationStatus::Cancelled) { "CANCELLED" } else if matches!(command.status, VerificationStatus::TimedOut) { "TIMEOUT" } else { "BUILD_FAILED" },
             profile: profile.into(), package_id: None, package: None, target: None,
             message: format!("Cargo {:?} (exit {:?}); no root error was captured. Inspect the retained build log.", command.status, command.exit_code),
-            location: None, affected_packages: BTreeSet::new(),
+            location: None, affected_packages: BTreeSet::new(), unavailable_inputs: Vec::new(),
         });
     }
     if command.output_truncated {
         result.push(CompilerBlocker {
             code: "OUTPUT_LIMIT",
+            unavailable_inputs: Vec::new(),
             profile: profile.into(),
             package_id: None,
             package: None,
@@ -166,7 +301,168 @@ fn native_context(lines: &[&str], index: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::super::source_availability::{
+        SourceAvailabilityEntry, SourceCheckoutState, SourceContentState,
+    };
     use super::*;
+
+    fn source_report(root: &Path, state: SourceContentState) -> SourceAvailabilityReport {
+        SourceAvailabilityReport {
+            root: root.into(),
+            checkout: SourceCheckoutState::NoMetadata,
+            entries: vec![SourceAvailabilityEntry {
+                path: "vendor/arbitrary source name".into(),
+                declared: true,
+                gitlink: false,
+                pinned_revision: None,
+                reference_candidate: false,
+                content: state,
+                checkout: SourceCheckoutState::NoMetadata,
+            }],
+            issues: Vec::new(),
+        }
+    }
+
+    fn blocker(message: &str) -> CompilerBlocker {
+        CompilerBlocker {
+            code: "CARGO_ERROR",
+            profile: "default".into(),
+            package_id: Some("fixture-id".into()),
+            package: Some("fixture".into()),
+            target: Some("build-script-build".into()),
+            message: message.into(),
+            location: Some("unrelated/build.rs:1:1".into()),
+            unavailable_inputs: Vec::new(),
+            affected_packages: BTreeSet::from(["fixture".into()]),
+        }
+    }
+
+    #[test]
+    fn direct_cmake_input_with_spaces_maps_copy_to_original_and_preserves_message() {
+        let original = tempfile::tempdir().unwrap();
+        let copy = tempfile::tempdir().unwrap();
+        let report = source_report(original.path(), SourceContentState::Empty);
+        let input = copy.path().join("vendor/arbitrary source name");
+        let message = format!(
+            "error: failed to run custom build command for `fixture`\nCMake Error: The source directory \"{}\" does not appear to contain CMakeLists.txt.\nthread 'main' panicked at build.rs:1:1",
+            input.display()
+        );
+        let mut blockers = vec![blocker(&message)];
+        annotate(&mut blockers, &report, copy.path());
+        annotate(&mut blockers, &report, copy.path());
+        assert_eq!(blockers[0].code, "SOURCE_UNAVAILABLE");
+        assert_eq!(blockers[0].message, message);
+        assert_eq!(blockers[0].unavailable_inputs.len(), 1);
+        assert_eq!(
+            blockers[0].unavailable_inputs[0].source_path,
+            Path::new("vendor/arbitrary source name")
+        );
+        assert_eq!(blockers[0].package_id.as_deref(), Some("fixture-id"));
+        assert_eq!(
+            blockers[0].location.as_deref(),
+            Some("unrelated/build.rs:1:1")
+        );
+    }
+
+    #[test]
+    fn wrapped_cmake_and_exact_rust_missing_inputs_are_causal() {
+        let root = tempfile::tempdir().unwrap();
+        let report = source_report(root.path(), SourceContentState::Absent);
+        for message in [
+            "CMake Error: The source directory\n  \"vendor/arbitrary source name\"\n  does not exist.\n",
+            "error: couldn't read `vendor/arbitrary source name/src/generated.rs`: No such file or directory (os error 2)",
+            "couldn't read \"vendor/arbitrary source name/input data.txt\": No such file or directory",
+        ] {
+            let mut blockers = vec![blocker(message)];
+            annotate(&mut blockers, &report, root.path());
+            assert_eq!(blockers[0].code, "SOURCE_UNAVAILABLE", "{message}");
+            assert_eq!(blockers[0].unavailable_inputs.len(), 1);
+        }
+    }
+
+    #[test]
+    fn unrelated_genuine_errors_and_path_cooccurrence_remain_errors() {
+        let root = tempfile::tempdir().unwrap();
+        let report = source_report(root.path(), SourceContentState::Absent);
+        for message in [
+            "error[E0308]: mismatched types\n  --> vendor/arbitrary source name/src/lib.rs:1:1",
+            "running: cmake -S \"vendor/arbitrary source name\"\nCMake Error: No CMAKE_C_COMPILER could be found.",
+            "CMake Error at vendor/arbitrary source name/CMakeLists.txt:1 (project):\n  Unknown CMake command.",
+            "CMake Error: The source directory \"vendor/arbitrary source name-other\" does not exist.",
+            "CMake Error: The source directory \"../vendor/arbitrary source name\" does not exist.",
+            "CMake Error: The source directory \"/outside/vendor/arbitrary source name\" does not exist.",
+            "example: CMake Error: The source directory \"vendor/arbitrary source name\" does not exist.",
+            "CMake Error: The source directory \"vendor/arbitrary source name\"\nUnknown CMake command.\nfile does not exist.",
+            "error: couldn't read `vendor/arbitrary source name/input`: Permission denied (os error 13)",
+            "missing source near vendor/arbitrary source name: No such file or directory",
+        ] {
+            let mut blockers = vec![blocker(message)];
+            annotate(&mut blockers, &report, root.path());
+            assert_eq!(blockers[0].code, "CARGO_ERROR", "{message}");
+            assert_eq!(blockers[0].unavailable_inputs, [], "{message}");
+            assert_eq!(blockers[0].message, message);
+        }
+    }
+
+    #[test]
+    fn populated_broken_and_unsafe_sources_do_not_prove_unavailability() {
+        let root = tempfile::tempdir().unwrap();
+        for state in [
+            SourceContentState::Populated,
+            SourceContentState::Broken,
+            SourceContentState::UnsafePath,
+        ] {
+            let report = source_report(root.path(), state);
+            let mut blockers = vec![blocker(
+                "CMake Error: The source directory \"vendor/arbitrary source name\" does not exist.",
+            )];
+            annotate(&mut blockers, &report, root.path());
+            assert_eq!(blockers[0].code, "CARGO_ERROR");
+            assert_eq!(blockers[0].unavailable_inputs, []);
+        }
+    }
+
+    #[test]
+    fn annotation_does_not_spread_between_blockers_or_change_capture_failures() {
+        let root = tempfile::tempdir().unwrap();
+        let report = source_report(root.path(), SourceContentState::Absent);
+        let message =
+            "CMake Error: The source directory \"vendor/arbitrary source name\" does not exist.";
+        let mut blockers = vec![
+            blocker(message),
+            blocker("error: expected `;`, found `}`"),
+            blocker(message),
+        ];
+        blockers[2].code = "TIMEOUT";
+        annotate(&mut blockers, &report, root.path());
+        assert_eq!(blockers[0].code, "SOURCE_UNAVAILABLE");
+        assert_eq!(blockers[1].code, "CARGO_ERROR");
+        assert_eq!(blockers[1].unavailable_inputs, []);
+        assert_eq!(blockers[2].code, "TIMEOUT");
+        assert_eq!(blockers[2].unavailable_inputs, []);
+    }
+
+    #[test]
+    fn collected_native_failure_can_be_annotated_without_replacing_raw_error() {
+        let root = tempfile::tempdir().unwrap();
+        let report = source_report(root.path(), SourceContentState::Absent);
+        let command = VerificationCommandReport {
+            arguments: Vec::new(),
+            status: VerificationStatus::Failed,
+            exit_code: Some(101),
+            stdout: String::new(),
+            stderr: "error: failed to run custom build command for `fixture`\nCMake Error: The source directory \"vendor/arbitrary source name\" does not exist.\nthread 'main' panicked at build.rs:1:1\n".into(),
+            output_truncated: false,
+        };
+        let mut blockers = collect(&command, "default", &[]);
+        assert_eq!(blockers.len(), 1);
+        let raw = blockers[0].message.clone();
+        annotate(&mut blockers, &report, root.path());
+        assert_eq!(blockers[0].code, "SOURCE_UNAVAILABLE");
+        assert_eq!(blockers[0].message, raw);
+        assert_eq!(blockers[0].unavailable_inputs.len(), 1);
+    }
+
     #[test]
     fn native_failure_cause_is_not_hidden_by_environment_dump() {
         let lines = format!(

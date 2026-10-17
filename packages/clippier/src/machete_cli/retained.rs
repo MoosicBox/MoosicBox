@@ -23,6 +23,7 @@ pub(super) fn save(flags: &Flags, report: &MacheteReport) -> Result<PathBuf, Box
     let snapshot = json!({
         "schema_version": 1, "root": report.root, "complete": report.complete,
         "applied": report.applied, "dependencies": report.dependencies,
+        "source_availability": report.source_availability,
         "evidence": report.evidence, "diagnostics": report.diagnostics,
         "coverage_groups": super::presentation::coverage_groups(report),
         "summary_rows": summary.rows,
@@ -38,11 +39,18 @@ pub(super) fn save(flags: &Flags, report: &MacheteReport) -> Result<PathBuf, Box
         // bytes, environment values or whole command stdout into the snapshot.
         snapshot["compiler"] = json!({
             "profiles": compiler.profiles, "blockers": compiler.capture.blockers,
+            "requested_profiles": compiler.capture.requested_profiles,
+            "enumerated_profiles": compiler.capture.enumerated_profiles,
+            "unit_coverage": compiler.unit_coverage,
+            "invocation_variants": compiler.capture.invocation_variants,
+            "rejected_invocations": compiler.capture.rejected_invocations,
             "required_units": compiler.capture.required_units, "units": compiler.capture.units,
             "diagnostics": compiler.capture.diagnostics,
             "source_diagnostics": compiler.source_diagnostics,
             "complete": compiler.capture.complete,
             "inputs_valid": compiler.capture.inputs_valid,
+            "source_availability": compiler.capture.source_availability,
+            "copied_source_availability": compiler.capture.copied_source_availability,
             "source_changed": compiler.capture.source_changed,
         });
         for (index, command) in compiler.capture.commands.iter().enumerate() {
@@ -163,7 +171,7 @@ pub(super) fn inspect(
         }
         View::Blockers => serde_json::to_writer_pretty(&mut out, &report["compiler"]["blockers"])?,
         View::Coverage => {
-            let mut coverage = json!({"groups": report["coverage_groups"], "diagnostics": report["diagnostics"], "uncovered_units": []});
+            let mut coverage = json!({"groups": report["coverage_groups"], "diagnostics": report["diagnostics"], "source_availability": report["source_availability"], "unit_coverage": report["compiler"]["unit_coverage"], "rejected_invocations": report["compiler"]["rejected_invocations"], "uncovered_units": []});
             if let (Some(required), Some(units)) = (
                 report["compiler"]["required_units"].as_array(),
                 report["compiler"]["units"].as_array(),

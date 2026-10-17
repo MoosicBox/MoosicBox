@@ -469,6 +469,9 @@ fn report_adapter_never_treats_feature_or_uncertain_observations_as_source_usage
     let mut report = MacheteReport {
         #[cfg(feature = "machete-verify")]
         compiler: None,
+        source_availability: clippier::machete::source_availability::discover(
+            std::path::Path::new("/workspace"),
+        ),
         macro_coverage: Vec::new(),
         root: "/workspace".into(),
         dependencies: Vec::new(),

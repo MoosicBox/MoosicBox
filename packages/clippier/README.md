@@ -235,7 +235,33 @@ upgrades scoped observations to global removal approval.
 ## Saved dependency reports and compiler progress
 
 Ordinary analysis prints findings first, grouped by manifest, followed by root
-build blockers, unresolved declarations and coverage causes. Severity is attached
+build blockers, unresolved declarations and coverage causes.
+
+#### Partial checkouts and missing submodules
+
+Machete inventories local submodule declarations, indexed gitlinks, and available
+content without fetching or initializing submodules. Absent/empty sources,
+populated source exports, broken metadata and bounded-inventory limitations are
+recorded separately; populated does not mean complete. Repository build scripts,
+features and tests do not need Machete-specific changes.
+
+Independent compiler units and positive usage evidence survive unrelated build
+failures. Explicit missing-input diagnostics can be associated with unavailable
+source paths; directory proximity alone never establishes a dependency. Unknown
+errors remain errors. If missing Cargo member manifests prevent metadata resolution,
+available source analysis is retained with incomplete coverage—no replacement
+manifests, stub libraries or silently excluded members are created.
+
+Saved reports retain per-required-unit coverage dispositions, accepted compiler
+invocation variants and bounded rejected-invocation evidence. Multiple legitimate
+feature/host/target variants are distinct; absence conclusions require accepted
+coverage, not a successful sibling alone. Missing sources and capture limitations
+never authorize dependency removal. `inspect --view coverage` exposes these details.
+No submodules are downloaded, and the analyzed checkout and lockfile are not modified.
+
+#### Terminal severity
+
+Severity is attached
 to report rows, not inferred from their wording: build failures are bold red,
 incomplete coverage is amber, candidates are cyan, and supporting context is
 muted. Plain output retains explicit ERROR/WARNING labels. Saved summaries and

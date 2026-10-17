@@ -1,6 +1,10 @@
 //! Compiler-backed analysis of finite configurations, separate from removal plans.
+mod coverage;
+#[cfg(test)]
+mod tests;
 use super::verify::{WorkspaceCompilerOptions, WorkspaceCompilerReport, WorkspaceRequiredUnit};
 use super::{BoxError, DependencyKind, DependencyStatus, MacheteOptions, MacheteReport};
+pub use coverage::{UnitCoverage, UnitCoverageState};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
@@ -15,6 +19,8 @@ pub struct CompilerAnalysis {
     pub source_gaps: Vec<String>,
     /// Finite named profiles; no inference about unselected configurations is made.
     pub profiles: BTreeSet<String>,
+    /// Disposition and explicit associations for every metadata-enumerated unit.
+    pub unit_coverage: Vec<UnitCoverage>,
     /// This report is not a universal removal certificate.
     pub removal_authorized: bool,
 }
@@ -125,7 +131,9 @@ fn reconcile(mut report: MacheteReport, capture: WorkspaceCompilerReport) -> Mac
             .dependencies
             .iter()
             .any(|dependency| dependency.status == DependencyStatus::Incomplete);
+    let unit_coverage = coverage::inventory(&capture, &report.source_availability);
     report.compiler = Some(Box::new(CompilerAnalysis {
+        unit_coverage,
         capture,
         source_diagnostics,
         source_gaps,
@@ -145,8 +153,11 @@ fn has_compiler_use(
         DependencyKind::Dev => "dev",
         DependencyKind::Build => "build",
     };
+    if !capture.inputs_valid {
+        return false;
+    }
     capture
-        .units
+        .invocation_variants
         .iter()
         .filter(|unit| {
             unit.scope.owner_manifest == owner
@@ -202,7 +213,10 @@ fn reconcile_declarations(report: &mut MacheteReport, capture: &WorkspaceCompile
             .iter()
             .filter(|unit| unit.owner_manifest == owner)
             .collect::<Vec<_>>();
-        if required.is_empty() || required.iter().any(|unit| !covered(capture, unit)) {
+        if capture.requested_profiles != capture.enumerated_profiles
+            || required.is_empty()
+            || required.iter().any(|unit| !covered(capture, unit))
+        {
             let owner = owner.to_owned();
             retain_partial_usage(dependency, &owner, capture);
             continue;

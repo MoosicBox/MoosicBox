@@ -4,6 +4,9 @@
 //! invocation. Copies are not an OS sandbox: build scripts and proc macros run
 //! with caller privileges. Finite compiler coverage never authorizes global removal.
 
+mod externs;
+mod invocations;
+pub use invocations::{CompilerInvocation, RejectedCompilerInvocation};
 mod workspace;
 use super::{
     BoxError, MacheteOptions, MachetePlan,
@@ -20,9 +23,9 @@ use std::{
     time::{Duration, Instant},
 };
 pub use workspace::{
-    CompilerBlocker, WorkspaceCompilerOptions, WorkspaceCompilerReport, WorkspaceCompilerUnit,
-    WorkspaceDependencyDeclaration, WorkspaceRequiredUnit, capture_workspace_dependencies,
-    capture_workspace_dependencies_with_progress,
+    CompilerBlocker, CompilerSysrootExtern, WorkspaceCompilerOptions, WorkspaceCompilerReport,
+    WorkspaceCompilerUnit, WorkspaceDependencyDeclaration, WorkspaceRequiredUnit,
+    capture_workspace_dependencies, capture_workspace_dependencies_with_progress,
 };
 
 /// Declared Cargo operations; no shell or caller-supplied command-line fragments.
@@ -983,7 +986,7 @@ pub fn capture_resolved_dependencies(
     let wrapper = isolation.path().join("capture-rustc");
     fs::write(
         &wrapper,
-        "#!/bin/sh\nset -eu\numask 077\n{ printf '%s\\000' \"${CARGO_MANIFEST_DIR-}\" \"${CARGO_PKG_NAME-}\"; printf '%s\\000' \"$@\"; } > \"$CLIPPIER_CAPTURE_DIR/$$.args\"\nexec \"$@\"\n",
+        "#!/bin/sh\nset -eu\numask 077\n{ printf '%s\\000' \"${CARGO_MANIFEST_DIR-}\" \"${CARGO_PKG_NAME-}\"; printf '%s\\000' \"$@\"; } > \"$CLIPPIER_CAPTURE_DIR/$$.args\"\npwd -P > \"$CLIPPIER_CAPTURE_DIR/$$.cwd\"\nexec \"$@\"\n",
     )?;
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700))?;
     let cargo_identity = bounded_identity(&policy.cargo_path)?;
@@ -1094,12 +1097,34 @@ fn resolved_capture(
     let unused =
         unused.ok_or("missing explicit exhaustive unused-extern event; no usage facts accepted")?;
     let inventory = selected_extern_inventory(invocations, project, options, &unit)?;
-    if !unused.iter().all(|name| inventory.contains_key(name)) {
+    if !unused
+        .iter()
+        .all(|name| inventory.iter().any(|argument| &argument.alias == name))
+    {
         return Err("compiler unused names are outside captured extern inventory".into());
     }
     unit.unused_externs.clone_from(&unused);
+    let externs = resolved_cargo_externs(inventory, &unused, &artifacts, project)?;
+    Ok((unit, externs))
+}
+
+fn resolved_cargo_externs(
+    inventory: Vec<externs::ResolvedExtern>,
+    unused: &BTreeSet<String>,
+    artifacts: &BTreeMap<PathBuf, BTreeSet<String>>,
+    project: &Path,
+) -> Result<Vec<CompilerExternUsage>, String> {
     let mut externs = Vec::new();
-    for (alias, artifact) in inventory {
+    for argument in inventory {
+        let externs::ResolvedExtern {
+            alias,
+            artifact,
+            sysroot,
+        } = argument;
+        if sysroot {
+            bounded_identity(&artifact).map_err(|error| error.to_string())?;
+            continue;
+        }
         let packages = artifacts
             .get(&artifact)
             .ok_or("extern artifact has no Cargo package identity")?;
@@ -1130,7 +1155,7 @@ fn resolved_capture(
             artifact_identity,
         });
     }
-    Ok((unit, externs))
+    Ok(externs)
 }
 
 fn selected_extern_inventory(
@@ -1138,7 +1163,7 @@ fn selected_extern_inventory(
     project: &Path,
     options: &CompilerDependencyOptions,
     unit: &CompilerUnitObservation,
-) -> Result<BTreeMap<String, PathBuf>, String> {
+) -> Result<Vec<externs::ResolvedExtern>, String> {
     let mut selected = None;
     let mut total = 0_usize;
     for (index, entry) in fs::read_dir(directory)
@@ -1149,6 +1174,9 @@ fn selected_extern_inventory(
             return Err("compiler invocation count bound exceeded".into());
         }
         let path = entry.map_err(|error| error.to_string())?.path();
+        if path.extension().is_none_or(|extension| extension != "args") {
+            continue;
+        }
         let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
         if !metadata.is_file() || metadata.file_type().is_symlink() {
             return Err("unsafe invocation capture file".into());
@@ -1207,7 +1235,21 @@ fn selected_extern_inventory(
                 "selected invocation lacks required compiler semantic protocol flags".into(),
             );
         }
-        selected = Some(extern_arguments(args)?);
+        let cwd_path = path.with_extension("cwd");
+        let cwd_bytes = workspace::bounded_record_for_capture(&cwd_path)?;
+        let cwd = Path::new(
+            std::str::from_utf8(&cwd_bytes)
+                .map_err(|error| error.to_string())?
+                .trim_end_matches('\n'),
+        );
+        if !cwd.is_absolute() || !cwd.starts_with(project) {
+            return Err("selected compiler cwd escapes isolated project".into());
+        }
+        selected = Some(externs::resolve(
+            args,
+            cwd,
+            &options.verification.rustc_path,
+        )?);
     }
     selected.ok_or_else(|| "no exact selected-unit compiler invocation captured".into())
 }
@@ -1224,33 +1266,30 @@ fn nul_fields(bytes: &[u8]) -> Result<Vec<String>, String> {
         .collect()
 }
 
+#[cfg(test)]
 fn extern_arguments(args: &[String]) -> Result<BTreeMap<String, PathBuf>, String> {
     let mut result = BTreeMap::new();
-    let mut index = 0;
-    while index < args.len() {
-        let value = if args[index] == "--extern" {
-            index += 1;
-            Some(args.get(index).ok_or("extern argument missing")?.as_str())
-        } else {
-            args[index].strip_prefix("--extern=")
-        };
-        if let Some(value) = value {
-            let (alias, path) = value
-                .split_once('=')
-                .ok_or("extern artifact path missing")?;
-            if alias.is_empty()
-                || !alias.chars().all(|ch| ch == '_' || ch.is_alphanumeric())
-                || !Path::new(path).is_absolute()
-                || result
-                    .insert(alias.to_owned(), PathBuf::from(path))
-                    .is_some()
-            {
-                return Err(
-                    "unsupported extern modifiers, alias, artifact path or duplicate".into(),
-                );
-            }
+    for argument in externs::parse(args)? {
+        let path = argument.path.ok_or_else(|| {
+            format!(
+                "name-only extern {} needs sysroot resolution",
+                argument.alias
+            )
+        })?;
+        if !path.is_absolute() {
+            return Err(format!(
+                "relative extern {} needs invocation cwd",
+                argument.alias
+            ));
         }
-        index += 1;
+        if let Some(previous) = result.insert(argument.alias.clone(), path.clone())
+            && previous != path
+        {
+            return Err(format!(
+                "extern {} has distinct repeated artifacts; invocation-aware resolution required",
+                argument.alias
+            ));
+        }
     }
     Ok(result)
 }
@@ -2328,6 +2367,11 @@ mod tests {
             .flat_map(|field| field.as_bytes().iter().copied().chain(std::iter::once(0)))
             .collect::<Vec<_>>();
         fs::write(invocations.join("1.args"), bytes).unwrap();
+        fs::write(
+            invocations.join("1.cwd"),
+            format!("{}\n", project.display()),
+        )
+        .unwrap();
         let (_, facts) = resolved_capture(&command, &project, &invocations, &options).unwrap();
         assert_eq!(facts.len(), 1);
         assert!(facts[0].used);
@@ -2375,7 +2419,7 @@ mod tests {
     #[test]
     fn extern_inventory_rejects_unsupported_modifiers_duplicates_and_truncation() {
         for args in [
-            vec!["--extern", "priv:dep=/tmp/a"],
+            vec!["--extern", "unknown:dep=/tmp/a"],
             vec!["--extern", "dep"],
             vec!["--extern=dep=/tmp/a", "--extern=dep=/tmp/b"],
             vec!["--extern=dep=relative"],

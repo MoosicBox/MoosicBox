@@ -9,7 +9,8 @@ pub mod audit;
 mod compiler_analysis;
 #[cfg(feature = "machete-verify")]
 pub use compiler_analysis::{
-    CompilerAnalysis, analyze_machete_with_compiler, analyze_machete_with_compiler_progress,
+    CompilerAnalysis, UnitCoverage, UnitCoverageState, analyze_machete_with_compiler,
+    analyze_machete_with_compiler_progress,
 };
 mod conditions;
 mod discover;
@@ -19,6 +20,7 @@ mod metadata;
 mod module_graph;
 mod resolution;
 mod source;
+pub mod source_availability;
 #[cfg(feature = "machete-verify")]
 pub mod verify;
 pub use conditions::{AnalysisProfile, ConditionValue, evaluate_condition};
@@ -282,6 +284,8 @@ pub struct MacheteReport {
     pub evidence: Vec<DependencyEvidence>,
     /// Macro coverage with exact origins; unresolved expansions are not inferred usage.
     pub macro_coverage: Vec<MacroExpansionCoverage>,
+    /// Local submodule source observations, not a completeness or usage verdict.
+    pub source_availability: source_availability::SourceAvailabilityReport,
     /// Scope and explicit limitations of this analysis.
     pub coverage: AnalysisCoverage,
     /// Finite compiler evidence, separate from universal source/removal coverage.

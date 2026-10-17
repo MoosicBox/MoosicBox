@@ -616,3 +616,158 @@ fn failed_test_unit_preserves_source_usage_and_reports_real_failure() {
     assert!(!root.path().join("target").exists());
     assert!(!root.path().join("Cargo.lock").exists());
 }
+
+#[test]
+fn resolver_two_host_and_target_feature_variants_keep_distinct_evidence() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers=['app','shared','dep']\nresolver='2'\n",
+    );
+    write(
+        root.path(),
+        "dep/Cargo.toml",
+        "[package]\nname='variant_dep'\nversion='0.1.0'\nedition='2021'\n",
+    );
+    write(root.path(), "dep/src/lib.rs", "pub fn value()->u8 { 1 }\n");
+    write(
+        root.path(),
+        "shared/Cargo.toml",
+        "[package]\nname='variant_shared'\nversion='0.1.0'\nedition='2021'\n[features]\nhost=[]\n[dependencies]\nvariant_dep={path='../dep'}\n",
+    );
+    write(
+        root.path(),
+        "shared/src/lib.rs",
+        "pub fn value()->u8 { #[cfg(feature=\"host\")] { variant_dep::value() } #[cfg(not(feature=\"host\"))] { 0 } }\n",
+    );
+    write(
+        root.path(),
+        "app/Cargo.toml",
+        "[package]\nname='variant_app'\nversion='0.1.0'\nedition='2021'\n[dependencies]\nvariant_shared={path='../shared'}\n[build-dependencies]\nvariant_shared={path='../shared',features=['host']}\n",
+    );
+    write(
+        root.path(),
+        "app/src/lib.rs",
+        "pub fn value()->u8 { variant_shared::value() }\n",
+    );
+    write(
+        root.path(),
+        "app/build.rs",
+        "fn main(){assert_eq!(variant_shared::value(),1); }\n",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .current_dir(root.path())
+        .args(["machete", "--output", "json", "--no-progress"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report = &json["report"];
+    let capture = &report["compiler"]["capture"];
+    let variants: Vec<_> = capture["invocation_variants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|unit| {
+            unit["scope"]["package"] == "variant_shared" && unit["scope"]["test"] == false
+        })
+        .collect();
+    assert!(
+        variants.iter().any(|unit| unit["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature == "host")),
+        "{json}"
+    );
+    assert!(
+        variants
+            .iter()
+            .any(|unit| unit["features"].as_array().unwrap().is_empty()),
+        "{json}"
+    );
+    let identities: std::collections::BTreeSet<_> = variants
+        .iter()
+        .map(|unit| unit["invocation"]["identity"].as_str().unwrap())
+        .collect();
+    assert!(identities.len() >= 2, "{json}");
+    let facts: Vec<_> = variants
+        .iter()
+        .flat_map(|unit| unit["externs"].as_array().unwrap())
+        .filter(|fact| fact["alias"] == "variant_dep")
+        .collect();
+    assert!(facts.iter().any(|fact| fact["used"] == true), "{json}");
+    assert!(facts.iter().any(|fact| fact["used"] == false), "{json}");
+    assert!(
+        report["dependencies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|dependency| dependency["package"] == "variant_shared"
+                && dependency["dependency"] == "variant_dep"
+                && dependency["status"] == "USED"),
+        "{json}"
+    );
+    assert!(
+        !capture["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic.as_str().unwrap().contains("Conflicting")),
+        "{json}"
+    );
+}
+
+#[test]
+fn harness_free_integration_test_and_benchmark_are_captured_without_running() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "Cargo.toml",
+        "[package]\nname='harness_free'\nversion='0.1.0'\nedition='2021'\n[workspace]\n[[test]]\nname='custom_test'\nharness=false\n[[bench]]\nname='custom_bench'\nharness=false\n",
+    );
+    write(root.path(), "src/lib.rs", "pub fn value() {}\n");
+    for file in ["tests/custom_test.rs", "benches/custom_bench.rs"] {
+        write(
+            root.path(),
+            file,
+            "#[cfg(not(test))] compile_error!(\"missing test cfg\");\nfn main(){ panic!(\"capture must not execute targets\"); }\n",
+        );
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .current_dir(root.path())
+        .args(["machete", "--output", "json", "--no-progress"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let capture = &json["report"]["compiler"]["capture"];
+    assert_eq!(capture["complete"], true, "{json}");
+    assert_eq!(
+        capture["rejected_invocations"].as_array().unwrap().len(),
+        0,
+        "{json}"
+    );
+    for (name, kind) in [("custom_test", "test"), ("custom_bench", "bench")] {
+        let unit = capture["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|unit| unit["scope"]["target_name"] == name)
+            .unwrap();
+        assert_eq!(unit["scope"]["test"], true, "{json}");
+        assert!(
+            unit["scope"]["target_kinds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|value| value == kind)
+        );
+        let args = unit["invocation"]["arguments"].as_array().unwrap();
+        assert!(!args.iter().any(|arg| arg == "--test"));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--cfg" && pair[1] == "test")
+                || args.iter().any(|arg| arg == "--cfg=test")
+        );
+    }
+}

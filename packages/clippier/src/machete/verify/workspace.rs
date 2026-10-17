@@ -2,11 +2,21 @@
 mod blockers;
 pub use blockers::CompilerBlocker;
 
+/// Resolved name-only extern from the selected toolchain, not a Cargo package.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CompilerSysrootExtern {
+    /// Exact extern alias.
+    pub alias: String,
+    /// Canonical selected sysroot artifact.
+    pub artifact: PathBuf,
+    /// SHA-256 of the selected artifact.
+    pub artifact_identity: String,
+}
+
 use super::{
     BoxError, CompilerExternUsage, MacroExpansionLimits, VerificationCommandReport,
     VerificationOptions, VerificationProfile, VerificationStatus, arguments, bounded_identity,
-    execute, execute_wrapped_observed, extern_arguments, nul_fields, validate_manifest,
-    validate_options,
+    execute, execute_wrapped_observed, nul_fields, validate_manifest, validate_options,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -73,6 +83,8 @@ pub struct WorkspaceDependencyDeclaration {
 /// One successful actual rustc invocation with an exhaustive extern protocol.
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkspaceCompilerUnit {
+    /// Actual ordered compiler invocation identity; distinct from metadata scope.
+    pub invocation: super::CompilerInvocation,
     /// Metadata identity and actual test mode.
     pub scope: WorkspaceRequiredUnit,
     /// Actual rustc --cfg feature names.
@@ -82,11 +94,18 @@ pub struct WorkspaceCompilerUnit {
     pub source_files: BTreeSet<PathBuf>,
     /// Exact passed extern artifacts and compiler-owned classifications.
     pub externs: Vec<CompilerExternUsage>,
+    /// Provenance of resolved sysroot externs, excluded from Cargo declaration joins.
+    pub sysroot_externs: Vec<CompilerSysrootExtern>,
 }
 
 /// Finite compiler coverage. Never a universal dependency-removal certificate.
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkspaceCompilerReport {
+    /// All finite profile names requested, including profiles whose metadata failed.
+    pub requested_profiles: BTreeSet<String>,
+    /// Profiles with successfully validated metadata and enumerated units/declarations.
+    /// Missing requested profiles prohibit absence conclusions, not positive usage.
+    pub enumerated_profiles: BTreeSet<String>,
     /// Selected executable identity.
     pub cargo_identity: String,
     /// Selected executable identity.
@@ -102,6 +121,10 @@ pub struct WorkspaceCompilerReport {
     /// Files created inside the disposable project by build scripts. These are
     /// captured as run provenance, never copied back to the checkout.
     pub generated_inputs: Vec<super::super::generated::InputFingerprint>,
+    /// Original local source observations, independent of Cargo metadata success.
+    pub source_availability: super::super::source_availability::SourceAvailabilityReport,
+    /// Availability observed in the isolated copy; Git metadata may be omitted.
+    pub copied_source_availability: super::super::source_availability::SourceAvailabilityReport,
     /// Operational directories omitted from copied input provenance. Active
     /// metadata manifests/targets and dep-info cannot reference these paths.
     pub excluded_directories: Vec<PathBuf>,
@@ -111,6 +134,10 @@ pub struct WorkspaceCompilerReport {
     pub required_units: Vec<WorkspaceRequiredUnit>,
     /// Successfully accepted actual invocations.
     pub units: Vec<WorkspaceCompilerUnit>,
+    /// Actual accepted invocations before conservative scope reconciliation.
+    pub invocation_variants: Vec<WorkspaceCompilerUnit>,
+    /// Bounded inspectable failures; never interpreted as absent dependencies.
+    pub rejected_invocations: Vec<super::RejectedCompilerInvocation>,
     /// Metadata declaration identities, conditional kinds and resolve edges.
     pub declarations: Vec<WorkspaceDependencyDeclaration>,
     /// Bounded metadata and compiler process results.
@@ -171,8 +198,11 @@ pub fn capture_workspace_dependencies_with_progress(
     validate_options(&policy)?;
     let isolation = tempfile::tempdir()?;
     let project = isolation.path().join("project");
+    let source_availability = super::super::source_availability::discover(&root);
     let mut excluded_directories = Vec::new();
     copy_workspace(&root, &project, &root, &mut excluded_directories)?;
+    let copied_source_availability =
+        super::super::source_availability::discover_with_reference(&project, &source_availability);
     validate_manifest(&project.join("Cargo.toml"), &project)?;
     let mut inputs = Vec::new();
     workspace_fingerprint(
@@ -198,6 +228,12 @@ pub fn capture_workspace_dependencies_with_progress(
     let invocations = isolation.path().join("invocations");
     fs::create_dir(&invocations)?;
     let mut report = WorkspaceCompilerReport {
+        requested_profiles: policy
+            .profiles
+            .iter()
+            .map(|profile| profile.name.clone())
+            .collect(),
+        enumerated_profiles: BTreeSet::new(),
         source_changed: false,
         inputs_valid: true,
         cargo_identity: bounded_identity(&policy.cargo_path)?,
@@ -208,6 +244,10 @@ pub fn capture_workspace_dependencies_with_progress(
         file_links,
         required_units: Vec::new(),
         units: Vec::new(),
+        source_availability,
+        copied_source_availability,
+        invocation_variants: Vec::new(),
+        rejected_invocations: Vec::new(),
         declarations: Vec::new(),
         commands: Vec::new(),
         blockers: Vec::new(),
@@ -302,7 +342,12 @@ pub fn capture_workspace_dependencies_with_progress(
             continue;
         };
         validate_metadata_manifests(&metadata, &project, isolation.path())?;
-        let (required, declarations) = metadata_units(&metadata, &project, &profile)?;
+        let (required, declarations) = metadata_units(
+            &metadata,
+            &project,
+            &profile,
+            &mut report.enumerated_profiles,
+        )?;
         report.required_units.extend(required.clone());
         report.declarations.extend(declarations);
         if super::compiler_cancellation_requested() {
@@ -350,6 +395,7 @@ pub fn capture_workspace_dependencies_with_progress(
             &required,
             &policy.rustc_path,
             &mut record_errors,
+            &mut report.rejected_invocations,
         ) {
             Ok(units) => report.units.extend(units),
             Err(error) => report
@@ -363,6 +409,7 @@ pub fn capture_workspace_dependencies_with_progress(
         );
         report.commands.push(command);
     }
+    report.invocation_variants.clone_from(&report.units);
     for (label, directory) in [("checkout", &root), ("scratch workspace", &project)] {
         let validation = workspace_file_links(directory, &report.inputs).and_then(|links| {
             if links != report.file_links {
@@ -396,44 +443,32 @@ pub fn capture_workspace_dependencies_with_progress(
     if let Err(error) = toolchain {
         invalidate_inputs(&mut report, "toolchain", false, &*error);
     }
-    // Cargo can invoke the same semantic unit more than once (host and target
-    // consumers). Never inflate coverage or retain conflicting observations.
-    let mut units = BTreeMap::new();
-    let mut conflicts = BTreeSet::new();
-    for unit in std::mem::take(&mut report.units) {
-        if let Some(previous) = units.get(&unit.scope) {
-            let previous: &WorkspaceCompilerUnit = previous;
-            let facts = |unit: &WorkspaceCompilerUnit| {
-                unit.externs
-                    .iter()
-                    .map(|fact| (fact.alias.clone(), fact.package_id.clone(), fact.used))
-                    .collect::<BTreeSet<_>>()
-            };
-            if previous.features != unit.features || facts(previous) != facts(&unit) {
-                conflicts.insert(unit.scope.clone());
-            }
-        } else {
-            units.insert(unit.scope.clone(), unit);
-        }
+    blockers::annotate(
+        &mut report.blockers,
+        &report.copied_source_availability,
+        &project,
+    );
+    let final_sources = super::super::source_availability::discover(&root);
+    if !super::super::source_availability::compare(&report.source_availability, &final_sources)
+        .is_empty()
+    {
+        invalidate_inputs(
+            &mut report,
+            "source availability",
+            true,
+            &std::io::Error::other("local source inventory changed"),
+        );
     }
-    for scope in conflicts {
-        units.remove(&scope);
-        report.diagnostics.push(format!(
-            "Conflicting repeated compiler observations for {} / {}; no conclusion accepted",
-            scope.package, scope.target_name
-        ));
-    }
-    report.units = units.into_values().collect();
-    let missing = report
-        .required_units
-        .iter()
-        .filter(|required| !report.units.iter().any(|unit| unit.scope == **required))
-        .count();
-    if missing > 0 {
-        report.diagnostics.push(format!("Compiler coverage incomplete: {missing}/{} required units were not captured; exact identities are in compiler.capture.required_units (compare compiler.capture.units). No absence conclusion is available for those units.", report.required_units.len()));
-    }
-    // Attribute downstream impact without turning blocked consumers into extra
-    // root failures. Completed units remain independently available.
+    report.units = super::invocations::reconcile(
+        std::mem::take(&mut report.units),
+        &report.rejected_invocations,
+        &mut report.diagnostics,
+    );
+    append_coverage_summary(
+        &report.required_units,
+        &report.units,
+        &mut report.diagnostics,
+    );
     for blocker in &mut report.blockers {
         let mut affected: BTreeSet<_> = report
             .required_units
@@ -473,7 +508,9 @@ pub fn capture_workspace_dependencies_with_progress(
                 .map(|unit| unit.package.clone()),
         );
     }
-    report.complete = report.diagnostics.is_empty() && !report.required_units.is_empty();
+    report.complete = report.diagnostics.is_empty()
+        && !report.required_units.is_empty()
+        && report.requested_profiles == report.enumerated_profiles;
     Ok(report)
 }
 
@@ -730,6 +767,7 @@ fn metadata_units(
     metadata: &serde_json::Value,
     project: &Path,
     profile: &VerificationProfile,
+    enumerated_profiles: &mut BTreeSet<String>,
 ) -> Result<
     (
         Vec<WorkspaceRequiredUnit>,
@@ -864,6 +902,7 @@ fn metadata_units(
     {
         return Err("selected package is not a workspace member".into());
     }
+    enumerated_profiles.insert(profile.name.clone());
     Ok((required, declarations))
 }
 
@@ -937,8 +976,15 @@ fn workspace_capture(
     rustc: &Path,
 ) -> Result<Vec<WorkspaceCompilerUnit>, String> {
     let mut errors = Vec::new();
-    let units =
-        workspace_capture_partial(command, project, directory, required, rustc, &mut errors)?;
+    let units = workspace_capture_partial(
+        command,
+        project,
+        directory,
+        required,
+        rustc,
+        &mut errors,
+        &mut Vec::new(),
+    )?;
     if let Some(error) = errors.first() {
         return Err(error.clone());
     }
@@ -952,6 +998,7 @@ fn workspace_capture_partial(
     required: &[WorkspaceRequiredUnit],
     rustc: &Path,
     errors: &mut Vec<String>,
+    rejected: &mut Vec<super::RejectedCompilerInvocation>,
 ) -> Result<Vec<WorkspaceCompilerUnit>, String> {
     if command.output_truncated {
         return Err("truncated Cargo protocol".into());
@@ -978,7 +1025,13 @@ fn workspace_capture_partial(
     }
     let mut units = Vec::new();
     let mut total = 0_u64;
-    for entry in fs::read_dir(directory).map_err(|e| e.to_string())? {
+    for (index, entry) in fs::read_dir(directory)
+        .map_err(|e| e.to_string())?
+        .enumerate()
+    {
+        if index >= 40_000 {
+            return Err("compiler capture record count bound exceeded".into());
+        }
         let path = entry.map_err(|e| e.to_string())?.path();
         if path.extension().is_none_or(|ext| ext != "args") {
             continue;
@@ -987,10 +1040,106 @@ fn workspace_capture_partial(
         match record {
             Ok(Some(unit)) => units.push(unit),
             Ok(None) => (),
-            Err(error) => errors.push(format!("wrapper record {}: {error}", path.display())),
+            Err(error) => {
+                let fields = bounded_record(&path, &mut total)
+                    .ok()
+                    .and_then(|bytes| nul_fields(&bytes).ok())
+                    .unwrap_or_default();
+                let affected_scopes = rejected_scopes(&fields, project, required);
+                let (fields, fields_truncated) = super::invocations::bounded_fields(&fields);
+                rejected.push(super::RejectedCompilerInvocation {
+                    record: path.clone(),
+                    fields,
+                    fields_truncated,
+                    reason: error.clone(),
+                    affected_scopes,
+                });
+                errors.push(format!("wrapper record {}: {error}", path.display()));
+            }
         }
     }
     Ok(units)
+}
+
+// Cargo's test/bench role is distinct from rustc's built-in test harness.
+// harness=false targets are ordinary binaries with an explicit test cfg.
+fn invocation_test_mode(args: &[String], kinds: &BTreeSet<String>) -> bool {
+    args.iter().any(|arg| arg == "--test")
+        || ((kinds.contains("test") || kinds.contains("bench"))
+            && (args
+                .windows(2)
+                .any(|pair| pair[0] == "--cfg" && pair[1] == "test")
+                || args.iter().any(|arg| arg == "--cfg=test")))
+}
+
+fn rejected_scopes(
+    fields: &[String],
+    project: &Path,
+    required: &[WorkspaceRequiredUnit],
+) -> Vec<WorkspaceRequiredUnit> {
+    let package_scopes: Vec<_> = required
+        .iter()
+        .filter(|scope| {
+            fields
+                .get(1)
+                .is_none_or(|package| package == &scope.package)
+        })
+        .cloned()
+        .collect();
+    let Some(args) = fields.get(3..) else {
+        return package_scopes;
+    };
+    let crate_name = args
+        .windows(2)
+        .find(|pair| pair[0] == "--crate-name")
+        .map(|pair| pair[1].as_str());
+    let has_source = args.iter().any(|arg| {
+        Path::new(arg)
+            .extension()
+            .is_some_and(|extension| extension == "rs")
+    });
+    if !has_source || crate_name.is_none() {
+        return package_scopes;
+    }
+    let exact: Vec<_> = package_scopes
+        .iter()
+        .filter(|scope| {
+            let owner = project.join(
+                scope
+                    .owner_manifest
+                    .parent()
+                    .unwrap_or_else(|| Path::new("")),
+            );
+            scope.test == invocation_test_mode(args, &scope.target_kinds)
+                && (scope.target_kinds.contains("custom-build")
+                    || crate_name == Some(scope.target_name.replace('-', "_").as_str()))
+                && args.iter().any(|arg| {
+                    let path = Path::new(arg);
+                    path == project.join(&scope.source_path)
+                        || project.join(path) == project.join(&scope.source_path)
+                        || owner.join(path) == project.join(&scope.source_path)
+                })
+        })
+        .cloned()
+        .collect();
+    if exact.is_empty() {
+        package_scopes
+    } else {
+        exact
+    }
+}
+
+fn append_coverage_summary(
+    required: &[WorkspaceRequiredUnit],
+    units: &[WorkspaceCompilerUnit],
+    diagnostics: &mut Vec<String>,
+) {
+    let accepted: BTreeSet<_> = units.iter().map(|unit| &unit.scope).collect();
+    let required: BTreeSet<_> = required.iter().collect();
+    let missing = required.difference(&accepted).count();
+    if missing > 0 {
+        diagnostics.push(format!("Compiler coverage incomplete: {missing}/{} required units were not captured; exact identities are in compiler.capture.required_units (compare compiler.capture.units). No absence conclusion is available for those units.", required.len()));
+    }
 }
 
 // One record is validated independently, so an unsupported sibling cannot
@@ -1014,6 +1163,15 @@ fn capture_record(
     if Path::new(&fields[2]) != rustc {
         return Err("invalid compiler invocation identity".into());
     }
+    let cwd_bytes = bounded_record(&path.with_extension("cwd"), total)?;
+    let cwd = Path::new(
+        std::str::from_utf8(&cwd_bytes)
+            .map_err(|e| e.to_string())?
+            .trim_end_matches('\n'),
+    );
+    if !cwd.is_absolute() || !cwd.starts_with(project) {
+        return Err("compiler cwd escapes isolated project".into());
+    }
     let args = &fields[3..];
     let source = args
         .iter()
@@ -1024,16 +1182,24 @@ fn capture_record(
                 .iter()
                 .find(|unit| {
                     let absolute = project.join(&unit.source_path);
-                    absolute == path
-                        || absolute == project.join(path)
-                        || absolute == Path::new(&fields[0]).join(path)
+                    absolute == path || absolute == project.join(path) || absolute == cwd.join(path)
                 })
                 .map(|unit| unit.source_path.clone())
         });
     let Some(source) = source else {
+        if required.iter().any(|unit| unit.package == fields[1])
+            && args.iter().any(|arg| {
+                Path::new(arg)
+                    .extension()
+                    .is_some_and(|extension| extension == "rs")
+            })
+        {
+            return Err(
+                "selected package invocation has no supported metadata source scope".into(),
+            );
+        }
         return Ok(None);
     };
-    let test = args.iter().any(|arg| arg == "--test");
     let crate_name = args
         .windows(2)
         .find(|pair| pair[0] == "--crate-name")
@@ -1044,7 +1210,7 @@ fn capture_record(
             unit.source_path == source
                 && (unit.target_kinds.contains("custom-build")
                     || crate_name == Some(unit.target_name.replace('-', "_").as_str()))
-                && unit.test == test
+                && unit.test == invocation_test_mode(args, &unit.target_kinds)
                 && Path::new(&fields[0])
                     == project.join(
                         unit.owner_manifest
@@ -1057,60 +1223,69 @@ fn capture_record(
     if candidates.len() != 1 {
         return Err("ambiguous compiler invocation scope".into());
     }
-    if fs::read_to_string(path.with_extension("status"))
+    let status = bounded_record(&path.with_extension("status"), total)?;
+    if std::str::from_utf8(&status)
         .map_err(|e| e.to_string())?
         .trim()
         != "0"
     {
-        return Ok(None);
+        return Err("selected compiler invocation failed; no absence observation available".into());
     }
     let stderr = bounded_record(&path.with_extension("stderr"), total)?;
     let unused = explicit_unused(&stderr)?;
-    // Cargo injects the sysroot proc_macro crate without a file path for
-    // proc-macro targets. It is not a Cargo dependency declaration. Other
-    // name-only externs remain unsupported rather than guessing an identity.
-    let mut dependency_args = Vec::new();
-    let mut index = 0;
-    while index < args.len() {
-        if candidates[0].target_kinds.contains("proc-macro")
-            && args[index] == "--extern"
-            && args.get(index + 1).is_some_and(|arg| arg == "proc_macro")
-        {
-            index += 2;
-            continue;
-        }
-        dependency_args.push(args[index].clone());
-        index += 1;
-    }
-    let inventory = extern_arguments(&dependency_args)?;
-    if !unused.iter().all(|alias| {
-        inventory.contains_key(alias)
-            || (alias == "proc_macro" && candidates[0].target_kinds.contains("proc-macro"))
-    }) {
+    let inventory = super::externs::resolve(args, cwd, rustc)?;
+    if !unused
+        .iter()
+        .all(|alias| inventory.iter().any(|argument| &argument.alias == alias))
+    {
         return Err("unused name absent from exact extern inventory".into());
     }
     let mut externs = Vec::new();
-    for (alias, artifact) in inventory {
-        let artifact = if artifact.is_absolute() {
-            artifact
-        } else {
-            project.join(artifact)
-        };
-        let ids = artifacts
-            .get(&artifact)
-            .ok_or("extern artifact missing Cargo identity")?;
+    let mut classified = BTreeMap::new();
+    let mut sysroot_externs = Vec::new();
+    for argument in inventory {
+        let super::externs::ResolvedExtern {
+            alias,
+            artifact,
+            sysroot,
+        } = argument;
+        if sysroot {
+            sysroot_externs.push(CompilerSysrootExtern {
+                alias,
+                artifact_identity: bounded_identity(&artifact).map_err(|e| e.to_string())?,
+                artifact,
+            });
+            continue; // Sysroot identity is not a Cargo declaration/package identity.
+        }
+        let ids = artifacts.get(&artifact).ok_or_else(|| {
+            format!(
+                "extern {} artifact {} missing Cargo identity",
+                alias,
+                artifact.display()
+            )
+        })?;
         if ids.len() != 1
             || !artifact.starts_with(project.parent().ok_or("isolation missing")?.join("target"))
         {
-            return Err("extern artifact ambiguous or escapes isolated target".into());
+            return Err(format!(
+                "extern {alias} artifact ambiguous or escapes isolated target"
+            ));
         }
-        if artifact.canonicalize().map_err(|e| e.to_string())? != artifact || !artifact.is_file() {
-            return Err("extern artifact is not canonical regular file".into());
+        if !artifact.is_file() {
+            return Err(format!("extern {alias} artifact is not a regular file"));
+        }
+        let package_id = ids.first().ok_or("artifact identity missing")?.clone();
+        if let Some(previous) = classified.insert(alias.clone(), package_id.clone())
+            && previous != package_id
+        {
+            return Err(format!(
+                "extern {alias} resolves to multiple Cargo packages"
+            ));
         }
         externs.push(CompilerExternUsage {
             used: !unused.contains(&alias),
             alias,
-            package_id: ids.first().ok_or("artifact identity missing")?.clone(),
+            package_id,
             artifact_identity: bounded_identity(&artifact).map_err(|e| e.to_string())?,
             artifact,
         });
@@ -1125,15 +1300,6 @@ fn capture_record(
                 .map(str::to_owned)
         })
         .collect();
-    let cwd_bytes = bounded_record(&path.with_extension("cwd"), total)?;
-    let cwd = Path::new(
-        std::str::from_utf8(&cwd_bytes)
-            .map_err(|e| e.to_string())?
-            .trim_end_matches('\n'),
-    );
-    if !cwd.is_absolute() || !cwd.starts_with(project) {
-        return Err("compiler cwd escapes isolated project".into());
-    }
     let source_files = invocation_sources(
         &path.with_extension("dep-info"),
         project,
@@ -1142,10 +1308,12 @@ fn capture_record(
         total,
     )?;
     Ok(Some(WorkspaceCompilerUnit {
+        invocation: super::CompilerInvocation::new(cwd.to_owned(), &fields[2], args),
         scope: candidates[0].clone(),
         features,
         source_files,
         externs,
+        sysroot_externs,
     }))
 }
 
@@ -1247,6 +1415,10 @@ fn dep_info_inputs(bytes: &[u8]) -> Result<BTreeSet<PathBuf>, String> {
         result.extend(tokens.into_iter().skip(separator).map(PathBuf::from));
     }
     Ok(result)
+}
+
+pub(super) fn bounded_record_for_capture(path: &Path) -> Result<Vec<u8>, String> {
+    bounded_record(path, &mut 0)
 }
 
 fn bounded_record(path: &Path, total: &mut u64) -> Result<Vec<u8>, String> {
@@ -1909,6 +2081,173 @@ mod tests {
         assert!(explicit_unused(br#"{"$message_type":"unused_extern","lint_level":"warn","unused_extern_names":[]}"#).is_err());
         assert!(explicit_unused(br#"{"$message_type":"unused_extern","lint_level":"force-warn","unused_extern_names":["a","a"]}"#).is_err());
     }
+    fn assert_precise_rejection_and_coverage(
+        units: &[WorkspaceCompilerUnit],
+        required: &WorkspaceRequiredUnit,
+        args: &[&str],
+        project: &Path,
+    ) {
+        let test_scope = WorkspaceRequiredUnit {
+            test: true,
+            ..required.clone()
+        };
+        let all_scopes = [required.clone(), test_scope.clone()];
+        let mut rejected_fields: Vec<_> = args.iter().map(|value| (*value).to_owned()).collect();
+        rejected_fields.push("--test".into());
+        assert_eq!(
+            rejected_scopes(&rejected_fields, project, &all_scopes),
+            [test_scope]
+        );
+        let mut diagnostics = Vec::new();
+        append_coverage_summary(
+            &all_scopes,
+            &[units[0].clone(), units[0].clone()],
+            &mut diagnostics,
+        );
+        assert_eq!(diagnostics.len(), 1);
+        assert!(diagnostics[0].starts_with("Compiler coverage incomplete: 1/2 required units"));
+        diagnostics.clear();
+        append_coverage_summary(std::slice::from_ref(required), units, &mut diagnostics);
+        assert_eq!(diagnostics, Vec::<String>::new());
+    }
+
+    #[test]
+    fn harness_free_test_and_bench_roles_preserve_exact_capture_scope() {
+        let temporary = tempfile::tempdir().unwrap();
+        let project = temporary.path().join("project");
+        let captures = temporary.path().join("captures");
+        fs::create_dir_all(project.join("src")).unwrap();
+        fs::create_dir(&captures).unwrap();
+        fs::write(project.join("src/main.rs"), "fn main() {}\n").unwrap();
+        let compiler = Path::new("/installed/bin/rustc");
+        for role in ["test", "bench"] {
+            let required = WorkspaceRequiredUnit {
+                package_id: "package-id".into(),
+                package: "sample".into(),
+                owner_manifest: "Cargo.toml".into(),
+                source_path: "src/main.rs".into(),
+                target_name: "custom_target".into(),
+                target_kinds: BTreeSet::from([role.into()]),
+                profile: "default".into(),
+                test: true,
+            };
+            let sibling = WorkspaceRequiredUnit {
+                target_name: "sibling".into(),
+                source_path: "src/sibling.rs".into(),
+                ..required.clone()
+            };
+            for cfg in [vec!["--cfg", "test"], vec!["--cfg=test"]] {
+                let mut fields = vec![
+                    project.to_str().unwrap(),
+                    "sample",
+                    compiler.to_str().unwrap(),
+                    "--crate-name",
+                    "custom_target",
+                    "src/main.rs",
+                ];
+                fields.extend(cfg);
+                let fields: Vec<String> = fields.into_iter().map(str::to_owned).collect();
+                assert_eq!(
+                    rejected_scopes(&fields, &project, &[required.clone(), sibling.clone()])
+                        .as_slice(),
+                    std::slice::from_ref(&required)
+                );
+                let record = captures.join("1.args");
+                fs::write(
+                    &record,
+                    fields
+                        .iter()
+                        .flat_map(|field| field.as_bytes().iter().copied().chain([0]))
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap();
+                fs::write(
+                    record.with_extension("cwd"),
+                    format!("{}\n", project.display()),
+                )
+                .unwrap();
+                fs::write(record.with_extension("status"), "0\n").unwrap();
+                fs::write(record.with_extension("stderr"), br#"{"$message_type":"unused_extern","lint_level":"force-warn","unused_extern_names":[]}"#).unwrap();
+                fs::write(record.with_extension("dep-info"), "target: src/main.rs\n").unwrap();
+                let unit = capture_record(
+                    &record,
+                    &project,
+                    &[required.clone(), sibling.clone()],
+                    compiler,
+                    &BTreeMap::new(),
+                    &mut 0,
+                )
+                .unwrap()
+                .unwrap();
+                assert_eq!(unit.scope, required);
+                assert_eq!(unit.invocation.arguments, fields[3..]);
+                fs::write(record.with_extension("status"), "1\n").unwrap();
+                assert!(
+                    capture_record(
+                        &record,
+                        &project,
+                        &[required.clone(), sibling.clone()],
+                        compiler,
+                        &BTreeMap::new(),
+                        &mut 0
+                    )
+                    .is_err()
+                );
+            }
+        }
+        let args = vec!["--cfg".into(), "test".into()];
+        assert!(!invocation_test_mode(
+            &args,
+            &BTreeSet::from(["lib".into()])
+        ));
+    }
+
+    fn assert_captured_sources(unit: &WorkspaceCompilerUnit) {
+        assert!(unit.externs.is_empty());
+        assert_eq!(
+            unit.source_files,
+            BTreeSet::from([PathBuf::from("src/main.rs"), PathBuf::from("src/active.rs")])
+        );
+        assert!(!unit.source_files.contains(Path::new("src/inactive.rs")));
+    }
+
+    fn assert_distinct_wrapper_variants(
+        command: &VerificationCommandReport,
+        project: &Path,
+        captures: &Path,
+        required: &WorkspaceRequiredUnit,
+        compiler: &Path,
+    ) {
+        // An actual host/target/codegen variant retains its own invocation.
+        let mut variant_bytes = fs::read(captures.join("1.args")).unwrap();
+        variant_bytes.extend_from_slice(b"--cfg\0host_variant\0-Cmetadata=host\0");
+        fs::write(captures.join("2.args"), variant_bytes).unwrap();
+        for extension in ["cwd", "status", "stderr", "dep-info"] {
+            fs::copy(
+                captures.join(format!("1.{extension}")),
+                captures.join(format!("2.{extension}")),
+            )
+            .unwrap();
+        }
+        let variants = workspace_capture(
+            command,
+            project,
+            captures,
+            std::slice::from_ref(required),
+            compiler,
+        )
+        .unwrap();
+        assert_eq!(variants.len(), 2);
+        assert_ne!(
+            variants[0].invocation.identity,
+            variants[1].invocation.identity
+        );
+        assert_eq!(
+            super::super::invocations::reconcile(variants, &[], &mut Vec::new()).len(),
+            2
+        );
+    }
+
     #[test]
     fn wrapper_protocol_captures_zero_extern_units_without_silence_inference() {
         let temporary = tempfile::tempdir().unwrap();
@@ -1973,9 +2312,11 @@ mod tests {
         .unwrap();
         assert_eq!(units.len(), 1);
         assert_eq!(units[0].scope, required);
+        assert_precise_rejection_and_coverage(&units, &required, &args, &project);
         // An invalid sibling is isolated rather than erasing this accepted unit.
         fs::write(captures.join("broken.args"), b"short\0").unwrap();
         let mut errors = Vec::new();
+        let mut rejected = Vec::new();
         let partial = workspace_capture_partial(
             &command,
             &project,
@@ -1983,17 +2324,24 @@ mod tests {
             std::slice::from_ref(&required),
             compiler,
             &mut errors,
+            &mut rejected,
         )
         .unwrap();
+        assert_eq!(rejected.len(), 1);
+        assert_eq!(rejected[0].fields, ["short"]);
+        assert_eq!(
+            rejected[0].affected_scopes.as_slice(),
+            std::slice::from_ref(&required)
+        );
+        assert!(
+            super::super::invocations::reconcile(partial.clone(), &rejected, &mut Vec::new())
+                .is_empty()
+        );
         assert_eq!(partial.len(), 1);
         assert_eq!(errors.len(), 1);
         fs::remove_file(captures.join("broken.args")).unwrap();
-        assert!(units[0].externs.is_empty());
-        assert_eq!(
-            units[0].source_files,
-            BTreeSet::from([PathBuf::from("src/main.rs"), PathBuf::from("src/active.rs")])
-        );
-        assert!(!units[0].source_files.contains(Path::new("src/inactive.rs")));
+        assert_captured_sources(&units[0]);
+        assert_distinct_wrapper_variants(&command, &project, &captures, &required, compiler);
         fs::write(captures.join("1.stderr"), "").unwrap();
         assert!(workspace_capture(&command, &project, &captures, &[required], compiler).is_err());
     }
@@ -2094,7 +2442,13 @@ mod tests {
             name: "default".into(),
             ..VerificationProfile::default()
         };
-        let (_, declarations) = metadata_units(&metadata, Path::new("/project"), &profile).unwrap();
+        let (_, declarations) = metadata_units(
+            &metadata,
+            Path::new("/project"),
+            &profile,
+            &mut BTreeSet::new(),
+        )
+        .unwrap();
         assert_eq!(declarations[0].resolved_edges.len(), 1);
         assert_eq!(declarations[0].resolved_edges[0]["pkg"], "normal-id");
         assert_eq!(
@@ -2155,6 +2509,55 @@ mod tests {
         assert!(safe_file_link(&root.join("spec/native/external.txt"), &root).is_err());
         symlink("missing.txt", root.join("dangling.txt")).unwrap();
         assert!(safe_file_link(&root.join("dangling.txt"), &root).is_err());
+    }
+
+    #[test]
+    fn failed_profile_metadata_does_not_disappear_from_requested_coverage() {
+        let successful = VerificationProfile {
+            name: "successful".into(),
+            ..VerificationProfile::default()
+        };
+        let failed = VerificationProfile {
+            name: "failed".into(),
+            ..VerificationProfile::default()
+        };
+        let requested: BTreeSet<_> = [&successful, &failed]
+            .into_iter()
+            .map(|profile| profile.name.clone())
+            .collect();
+        let mut enumerated = BTreeSet::new();
+        let metadata = serde_json::json!({
+            "workspace_members": ["owner-id"],
+            "packages": [{"id": "owner-id", "name": "owner", "manifest_path": "/project/Cargo.toml", "targets": [], "dependencies": []}],
+            "resolve": {"nodes": [{"id": "owner-id", "features": [], "deps": []}]}
+        });
+        metadata_units(
+            &metadata,
+            Path::new("/project"),
+            &successful,
+            &mut enumerated,
+        )
+        .unwrap();
+        assert_eq!(enumerated, BTreeSet::from(["successful".into()]));
+        assert!(
+            metadata_units(
+                &serde_json::json!({}),
+                Path::new("/project"),
+                &failed,
+                &mut enumerated
+            )
+            .is_err()
+        );
+        assert_ne!(requested, enumerated);
+        assert_eq!(
+            requested
+                .difference(&enumerated)
+                .cloned()
+                .collect::<Vec<_>>(),
+            ["failed"]
+        );
+        metadata_units(&metadata, Path::new("/project"), &failed, &mut enumerated).unwrap();
+        assert_eq!(requested, enumerated);
     }
 
     #[test]
