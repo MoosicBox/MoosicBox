@@ -2110,7 +2110,7 @@ fn observe_cargo_lines(
                 && let Some(name) = event["target"]["name"].as_str()
             {
                 let _ = updates.try_send(format!(
-                    "{} compiled",
+                    "last Cargo artifact: {}",
                     name.chars()
                         .filter(|ch| !ch.is_control())
                         .take(100)

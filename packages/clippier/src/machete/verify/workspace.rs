@@ -88,6 +88,11 @@ pub struct WorkspaceCompilerReport {
     pub cargo_identity: String,
     /// Selected executable identity.
     pub rustc_identity: String,
+    /// Whether checkout inputs changed while compilation ran. Compiler facts
+    /// are invalidated; callers must refresh source findings before presenting them.
+    pub source_changed: bool,
+    /// False when post-execution provenance could not be verified. Units are cleared.
+    pub inputs_valid: bool,
     /// Copied project input provenance, including sanitized configuration.
     pub inputs: Vec<super::super::generated::InputFingerprint>,
     /// Operational directories omitted from copied input provenance. Active
@@ -184,6 +189,8 @@ pub fn capture_workspace_dependencies_with_progress(
     let invocations = isolation.path().join("invocations");
     fs::create_dir(&invocations)?;
     let mut report = WorkspaceCompilerReport {
+        source_changed: false,
+        inputs_valid: true,
         cargo_identity: bounded_identity(&policy.cargo_path)?,
         rustc_identity: bounded_identity(&policy.rustc_path)?,
         inputs,
@@ -334,12 +341,20 @@ pub fn capture_workspace_dependencies_with_progress(
         );
         report.commands.push(command);
     }
-    if workspace_file_links(&root, &report.inputs)? != report.file_links
-        || workspace_file_links(&project, &report.inputs)? != report.file_links
-    {
-        return Err("compiler capture file-link mapping changed".into());
+    for (label, directory) in [("checkout", &root), ("scratch workspace", &project)] {
+        let validation = workspace_file_links(directory, &report.inputs).and_then(|links| {
+            if links != report.file_links {
+                return Err("file-link mapping changed".into());
+            }
+            Ok(())
+        });
+        if let Err(error) = validation {
+            invalidate_inputs(&mut report, label, label == "checkout", &*error);
+        }
     }
-    validate_workspace_inputs(&root, &report.inputs, &policy.expansion_limits)?;
+    if let Err(error) = validate_workspace_inputs(&root, &report.inputs, &policy.expansion_limits) {
+        invalidate_inputs(&mut report, "checkout", true, &*error);
+    }
     let mut project_inputs = report.inputs.clone();
     if !project_inputs
         .iter()
@@ -359,11 +374,20 @@ pub fn capture_workspace_dependencies_with_progress(
         });
         project_inputs.sort_by(|a, b| a.path.cmp(&b.path));
     }
-    validate_workspace_inputs(&project, &project_inputs, &policy.expansion_limits)?;
-    if bounded_identity(&policy.cargo_path)? != report.cargo_identity
-        || bounded_identity(&policy.rustc_path)? != report.rustc_identity
+    if let Err(error) =
+        validate_workspace_inputs(&project, &project_inputs, &policy.expansion_limits)
     {
-        return Err("toolchain changed during workspace capture".into());
+        invalidate_inputs(&mut report, "scratch workspace", false, &*error);
+    }
+    let toolchain = bounded_identity(&policy.cargo_path).and_then(|cargo| {
+        let rustc = bounded_identity(&policy.rustc_path)?;
+        if cargo != report.cargo_identity || rustc != report.rustc_identity {
+            return Err("toolchain changed during workspace capture".into());
+        }
+        Ok(())
+    });
+    if let Err(error) = toolchain {
+        invalidate_inputs(&mut report, "toolchain", false, &*error);
     }
     let missing = report
         .required_units
@@ -1166,6 +1190,20 @@ fn explicit_unused(stderr: &[u8]) -> Result<BTreeSet<String>, String> {
     result.ok_or_else(|| "missing explicit exhaustive unused-extern event".into())
 }
 
+fn invalidate_inputs(
+    report: &mut WorkspaceCompilerReport,
+    location: &str,
+    source_changed: bool,
+    error: &dyn std::error::Error,
+) {
+    report.inputs_valid = false;
+    report.source_changed |= source_changed;
+    report.units.clear();
+    report.diagnostics.push(format!(
+        "Compiler evidence invalidated ({location}): {error}. Source analysis is retained; no compiler usage or absence conclusions are accepted."
+    ));
+}
+
 fn validate_workspace_inputs(
     root: &Path,
     expected: &[super::super::generated::InputFingerprint],
@@ -1173,13 +1211,46 @@ fn validate_workspace_inputs(
 ) -> Result<(), BoxError> {
     let mut actual = Vec::new();
     workspace_fingerprint(root, root, &mut actual, &mut 0, limits)?;
-    if actual.len() != expected.len()
-        || actual
-            .iter()
-            .zip(expected)
-            .any(|(a, b)| a.path != b.path || a.bytes != b.bytes)
-    {
-        return Err("workspace compiler input inventory changed".into());
+    // Compare file identities rather than relying on caller enumeration order.
+    let actual: BTreeMap<_, _> = actual
+        .iter()
+        .map(|input| (&input.path, &input.bytes))
+        .collect();
+    let expected: BTreeMap<_, _> = expected
+        .iter()
+        .map(|input| (&input.path, &input.bytes))
+        .collect();
+    let mut changes = Vec::new();
+    let mut count = 0;
+    let paths = actual
+        .keys()
+        .chain(expected.keys())
+        .collect::<BTreeSet<_>>();
+    for path in paths {
+        let change = match (expected.get(path), actual.get(path)) {
+            (None, Some(_)) => Some("added"),
+            (Some(_), None) => Some("removed"),
+            (Some(before), Some(after)) if before != after => Some("modified"),
+            _ => None,
+        };
+        if let Some(change) = change {
+            count += 1;
+            if changes.len() < 16 {
+                changes.push(format!("{change} {}", path.display()));
+            }
+        }
+    }
+    if count > 0 {
+        return Err(format!(
+            "workspace compiler input inventory changed ({count} files): {}{}",
+            changes.join("; "),
+            if count > changes.len() {
+                "; further changes omitted"
+            } else {
+                ""
+            }
+        )
+        .into());
     }
     Ok(())
 }
@@ -1698,6 +1769,30 @@ mod tests {
         assert!(!units[0].source_files.contains(Path::new("src/inactive.rs")));
         fs::write(captures.join("1.stderr"), "").unwrap();
         assert!(workspace_capture(&command, &project, &captures, &[required], compiler).is_err());
+    }
+
+    #[test]
+    fn input_inventory_is_order_independent_and_reports_exact_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::create_dir(root.join("a")).unwrap();
+        fs::write(root.join("a/x"), "nested").unwrap();
+        fs::write(root.join("a.txt"), "sibling").unwrap();
+        let limits = MacroExpansionLimits::default();
+        let mut inputs = Vec::new();
+        workspace_fingerprint(root, root, &mut inputs, &mut 0, &limits).unwrap();
+        // Inventory equality must not depend on caller enumeration order.
+        inputs.reverse();
+        validate_workspace_inputs(root, &inputs, &limits).unwrap();
+        fs::write(root.join("a/x"), "changed").unwrap();
+        fs::remove_file(root.join("a.txt")).unwrap();
+        fs::write(root.join("new.txt"), "new").unwrap();
+        let error = validate_workspace_inputs(root, &inputs, &limits)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("modified a/x"), "{error}");
+        assert!(error.contains("removed a.txt"), "{error}");
+        assert!(error.contains("added new.txt"), "{error}");
     }
 
     #[test]

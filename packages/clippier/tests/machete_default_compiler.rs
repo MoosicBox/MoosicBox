@@ -10,6 +10,79 @@ fn write(root: &Path, name: &str, text: &str) {
     fs::write(path, text).unwrap();
 }
 #[test]
+fn scratch_mutation_retains_report_but_invalidates_compiler_evidence() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "Cargo.toml",
+        "[package]\nname='mutation'\nversion='0.1.0'\nedition='2021'\n[workspace]\nmembers=['dep']\n[dependencies]\ndep={path='dep'}\n",
+    );
+    write(
+        root.path(),
+        "src/lib.rs",
+        "pub fn value()->dep::Thing{dep::Thing}\n",
+    );
+    write(
+        root.path(),
+        "dep/Cargo.toml",
+        "[package]\nname='dep'\nversion='0.1.0'\nedition='2021'\n",
+    );
+    write(root.path(), "dep/src/lib.rs", "pub struct Thing;\n");
+    write(
+        root.path(),
+        "build.rs",
+        "fn main(){std::fs::write(\"generated.txt\", \"build output\").unwrap();}\n",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .current_dir(root.path())
+        .args(["machete", "--packages", "mutation", "--output", "json"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
+    let report = &json["report"];
+    assert_eq!(output.status.code(), Some(2), "{json}");
+    assert_eq!(report["complete"], false);
+    let capture = &report["compiler"]["capture"];
+    assert_eq!(capture["inputs_valid"], false, "{report}");
+    assert_eq!(capture["source_changed"], false);
+    assert_eq!(capture["units"].as_array().unwrap().len(), 0);
+    assert!(
+        capture["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| {
+                let message = message.as_str().unwrap();
+                message.contains("scratch workspace") && message.contains("added generated.txt")
+            }),
+        "{report}"
+    );
+    assert!(
+        report["dependencies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|dependency| {
+                dependency["dependency"] == "dep" && dependency["status"] == "USED"
+            }),
+        "{report}"
+    );
+    assert!(!root.path().join("generated.txt").exists());
+    let human = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .current_dir(root.path())
+        .args(["machete", "--packages", "mutation"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&human.stdout);
+    assert_eq!(human.status.code(), Some(2));
+    assert!(
+        text.contains("scratch workspace") && text.contains("added generated.txt"),
+        "{text}"
+    );
+}
+
+#[test]
 fn default_command_resolves_external_globs_macros_and_build_units() {
     let root = tempfile::tempdir().unwrap();
     write(
@@ -141,6 +214,58 @@ fn partial_fixture(root: &Path) {
         root,
         "emitter/src/lib.rs",
         "extern crate proc_macro; #[proc_macro] pub fn emit(_:proc_macro::TokenStream)->proc_macro::TokenStream{\"pub fn generated()->genonly::Generated{genonly::Generated}\".parse().unwrap()}\n",
+    );
+}
+
+#[test]
+fn checkout_mutation_refreshes_source_findings() {
+    let root = tempfile::tempdir().unwrap();
+    partial_fixture(root.path());
+    let source = root.path().join("src/lib.rs");
+    write(
+        root.path(),
+        "src/lib.rs",
+        "pub fn value()->dep::Thing{dep::Thing}\n",
+    );
+    write(
+        root.path(),
+        "build.rs",
+        &format!(
+            "fn main(){{std::fs::write({:?}, \"// source changed during capture\\n\").unwrap();}}",
+            source.to_str().unwrap()
+        ),
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .current_dir(root.path())
+        .args(["machete", "--packages", "partial", "--output", "json"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
+    let report = &json["report"];
+    assert_eq!(
+        report["compiler"]["capture"]["source_changed"], true,
+        "{report}"
+    );
+    assert_eq!(report["compiler"]["capture"]["inputs_valid"], false);
+    assert_eq!(
+        report["compiler"]["capture"]["units"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert!(
+        report["dependencies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|dependency| {
+                dependency["package"] != "partial"
+                    || dependency["dependency"] != "dep"
+                    || dependency["status"] != "USED"
+            }),
+        "stale source use survived: {report}"
     );
 }
 

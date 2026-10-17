@@ -417,6 +417,7 @@ fn render_analysis(
         )?;
         for diagnostic in &compiler.capture.diagnostics {
             if diagnostic.contains(": compiler ")
+                || diagnostic.starts_with("Compiler evidence invalidated (")
                 || diagnostic.starts_with("Compiler coverage incomplete:")
                 || diagnostic.contains("offline metadata unavailable")
             {

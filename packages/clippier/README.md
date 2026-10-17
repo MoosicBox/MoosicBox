@@ -208,7 +208,13 @@ clippier machete --static-only --output json # No Cargo/build scripts/procedural
 ```
 
 The default response distinguishes finite compiler coverage from global removal
-authority. Source-only APIs and `plan`/`apply` remain conservative. The legacy
+authority. Input inventories compare paths and bytes independently of enumeration
+order. If checkout or scratch inputs change during compilation, the report names
+the location and up to 16 added/removed/modified paths, discards compiler facts,
+and returns an incomplete report instead of losing source findings. Checkout
+changes trigger fresh source analysis. Scratch build-script writes are not silently
+excluded from provenance or accepted as proof of dependency absence.
+Source-only APIs and `plan`/`apply` remain conservative. The legacy
 `--static-only --allow-execution` mode still requires explicit verification
 configuration and shows candidate-check outcomes separately. A build failure
 is never attributed to a dependency without corroborating evidence. No flag

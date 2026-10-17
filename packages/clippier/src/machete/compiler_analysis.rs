@@ -64,6 +64,11 @@ pub fn analyze_machete_with_compiler_progress(
         &compiler,
         progress,
     )?;
+    let report = if capture.source_changed {
+        super::plan_machete_with_progress(options, &mut |event| progress(event))?.report
+    } else {
+        report
+    };
     Ok(reconcile(report, capture))
 }
 
@@ -80,7 +85,9 @@ fn reconcile(mut report: MacheteReport, capture: WorkspaceCompilerReport) -> Mac
         .iter()
         .map(|unit| unit.profile.clone())
         .collect::<BTreeSet<_>>();
-    reconcile_declarations(&mut report, &capture);
+    if capture.inputs_valid {
+        reconcile_declarations(&mut report, &capture);
+    }
     let mut covered_sources = BTreeSet::new();
     for unit in &capture.units {
         if capture
