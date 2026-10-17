@@ -74,7 +74,7 @@ pub struct VerificationOptions {
     /// Absolute real rustc binary from the same selected installed toolchain.
     pub rustc_path: PathBuf,
     /// Optional explicitly selected native linker for build scripts and proc macros.
-    /// Passed as a single encoded rustc option; ambient compiler flags are never inherited.
+    /// Passed as a single encoded rustc option alongside caller compiler flags.
     pub linker_path: Option<PathBuf>,
     /// Native build utilities, including C/C++ tools, make, Perl, shell,
     /// coreutils, awk, sed, Python, Git and JavaScript tools; values are canonical executables.
@@ -1866,6 +1866,9 @@ fn isolated_command(
             tool_directories.push(parent.to_owned());
         }
     }
+    if let Some(path) = std::env::var_os("PATH") {
+        tool_directories.extend(std::env::split_paths(&path));
+    }
     tool_directories.extend([PathBuf::from("/usr/bin"), PathBuf::from("/bin")]);
     let tool_path = std::env::join_paths(tool_directories)?;
     let mut command = options.max_memory_bytes.map_or_else(
@@ -1888,7 +1891,7 @@ fn isolated_command(
     command
         .args(args)
         .current_dir(project)
-        .env_clear()
+        // Inherit caller build variables; override only disposable-build controls.
         .env("PATH", tool_path)
         .env("HOME", isolation.join("home"))
         .env("CARGO_HOME", isolation.join("cargo-home"))
@@ -1933,6 +1936,25 @@ fn isolated_command(
                 }
             }
         }
+    }
+    // Preserve Cargo's environment flag precedence when adding explicit policy flags.
+    if let Some(flags) = std::env::var_os("CARGO_ENCODED_RUSTFLAGS") {
+        rustflags.extend(
+            flags
+                .to_str()
+                .ok_or("non-UTF-8 encoded rustflags")?
+                .split('\x1f')
+                .filter(|flag| !flag.is_empty())
+                .map(str::to_owned),
+        );
+    } else if let Some(flags) = std::env::var_os("RUSTFLAGS") {
+        rustflags.extend(
+            flags
+                .to_str()
+                .ok_or("non-UTF-8 rustflags")?
+                .split_whitespace()
+                .map(str::to_owned),
+        );
     }
     if !rustflags.is_empty() {
         command.env("CARGO_ENCODED_RUSTFLAGS", rustflags.join("\x1f"));

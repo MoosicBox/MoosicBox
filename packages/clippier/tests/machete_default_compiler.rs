@@ -10,6 +10,40 @@ fn write(root: &Path, name: &str, text: &str) {
     fs::write(path, text).unwrap();
 }
 #[test]
+fn compiler_environment_is_inherited_by_rustc_and_build_scripts() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "Cargo.toml",
+        "[package]\nname='env_fixture'\nversion='0.1.0'\nedition='2021'\n[workspace]\n",
+    );
+    write(
+        root.path(),
+        "src/lib.rs",
+        "pub const TOKEN: &str = env!(\"MACHETE_TEST_BUILD_TOKEN\");\n#[cfg(not(machete_inherited_env))] compile_error!(\"caller RUSTFLAGS missing\");\n",
+    );
+    write(
+        root.path(),
+        "build.rs",
+        "fn main(){assert!(std::env::var_os(\"MACHETE_TEST_BUILD_TOKEN\").is_some());}\n",
+    );
+    let forwarded = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .current_dir(root.path())
+        .env("MACHETE_TEST_BUILD_TOKEN", "fixture-value-not-a-credential")
+        .env("RUSTFLAGS", "--cfg machete_inherited_env")
+        .args(["machete", "--output", "json"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&forwarded.stdout).unwrap();
+    assert_eq!(
+        json["report"]["compiler"]["capture"]["complete"], true,
+        "{json}"
+    );
+    assert!(!String::from_utf8_lossy(&forwarded.stdout).contains("fixture-value-not-a-credential"));
+    assert!(!String::from_utf8_lossy(&forwarded.stderr).contains("fixture-value-not-a-credential"));
+}
+
+#[test]
 fn scratch_generated_outputs_retain_compiler_evidence() {
     let root = tempfile::tempdir().unwrap();
     write(

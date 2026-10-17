@@ -207,6 +207,13 @@ clippier machete check --output json
 clippier machete --static-only --output json # No Cargo/build scripts/procedural execution
 ```
 
+Compiler children inherit the caller's exported environment, including project
+build variables such as `TUNNEL_ACCESS_TOKEN`; no per-variable flags or config
+are required. Clippier overrides the selected toolchain and disposable HOME,
+Cargo home, target and temporary paths, and keeps Cargo offline. Selected tools
+are prepended to the caller's PATH. Build scripts and procedural macros can read
+inherited credentials, just as in a normal Cargo invocation; only run trusted code.
+
 The default response distinguishes finite compiler coverage from global removal
 authority. Input inventories compare paths and bytes independently of enumeration
 order. Additive scratch build outputs (including generated schemas and lockfiles)
@@ -216,7 +223,8 @@ consumers; independent completed units are retained. Shared configuration change
 or unverifiable provenance invalidate all compiler facts. Checkout changes trigger
 fresh source analysis. Failures remain incomplete reports, not absence proofs.
 The ordinary CLI discovers installed Git and JavaScript tools in addition to
-native compiler tools, without importing credentials or ambient compiler flags.
+native compiler tools. Caller build environment variables are inherited; disposable
+build paths and explicitly selected toolchain controls remain overridden.
 Its unconfigured cold-build timeout is 30 minutes; explicit verification policy
 still takes precedence. Source-only APIs and `plan`/`apply` remain conservative. The legacy
 `--static-only --allow-execution` mode still requires explicit verification
