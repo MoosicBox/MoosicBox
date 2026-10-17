@@ -8,7 +8,9 @@ pub mod audit;
 #[cfg(feature = "machete-verify")]
 mod compiler_analysis;
 #[cfg(feature = "machete-verify")]
-pub use compiler_analysis::{CompilerAnalysis, analyze_machete_with_compiler};
+pub use compiler_analysis::{
+    CompilerAnalysis, analyze_machete_with_compiler, analyze_machete_with_compiler_progress,
+};
 mod conditions;
 mod discover;
 mod evidence;
@@ -66,6 +68,11 @@ pub enum MacheteProgress {
     Discovered {
         /// Number of discovered package manifests.
         packages: usize,
+    },
+    /// Compiler preparation or command observation, including periodic heartbeats.
+    Compiler {
+        /// Current execution stage; not a claim that compilation succeeded.
+        phase: String,
     },
     /// A selected package has finished analysis, before global plan validation.
     PackageAnalyzed {

@@ -407,6 +407,24 @@ fn render_analysis(
             }
         )?;
     }
+    #[cfg(feature = "machete-verify")]
+    if let Some(compiler) = &report.compiler
+        && !compiler.capture.complete
+    {
+        writeln!(
+            out,
+            "Compiler verification did not finish; source usage below is retained:"
+        )?;
+        for diagnostic in &compiler.capture.diagnostics {
+            if diagnostic.contains(": compiler ")
+                || diagnostic.starts_with("Compiler coverage incomplete:")
+                || diagnostic.contains("offline metadata unavailable")
+            {
+                writeln!(out, "  {diagnostic}")?;
+            }
+        }
+        writeln!(out)?;
+    }
     render_findings(out, report)?;
     render_diagnostics(out, report)?;
     if !report.complete {
@@ -906,6 +924,7 @@ struct PackageProgress {
     enabled: bool,
     color: bool,
     marks: Vec<bmux_tui::text::Span>,
+    phase: Option<String>,
     discovered: Option<usize>,
     error: Option<io::Error>,
     rows: usize,
@@ -921,6 +940,7 @@ impl PackageProgress {
                 && std::env::var_os("TERM").is_none_or(|term| term != "dumb"),
             color: use_color_on(flags.color, io::stderr().is_terminal()),
             marks: Vec::new(),
+            phase: None,
             discovered: None,
             error: None,
             rows: 0,
@@ -943,6 +963,7 @@ impl PackageProgress {
         };
         use clippier::machete::MacheteProgress;
         match event {
+            MacheteProgress::Compiler { phase } => self.phase = Some(phase.clone()),
             MacheteProgress::Discovering => {}
             MacheteProgress::Discovered { packages } => self.discovered = Some(*packages),
             MacheteProgress::PackageAnalyzed {
@@ -987,6 +1008,9 @@ impl PackageProgress {
         let max_rows = usize::from(size.height.saturating_sub(2).max(1));
         let header = self.discovered.map_or_else(|| "Discovering Cargo packages...".into(),
             |packages| format!("Analyzing: {} done ({packages} discovered) | . complete  ! unused  ? uncertain", self.marks.len()));
+        let header = self.phase.as_ref().map_or(header, |phase| {
+            format!("Compiler: {phase} | {} source-analyzed", self.marks.len())
+        });
         let mut lines = vec![Line::raw(header.chars().take(width).collect::<String>())];
         // On short terminals show the latest marks, rather than scrolling progress
         // into history that cannot be removed when the final report arrives.
@@ -1099,15 +1123,7 @@ fn default_compiler_policy(
         }
     }
     verification.allow_execution = true;
-    let source = analyze_machete(options)?;
-    let packages = source
-        .dependencies
-        .iter()
-        .filter(|dependency| dependency.status != DependencyStatus::Skipped)
-        .map(|dependency| dependency.package.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let packages = Vec::new();
     let cache = std::env::var_os("CARGO_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
@@ -1140,8 +1156,14 @@ fn prepare(cli: &MacheteCli, planning: bool) -> Result<AnalysisResult, BoxError>
         #[cfg(feature = "machete-verify")]
         if !flags.static_only && !planning && !matches!(cli.command, Some(Command::Audit)) {
             let compiler = default_compiler_policy(&options)?;
-            let report = clippier::machete::analyze_machete_with_compiler(&options, &compiler)?;
-            return Ok(Ok((report, None)));
+            let mut progress = PackageProgress::new(flags);
+            let report = clippier::machete::analyze_machete_with_compiler_progress(
+                &options,
+                &compiler,
+                &mut |event| progress.observe(&event),
+            );
+            progress.finish()?;
+            return Ok(Ok((report?, None)));
         }
         #[cfg(feature = "machete-verify")]
         if flags.allow_execution {
@@ -1288,9 +1310,29 @@ mod progress_tests {
             color: true,
             marks: (0..count).map(|_| Span::raw(".")).collect(),
             discovered: Some(count),
+            phase: None,
             error: None,
             rows: 0,
         }
+    }
+
+    #[test]
+    fn compiler_phase_keeps_existing_colored_package_marks() {
+        let mut p = progress(0);
+        p.update(&clippier::machete::MacheteProgress::PackageAnalyzed {
+            package: "fixture".into(),
+            unused: 0,
+            complete: true,
+        })
+        .unwrap();
+        p.update(&clippier::machete::MacheteProgress::Compiler {
+            phase: "check: running (1s) fixture compiled".into(),
+        })
+        .unwrap();
+        let lines = p.lines(Size::new(120, 24));
+        assert!(lines[0].plain_text().contains("Compiler: check: running"));
+        assert_eq!(lines[1].plain_text(), ".");
+        assert_ne!(p.marks[0], Span::raw("."));
     }
 
     #[test]

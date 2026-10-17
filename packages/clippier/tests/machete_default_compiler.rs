@@ -102,3 +102,136 @@ fn default_command_resolves_external_globs_macros_and_build_units() {
     assert!(!root.path().join("target").exists());
     assert!(!root.path().join("Cargo.lock").exists());
 }
+
+fn partial_fixture(root: &Path) {
+    write(
+        root,
+        "Cargo.toml",
+        "[package]\nname='partial'\nversion='0.1.0'\nedition='2021'\n[workspace]\nmembers=['dep','unused','genonly','emitter']\n[dependencies]\ndep={path='dep'}\nunused={path='unused'}\ngenonly={path='genonly'}\nemitter={path='emitter'}\n",
+    );
+    write(
+        root,
+        "dep/Cargo.toml",
+        "[package]\nname='dep'\nversion='0.1.0'\nedition='2021'\n",
+    );
+    write(root, "dep/src/lib.rs", "pub struct Thing;\n");
+    write(
+        root,
+        "src/lib.rs",
+        "pub use dep::Thing; emitter::emit!(); #[cfg(test)] compile_error!(\"deliberate test target failure\");\n",
+    );
+    write(
+        root,
+        "unused/Cargo.toml",
+        "[package]\nname='unused'\nversion='0.1.0'\nedition='2021'\n",
+    );
+    write(root, "unused/src/lib.rs", "pub struct Unused;\n");
+    write(
+        root,
+        "genonly/Cargo.toml",
+        "[package]\nname='genonly'\nversion='0.1.0'\nedition='2021'\n",
+    );
+    write(root, "genonly/src/lib.rs", "pub struct Generated;\n");
+    write(
+        root,
+        "emitter/Cargo.toml",
+        "[package]\nname='emitter'\nversion='0.1.0'\nedition='2021'\n[lib]\nproc-macro=true\n",
+    );
+    write(
+        root,
+        "emitter/src/lib.rs",
+        "extern crate proc_macro; #[proc_macro] pub fn emit(_:proc_macro::TokenStream)->proc_macro::TokenStream{\"pub fn generated()->genonly::Generated{genonly::Generated}\".parse().unwrap()}\n",
+    );
+}
+
+#[test]
+fn failed_test_unit_preserves_source_usage_and_reports_real_failure() {
+    let root = tempfile::tempdir().unwrap();
+    partial_fixture(root.path());
+    let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .current_dir(root.path())
+        .args(["machete", "--packages", "partial", "--output", "json"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let report = &json["report"];
+    assert_eq!(report["complete"], false);
+    let dependency = report["dependencies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|dependency| dependency["package"] == "partial" && dependency["dependency"] == "dep")
+        .unwrap();
+    assert_eq!(dependency["status"], "USED", "{report}");
+    assert!(
+        !dependency["reason"]
+            .as_str()
+            .unwrap()
+            .contains("coverage is missing")
+    );
+    let unused = report["dependencies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|dependency| {
+            dependency["package"] == "partial" && dependency["dependency"] == "unused"
+        })
+        .unwrap();
+    assert_eq!(
+        unused["status"], "INCOMPLETE",
+        "absence in one unit must not become global unused"
+    );
+    let generated = report["dependencies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|dependency| {
+            dependency["package"] == "partial" && dependency["dependency"] == "genonly"
+        })
+        .unwrap();
+    assert_eq!(
+        generated["status"], "USED",
+        "positive compiler facts survive sibling test failure: {report}"
+    );
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    assert!(
+        diagnostics.iter().any(|value| value
+            .as_str()
+            .unwrap()
+            .contains("deliberate test target failure")),
+        "{report}"
+    );
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter(|value| value
+                .as_str()
+                .unwrap()
+                .starts_with("Compiler coverage incomplete:"))
+            .count(),
+        1
+    );
+    let text = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .current_dir(root.path())
+        .args(["machete", "--packages", "partial", "--no-progress"])
+        .output()
+        .unwrap();
+    assert_eq!(text.status.code(), Some(2));
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("deliberate test target failure"), "{text}");
+    assert!(text.contains("Compiler coverage incomplete:"), "{text}");
+    assert!(
+        report["compiler"]["capture"]["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|command| command["arguments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|argument| argument == "--keep-going"))
+    );
+    assert!(!root.path().join("target").exists());
+    assert!(!root.path().join("Cargo.lock").exists());
+}

@@ -2,7 +2,8 @@
 use super::{
     BoxError, CompilerExternUsage, MacroExpansionLimits, VerificationCommandReport,
     VerificationOptions, VerificationProfile, VerificationStatus, arguments, bounded_identity,
-    execute, execute_wrapped, extern_arguments, nul_fields, validate_manifest, validate_options,
+    execute, execute_wrapped_observed, extern_arguments, nul_fields, validate_manifest,
+    validate_options,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -126,7 +127,24 @@ pub fn capture_workspace_dependencies(
     root: &Path,
     options: &WorkspaceCompilerOptions,
 ) -> Result<WorkspaceCompilerReport, BoxError> {
+    capture_workspace_dependencies_with_progress(root, options, &mut |_| {})
+}
+
+/// Capture with synchronous preparation milestones and live command heartbeats.
+///
+/// # Errors
+/// * All policy, provenance and execution errors of [`capture_workspace_dependencies`].
+#[cfg(unix)]
+#[allow(clippy::too_many_lines)]
+pub fn capture_workspace_dependencies_with_progress(
+    root: &Path,
+    options: &WorkspaceCompilerOptions,
+    progress: &mut dyn FnMut(super::super::MacheteProgress),
+) -> Result<WorkspaceCompilerReport, BoxError> {
     use std::os::unix::fs::PermissionsExt;
+    progress(super::super::MacheteProgress::Compiler {
+        phase: "Preparing isolated workspace and offline cache".into(),
+    });
     let root = root.canonicalize()?;
     let mut policy = options.verification.clone();
     if policy.profiles.is_empty() {
@@ -232,8 +250,14 @@ pub fn capture_workspace_dependencies(
         }
         let mut metadata_policy = policy.clone();
         metadata_policy.max_output_bytes = policy.max_metadata_bytes;
-        let metadata_command =
-            execute(&project, isolation.path(), &metadata_args, &metadata_policy)?;
+        let metadata_command = execute_wrapped_observed(
+            &project,
+            isolation.path(),
+            &metadata_args,
+            &metadata_policy,
+            None,
+            progress,
+        )?;
         let metadata = if matches!(metadata_command.status, VerificationStatus::Passed)
             && !metadata_command.output_truncated
         {
@@ -244,8 +268,13 @@ pub fn capture_workspace_dependencies(
         report.commands.push(metadata_command);
         let Some(metadata) = metadata else {
             report.diagnostics.push(format!(
-                "{}: offline metadata unavailable or truncated",
-                profile.name
+                "{}: offline metadata unavailable or truncated; {:?}: {}",
+                profile.name,
+                report.commands.last().map(|command| &command.status),
+                report
+                    .commands
+                    .last()
+                    .map_or_else(String::new, command_failure)
             ));
             continue;
         };
@@ -258,6 +287,7 @@ pub fn capture_workspace_dependencies(
         if profile.packages.is_empty() {
             args.push("--workspace".into());
         }
+        args.push("--keep-going".into());
         args.push("--message-format=json".into());
         // Separate capture directories prevent one profile's facts from serving another.
         for entry in fs::read_dir(&invocations)? {
@@ -265,31 +295,43 @@ pub fn capture_workspace_dependencies(
         }
         let mut compiler_policy = policy.clone();
         compiler_policy.max_output_bytes = policy.max_metadata_bytes;
-        let command = execute_wrapped(
+        let command = execute_wrapped_observed(
             &project,
             isolation.path(),
             &args,
             &compiler_policy,
             Some(&wrapper),
+            progress,
         )?;
         if !matches!(command.status, VerificationStatus::Passed) || command.output_truncated {
             report.diagnostics.push(format!(
-                "{}: compiler command failed or output truncated",
-                profile.name
+                "{}: compiler {:?} (exit {:?}, truncated={}); {}",
+                profile.name,
+                command.status,
+                command.exit_code,
+                command.output_truncated,
+                command_failure(&command)
             ));
         }
-        match workspace_capture(
+        let mut record_errors = Vec::new();
+        match workspace_capture_partial(
             &command,
             &project,
             &invocations,
             &required,
             &policy.rustc_path,
+            &mut record_errors,
         ) {
             Ok(units) => report.units.extend(units),
             Err(error) => report
                 .diagnostics
                 .push(format!("{}: {error}", profile.name)),
         }
+        report.diagnostics.extend(
+            record_errors
+                .into_iter()
+                .map(|error| format!("{}: {error}", profile.name)),
+        );
         report.commands.push(command);
     }
     if workspace_file_links(&root, &report.inputs)? != report.file_links
@@ -323,13 +365,13 @@ pub fn capture_workspace_dependencies(
     {
         return Err("toolchain changed during workspace capture".into());
     }
-    for required in &report.required_units {
-        if !report.units.iter().any(|unit| unit.scope == *required) {
-            report.diagnostics.push(format!(
-                "missing compiler coverage: {} {} {} test={}",
-                required.profile, required.package, required.target_name, required.test
-            ));
-        }
+    let missing = report
+        .required_units
+        .iter()
+        .filter(|required| !report.units.iter().any(|unit| unit.scope == **required))
+        .count();
+    if missing > 0 {
+        report.diagnostics.push(format!("Compiler coverage incomplete: {missing}/{} required units were not captured; exact identities are in compiler.capture.required_units (compare compiler.capture.units). No absence conclusion is available for those units.", report.required_units.len()));
     }
     report.complete = report.diagnostics.is_empty() && !report.required_units.is_empty();
     Ok(report)
@@ -344,6 +386,18 @@ pub fn capture_workspace_dependencies(
     _: &WorkspaceCompilerOptions,
 ) -> Result<WorkspaceCompilerReport, BoxError> {
     Err("workspace compiler capture requires Unix".into())
+}
+
+/// Observe unsupported-platform capture without invoking any tools.
+/// # Errors
+/// * Always on platforms without Unix process supervision.
+#[cfg(not(unix))]
+pub fn capture_workspace_dependencies_with_progress(
+    root: &Path,
+    options: &WorkspaceCompilerOptions,
+    _: &mut dyn FnMut(super::super::MacheteProgress),
+) -> Result<WorkspaceCompilerReport, BoxError> {
+    capture_workspace_dependencies(root, options)
 }
 
 // Preserve argument boundaries, merge rather than duplicate rustc's --json,
@@ -503,6 +557,41 @@ fn validate_metadata_manifests(
         }
     }
     Ok(())
+}
+
+fn command_failure(command: &VerificationCommandReport) -> String {
+    // Cargo --message-format=json puts rustc errors on stdout, while native
+    // build-script failures and Cargo errors remain on stderr. Show both.
+    let mut errors = Vec::new();
+    for line in command.stdout.lines() {
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if event["reason"] == "compiler-message"
+            && event["message"]["level"] == "error"
+            && let Some(message) = event["message"]["rendered"]
+                .as_str()
+                .or_else(|| event["message"]["message"].as_str())
+        {
+            errors.push(message.chars().take(2000).collect::<String>());
+            if errors.len() == 4 {
+                break;
+            }
+        }
+    }
+    errors.push(
+        command
+            .stderr
+            .lines()
+            .rev()
+            .take(12)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    errors.join("\n")
 }
 
 fn metadata_arguments(profile: &VerificationProfile) -> Vec<String> {
@@ -739,12 +828,30 @@ fn declaration_edge_matches(
 }
 
 #[allow(clippy::too_many_lines)]
+#[cfg(test)]
 fn workspace_capture(
     command: &VerificationCommandReport,
     project: &Path,
     directory: &Path,
     required: &[WorkspaceRequiredUnit],
     rustc: &Path,
+) -> Result<Vec<WorkspaceCompilerUnit>, String> {
+    let mut errors = Vec::new();
+    let units =
+        workspace_capture_partial(command, project, directory, required, rustc, &mut errors)?;
+    if let Some(error) = errors.first() {
+        return Err(error.clone());
+    }
+    Ok(units)
+}
+
+fn workspace_capture_partial(
+    command: &VerificationCommandReport,
+    project: &Path,
+    directory: &Path,
+    required: &[WorkspaceRequiredUnit],
+    rustc: &Path,
+    errors: &mut Vec<String>,
 ) -> Result<Vec<WorkspaceCompilerUnit>, String> {
     if command.output_truncated {
         return Err("truncated Cargo protocol".into());
@@ -776,129 +883,145 @@ fn workspace_capture(
         if path.extension().is_none_or(|ext| ext != "args") {
             continue;
         }
-        let bytes = bounded_record(&path, &mut total)?;
-        let fields = nul_fields(&bytes)?;
-        if fields.len() < 4 {
-            return Err("short wrapper record".into());
+        let record = capture_record(&path, project, required, rustc, &artifacts, &mut total);
+        match record {
+            Ok(Some(unit)) => units.push(unit),
+            Ok(None) => (),
+            Err(error) => errors.push(format!("wrapper record {}: {error}", path.display())),
         }
-        // Cargo metadata emits absolute package source paths; compare the actual
-        // invocation against both Cargo's workspace cwd and manifest-relative input.
-        if Path::new(&fields[2]) != rustc {
-            return Err("invalid compiler invocation identity".into());
-        }
-        let args = &fields[3..];
-        let source = args
-            .iter()
-            .filter(|arg| !arg.starts_with('-'))
-            .map(Path::new)
-            .find_map(|path| {
-                required
-                    .iter()
-                    .find(|unit| {
-                        let absolute = project.join(&unit.source_path);
-                        absolute == path
-                            || absolute == project.join(path)
-                            || absolute == Path::new(&fields[0]).join(path)
-                    })
-                    .map(|unit| unit.source_path.clone())
-            });
-        let Some(source) = source else {
-            continue;
-        };
-        let test = args.iter().any(|arg| arg == "--test");
-        let candidates: Vec<_> = required
-            .iter()
-            .filter(|unit| {
-                unit.source_path == source
-                    && unit.test == test
-                    && Path::new(&fields[0])
-                        == project.join(
-                            unit.owner_manifest
-                                .parent()
-                                .unwrap_or_else(|| Path::new("")),
-                        )
-                    && fields[1] == unit.package
-            })
-            .collect();
-        if candidates.len() != 1 {
-            return Err("ambiguous compiler invocation scope".into());
-        }
-        if fs::read_to_string(path.with_extension("status"))
-            .map_err(|e| e.to_string())?
-            .trim()
-            != "0"
-        {
-            continue;
-        }
-        let stderr = bounded_record(&path.with_extension("stderr"), &mut total)?;
-        let unused = explicit_unused(&stderr)?;
-        let inventory = extern_arguments(args)?;
-        if !unused.iter().all(|alias| inventory.contains_key(alias)) {
-            return Err("unused name absent from exact extern inventory".into());
-        }
-        let mut externs = Vec::new();
-        for (alias, artifact) in inventory {
-            let artifact = if artifact.is_absolute() {
-                artifact
-            } else {
-                project.join(artifact)
-            };
-            let ids = artifacts
-                .get(&artifact)
-                .ok_or("extern artifact missing Cargo identity")?;
-            if ids.len() != 1
-                || !artifact
-                    .starts_with(project.parent().ok_or("isolation missing")?.join("target"))
-            {
-                return Err("extern artifact ambiguous or escapes isolated target".into());
-            }
-            if artifact.canonicalize().map_err(|e| e.to_string())? != artifact
-                || !artifact.is_file()
-            {
-                return Err("extern artifact is not canonical regular file".into());
-            }
-            externs.push(CompilerExternUsage {
-                used: !unused.contains(&alias),
-                alias,
-                package_id: ids.first().ok_or("artifact identity missing")?.clone(),
-                artifact_identity: bounded_identity(&artifact).map_err(|e| e.to_string())?,
-                artifact,
-            });
-        }
-        let features = args
-            .windows(2)
-            .filter(|pair| pair[0] == "--cfg")
-            .filter_map(|pair| {
-                pair[1]
-                    .strip_prefix("feature=\"")
-                    .and_then(|s| s.strip_suffix('"'))
-                    .map(str::to_owned)
-            })
-            .collect();
-        let cwd_bytes = bounded_record(&path.with_extension("cwd"), &mut total)?;
-        let cwd = Path::new(
-            std::str::from_utf8(&cwd_bytes)
-                .map_err(|e| e.to_string())?
-                .trim_end_matches('\n'),
-        );
-        if !cwd.is_absolute() || !cwd.starts_with(project) {
-            return Err("compiler cwd escapes isolated project".into());
-        }
-        let source_files = invocation_sources(
-            &path.with_extension("dep-info"),
-            project,
-            cwd,
-            &source,
-            &mut total,
-        )?;
-        units.push(WorkspaceCompilerUnit {
-            scope: candidates[0].clone(),
-            features,
-            source_files,
-            externs,
-        });
     }
     Ok(units)
+}
+
+// One record is validated independently, so an unsupported sibling cannot
+// erase already verified compiler facts.
+#[allow(clippy::too_many_lines)]
+fn capture_record(
+    path: &Path,
+    project: &Path,
+    required: &[WorkspaceRequiredUnit],
+    rustc: &Path,
+    artifacts: &BTreeMap<PathBuf, BTreeSet<String>>,
+    total: &mut u64,
+) -> Result<Option<WorkspaceCompilerUnit>, String> {
+    let bytes = bounded_record(path, total)?;
+    let fields = nul_fields(&bytes)?;
+    if fields.len() < 4 {
+        return Err("short wrapper record".into());
+    }
+    // Cargo metadata emits absolute package source paths; compare the actual
+    // invocation against both Cargo's workspace cwd and manifest-relative input.
+    if Path::new(&fields[2]) != rustc {
+        return Err("invalid compiler invocation identity".into());
+    }
+    let args = &fields[3..];
+    let source = args
+        .iter()
+        .filter(|arg| !arg.starts_with('-'))
+        .map(Path::new)
+        .find_map(|path| {
+            required
+                .iter()
+                .find(|unit| {
+                    let absolute = project.join(&unit.source_path);
+                    absolute == path
+                        || absolute == project.join(path)
+                        || absolute == Path::new(&fields[0]).join(path)
+                })
+                .map(|unit| unit.source_path.clone())
+        });
+    let Some(source) = source else {
+        return Ok(None);
+    };
+    let test = args.iter().any(|arg| arg == "--test");
+    let candidates: Vec<_> = required
+        .iter()
+        .filter(|unit| {
+            unit.source_path == source
+                && unit.test == test
+                && Path::new(&fields[0])
+                    == project.join(
+                        unit.owner_manifest
+                            .parent()
+                            .unwrap_or_else(|| Path::new("")),
+                    )
+                && fields[1] == unit.package
+        })
+        .collect();
+    if candidates.len() != 1 {
+        return Err("ambiguous compiler invocation scope".into());
+    }
+    if fs::read_to_string(path.with_extension("status"))
+        .map_err(|e| e.to_string())?
+        .trim()
+        != "0"
+    {
+        return Ok(None);
+    }
+    let stderr = bounded_record(&path.with_extension("stderr"), total)?;
+    let unused = explicit_unused(&stderr)?;
+    let inventory = extern_arguments(args)?;
+    if !unused.iter().all(|alias| inventory.contains_key(alias)) {
+        return Err("unused name absent from exact extern inventory".into());
+    }
+    let mut externs = Vec::new();
+    for (alias, artifact) in inventory {
+        let artifact = if artifact.is_absolute() {
+            artifact
+        } else {
+            project.join(artifact)
+        };
+        let ids = artifacts
+            .get(&artifact)
+            .ok_or("extern artifact missing Cargo identity")?;
+        if ids.len() != 1
+            || !artifact.starts_with(project.parent().ok_or("isolation missing")?.join("target"))
+        {
+            return Err("extern artifact ambiguous or escapes isolated target".into());
+        }
+        if artifact.canonicalize().map_err(|e| e.to_string())? != artifact || !artifact.is_file() {
+            return Err("extern artifact is not canonical regular file".into());
+        }
+        externs.push(CompilerExternUsage {
+            used: !unused.contains(&alias),
+            alias,
+            package_id: ids.first().ok_or("artifact identity missing")?.clone(),
+            artifact_identity: bounded_identity(&artifact).map_err(|e| e.to_string())?,
+            artifact,
+        });
+    }
+    let features = args
+        .windows(2)
+        .filter(|pair| pair[0] == "--cfg")
+        .filter_map(|pair| {
+            pair[1]
+                .strip_prefix("feature=\"")
+                .and_then(|s| s.strip_suffix('"'))
+                .map(str::to_owned)
+        })
+        .collect();
+    let cwd_bytes = bounded_record(&path.with_extension("cwd"), total)?;
+    let cwd = Path::new(
+        std::str::from_utf8(&cwd_bytes)
+            .map_err(|e| e.to_string())?
+            .trim_end_matches('\n'),
+    );
+    if !cwd.is_absolute() || !cwd.starts_with(project) {
+        return Err("compiler cwd escapes isolated project".into());
+    }
+    let source_files = invocation_sources(
+        &path.with_extension("dep-info"),
+        project,
+        cwd,
+        &source,
+        total,
+    )?;
+    Ok(Some(WorkspaceCompilerUnit {
+        scope: candidates[0].clone(),
+        features,
+        source_files,
+        externs,
+    }))
 }
 
 fn invocation_sources(
@@ -1552,6 +1675,21 @@ mod tests {
         .unwrap();
         assert_eq!(units.len(), 1);
         assert_eq!(units[0].scope, required);
+        // An invalid sibling is isolated rather than erasing this accepted unit.
+        fs::write(captures.join("broken.args"), b"short\0").unwrap();
+        let mut errors = Vec::new();
+        let partial = workspace_capture_partial(
+            &command,
+            &project,
+            &captures,
+            std::slice::from_ref(&required),
+            compiler,
+            &mut errors,
+        )
+        .unwrap();
+        assert_eq!(partial.len(), 1);
+        assert_eq!(errors.len(), 1);
+        fs::remove_file(captures.join("broken.args")).unwrap();
         assert!(units[0].externs.is_empty());
         assert_eq!(
             units[0].source_files,

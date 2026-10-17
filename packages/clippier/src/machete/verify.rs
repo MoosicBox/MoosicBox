@@ -22,6 +22,7 @@ use std::{
 pub use workspace::{
     WorkspaceCompilerOptions, WorkspaceCompilerReport, WorkspaceCompilerUnit,
     WorkspaceDependencyDeclaration, WorkspaceRequiredUnit, capture_workspace_dependencies,
+    capture_workspace_dependencies_with_progress,
 };
 
 /// Declared Cargo operations; no shell or caller-supplied command-line fragments.
@@ -1952,6 +1953,19 @@ fn execute_wrapped(
     options: &VerificationOptions,
     wrapper: Option<&Path>,
 ) -> Result<VerificationCommandReport, BoxError> {
+    execute_wrapped_observed(project, isolation, args, options, wrapper, &mut |_| {})
+}
+
+#[cfg(unix)]
+#[allow(clippy::too_many_lines)]
+fn execute_wrapped_observed(
+    project: &Path,
+    isolation: &Path,
+    args: &[String],
+    options: &VerificationOptions,
+    wrapper: Option<&Path>,
+    progress: &mut dyn FnMut(super::MacheteProgress),
+) -> Result<VerificationCommandReport, BoxError> {
     reject_ancestor_configuration(project)?;
     let home = isolation.join("home");
     let cargo_home = isolation.join("cargo-home");
@@ -1986,9 +2000,27 @@ fn execute_wrapped(
     };
     let stdout = child.stdout.take().ok_or("missing child stdout")?;
     let stderr = child.stderr.take().ok_or("missing child stderr")?;
-    let out = capture(stdout, options.max_output_bytes);
+    let (updates, live) = std::sync::mpsc::sync_channel(32);
+    let out = capture_live(stdout, options.max_output_bytes, Some(updates));
     let err = capture(stderr, options.max_output_bytes);
+    let started = Instant::now();
+    let mut next_heartbeat = started;
+    let mut latest = String::new();
     loop {
+        for message in live.try_iter() {
+            latest = message;
+        }
+        if Instant::now() >= next_heartbeat {
+            progress(super::MacheteProgress::Compiler {
+                phase: format!(
+                    "{}: running ({}s) {}",
+                    args.first().map_or("Cargo", String::as_str),
+                    started.elapsed().as_secs(),
+                    latest
+                ),
+            });
+            next_heartbeat = Instant::now() + Duration::from_millis(250);
+        }
         match child.try_wait() {
             Ok(Some(status)) => {
                 report.exit_code = status.code();
@@ -2062,9 +2094,53 @@ fn reject_ancestor_configuration(project: &Path) -> Result<(), BoxError> {
     Ok(())
 }
 
+// Display-only bounded protocol observation. Never contributes semantic evidence
+// and never blocks draining the supervised child output.
+fn observe_cargo_lines(
+    bytes: &[u8],
+    line: &mut Vec<u8>,
+    oversized: &mut bool,
+    updates: &std::sync::mpsc::SyncSender<String>,
+) {
+    for byte in bytes {
+        if *byte == b'\n' {
+            if !*oversized
+                && let Ok(event) = serde_json::from_slice::<serde_json::Value>(line)
+                && event["reason"] == "compiler-artifact"
+                && let Some(name) = event["target"]["name"].as_str()
+            {
+                let _ = updates.try_send(format!(
+                    "{} compiled",
+                    name.chars()
+                        .filter(|ch| !ch.is_control())
+                        .take(100)
+                        .collect::<String>()
+                ));
+            }
+            line.clear();
+            *oversized = false;
+        } else if !*oversized {
+            if line.len() < 64 * 1024 {
+                line.push(*byte);
+            } else {
+                line.clear();
+                *oversized = true;
+            }
+        }
+    }
+}
+
 fn capture(
+    reader: impl Read + Send + 'static,
+    maximum: usize,
+) -> std::sync::mpsc::Receiver<std::io::Result<(Vec<u8>, bool)>> {
+    capture_live(reader, maximum, None)
+}
+
+fn capture_live(
     mut reader: impl Read + Send + 'static,
     maximum: usize,
+    updates: Option<std::sync::mpsc::SyncSender<String>>,
 ) -> std::sync::mpsc::Receiver<std::io::Result<(Vec<u8>, bool)>> {
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
@@ -2072,10 +2148,15 @@ fn capture(
             let mut bytes = Vec::new();
             let mut truncated = false;
             let mut buffer = [0; 8192];
+            let mut line = Vec::new();
+            let mut oversized = false;
             loop {
                 let count = reader.read(&mut buffer)?;
                 if count == 0 {
                     break;
+                }
+                if let Some(updates) = &updates {
+                    observe_cargo_lines(&buffer[..count], &mut line, &mut oversized, updates);
                 }
                 let retain = count.min(maximum.saturating_sub(bytes.len()));
                 bytes.extend_from_slice(&buffer[..retain]);
@@ -2789,6 +2870,46 @@ mod tests {
         policy.max_memory_bytes = None;
         policy.macro_recursion_limit = Some(0);
         assert!(validate_options(&policy).is_err());
+    }
+
+    #[test]
+    fn compiler_heartbeat_arrives_while_process_is_still_running() {
+        let tool = tempfile::tempdir().unwrap();
+        let directories = std::env::var_os("PATH").unwrap();
+        let sleep = std::env::split_paths(&directories)
+            .map(|directory| directory.join("sleep"))
+            .find(|path| path.is_file())
+            .unwrap();
+        let options = toolchain(
+            tool.path(),
+            &format!(
+                "#!/bin/sh\n'{}' 1 || exit 9\nprintf finished\n",
+                sleep.display()
+            ),
+        );
+        let project = tempfile::tempdir().unwrap();
+        let isolation = tempfile::tempdir().unwrap();
+        let mut events = 0;
+        let started = Instant::now();
+        let mut first = None;
+        let result = execute_wrapped_observed(
+            project.path(),
+            isolation.path(),
+            &["check".into()],
+            &options,
+            None,
+            &mut |event| {
+                if matches!(event, super::super::MacheteProgress::Compiler { .. }) {
+                    events += 1;
+                    first.get_or_insert_with(|| started.elapsed());
+                }
+            },
+        )
+        .unwrap();
+        assert!(matches!(result.status, VerificationStatus::Passed));
+        assert!(events >= 2);
+        assert!(first.unwrap() < Duration::from_millis(500));
+        assert_eq!(result.stdout, "finished");
     }
 
     #[test]

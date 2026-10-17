@@ -42,6 +42,13 @@ network. Native tools can be explicitly selected through
 `[machete.verification.native_tools]`; `max_metadata_bytes` bounds metadata and
 Cargo's structured protocol independently of ordinary diagnostic capture.
 
+Compiler execution keeps the colored source-analysis marks visible and shows
+live stage/elapsed-time and compiled-artifact updates. Marks describe source
+analysis, not successful compilation. A failed or timed-out build does not erase
+proven source/compiler usage; unresolved absence remains incomplete. The terminal
+report shows the actual compiler/build error and a coverage summary; exact
+missing-unit identities remain available by comparing the structured unit lists.
+
 Use `--static-only` for non-executing source analysis. Builds with only the
 `machete` feature remain source-only. `plan` and `apply` retain the conservative
 source/removal contract: finite compiler absence does not authorize global
