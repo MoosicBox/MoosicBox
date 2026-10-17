@@ -1,4 +1,5 @@
 //! Findings-first terminal presentation and stable coverage categories.
+use super::semantic::{Document, Role};
 use super::{BoxError, DependencyStatus, MacheteReport};
 use serde::Serialize;
 use std::{
@@ -73,6 +74,17 @@ pub(super) fn coverage_groups(report: &MacheteReport) -> Vec<CoverageGroup> {
 }
 
 pub(super) fn render(out: &mut impl Write, report: &MacheteReport) -> Result<(), BoxError> {
+    document(report)?.render(out, false)?;
+    Ok(())
+}
+
+pub(super) fn document(report: &MacheteReport) -> Result<Document, BoxError> {
+    let mut out = Document::default();
+    compose(&mut out, report)?;
+    Ok(out)
+}
+
+fn compose(out: &mut Document, report: &MacheteReport) -> Result<(), BoxError> {
     let candidates: Vec<_> = report
         .dependencies
         .iter()
@@ -88,22 +100,14 @@ pub(super) fn render(out: &mut impl Write, report: &MacheteReport) -> Result<(),
         .iter()
         .filter(|d| d.status == DependencyStatus::Incomplete)
         .count();
-    writeln!(
-        out,
-        "Machete — {}",
-        if report.applied {
-            "changes applied"
-        } else if report.complete {
-            "analysis complete"
-        } else {
-            "findings with incomplete coverage"
-        }
-    )?;
+    render_status(out, report)?;
+    out.role(Role::Candidate);
     writeln!(
         out,
         "{} dependency candidates across {packages} packages · {unresolved} declarations unresolved",
         candidates.len()
     )?;
+    out.role(Role::Context);
     #[cfg(feature = "machete-verify")]
     super::render_compiler_scope(out, report)?;
     if !report.applied {
@@ -115,8 +119,9 @@ pub(super) fn render(out: &mut impl Write, report: &MacheteReport) -> Result<(),
     render_candidates(out, report)?;
     #[cfg(feature = "machete-verify")]
     render_blockers(out, report)?;
+    out.role(Role::Warning);
     if unresolved > 0 {
-        writeln!(out, "\nUnverified dependencies (not removable):")?;
+        writeln!(out, "\nWARNING: Unverified dependencies (not removable):")?;
         for dependency in report
             .dependencies
             .iter()
@@ -154,16 +159,19 @@ pub(super) fn render(out: &mut impl Write, report: &MacheteReport) -> Result<(),
             "  These gaps constrain absence conclusions; original diagnostics are retained."
         )?;
     }
+    out.role(Role::Context);
     writeln!(
         out,
         "\nNext: inspect a candidate's evidence and uncovered targets in the saved report."
     )?;
     if !report.complete {
+        out.role(Role::Warning);
         writeln!(
             out,
             "Incomplete coverage blocks apply. Exit 2 reports incomplete analysis, not a clean workspace."
         )?;
     }
+    out.role(Role::Context);
     writeln!(
         out,
         "Compiler findings cover selected configurations only; they do not authorize global removal."
@@ -171,12 +179,21 @@ pub(super) fn render(out: &mut impl Write, report: &MacheteReport) -> Result<(),
     Ok(())
 }
 
-fn render_candidates(out: &mut impl Write, report: &MacheteReport) -> Result<(), BoxError> {
+fn render_candidates(out: &mut Document, report: &MacheteReport) -> Result<(), BoxError> {
     let candidates: Vec<_> = report
         .dependencies
         .iter()
         .filter(|d| d.status == DependencyStatus::Unused)
         .collect();
+    out.role(if candidates.is_empty() {
+        if report.complete {
+            Role::Success
+        } else {
+            Role::Warning
+        }
+    } else {
+        Role::Candidate
+    });
     if candidates.is_empty() {
         writeln!(
             out,
@@ -256,13 +273,14 @@ fn render_candidates(out: &mut impl Write, report: &MacheteReport) -> Result<(),
 }
 
 #[cfg(feature = "machete-verify")]
-fn render_blockers(out: &mut impl Write, report: &MacheteReport) -> Result<(), BoxError> {
+fn render_blockers(out: &mut Document, report: &MacheteReport) -> Result<(), BoxError> {
     #[cfg(feature = "machete-verify")]
     if let Some(compiler) = &report.compiler {
+        out.role(Role::Error);
         if !compiler.capture.blockers.is_empty() {
             writeln!(
                 out,
-                "\nBuild blockers (independent completed units retained):"
+                "\nERROR: Build blockers (independent completed units retained):"
             )?;
             for blocker in compiler.capture.blockers.iter().take(5) {
                 writeln!(
@@ -287,6 +305,7 @@ fn render_blockers(out: &mut impl Write, report: &MacheteReport) -> Result<(), B
                 )?;
             }
         }
+        out.role(Role::Warning);
         for diagnostic in compiler
             .capture
             .diagnostics
@@ -296,5 +315,48 @@ fn render_blockers(out: &mut impl Write, report: &MacheteReport) -> Result<(), B
             writeln!(out, "  {diagnostic}")?;
         }
     }
+    Ok(())
+}
+
+fn render_status(out: &mut Document, report: &MacheteReport) -> Result<(), BoxError> {
+    let failed = {
+        #[cfg(feature = "machete-verify")]
+        {
+            report
+                .compiler
+                .as_ref()
+                .is_some_and(|compiler| !compiler.capture.blockers.is_empty())
+        }
+        #[cfg(not(feature = "machete-verify"))]
+        {
+            false
+        }
+    };
+    out.role(if failed {
+        Role::Error
+    } else if !report.complete {
+        Role::Warning
+    } else if report
+        .dependencies
+        .iter()
+        .any(|d| d.status == DependencyStatus::Unused)
+    {
+        Role::Candidate
+    } else {
+        Role::Success
+    });
+    writeln!(
+        out,
+        "Machete — {}",
+        if failed {
+            "ERROR — compiler verification failed; partial findings retained"
+        } else if report.applied {
+            "changes applied"
+        } else if report.complete {
+            "analysis complete"
+        } else {
+            "WARNING — findings with incomplete coverage"
+        }
+    )?;
     Ok(())
 }

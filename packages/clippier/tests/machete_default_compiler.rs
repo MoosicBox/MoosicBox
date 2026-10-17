@@ -105,6 +105,79 @@ fn cancellation_retains_a_report_and_stops_compiler_work() {
 }
 
 #[test]
+fn build_failures_have_semantic_red_styles_and_plain_error_labels() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "Cargo.toml",
+        "[package]\nname='severity_fixture'\nversion='0.1.0'\nedition='2021'\n[workspace]\n",
+    );
+    write(
+        root.path(),
+        "src/lib.rs",
+        "compile_error!(\"arbitrary root failure wording\");\n",
+    );
+    let run = |mode: &str, verbose: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_clippier"));
+        command.current_dir(root.path()).env("NO_COLOR", "1").args([
+            "machete",
+            "--color",
+            mode,
+            "--no-progress",
+        ]);
+        if verbose {
+            command.arg("--verbose");
+        }
+        command.output().unwrap()
+    };
+    for verbose in [false, true] {
+        let colored = run("always", verbose);
+        assert_eq!(colored.status.code(), Some(2));
+        let text = String::from_utf8(colored.stdout).unwrap();
+        for fragment in [
+            "Machete — ERROR",
+            "ERROR: Build blockers",
+            "arbitrary root failure wording",
+        ] {
+            let line = text.lines().find(|line| line.contains(fragment)).unwrap();
+            assert!(
+                line.contains("38;2;245;125;140"),
+                "expected red failure: {line:?}"
+            );
+            assert!(line.contains("1;"), "expected bold failure: {line:?}");
+        }
+        let stderr = String::from_utf8(colored.stderr).unwrap();
+        let path = stderr
+            .lines()
+            .find_map(|line| line.strip_prefix("Saved report: "))
+            .unwrap();
+        for view in ["summary", "details"] {
+            let inspected = Command::new(env!("CARGO_BIN_EXE_clippier"))
+                .args([
+                    "machete", "inspect", path, "--view", view, "--color", "always",
+                ])
+                .output()
+                .unwrap();
+            assert!(inspected.status.success());
+            let text = String::from_utf8(inspected.stdout).unwrap();
+            let line = text
+                .lines()
+                .find(|line| line.contains("arbitrary root failure wording"))
+                .unwrap();
+            assert!(line.contains("38;2;245;125;140"), "{line:?}");
+        }
+    }
+    for mode in ["never", "auto"] {
+        let plain = run(mode, false);
+        assert!(!plain.stdout.contains(&0x1b));
+        let text = String::from_utf8(plain.stdout).unwrap();
+        assert!(text.contains("Machete — ERROR"));
+        assert!(text.contains("ERROR: Build blockers"));
+        assert!(text.contains("arbitrary root failure wording"));
+    }
+}
+
+#[test]
 fn scratch_generated_outputs_retain_compiler_evidence() {
     let root = tempfile::tempdir().unwrap();
     write(

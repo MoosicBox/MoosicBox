@@ -235,7 +235,13 @@ upgrades scoped observations to global removal approval.
 ## Saved dependency reports and compiler progress
 
 Ordinary analysis prints findings first, grouped by manifest, followed by root
-build blockers, unresolved declarations and coverage causes. Compiler candidates
+build blockers, unresolved declarations and coverage causes. Severity is attached
+to report rows, not inferred from their wording: build failures are bold red,
+incomplete coverage is amber, candidates are cyan, and supporting context is
+muted. Plain output retains explicit ERROR/WARNING labels. Saved summaries and
+details retain semantic styles for inspection; old snapshots without row styles
+remain readable as plain text. Color respects `--color` and `NO_COLOR`.
+Compiler candidates
 are explicitly limited to the checked configurations; none are automatic removal
 authority. Original diagnostics remain available, including limitations not yet
 classified into a more specific coverage group.

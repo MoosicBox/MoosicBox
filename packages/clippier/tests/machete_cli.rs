@@ -76,6 +76,29 @@ fn saved_report_rejects_unknown_schema_without_execution() {
     assert!(!root.path().join("sentinel").exists());
 }
 
+#[test]
+fn incomplete_source_report_uses_amber_without_coloring_candidates_as_errors() {
+    let fixture = Fixture::new();
+    fs::write(fixture.dir.path().join("src/lib.rs"), "unknown::emit!();\n").unwrap();
+    let output = fixture.run(&["--color", "always"]);
+    assert_eq!(output.status.code(), Some(2));
+    let text = String::from_utf8(output.stdout).unwrap();
+    let warning = text
+        .lines()
+        .find(|line| line.contains("Machete — WARNING"))
+        .unwrap();
+    assert!(warning.contains("38;2;240;195;105"), "{warning:?}");
+    assert!(!warning.contains("38;2;245;125;140"));
+    let candidate = Fixture::new().run(&["--color", "always"]);
+    let text = String::from_utf8(candidate.stdout).unwrap();
+    let row = text
+        .lines()
+        .find(|line| line.contains("unused [dependencies]"))
+        .unwrap();
+    assert!(row.contains("38;2;110;205;235"), "{row:?}");
+    assert!(!row.contains("38;2;245;125;140"));
+}
+
 struct Fixture {
     dir: TempDir,
 }

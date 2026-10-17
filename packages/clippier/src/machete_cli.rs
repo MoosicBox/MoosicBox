@@ -1,6 +1,7 @@
 //! Native dependency analysis CLI; mutation is explicit and confirmation stays here.
 mod presentation;
 mod retained;
+mod semantic;
 
 use std::fmt::Write as _;
 use std::{
@@ -222,6 +223,14 @@ fn emit(flags: &Flags, result: &Envelope<'_>) -> Result<(), BoxError> {
             writeln!(out)?;
         }
         Output::Text => {
+            if let Some(report) = result.report
+                && !matches!(result.outcome, "PLANNED" | "APPLIED" | "CANCELLED")
+                && result.diff.is_none()
+                && result.error.is_none()
+            {
+                semantic_report(flags, report)?.render(&mut out, use_color(flags.color))?;
+                return Ok(());
+            }
             let mut text = Vec::new();
             if let Some(report) = result.report {
                 render_analysis(&mut text, flags, result.outcome, report)?;
@@ -470,6 +479,22 @@ fn render_analysis(
         )?;
         writeln!(out, "Use --packages <name> to focus on a package.")?;
     }
+    render_supplement(out, flags, report)?;
+    Ok(())
+}
+
+fn semantic_report(flags: &Flags, report: &MacheteReport) -> Result<semantic::Document, BoxError> {
+    let mut document = presentation::document(report)?;
+    document.role(semantic::Role::Context);
+    render_supplement(&mut document, flags, report)?;
+    Ok(document)
+}
+
+fn render_supplement(
+    out: &mut impl Write,
+    flags: &Flags,
+    report: &MacheteReport,
+) -> Result<(), BoxError> {
     if flags.verbose {
         writeln!(out, "\nAll declarations:")?;
         for dep in &report.dependencies {
@@ -1321,7 +1346,13 @@ pub fn run(cli: &MacheteCli) -> Result<u8, BoxError> {
         dependency,
     }) = &cli.command
     {
-        retained::inspect(report, *view, package.as_deref(), dependency.as_deref())?;
+        retained::inspect(
+            report,
+            *view,
+            package.as_deref(),
+            dependency.as_deref(),
+            use_color(cli.flags.color),
+        )?;
         return Ok(0);
     }
     #[cfg(feature = "machete-verify")]

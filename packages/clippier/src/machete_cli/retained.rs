@@ -11,18 +11,22 @@ pub(super) fn save(flags: &Flags, report: &MacheteReport) -> Result<PathBuf, Box
     let directory = tempfile::Builder::new()
         .prefix("clippier-machete-report-")
         .tempdir()?;
+    let summary = super::presentation::document(report)?;
     let mut text = Vec::new();
-    super::presentation::render(&mut text, report)?;
+    summary.render(&mut text, false)?;
     let mut details = Vec::new();
     let mut detail_flags = flags.clone();
     detail_flags.verbose = true;
     detail_flags.explain = false;
-    super::render_analysis(&mut details, &detail_flags, "RETAINED", report)?;
+    let detail_document = super::semantic_report(&detail_flags, report)?;
+    detail_document.render(&mut details, false)?;
     let snapshot = json!({
         "schema_version": 1, "root": report.root, "complete": report.complete,
         "applied": report.applied, "dependencies": report.dependencies,
         "evidence": report.evidence, "diagnostics": report.diagnostics,
         "coverage_groups": super::presentation::coverage_groups(report),
+        "summary_rows": summary.rows,
+        "details_rows": detail_document.rows,
         "summary": String::from_utf8(text)?, "details": String::from_utf8(details)?,
         "compiler": null,
     });
@@ -79,6 +83,7 @@ pub(super) fn inspect(
     view: View,
     package: Option<&str>,
     dependency: Option<&str>,
+    color: bool,
 ) -> Result<(), BoxError> {
     let report = load(path)?;
     let mut out = std::io::stdout().lock();
@@ -89,6 +94,16 @@ pub(super) fn inspect(
         )?;
     }
     match view {
+        View::Summary if report.get("summary_rows").is_some() => {
+            let rows: Vec<super::semantic::Row> =
+                serde_json::from_value(report["summary_rows"].clone())?;
+            super::semantic::render_rows(&mut out, &rows, color)?;
+        }
+        View::Details if report.get("details_rows").is_some() => {
+            let rows: Vec<super::semantic::Row> =
+                serde_json::from_value(report["details_rows"].clone())?;
+            super::semantic::render_rows(&mut out, &rows, color)?;
+        }
         View::Summary | View::Details => {
             let field = if matches!(view, View::Summary) {
                 "summary"
