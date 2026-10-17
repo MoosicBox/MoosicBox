@@ -1,9 +1,10 @@
-//! Deliberately opt-in finite compiler checks in disposable complete project copies.
+//! Compiler checks in disposable complete project copies.
 //!
-//! Copies are not a security sandbox: opting in executes build scripts and proc
-//! macros with the caller's OS privileges. This lane refuses symlinks, project
-//! Cargo configuration, external local paths and automatic toolchain selection.
-//! It uses an empty Cargo home (offline cache misses are environment failures).
+//! The workspace backend prepares one copy and sanitized offline Cargo cache per
+//! invocation. Copies are not an OS sandbox: build scripts and proc macros run
+//! with caller privileges. Finite compiler coverage never authorizes global removal.
+
+mod workspace;
 use super::{
     BoxError, MacheteOptions, MachetePlan,
     apply::{validate_evidence, validate_plan},
@@ -17,6 +18,10 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
+};
+pub use workspace::{
+    WorkspaceCompilerOptions, WorkspaceCompilerReport, WorkspaceCompilerUnit,
+    WorkspaceDependencyDeclaration, WorkspaceRequiredUnit, capture_workspace_dependencies,
 };
 
 /// Declared Cargo operations; no shell or caller-supplied command-line fragments.
@@ -70,6 +75,9 @@ pub struct VerificationOptions {
     /// Optional explicitly selected native linker for build scripts and proc macros.
     /// Passed as a single encoded rustc option; ambient compiler flags are never inherited.
     pub linker_path: Option<PathBuf>,
+    /// Native build utilities, including C/C++ tools, make, Perl, shell,
+    /// coreutils, awk, sed and Python; values are canonical executables.
+    pub native_tools: BTreeMap<String, PathBuf>,
     /// Selected finite configurations; at least one is required.
     pub profiles: Vec<VerificationProfile>,
     /// Check the complete removal set.
@@ -80,6 +88,8 @@ pub struct VerificationOptions {
     pub timeout_ms: u64,
     /// Retained bytes per output stream; excess bytes are drained and discarded.
     pub max_output_bytes: usize,
+    /// Retained metadata JSON bytes; independent of compiler diagnostic streams.
+    pub max_metadata_bytes: usize,
     /// Optional per-process virtual-memory ceiling in bytes (Linux only).
     /// Applied before Cargo starts and inherited by compiler/build-script children.
     pub max_memory_bytes: Option<u64>,
@@ -96,11 +106,13 @@ impl Default for VerificationOptions {
             cargo_path: PathBuf::new(),
             rustc_path: PathBuf::new(),
             linker_path: None,
+            native_tools: BTreeMap::new(),
             profiles: Vec::new(),
             combined: true,
             individual: false,
             timeout_ms: 120_000,
             max_output_bytes: 64 * 1024,
+            max_metadata_bytes: 16 * 1024 * 1024,
             max_memory_bytes: None,
             macro_recursion_limit: None,
             expansion_limits: MacroExpansionLimits::default(),
@@ -466,8 +478,41 @@ fn validate_copied_evidence(
     Ok(())
 }
 
+fn validate_native_tools(options: &VerificationOptions) -> Result<(), BoxError> {
+    for (name, path) in &options.native_tools {
+        if !matches!(
+            name.as_str(),
+            "CC" | "CXX"
+                | "AR"
+                | "PKG_CONFIG"
+                | "CMAKE"
+                | "MAKE"
+                | "PERL"
+                | "RANLIB"
+                | "BASH"
+                | "COREUTILS"
+                | "AWK"
+                | "SED"
+                | "PYTHON"
+        ) || !path.is_absolute()
+            || path.canonicalize()? != *path
+            || !path.is_file()
+        {
+            return Err(
+                "native tools require recognized keys and canonical installed executable paths"
+                    .into(),
+            );
+        }
+    }
+    if options.max_metadata_bytes == 0 || options.max_metadata_bytes > 64 * 1024 * 1024 {
+        return Err("max_metadata_bytes must be between 1 and 67108864".into());
+    }
+    Ok(())
+}
+
 fn validate_options(options: &VerificationOptions) -> Result<(), BoxError> {
     options.expansion_limits.validate()?;
+    validate_native_tools(options)?;
     if options.macro_recursion_limit == Some(0) {
         return Err("macro_recursion_limit must be positive when configured".into());
     }
@@ -1730,7 +1775,13 @@ fn copy_project(source: &Path, destination: &Path, root: &Path) -> Result<(), Bo
 }
 
 fn validate_manifest(path: &Path, root: &Path) -> Result<(), BoxError> {
-    let value: toml::Value = toml::from_str(&fs::read_to_string(path)?)?;
+    let mut value: toml::Value = toml::from_str(&fs::read_to_string(path)?)?;
+    // Package include/exclude are gitignore-style packaging patterns, not input
+    // paths. A leading slash anchors to the package, not the OS filesystem.
+    if let Some(package) = value.get_mut("package").and_then(toml::Value::as_table_mut) {
+        package.remove("include");
+        package.remove("exclude");
+    }
     inspect_paths(
         &value,
         path.parent().ok_or("manifest parent missing")?,
@@ -1803,6 +1854,14 @@ fn isolated_command(
 ) -> Result<Command, BoxError> {
     use std::os::unix::process::CommandExt;
     let tool_directory = options.rustc_path.parent().ok_or("rustc has no parent")?;
+    let mut tool_directories = vec![tool_directory.to_owned()];
+    for path in options.native_tools.values() {
+        if let Some(parent) = path.parent() {
+            tool_directories.push(parent.to_owned());
+        }
+    }
+    tool_directories.extend([PathBuf::from("/usr/bin"), PathBuf::from("/bin")]);
+    let tool_path = std::env::join_paths(tool_directories)?;
     let mut command = options.max_memory_bytes.map_or_else(
         || Command::new(&options.cargo_path),
         |bytes| {
@@ -1824,10 +1883,7 @@ fn isolated_command(
         .args(args)
         .current_dir(project)
         .env_clear()
-        .env(
-            "PATH",
-            format!("{}:/usr/bin:/bin", tool_directory.display()),
-        )
+        .env("PATH", tool_path)
         .env("HOME", isolation.join("home"))
         .env("CARGO_HOME", isolation.join("cargo-home"))
         .env("CARGO_TARGET_DIR", isolation.join("target"))
@@ -1838,12 +1894,39 @@ fn isolated_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
+    for (name, path) in &options.native_tools {
+        command.env(name, path);
+        if name == "MAKE" {
+            command.env("CMAKE_MAKE_PROGRAM", path);
+        }
+    }
     let mut rustflags = Vec::new();
     if let Some(linker) = &options.linker_path {
         rustflags.push(format!("-Clinker={}", linker.display()));
     }
     if let Some(limit) = options.macro_recursion_limit {
         rustflags.push(format!("-Zcrate-attr=recursion_limit=\"{limit}\""));
+    }
+    // Workspace config is validated before copying; retain its declarative cfg
+    // flags when the isolated linker/recursion policy supplies encoded flags.
+    for name in ["config", "config.toml"] {
+        let config = project.join(".cargo").join(name);
+        if config.is_file() {
+            let value: toml::Value = toml::from_str(&fs::read_to_string(config)?)?;
+            if let Some(flags) = value
+                .get("build")
+                .and_then(|v| v.get("rustflags"))
+                .and_then(toml::Value::as_array)
+            {
+                for flag in flags {
+                    rustflags.push(
+                        flag.as_str()
+                            .ok_or("invalid configured rustflag")?
+                            .to_owned(),
+                    );
+                }
+            }
+        }
     }
     if !rustflags.is_empty() {
         command.env("CARGO_ENCODED_RUSTFLAGS", rustflags.join("\x1f"));

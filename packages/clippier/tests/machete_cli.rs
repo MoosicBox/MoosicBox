@@ -23,6 +23,7 @@ impl Fixture {
         Command::new(env!("CARGO_BIN_EXE_clippier"))
             .current_dir(self.dir.path())
             .arg("machete")
+            .arg("--static-only")
             .args(args)
             .output()
             .unwrap()
@@ -153,6 +154,7 @@ fn ordinary_operations_never_launch_cargo() {
             .current_dir(f.dir.path())
             .env("PATH", &bin)
             .arg("machete")
+            .arg("--static-only")
             .args(&args)
             .args(["--output", "json"])
             .output()
@@ -300,7 +302,7 @@ fn bmux_report_colors_are_explicit_and_never_leak_into_json_or_plain_output() {
         let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
             .current_dir(f.dir.path())
             .env("NO_COLOR", "1")
-            .args(["machete", "--color", mode])
+            .args(["machete", "--static-only", "--color", mode])
             .output()
             .unwrap();
         assert_eq!(output.stdout.contains(&0x1b), expected);

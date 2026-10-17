@@ -1,0 +1,1882 @@
+//! Single-copy, finite-configuration workspace compiler capture.
+use super::{
+    BoxError, CompilerExternUsage, MacroExpansionLimits, VerificationCommandReport,
+    VerificationOptions, VerificationProfile, VerificationStatus, arguments, bounded_identity,
+    execute, execute_wrapped, extern_arguments, nul_fields, validate_manifest, validate_options,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+/// Explicit installed-toolchain policy and optional offline cache source.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceCompilerOptions {
+    /// Execution limits and named configurations; empty profiles means default/all targets.
+    pub verification: VerificationOptions,
+    /// Exact workspace package names; empty selects all workspace members.
+    pub packages: Vec<String>,
+    /// Canonical Cargo home whose registry/git data is copied, never modified.
+    /// Configuration, credentials and global cache databases are not imported.
+    pub cargo_cache_root: Option<PathBuf>,
+}
+
+/// A metadata-enumerated compilation requirement in one finite configuration.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct WorkspaceRequiredUnit {
+    /// Opaque Cargo package identity.
+    pub package_id: String,
+    /// Cargo package name.
+    pub package: String,
+    /// Root-relative owning manifest.
+    pub owner_manifest: PathBuf,
+    /// Root-relative compiler entry source.
+    pub source_path: PathBuf,
+    /// Cargo target name.
+    pub target_name: String,
+    /// Target roles, including custom-build.
+    pub target_kinds: BTreeSet<String>,
+    /// Named finite configuration.
+    pub profile: String,
+    /// Whether rustc compiles a test harness.
+    pub test: bool,
+}
+
+/// Declaration identity, without assuming a crate alias is a package name.
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkspaceDependencyDeclaration {
+    /// Declaring package identity.
+    pub owner_package_id: String,
+    /// Declared package name.
+    pub package: String,
+    /// Exact source spelling of the dependency alias.
+    pub alias: String,
+    /// normal, dev or build.
+    pub kind: String,
+    /// Conditional target expression, if any.
+    pub target: Option<String>,
+    /// Optional dependency gate.
+    pub optional: bool,
+    /// Resolve graph edges, retaining target/kind and resolved package identity.
+    pub resolved_edges: Vec<serde_json::Value>,
+    /// Finite metadata configuration.
+    pub profile: String,
+}
+
+/// One successful actual rustc invocation with an exhaustive extern protocol.
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkspaceCompilerUnit {
+    /// Metadata identity and actual test mode.
+    pub scope: WorkspaceRequiredUnit,
+    /// Actual rustc --cfg feature names.
+    pub features: BTreeSet<String>,
+    /// Exact project-relative compiler inputs from this invocation's dep-info.
+    /// Does not include inactive module files or imply other cfg coverage.
+    pub source_files: BTreeSet<PathBuf>,
+    /// Exact passed extern artifacts and compiler-owned classifications.
+    pub externs: Vec<CompilerExternUsage>,
+}
+
+/// Finite compiler coverage. Never a universal dependency-removal certificate.
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkspaceCompilerReport {
+    /// Selected executable identity.
+    pub cargo_identity: String,
+    /// Selected executable identity.
+    pub rustc_identity: String,
+    /// Copied project input provenance, including sanitized configuration.
+    pub inputs: Vec<super::super::generated::InputFingerprint>,
+    /// Operational directories omitted from copied input provenance. Active
+    /// metadata manifests/targets and dep-info cannot reference these paths.
+    pub excluded_directories: Vec<PathBuf>,
+    /// Root-relative file links and their unchanged relative link text.
+    pub file_links: BTreeMap<PathBuf, PathBuf>,
+    /// Required active metadata targets, including test harnesses/build scripts.
+    pub required_units: Vec<WorkspaceRequiredUnit>,
+    /// Successfully accepted actual invocations.
+    pub units: Vec<WorkspaceCompilerUnit>,
+    /// Metadata declaration identities, conditional kinds and resolve edges.
+    pub declarations: Vec<WorkspaceDependencyDeclaration>,
+    /// Bounded metadata and compiler process results.
+    pub commands: Vec<VerificationCommandReport>,
+    /// Explicit failures and missing-coverage explanations.
+    pub diagnostics: Vec<String>,
+    /// All requested finite targets captured successfully, not all possible cfgs.
+    pub complete: bool,
+}
+
+/// Compile all selected workspace targets once per named configuration.
+///
+/// Uses one disposable project, sanitized Cargo home and shared target directory.
+/// Offline cache data is copied once; active source/cache/lockfile are not written.
+/// Build scripts and proc macros execute with caller OS privileges, not a sandbox.
+/// No persistent cache-validity or global removal inference is made.
+///
+/// # Errors
+/// * Invalid execution policy, unsafe paths/configuration or unavailable cache.
+/// * Copy/provenance/toolchain failures or unsupported process supervision.
+///
+/// Compiler, metadata and structured-protocol failures are retained in the report.
+#[cfg(unix)]
+#[allow(clippy::too_many_lines)]
+pub fn capture_workspace_dependencies(
+    root: &Path,
+    options: &WorkspaceCompilerOptions,
+) -> Result<WorkspaceCompilerReport, BoxError> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = root.canonicalize()?;
+    let mut policy = options.verification.clone();
+    if policy.profiles.is_empty() {
+        policy.profiles.push(VerificationProfile {
+            name: "default".into(),
+            all_targets: true,
+            ..VerificationProfile::default()
+        });
+    }
+    validate_options(&policy)?;
+    let isolation = tempfile::tempdir()?;
+    let project = isolation.path().join("project");
+    let mut excluded_directories = Vec::new();
+    copy_workspace(&root, &project, &root, &mut excluded_directories)?;
+    validate_manifest(&project.join("Cargo.toml"), &project)?;
+    let mut inputs = Vec::new();
+    workspace_fingerprint(
+        &project,
+        &project,
+        &mut inputs,
+        &mut 0,
+        &policy.expansion_limits,
+    )?;
+    let file_links = workspace_file_links(&root, &inputs)?;
+    if workspace_file_links(&project, &inputs)? != file_links {
+        return Err("copied file-link mapping changed".into());
+    }
+    validate_workspace_inputs(&root, &inputs, &policy.expansion_limits)?;
+    if let Some(cache) = &options.cargo_cache_root {
+        if !cache.is_absolute() || cache.canonicalize()? != *cache || !cache.is_dir() {
+            return Err("offline Cargo cache root must be a canonical absolute directory".into());
+        }
+        let destination = isolation.path().join("cargo-home");
+        fs::create_dir_all(&destination)?;
+        prepare_cache(cache, &destination, &project.join("Cargo.lock"))?;
+    }
+    let invocations = isolation.path().join("invocations");
+    fs::create_dir(&invocations)?;
+    let mut report = WorkspaceCompilerReport {
+        cargo_identity: bounded_identity(&policy.cargo_path)?,
+        rustc_identity: bounded_identity(&policy.rustc_path)?,
+        inputs,
+        excluded_directories,
+        file_links,
+        required_units: Vec::new(),
+        units: Vec::new(),
+        declarations: Vec::new(),
+        commands: Vec::new(),
+        diagnostics: Vec::new(),
+        complete: false,
+    };
+    let mut compiler_policy = policy.clone();
+    compiler_policy.cargo_path.clone_from(&policy.rustc_path);
+    let identity_command = execute(
+        &project,
+        isolation.path(),
+        &["-vV".into()],
+        &compiler_policy,
+    )?;
+    let host = if matches!(identity_command.status, VerificationStatus::Passed)
+        && !identity_command.output_truncated
+    {
+        identity_command
+            .stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("host: "))
+            .map(str::to_owned)
+    } else {
+        None
+    };
+    report.commands.push(identity_command);
+    let Some(host) = host else {
+        report
+            .diagnostics
+            .push("cannot establish compiler host target for filtered metadata".into());
+        return Ok(report);
+    };
+    let wrapper_script = workspace_wrapper_script()?;
+    for (profile_index, profile) in policy.profiles.iter().enumerate() {
+        // Changing only the workspace wrapper path forces fresh selected-unit
+        // events for each finite profile while retaining dependency build cache.
+        let wrapper = isolation
+            .path()
+            .join(format!("capture-rustc-{profile_index}"));
+        fs::write(&wrapper, &wrapper_script)?;
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700))?;
+        // A finite profile owns its actual package selection. All targets include
+        // build scripts, integration tests and harness variants; never all-features.
+        let mut profile = profile.clone();
+        if !options.packages.is_empty() {
+            profile.packages.clone_from(&options.packages);
+        }
+        profile.all_targets = true;
+        let mut metadata_profile = profile.clone();
+        if metadata_profile.target.is_none() {
+            metadata_profile.target = Some(host.clone());
+        }
+        let mut metadata_args = metadata_arguments(&metadata_profile);
+        // With no input lockfile, Cargo may resolve only inside the disposable
+        // project. Never generate or update the caller's lockfile.
+        if !project.join("Cargo.lock").exists() {
+            metadata_args.retain(|arg| arg != "--locked");
+        }
+        let mut metadata_policy = policy.clone();
+        metadata_policy.max_output_bytes = policy.max_metadata_bytes;
+        let metadata_command =
+            execute(&project, isolation.path(), &metadata_args, &metadata_policy)?;
+        let metadata = if matches!(metadata_command.status, VerificationStatus::Passed)
+            && !metadata_command.output_truncated
+        {
+            serde_json::from_str::<serde_json::Value>(&metadata_command.stdout).ok()
+        } else {
+            None
+        };
+        report.commands.push(metadata_command);
+        let Some(metadata) = metadata else {
+            report.diagnostics.push(format!(
+                "{}: offline metadata unavailable or truncated",
+                profile.name
+            ));
+            continue;
+        };
+        validate_metadata_manifests(&metadata, &project, isolation.path())?;
+        let (required, declarations) = metadata_units(&metadata, &project, &profile)?;
+        report.required_units.extend(required.clone());
+        report.declarations.extend(declarations);
+        let mut args = arguments(&profile);
+        args[0] = "check".into();
+        if profile.packages.is_empty() {
+            args.push("--workspace".into());
+        }
+        args.push("--message-format=json".into());
+        // Separate capture directories prevent one profile's facts from serving another.
+        for entry in fs::read_dir(&invocations)? {
+            fs::remove_file(entry?.path())?;
+        }
+        let mut compiler_policy = policy.clone();
+        compiler_policy.max_output_bytes = policy.max_metadata_bytes;
+        let command = execute_wrapped(
+            &project,
+            isolation.path(),
+            &args,
+            &compiler_policy,
+            Some(&wrapper),
+        )?;
+        if !matches!(command.status, VerificationStatus::Passed) || command.output_truncated {
+            report.diagnostics.push(format!(
+                "{}: compiler command failed or output truncated",
+                profile.name
+            ));
+        }
+        match workspace_capture(
+            &command,
+            &project,
+            &invocations,
+            &required,
+            &policy.rustc_path,
+        ) {
+            Ok(units) => report.units.extend(units),
+            Err(error) => report
+                .diagnostics
+                .push(format!("{}: {error}", profile.name)),
+        }
+        report.commands.push(command);
+    }
+    if workspace_file_links(&root, &report.inputs)? != report.file_links
+        || workspace_file_links(&project, &report.inputs)? != report.file_links
+    {
+        return Err("compiler capture file-link mapping changed".into());
+    }
+    validate_workspace_inputs(&root, &report.inputs, &policy.expansion_limits)?;
+    let mut project_inputs = report.inputs.clone();
+    if !project_inputs
+        .iter()
+        .any(|input| input.path == Path::new("Cargo.lock"))
+        && project.join("Cargo.lock").is_file()
+    {
+        let mut lock_bytes = Vec::new();
+        fs::File::open(project.join("Cargo.lock"))?
+            .take(u64::try_from(policy.expansion_limits.max_input_file_bytes)?.saturating_add(1))
+            .read_to_end(&mut lock_bytes)?;
+        if lock_bytes.len() > policy.expansion_limits.max_input_file_bytes {
+            return Err("generated scratch lockfile exceeds input bound".into());
+        }
+        project_inputs.push(super::super::generated::InputFingerprint {
+            path: "Cargo.lock".into(),
+            bytes: lock_bytes,
+        });
+        project_inputs.sort_by(|a, b| a.path.cmp(&b.path));
+    }
+    validate_workspace_inputs(&project, &project_inputs, &policy.expansion_limits)?;
+    if bounded_identity(&policy.cargo_path)? != report.cargo_identity
+        || bounded_identity(&policy.rustc_path)? != report.rustc_identity
+    {
+        return Err("toolchain changed during workspace capture".into());
+    }
+    for required in &report.required_units {
+        if !report.units.iter().any(|unit| unit.scope == *required) {
+            report.diagnostics.push(format!(
+                "missing compiler coverage: {} {} {} test={}",
+                required.profile, required.package, required.target_name, required.test
+            ));
+        }
+    }
+    report.complete = report.diagnostics.is_empty() && !report.required_units.is_empty();
+    Ok(report)
+}
+
+/// Workspace compiler capture requires Unix process supervision.
+/// # Errors
+/// * Always on unsupported platforms.
+#[cfg(not(unix))]
+pub fn capture_workspace_dependencies(
+    _: &Path,
+    _: &WorkspaceCompilerOptions,
+) -> Result<WorkspaceCompilerReport, BoxError> {
+    Err("workspace compiler capture requires Unix".into())
+}
+
+// Preserve argument boundaries, merge rather than duplicate rustc's --json,
+// capture stderr independently of Cargo's message translation, and retain status.
+const WORKSPACE_WRAPPER: &str = r#"#!/bin/sh
+set -eu
+umask 077
+compiler=$1
+shift
+n=$#
+while [ "$n" -gt 0 ]; do
+  arg=$1; shift; n=$((n - 1))
+  case "$arg" in --json=*) arg="$arg,unused-externs";; esac
+  set -- "$@" "$arg"
+done
+record="$CLIPPIER_CAPTURE_DIR/$$"
+set -- "$@" --force-warn=unused-crate-dependencies
+{ printf '%s\000' "${CARGO_MANIFEST_DIR-}" "${CARGO_PKG_NAME-}" "$compiler"; printf '%s\000' "$@"; } > "$record.args"
+pwd -P > "$record.cwd"
+output_dir=
+crate_name=
+extra=
+previous=
+for arg in "$@"; do
+  case "$previous" in
+    --out-dir) output_dir=$arg;;
+    --crate-name) crate_name=$arg;;
+    -C) case "$arg" in extra-filename=*) extra=${arg#extra-filename=};; esac;;
+  esac
+  previous=$arg
+done
+# Keep only the small structured exhaustiveness event in the capture. Cargo
+# still receives every diagnostic through the bounded supervised stderr pipe.
+@MKFIFO@ "$record.pipe"
+@AWK@ -v output="$record.stderr" '
+  { print; if (index($0, "\"$message_type\":\"unused_extern\"") || index($0, "\"$message_type\": \"unused_extern\"")) {
+      if (length($0) <= 1048576 && ++events <= 2) print > output;
+    }
+  }
+' < "$record.pipe" >&2 &
+reader=$!
+# An explicit empty file lets absence remain a protocol error, not an IO guess.
+: > "$record.stderr"
+set +e
+"$compiler" "$@" 2> "$record.pipe"
+status=$?
+wait "$reader"
+reader_status=$?
+set -e
+if [ "$reader_status" -ne 0 ]; then status=125; fi
+if [ "$status" -eq 0 ] && [ -n "$output_dir" ] && [ -n "$crate_name" ]; then
+  depfile="$output_dir/$crate_name$extra.d"
+  if [ -f "$depfile" ] && [ ! -L "$depfile" ]; then
+    @HEAD@ -c 16777217 "$depfile" > "$record.dep-info"
+  fi
+fi
+printf '%s\n' "$status" > "$record.status"
+@RM@ -f "$record.pipe"
+exit "$status"
+"#;
+
+// Discover only these fixed utilities from the caller's selection. The build
+// keeps its sanitized PATH; no caller PATH or Cargo configuration is inherited.
+#[cfg(unix)]
+fn workspace_wrapper_script() -> Result<String, BoxError> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::env::var_os("PATH")
+        .ok_or("PATH unavailable for compiler capture utility discovery")?;
+    let mut script = WORKSPACE_WRAPPER.to_owned();
+    for (name, marker) in [
+        ("mkfifo", "@MKFIFO@"),
+        ("awk", "@AWK@"),
+        ("head", "@HEAD@"),
+        ("rm", "@RM@"),
+    ] {
+        let mut selected = None;
+        for directory in std::env::split_paths(&path).filter(|directory| directory.is_absolute()) {
+            let candidate = directory.join(name);
+            let Ok(canonical) = candidate.canonicalize() else {
+                continue;
+            };
+            let metadata = fs::metadata(&canonical)?;
+            if metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 {
+                selected = Some(canonical);
+                break;
+            }
+        }
+        let selected = selected.ok_or_else(|| {
+            format!("compiler capture requires installed utility {name} in caller PATH")
+        })?;
+        let text = selected
+            .to_str()
+            .ok_or("compiler capture utility path is not UTF-8")?;
+        if text.chars().any(char::is_control) {
+            return Err("compiler capture utility path contains control characters".into());
+        }
+        script = script.replace(marker, &utility_command(text, name));
+    }
+    Ok(script)
+}
+
+// Canonicalizing a multicall symlink loses argv[0]. Select the known applet
+// explicitly as a separate argument rather than relying on the symlink name.
+fn utility_command(path: &str, name: &str) -> String {
+    let command = shell_path(path);
+    match Path::new(path).file_name().and_then(|value| value.to_str()) {
+        Some("coreutils") => format!(
+            "{command} {}",
+            shell_path(&format!("--coreutils-prog={name}"))
+        ),
+        Some("busybox") => format!("{command} {}", shell_path(name)),
+        _ => command,
+    }
+}
+
+fn shell_path(path: &str) -> String {
+    format!("'{}'", path.replace('\'', "'\\''"))
+}
+
+fn validate_metadata_manifests(
+    metadata: &serde_json::Value,
+    project: &Path,
+    isolation: &Path,
+) -> Result<(), BoxError> {
+    let packages = metadata["packages"]
+        .as_array()
+        .ok_or("metadata package inventory missing")?;
+    for package in packages {
+        let manifest = Path::new(
+            package["manifest_path"]
+                .as_str()
+                .ok_or("metadata package manifest missing")?,
+        );
+        let canonical = manifest.canonicalize()?;
+        if canonical != manifest {
+            return Err("metadata manifest is not canonical".into());
+        }
+        if package["source"].is_null() {
+            if !manifest.starts_with(project) {
+                return Err(format!(
+                    "local package manifest escapes isolated project: {}",
+                    manifest.display()
+                )
+                .into());
+            }
+            let relative = manifest.strip_prefix(project)?;
+            if omitted_input(relative) {
+                return Err(
+                    "local package manifest is inside an omitted operational directory".into(),
+                );
+            }
+            validate_manifest(manifest, project)?;
+        } else if !manifest.starts_with(isolation.join("cargo-home")) {
+            return Err(
+                "resolved registry/git package manifest escapes sanitized Cargo home".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn metadata_arguments(profile: &VerificationProfile) -> Vec<String> {
+    let mut args = vec![
+        "metadata".into(),
+        "--format-version=1".into(),
+        "--offline".into(),
+        "--locked".into(),
+    ];
+    if profile.no_default_features {
+        args.push("--no-default-features".into());
+    }
+    if profile.all_features {
+        args.push("--all-features".into());
+    }
+    if !profile.features.is_empty() {
+        args.extend(["--features".into(), profile.features.join(",")]);
+    }
+    if let Some(target) = &profile.target {
+        args.extend(["--filter-platform".into(), target.clone()]);
+    }
+    args
+}
+
+fn strings(value: &serde_json::Value) -> BTreeSet<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect()
+}
+
+#[allow(clippy::too_many_lines)]
+fn metadata_units(
+    metadata: &serde_json::Value,
+    project: &Path,
+    profile: &VerificationProfile,
+) -> Result<
+    (
+        Vec<WorkspaceRequiredUnit>,
+        Vec<WorkspaceDependencyDeclaration>,
+    ),
+    BoxError,
+> {
+    let members = strings(&metadata["workspace_members"]);
+    let packages = metadata["packages"]
+        .as_array()
+        .ok_or("metadata packages missing")?;
+    let nodes = metadata["resolve"]["nodes"]
+        .as_array()
+        .ok_or("metadata resolve nodes missing")?;
+    let mut required = Vec::new();
+    let mut declarations = Vec::new();
+    let mut selected_names = BTreeSet::new();
+    for package in packages {
+        let id = package["id"]
+            .as_str()
+            .ok_or("metadata package id missing")?;
+        let name = package["name"]
+            .as_str()
+            .ok_or("metadata package name missing")?;
+        if !members.contains(id)
+            || (!profile.packages.is_empty() && !profile.packages.iter().any(|p| p == name))
+        {
+            continue;
+        }
+        selected_names.insert(name.to_owned());
+        let manifest = Path::new(
+            package["manifest_path"]
+                .as_str()
+                .ok_or("manifest missing")?,
+        )
+        .strip_prefix(project)?
+        .to_owned();
+        if omitted_input(&manifest) {
+            return Err("metadata manifest references an excluded operational directory".into());
+        }
+        let node = nodes
+            .iter()
+            .find(|node| node["id"] == id)
+            .ok_or("selected resolve node missing")?;
+        let features = strings(&node["features"]);
+        for target in package["targets"]
+            .as_array()
+            .ok_or("metadata targets missing")?
+        {
+            let gates = strings(&target["required-features"]);
+            if !gates.is_subset(&features) {
+                continue;
+            }
+            let kinds = strings(&target["kind"]);
+            let source = Path::new(target["src_path"].as_str().ok_or("target source missing")?)
+                .strip_prefix(project)?
+                .to_owned();
+            if omitted_input(&source) {
+                return Err("metadata target references an excluded operational directory".into());
+            }
+            let base = WorkspaceRequiredUnit {
+                package_id: id.into(),
+                package: name.into(),
+                owner_manifest: manifest.clone(),
+                source_path: source,
+                target_name: target["name"].as_str().ok_or("target name missing")?.into(),
+                target_kinds: kinds.clone(),
+                profile: profile.name.clone(),
+                test: kinds.contains("test") || kinds.contains("bench"),
+            };
+            required.push(base.clone());
+            if target["test"] == true
+                && !base.test
+                && !kinds.contains("custom-build")
+                && !kinds.contains("example")
+            {
+                required.push(WorkspaceRequiredUnit { test: true, ..base });
+            }
+        }
+        for dependency in package["dependencies"]
+            .as_array()
+            .ok_or("metadata dependencies missing")?
+        {
+            let dependency_name = dependency["name"]
+                .as_str()
+                .ok_or("dependency name missing")?;
+            let alias = dependency["rename"].as_str().unwrap_or(dependency_name);
+            let declaration_kind = dependency["kind"].as_str().unwrap_or("normal");
+            let declaration_target = dependency["target"].as_str();
+            let edges: Vec<_> = node["deps"]
+                .as_array()
+                .ok_or("metadata resolve edges missing")?
+                .iter()
+                .filter(|edge| declaration_edge_matches(edge, dependency, packages))
+                .filter_map(|edge| {
+                    let kinds: Vec<_> = edge["dep_kinds"]
+                        .as_array()?
+                        .iter()
+                        .filter(|kind| {
+                            kind["kind"].as_str().unwrap_or("normal") == declaration_kind
+                                && kind["target"].as_str() == declaration_target
+                        })
+                        .cloned()
+                        .collect();
+                    if kinds.is_empty() {
+                        return None;
+                    }
+                    let mut edge = edge.clone();
+                    edge["dep_kinds"] = serde_json::Value::Array(kinds);
+                    Some(edge)
+                })
+                .collect();
+            if edges.len() > 1 {
+                return Err(format!("ambiguous resolved package identity for {name} dependency {alias} ({declaration_kind})").into());
+            }
+            declarations.push(WorkspaceDependencyDeclaration {
+                owner_package_id: id.into(),
+                package: dependency_name.into(),
+                alias: alias.into(),
+                kind: dependency["kind"].as_str().unwrap_or("normal").into(),
+                target: dependency["target"].as_str().map(str::to_owned),
+                optional: dependency["optional"].as_bool().unwrap_or(false),
+                resolved_edges: edges,
+                profile: profile.name.clone(),
+            });
+        }
+    }
+    if profile
+        .packages
+        .iter()
+        .any(|name| !selected_names.contains(name))
+    {
+        return Err("selected package is not a workspace member".into());
+    }
+    Ok((required, declarations))
+}
+
+fn declaration_edge_matches(
+    edge: &serde_json::Value,
+    dependency: &serde_json::Value,
+    packages: &[serde_json::Value],
+) -> bool {
+    let Some(edge_name) = edge["name"].as_str() else {
+        return false;
+    };
+    let Some(package_name) = dependency["name"].as_str() else {
+        return false;
+    };
+    if let Some(rename) = dependency["rename"].as_str() {
+        return edge_name == rename.replace('-', "_");
+    }
+    // Cargo can expose the package's explicit [lib] name instead of its package
+    // name. Resolve through the exact edge package ID, never parse ID strings.
+    let Some(resolved) = packages.iter().find(|package| package["id"] == edge["pkg"]) else {
+        return false;
+    };
+    if resolved["name"].as_str() != Some(package_name) {
+        return false;
+    }
+    if let Some(path) = dependency["path"].as_str() {
+        if resolved["source"].as_str().is_some()
+            || resolved["manifest_path"]
+                .as_str()
+                .map(Path::new)
+                .and_then(Path::parent)
+                != Some(Path::new(path))
+        {
+            return false;
+        }
+    } else if dependency["source"] != resolved["source"] {
+        return false;
+    }
+    edge_name == package_name.replace('-', "_")
+        || resolved["targets"].as_array().is_some_and(|targets| {
+            targets.iter().any(|target| {
+                target["name"]
+                    .as_str()
+                    .is_some_and(|name| edge_name == name.replace('-', "_"))
+                    && target["kind"].as_array().is_some_and(|kinds| {
+                        kinds.iter().any(|kind| {
+                            matches!(
+                                kind.as_str(),
+                                Some(
+                                    "lib"
+                                        | "rlib"
+                                        | "proc-macro"
+                                        | "dylib"
+                                        | "staticlib"
+                                        | "cdylib"
+                                )
+                            )
+                        })
+                    })
+            })
+        })
+}
+
+#[allow(clippy::too_many_lines)]
+fn workspace_capture(
+    command: &VerificationCommandReport,
+    project: &Path,
+    directory: &Path,
+    required: &[WorkspaceRequiredUnit],
+    rustc: &Path,
+) -> Result<Vec<WorkspaceCompilerUnit>, String> {
+    if command.output_truncated {
+        return Err("truncated Cargo protocol".into());
+    }
+    let mut artifacts: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+    for line in command.stdout.lines().filter(|l| !l.trim().is_empty()) {
+        let event: serde_json::Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
+        if event["reason"] == "compiler-artifact" {
+            let id = event["package_id"]
+                .as_str()
+                .ok_or("artifact package missing")?;
+            for filename in event["filenames"]
+                .as_array()
+                .ok_or("artifact filenames missing")?
+            {
+                artifacts
+                    .entry(PathBuf::from(
+                        filename.as_str().ok_or("artifact filename invalid")?,
+                    ))
+                    .or_default()
+                    .insert(id.into());
+            }
+        }
+    }
+    let mut units = Vec::new();
+    let mut total = 0_u64;
+    for entry in fs::read_dir(directory).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().is_none_or(|ext| ext != "args") {
+            continue;
+        }
+        let bytes = bounded_record(&path, &mut total)?;
+        let fields = nul_fields(&bytes)?;
+        if fields.len() < 4 {
+            return Err("short wrapper record".into());
+        }
+        // Cargo metadata emits absolute package source paths; compare the actual
+        // invocation against both Cargo's workspace cwd and manifest-relative input.
+        if Path::new(&fields[2]) != rustc {
+            return Err("invalid compiler invocation identity".into());
+        }
+        let args = &fields[3..];
+        let source = args
+            .iter()
+            .filter(|arg| !arg.starts_with('-'))
+            .map(Path::new)
+            .find_map(|path| {
+                required
+                    .iter()
+                    .find(|unit| {
+                        let absolute = project.join(&unit.source_path);
+                        absolute == path
+                            || absolute == project.join(path)
+                            || absolute == Path::new(&fields[0]).join(path)
+                    })
+                    .map(|unit| unit.source_path.clone())
+            });
+        let Some(source) = source else {
+            continue;
+        };
+        let test = args.iter().any(|arg| arg == "--test");
+        let candidates: Vec<_> = required
+            .iter()
+            .filter(|unit| {
+                unit.source_path == source
+                    && unit.test == test
+                    && Path::new(&fields[0])
+                        == project.join(
+                            unit.owner_manifest
+                                .parent()
+                                .unwrap_or_else(|| Path::new("")),
+                        )
+                    && fields[1] == unit.package
+            })
+            .collect();
+        if candidates.len() != 1 {
+            return Err("ambiguous compiler invocation scope".into());
+        }
+        if fs::read_to_string(path.with_extension("status"))
+            .map_err(|e| e.to_string())?
+            .trim()
+            != "0"
+        {
+            continue;
+        }
+        let stderr = bounded_record(&path.with_extension("stderr"), &mut total)?;
+        let unused = explicit_unused(&stderr)?;
+        let inventory = extern_arguments(args)?;
+        if !unused.iter().all(|alias| inventory.contains_key(alias)) {
+            return Err("unused name absent from exact extern inventory".into());
+        }
+        let mut externs = Vec::new();
+        for (alias, artifact) in inventory {
+            let artifact = if artifact.is_absolute() {
+                artifact
+            } else {
+                project.join(artifact)
+            };
+            let ids = artifacts
+                .get(&artifact)
+                .ok_or("extern artifact missing Cargo identity")?;
+            if ids.len() != 1
+                || !artifact
+                    .starts_with(project.parent().ok_or("isolation missing")?.join("target"))
+            {
+                return Err("extern artifact ambiguous or escapes isolated target".into());
+            }
+            if artifact.canonicalize().map_err(|e| e.to_string())? != artifact
+                || !artifact.is_file()
+            {
+                return Err("extern artifact is not canonical regular file".into());
+            }
+            externs.push(CompilerExternUsage {
+                used: !unused.contains(&alias),
+                alias,
+                package_id: ids.first().ok_or("artifact identity missing")?.clone(),
+                artifact_identity: bounded_identity(&artifact).map_err(|e| e.to_string())?,
+                artifact,
+            });
+        }
+        let features = args
+            .windows(2)
+            .filter(|pair| pair[0] == "--cfg")
+            .filter_map(|pair| {
+                pair[1]
+                    .strip_prefix("feature=\"")
+                    .and_then(|s| s.strip_suffix('"'))
+                    .map(str::to_owned)
+            })
+            .collect();
+        let cwd_bytes = bounded_record(&path.with_extension("cwd"), &mut total)?;
+        let cwd = Path::new(
+            std::str::from_utf8(&cwd_bytes)
+                .map_err(|e| e.to_string())?
+                .trim_end_matches('\n'),
+        );
+        if !cwd.is_absolute() || !cwd.starts_with(project) {
+            return Err("compiler cwd escapes isolated project".into());
+        }
+        let source_files = invocation_sources(
+            &path.with_extension("dep-info"),
+            project,
+            cwd,
+            &source,
+            &mut total,
+        )?;
+        units.push(WorkspaceCompilerUnit {
+            scope: candidates[0].clone(),
+            features,
+            source_files,
+            externs,
+        });
+    }
+    Ok(units)
+}
+
+fn invocation_sources(
+    depfile: &Path,
+    project: &Path,
+    cwd: &Path,
+    source: &Path,
+    total: &mut u64,
+) -> Result<BTreeSet<PathBuf>, String> {
+    let bytes = bounded_record(depfile, total)?;
+    let paths = dep_info_inputs(&bytes)?;
+    let mut files = BTreeSet::from([source.to_owned()]);
+    let mut entry_seen = false;
+    for path in paths {
+        // Resolve relative Make inputs only against the recorded actual rustc cwd.
+        let candidates = if path.is_absolute() {
+            vec![path]
+        } else {
+            vec![cwd.join(path)]
+        };
+        let mut matches = BTreeSet::new();
+        for candidate in candidates {
+            if candidate.is_file() {
+                let canonical = candidate.canonicalize().map_err(|e| e.to_string())?;
+                if let Ok(relative) = canonical.strip_prefix(project) {
+                    if omitted_input(relative) {
+                        return Err("dep-info references an excluded operational input".into());
+                    }
+                    matches.insert(relative.to_owned());
+                }
+            }
+        }
+        if matches.len() > 1 {
+            return Err("ambiguous relative dep-info source path".into());
+        }
+        for path in matches {
+            entry_seen |= path == source;
+            files.insert(path);
+        }
+    }
+    if !entry_seen {
+        return Err("dep-info does not identify the compiled entry source".into());
+    }
+    Ok(files)
+}
+
+// Parse rustc's Make dep-info, not a shell command. Only unambiguous Make path
+// escaping is accepted; variables, recipes and unsupported escapes are errors.
+fn dep_info_inputs(bytes: &[u8]) -> Result<BTreeSet<PathBuf>, String> {
+    let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+    let text = text.replace("\\\r\n", "").replace("\\\n", "");
+    let mut result = BTreeSet::new();
+    for line in text.lines() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut tokens = Vec::new();
+        let mut token = String::new();
+        let mut chars = line.chars();
+        let mut separator = None;
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\\' => {
+                    let escaped = chars.next().ok_or("trailing Make dep-info escape")?;
+                    if !matches!(escaped, ' ' | '\t' | '#' | ':' | '\\') {
+                        return Err("unsupported Make dep-info escape".into());
+                    }
+                    token.push(escaped);
+                }
+                '$' => {
+                    if chars.next() != Some('$') {
+                        return Err("Make dep-info variables are unsupported".into());
+                    }
+                    token.push('$');
+                }
+                ':' if separator.is_none() => {
+                    if !token.is_empty() {
+                        tokens.push(std::mem::take(&mut token));
+                    }
+                    separator = Some(tokens.len());
+                }
+                '#' => break,
+                ' ' | '\t' => {
+                    if !token.is_empty() {
+                        tokens.push(std::mem::take(&mut token));
+                    }
+                }
+                _ => token.push(ch),
+            }
+        }
+        if !token.is_empty() {
+            tokens.push(token);
+        }
+        let separator = separator.ok_or("Make dep-info rule separator missing")?;
+        if separator == 0 {
+            return Err("Make dep-info rule target missing".into());
+        }
+        result.extend(tokens.into_iter().skip(separator).map(PathBuf::from));
+    }
+    Ok(result)
+}
+
+fn bounded_record(path: &Path, total: &mut u64) -> Result<Vec<u8>, String> {
+    let metadata = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    *total = total
+        .checked_add(metadata.len())
+        .ok_or("capture size overflow")?;
+    if !metadata.is_file()
+        || metadata.file_type().is_symlink()
+        || metadata.len() > 16 * 1024 * 1024
+        || *total > 256 * 1024 * 1024
+    {
+        return Err("wrapper capture is unsafe or exceeds bounded protocol budget".into());
+    }
+    fs::read(path).map_err(|e| e.to_string())
+}
+
+fn explicit_unused(stderr: &[u8]) -> Result<BTreeSet<String>, String> {
+    let text = std::str::from_utf8(stderr).map_err(|e| e.to_string())?;
+    let mut result = None;
+    for line in text.lines() {
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if event["$message_type"] != "unused_extern" {
+            continue;
+        }
+        if result.is_some() || event["lint_level"] != "force-warn" {
+            return Err("duplicate or non-forced exhaustive extern event".into());
+        }
+        let mut names = BTreeSet::new();
+        for name in event["unused_extern_names"]
+            .as_array()
+            .ok_or("missing unused extern names")?
+        {
+            if !names.insert(name.as_str().ok_or("invalid unused alias")?.to_owned()) {
+                return Err("duplicate unused alias".into());
+            }
+        }
+        result = Some(names);
+    }
+    result.ok_or_else(|| "missing explicit exhaustive unused-extern event".into())
+}
+
+fn validate_workspace_inputs(
+    root: &Path,
+    expected: &[super::super::generated::InputFingerprint],
+    limits: &MacroExpansionLimits,
+) -> Result<(), BoxError> {
+    let mut actual = Vec::new();
+    workspace_fingerprint(root, root, &mut actual, &mut 0, limits)?;
+    if actual.len() != expected.len()
+        || actual
+            .iter()
+            .zip(expected)
+            .any(|(a, b)| a.path != b.path || a.bytes != b.bytes)
+    {
+        return Err("workspace compiler input inventory changed".into());
+    }
+    Ok(())
+}
+
+fn workspace_fingerprint(
+    root: &Path,
+    directory: &Path,
+    result: &mut Vec<super::super::generated::InputFingerprint>,
+    total: &mut usize,
+    limits: &MacroExpansionLimits,
+) -> Result<(), BoxError> {
+    if directory.strip_prefix(root)?.components().count() > limits.max_directory_depth {
+        return Err("workspace provenance depth exceeded".into());
+    }
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        if paths.len() >= limits.max_input_files {
+            return Err("workspace provenance entry limit exceeded".into());
+        }
+        paths.push(entry?.path());
+    }
+    paths.sort();
+    for path in paths {
+        let name = path.file_name().ok_or("input name missing")?;
+        if omitted_operational_name(name)
+            || name == "rust-toolchain"
+            || name == "rust-toolchain.toml"
+        {
+            continue;
+        }
+        if directory.file_name().is_some_and(|n| n == ".cargo")
+            && name != "config"
+            && name != "config.toml"
+        {
+            continue;
+        }
+        let mut metadata = fs::symlink_metadata(&path)?;
+        if metadata.file_type().is_symlink() {
+            safe_file_link(&path, root)?;
+            metadata = fs::metadata(&path)?;
+        }
+        if metadata.is_dir() {
+            workspace_fingerprint(root, &path, result, total, limits)?;
+        } else if metadata.is_file() {
+            let size = usize::try_from(metadata.len())?;
+            if result.len() >= limits.max_input_files
+                || size > limits.max_input_file_bytes
+                || total.saturating_add(size) > limits.max_input_bytes
+            {
+                return Err("workspace provenance byte/file limit exceeded".into());
+            }
+            let mut bytes = Vec::new();
+            fs::File::open(&path)?
+                .take(u64::try_from(limits.max_input_file_bytes)?.saturating_add(1))
+                .read_to_end(&mut bytes)?;
+            if bytes.len() > limits.max_input_file_bytes
+                || total.saturating_add(bytes.len()) > limits.max_input_bytes
+            {
+                return Err("workspace provenance grew beyond byte limit".into());
+            }
+            *total += bytes.len();
+            result.push(super::super::generated::InputFingerprint {
+                path: path.strip_prefix(root)?.to_owned(),
+                bytes,
+            });
+        } else {
+            return Err("workspace provenance nonregular input".into());
+        }
+    }
+    Ok(())
+}
+
+// Keep the lockfile-selected source/index/cache copy policy together for auditing.
+#[allow(clippy::too_many_lines)]
+fn prepare_cache(source: &Path, destination: &Path, lockfile: &Path) -> Result<(), BoxError> {
+    // The lockfile gives an exact finite cache population without copying the
+    // user's entire registry (or reading Cargo credentials/configuration).
+    // A local-only project need not have a lockfile yet. Offline metadata can
+    // create one in the scratch copy; uncached registry resolution is an explicit
+    // metadata failure rather than a reason to touch the active Cargo home.
+    if !lockfile.exists() {
+        return Ok(());
+    }
+    let lock: toml::Value = toml::from_str(&fs::read_to_string(lockfile)?)?;
+    let packages = lock["package"]
+        .as_array()
+        .ok_or("lockfile packages missing")?;
+    let mut bytes = 0;
+    let mut names = BTreeSet::new();
+    let mut versions = BTreeSet::new();
+    let mut git = false;
+    for package in packages {
+        let source_kind = package
+            .get("source")
+            .and_then(toml::Value::as_str)
+            .unwrap_or("");
+        if source_kind.starts_with("git+") {
+            git = true;
+        }
+        if !source_kind.starts_with("registry+") {
+            continue;
+        }
+        let name = package["name"]
+            .as_str()
+            .ok_or("lockfile package name missing")?;
+        let version = package["version"]
+            .as_str()
+            .ok_or("lockfile package version missing")?;
+        if !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+            || !version
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".+-_".contains(&c))
+        {
+            return Err("unsafe lockfile cache component".into());
+        }
+        names.insert(name.to_owned());
+        versions.insert(format!("{name}-{version}"));
+    }
+    for kind in ["cache", "src", "index"] {
+        let directory = source.join("registry").join(kind);
+        if !directory.is_dir() {
+            continue;
+        }
+        for registry in fs::read_dir(&directory)? {
+            let registry = registry?;
+            if !registry.file_type()?.is_dir() {
+                return Err("registry cache entry is not a directory".into());
+            }
+            let output = destination
+                .join("registry")
+                .join(kind)
+                .join(registry.file_name());
+            fs::create_dir_all(&output)?;
+            if kind == "index" {
+                let config = registry.path().join("config.json");
+                if config.exists() {
+                    copy_cache(&config, &output.join("config.json"), &mut bytes)?;
+                }
+                for name in &names {
+                    let relative = match name.len() {
+                        1 => format!("1/{name}"),
+                        2 => format!("2/{name}"),
+                        3 => format!("3/{}/{name}", &name[..1]),
+                        _ => format!("{}/{}/{name}", &name[..2], &name[2..4]),
+                    };
+                    let relative = Path::new(".cache").join(relative);
+                    let input = registry.path().join(&relative);
+                    if input.exists() {
+                        let output = output.join(relative);
+                        fs::create_dir_all(output.parent().ok_or("cache parent missing")?)?;
+                        copy_cache(&input, &output, &mut bytes)?;
+                    }
+                }
+            } else {
+                for version in &versions {
+                    if kind == "src"
+                        && destination
+                            .join("registry")
+                            .join("cache")
+                            .join(registry.file_name())
+                            .join(format!("{version}.crate"))
+                            .is_file()
+                    {
+                        continue;
+                    }
+                    let name = if kind == "cache" {
+                        format!("{version}.crate")
+                    } else {
+                        version.clone()
+                    };
+                    let input = registry.path().join(&name);
+                    if input.exists() {
+                        copy_cache(&input, &output.join(name), &mut bytes)?;
+                    }
+                }
+            }
+        }
+    }
+    if git {
+        // Git checkout layouts are Cargo-owned and cannot be guessed from a URL.
+        // This remains bounded and explicit rather than silently sharing writable caches.
+        let input = source.join("git");
+        if input.exists() {
+            copy_cache(&input, &destination.join("git"), &mut bytes)?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_cache(source: &Path, destination: &Path, bytes: &mut u64) -> Result<(), BoxError> {
+    let metadata = fs::symlink_metadata(source)?;
+    if metadata.file_type().is_symlink() {
+        return Err("offline cache contains symlink".into());
+    }
+    if metadata.is_dir() {
+        fs::create_dir_all(destination)?;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            // Cache mutation/credential state is not an input.
+            if entry.file_name() == ".git" {
+                continue;
+            }
+            copy_cache(&entry.path(), &destination.join(entry.file_name()), bytes)?;
+        }
+    } else if metadata.is_file() {
+        *bytes = bytes
+            .checked_add(metadata.len())
+            .ok_or("cache byte overflow")?;
+        if *bytes > 2 * 1024 * 1024 * 1024 {
+            return Err("selected offline cache exceeds 2 GiB copy budget".into());
+        }
+        fs::copy(source, destination)?;
+    } else {
+        return Err("offline cache contains non-regular input".into());
+    }
+    Ok(())
+}
+
+fn copy_workspace(
+    source: &Path,
+    destination: &Path,
+    root: &Path,
+    exclusions: &mut Vec<PathBuf>,
+) -> Result<(), BoxError> {
+    fs::create_dir(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if omitted_operational_name(&name) {
+            exclusions.push(entry.path().strip_prefix(root)?.to_owned());
+            continue;
+        }
+        if name == "rust-toolchain" || name == "rust-toolchain.toml" {
+            continue;
+        }
+        let path = entry.path();
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.file_type().is_symlink() {
+            let target = safe_file_link(&path, root)?;
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(target, destination.join(&name))?;
+            #[cfg(not(unix))]
+            return Err("file-link workspace copies require Unix".into());
+            continue;
+        }
+        let output = destination.join(&name);
+        if name == ".cargo" {
+            fs::create_dir(&output)?;
+            for config_name in ["config", "config.toml"] {
+                let config = path.join(config_name);
+                if config.exists() {
+                    let metadata = fs::symlink_metadata(&config)?;
+                    if metadata.file_type().is_symlink() || !metadata.is_file() {
+                        return Err(format!(
+                            "Cargo configuration must be a regular file: {}",
+                            config.display()
+                        )
+                        .into());
+                    }
+                    // Cargo is always invoked at the project root; descendant
+                    // configs are inactive fixture/input bytes, not policy.
+                    if source == root {
+                        let value: toml::Value = toml::from_str(&fs::read_to_string(&config)?)
+                            .map_err(|error| {
+                                format!("active Cargo configuration {}: {error}", config.display())
+                            })?;
+                        validate_workspace_config(&value).map_err(|error| {
+                            format!("active Cargo configuration {}: {error}", config.display())
+                        })?;
+                    }
+                    fs::copy(config, output.join(config_name))?;
+                }
+            }
+        } else if metadata.is_dir() {
+            copy_workspace(&path, &output, root, exclusions)?;
+        } else if metadata.is_file() {
+            // Unrelated manifests may intentionally be invalid test fixtures.
+            fs::copy(&path, output)?;
+        } else {
+            return Err("workspace copy rejects non-regular file".into());
+        }
+    }
+    Ok(())
+}
+
+fn safe_file_link(path: &Path, root: &Path) -> Result<PathBuf, BoxError> {
+    let target = fs::read_link(path)?;
+    let canonical = path.canonicalize()?;
+    if target.is_absolute()
+        || !canonical.starts_with(root)
+        || !fs::symlink_metadata(&canonical)?.is_file()
+        || omitted_input(canonical.strip_prefix(root)?)
+    {
+        return Err(format!(
+            "workspace file link escapes root, targets omitted input or is not a regular file: {}",
+            path.display()
+        )
+        .into());
+    }
+    Ok(target)
+}
+
+fn workspace_file_links(
+    root: &Path,
+    inputs: &[super::super::generated::InputFingerprint],
+) -> Result<BTreeMap<PathBuf, PathBuf>, BoxError> {
+    let mut links = BTreeMap::new();
+    for input in inputs {
+        let path = root.join(&input.path);
+        if fs::symlink_metadata(&path)?.file_type().is_symlink() {
+            links.insert(input.path.clone(), safe_file_link(&path, root)?);
+        }
+    }
+    Ok(links)
+}
+
+fn omitted_operational_name(name: &std::ffi::OsStr) -> bool {
+    name == ".git" || name == "target" || name == ".direnv" || name == "node_modules"
+}
+
+fn omitted_input(path: &Path) -> bool {
+    path.components()
+        .any(|component| omitted_operational_name(component.as_os_str()))
+}
+
+fn safe_target_directory(value: &str) -> bool {
+    // This declaration is never used for output placement: isolated_command
+    // always supplies an absolute CARGO_TARGET_DIR. Preserve ordinary nested
+    // ../../target spellings byte-for-byte rather than interpreting them as
+    // compiler input paths or changing config provenance.
+    !value.is_empty()
+        && !value.chars().any(char::is_control)
+        && !value.contains('\\')
+        && Path::new(value).components().all(|component| {
+            matches!(
+                component,
+                std::path::Component::Normal(_)
+                    | std::path::Component::ParentDir
+                    | std::path::Component::CurDir
+            )
+        })
+}
+
+fn validate_workspace_config(value: &toml::Value) -> Result<(), BoxError> {
+    let table = value.as_table().ok_or("Cargo config is not a table")?;
+    for (section, value) in table {
+        match section.as_str() {
+            "alias" => { /* Explicit check/metadata commands never invoke aliases. */ }
+            "build" => {
+                for (key, value) in value.as_table().ok_or("invalid build config")? {
+                    match key.as_str() {
+                        "rustflags" => {
+                            let flags = value.as_array().ok_or("rustflags must be an array")?;
+                            // Declarative cfg only; codegen/extern/link/sysroot injection is not safe to inherit.
+                            let flags: Vec<_> = flags
+                                .iter()
+                                .map(|v| v.as_str().ok_or("invalid rustflag"))
+                                .collect::<Result<_, _>>()?;
+                            let mut i = 0;
+                            while i < flags.len() {
+                                if flags[i] == "--cfg"
+                                    && i + 1 < flags.len()
+                                    && !flags[i + 1].starts_with('-')
+                                {
+                                    i += 2;
+                                } else if flags[i].starts_with("--cfg=") {
+                                    i += 1;
+                                } else {
+                                    return Err(
+                                        "workspace config permits only declarative --cfg rustflags"
+                                            .into(),
+                                    );
+                                }
+                            }
+                        }
+                        // CARGO_TARGET_DIR pins actual outputs to the isolated
+                        // target cache. Retain safe declarative project spelling
+                        // byte-for-byte so original/copy provenance stays exact.
+                        "target-dir" if value.as_str().is_some_and(safe_target_directory) => (),
+                        "jobs" if value.as_integer().is_some_and(|n| n > 0) => (),
+                        _ => {
+                            return Err(
+                                format!("unsafe/unsupported Cargo build config: {key}").into()
+                            );
+                        }
+                    }
+                }
+            }
+            "env" => {
+                for (key, value) in value.as_table().ok_or("invalid env config")? {
+                    if key != "RUST_LOG" || !value.is_str() {
+                        return Err("unsupported Cargo environment override".into());
+                    }
+                }
+            }
+            "http" => {
+                for (key, value) in value.as_table().ok_or("invalid HTTP config")? {
+                    if key != "timeout" || !value.is_integer() {
+                        return Err("unsupported Cargo HTTP config".into());
+                    }
+                }
+            }
+            "net" => {
+                for (key, value) in value.as_table().ok_or("invalid network config")? {
+                    if key != "git-fetch-with-cli" || !value.is_bool() {
+                        return Err("unsupported Cargo network config".into());
+                    }
+                }
+            }
+            _ => {
+                return Err(
+                    format!("unsafe/unsupported Cargo configuration section: {section}").into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exhaustive_protocol_requires_an_explicit_event() {
+        assert!(explicit_unused(b"").is_err());
+        assert!(explicit_unused(br#"{"$message_type":"unused_extern","lint_level":"force-warn","unused_extern_names":[]}"#).unwrap().is_empty());
+        assert!(explicit_unused(br#"{"$message_type":"unused_extern","lint_level":"warn","unused_extern_names":[]}"#).is_err());
+        assert!(explicit_unused(br#"{"$message_type":"unused_extern","lint_level":"force-warn","unused_extern_names":["a","a"]}"#).is_err());
+    }
+    #[test]
+    fn wrapper_protocol_captures_zero_extern_units_without_silence_inference() {
+        let temporary = tempfile::tempdir().unwrap();
+        let project = temporary.path().join("project");
+        let captures = temporary.path().join("captures");
+        fs::create_dir(&project).unwrap();
+        fs::create_dir(&captures).unwrap();
+        fs::create_dir(project.join("src")).unwrap();
+        fs::write(project.join("src/main.rs"), "fn main() {}\n").unwrap();
+        fs::write(project.join("src/active.rs"), "").unwrap();
+        fs::write(project.join("src/inactive.rs"), "").unwrap();
+        fs::write(
+            captures.join("1.dep-info"),
+            "sample: src/main.rs src/active.rs\n",
+        )
+        .unwrap();
+        fs::write(captures.join("1.cwd"), format!("{}\n", project.display())).unwrap();
+        let compiler = Path::new("/installed/bin/rustc");
+        let args = [
+            project.to_str().unwrap(),
+            "sample",
+            compiler.to_str().unwrap(),
+            "--crate-name",
+            "sample",
+            "src/main.rs",
+            "--out-dir",
+            captures.to_str().unwrap(),
+            "--json=diagnostic-rendered-ansi,unused-externs",
+        ];
+        let bytes: Vec<u8> = args
+            .iter()
+            .flat_map(|arg| arg.as_bytes().iter().copied().chain([0]))
+            .collect();
+        fs::write(captures.join("1.args"), bytes).unwrap();
+        fs::write(captures.join("1.status"), "0\n").unwrap();
+        fs::write(captures.join("1.stderr"), br#"{"$message_type":"unused_extern","lint_level":"force-warn","unused_extern_names":[]}"#).unwrap();
+        let required = WorkspaceRequiredUnit {
+            package_id: "sample-id".into(),
+            package: "sample".into(),
+            owner_manifest: "Cargo.toml".into(),
+            source_path: "src/main.rs".into(),
+            target_name: "sample".into(),
+            target_kinds: BTreeSet::from(["bin".into()]),
+            profile: "default".into(),
+            test: false,
+        };
+        let command = VerificationCommandReport {
+            arguments: Vec::new(),
+            status: VerificationStatus::Passed,
+            exit_code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+            output_truncated: false,
+        };
+        let units = workspace_capture(
+            &command,
+            &project,
+            &captures,
+            std::slice::from_ref(&required),
+            compiler,
+        )
+        .unwrap();
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].scope, required);
+        assert!(units[0].externs.is_empty());
+        assert_eq!(
+            units[0].source_files,
+            BTreeSet::from([PathBuf::from("src/main.rs"), PathBuf::from("src/active.rs")])
+        );
+        assert!(!units[0].source_files.contains(Path::new("src/inactive.rs")));
+        fs::write(captures.join("1.stderr"), "").unwrap();
+        assert!(workspace_capture(&command, &project, &captures, &[required], compiler).is_err());
+    }
+
+    #[test]
+    fn canonical_multicall_utilities_retain_explicit_applet_dispatch() {
+        for name in ["mkfifo", "head", "rm"] {
+            assert_eq!(
+                utility_command("/nix/store/core/bin/coreutils", name),
+                format!("'/nix/store/core/bin/coreutils' '--coreutils-prog={name}'")
+            );
+            assert_eq!(
+                utility_command("/usr/bin/busybox", name),
+                format!("'/usr/bin/busybox' '{name}'")
+            );
+        }
+        assert_eq!(
+            utility_command("/nix/store/awk/bin/gawk", "awk"),
+            "'/nix/store/awk/bin/gawk'"
+        );
+    }
+
+    #[test]
+    fn utility_paths_are_shell_quoted_without_argument_injection() {
+        assert_eq!(shell_path("/store/tool name"), "'/store/tool name'");
+        assert_eq!(shell_path("/store/a'b"), "'/store/a'\\''b'");
+    }
+
+    #[test]
+    fn absent_lockfile_skips_cache_population_without_writing_source() {
+        let temporary = tempfile::tempdir().unwrap();
+        let source = temporary.path().join("cache");
+        let destination = temporary.path().join("isolated-home");
+        let lockfile = temporary.path().join("Cargo.lock");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&destination).unwrap();
+        prepare_cache(&source, &destination, &lockfile).unwrap();
+        assert!(!lockfile.exists());
+        assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn dep_info_paths_are_exact_and_make_escaped() {
+        let paths = dep_info_inputs(b"target: src/main.rs src/a\\ b.rs src/hash\\#name.rs \\\n src/dollar$$.rs\nsrc/main.rs:\n# env-dep:IGNORED=value\n").unwrap();
+        assert_eq!(
+            paths,
+            BTreeSet::from([
+                PathBuf::from("src/main.rs"),
+                PathBuf::from("src/a b.rs"),
+                PathBuf::from("src/hash#name.rs"),
+                PathBuf::from("src/dollar$.rs"),
+            ])
+        );
+        assert!(dep_info_inputs(b"target: $(wildcard src/*)\n").is_err());
+        assert!(dep_info_inputs(b"target: src/bad\\q.rs\n").is_err());
+        assert!(dep_info_inputs(b"not a dep-info rule\n").is_err());
+    }
+
+    #[test]
+    fn resolve_edges_are_filtered_by_declaration_kind_and_target() {
+        let metadata = serde_json::json!({
+            "workspace_members": ["owner-id"],
+            "packages": [{"id": "owner-id", "name": "owner", "manifest_path": "/project/Cargo.toml", "targets": [],
+                "dependencies": [
+                    {"name": "dependency", "rename": "alias", "kind": null, "target": "cfg(unix)", "optional": false},
+                    {"name": "dependency", "rename": "alias", "kind": "build", "target": null, "optional": false}
+                ]}],
+            "resolve": {"nodes": [{"id": "owner-id", "features": [], "deps": [
+                {"name": "alias", "pkg": "normal-id", "dep_kinds": [{"kind": null, "target": "cfg(unix)"}, {"kind": "dev", "target": null}]},
+                {"name": "alias", "pkg": "build-id", "dep_kinds": [{"kind": "build", "target": null}]}
+            ]}]}
+        });
+        let profile = VerificationProfile {
+            name: "default".into(),
+            ..VerificationProfile::default()
+        };
+        let (_, declarations) = metadata_units(&metadata, Path::new("/project"), &profile).unwrap();
+        assert_eq!(declarations[0].resolved_edges.len(), 1);
+        assert_eq!(declarations[0].resolved_edges[0]["pkg"], "normal-id");
+        assert_eq!(
+            declarations[0].resolved_edges[0]["dep_kinds"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(declarations[1].resolved_edges.len(), 1);
+        assert_eq!(declarations[1].resolved_edges[0]["pkg"], "build-id");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_internal_file_links_preserve_text_and_content() {
+        use std::os::unix::fs::symlink;
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("source");
+        let destination = temporary.path().join("copy");
+        fs::create_dir_all(root.join("spec/original")).unwrap();
+        fs::create_dir_all(root.join("spec/native")).unwrap();
+        fs::write(root.join("spec/original/input.txt"), "compiler input").unwrap();
+        symlink("../original/input.txt", root.join("spec/native/input.txt")).unwrap();
+        copy_workspace(&root, &destination, &root, &mut Vec::new()).unwrap();
+        assert_eq!(
+            fs::read_link(destination.join("spec/native/input.txt")).unwrap(),
+            Path::new("../original/input.txt")
+        );
+        let mut inputs = Vec::new();
+        workspace_fingerprint(
+            &destination,
+            &destination,
+            &mut inputs,
+            &mut 0,
+            &MacroExpansionLimits::default(),
+        )
+        .unwrap();
+        validate_workspace_inputs(&root, &inputs, &MacroExpansionLimits::default()).unwrap();
+        assert_eq!(
+            workspace_file_links(&root, &inputs).unwrap(),
+            workspace_file_links(&destination, &inputs).unwrap()
+        );
+        assert!(
+            inputs
+                .iter()
+                .any(|input| input.path == Path::new("spec/native/input.txt")
+                    && input.bytes == b"compiler input")
+        );
+        symlink(temporary.path(), root.join("directory-link")).unwrap();
+        assert!(safe_file_link(&root.join("directory-link"), &root).is_err());
+        symlink(
+            "../../../outside.txt",
+            root.join("spec/native/external.txt"),
+        )
+        .unwrap();
+        fs::write(temporary.path().join("outside.txt"), "external").unwrap();
+        assert!(safe_file_link(&root.join("spec/native/external.txt"), &root).is_err());
+        symlink("missing.txt", root.join("dangling.txt")).unwrap();
+        assert!(safe_file_link(&root.join("dangling.txt"), &root).is_err());
+    }
+
+    #[test]
+    fn custom_library_names_use_exact_resolved_package_identity() {
+        let dependency = serde_json::json!({"name": "library-package", "rename": null, "path": "/project/library", "source": null});
+        let package = serde_json::json!({"id": "library-id", "name": "library-package", "manifest_path": "/project/library/Cargo.toml", "source": null,
+            "targets": [{"name": "custom_library", "kind": ["lib"]}]});
+        let edge = serde_json::json!({"name": "custom_library", "pkg": "library-id"});
+        assert!(declaration_edge_matches(
+            &edge,
+            &dependency,
+            std::slice::from_ref(&package)
+        ));
+        let mut other_path = dependency.clone();
+        other_path["path"] = serde_json::json!("/project/another-version");
+        assert!(!declaration_edge_matches(
+            &edge,
+            &other_path,
+            std::slice::from_ref(&package)
+        ));
+        let mut other_source = dependency.clone();
+        other_source.as_object_mut().unwrap().remove("path");
+        other_source["source"] = serde_json::json!("registry+another-source");
+        assert!(!declaration_edge_matches(
+            &edge,
+            &other_source,
+            std::slice::from_ref(&package)
+        ));
+        let mut renamed = dependency;
+        renamed["rename"] = serde_json::json!("renamed-lib");
+        assert!(!declaration_edge_matches(
+            &edge,
+            &renamed,
+            std::slice::from_ref(&package)
+        ));
+        let renamed_edge = serde_json::json!({"name": "renamed_lib", "pkg": "library-id"});
+        assert!(declaration_edge_matches(
+            &renamed_edge,
+            &renamed,
+            &[package]
+        ));
+    }
+
+    #[test]
+    fn only_root_cargo_configuration_is_active_policy() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("source");
+        let destination = temporary.path().join("copy");
+        fs::create_dir_all(root.join("tests/fixtures/.cargo")).unwrap();
+        let nested_config = "[build]\nrustflags = ['-C', 'opt-level=2']\n";
+        fs::write(
+            root.join("tests/fixtures/.cargo/config.toml"),
+            nested_config,
+        )
+        .unwrap();
+        copy_workspace(&root, &destination, &root, &mut Vec::new()).unwrap();
+        assert_eq!(
+            fs::read_to_string(destination.join("tests/fixtures/.cargo/config.toml")).unwrap(),
+            nested_config
+        );
+        let mut inputs = Vec::new();
+        workspace_fingerprint(
+            &destination,
+            &destination,
+            &mut inputs,
+            &mut 0,
+            &MacroExpansionLimits::default(),
+        )
+        .unwrap();
+        assert!(inputs.iter().any(|input| input.path
+            == Path::new("tests/fixtures/.cargo/config.toml")
+            && input.bytes == nested_config.as_bytes()));
+        fs::create_dir(root.join(".cargo")).unwrap();
+        fs::write(root.join(".cargo/config.toml"), nested_config).unwrap();
+        let error = copy_workspace(
+            &root,
+            &temporary.path().join("rejected"),
+            &root,
+            &mut Vec::new(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("active Cargo configuration"));
+        assert!(error.contains(".cargo/config.toml"));
+    }
+
+    #[test]
+    fn unrelated_invalid_manifest_is_copied_as_input_not_parsed_as_workspace() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("project");
+        let copied = temporary.path().join("copy");
+        fs::create_dir_all(root.join("tests/fixtures/invalid")).unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname='sample'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("tests/fixtures/invalid/Cargo.toml"),
+            "This is clearly not a valid Cargo.toml.",
+        )
+        .unwrap();
+        copy_workspace(&root, &copied, &root, &mut Vec::new()).unwrap();
+        let mut inputs = Vec::new();
+        workspace_fingerprint(
+            &copied,
+            &copied,
+            &mut inputs,
+            &mut 0,
+            &MacroExpansionLimits::default(),
+        )
+        .unwrap();
+        assert!(
+            inputs
+                .iter()
+                .any(|input| input.path == Path::new("tests/fixtures/invalid/Cargo.toml"))
+        );
+        let metadata = serde_json::json!({"packages": [{"manifest_path": copied.join("Cargo.toml"), "source": null}]});
+        validate_metadata_manifests(&metadata, &copied, temporary.path()).unwrap();
+        let invalid = serde_json::json!({"packages": [{"manifest_path": copied.join("tests/fixtures/invalid/Cargo.toml"), "source": null}]});
+        assert!(validate_metadata_manifests(&invalid, &copied, temporary.path()).is_err());
+    }
+
+    #[test]
+    fn nested_config_preserves_parent_target_spelling_and_reports_runtime_exclusions() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("source");
+        let destination = temporary.path().join("copy");
+        fs::create_dir_all(root.join("packages/nested/.cargo")).unwrap();
+        fs::create_dir_all(root.join(".direnv")).unwrap();
+        fs::create_dir_all(root.join("node_modules")).unwrap();
+        let config = "[build]\ntarget-dir = '../../target'\n";
+        fs::write(root.join("packages/nested/.cargo/config.toml"), config).unwrap();
+        let mut excluded = Vec::new();
+        copy_workspace(&root, &destination, &root, &mut excluded).unwrap();
+        assert_eq!(
+            fs::read_to_string(destination.join("packages/nested/.cargo/config.toml")).unwrap(),
+            config
+        );
+        assert!(excluded.contains(&PathBuf::from(".direnv")));
+        assert!(excluded.contains(&PathBuf::from("node_modules")));
+        assert!(!destination.join(".direnv").exists());
+        assert!(omitted_input(Path::new(
+            "packages/nested/node_modules/source.rs"
+        )));
+        assert!(!omitted_input(Path::new("packages/nested/src/lib.rs")));
+    }
+
+    #[test]
+    fn target_directory_is_relative_and_overridden_by_isolation() {
+        for value in [
+            "target",
+            "build/target",
+            "cache/compiler-output",
+            "../../target",
+            "../../../target",
+            "./target",
+        ] {
+            assert!(safe_target_directory(value));
+            let config = format!("[build]\ntarget-dir = '{value}'\n");
+            assert!(
+                validate_workspace_config(&toml::from_str::<toml::Value>(&config).unwrap()).is_ok()
+            );
+        }
+        for value in ["", "/tmp/target", "target\n", "..\\target"] {
+            assert!(!safe_target_directory(value));
+        }
+    }
+
+    #[test]
+    fn declarative_project_config_does_not_enable_execution_overrides() {
+        let accepted: toml::Value = toml::from_str("[build]\nrustflags = ['--cfg', 'tokio_unstable']\ntarget-dir = 'target'\n[alias]\nx = 'run'\n").unwrap();
+        assert!(validate_workspace_config(&accepted).is_ok());
+        for config in [
+            "[build]\nrustc-wrapper = '/bad'",
+            "[target.x]\nrunner = '/bad'",
+            "[source.crates-io]\nreplace-with = 'bad'",
+            "[env]\nRUSTC_WRAPPER = '/bad'",
+        ] {
+            assert!(
+                validate_workspace_config(&toml::from_str::<toml::Value>(config).unwrap()).is_err()
+            );
+        }
+    }
+}

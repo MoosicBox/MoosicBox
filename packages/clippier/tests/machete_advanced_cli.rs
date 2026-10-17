@@ -21,6 +21,7 @@ fn run(dir: &tempfile::TempDir, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_clippier"))
         .current_dir(dir.path())
         .arg("machete")
+        .arg("--static-only")
         .args(args)
         .output()
         .unwrap()

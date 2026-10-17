@@ -1,9 +1,14 @@
 //! Native, conservative unused-dependency analysis.
 //!
-//! Discovery, analysis and planning never invoke Cargo or access the network. A plan
+//! Source discovery and removal planning never invoke Cargo or access the network.
+//! The explicit compiler-backed API executes an isolated offline capture. A plan
 //! owns its evidence; apply rechecks that evidence and preserves the lockfile.
 mod apply;
 pub mod audit;
+#[cfg(feature = "machete-verify")]
+mod compiler_analysis;
+#[cfg(feature = "machete-verify")]
+pub use compiler_analysis::{CompilerAnalysis, analyze_machete_with_compiler};
 mod conditions;
 mod discover;
 mod evidence;
@@ -210,6 +215,9 @@ pub enum DependencyStatus {
     Ignored,
     /// Excluded by a selector.
     Skipped,
+    /// Declared but not activated in any selected compiler configuration.
+    /// This is not evidence that it is removable in other configurations.
+    Inactive,
     /// Source evidence cannot justify a removal.
     Incomplete,
 }
@@ -269,6 +277,10 @@ pub struct MacheteReport {
     pub macro_coverage: Vec<MacroExpansionCoverage>,
     /// Scope and explicit limitations of this analysis.
     pub coverage: AnalysisCoverage,
+    /// Finite compiler evidence, separate from universal source/removal coverage.
+    #[cfg(feature = "machete-verify")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compiler: Option<Box<CompilerAnalysis>>,
     /// Ordered diagnostics explaining incomplete evidence.
     pub diagnostics: Vec<String>,
     /// False for hard inventory failures or selected candidates with uncertain evidence.

@@ -545,14 +545,7 @@ fn resolved_import_gaps(
             && resolved.iter().all(|binding| !binding.conditional)
             && required_namespaces_resolved
         {
-            resolved_import_gaps.insert(format!(
-                "import target namespace requires module graph resolution: {} ({}{} at {}:{})",
-                import.path.join("::"),
-                if import.public { "reexport " } else { "" },
-                import.alias.as_deref().unwrap_or("*"),
-                import.line,
-                import.column
-            ));
+            resolved_import_gaps.insert(import.namespace_gap_reason());
         }
     }
     resolved_import_gaps
@@ -1916,6 +1909,8 @@ fn capture(
             .iter()
             .any(|dependency| dependency.status == DependencyStatus::Incomplete);
     let mut report = MacheteReport {
+        #[cfg(feature = "machete-verify")]
+        compiler: None,
         macro_coverage: inventory.macro_coverage.iter().cloned().collect(),
         root,
         evidence: structured,

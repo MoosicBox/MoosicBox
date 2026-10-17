@@ -674,6 +674,7 @@ fn real_cli_default_and_check_keep_macro_uncertainty_and_never_authorize_apply()
         let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
             .current_dir(root.path())
             .arg("machete")
+            .arg("--static-only")
             .args(args)
             .output()
             .unwrap();

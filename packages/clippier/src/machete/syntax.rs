@@ -53,6 +53,37 @@ pub struct Import {
     pub column: usize,
     pub conditions: Vec<String>,
 }
+impl Import {
+    /// The legacy diagnostic for a named import's unresolved export namespace.
+    #[must_use]
+    pub fn namespace_gap_reason(&self) -> String {
+        format!(
+            "import target namespace requires module graph resolution: {} ({}{} at {}:{})",
+            self.path.join("::"),
+            if self.public { "reexport " } else { "" },
+            self.alias.as_deref().unwrap_or("*"),
+            self.line,
+            self.column,
+        )
+    }
+}
+
+/// A semantic import gap, relative to one syntax index. The consuming source
+/// instance supplies the file/module identity and inherited configuration; the
+/// import and reference supply their own guards. No external namespace is
+/// inferred from the fact that a reference parsed successfully.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ImportGap {
+    pub import: usize,
+    /// None requests complete glob export coverage, not a named namespace.
+    pub namespace: Option<Namespace>,
+    /// Reference line and one-based column, absent for a glob declaration.
+    pub reference: Option<(usize, usize)>,
+    /// Reference guards (or glob declaration guards), excluding inherited
+    /// source-instance conditions. These may be narrower than the import's cfg.
+    pub conditions: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resolution {
     Local,
@@ -75,6 +106,7 @@ pub struct Reference {
 pub struct SyntaxIndex {
     pub scopes: Vec<Scope>,
     pub imports: Vec<Import>,
+    pub import_gaps: Vec<ImportGap>,
     pub references: Vec<Reference>,
     pub macro_coverage: Vec<MacroCoverage>,
 }
@@ -1078,14 +1110,14 @@ impl Resolver<'_> {
             && self.index.imports[import].path.len() > 1
         {
             let target = &self.index.imports[import];
-            self.gaps.insert(format!(
-                "import target namespace requires module graph resolution: {} ({}{} at {}:{})",
-                target.path.join("::"),
-                if target.public { "reexport " } else { "" },
-                target.alias.as_deref().unwrap_or("*"),
-                target.line,
-                target.column,
-            ));
+            self.gaps.insert(target.namespace_gap_reason());
+            let position = first.ident.span().start();
+            self.index.import_gaps.push(ImportGap {
+                import,
+                namespace: Some(ns),
+                reference: Some((position.line, position.column + 1)),
+                conditions: self.conditions(first.ident.span()),
+            });
         }
         let start = first.ident.span().start();
         self.index.references.push(Reference {
@@ -1292,6 +1324,12 @@ impl Resolver<'_> {
             conditions: self.conditions(span),
         });
         if glob {
+            self.index.import_gaps.push(ImportGap {
+                import: id,
+                namespace: None,
+                reference: None,
+                conditions: self.conditions(span),
+            });
             self.gaps
                 .insert("glob import requires cross-file namespace resolution".into());
         } else if self.conditions(span).is_empty()
@@ -1698,6 +1736,51 @@ mod tests {
     fn has(text: &str, name: &str) -> bool {
         inspect(text).0.iter().any(|o| o.name == name)
     }
+    #[test]
+    fn typed_import_gaps_keep_namespace_reference_and_import_identity() {
+        let source = "use external::Thing as Alias; fn run(value: Alias) { Alias(); }";
+        let (_, index) = inspect(source);
+        assert_eq!(index.import_gaps.len(), 2);
+        assert!(index.import_gaps.iter().all(|gap| gap.import == 0));
+        assert!(index.import_gaps.iter().all(|gap| gap.reference.is_some()));
+        assert!(
+            index
+                .import_gaps
+                .iter()
+                .any(|gap| gap.namespace == Some(Namespace::Type))
+        );
+        assert!(
+            index
+                .import_gaps
+                .iter()
+                .any(|gap| gap.namespace == Some(Namespace::Value))
+        );
+        assert_eq!(index.imports[0].alias.as_deref(), Some("Alias"));
+        assert!(
+            index.imports[0]
+                .namespace_gap_reason()
+                .contains("external::Thing")
+        );
+    }
+
+    #[test]
+    fn typed_glob_gaps_identify_each_scope_instead_of_one_shared_string() {
+        let source = "mod first { use external::*; } mod second { use external::*; }";
+        let positions: Vec<_> = source.char_indices().map(|(index, _)| index).collect();
+        let (_, gaps, index) =
+            analyze(source, &positions, &vec![Vec::new(); positions.len()]).unwrap();
+        assert!(gaps.contains("glob import requires cross-file namespace resolution"));
+        assert_eq!(index.import_gaps.len(), 2);
+        assert_ne!(index.import_gaps[0].import, index.import_gaps[1].import);
+        assert!(
+            index
+                .import_gaps
+                .iter()
+                .all(|gap| gap.namespace.is_none() && gap.reference.is_none())
+        );
+        assert_ne!(index.imports[0].scope, index.imports[1].scope);
+    }
+
     #[test]
     fn ast_cfg_filtering_preserves_only_active_references() {
         let minimal = super::super::super::AnalysisProfile {

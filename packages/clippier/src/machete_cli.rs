@@ -26,7 +26,7 @@ pub struct MacheteCli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Analyze dependencies without writing files or invoking Cargo
+    /// Analyze dependencies in an isolated offline compiler capture (use --static-only to avoid execution)
     Analyze,
     /// Fail when unused dependency candidates are found (read-only)
     Check,
@@ -160,7 +160,10 @@ struct Flags {
     /// Explicit JSON generated/expanded-source evidence with current-input fingerprints
     #[arg(long, global = true)]
     generated_evidence: Option<PathBuf>,
-    /// Authorize execution-backed verification (never implied by --yes)
+    /// Restrict this run to non-executing source analysis (compiler analysis is the default)
+    #[arg(long, global = true)]
+    static_only: bool,
+    /// Authorize execution-backed verification (legacy; ordinary analysis already uses the compiler)
     #[cfg(feature = "machete-verify")]
     #[arg(long, global = true)]
     allow_execution: bool,
@@ -346,6 +349,8 @@ fn style_report_line(raw: &str) -> bmux_tui::text::Line {
     Line::from_spans(vec![Span::styled(raw, style)])
 }
 
+// Render one coherent terminal report without duplicating output accounting.
+#[allow(clippy::too_many_lines)]
 fn render_analysis(
     out: &mut impl Write,
     flags: &Flags,
@@ -384,6 +389,12 @@ fn render_analysis(
         count(DependencyStatus::Ignored),
         count(DependencyStatus::Skipped)
     )?;
+    writeln!(
+        out,
+        "{} inactive in selected configurations",
+        count(DependencyStatus::Inactive)
+    )?;
+    render_compiler_scope(out, report)?;
     writeln!(out)?;
     if unused == 0 {
         writeln!(
@@ -450,6 +461,27 @@ fn render_analysis(
             writeln!(out, "Evidence: {}", serde_json::to_string(evidence)?)?;
         }
     }
+    Ok(())
+}
+
+fn render_compiler_scope(out: &mut impl Write, report: &MacheteReport) -> Result<(), BoxError> {
+    #[cfg(feature = "machete-verify")]
+    if let Some(compiler) = &report.compiler {
+        writeln!(
+            out,
+            "Compiler coverage: {} / {} units; profiles: {} (configuration-scoped, not global removal authority)",
+            compiler.capture.units.len(),
+            compiler.capture.required_units.len(),
+            compiler
+                .profiles
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        )?;
+    }
+    #[cfg(not(feature = "machete-verify"))]
+    let _ = (out, report);
     Ok(())
 }
 
@@ -1003,6 +1035,93 @@ impl Drop for PackageProgress {
     }
 }
 
+#[cfg(feature = "machete-verify")]
+fn default_compiler_policy(
+    options: &MacheteOptions,
+) -> Result<clippier::machete::verify::WorkspaceCompilerOptions, BoxError> {
+    fn tool(name: &str) -> Result<PathBuf, BoxError> {
+        // Cargo itself injects CARGO/RUSTC into child test processes. Default
+        // discovery follows the selected PATH/toolchain; explicit policy paths
+        // remain the authoritative override instead of incidental build env.
+        let directories =
+            std::env::var_os("PATH").ok_or("PATH unavailable for installed toolchain discovery")?;
+        for directory in std::env::split_paths(&directories) {
+            let path = directory.join(name);
+            if !path.is_file() {
+                continue;
+            }
+            let path = std::fs::canonicalize(path)?;
+            if path.file_name().is_some_and(|name| name == "rustup") {
+                let output = std::process::Command::new(&path)
+                    .args(["which", name])
+                    .output()?;
+                if !output.status.success() {
+                    return Err("selected rustup toolchain is not installed; nothing was installed automatically".into());
+                }
+                return Ok(std::fs::canonicalize(
+                    std::str::from_utf8(&output.stdout)?.trim(),
+                )?);
+            }
+            return Ok(path);
+        }
+        Err(format!("installed {name} executable not found").into())
+    }
+    let mut verification =
+        clippier::machete::load_verification_options(options)?.unwrap_or_default();
+    if verification.cargo_path.as_os_str().is_empty() {
+        verification.cargo_path = tool("cargo")?;
+    }
+    if verification.rustc_path.as_os_str().is_empty() {
+        verification.rustc_path = tool("rustc")?;
+    }
+    if verification.linker_path.is_none() {
+        verification.linker_path = tool("cc").ok();
+    }
+    for (key, executable) in [
+        ("CC", "cc"),
+        ("CXX", "c++"),
+        ("AR", "ar"),
+        ("PKG_CONFIG", "pkg-config"),
+        ("CMAKE", "cmake"),
+        ("MAKE", "make"),
+        ("PERL", "perl"),
+        ("RANLIB", "ranlib"),
+        ("BASH", "bash"),
+        ("COREUTILS", "rm"),
+        ("AWK", "awk"),
+        ("SED", "sed"),
+        ("PYTHON", "python3"),
+    ] {
+        if !verification.native_tools.contains_key(key)
+            && let Ok(path) = tool(executable)
+        {
+            verification.native_tools.insert(key.into(), path);
+        }
+    }
+    verification.allow_execution = true;
+    let source = analyze_machete(options)?;
+    let packages = source
+        .dependencies
+        .iter()
+        .filter(|dependency| dependency.status != DependencyStatus::Skipped)
+        .map(|dependency| dependency.package.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let cache = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
+    let cargo_cache_root = cache
+        .filter(|path| path.is_dir())
+        .map(std::fs::canonicalize)
+        .transpose()?;
+    Ok(clippier::machete::verify::WorkspaceCompilerOptions {
+        verification,
+        packages,
+        cargo_cache_root,
+    })
+}
+
 type AnalysisResult = Result<(MacheteReport, Option<clippier::machete::MachetePlan>), u8>;
 
 fn prepare(cli: &MacheteCli, planning: bool) -> Result<AnalysisResult, BoxError> {
@@ -1017,6 +1136,12 @@ fn prepare(cli: &MacheteCli, planning: bool) -> Result<AnalysisResult, BoxError>
         }
         if let Some(code) = run_special(cli, &options)? {
             return Ok(Err(code));
+        }
+        #[cfg(feature = "machete-verify")]
+        if !flags.static_only && !planning && !matches!(cli.command, Some(Command::Audit)) {
+            let compiler = default_compiler_policy(&options)?;
+            let report = clippier::machete::analyze_machete_with_compiler(&options, &compiler)?;
+            return Ok(Ok((report, None)));
         }
         #[cfg(feature = "machete-verify")]
         if flags.allow_execution {

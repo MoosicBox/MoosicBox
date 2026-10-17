@@ -32,8 +32,20 @@ clippier machete plan --diff --output json # Preview proposed changes; read-only
 clippier machete apply --yes             # Explicitly apply reviewed changes
 ```
 
-All forms accept `--manifest-path` and `--config`. Analysis, checks, and plans
-never modify manifests or invoke Cargo by default. `apply` displays a plan and
+All forms accept `--manifest-path` and `--config`. With the default-enabled
+`machete-verify` feature, ordinary analysis/check executes an offline compiler
+capture in one disposable workspace copy per invocation, sharing its target cache
+across the selected finite configurations. Build scripts and procedural macros
+execute with the caller's privileges: this copy is **not an OS sandbox**.
+Installed tools are discovered without installing a toolchain or accessing the
+network. Native tools can be explicitly selected through
+`[machete.verification.native_tools]`; `max_metadata_bytes` bounds metadata and
+Cargo's structured protocol independently of ordinary diagnostic capture.
+
+Use `--static-only` for non-executing source analysis. Builds with only the
+`machete` feature remain source-only. `plan` and `apply` retain the conservative
+source/removal contract: finite compiler absence does not authorize global
+removal. `apply` displays a plan and
 asks for confirmation; `apply --yes` explicitly accepts it non-interactively.
 Cargo.lock is preserved. Incomplete or stale evidence prevents application.
 Review a plan before applying it.
@@ -92,6 +104,14 @@ ignored-dirs = ["test-resources"]
 These are example suppressions, not recommended defaults. Ancestor/root defaults
 and descendant configuration layers accumulate; ignored directories are relative
 to the directory declaring their `clippier.toml`.
+
+Compiler-backed reports include exact package/unit identities, extern artifacts,
+compiled source files and explicit coverage failures. `INACTIVE` means Cargo did
+not activate that optional/target declaration in the selected configurations;
+it does not mean globally unused. Compiler evidence can supersede static import
+namespace gaps only for the covered source inputs. Original source diagnostics
+remain available in `report.compiler.source_diagnostics`. Missing tools, failed
+builds and unsupported protocols remain incomplete, never blanket “used”.
 
 ## General macro analysis and configurable limits
 
@@ -172,19 +192,20 @@ in affected packages are **INCOMPLETE**, not UNUSED; they produce no removal edi
 Even fresh captured expansion is positive usage evidence, not proof of global
 absence. Disabling precision through the library also cannot authorize removals.
 
-Compiler observations can be requested directly in the ordinary flow:
+Compiler observations are enabled in the ordinary default flow:
 
 ```bash
-clippier machete --allow-execution --output json
-clippier machete check --allow-execution --output json
+clippier machete --output json
+clippier machete check --output json
+clippier machete --static-only --output json # No Cargo/build scripts/procedural execution
 ```
 
-Execution still needs explicit consent and `[machete.verification]` configuration.
-The combined response preserves source-analysis uncertainty and shows finite
-compiler outcomes separately: CANDIDATE_COMPILED, CANDIDATE_FAILED, or UNKNOWN.
-A compiler failure is not automatically attributed to one dependency. Incomplete
-analysis remains non-applicable, even after successful finite compiler checks;
-no flag silently upgrades scoped observations to global removal approval.
+The default response distinguishes finite compiler coverage from global removal
+authority. Source-only APIs and `plan`/`apply` remain conservative. The legacy
+`--static-only --allow-execution` mode still requires explicit verification
+configuration and shows candidate-check outcomes separately. A build failure
+is never attributed to a dependency without corroborating evidence. No flag
+upgrades scoped observations to global removal approval.
 
 ## Dependency evidence, profiles, and hygiene
 
