@@ -10,7 +10,7 @@ fn write(root: &Path, name: &str, text: &str) {
     fs::write(path, text).unwrap();
 }
 #[test]
-fn scratch_mutation_retains_report_but_invalidates_compiler_evidence() {
+fn scratch_generated_outputs_retain_compiler_evidence() {
     let root = tempfile::tempdir().unwrap();
     write(
         root.path(),
@@ -31,7 +31,7 @@ fn scratch_mutation_retains_report_but_invalidates_compiler_evidence() {
     write(
         root.path(),
         "build.rs",
-        "fn main(){std::fs::write(\"generated.txt\", \"build output\").unwrap();}\n",
+        "fn main(){assert!(std::process::Command::new(\"git\").arg(\"--version\").status().unwrap().success());std::fs::write(\"generated.txt\", \"build output\").unwrap();}\n",
     );
     let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
         .current_dir(root.path())
@@ -41,22 +41,16 @@ fn scratch_mutation_retains_report_but_invalidates_compiler_evidence() {
     let json: serde_json::Value = serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
     let report = &json["report"];
-    assert_eq!(output.status.code(), Some(2), "{json}");
-    assert_eq!(report["complete"], false);
     let capture = &report["compiler"]["capture"];
-    assert_eq!(capture["inputs_valid"], false, "{report}");
+    assert_eq!(capture["inputs_valid"], true, "{report}");
     assert_eq!(capture["source_changed"], false);
-    assert_eq!(capture["units"].as_array().unwrap().len(), 0);
+    assert_ne!(capture["units"].as_array().unwrap().len(), 0, "{capture}");
     assert!(
-        capture["diagnostics"]
+        capture["generated_inputs"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|message| {
-                let message = message.as_str().unwrap();
-                message.contains("scratch workspace") && message.contains("added generated.txt")
-            }),
-        "{report}"
+            .any(|input| input["path"] == "generated.txt")
     );
     assert!(
         report["dependencies"]
@@ -69,17 +63,87 @@ fn scratch_mutation_retains_report_but_invalidates_compiler_evidence() {
         "{report}"
     );
     assert!(!root.path().join("generated.txt").exists());
-    let human = Command::new(env!("CARGO_BIN_EXE_clippier"))
+}
+
+#[test]
+fn build_failure_retains_independent_package_capture() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers=['good','bad','dep']\nresolver='2'\n",
+    );
+    for name in ["good", "bad"] {
+        write(
+            root.path(),
+            &format!("{name}/Cargo.toml"),
+            &format!(
+                "[package]\nname='{name}'\nversion='0.1.0'\nedition='2021'\n[dependencies]\ndep={{path='../dep'}}\n"
+            ),
+        );
+        write(
+            root.path(),
+            &format!("{name}/src/lib.rs"),
+            "pub fn value()->dep::Thing{dep::Thing}\n",
+        );
+    }
+    write(
+        root.path(),
+        "dep/Cargo.toml",
+        "[package]\nname='dep'\nversion='0.1.0'\nedition='2021'\n",
+    );
+    write(root.path(), "dep/src/lib.rs", "pub struct Thing;\n");
+    write(
+        root.path(),
+        "bad/build.rs",
+        "fn main(){std::fs::write(\"src/lib.rs\", \"// changed\").unwrap();panic!(\"intentional build failure\");}\n",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
         .current_dir(root.path())
-        .args(["machete", "--packages", "mutation"])
+        .args(["machete", "--output", "json"])
         .output()
         .unwrap();
-    let text = String::from_utf8_lossy(&human.stdout);
-    assert_eq!(human.status.code(), Some(2));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let capture = &json["report"]["compiler"]["capture"];
+    assert_eq!(capture["complete"], false);
+    assert_eq!(capture["inputs_valid"], false);
+    let units = capture["units"].as_array().unwrap();
     assert!(
-        text.contains("scratch workspace") && text.contains("added generated.txt"),
-        "{text}"
+        units.iter().any(|unit| unit["scope"]["package"] == "good"),
+        "{capture}"
     );
+    assert!(
+        units.iter().all(|unit| unit["scope"]["package"] != "bad"),
+        "{capture}"
+    );
+}
+
+#[test]
+fn shared_entry_source_uses_exact_target_name() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "Cargo.toml",
+        "[package]\nname='shared'\nversion='0.1.0'\nedition='2021'\n[workspace]\n[lib]\npath='src/shared.rs'\n[[bin]]\nname='runner'\npath='src/shared.rs'\n",
+    );
+    write(root.path(), "src/shared.rs", "pub fn main(){}\n");
+    let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .current_dir(root.path())
+        .args(["machete", "--output", "json"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let capture = &json["report"]["compiler"]["capture"];
+    assert_eq!(capture["complete"], true, "{capture}");
+    let units = capture["units"].as_array().unwrap();
+    for name in ["shared", "runner"] {
+        assert!(
+            units
+                .iter()
+                .any(|unit| unit["scope"]["target_name"] == name),
+            "{capture}"
+        );
+    }
 }
 
 #[test]
@@ -109,7 +173,7 @@ fn default_command_resolves_external_globs_macros_and_build_units() {
     write(
         root.path(),
         "emitter/Cargo.toml",
-        "[package]\nname='emitter'\nversion='0.1.0'\nedition='2021'\n[lib]\nproc-macro=true\n",
+        "[package]\nname='emitter'\nversion='0.1.0'\nedition='2021'\n[lib]\nproc-macro=true\n[dependencies]\ndep={path='../dep'}\n",
     );
     write(
         root.path(),
@@ -174,6 +238,30 @@ fn default_command_resolves_external_globs_macros_and_build_units() {
     }
     assert!(!root.path().join("target").exists());
     assert!(!root.path().join("Cargo.lock").exists());
+    assert_all_workspace_macro_units(root.path(), cache.path());
+}
+
+fn assert_all_workspace_macro_units(root: &Path, cache: &Path) {
+    let all = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .current_dir(root)
+        .env("CARGO_HOME", cache)
+        .args(["machete", "--output", "json", "--no-progress"])
+        .output()
+        .unwrap();
+    let all: serde_json::Value = serde_json::from_slice(&all.stdout).unwrap();
+    let units = all["report"]["compiler"]["capture"]["units"]
+        .as_array()
+        .unwrap();
+    assert!(
+        units
+            .iter()
+            .any(|unit| unit["scope"]["package"] == "emitter"),
+        "{all}"
+    );
+    assert_eq!(
+        all["report"]["compiler"]["capture"]["complete"], true,
+        "{all}"
+    );
 }
 
 fn partial_fixture(root: &Path) {

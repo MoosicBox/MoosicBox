@@ -77,7 +77,7 @@ pub struct VerificationOptions {
     /// Passed as a single encoded rustc option; ambient compiler flags are never inherited.
     pub linker_path: Option<PathBuf>,
     /// Native build utilities, including C/C++ tools, make, Perl, shell,
-    /// coreutils, awk, sed and Python; values are canonical executables.
+    /// coreutils, awk, sed, Python, Git and JavaScript tools; values are canonical executables.
     pub native_tools: BTreeMap<String, PathBuf>,
     /// Selected finite configurations; at least one is required.
     pub profiles: Vec<VerificationProfile>,
@@ -495,6 +495,11 @@ fn validate_native_tools(options: &VerificationOptions) -> Result<(), BoxError> 
                 | "AWK"
                 | "SED"
                 | "PYTHON"
+                | "GIT"
+                | "NODE"
+                | "NPM"
+                | "PNPM"
+                | "BUN"
         ) || !path.is_absolute()
             || path.canonicalize()? != *path
             || !path.is_file()

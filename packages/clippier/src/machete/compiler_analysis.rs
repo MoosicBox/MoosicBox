@@ -85,9 +85,7 @@ fn reconcile(mut report: MacheteReport, capture: WorkspaceCompilerReport) -> Mac
         .iter()
         .map(|unit| unit.profile.clone())
         .collect::<BTreeSet<_>>();
-    if capture.inputs_valid {
-        reconcile_declarations(&mut report, &capture);
-    }
+    reconcile_declarations(&mut report, &capture);
     let mut covered_sources = BTreeSet::new();
     for unit in &capture.units {
         if capture

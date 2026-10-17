@@ -209,12 +209,16 @@ clippier machete --static-only --output json # No Cargo/build scripts/procedural
 
 The default response distinguishes finite compiler coverage from global removal
 authority. Input inventories compare paths and bytes independently of enumeration
-order. If checkout or scratch inputs change during compilation, the report names
-the location and up to 16 added/removed/modified paths, discards compiler facts,
-and returns an incomplete report instead of losing source findings. Checkout
-changes trigger fresh source analysis. Scratch build-script writes are not silently
-excluded from provenance or accepted as proof of dependency absence.
-Source-only APIs and `plan`/`apply` remain conservative. The legacy
+order. Additive scratch build outputs (including generated schemas and lockfiles)
+are captured separately as run provenance, never written back to the checkout.
+Changed existing scratch inputs invalidate their owning packages and transitive
+consumers; independent completed units are retained. Shared configuration changes
+or unverifiable provenance invalidate all compiler facts. Checkout changes trigger
+fresh source analysis. Failures remain incomplete reports, not absence proofs.
+The ordinary CLI discovers installed Git and JavaScript tools in addition to
+native compiler tools, without importing credentials or ambient compiler flags.
+Its unconfigured cold-build timeout is 30 minutes; explicit verification policy
+still takes precedence. Source-only APIs and `plan`/`apply` remain conservative. The legacy
 `--static-only --allow-execution` mode still requires explicit verification
 configuration and shows candidate-check outcomes separately. A build failure
 is never attributed to a dependency without corroborating evidence. No flag

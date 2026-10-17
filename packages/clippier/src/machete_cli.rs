@@ -1091,8 +1091,13 @@ fn default_compiler_policy(
         }
         Err(format!("installed {name} executable not found").into())
     }
-    let mut verification =
-        clippier::machete::load_verification_options(options)?.unwrap_or_default();
+    let configured = clippier::machete::load_verification_options(options)?;
+    let mut verification = configured.clone().unwrap_or_default();
+    if configured.is_none() {
+        // A cold workspace build is not a two-minute candidate-removal probe.
+        // Explicit project policy always wins.
+        verification.timeout_ms = 30 * 60 * 1000;
+    }
     if verification.cargo_path.as_os_str().is_empty() {
         verification.cargo_path = tool("cargo")?;
     }
@@ -1116,6 +1121,11 @@ fn default_compiler_policy(
         ("AWK", "awk"),
         ("SED", "sed"),
         ("PYTHON", "python3"),
+        ("GIT", "git"),
+        ("NODE", "node"),
+        ("NPM", "npm"),
+        ("PNPM", "pnpm"),
+        ("BUN", "bun"),
     ] {
         if !verification.native_tools.contains_key(key)
             && let Ok(path) = tool(executable)

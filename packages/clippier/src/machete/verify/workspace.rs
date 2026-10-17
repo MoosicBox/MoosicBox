@@ -91,10 +91,14 @@ pub struct WorkspaceCompilerReport {
     /// Whether checkout inputs changed while compilation ran. Compiler facts
     /// are invalidated; callers must refresh source findings before presenting them.
     pub source_changed: bool,
-    /// False when post-execution provenance could not be verified. Units are cleared.
+    /// False when some post-execution provenance could not be verified.
+    /// Affected units are removed; independently valid units may remain.
     pub inputs_valid: bool,
     /// Copied project input provenance, including sanitized configuration.
     pub inputs: Vec<super::super::generated::InputFingerprint>,
+    /// Files created inside the disposable project by build scripts. These are
+    /// captured as run provenance, never copied back to the checkout.
+    pub generated_inputs: Vec<super::super::generated::InputFingerprint>,
     /// Operational directories omitted from copied input provenance. Active
     /// metadata manifests/targets and dep-info cannot reference these paths.
     pub excluded_directories: Vec<PathBuf>,
@@ -194,6 +198,7 @@ pub fn capture_workspace_dependencies_with_progress(
         cargo_identity: bounded_identity(&policy.cargo_path)?,
         rustc_identity: bounded_identity(&policy.rustc_path)?,
         inputs,
+        generated_inputs: Vec::new(),
         excluded_directories,
         file_links,
         required_units: Vec::new(),
@@ -355,29 +360,14 @@ pub fn capture_workspace_dependencies_with_progress(
     if let Err(error) = validate_workspace_inputs(&root, &report.inputs, &policy.expansion_limits) {
         invalidate_inputs(&mut report, "checkout", true, &*error);
     }
-    let mut project_inputs = report.inputs.clone();
-    if !project_inputs
-        .iter()
-        .any(|input| input.path == Path::new("Cargo.lock"))
-        && project.join("Cargo.lock").is_file()
-    {
-        let mut lock_bytes = Vec::new();
-        fs::File::open(project.join("Cargo.lock"))?
-            .take(u64::try_from(policy.expansion_limits.max_input_file_bytes)?.saturating_add(1))
-            .read_to_end(&mut lock_bytes)?;
-        if lock_bytes.len() > policy.expansion_limits.max_input_file_bytes {
-            return Err("generated scratch lockfile exceeds input bound".into());
+    match generated_workspace_inputs(&project, &report.inputs, &policy.expansion_limits) {
+        Ok((generated, changed)) => {
+            report.generated_inputs = generated;
+            if !changed.is_empty() {
+                invalidate_changed_packages(&mut report, &changed);
+            }
         }
-        project_inputs.push(super::super::generated::InputFingerprint {
-            path: "Cargo.lock".into(),
-            bytes: lock_bytes,
-        });
-        project_inputs.sort_by(|a, b| a.path.cmp(&b.path));
-    }
-    if let Err(error) =
-        validate_workspace_inputs(&project, &project_inputs, &policy.expansion_limits)
-    {
-        invalidate_inputs(&mut report, "scratch workspace", false, &*error);
+        Err(error) => invalidate_inputs(&mut report, "scratch workspace", false, &*error),
     }
     let toolchain = bounded_identity(&policy.cargo_path).and_then(|cargo| {
         let rustc = bounded_identity(&policy.rustc_path)?;
@@ -389,6 +379,34 @@ pub fn capture_workspace_dependencies_with_progress(
     if let Err(error) = toolchain {
         invalidate_inputs(&mut report, "toolchain", false, &*error);
     }
+    // Cargo can invoke the same semantic unit more than once (host and target
+    // consumers). Never inflate coverage or retain conflicting observations.
+    let mut units = BTreeMap::new();
+    let mut conflicts = BTreeSet::new();
+    for unit in std::mem::take(&mut report.units) {
+        if let Some(previous) = units.get(&unit.scope) {
+            let previous: &WorkspaceCompilerUnit = previous;
+            let facts = |unit: &WorkspaceCompilerUnit| {
+                unit.externs
+                    .iter()
+                    .map(|fact| (fact.alias.clone(), fact.package_id.clone(), fact.used))
+                    .collect::<BTreeSet<_>>()
+            };
+            if previous.features != unit.features || facts(previous) != facts(&unit) {
+                conflicts.insert(unit.scope.clone());
+            }
+        } else {
+            units.insert(unit.scope.clone(), unit);
+        }
+    }
+    for scope in conflicts {
+        units.remove(&scope);
+        report.diagnostics.push(format!(
+            "Conflicting repeated compiler observations for {} / {}; no conclusion accepted",
+            scope.package, scope.target_name
+        ));
+    }
+    report.units = units.into_values().collect();
     let missing = report
         .required_units
         .iter()
@@ -958,10 +976,16 @@ fn capture_record(
         return Ok(None);
     };
     let test = args.iter().any(|arg| arg == "--test");
+    let crate_name = args
+        .windows(2)
+        .find(|pair| pair[0] == "--crate-name")
+        .map(|pair| pair[1].as_str());
     let candidates: Vec<_> = required
         .iter()
         .filter(|unit| {
             unit.source_path == source
+                && (unit.target_kinds.contains("custom-build")
+                    || crate_name == Some(unit.target_name.replace('-', "_").as_str()))
                 && unit.test == test
                 && Path::new(&fields[0])
                     == project.join(
@@ -984,8 +1008,27 @@ fn capture_record(
     }
     let stderr = bounded_record(&path.with_extension("stderr"), total)?;
     let unused = explicit_unused(&stderr)?;
-    let inventory = extern_arguments(args)?;
-    if !unused.iter().all(|alias| inventory.contains_key(alias)) {
+    // Cargo injects the sysroot proc_macro crate without a file path for
+    // proc-macro targets. It is not a Cargo dependency declaration. Other
+    // name-only externs remain unsupported rather than guessing an identity.
+    let mut dependency_args = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        if candidates[0].target_kinds.contains("proc-macro")
+            && args[index] == "--extern"
+            && args.get(index + 1).is_some_and(|arg| arg == "proc_macro")
+        {
+            index += 2;
+            continue;
+        }
+        dependency_args.push(args[index].clone());
+        index += 1;
+    }
+    let inventory = extern_arguments(&dependency_args)?;
+    if !unused.iter().all(|alias| {
+        inventory.contains_key(alias)
+            || (alias == "proc_macro" && candidates[0].target_kinds.contains("proc-macro"))
+    }) {
         return Err("unused name absent from exact extern inventory".into());
     }
     let mut externs = Vec::new();
@@ -1188,6 +1231,132 @@ fn explicit_unused(stderr: &[u8]) -> Result<BTreeSet<String>, String> {
         result = Some(names);
     }
     result.ok_or_else(|| "missing explicit exhaustive unused-extern event".into())
+}
+
+/// Additive build outputs belong to this run's provenance, not the checkout's
+/// immutable input inventory. Existing input changes are returned for scoped
+/// invalidation rather than mistaken for additive build outputs.
+fn generated_workspace_inputs(
+    root: &Path,
+    expected: &[super::super::generated::InputFingerprint],
+    limits: &MacroExpansionLimits,
+) -> Result<
+    (
+        Vec<super::super::generated::InputFingerprint>,
+        BTreeSet<PathBuf>,
+    ),
+    BoxError,
+> {
+    let mut actual = Vec::new();
+    workspace_fingerprint(root, root, &mut actual, &mut 0, limits)?;
+    let actual_by_path: BTreeMap<_, _> = actual
+        .iter()
+        .map(|input| (&input.path, &input.bytes))
+        .collect();
+    let mut changed: BTreeSet<PathBuf> = expected
+        .iter()
+        .filter(|input| {
+            actual_by_path
+                .get(&input.path)
+                .is_none_or(|bytes| **bytes != input.bytes)
+        })
+        .map(|input| input.path.clone())
+        .collect();
+    let expected_paths: BTreeSet<_> = expected.iter().map(|input| &input.path).collect();
+    let generated: Vec<_> = actual
+        .into_iter()
+        .filter(|input| !expected_paths.contains(&input.path))
+        .collect();
+    for input in &generated {
+        if input
+            .path
+            .file_name()
+            .is_some_and(|name| name == "Cargo.toml")
+            || input
+                .path
+                .components()
+                .any(|part| part.as_os_str() == ".cargo")
+        {
+            changed.insert(input.path.clone());
+        }
+    }
+    Ok((generated, changed))
+}
+
+fn invalidate_changed_packages(report: &mut WorkspaceCompilerReport, changed: &BTreeSet<PathBuf>) {
+    let mut affected = BTreeSet::new();
+    for path in changed {
+        // Workspace-wide manifests, locks, toolchain/config and build files
+        // cannot be scoped merely by their nearest package manifest.
+        if path.components().count() == 1 {
+            invalidate_inputs(
+                report,
+                "scratch workspace",
+                false,
+                &std::io::Error::other(format!("shared input changed: {}", path.display())),
+            );
+            return;
+        }
+        let owner = report
+            .required_units
+            .iter()
+            .filter(|unit| {
+                unit.owner_manifest
+                    .parent()
+                    .is_some_and(|parent| path.starts_with(parent))
+            })
+            .max_by_key(|unit| unit.owner_manifest.components().count());
+        let Some(owner) = owner else {
+            invalidate_inputs(
+                report,
+                "scratch workspace",
+                false,
+                &std::io::Error::other(format!("shared input changed: {}", path.display())),
+            );
+            return;
+        };
+        // Root-level inputs and Cargo configuration may affect every package.
+        if owner
+            .owner_manifest
+            .parent()
+            .is_none_or(|parent| parent.as_os_str().is_empty())
+            || path.components().any(|part| part.as_os_str() == ".cargo")
+        {
+            invalidate_inputs(
+                report,
+                "scratch workspace",
+                false,
+                &std::io::Error::other(format!("shared input changed: {}", path.display())),
+            );
+            return;
+        }
+        affected.insert(owner.package_id.clone());
+        for unit in &report.units {
+            if unit.source_files.contains(path) {
+                affected.insert(unit.scope.package_id.clone());
+            }
+        }
+    }
+    loop {
+        let before = affected.len();
+        for declaration in &report.declarations {
+            if declaration.resolved_edges.iter().any(|edge| {
+                edge.get("pkg")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|id| affected.contains(id))
+            }) {
+                affected.insert(declaration.owner_package_id.clone());
+            }
+        }
+        if affected.len() == before {
+            break;
+        }
+    }
+    report
+        .units
+        .retain(|unit| !affected.contains(&unit.scope.package_id));
+    report.inputs_valid = false;
+    report.diagnostics.push(format!("Compiler evidence invalidated (scratch workspace): {} changed input(s), {} affected package(s); independent units retained. Paths: {}", changed.len(), affected.len(), changed.iter().take(16).map(|path| path.display().to_string()).collect::<Vec<_>>().join("; ")));
 }
 
 fn invalidate_inputs(
