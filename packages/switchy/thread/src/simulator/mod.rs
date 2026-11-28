@@ -1249,6 +1249,13 @@ impl Scheduler {
     /// Each turn hands the baton straight back to the caller, so no other thread runs meanwhile,
     /// and killing is deterministic.
     ///
+    /// Unwinding is not a process's death: a thread stopped at a switch point inside a
+    /// destructor (a guard releasing its lock, say) unwinds from that destructor, and Rust
+    /// then leaks the value the enclosing function was returning (rust-lang/rust#47949), with
+    /// whatever it owns. A simulation that needs what a dead process held to be gone closes it
+    /// where the operating system would (`switchy_pty::simulator::close_masters`, say), rather
+    /// than relying on its threads' unwinding.
+    ///
     /// Group 0 (threads without a group) is never killed.
     ///
     /// # Panics

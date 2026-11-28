@@ -686,6 +686,36 @@ fn closing_masters_hangs_up_unix_terminals_and_closes_windows_consoles() {
 }
 
 #[test]
+fn closing_masters_closes_a_terminal_that_already_hung_up() {
+    for seed in 0..5 {
+        let handles = run(seed, Personality::MacOs, || {
+            let PtyPair { slave, master } = PtyPair::open(PtySize::new(80, 24)).unwrap();
+            let mut child = slave.spawn(&SpawnCommand::new("exit")).unwrap();
+            let terminal = simulator::process_io(child.id()).unwrap().terminal.unwrap();
+            child.wait().unwrap();
+            drop(slave);
+            let held = |terminal: &str| {
+                simulator::snapshot()
+                    .terminals
+                    .into_iter()
+                    .find(|t| t.name == terminal)
+                    .map(|t| (t.hung_up, t.master_handles))
+            };
+            // The leader's exit hung it up (macOS), with its master still open.
+            let before = held(&terminal);
+            simulator::close_masters(std::slice::from_ref(&terminal));
+            let after = held(&terminal);
+            // A master handle dropped afterwards changes nothing.
+            drop(master);
+            (before, after, held(&terminal))
+        });
+        assert_eq!(handles.0, Some((true, 1)), "seed {seed}");
+        assert_eq!(handles.1, Some((true, 0)), "seed {seed}");
+        assert!(matches!(handles.2, None | Some((_, 0))), "seed {seed}");
+    }
+}
+
+#[test]
 fn a_terminal_forgets_its_session_when_the_leader_exits() {
     for personality in [Personality::Linux, Personality::MacOs] {
         for seed in 0..5 {

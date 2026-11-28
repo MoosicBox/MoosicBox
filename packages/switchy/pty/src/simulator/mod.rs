@@ -812,7 +812,9 @@ pub fn base_environment() -> Vec<(OsString, OsString)> {
 /// them) at once, as the operating system does when the process holding them dies.
 ///
 /// Each Unix terminal hangs up (its sessions get `SIGHUP`), each Windows console closes (its
-/// processes end). Master handles that still exist act as closed.
+/// processes end). Master handles that still exist act as closed, on a terminal that already
+/// hung up too (a macOS terminal hangs up when its session leader exits, while its masters
+/// are still open).
 pub fn close_masters(terminals: &[String]) {
     let kernel = kernel();
     kernel.switch();
@@ -827,10 +829,7 @@ pub fn close_masters(terminals: &[String]) {
         let Some(t) = state.terminals.get_mut(&terminal) else {
             continue;
         };
-        if t.hung_up {
-            continue;
-        }
-        // The last handle of each kind closes now.
+        // The last handle of each kind closes now (hanging up only once).
         t.master_handles = 1;
         t.console_handles = 1;
         Kernel::close_master(&mut state, terminal);
