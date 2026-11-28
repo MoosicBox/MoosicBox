@@ -358,6 +358,7 @@ impl GenericRuntime for Runtime {
             let waker = self.blocking_waker(&woken);
             let mut ctx = Context::from_waker(&waker);
             let owed = AtomicBool::new(false);
+            let mut spins = 0_u32;
             loop {
                 woken.store(false, Ordering::SeqCst);
                 #[allow(clippy::significant_drop_in_scrutinee)]
@@ -368,7 +369,15 @@ impl GenericRuntime for Runtime {
                     Poll::Pending => {
                         // A wake while it was polled (a `yield_now`, say) reached no waiting
                         // executor: poll again rather than wait for another.
-                        if !self.process_next_task() && !woken.load(Ordering::SeqCst) {
+                        if self.process_next_task() || woken.load(Ordering::SeqCst) {
+                            // But let the run's other threads go on first, as a system's
+                            // scheduler would: a future or task woken again and again (polling
+                            // for what another thread does, or for the clock) must not keep
+                            // this thread running for good.
+                            spins += 1;
+                            Self::give_way(spins);
+                        } else {
+                            spins = 0;
                             self.idle();
                         }
                     }
@@ -536,6 +545,28 @@ impl Runtime {
             return;
         }
         std::thread::yield_now();
+    }
+
+    /// Let the run's other simulated threads go on, `spins` turns into a run of polls that
+    /// found more to do (nothing outside a run, or without `thread-simulator`): a switch point,
+    /// and now and then a millisecond of the run's clock asleep. A future polling for the clock (a
+    /// sleep woken until it is due) waits for the clock to move, and the clock moves only while
+    /// every thread waits.
+    #[cfg_attr(
+        not(feature = "thread-simulator"),
+        allow(unused_variables, clippy::missing_const_for_fn)
+    )]
+    fn give_way(spins: u32) {
+        #[cfg(feature = "thread-simulator")]
+        if switchy_thread::simulator::try_scheduler().is_some() {
+            /// Polls in a row that only yield before one sleeps.
+            const SPINS_BEFORE_SLEEP: u32 = 64;
+            if spins.is_multiple_of(SPINS_BEFORE_SLEEP) {
+                switchy_thread::thread::sleep(std::time::Duration::from_millis(1));
+            } else {
+                switchy_thread::thread::yield_now();
+            }
+        }
     }
 
     /// Wake this executor if it waits for a task (see [`Self::idle`]).

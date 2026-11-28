@@ -223,6 +223,39 @@ fn block_on_repolls_a_future_that_wakes_itself() {
     }
 }
 
+/// A future polling (waking itself) for what a sleeping thread does: the clock must move for
+/// the sleeper to wake, and it moves only while every thread waits, so the polling thread has
+/// to wait now and then.
+#[test]
+fn block_on_polling_for_a_sleeping_thread_lets_the_clock_move() {
+    for seed in 0..5 {
+        let (polls, _) = run(seed, |runtime| {
+            let flag = Arc::new(AtomicUsize::new(0));
+            let setter = {
+                let flag = Arc::clone(&flag);
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(10));
+                    flag.store(1, Ordering::SeqCst);
+                })
+            };
+            let mut polls = 0_u32;
+            runtime.block_on(std::future::poll_fn(|cx| {
+                polls += 1;
+                assert!(polls < 100_000, "the clock never moved");
+                if flag.load(Ordering::SeqCst) == 1 {
+                    std::task::Poll::Ready(())
+                } else {
+                    cx.waker().wake_by_ref();
+                    std::task::Poll::Pending
+                }
+            }));
+            setter.join().unwrap();
+            polls
+        });
+        assert!(polls > 1, "seed {seed}");
+    }
+}
+
 #[test]
 fn a_task_spawned_from_another_thread_wakes_the_executor() {
     for seed in 0..10 {
