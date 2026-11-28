@@ -108,11 +108,38 @@ enum Node {
 }
 
 /// The timestamps of an inode.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 struct Times {
     accessed: SystemTime,
     modified: SystemTime,
     created: SystemTime,
+}
+
+/// Each timestamp as seconds since the Unix epoch: `SystemTime`'s own `Debug` differs between
+/// systems (Windows prints 100-nanosecond intervals), and what a run observes must not.
+impl std::fmt::Debug for Times {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Times")
+            .field("accessed", &SinceEpoch(self.accessed))
+            .field("modified", &SinceEpoch(self.modified))
+            .field("created", &SinceEpoch(self.created))
+            .finish()
+    }
+}
+
+/// A time as seconds (with nanoseconds) since the Unix epoch, negative before it.
+struct SinceEpoch(SystemTime);
+
+impl std::fmt::Debug for SinceEpoch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0.duration_since(std::time::UNIX_EPOCH) {
+            Ok(after) => write!(f, "{}.{:09}", after.as_secs(), after.subsec_nanos()),
+            Err(before) => {
+                let before = before.duration();
+                write!(f, "-{}.{:09}", before.as_secs(), before.subsec_nanos())
+            }
+        }
+    }
 }
 
 impl Times {
@@ -2003,6 +2030,21 @@ impl Drop for Handle {
 
 #[cfg(test)]
 mod tests {
+
+    /// Timestamps print alike on every system (unlike `SystemTime`'s own `Debug`).
+    #[test]
+    fn timestamps_print_as_seconds_since_the_epoch() {
+        let at = |nanos: u64| std::time::UNIX_EPOCH + std::time::Duration::from_nanos(nanos);
+        let times = super::Times {
+            accessed: at(1_500_000_000),
+            modified: at(2_000_000_001),
+            created: std::time::UNIX_EPOCH - std::time::Duration::from_millis(250),
+        };
+        assert_eq!(
+            format!("{times:?}"),
+            "Times { accessed: 1.500000000, modified: 2.000000001, created: -0.250000000 }"
+        );
+    }
     use super::*;
 
     fn spec() -> OpenSpec {
