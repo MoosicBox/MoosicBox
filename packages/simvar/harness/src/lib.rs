@@ -361,20 +361,20 @@ pub fn run_simulation<B: SimBootstrap>(
             }
             log::debug!("caught panic on thread_id={thread_id}: {panic_str}");
             PANIC.with_borrow_mut(|x| *x = Some(panic_str.clone()));
-            // A panic ends its run; one in a fleet run ends the whole simulation unless the
-            // fleet continues after failures.
-            let run = current_run_state();
-            match run {
-                Some(run) if run.kind != RunKind::Fleet || !stop_on_failure() => {
-                    run.panicked(panic_str);
+            // A panic fails its run (wherever it was: on a thread no one joins too); one in a
+            // fleet run also ends the whole simulation unless the fleet continues after
+            // failures.
+            if let Some(run) = current_run_state() {
+                let ends_fleet = run.kind == RunKind::Fleet && stop_on_failure();
+                run.panicked(panic_str);
+                if ends_fleet {
+                    end_fleet();
                 }
-                Some(_) => end_fleet(),
+            } else {
                 // Outside every run (an observer, or the program driving the simulation): no
                 // run reports it, so report it as it would have been.
-                None => {
-                    end_fleet();
-                    previous_hook(x);
-                }
+                end_fleet();
+                previous_hook(x);
             }
         }
     }));
