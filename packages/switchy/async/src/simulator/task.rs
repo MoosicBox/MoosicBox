@@ -5,7 +5,8 @@
 pub use super::join_set::JoinSet;
 pub use super::runtime::{AbortHandle, JoinHandle, spawn, spawn_blocking, spawn_local};
 
-pub use tokio::task::yield_now;
+pub use crate::shared::task::{YieldNow, yield_now};
+pub use crate::shared::task_local::{AccessError, LocalKey, TaskLocalFuture};
 
 pub use super::yields::{MaybeYield, YieldAfter, maybe_yield, yield_after};
 

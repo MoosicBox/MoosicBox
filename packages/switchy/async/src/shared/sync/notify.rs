@@ -15,7 +15,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use crate::simulator::faults;
+use crate::shared::faults;
 
 /// Which waiter a single notification goes to.
 #[derive(Debug, Clone, Copy)]

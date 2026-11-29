@@ -13,7 +13,9 @@ use std::{
     task::{Context, Poll, Wake, Waker},
 };
 
-use scoped_tls::scoped_thread_local;
+use crate::shared::task::{
+    AbortHandle as FutureAbortHandle, Abortable, SlotReceiver, SlotSender, scoped_thread_local, slot,
+};
 use switchy_random::{rand::rand::seq::IteratorRandom, rng};
 
 pub use crate::Builder;
@@ -42,7 +44,7 @@ struct LocalFutureProxy {
 impl LocalFutureProxy {
     fn new<T: 'static>(
         future: impl Future<Output = T> + 'static,
-        sender: futures::channel::oneshot::Sender<T>,
+        sender: SlotSender<T>,
     ) -> Self {
         let id = next_task_id();
 
@@ -948,11 +950,11 @@ impl Runtime {
 /// This handle allows you to wait for a task to complete and retrieve its output.
 /// Dropping the handle will not cancel the task.
 pub struct JoinHandle<T> {
-    rx: futures::channel::oneshot::Receiver<T>,
+    rx: SlotReceiver<T>,
     #[allow(clippy::option_option)]
     result: Option<Result<T, task::JoinError>>,
     finished: bool,
-    abort_handle: Option<futures::future::AbortHandle>,
+    abort_handle: Option<FutureAbortHandle>,
     /// Set once the task's result is sent or the task is dropped (see [`Finished`]).
     done: Arc<AtomicBool>,
 }
@@ -991,7 +993,7 @@ impl<T> JoinHandle<T> {
 /// Dropping it neither aborts nor detaches the task.
 #[derive(Debug, Clone)]
 pub struct AbortHandle {
-    abort_handle: Option<futures::future::AbortHandle>,
+    abort_handle: Option<FutureAbortHandle>,
     done: Arc<AtomicBool>,
 }
 
@@ -1070,12 +1072,12 @@ impl Spawner {
         runtime: Runtime,
         future: impl Future<Output = T> + Send + 'static,
     ) -> JoinHandle<T> {
-        let (tx, rx) = futures::channel::oneshot::channel();
+        let (tx, rx) = slot();
 
-        let (abort_handle, registration) = futures::future::AbortHandle::new_pair();
+        let (abort_handle, registration) = FutureAbortHandle::new_pair();
         let (finished, done) = Finished::new();
         let wrapped = async move {
-            let _ = futures::future::Abortable::new(
+            let _ = Abortable::new(
                 async move {
                     let _finished = finished;
                     let _ = tx.send(future.await);
@@ -1105,14 +1107,14 @@ impl Spawner {
         R: Send + 'static,
     {
         log::trace!("spawn_blocking");
-        let (tx, rx) = futures::channel::oneshot::channel();
+        let (tx, rx) = slot();
 
-        let (abort_handle, registration) = futures::future::AbortHandle::new_pair();
+        let (abort_handle, registration) = FutureAbortHandle::new_pair();
         let (finished, done) = Finished::new();
         #[cfg(feature = "thread-simulator")]
         let owner = runtime.clone();
         let wrapped = async move {
-            let _ = futures::future::Abortable::new(
+            let _ = Abortable::new(
                 async move {
                     // With simulated threads, the work starts on one when the executor reaches
                     // this task (so aborting before then still drops it unrun), and blocking in
@@ -1147,15 +1149,15 @@ impl Spawner {
         future: impl Future<Output = T> + 'static,
     ) -> JoinHandle<T> {
         log::trace!("spawn_local");
-        let (tx, rx) = futures::channel::oneshot::channel();
+        let (tx, rx) = slot();
 
         // Create a Send proxy that references the non-Send future in thread-local storage
         let proxy = LocalFutureProxy::new(future, tx);
-        let (abort_handle, registration) = futures::future::AbortHandle::new_pair();
+        let (abort_handle, registration) = FutureAbortHandle::new_pair();
         let (finished, done) = Finished::new();
         let wrapped = async move {
             let _finished = finished;
-            let _ = futures::future::Abortable::new(proxy, registration).await;
+            let _ = Abortable::new(proxy, registration).await;
         };
 
         let task = Task::new(runtime, false, wrapped);
@@ -1518,7 +1520,7 @@ impl Wake for Task {
 fn start_blocking_thread<F, R>(
     runtime: &Runtime,
     func: F,
-    result: futures::channel::oneshot::Sender<R>,
+    result: SlotSender<R>,
     finished: Finished,
 ) where
     F: FnOnce() -> R + Send + 'static,
@@ -2033,9 +2035,9 @@ mod test {
             assert!(owned_states.iter().all(|state| state.upgrade().is_none()));
             assert_eq!(*events.lock().unwrap(), vec![2]);
             let mut handles = handles.into_iter();
-            assert!(futures::executor::block_on(handles.next().unwrap()).is_err());
-            assert!(futures::executor::block_on(handles.next().unwrap()).is_err());
-            assert!(futures::executor::block_on(handles.next().unwrap()).is_ok());
+            assert!(crate::owned::block_on(handles.next().unwrap()).is_err());
+            assert!(crate::owned::block_on(handles.next().unwrap()).is_err());
+            assert!(crate::owned::block_on(handles.next().unwrap()).is_ok());
             let _ = switchy_time::simulator::next_step();
             for _ in 0..128 {
                 runtime.tick();
@@ -2077,7 +2079,7 @@ mod test {
             assert_eq!(runtime.tasks(), 0);
             assert!(handle.is_finished());
             assert!(weak.upgrade().is_none());
-            assert!(futures::executor::block_on(handle).unwrap().is_err());
+            assert!(crate::owned::block_on(handle).unwrap().is_err());
             runtime.wait().unwrap();
         })
         .join()
@@ -2108,7 +2110,7 @@ mod test {
                 first.tick();
             }
             assert_eq!(first.tasks(), 0);
-            assert_eq!(futures::executor::block_on(finished).unwrap(), 7);
+            assert_eq!(crate::owned::block_on(finished).unwrap(), 7);
             first.wait().unwrap();
             assert_eq!(second.tasks(), 1);
             assert!(!sleeper.is_finished());
@@ -2122,7 +2124,7 @@ mod test {
             assert_eq!(second.tasks(), 0);
             assert!(weak.upgrade().is_none());
             assert!(sleeper.is_finished());
-            assert_eq!(futures::executor::block_on(sleeper).unwrap(), 19);
+            assert_eq!(crate::owned::block_on(sleeper).unwrap(), 19);
             second.wait().unwrap();
         })
         .join()
@@ -2159,7 +2161,7 @@ mod test {
             assert_eq!(runtime.tasks(), 0);
             assert!(weak.upgrade().is_none());
             assert!(handle.is_finished());
-            assert!(futures::executor::block_on(handle).is_err());
+            assert!(crate::owned::block_on(handle).is_err());
             let _ = switchy_time::simulator::next_step();
             for _ in 0..128 {
                 runtime.tick();
@@ -2210,7 +2212,7 @@ mod test {
                 assert_eq!(handle.is_finished(), elapsed == 3);
                 assert_eq!(runtime.tasks(), u64::from(elapsed != 3));
             }
-            assert!(futures::executor::block_on(handle).is_ok());
+            assert!(crate::owned::block_on(handle).is_ok());
             runtime.wait().unwrap();
         })
         .join()

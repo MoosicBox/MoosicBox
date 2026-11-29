@@ -18,7 +18,6 @@ use std::{
     task::{Context, Poll},
 };
 
-use pin_project_lite::pin_project;
 
 /// The environment variable that overrides each run's yield probability.
 pub const YIELD_PROBABILITY_ENV: &str = "SIMULATOR_YIELD_PROBABILITY";
@@ -157,27 +156,27 @@ pub fn yield_after<F: IntoFuture>(future: F) -> YieldAfter<F::IntoFuture> {
     }
 }
 
-pin_project! {
-    /// The future [`yield_after`] returns.
-    #[derive(Debug)]
-    pub struct YieldAfter<F: Future> {
-        #[pin]
-        future: F,
-        output: Option<F::Output>,
-    }
+/// The future [`yield_after`] returns.
+#[derive(Debug)]
+pub struct YieldAfter<F: Future> {
+    future: F,
+    output: Option<F::Output>,
 }
 
 impl<F: Future> Future for YieldAfter<F> {
     type Output = F::Output;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
-        let this = self.project();
+        // SAFETY: `future` is structurally pinned (never moved out; `YieldAfter` has no `Drop`);
+        // `output` is never pinned.
+        let this = unsafe { self.get_unchecked_mut() };
         if let Some(output) = this.output.take() {
             return Poll::Ready(output);
         }
-        let output = std::task::ready!(this.future.poll(cx));
+        // SAFETY: see above.
+        let output = std::task::ready!(unsafe { Pin::new_unchecked(&mut this.future) }.poll(cx));
         if should_yield() {
-            *this.output = Some(output);
+            this.output = Some(output);
             cx.waker().wake_by_ref();
             Poll::Pending
         } else {

@@ -332,7 +332,7 @@ mod tests {
             set_spurious_pending(-1.0);
             assert!(spurious_pending().abs() < f64::EPSILON);
             assert_eq!(late_wakeup(|| true), None);
-            let waker = futures::task::noop_waker();
+            let waker = std::task::Waker::noop().clone();
             assert!(!spurious_pending_now(&Context::from_waker(&waker), || true));
             assert_eq!(fault_counts(), FaultCounts::default());
         });
@@ -343,7 +343,7 @@ mod tests {
         switchy_simulation::with_context(switchy_simulation::Context::new(1), || {
             set_spurious_pending(1.0);
             let owed = AtomicBool::new(false);
-            let waker = futures::task::noop_waker();
+            let waker = std::task::Waker::noop().clone();
             let cx = Context::from_waker(&waker);
             with_owed(&owed, || {
                 // Not ready: no draw, nothing owed.

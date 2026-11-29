@@ -33,7 +33,7 @@
 
 use std::{marker::PhantomData, net::SocketAddr};
 
-use ::tokio::io::{AsyncRead, AsyncWrite};
+use switchy_async::io::{AsyncRead, AsyncWrite};
 use async_trait::async_trait;
 use thiserror::Error;
 
@@ -228,7 +228,7 @@ macro_rules! impl_http {
                 fn poll_read(
                     self: std::pin::Pin<&mut Self>,
                     cx: &mut std::task::Context<'_>,
-                    buf: &mut ::tokio::io::ReadBuf<'_>,
+                    buf: &mut switchy_async::io::ReadBuf<'_>,
                 ) -> std::task::Poll<std::io::Result<()>> {
                     let this = self.get_mut();
                     let inner = &mut this.0;
@@ -323,16 +323,16 @@ impl_gen_types!(tokio);
 #[allow(unused)]
 macro_rules! impl_read_inner {
     ($type:ty $(,)?) => {
-        impl tokio::io::AsyncRead for $type {
+        impl switchy_async::io::AsyncRead for $type {
             fn poll_read(
                 self: std::pin::Pin<&mut Self>,
                 cx: &mut std::task::Context<'_>,
-                buf: &mut ::tokio::io::ReadBuf<'_>,
+                buf: &mut switchy_async::io::ReadBuf<'_>,
             ) -> std::task::Poll<std::io::Result<()>> {
                 let this = self.get_mut();
                 let inner = &mut this.0;
                 let inner = std::pin::pin!(inner);
-                tokio::io::AsyncRead::poll_read(inner, cx, buf)
+                switchy_async::tokio_compat::poll_read(inner, cx, buf)
             }
         }
     };
@@ -341,7 +341,7 @@ macro_rules! impl_read_inner {
 #[allow(unused)]
 macro_rules! impl_write_inner {
     ($type:ty $(,)?) => {
-        impl tokio::io::AsyncWrite for $type {
+        impl switchy_async::io::AsyncWrite for $type {
             fn poll_write(
                 self: std::pin::Pin<&mut Self>,
                 cx: &mut std::task::Context<'_>,
@@ -350,7 +350,7 @@ macro_rules! impl_write_inner {
                 let this = self.get_mut();
                 let inner = &mut this.0;
                 let inner = std::pin::pin!(inner);
-                tokio::io::AsyncWrite::poll_write(inner, cx, buf)
+                ::tokio::io::AsyncWrite::poll_write(inner, cx, buf)
             }
 
             fn poll_flush(
@@ -360,7 +360,7 @@ macro_rules! impl_write_inner {
                 let this = self.get_mut();
                 let inner = &mut this.0;
                 let inner = std::pin::pin!(inner);
-                tokio::io::AsyncWrite::poll_flush(inner, cx)
+                ::tokio::io::AsyncWrite::poll_flush(inner, cx)
             }
 
             fn poll_shutdown(
@@ -370,7 +370,7 @@ macro_rules! impl_write_inner {
                 let this = self.get_mut();
                 let inner = &mut this.0;
                 let inner = std::pin::pin!(inner);
-                tokio::io::AsyncWrite::poll_shutdown(inner, cx)
+                ::tokio::io::AsyncWrite::poll_shutdown(inner, cx)
             }
         }
     };

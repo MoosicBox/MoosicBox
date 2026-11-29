@@ -30,7 +30,7 @@ async-trait = { workspace = true }
 log         = { workspace = true }
 paste       = { workspace = true }
 thiserror   = { workspace = true }
-tokio       = { workspace = true, features = ["net"] }
+tokio       = { workspace = true, optional = true, features = ["net"] }
 
 # Simulator
 bytes      = { workspace = true, optional = true }
@@ -61,4 +61,4 @@ simulator = [
     "dep:switchy_network",
     "switchy_async/simulator",
 ]
-tokio = ["switchy_async/tokio"]
+tokio = ["dep:tokio", "switchy_async/tokio"]

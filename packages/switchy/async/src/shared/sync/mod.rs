@@ -1,21 +1,18 @@
-//! Synchronization primitives for the simulator runtime.
+//! Synchronization primitives of the native and simulator backends.
 //!
-//! This module provides channels, locks, and barriers for coordinating async tasks
-//! in the simulator environment.
-//!
-//! Every primitive here is the simulator's own, with tokio's API: `Mutex`, `RwLock`,
-//! `Semaphore`, `Notify`, `Barrier` and the `oneshot`, `broadcast`, `watch` and `mpmc` channels
-//! (`mpsc` wraps tokio's unbounded channel, whose single receiver has no wake order to decide).
-//! They are deterministic by construction: each keeps its waiters in one list ordered by when
+//! Every primitive here is switchy's own, with tokio's API: `Mutex`, `RwLock`, `Semaphore`,
+//! `Notify`, `Barrier`, `OnceCell` and the `oneshot`, `mpsc`, `broadcast`, `watch` and `mpmc`
+//! channels. They are deterministic by construction: each keeps its waiters in one list ordered by when
 //! they started waiting and wakes them in a defined order (first in, first out, unless the API
 //! says otherwise), with no shards, no random choice and nothing that depends on addresses. A
-//! ready poll of each of their futures is a switch point of the spurious `Pending` fault (see
+//! ready poll of each of their futures is, under the simulator, a switch point of the spurious `Pending` fault (see
 //! the simulator's `faults`), and with `thread-simulator` their `blocking_*` methods wait on
 //! `switchy_thread`'s scheduler from a simulated thread instead of blocking its OS thread.
 
 pub mod barrier;
 mod blocking;
 pub mod broadcast;
+pub(crate) mod chan;
 pub mod mpmc;
 pub mod mpsc;
 mod mutex;

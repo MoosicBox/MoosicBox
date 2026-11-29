@@ -1,7 +1,13 @@
 //! I/O utilities for the Tokio runtime.
 //!
-//! This module re-exports Tokio's async I/O traits and utilities for reading, writing, and seeking.
+//! This module re-exports Tokio's async I/O traits and utilities for reading, writing, and
+//! seeking: the same names the native and simulator backends provide.
 
 #[cfg(feature = "io")]
-pub use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
-pub use tokio::io::{AsyncRead, AsyncSeek, AsyncWrite, ReadBuf};
+pub use tokio::io::{
+    AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader, BufWriter, DuplexStream,
+    Empty, Join, Lines, ReadHalf, Sink, Take, WriteHalf, copy, duplex, empty, join, sink, split,
+};
+pub use tokio::io::{AsyncBufRead, AsyncRead, AsyncSeek, AsyncWrite, ReadBuf};
+
+pub use std::io::{Error, ErrorKind, Result, SeekFrom};

@@ -113,7 +113,7 @@ impl Barrier {
     /// * If the internal mutex is poisoned
     pub async fn wait(&self) -> BarrierWaitResult {
         // The last task to arrive is ready at once.
-        super::super::faults::spurious_point(|| {
+        crate::shared::faults::spurious_point(|| {
             let inner = self.inner.lock().unwrap();
             inner.count + 1 == inner.n
         })
@@ -156,7 +156,7 @@ impl Barrier {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "simulator"))]
 mod tests {
     use super::*;
 
@@ -171,12 +171,9 @@ mod tests {
             let b1 = barrier.clone();
             let b2 = barrier.clone();
 
-            let (r1, r2) =
-                futures::future::join(
-                    async move { b1.wait().await },
-                    async move { b2.wait().await },
-                )
-                .await;
+            let (r1, r2) = crate::join!(async move { b1.wait().await }, async move {
+                b2.wait().await
+            });
 
             // Exactly one leader
             assert_ne!(r1.is_leader(), r2.is_leader());
@@ -202,11 +199,10 @@ mod tests {
                 }));
             }
 
-            let results: Vec<_> = futures::future::join_all(handles)
-                .await
-                .into_iter()
-                .map(Result::unwrap)
-                .collect();
+            let mut results = Vec::new();
+            for handle in handles {
+                results.push(handle.await.unwrap());
+            }
 
             // Exactly one leader
             let leader_count = results.iter().filter(|(_, is_leader)| *is_leader).count();
@@ -259,10 +255,9 @@ mod tests {
                 let b1 = barrier.clone();
                 let b2 = barrier.clone();
 
-                let (r1, r2) = futures::future::join(async move { b1.wait().await }, async move {
+                let (r1, r2) = crate::join!(async move { b1.wait().await }, async move {
                     b2.wait().await
-                })
-                .await;
+                });
 
                 // Each cycle should have exactly one leader
                 assert_ne!(

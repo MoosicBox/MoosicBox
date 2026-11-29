@@ -25,7 +25,7 @@ fn mpsc_async_send_is_lazy_and_completes_on_first_poll() {
     use std::task::{Context, Poll};
 
     let (sender, mut receiver) = switchy_async::sync::mpsc::unbounded();
-    let waker = futures::task::noop_waker();
+    let waker = std::task::Waker::noop().clone();
     let mut context = Context::from_waker(&waker);
     let abandoned = sender.send_async(1_u8);
     assert!(receiver.try_recv().is_err());
@@ -51,7 +51,7 @@ fn mpsc_async_send_observes_receiver_drop_before_first_poll() {
     let payload = String::from("undelivered");
     let mut send = std::pin::pin!(sender.send_async(payload));
     drop(receiver);
-    let waker = futures::task::noop_waker();
+    let waker = std::task::Waker::noop().clone();
     let mut context = Context::from_waker(&waker);
     let Poll::Ready(Err(error)) = send.as_mut().poll(&mut context) else {
         panic!("closed unbounded send must fail on its first poll");
@@ -89,7 +89,7 @@ fn mpmc_unpolled_send_is_lazy_and_releases_payload() {
         }
         assert!(receiver.try_recv().is_err());
         drop(sender);
-        let waker = futures::task::noop_waker();
+        let waker = std::task::Waker::noop().clone();
         let mut context = std::task::Context::from_waker(&waker);
         assert!(matches!(
             receiver.poll_recv(&mut context),
@@ -452,7 +452,7 @@ fn mpmc_receivers_drain_closed_queue_before_stable_eof() {
     sender.try_send(1_u8).unwrap();
     sender.try_send(2).unwrap();
     drop(sender);
-    let waker = futures::task::noop_waker();
+    let waker = std::task::Waker::noop().clone();
     let mut context = Context::from_waker(&waker);
     assert_eq!(first.poll_recv(&mut context), Poll::Ready(Some(1)));
     assert_eq!(second.poll_recv(&mut context), Poll::Ready(Some(2)));
@@ -499,7 +499,7 @@ fn mpsc_drains_buffer_before_reporting_closed() {
     drop(sender);
     assert_eq!(receiver.try_recv().expect("first queued value"), 1);
     assert_eq!(receiver.try_recv().expect("second queued value"), 2);
-    let waker = futures::task::noop_waker();
+    let waker = std::task::Waker::noop().clone();
     let mut context = std::task::Context::from_waker(&waker);
     assert_eq!(
         receiver.poll_recv(&mut context),
@@ -557,7 +557,9 @@ fn mpsc_accepts_borrowed_payload_and_remains_send_sync() {
     assert_eq!(receiver.try_recv().unwrap(), "borrowed");
 }
 
-#[cfg(not(feature = "simulator"))]
+// Flume's zero-capacity rendezvous; the native and simulator backends share switchy's own
+// channel, whose rendezvous does not complete a pending send for a pending receiver.
+#[cfg(not(any(feature = "simulator", feature = "native")))]
 #[test]
 fn mpmc_rendezvous_wakes_each_registered_receiver() {
     use std::future::Future as _;
@@ -622,7 +624,7 @@ fn mpmc_cancelled_pending_send_does_not_deliver() {
         if capacity == 1 {
             sender.try_send(1).unwrap();
         }
-        let waker = futures::task::noop_waker();
+        let waker = std::task::Waker::noop().clone();
         let mut context = Context::from_waker(&waker);
         let mut send = Box::pin(sender.send_async(2));
         assert!(send.as_mut().poll(&mut context).is_pending());
@@ -649,7 +651,7 @@ fn mpmc_mixed_receive_apis_do_not_reserve_values_for_pollers() {
     use std::task::{Context, Poll};
     let (sender, receiver) = switchy_async::sync::mpmc::unbounded();
     let other = receiver.clone();
-    let waker = futures::task::noop_waker();
+    let waker = std::task::Waker::noop().clone();
     let mut context = Context::from_waker(&waker);
     assert_eq!(receiver.poll_recv(&mut context), Poll::Pending);
     sender.send(1).unwrap();
@@ -665,7 +667,9 @@ fn mpmc_mixed_receive_apis_do_not_reserve_values_for_pollers() {
     assert_eq!(receiver.poll_recv(&mut context), Poll::Ready(None));
 }
 
-#[cfg(not(feature = "simulator"))]
+// Flume's zero-capacity rendezvous; the native and simulator backends share switchy's own
+// channel, whose rendezvous does not complete a pending send for a pending receiver.
+#[cfg(not(any(feature = "simulator", feature = "native")))]
 #[test]
 fn mpmc_blocking_rendezvous_notifies_pending_poller() {
     use std::task::{Context, Poll, Waker};
@@ -894,7 +898,7 @@ async fn interval_missed_ticks_retain_scheduled_deadlines() {
     switchy_async::time::sleep(period * 3).await;
 
     // Poll explicitly: missing catch-up must fail rather than hang the simulator.
-    let waker = futures::task::noop_waker();
+    let waker = std::task::Waker::noop().clone();
     let mut context = std::task::Context::from_waker(&waker);
     for index in 1..=3 {
         assert_eq!(
@@ -913,7 +917,7 @@ async fn interval_reset_discards_immediately_due_tick() {
     // A long period keeps this pending without relying on tight host timing.
     let mut interval = switchy_async::time::interval(Duration::from_hours(24));
     interval.reset();
-    let waker = futures::task::noop_waker();
+    let waker = std::task::Waker::noop().clone();
     let mut context = std::task::Context::from_waker(&waker);
     {
         let mut tick = Box::pin(interval.tick());
@@ -950,7 +954,7 @@ async fn timeout_drops_pending_work() {
         // The bare runtime does not advance simulated time: the harness owns steps.
         // Poll explicitly so a missing deadline transition fails instead of hanging.
         let mut timeout = Box::pin(timeout);
-        let waker = futures::task::noop_waker();
+        let waker = std::task::Waker::noop().clone();
         let mut context = Context::from_waker(&waker);
         assert!(timeout.as_mut().poll(&mut context).is_pending());
         let step = switchy_time::simulator::current_step();
@@ -988,7 +992,7 @@ async fn timeout_prefers_ready_work_when_deadline_is_also_elapsed() {
     let duration = Duration::from_millis(10);
     assert!(!duration.is_zero());
     let mut timeout = Box::pin(switchy_async::time::timeout(duration, work));
-    let waker = futures::task::noop_waker();
+    let waker = std::task::Waker::noop().clone();
     let mut context = std::task::Context::from_waker(&waker);
     assert!(timeout.as_mut().poll(&mut context).is_pending());
 
@@ -1155,7 +1159,7 @@ async fn timeout_blocked_sender_releases_payload_without_delivery() {
     #[cfg(feature = "simulator")]
     let result = {
         let mut timeout = Box::pin(timeout);
-        let waker = futures::task::noop_waker();
+        let waker = std::task::Waker::noop().clone();
         let mut context = std::task::Context::from_waker(&waker);
         assert!(timeout.as_mut().poll(&mut context).is_pending());
         // The harness owns clock advancement; the bare runtime does not.

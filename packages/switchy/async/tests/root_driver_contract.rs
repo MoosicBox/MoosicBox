@@ -68,7 +68,7 @@ async fn wake_contract() {
 async fn io_contract() {
     use switchy_async::io::{AsyncReadExt as _, AsyncWrite as _};
 
-    let (mut reader, mut writer) = tokio::io::duplex(1);
+    let (mut reader, mut writer) = switchy_async::io::duplex(1);
     let (start, registered) = mpsc::channel();
     let producer = thread::spawn(move || {
         registered.recv().unwrap();

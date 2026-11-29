@@ -975,7 +975,7 @@ mod test {
     use pretty_assertions::{assert_eq, assert_ne};
     use serial_test::serial;
     use switchy_async::{runtime, task};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use switchy_async::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
 

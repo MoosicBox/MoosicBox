@@ -23,12 +23,10 @@ switchy_simulation   = { workspace = true, optional = true }
 switchy_thread       = { workspace = true, optional = true }
 switchy_time         = { workspace = true, optional = true, features = ["std"] }
 
-log              = { workspace = true }
-pin-project-lite = { workspace = true }
-scoped-tls       = { workspace = true }
-thiserror        = { workspace = true }
+log       = { workspace = true }
+thiserror = { workspace = true }
 
-# Simulator
+# `FusedFuture` impls and the `futures` re-export, for the Tokio backend's users.
 futures = { workspace = true, optional = true }
 
 # Tokio
@@ -38,7 +36,24 @@ tokio-util = { workspace = true, optional = true }
 # Channels
 flume = { workspace = true, optional = true }
 
+# The native backend's poller (kqueue, epoll) and processes.
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true, features = ["std"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
+futures           = { workspace = true }
 pretty_assertions = { workspace = true }
 switchy_time      = { workspace = true, features = ["random", "simulator"] }
 test-log          = { workspace = true }
@@ -69,14 +84,15 @@ fail-on-warnings = [
 
 owned-driver = []
 
+# The `futures` crate's traits on the backends' futures, and its re-export.
+futures = ["dep:futures"]
+
 _any_backend = []
 simulator = [
     "_any_backend",
-    "dep:futures",
     "dep:switchy_random",
     "dep:switchy_simulation",
     "dep:switchy_time",
-    "dep:tokio",
     "macros",
     "switchy_async_macros?/simulator",
     "switchy_random?/simulator",
@@ -84,7 +100,10 @@ simulator = [
     "switchy_time?/simulator",
     "time",
 ]
-tokio = ["_any_backend", "dep:futures", "dep:tokio", "dep:tokio-util"]
+tokio = ["_any_backend", "dep:flume", "dep:tokio", "dep:tokio-util", "futures"]
+# switchy's own runtime: executor, kqueue/epoll/IOCP driver, timers, sockets, processes and
+# signals, with no Tokio. Takes precedence over `tokio` (the simulator over both).
+native = ["_any_backend", "dep:libc", "dep:windows-sys", "switchy_async_macros?/select"]
 # The simulator with switchy_thread's simulated threads: `spawn_blocking` runs on one, and an
 # executor with nothing to run lets them run (on the run's clock) until a waker wakes it.
 thread-simulator = [
@@ -94,13 +113,14 @@ thread-simulator = [
     "switchy_thread/simulator",
 ]
 
-fs              = ["tokio?/fs"]
+fs              = ["io", "tokio?/fs"]
 io              = ["tokio?/io-util"]
-macros          = ["dep:switchy_async_macros", "tokio", "tokio?/macros"]
-net             = ["tokio?/net"]
-process         = ["tokio?/process"]
+macros          = ["dep:switchy_async_macros", "tokio?/macros"]
+net             = ["io", "tokio?/net"]
+signal          = ["tokio?/signal"]
+process         = ["io", "tokio?/process"]
 rt-multi-thread = ["tokio?/rt-multi-thread"]
-sync            = ["dep:flume", "tokio?/sync"]
+sync            = ["tokio?/sync"]
 time            = ["dep:switchy_time", "switchy_time?/std", "tokio?/time"]
 # The simulator's `util` is its own; the Tokio backend's wraps tokio-util (see `tokio`).
 util            = []

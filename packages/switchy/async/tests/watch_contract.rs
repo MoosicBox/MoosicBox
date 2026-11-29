@@ -52,7 +52,7 @@ async fn cancelled_change_does_not_mark_update_seen() {
     let (sender, mut receiver) = watch::channel(false);
     {
         let mut changed = std::pin::pin!(receiver.changed());
-        let waker = futures::task::noop_waker();
+        let waker = std::task::Waker::noop().clone();
         let mut cx = Context::from_waker(&waker);
         assert!(changed.as_mut().poll(&mut cx).is_pending());
     }

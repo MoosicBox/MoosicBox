@@ -12,7 +12,7 @@ use std::{
 };
 
 use super::blocking::{Wait, block_on};
-use crate::simulator::faults;
+use crate::shared::faults;
 
 /// Oneshot error types.
 pub mod error {

@@ -3,8 +3,12 @@
 //! the native one (and, where it applies, the simulator).
 //!
 //! None of these tests sleeps for real to order events: each waits on the event it needs.
+//!
+//! The simulator keeps its own contracts (its runtime steps a simulated clock and runs tasks
+//! on simulated workers); these run against the real-time backends.
 
 #![cfg(all(
+    not(feature = "simulator"),
     feature = "_any_backend",
     feature = "macros",
     feature = "sync",

@@ -71,23 +71,23 @@ use std::{
     sync::{LazyLock, atomic::AtomicU64},
 };
 
-#[cfg(feature = "owned-driver")]
+#[cfg(any(feature = "owned-driver", test))]
 pub mod owned;
 
-#[cfg(feature = "_any_backend")]
+#[cfg(feature = "futures")]
 pub use futures;
 #[cfg(feature = "macros")]
 pub use switchy_async_macros::{inject_yields, inject_yields_mod};
 
-#[cfg(all(feature = "macros", feature = "simulator"))]
+#[cfg(all(feature = "macros", any(feature = "simulator", feature = "native")))]
 #[doc(hidden)]
 pub use switchy_async_macros::select_internal;
 
-#[cfg(all(feature = "macros", feature = "simulator"))]
+#[cfg(all(feature = "macros", any(feature = "simulator", feature = "native")))]
 #[doc(hidden)]
 pub use switchy_async_macros::join_internal;
 
-#[cfg(all(feature = "macros", feature = "simulator"))]
+#[cfg(all(feature = "macros", any(feature = "simulator", feature = "native")))]
 #[doc(hidden)]
 pub use switchy_async_macros::try_join_internal;
 
@@ -102,7 +102,11 @@ pub use switchy_async_macros::internal_test;
 #[cfg(all(feature = "macros", feature = "simulator"))]
 pub use switchy_async_macros::test;
 
-#[cfg(all(feature = "macros", feature = "tokio", not(feature = "simulator")))]
+#[cfg(all(
+    feature = "macros",
+    any(feature = "tokio", feature = "native"),
+    not(feature = "simulator")
+))]
 pub use switchy_async_macros::tokio_test_wrapper as test;
 
 // Main macro re-exports
@@ -117,11 +121,19 @@ pub use switchy_async_macros::internal_main;
 #[cfg(all(feature = "macros", feature = "simulator"))]
 pub use switchy_async_macros::main;
 
-#[cfg(all(feature = "macros", feature = "tokio", not(feature = "simulator")))]
+#[cfg(all(
+    feature = "macros",
+    any(feature = "tokio", feature = "native"),
+    not(feature = "simulator")
+))]
 pub use switchy_async_macros::tokio_main_wrapper as main;
 
 /// For tokio runtime - re-export tokio::select! as select_internal
-#[cfg(all(feature = "macros", feature = "tokio", not(feature = "simulator")))]
+#[cfg(all(
+    feature = "macros",
+    feature = "tokio",
+    not(any(feature = "simulator", feature = "native"))
+))]
 #[macro_export]
 #[doc(hidden)]
 macro_rules! select_internal {
@@ -131,7 +143,11 @@ macro_rules! select_internal {
 }
 
 /// For tokio runtime - re-export tokio::join! as join_internal
-#[cfg(all(feature = "macros", feature = "tokio", not(feature = "simulator")))]
+#[cfg(all(
+    feature = "macros",
+    feature = "tokio",
+    not(any(feature = "simulator", feature = "native"))
+))]
 #[macro_export]
 #[doc(hidden)]
 macro_rules! join_internal {
@@ -141,7 +157,11 @@ macro_rules! join_internal {
 }
 
 /// For tokio runtime - re-export tokio::try_join! as try_join_internal
-#[cfg(all(feature = "macros", feature = "tokio", not(feature = "simulator")))]
+#[cfg(all(
+    feature = "macros",
+    feature = "tokio",
+    not(any(feature = "simulator", feature = "native"))
+))]
 #[macro_export]
 #[doc(hidden)]
 macro_rules! try_join_internal {
@@ -151,11 +171,19 @@ macro_rules! try_join_internal {
 }
 
 /// For tokio runtime - re-export `tokio::test` as `test_internal`
-#[cfg(all(feature = "macros", feature = "tokio", not(feature = "simulator")))]
+#[cfg(all(
+    feature = "macros",
+    feature = "tokio",
+    not(any(feature = "simulator", feature = "native"))
+))]
 pub use crate::tokio::test as test_internal;
 
 /// For tokio runtime - re-export `tokio::main` as `main_internal`
-#[cfg(all(feature = "macros", feature = "tokio", not(feature = "simulator")))]
+#[cfg(all(
+    feature = "macros",
+    feature = "tokio",
+    not(any(feature = "simulator", feature = "native"))
+))]
 pub use crate::tokio::main as main_internal;
 
 /// Tokio runtime implementation.
@@ -184,6 +212,93 @@ pub mod __private {
 /// with controlled time advancement and reproducible behavior.
 #[cfg(feature = "simulator")]
 pub mod simulator;
+
+/// What the native and simulator backends share (I/O, sync primitives, cancellation).
+#[cfg(any(feature = "simulator", feature = "native"))]
+pub(crate) mod shared;
+
+/// The native backend: switchy's own executor, driver and I/O.
+#[cfg(all(feature = "native", not(feature = "simulator")))]
+pub mod native;
+
+/// The branch a non-biased `select!` polls first, among `branches`: under the simulator, drawn
+/// from the run's seeded generator (so which ready branch wins replays by seed); otherwise from a
+/// per-thread generator, as Tokio's.
+#[cfg(all(feature = "macros", any(feature = "simulator", feature = "native")))]
+#[doc(hidden)]
+#[must_use]
+pub fn __private_select_start(branches: usize) -> usize {
+    #[cfg(feature = "simulator")]
+    {
+        simulator::select_start(branches)
+    }
+    #[cfg(not(feature = "simulator"))]
+    {
+        use std::cell::Cell;
+        thread_local! {
+            static STATE: Cell<u64> = const { Cell::new(0x9E37_79B9_7F4A_7C15) };
+        }
+        if branches <= 1 {
+            return 0;
+        }
+        // xorshift64*: cheap, and only fairness depends on it.
+        let next = STATE.with(|state| {
+            let mut x = state.get();
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            state.set(x);
+            x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        });
+        usize::try_from(next % (branches as u64)).unwrap_or(0)
+    }
+}
+
+/// Waits on multiple concurrent futures, returning when the first one completes (as
+/// `tokio::select!`: `biased;`, `, if` preconditions, refutable patterns and `else`).
+#[cfg(all(feature = "macros", any(feature = "simulator", feature = "native")))]
+#[macro_export]
+macro_rules! select {
+    ($($tokens:tt)*) => {
+        $crate::select_internal! {
+            @path = $crate;
+            $($tokens)*
+        }
+    };
+}
+
+/// Waits for every future, returning all outputs.
+#[cfg(all(feature = "macros", any(feature = "simulator", feature = "native")))]
+#[macro_export]
+macro_rules! join {
+    ($($tokens:tt)*) => {
+        $crate::join_internal! {
+            @path = $crate;
+            $($tokens)*
+        }
+    };
+}
+
+/// Waits for every future, returning early with the first error.
+#[cfg(all(feature = "macros", any(feature = "simulator", feature = "native")))]
+#[macro_export]
+macro_rules! try_join {
+    ($($tokens:tt)*) => {
+        $crate::try_join_internal! {
+            @path = $crate;
+            $($tokens)*
+        }
+    };
+}
+
+/// Pins values on the stack, shadowing their names (as `tokio::pin!`).
+#[macro_export]
+macro_rules! pin {
+    ($($x:ident),* $(,)?) => { $(
+        #[allow(unused_mut)]
+        let mut $x = ::core::pin::pin!($x);
+    )* };
+}
 
 // Process-wide, so started elsewhere when perturbed (see `switchy_simulation::counter_start`).
 static THREAD_ID_COUNTER: LazyLock<AtomicU64> = LazyLock::new(|| {
@@ -261,6 +376,12 @@ pub struct Builder {
     /// Worker threads of a multi-thread runtime.
     #[cfg(feature = "rt-multi-thread")]
     pub worker_threads: Option<usize>,
+    /// The name of the runtime's threads (native backend).
+    pub thread_name: Option<String>,
+    /// The stack size of the runtime's worker threads (native backend).
+    pub thread_stack_size: Option<usize>,
+    /// Start with the clock paused (native backend, current-thread runtimes).
+    pub start_paused: bool,
 }
 
 impl Default for Builder {
@@ -279,7 +400,58 @@ impl Builder {
             flavor: RuntimeFlavor::CurrentThread,
             #[cfg(feature = "rt-multi-thread")]
             worker_threads: None,
+            thread_name: None,
+            thread_stack_size: None,
+            start_paused: false,
         }
+    }
+
+    /// A builder for a current-thread runtime (as `tokio::runtime::Builder`).
+    #[must_use]
+    pub const fn new_current_thread() -> Self {
+        Self::new()
+    }
+
+    /// A builder for a multi-thread runtime (as `tokio::runtime::Builder`).
+    #[cfg(feature = "rt-multi-thread")]
+    #[must_use]
+    pub const fn new_multi_thread() -> Self {
+        let mut builder = Self::new();
+        builder.flavor = RuntimeFlavor::MultiThread;
+        builder
+    }
+
+    /// Every driver is always enabled; kept for Tokio's builder API.
+    pub const fn enable_all(&mut self) -> &mut Self {
+        self
+    }
+
+    /// Every driver is always enabled; kept for Tokio's builder API.
+    pub const fn enable_io(&mut self) -> &mut Self {
+        self
+    }
+
+    /// Every driver is always enabled; kept for Tokio's builder API.
+    pub const fn enable_time(&mut self) -> &mut Self {
+        self
+    }
+
+    /// Names the runtime's threads.
+    pub fn thread_name(&mut self, name: impl Into<String>) -> &mut Self {
+        self.thread_name = Some(name.into());
+        self
+    }
+
+    /// Sets the stack size of the runtime's worker threads.
+    pub const fn thread_stack_size(&mut self, size: usize) -> &mut Self {
+        self.thread_stack_size = Some(size);
+        self
+    }
+
+    /// Starts the runtime with its clock paused (native backend, current-thread runtimes).
+    pub const fn start_paused(&mut self, paused: bool) -> &mut Self {
+        self.start_paused = paused;
+        self
     }
 
     /// How the runtime runs its tasks (a multi-thread runtime needs `rt-multi-thread`; the
@@ -318,6 +490,10 @@ macro_rules! impl_async {
 
         #[cfg(feature = "io")]
         pub use $module::io;
+        #[cfg(all(feature = "net", feature = "native", not(feature = "simulator")))]
+        pub use $module::net;
+        #[cfg(all(feature = "signal", feature = "native", not(feature = "simulator")))]
+        pub use $module::signal;
         #[cfg(feature = "process")]
         pub use $module::process;
         #[cfg(feature = "sync")]
@@ -327,13 +503,13 @@ macro_rules! impl_async {
         #[cfg(feature = "util")]
         pub use $module::util;
 
-        #[cfg(all(feature = "macros", not(feature = "simulator")))]
+        #[cfg(all(feature = "macros", not(any(feature = "simulator", feature = "native"))))]
         pub use $module::select;
 
-        #[cfg(all(feature = "macros", not(feature = "simulator")))]
+        #[cfg(all(feature = "macros", not(any(feature = "simulator", feature = "native"))))]
         pub use $module::join;
 
-        #[cfg(all(feature = "macros", not(feature = "simulator")))]
+        #[cfg(all(feature = "macros", not(any(feature = "simulator", feature = "native"))))]
         pub use $module::try_join;
 
         impl $module::runtime::Runtime {
@@ -370,7 +546,10 @@ macro_rules! impl_async {
 #[cfg(feature = "simulator")]
 impl_async!(simulator);
 
-#[cfg(all(not(feature = "simulator"), feature = "tokio"))]
+#[cfg(all(not(feature = "simulator"), feature = "native"))]
+impl_async!(native);
+
+#[cfg(all(not(feature = "simulator"), not(feature = "native"), feature = "tokio"))]
 impl_async!(tokio);
 
 // Note: test macro is defined above via macro_rules!
@@ -475,5 +654,115 @@ mod tests {
         // Test setting with None
         builder.max_blocking_threads(None);
         assert_eq!(builder.max_blocking_threads, None);
+    }
+}
+
+/// Bridges between Tokio's I/O traits and the selected backend's, for code that keeps Tokio
+/// I/O types (HTTP stacks) while switchy's own runtime drives everything else.
+///
+/// With the Tokio backend selected both sides are Tokio's and these simply forward.
+#[cfg(all(feature = "tokio", feature = "io"))]
+pub mod tokio_compat {
+    use std::{
+        io,
+        pin::Pin,
+        task::{Context, Poll},
+    };
+
+    #[cfg(any(feature = "simulator", feature = "native"))]
+    use std::task::ready;
+
+    /// Polls Tokio reader `reader` into the selected backend's `ReadBuf`.
+    ///
+    /// # Errors
+    ///
+    /// * The reader's I/O error
+    pub fn poll_read<R: ::tokio::io::AsyncRead + ?Sized>(
+        reader: Pin<&mut R>,
+        cx: &mut Context<'_>,
+        buf: &mut crate::io::ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        #[cfg(not(any(feature = "simulator", feature = "native")))]
+        {
+            reader.poll_read(cx, buf)
+        }
+        #[cfg(any(feature = "simulator", feature = "native"))]
+        {
+            let unfilled = buf.initialize_unfilled();
+            let mut tokio_buf = ::tokio::io::ReadBuf::new(unfilled);
+            ready!(reader.poll_read(cx, &mut tokio_buf))?;
+            let n = tokio_buf.filled().len();
+            buf.advance(n);
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// Polls the selected backend's reader `reader` into Tokio's `ReadBuf`.
+    ///
+    /// # Errors
+    ///
+    /// * The reader's I/O error
+    pub fn poll_read_into_tokio<R: crate::io::AsyncRead + ?Sized>(
+        reader: Pin<&mut R>,
+        cx: &mut Context<'_>,
+        buf: &mut ::tokio::io::ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        #[cfg(not(any(feature = "simulator", feature = "native")))]
+        {
+            reader.poll_read(cx, buf)
+        }
+        #[cfg(any(feature = "simulator", feature = "native"))]
+        {
+            let unfilled = buf.initialize_unfilled();
+            let mut owned = crate::io::ReadBuf::new(unfilled);
+            ready!(reader.poll_read(cx, &mut owned))?;
+            let n = owned.filled().len();
+            buf.advance(n);
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// An I/O object with both the selected backend's traits and Tokio's: wraps a value having
+    /// either set and forwards the other set to it.
+    #[derive(Debug)]
+    pub struct Compat<T>(pub T);
+
+    #[cfg(any(feature = "simulator", feature = "native"))]
+    mod bridge {
+        use std::{
+            io,
+            pin::Pin,
+            task::{Context, Poll},
+        };
+
+        use super::Compat;
+
+        impl<T: ::tokio::io::AsyncRead + Unpin> crate::io::AsyncRead for Compat<T> {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &mut crate::io::ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                super::poll_read(Pin::new(&mut self.get_mut().0), cx, buf)
+            }
+        }
+
+        impl<T: ::tokio::io::AsyncWrite + Unpin> crate::io::AsyncWrite for Compat<T> {
+            fn poll_write(
+                self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                ::tokio::io::AsyncWrite::poll_write(Pin::new(&mut self.get_mut().0), cx, buf)
+            }
+
+            fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+                ::tokio::io::AsyncWrite::poll_flush(Pin::new(&mut self.get_mut().0), cx)
+            }
+
+            fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+                ::tokio::io::AsyncWrite::poll_shutdown(Pin::new(&mut self.get_mut().0), cx)
+            }
+        }
     }
 }

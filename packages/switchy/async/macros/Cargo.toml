@@ -35,4 +35,7 @@ default = ["simulator"]
 
 fail-on-warnings = []
 
-simulator = []
+# `select!`, `join!` and `try_join!` with no runtime dependency (the native and simulator
+# backends).
+select    = []
+simulator = ["select"]

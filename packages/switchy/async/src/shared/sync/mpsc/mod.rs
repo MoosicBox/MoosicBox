@@ -4,7 +4,15 @@
 
 use std::task::{Context, Poll};
 
-use tokio::sync::mpsc;
+use super::chan as mpsc;
+
+/// Tokio's `mpsc` API: [`channel`] (bounded; its halves are [`BoundedSender`] and
+/// [`BoundedReceiver`]) and [`unbounded_channel`]. Unlike [`bounded`] and this module's
+/// [`Sender`] and [`Receiver`], they are no switch points of the simulator's faults.
+pub use super::chan::{
+    OwnedPermit, Permit, Receiver as BoundedReceiver, Sender as BoundedSender, UnboundedReceiver,
+    UnboundedSender, channel, error, unbounded_channel,
+};
 
 /// Capacity-limited async channels without blocking or implicit timer operations.
 pub mod bounded {
@@ -145,7 +153,7 @@ impl<T> Receiver<T> {
 
     /// Poll to receive a value (for async contexts).
     pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<T>> {
-        if crate::simulator::faults::spurious_pending_now(cx, || {
+        if crate::shared::faults::spurious_pending_now(cx, || {
             !self.inner.is_empty() || self.inner.is_closed()
         }) {
             return Poll::Pending;
@@ -160,7 +168,7 @@ impl<T> Receiver<T> {
     /// * Returns `RecvError::Disconnected` if all senders have been dropped
     pub async fn recv_async(&mut self) -> Result<T, RecvError> {
         let inner = &mut self.inner;
-        crate::simulator::faults::spurious_point(move || !inner.is_empty() || inner.is_closed())
+        crate::shared::faults::spurious_point(move || !inner.is_empty() || inner.is_closed())
             .await;
         self.inner.recv().await.ok_or(RecvError::Disconnected)
     }
@@ -297,7 +305,7 @@ pub fn unbounded<T>() -> (Sender<T>, Receiver<T>) {
 //     (Sender { inner: tx }, Receiver { inner: rx })
 // }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "simulator"))]
 mod tests {
     use super::*;
 

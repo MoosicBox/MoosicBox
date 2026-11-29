@@ -35,7 +35,7 @@ fn timed_send_expires_only_after_simulated_clock_advances() {
     let period = std::time::Duration::from_millis(switchy_time::simulator::step_multiplier());
     {
         let mut send = std::pin::pin!(sender.send_timeout(2, period));
-        let waker = futures::task::noop_waker();
+        let waker = std::task::Waker::noop().clone();
         let mut cx = Context::from_waker(&waker);
         assert!(send.as_mut().poll(&mut cx).is_pending());
         assert!(send.as_mut().poll(&mut cx).is_pending());
@@ -60,7 +60,7 @@ async fn full_channel_backpressures_and_cancelled_send_is_not_delivered() {
     ));
     {
         let mut pending = std::pin::pin!(sender.send(3));
-        let waker = futures::task::noop_waker();
+        let waker = std::task::Waker::noop().clone();
         let mut cx = Context::from_waker(&waker);
         assert!(pending.as_mut().poll(&mut cx).is_pending());
     }

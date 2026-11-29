@@ -8,8 +8,6 @@ pub mod futures;
 mod join_set;
 pub mod runtime;
 pub mod task;
-#[cfg(any(feature = "sync", feature = "util"))]
-mod waiters;
 #[cfg(feature = "thread-simulator")]
 mod workers;
 mod yields;
@@ -33,101 +31,17 @@ pub fn select_start(branches: usize) -> usize {
 }
 
 #[cfg(feature = "io")]
-pub mod io;
+pub use crate::shared::io;
 #[cfg(feature = "process")]
 pub mod process;
 #[cfg(feature = "sync")]
-pub mod sync;
+pub use crate::shared::sync;
 #[cfg(feature = "time")]
 pub mod time;
 #[cfg(feature = "util")]
-pub mod util;
+pub use crate::shared::util;
 
-/// Waits on multiple concurrent futures, returning when the first one completes.
-///
-/// This macro is similar to `tokio::select!`, allowing you to wait on multiple
-/// async operations simultaneously and react to whichever one completes first.
-///
-/// # Examples
-///
-/// ```ignore
-/// use switchy_async::select;
-///
-/// select! {
-///     result = future1 => {
-///         // Handle result from future1
-///     },
-///     result = future2 => {
-///         // Handle result from future2
-///     },
-/// }
-/// ```
-#[cfg(feature = "macros")]
-#[macro_export]
-macro_rules! select {
-    ($($tokens:tt)*) => {
-        $crate::select_internal! {
-            @path = $crate;
-            $($tokens)*
-        }
-    };
-}
 
-#[cfg(feature = "macros")]
-pub use select;
-
-/// Waits for multiple futures to complete, returning all results.
-///
-/// This macro runs multiple futures concurrently and waits for all of them to complete.
-/// All futures must complete successfully.
-///
-/// # Examples
-///
-/// ```ignore
-/// use switchy_async::join;
-///
-/// let (result1, result2) = join!(future1, future2);
-/// ```
-#[cfg(feature = "macros")]
-#[macro_export]
-macro_rules! join {
-    ($($tokens:tt)*) => {
-        $crate::join_internal! {
-            @path = $crate;
-            $($tokens)*
-        }
-    };
-}
-
-#[cfg(feature = "macros")]
-pub use join;
-
-/// Waits for multiple futures to complete, returning early if any future returns an error.
-///
-/// This macro runs multiple futures concurrently. If all futures complete successfully,
-/// it returns all results. If any future returns an error, it short-circuits and returns
-/// that error immediately.
-///
-/// # Examples
-///
-/// ```ignore
-/// use switchy_async::try_join;
-///
-/// let (result1, result2) = try_join!(future1, future2)?;
-/// ```
-#[cfg(feature = "macros")]
-#[macro_export]
-macro_rules! try_join {
-    ($($tokens:tt)*) => {
-        $crate::try_join_internal! {
-            @path = $crate;
-            $($tokens)*
-        }
-    };
-}
-
-#[cfg(feature = "macros")]
-pub use try_join;
 
 #[cfg(feature = "macros")]
 #[cfg(test)]
@@ -188,6 +102,7 @@ mod test {
         });
     }
 
+    #[cfg(feature = "futures")]
     #[cfg(feature = "time")]
     #[test_log::test]
     fn can_select_with_stream_like_future() {
@@ -217,6 +132,7 @@ mod test {
         }
     }
 
+    #[cfg(feature = "futures")]
     #[cfg(feature = "time")]
     #[test_log::test]
     fn can_select_with_complex_patterns() {
@@ -252,6 +168,7 @@ mod test {
         }
     }
 
+    #[cfg(feature = "futures")]
     #[cfg(feature = "time")]
     #[test_log::test]
     fn can_select_with_while_let_pattern() {
@@ -478,7 +395,7 @@ mod test {
                     () = third => 2,
                 }
             });
-            let waker = futures::task::noop_waker();
+            let waker = std::task::Waker::noop().clone();
             let mut cx = Context::from_waker(&waker);
             assert!(selected.as_mut().poll(&mut cx).is_pending());
             let _ = switchy_time::simulator::next_step();

@@ -1,4 +1,4 @@
-//! Utility types for the simulator runtime.
+//! Utility types of the native and simulator backends.
 //!
 //! [`CancellationToken`] mirrors `tokio_util::sync::CancellationToken`: a token, its clones and
 //! its child tokens (cancelled with it, but not cancelling it) in a tree. Tasks waiting for a
@@ -13,8 +13,6 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     task::{Context, Poll},
 };
-
-use futures::future::FusedFuture;
 
 use super::{
     faults,
@@ -239,7 +237,8 @@ impl Future for WaitForCancellationFuture<'_> {
     }
 }
 
-impl FusedFuture for WaitForCancellationFuture<'_> {
+#[cfg(feature = "futures")]
+impl futures::future::FusedFuture for WaitForCancellationFuture<'_> {
     fn is_terminated(&self) -> bool {
         self.wait.done
     }
@@ -273,7 +272,8 @@ impl Future for WaitForCancellationFutureOwned {
     }
 }
 
-impl FusedFuture for WaitForCancellationFutureOwned {
+#[cfg(feature = "futures")]
+impl futures::future::FusedFuture for WaitForCancellationFutureOwned {
     fn is_terminated(&self) -> bool {
         self.wait.done
     }
@@ -285,25 +285,25 @@ impl Drop for WaitForCancellationFutureOwned {
     }
 }
 
-pin_project_lite::pin_project! {
-    /// Polls the future first, then the cancellation (see
-    /// [`CancellationToken::run_until_cancelled`]).
-    struct RunUntilCancelled<'a, F> {
-        cancellation: WaitForCancellationFuture<'a>,
-        #[pin]
-        future: F,
-    }
+/// Polls the future first, then the cancellation (see
+/// [`CancellationToken::run_until_cancelled`]).
+struct RunUntilCancelled<'a, F> {
+    cancellation: WaitForCancellationFuture<'a>,
+    future: F,
 }
 
 impl<F: Future> Future for RunUntilCancelled<'_, F> {
     type Output = Option<F::Output>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        if let Poll::Ready(output) = this.future.poll(cx) {
+        // SAFETY: `future` is structurally pinned (never moved out; `RunUntilCancelled` has no
+        // `Drop`); `cancellation` is `Unpin`.
+        let this = unsafe { self.get_unchecked_mut() };
+        // SAFETY: see above.
+        if let Poll::Ready(output) = unsafe { Pin::new_unchecked(&mut this.future) }.poll(cx) {
             return Poll::Ready(Some(output));
         }
-        if Pin::new(this.cancellation).poll(cx).is_ready() {
+        if Pin::new(&mut this.cancellation).poll(cx).is_ready() {
             return Poll::Ready(None);
         }
         Poll::Pending

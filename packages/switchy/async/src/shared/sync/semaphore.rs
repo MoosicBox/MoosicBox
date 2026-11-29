@@ -17,7 +17,7 @@ use std::{
 };
 
 use super::blocking::{Wait, block_on};
-use crate::simulator::{faults, waiters::wake};
+use crate::shared::{faults, waiters::wake};
 
 /// Error returned from [`Semaphore::acquire`] and the other acquiring methods when the
 /// semaphore is closed.

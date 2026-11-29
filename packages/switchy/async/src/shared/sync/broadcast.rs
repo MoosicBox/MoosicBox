@@ -19,7 +19,7 @@ use super::{
     Notify,
     blocking::{Wait, block_on},
 };
-use crate::simulator::{
+use crate::shared::{
     faults,
     waiters::{Waiters, wake},
 };

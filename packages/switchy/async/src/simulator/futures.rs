@@ -14,25 +14,17 @@ use std::{
 #[cfg(test)]
 use switchy_time::instant_now;
 
-use futures::future::FusedFuture;
-use pin_project_lite::pin_project;
 
-pin_project! {
-    /// A future that completes after a specified duration.
-    ///
-    /// This is the simulator's implementation of a sleep future. Time advancement
-    /// is controlled by the simulator runtime.
-    #[derive(Debug, Copy, Clone)]
-    pub struct Sleep {
-        #[pin]
-        now: switchy_time::Instant,
-        #[pin]
-        duration: Duration,
-        #[pin]
-        polled: bool,
-        #[pin]
-        completed: bool,
-    }
+/// A future that completes after a specified duration.
+///
+/// This is the simulator's implementation of a sleep future. Time advancement
+/// is controlled by the simulator runtime.
+#[derive(Debug, Copy, Clone)]
+pub struct Sleep {
+    now: switchy_time::Instant,
+    duration: Duration,
+    polled: bool,
+    completed: bool,
 }
 
 impl Sleep {
@@ -52,8 +44,8 @@ impl Future for Sleep {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
-        let mut this = self.project();
-        if *this.completed {
+        let this = self.get_mut();
+        if this.completed {
             return Poll::Ready(());
         }
         log::trace!(
@@ -64,7 +56,7 @@ impl Future for Sleep {
             this.completed,
         );
 
-        let polled = *this.polled;
+        let polled = this.polled;
 
         if polled {
             let duration = this.now.elapsed();
@@ -73,17 +65,17 @@ impl Future for Sleep {
                 duration.as_millis(),
                 this.duration.as_millis(),
             );
-            if duration >= *this.duration {
+            if duration >= this.duration {
                 if super::faults::spurious_pending_now(cx, || true) {
                     return Poll::Pending;
                 }
-                *this.completed.as_mut() = true;
+                this.completed = true;
                 return Poll::Ready(());
             }
         }
 
         if !polled {
-            *this.polled.as_mut() = true;
+            this.polled = true;
         }
 
         cx.waker().wake_by_ref();
@@ -92,26 +84,30 @@ impl Future for Sleep {
     }
 }
 
-impl FusedFuture for Sleep {
+impl Sleep {
+    /// Whether the sleep has completed.
+    #[must_use]
+    pub const fn is_terminated(&self) -> bool {
+        self.completed
+    }
+}
+
+#[cfg(feature = "futures")]
+impl futures::future::FusedFuture for Sleep {
     fn is_terminated(&self) -> bool {
         self.completed
     }
 }
 
-pin_project! {
-    /// A future that completes at a specific instant in time.
-    ///
-    /// This future resolves when the simulator time reaches or exceeds the target instant.
-    #[allow(clippy::struct_field_names)]
-    #[derive(Debug, Copy, Clone)]
-    pub struct Instant {
-        #[pin]
-        instant: std::time::Instant,
-        #[pin]
-        polled: bool,
-        #[pin]
-        completed: bool,
-    }
+/// A future that completes at a specific instant in time.
+///
+/// This future resolves when the simulator time reaches or exceeds the target instant.
+#[allow(clippy::struct_field_names)]
+#[derive(Debug, Copy, Clone)]
+pub struct Instant {
+    instant: std::time::Instant,
+    polled: bool,
+    completed: bool,
 }
 
 impl Instant {
@@ -130,7 +126,7 @@ impl Future for Instant {
     type Output = std::time::Instant;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
-        let mut this = self.project();
+        let this = self.get_mut();
         log::trace!(
             "Polling Instant: instant={:?} polled={} completed={}",
             this.instant,
@@ -138,22 +134,22 @@ impl Future for Instant {
             this.completed,
         );
 
-        let polled = *this.polled;
+        let polled = this.polled;
 
         if polled {
             let now = switchy_time::instant_now();
             log::trace!("Instant polled: now={:?} instant={:?}", now, this.instant);
-            if now >= *this.instant {
+            if now >= this.instant {
                 if super::faults::spurious_pending_now(cx, || true) {
                     return Poll::Pending;
                 }
-                *this.completed.as_mut() = true;
+                this.completed = true;
                 return Poll::Ready(now);
             }
         }
 
         if !polled {
-            *this.polled.as_mut() = true;
+            this.polled = true;
         }
 
         cx.waker().wake_by_ref();
@@ -162,7 +158,16 @@ impl Future for Instant {
     }
 }
 
-impl FusedFuture for Instant {
+impl Instant {
+    /// Whether the instant has been reached.
+    #[must_use]
+    pub const fn is_terminated(&self) -> bool {
+        self.completed
+    }
+}
+
+#[cfg(feature = "futures")]
+impl futures::future::FusedFuture for Instant {
     fn is_terminated(&self) -> bool {
         self.completed
     }
@@ -297,19 +302,15 @@ impl fmt::Display for Elapsed {
 
 impl std::error::Error for Elapsed {}
 
-pin_project! {
-    /// A future that wraps another future with a timeout.
-    ///
-    /// If the inner future doesn't complete within the specified duration,
-    /// the timeout future returns an `Elapsed` error.
-    #[derive(Debug)]
-    pub struct Timeout<F> {
-        #[pin]
-        future: F,
-        #[pin]
-        sleep: Sleep,
-        completed: bool,
-    }
+/// A future that wraps another future with a timeout.
+///
+/// If the inner future doesn't complete within the specified duration,
+/// the timeout future returns an `Elapsed` error.
+#[derive(Debug)]
+pub struct Timeout<F> {
+    future: F,
+    sleep: Sleep,
+    completed: bool,
 }
 
 impl<F> Timeout<F> {
@@ -339,20 +340,24 @@ where
     type Output = Result<F::Output, Elapsed>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
-        let this = self.project();
-        if *this.completed {
+        // SAFETY: `future` is structurally pinned: never moved out while pinned (only by
+        // `into_inner`, which takes `self` by value), and `Timeout` has no `Drop`. The other
+        // fields are `Unpin` and never pinned.
+        let this = unsafe { self.get_unchecked_mut() };
+        if this.completed {
             return Poll::Pending;
         }
 
         // First check if the inner future is ready
-        if let Poll::Ready(output) = this.future.poll(cx) {
-            *this.completed = true;
+        // SAFETY: see above.
+        if let Poll::Ready(output) = unsafe { Pin::new_unchecked(&mut this.future) }.poll(cx) {
+            this.completed = true;
             return Poll::Ready(Ok(output));
         }
 
         // Then check if the timeout has elapsed
-        if this.sleep.poll(cx) == Poll::Ready(()) {
-            *this.completed = true;
+        if Pin::new(&mut this.sleep).poll(cx) == Poll::Ready(()) {
+            this.completed = true;
             return Poll::Ready(Err(Elapsed));
         }
 
@@ -360,7 +365,16 @@ where
     }
 }
 
-impl<F> FusedFuture for Timeout<F>
+impl<F> Timeout<F> {
+    /// Whether the timeout has completed (either way).
+    #[must_use]
+    pub const fn is_terminated(&self) -> bool {
+        self.completed
+    }
+}
+
+#[cfg(feature = "futures")]
+impl<F> futures::future::FusedFuture for Timeout<F>
 where
     F: Future,
 {
@@ -385,7 +399,7 @@ mod tests {
             Poll::Ready(7)
         });
         let mut timeout = Box::pin(Timeout::new(Duration::ZERO, inner));
-        let waker = futures::task::noop_waker();
+        let waker = std::task::Waker::noop().clone();
         let mut context = Context::from_waker(&waker);
         assert!(!timeout.is_terminated());
         assert_eq!(timeout.as_mut().poll(&mut context), Poll::Ready(Ok(7)));
@@ -413,7 +427,7 @@ mod tests {
             }
         });
         let mut timeout = Box::pin(Timeout::new(Duration::ZERO, inner));
-        let waker = futures::task::noop_waker();
+        let waker = std::task::Waker::noop().clone();
         let mut context = Context::from_waker(&waker);
         // Sleep deliberately yields once before checking elapsed time.
         assert!(timeout.as_mut().poll(&mut context).is_pending());
@@ -437,7 +451,7 @@ mod tests {
         // Isolate thread-local clock/RNG changes from the test worker.
         std::thread::spawn(|| {
             let mut sleep = Box::pin(Sleep::new(Duration::from_millis(1)));
-            let waker = futures::task::noop_waker();
+            let waker = std::task::Waker::noop().clone();
             let mut context = Context::from_waker(&waker);
             assert!(sleep.as_mut().poll(&mut context).is_pending());
             for _ in 0..8 {
@@ -457,7 +471,7 @@ mod tests {
         std::thread::spawn(|| {
             let mut interval = Interval::new(Duration::from_millis(1));
             interval.reset();
-            let waker = futures::task::noop_waker();
+            let waker = std::task::Waker::noop().clone();
             let mut context = Context::from_waker(&waker);
             assert!(interval.poll_tick(&mut context).is_pending());
             for _ in 0..8 {
@@ -480,7 +494,7 @@ mod tests {
             assert!(!period.is_zero());
             let mut interval = Interval::new(period);
             interval.reset();
-            let waker = futures::task::noop_waker();
+            let waker = std::task::Waker::noop().clone();
             let mut context = Context::from_waker(&waker);
             {
                 let mut tick = Box::pin(interval.tick());
@@ -503,7 +517,7 @@ mod tests {
     fn instant_completes_at_exact_deadline() {
         let deadline = switchy_time::instant_now();
         let mut timer = Box::pin(Instant::new(deadline));
-        let waker = futures::task::noop_waker();
+        let waker = std::task::Waker::noop().clone();
         let mut context = Context::from_waker(&waker);
         assert!(timer.as_mut().poll(&mut context).is_pending());
         assert_eq!(timer.as_mut().poll(&mut context), Poll::Ready(deadline));
@@ -540,7 +554,7 @@ mod tests {
             use std::task::{Context, Poll};
 
             let mut interval = Interval::new(Duration::from_millis(1));
-            let waker = futures::task::noop_waker();
+            let waker = std::task::Waker::noop().clone();
             let mut cx = Context::from_waker(&waker);
 
             interval.reset();
@@ -569,7 +583,7 @@ mod tests {
 
         let inner = timeout.into_inner();
         // The future should still be the same
-        let result = futures::executor::block_on(inner);
+        let result = crate::owned::block_on(inner);
         assert_eq!(result, 42);
     }
 
@@ -603,6 +617,7 @@ mod tests {
         assert!(diff < Duration::from_millis(10));
     }
 
+    #[cfg(feature = "futures")]
     #[test_log::test]
     fn timeout_fused_future_not_terminated_initially() {
         {
@@ -618,6 +633,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "futures")]
     #[test_log::test]
     fn timeout_remains_pending_with_already_terminated_inner() {
         {
@@ -633,6 +649,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "futures")]
     #[test_log::test]
     fn timeout_fused_future_terminated_when_sleep_terminates() {
         {
@@ -644,7 +661,7 @@ mod tests {
             let timeout = Timeout::new(Duration::ZERO, never_ready);
 
             // Poll until the sleep completes
-            let waker = futures::task::noop_waker();
+            let waker = std::task::Waker::noop().clone();
             let mut cx = Context::from_waker(&waker);
             let mut pinned_timeout = std::pin::pin!(timeout);
 
@@ -664,7 +681,7 @@ mod tests {
         let period = Duration::from_millis(1);
         let mut interval = Interval::new(period);
         let now = switchy_time::instant_now();
-        let waker = futures::task::noop_waker();
+        let waker = std::task::Waker::noop().clone();
         let mut cx = Context::from_waker(&waker);
         assert_eq!(interval.poll_tick(&mut cx), Poll::Ready(now));
         assert!(interval.poll_tick(&mut cx).is_pending());
@@ -686,7 +703,7 @@ mod tests {
     fn missed_tick_policies_preserve_phase_or_delay_as_requested() {
         let period = Duration::from_millis(10);
         let now = switchy_time::instant_now();
-        let waker = futures::task::noop_waker();
+        let waker = std::task::Waker::noop().clone();
         let mut cx = Context::from_waker(&waker);
         for (behavior, next_offset) in [
             (MissedTickBehavior::Burst, -15_i64),
@@ -721,7 +738,7 @@ mod tests {
     #[test_log::test]
     fn completed_sleep_stays_terminal_after_clock_reset() {
         let mut sleep = std::pin::pin!(Sleep::new(Duration::ZERO));
-        let waker = futures::task::noop_waker();
+        let waker = std::task::Waker::noop().clone();
         let mut cx = Context::from_waker(&waker);
         assert!(sleep.as_mut().poll(&mut cx).is_pending());
         assert!(sleep.as_mut().poll(&mut cx).is_ready());
@@ -733,7 +750,7 @@ mod tests {
     #[test_log::test]
     fn sleep_rejects_a_reset_clock() {
         let mut sleep = std::pin::pin!(Sleep::new(Duration::from_secs(1)));
-        let waker = futures::task::noop_waker();
+        let waker = std::task::Waker::noop().clone();
         let mut cx = Context::from_waker(&waker);
         assert!(sleep.as_mut().poll(&mut cx).is_pending());
         switchy_time::simulator::reset_step();
@@ -751,7 +768,7 @@ mod tests {
             use std::task::{Context, Poll};
 
             let mut sleep = Sleep::new(Duration::from_millis(1));
-            let waker = futures::task::noop_waker();
+            let waker = std::task::Waker::noop().clone();
             let mut cx = Context::from_waker(&waker);
             let mut pinned_sleep = std::pin::Pin::new(&mut sleep);
 
@@ -760,9 +777,9 @@ mod tests {
 
             // Simulate time passing by manipulating the now field
             {
-                let mut projected = pinned_sleep.as_mut().project();
-                *projected.polled = true;
-                *projected.now = switchy_time::Instant::now()
+                let projected = pinned_sleep.as_mut().get_mut();
+                projected.polled = true;
+                projected.now = switchy_time::Instant::now()
                     .checked_sub(Duration::from_millis(2))
                     .unwrap();
             }
@@ -786,7 +803,7 @@ mod tests {
                 .checked_sub(Duration::from_millis(100))
                 .unwrap();
             let mut instant = Instant::new(past_instant);
-            let waker = futures::task::noop_waker();
+            let waker = std::task::Waker::noop().clone();
             let mut cx = Context::from_waker(&waker);
             let mut pinned_instant = std::pin::Pin::new(&mut instant);
 

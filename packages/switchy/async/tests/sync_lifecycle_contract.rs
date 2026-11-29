@@ -13,7 +13,7 @@ async fn cancelled_mutex_waiter_does_not_block_next_waiter() {
     let guard = mutex.lock().await;
     let mut first = Box::pin(mutex.lock());
     let mut next = Box::pin(mutex.lock());
-    let waker = futures::task::noop_waker();
+    let waker = std::task::Waker::noop().clone();
     let mut cx = Context::from_waker(&waker);
     assert!(first.as_mut().poll(&mut cx).is_pending());
     assert!(next.as_mut().poll(&mut cx).is_pending());
@@ -42,7 +42,7 @@ async fn oneshot_close_preserves_sent_value_and_rejects_later_send() {
 async fn dropping_sender_wakes_pending_receiver_with_error() {
     let (sender, receiver) = oneshot::channel::<()>();
     let mut receiver = std::pin::pin!(receiver);
-    let waker = futures::task::noop_waker();
+    let waker = std::task::Waker::noop().clone();
     let mut cx = Context::from_waker(&waker);
     assert!(receiver.as_mut().poll(&mut cx).is_pending());
     drop(sender);

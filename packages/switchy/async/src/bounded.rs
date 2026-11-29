@@ -1,6 +1,6 @@
 //! Capacity-limited async channels without implicit blocking or runtime timers.
 //!
-//! The queue delegates to executor-independent Tokio synchronization. Scheduling
+//! The queue is the selected backend's own bounded channel (Tokio's, or switchy's). Scheduling
 //! belongs to the selected executor. No raw sender/receiver conversions or Deref
 //! implementation are exposed, including through reserved permits.
 //!
@@ -13,19 +13,25 @@
 //! Timed sends use the selected Switchy timer rather than Tokio's timer.
 use std::task::{Context, Poll};
 
+#[cfg(all(feature = "tokio", not(any(feature = "simulator", feature = "native"))))]
+use tokio::sync::mpsc as backend;
+
+#[cfg(any(feature = "simulator", feature = "native"))]
+use crate::shared::sync::chan as backend;
+
 /// Errors from bounded channel operations.
-pub use tokio::sync::mpsc::error;
+pub use backend::error;
 
 /// Sending half of a bounded async channel.
 #[derive(Debug)]
-pub struct Sender<T>(tokio::sync::mpsc::Sender<T>);
+pub struct Sender<T>(backend::Sender<T>);
 /// Unique receiving half of a bounded async channel.
 #[derive(Debug)]
-pub struct Receiver<T>(tokio::sync::mpsc::Receiver<T>);
+pub struct Receiver<T>(backend::Receiver<T>);
 /// Borrowed reservation of one channel slot.
-pub struct Permit<'a, T>(tokio::sync::mpsc::Permit<'a, T>);
+pub struct Permit<'a, T>(backend::Permit<'a, T>);
 /// Owned reservation of one channel slot.
-pub struct OwnedPermit<T>(tokio::sync::mpsc::OwnedPermit<T>);
+pub struct OwnedPermit<T>(backend::OwnedPermit<T>);
 
 /// Creates a bounded channel.
 ///
@@ -33,7 +39,7 @@ pub struct OwnedPermit<T>(tokio::sync::mpsc::OwnedPermit<T>);
 /// * If capacity is zero or exceeds the backend semaphore limit.
 #[must_use]
 pub fn channel<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
-    let (sender, receiver) = tokio::sync::mpsc::channel(capacity);
+    let (sender, receiver) = backend::channel(capacity);
     (Sender(sender), Receiver(receiver))
 }
 
@@ -48,7 +54,7 @@ impl<T> Sender<T> {
     /// simulator's `faults`).
     #[cfg(feature = "simulator")]
     fn spurious_point(&self) -> impl std::future::Future<Output = ()> + '_ {
-        crate::simulator::faults::spurious_point(|| self.0.capacity() > 0 || self.0.is_closed())
+        crate::shared::faults::spurious_point(|| self.0.capacity() > 0 || self.0.is_closed())
     }
 
     /// Sends a value, waiting for capacity.
@@ -119,7 +125,7 @@ impl<T> Sender<T> {
     /// Waits until the receiver closes.
     pub async fn closed(&self) {
         #[cfg(feature = "simulator")]
-        crate::simulator::faults::spurious_point(|| self.0.is_closed()).await;
+        crate::shared::faults::spurious_point(|| self.0.is_closed()).await;
         self.0.closed().await;
     }
 }
@@ -130,7 +136,7 @@ impl<T> Receiver<T> {
         #[cfg(feature = "simulator")]
         {
             let receiver = &mut self.0;
-            crate::simulator::faults::spurious_point(move || {
+            crate::shared::faults::spurious_point(move || {
                 !receiver.is_empty() || receiver.is_closed()
             })
             .await;
@@ -140,7 +146,7 @@ impl<T> Receiver<T> {
     /// Polls for the next value without consuming it on Pending.
     pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<T>> {
         #[cfg(feature = "simulator")]
-        if crate::simulator::faults::spurious_pending_now(cx, || {
+        if crate::shared::faults::spurious_pending_now(cx, || {
             !self.0.is_empty() || self.0.is_closed()
         }) {
             return Poll::Pending;

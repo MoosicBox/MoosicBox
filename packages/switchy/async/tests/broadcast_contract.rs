@@ -37,7 +37,7 @@ async fn cancelled_receive_does_not_consume_next_message() {
     let (sender, mut receiver) = broadcast::channel(2);
     {
         let mut pending = std::pin::pin!(receiver.recv());
-        let waker = futures::task::noop_waker();
+        let waker = std::task::Waker::noop().clone();
         let mut cx = Context::from_waker(&waker);
         assert!(pending.as_mut().poll(&mut cx).is_pending());
     }

@@ -48,7 +48,7 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 use syn::{Item, ItemMod, parse_macro_input};
 
-#[cfg(feature = "simulator")]
+#[cfg(feature = "select")]
 mod simulator;
 mod yields;
 
@@ -182,6 +182,7 @@ impl syn::parse::Parse for TestArgs {
 struct RuntimeOptions {
     multi_thread: bool,
     worker_threads: Option<usize>,
+    start_paused: bool,
 }
 
 impl syn::parse::Parse for RuntimeOptions {
@@ -211,12 +212,17 @@ impl syn::parse::Parse for RuntimeOptions {
                     let threads: syn::LitInt = input.parse()?;
                     options.worker_threads = Some(threads.base10_parse()?);
                 }
+                "start_paused" => {
+                    let _: syn::Token![=] = input.parse()?;
+                    let value: syn::LitBool = input.parse()?;
+                    options.start_paused = value.value;
+                }
                 "real_time" | "real_fs" | "no_simulator" => {}
                 _ => {
                     return Err(syn::Error::new_spanned(
                         &ident,
                         format!(
-                            "unknown test attribute '{ident}': expected flavor, worker_threads, real_time, real_fs or no_simulator"
+                            "unknown test attribute '{ident}': expected flavor, worker_threads, start_paused, real_time, real_fs or no_simulator"
                         ),
                     ));
                 }
@@ -316,7 +322,7 @@ fn build_test_tokens(
 ///
 /// * Expands to `compile_error!` when the input tokens are not valid
 ///   `@path = ...;` prefixed `select!` syntax.
-#[cfg(feature = "simulator")]
+#[cfg(feature = "select")]
 #[proc_macro]
 pub fn select_internal(input: TokenStream) -> TokenStream {
     simulator::select_internal(input)
@@ -345,7 +351,7 @@ pub fn select_internal(input: TokenStream) -> TokenStream {
 ///
 /// * Expands to `compile_error!` when the input tokens are not valid
 ///   `@path = ...;` prefixed `join!` syntax.
-#[cfg(feature = "simulator")]
+#[cfg(feature = "select")]
 #[proc_macro]
 pub fn join_internal(input: TokenStream) -> TokenStream {
     simulator::join_internal(input)
@@ -377,7 +383,7 @@ pub fn join_internal(input: TokenStream) -> TokenStream {
 ///
 /// * Expands to `compile_error!` when the input tokens are not valid
 ///   `@path = ...;` prefixed `try_join!` syntax.
-#[cfg(feature = "simulator")]
+#[cfg(feature = "select")]
 #[proc_macro]
 pub fn try_join_internal(input: TokenStream) -> TokenStream {
     simulator::try_join_internal(input)
@@ -858,6 +864,9 @@ pub fn tokio_test_wrapper(args: TokenStream, item: TokenStream) -> TokenStream {
     let workers = runtime_options
         .worker_threads
         .map(|threads| quote! { builder.worker_threads(#threads); });
+    let paused = runtime_options
+        .start_paused
+        .then(|| quote! { builder.start_paused(true); });
 
     let result = quote! {
         #(#filtered_attrs)*
@@ -867,6 +876,7 @@ pub fn tokio_test_wrapper(args: TokenStream, item: TokenStream) -> TokenStream {
                 let mut builder = #runtime_path::Builder::new();
                 #flavor
                 #workers
+                #paused
                 builder.build()
             }
             .expect("Failed to build runtime");

@@ -12,7 +12,7 @@ use std::time::Duration;
 use switchy_time::instant_now;
 
 // Re-export flume error types for compatibility
-pub use flume::{RecvError, RecvTimeoutError, SendError, TryRecvError, TrySendError};
+pub use super::errors::{RecvError, RecvTimeoutError, SendError, TryRecvError, TrySendError};
 
 /// Shared reference counting between senders and receivers.
 ///
@@ -127,7 +127,14 @@ impl<T> Receiver<T> {
     /// * Returns `RecvError::Disconnected` if all senders have been dropped
     pub fn recv(&self) -> Result<T, RecvError> {
         log::trace!("Channel recv() called");
+        // Outside the simulator, block the thread until a waker fires instead of spinning.
+        #[cfg(not(feature = "simulator"))]
+        {
+            super::super::blocking::block_on(super::super::blocking::Wait::Recv, self.recv_async())
+        }
+        #[cfg(feature = "simulator")]
         let mut iteration = 0;
+        #[cfg(feature = "simulator")]
         loop {
             // Try to get data without blocking
             match self.try_recv() {
@@ -210,7 +217,7 @@ impl<T> Receiver<T> {
     ///
     /// * If the internal `Mutex` is poisoned
     pub fn poll_recv(&self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<T>> {
-        if crate::simulator::faults::spurious_pending_now(cx, || {
+        if crate::shared::faults::spurious_pending_now(cx, || {
             !self.inner.lock().unwrap().is_empty() || self.is_disconnected()
         }) {
             return std::task::Poll::Pending;
@@ -434,7 +441,7 @@ impl<T> Sender<T> {
         };
         let mut value = Some(value);
         std::future::poll_fn(|cx| {
-            if crate::simulator::faults::spurious_pending_now(cx, || {
+            if crate::shared::faults::spurious_pending_now(cx, || {
                 self.is_disconnected() || !self.inner.lock().unwrap().is_full()
             }) {
                 return std::task::Poll::Pending;
@@ -667,6 +674,7 @@ fn cooperative_yield_with_backoff(iteration: usize) {
         }
         11..=100 => {
             // Medium iterations: yield to simulator runtime
+            #[cfg(feature = "simulator")]
             if let Some(runtime) = crate::simulator::runtime::Runtime::current() {
                 let processed = runtime.process_next_task();
                 log::trace!("Cooperative yield: processed task = {processed}");
@@ -689,10 +697,12 @@ fn cooperative_yield_with_backoff(iteration: usize) {
 
 /// Re-export error types for compatibility
 pub mod error {
-    pub use flume::{RecvError, RecvTimeoutError, SendError, TryRecvError, TrySendError};
+    pub use super::super::errors::{
+        RecvError, RecvTimeoutError, SendError, TryRecvError, TrySendError,
+    };
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "simulator"))]
 mod tests {
     use super::*;
     use std::sync::Arc;
@@ -1290,7 +1300,7 @@ mod tests {
             .unwrap()
             .sender_wakers
             .push(Waker::from(signal.clone()));
-        let waker = futures::task::noop_waker();
+        let waker = std::task::Waker::noop().clone();
         let mut context = std::task::Context::from_waker(&waker);
         assert_eq!(
             receiver.poll_recv(&mut context),
