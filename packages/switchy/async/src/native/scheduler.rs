@@ -568,7 +568,8 @@ impl Shared {
         let shared = Arc::new(Self {
             id: NEXT_RUNTIME_ID.fetch_add(1, Ordering::Relaxed),
             blocking: BlockingPool::new(
-                format!("{}-blocking", config.thread_name),
+                // As Tokio: blocking threads carry the runtime's thread name too.
+                config.thread_name.clone(),
                 config.max_blocking_threads,
             ),
             config,
