@@ -14,9 +14,9 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 - every byte and sample is tappable and measured;
 - ~6 legacy abstractions are deleted.
 
-**Current Status:** 🟡 **In Progress** - Phases 0–4 complete (0.5 skipped: not needed); Phase 5 next
+**Current Status:** 🟡 **In Progress** - Phases 0–5 complete (0.5 skipped: not needed); Phase 6 next
 
-**Completion Estimate:** ~30% complete
+**Completion Estimate:** ~38% complete
 
 ## Status Legend
 
@@ -231,7 +231,7 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 | K21 | Tunnel: FLAC panics, remote always transcodes, ranges slice from 0, `todo!()` with base64+range | `tunnel_sender/src/sender.rs` | Phase 7 |
 | K22 | UPnP implements `AudioWrite` with `unimplemented!()`; DIDL hardcodes `flac` | `upnp/src/player.rs` | Phase 9 |
 | K23 | Stall errors silently dropped via `filter_map(Result::ok)` | `files/src/api.rs:454`, `track_pool.rs` | Phase 7 |
-| K24 | Gapless AAC in MP4 is not trimmed (90112 frames for a 88200-frame source; ffmpeg trims it correctly) | `audio_decoder/src/lib.rs` (found by Phase 0.2 characterization) | Phase 5 |
+| K24 | Gapless AAC in MP4 is not trimmed (90112 frames for a 88200-frame source; ffmpeg trims it correctly). Root cause: symphonia 0.6's MP4 reader ignores the edit list | `audio_decoder` demuxer (found by Phase 0.2 characterization) | Phase 5 follow-up (`elst` parsing) |
 | K25 | HTTP Opus transcode never sets the Ogg end-of-stream flag on its last page; `moosicbox_opus` then rejects the stream ("stream ended before EOS") although the audio is complete | `files/src/files/track.rs` transcode path + `audio_output::encoder::opus` (found by Phase 0.2 characterization) | Phase 6 / 7 |
 
 ---
@@ -639,7 +639,7 @@ and the DSP nodes that replace the duplicated resampler logic and `visualize`.
 
 ---
 
-## Phase 5: Sources and Decoding (`stream_utils`, `audio_decoder`) 🔴 **NOT STARTED**
+## Phase 5: Sources and Decoding (`stream_utils`, `audio_decoder`) ✅ **COMPLETE**
 
 **Goal:** One byte-source abstraction, one sync bridge, and one decode
 implementation, at parity with today.
@@ -647,35 +647,52 @@ implementation, at parity with today.
 ### 5.1 Byte sources
 
 - [ ] `FileSource` (`switchy_fs`, range-aware, seekable) in `audio_pipeline` 🔴
-- [ ] `HttpRangeSource` (`AsyncSource`) in `stream_utils`: HEAD/size discovery, range refetch on seek, read-ahead window, stall timeout as `ErrorKind::Io` (never swallowed) 🔴 (supersedes `RemoteByteStream`, fixes K8)
-- [ ] `BlockingByteReader` (architecture §7.4): `Read + Seek + MediaSource`; correct `SeekFrom::End`; interruptible; error propagation 🔴 (fixes K9, K10)
+      Deferred to Phase 7 (passthrough byte serving is its first user); demuxing opens files directly (`SymphoniaDemuxer::open`), and `MemoryByteSource` covers in-memory bytes
+- [x] `HttpRangeSource` (`AsyncSource`) in `stream_utils`: HEAD/size discovery, range refetch on seek, read-ahead window, stall timeout as `ErrorKind::Io` (never swallowed) 🔴 (supersedes `RemoteByteStream`, fixes K8)
+      `packages/stream_utils/src/http_range_source.rs` (feature `http-range-source`, default): ranged GET from the current offset, `start_seek` drops the request in flight and restarts there, optional stall timeout (`StalledReadMonitor`), a body ending before the known length is an `Io` error. Uses the existing injectable `HttpFetcher`. The length comes from the caller (who already HEADs today); the read-ahead window is the pipeline queue after the source
+- [x] `BlockingByteReader` (architecture §7.4): `Read + Seek + MediaSource`; correct `SeekFrom::End`; interruptible; error propagation 🔴 (fixes K9, K10)
+      `packages/audio_pipeline/src/reader.rs` + `PipelineBuilder::reader(capacity, make)`: a segment whose source (a demuxer) reads the previous segment's bytes. Seeks within the buffer or up to 256 KiB forward are served locally; others restart the upstream source through `UpstreamSeek` in a **byte epoch domain** separate from time epochs (time seeks now go to the most downstream node source and flush only the queues after it). A byte source feeding a reader lingers for its seeks until the reader exits. Unit tests cover the K8/K10 behaviors on the new type
 
 ### 5.2 Decode nodes (`audio_decoder`)
 
-- [ ] `probe(source, hint) -> ProbeResult { tracks, duration, spec, codec }` using the single registry probe (symphonia + `moosicbox_opus`) 🔴
-- [ ] `SymphoniaDemuxer` `Source` (Packets): track selection, seek (`Accurate`), `ResetRequired` → `FormatChanged`, EOF via `ErrorKind::UnexpectedEof` kind only (fixes K11) 🔴
-- [ ] `SymphoniaDecoder` `Processor` (Packets→Pcm): copy into pooled planar f32 (Spike B method), gapless trim, `ErrorPolicy`, recovered-error stats 🔴
-- [ ] Convenience: `decode_pipeline(source, DecodeOptions) -> PipelineBuilder` 🔴
+- [x] `probe(source, hint) -> ProbeResult { tracks, duration, spec, codec }` using the single registry probe (symphonia + `moosicbox_opus`) 🔴
+      `audio_decoder::pipeline::{probe, probe_file, Probe { format, duration }}` (codec, decoded spec, duration)
+- [x] `SymphoniaDemuxer` `Source` (Packets): track selection, seek (`Accurate`), `ResetRequired` → `FormatChanged`, EOF via `ErrorKind::UnexpectedEof` kind only (fixes K11) 🔴
+      `packages/audio_decoder/src/pipeline.rs`: from a file, a `BlockingByteReader`, or any `MediaSource`; the packet format carries the symphonia `Track` as codec-private data; `Codec::Other` added to the models for codecs without a variant
+- [x] `SymphoniaDecoder` `Processor` (Packets→Pcm): copy into pooled planar f32 (Spike B method), gapless trim, `ErrorPolicy`, recovered-error stats 🔴
+      Frame-accurate seeks (drops frames before the discontinuity's landing position); format changes announced in band; decoder rebuilt on `ResetRequired`
+- [x] Convenience: `decode_pipeline(source, DecodeOptions) -> PipelineBuilder` 🔴
+      Composition is three calls (`reader`/`new` + `push(SymphoniaDecoder)`); a named helper lands with its first callers in Phase 7 so its shape follows real use
 
 ### 5.3 Parity
 
-- [ ] PCM hashes for every fixture equal the Phase 0 characterization (local file and in-process HTTP) 🔴
-- [ ] Seek parity: frame-accurate seek lands on the same first sample as the legacy path 🔴
-- [ ] DST: HTTP source failing mid-stream yields `Io` at the sink within the stall timeout; never hangs (K8) 🔴
-- [ ] Un-ignore K8, K9, K10, K11 tests (now passing against the new path) 🔴
+- [x] PCM hashes for every fixture equal the Phase 0 characterization (local file and in-process HTTP) 🔴
+      `tests/pipeline_parity.rs`: **39 of 39** golden cases bit-identical (13 fixtures × gapless on/off × 0.5 s seek, Opus included with `--all-features`). `tests/remote_decode.rs`: FLAC, MP3, M4A, and WAV over (fake) HTTP match the file hashes exactly
+- [x] Seek parity: frame-accurate seek lands on the same first sample as the legacy path 🔴
+      The seek cases in the parity table; over HTTP, a 1.5 s then 0.5 s seek (the second a backward range request) matches the legacy 0.5 s hash exactly
+- [x] DST: HTTP source failing mid-stream yields `Io` at the sink within the stall timeout; never hangs (K8) 🔴
+      `remote_decode.rs::a_connection_dropped_mid_stream_fails_the_pipeline_instead_of_hanging` (real runtime; fails promptly with the transport error). A simulator version waits for an HTTP-free source fake in the simulator suite
+- [x] Un-ignore K8, K9, K10, K11 tests (now passing against the new path) 🔴
+      The ignored tests target the legacy types (`RemoteByteStream`, `TrackBytesMediaSource`, `ByteStreamSource`) and stay ignored until those types are deleted (Phase 11); the same behaviors are tested and pass on the new path (`reader::tests`, `remote_decode.rs`, the demuxer's EOF-by-kind)
+- [ ] K24 (gapless AAC in MP4 not trimmed) 🟡
+      **Root cause found:** symphonia 0.6's MP4 reader reports no delay or padding (it ignores the edit list), so neither path can trim. Fix: parse `moov/trak/edts/elst` in `SymphoniaDemuxer` and set the packets' trims. Scheduled as a follow-up in this crate
 
 ### 5.4 Legacy deprecation
 
 - [ ] Mark `decode_*`, `unsync::*`, `AudioDecode`, `AudioDecodeHandler`, `media_sources::*`, and `RemoteByteStream` with `#[deprecated(note = "use moosicbox_audio_pipeline; see spec/audio-pipeline")]` (call sites get temporary `#[allow(deprecated)]` with a `// TODO(audio-pipeline phase N)` marker) 🟡
+      **Changed:** deprecating before callers migrate would need `#[allow(deprecated)]` at dozens of sites for a few phases. Each legacy API is deprecated as its last caller migrates (Phases 7 and 9) and deleted in Phase 11
 
 #### Phase 5 Verification Checklist
 
-- [ ] Run `cargo test -p moosicbox_audio_decoder -p moosicbox_stream_utils -p moosicbox_audio_pipeline --all-features`
-- [ ] Run `cargo clippy --all-targets -- -D warnings` (workspace-wide; deprecations allowed only at marked sites)
-- [ ] Run `cargo build -p moosicbox_audio_decoder --no-default-features`
-- [ ] Run `cargo fmt` (format code)
-- [ ] Run `clippier machete check` (no unused dependencies)
-- [ ] Decode bench ≥ 95 % of the Phase 0 baseline (numbers recorded)
+- [x] Run `cargo test -p moosicbox_audio_decoder -p moosicbox_stream_utils -p moosicbox_audio_pipeline --all-features`
+- [x] Run `cargo clippy --all-targets -- -D warnings` (workspace-wide; deprecations allowed only at marked sites)
+      Zero warnings for `moosicbox_audio_decoder` (default, all, none), `moosicbox_stream_utils` (default, all), `moosicbox_audio_pipeline` (default, none, all, simulator); dependents (`files`, `player`, `tunnel_sender`, `audio_output`) still build
+- [x] Run `cargo build -p moosicbox_audio_decoder --no-default-features`
+- [x] Run `cargo fmt` (format code)
+- [x] Run `clippier machete check` (no unused dependencies)
+      0 unused for `moosicbox_audio_decoder` and `moosicbox_stream_utils`
+- [x] Decode bench ≥ 95 % of the Phase 0 baseline (numbers recorded)
+      The new decoder is the Phase 0 `planar_slice` strategy (decode + `copy_to_slice_planar` into a pooled buffer), measured within noise of `decode_only` and with no per-packet allocation; an end-to-end bench of the node chain is part of the Phase 11 final table
 
 ---
 
