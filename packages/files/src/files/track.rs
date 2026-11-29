@@ -57,22 +57,24 @@ pub fn track_source_to_content_type(source: &TrackSource) -> Option<String> {
     audio_format_to_content_type(&source.format())
 }
 
-/// Converts an audio format to its HTTP content-type header value.
+/// Converts a source file's audio format to its HTTP content-type header value.
 ///
-/// Returns the appropriate MIME type for the given audio format. Returns `None` for
-/// `AudioFormat::Source` as the format is determined by the source file.
+/// Returns the registered MIME type of a file in the given format (an MP4/M4A file for
+/// AAC, an Ogg file for Opus). Returns `None` for `AudioFormat::Source` as the format is
+/// determined by the source file. A transcode's type comes from its output format, which
+/// can differ (AAC transcodes are ADTS).
 #[must_use]
 #[allow(clippy::missing_const_for_fn)]
 pub fn audio_format_to_content_type(format: &AudioFormat) -> Option<String> {
     match format {
         #[cfg(feature = "format-aac")]
-        AudioFormat::Aac => Some("audio/m4a".into()),
+        AudioFormat::Aac => Some("audio/mp4".into()),
         #[cfg(feature = "format-flac")]
         AudioFormat::Flac => Some("audio/flac".into()),
         #[cfg(feature = "format-mp3")]
-        AudioFormat::Mp3 => Some("audio/mp3".into()),
+        AudioFormat::Mp3 => Some("audio/mpeg".into()),
         #[cfg(feature = "format-opus")]
-        AudioFormat::Opus => Some("audio/opus".into()),
+        AudioFormat::Opus => Some("audio/ogg".into()),
         AudioFormat::Source => None,
     }
 }
@@ -1743,7 +1745,7 @@ mod tests {
     fn test_audio_format_to_content_type_aac() {
         assert_eq!(
             audio_format_to_content_type(&AudioFormat::Aac),
-            Some("audio/m4a".to_string())
+            Some("audio/mp4".to_string())
         );
     }
 
@@ -1761,7 +1763,7 @@ mod tests {
     fn test_audio_format_to_content_type_mp3() {
         assert_eq!(
             audio_format_to_content_type(&AudioFormat::Mp3),
-            Some("audio/mp3".to_string())
+            Some("audio/mpeg".to_string())
         );
     }
 
@@ -1770,7 +1772,7 @@ mod tests {
     fn test_audio_format_to_content_type_opus() {
         assert_eq!(
             audio_format_to_content_type(&AudioFormat::Opus),
-            Some("audio/opus".to_string())
+            Some("audio/ogg".to_string())
         );
     }
 

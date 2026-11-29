@@ -74,6 +74,113 @@ pub fn parse_ranges(ranges: &str) -> std::result::Result<Vec<Range>, ParseRanges
     ranges.split(',').map(parse_range).collect()
 }
 
+/// One range of an HTTP `Range: bytes=...` header (RFC 9110 §14.1.2), before it is
+/// resolved against the representation's length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ByteRange {
+    /// `first-last`: both inclusive.
+    FromTo {
+        /// The first byte.
+        first: u64,
+        /// The last byte (inclusive).
+        last: u64,
+    },
+    /// `first-`: from `first` to the end.
+    From {
+        /// The first byte.
+        first: u64,
+    },
+    /// `-len`: the last `len` bytes.
+    Suffix {
+        /// How many bytes from the end.
+        len: u64,
+    },
+}
+
+/// A satisfiable byte range: `start..end`, end exclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedRange {
+    /// The first byte.
+    pub start: u64,
+    /// One past the last byte.
+    pub end: u64,
+}
+
+impl ResolvedRange {
+    /// The number of bytes in the range.
+    #[must_use]
+    pub const fn len(&self) -> u64 {
+        self.end - self.start
+    }
+
+    /// Whether the range is empty (never, for a resolved range).
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.end == self.start
+    }
+
+    /// The `Content-Range` value for this range of a `total`-byte representation.
+    #[must_use]
+    pub fn content_range(&self, total: u64) -> String {
+        format!("bytes {}-{}/{total}", self.start, self.end - 1)
+    }
+}
+
+impl ByteRange {
+    /// Resolves the range against a representation of `len` bytes; `None` when it is not
+    /// satisfiable (it starts at or past the end, or asks for zero bytes).
+    #[must_use]
+    pub fn resolve(&self, len: u64) -> Option<ResolvedRange> {
+        let (start, end) = match *self {
+            Self::FromTo { first, last } => (first, last.saturating_add(1).min(len)),
+            Self::From { first } => (first, len),
+            Self::Suffix { len: suffix } => (len.saturating_sub(suffix), len),
+        };
+        (start < end).then_some(ResolvedRange { start, end })
+    }
+}
+
+/// Parses a `Range` header value (`bytes=0-499`, `bytes=500-`, `bytes=-500`, or several,
+/// comma separated).
+///
+/// # Errors
+///
+/// * If the unit is not `bytes`, a range is malformed, or a range's last byte is before its
+///   first (the header must then be ignored, per RFC 9110)
+pub fn parse_range_header(value: &str) -> std::result::Result<Vec<ByteRange>, ParseRangesError> {
+    let ranges = value
+        .trim()
+        .strip_prefix("bytes=")
+        .ok_or_else(|| ParseRangesError::Parse(value.to_string()))?;
+    ranges
+        .split(',')
+        .map(|range| {
+            let range = range.trim();
+            let (first, last) = range
+                .split_once('-')
+                .ok_or_else(|| ParseRangesError::TooFewValues(range.to_string()))?;
+            let number = |text: &str| {
+                text.parse::<u64>()
+                    .map_err(|_| ParseRangesError::Parse(range.to_string()))
+            };
+            match (first.is_empty(), last.is_empty()) {
+                (false, false) => {
+                    let (first, last) = (number(first)?, number(last)?);
+                    if last < first {
+                        return Err(ParseRangesError::Parse(range.to_string()));
+                    }
+                    Ok(ByteRange::FromTo { first, last })
+                }
+                (false, true) => Ok(ByteRange::From {
+                    first: number(first)?,
+                }),
+                (true, false) => Ok(ByteRange::Suffix { len: number(last)? }),
+                (true, true) => Err(ParseRangesError::TooFewValues(range.to_string())),
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,5 +334,50 @@ mod tests {
             result.unwrap_err(),
             ParseRangesError::TooManyValues(_)
         ));
+    }
+
+    #[test]
+    fn http_ranges_resolve_per_rfc_9110() {
+        let resolve = |header: &str, len: u64| {
+            parse_range_header(header).unwrap()[0]
+                .resolve(len)
+                .map(|range| (range.start, range.end))
+        };
+        // Inclusive ends (K3).
+        assert_eq!(resolve("bytes=0-9", 100), Some((0, 10)));
+        assert_eq!(resolve("bytes=0-0", 100), Some((0, 1)));
+        assert_eq!(resolve("bytes=10-19", 100), Some((10, 20)));
+        // Open ended and suffix ranges (K3).
+        assert_eq!(resolve("bytes=90-", 100), Some((90, 100)));
+        assert_eq!(resolve("bytes=-5", 100), Some((95, 100)));
+        assert_eq!(resolve("bytes=-500", 100), Some((0, 100)));
+        // A last byte past the end is clamped; a first byte past the end is unsatisfiable.
+        assert_eq!(resolve("bytes=50-1000", 100), Some((50, 100)));
+        assert_eq!(resolve("bytes=100-", 100), None);
+        assert_eq!(resolve("bytes=-0", 100), None);
+        assert_eq!(
+            parse_range_header("bytes=0-1, 5-6").unwrap(),
+            vec![
+                ByteRange::FromTo { first: 0, last: 1 },
+                ByteRange::FromTo { first: 5, last: 6 }
+            ]
+        );
+        assert_eq!(
+            parse_range_header("bytes=0-9").unwrap()[0]
+                .resolve(100)
+                .unwrap()
+                .content_range(100),
+            "bytes 0-9/100"
+        );
+        for invalid in [
+            "0-9",
+            "items=0-9",
+            "bytes=9-0",
+            "bytes=-",
+            "bytes=a-b",
+            "bytes=5",
+        ] {
+            assert!(parse_range_header(invalid).is_err(), "{invalid}");
+        }
     }
 }

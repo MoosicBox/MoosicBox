@@ -5,7 +5,7 @@
 //! id until the phase that fixes it un-ignores it.
 
 use futures::StreamExt;
-use moosicbox_files::{files::track::get_audio_bytes, range::parse_range};
+use moosicbox_files::{files::track::get_audio_bytes, range::parse_range_header};
 use moosicbox_music_api::models::TrackSource;
 use moosicbox_music_models::{ApiSource, AudioFormat, TrackApiSource};
 
@@ -34,17 +34,21 @@ async fn collect(bytes: moosicbox_files::files::track::TrackBytes) -> Vec<u8> {
     out
 }
 
-/// HTTP `Range` semantics (RFC 9110 §14.1.2) applied through the legacy
-/// `parse_range` → `get_audio_bytes` composition used by `track_endpoint`.
+/// HTTP `Range` semantics (RFC 9110 §14.1.2) applied through the
+/// `parse_range_header` → `resolve` → `get_audio_bytes` composition used by
+/// `track_endpoint`.
 async fn http_range(header_value: &str) -> Vec<u8> {
     let path = fixture("sine_s16_44100_stereo.flac");
-    let range = parse_range(header_value).unwrap();
+    let len = std::fs::metadata(&path).unwrap().len();
+    let range = parse_range_header(&format!("bytes={header_value}")).unwrap()[0]
+        .resolve(len)
+        .unwrap();
     let bytes = get_audio_bytes(
         local(path, AudioFormat::Flac),
         AudioFormat::Source,
-        None,
-        range.start.map(|x| x as u64),
-        range.end.map(|x| x as u64),
+        Some(len),
+        Some(range.start),
+        Some(range.end),
     )
     .await
     .unwrap();
@@ -53,7 +57,6 @@ async fn http_range(header_value: &str) -> Vec<u8> {
 
 /// K3: `bytes=0-9` is inclusive and must return 10 bytes.
 #[test_log::test(switchy_async::test(real_fs))]
-#[ignore = "K3: inclusive HTTP range end is treated as exclusive (returns 9 bytes)"]
 async fn k3_inclusive_range_end_returns_all_requested_bytes() {
     let file = std::fs::read(fixture("sine_s16_44100_stereo.flac")).unwrap();
     assert_eq!(http_range("0-9").await, file[0..=9]);
@@ -61,7 +64,6 @@ async fn k3_inclusive_range_end_returns_all_requested_bytes() {
 
 /// K3: `bytes=-5` is a suffix range: the last 5 bytes.
 #[test_log::test(switchy_async::test(real_fs))]
-#[ignore = "K3: suffix ranges are read as 0..5 instead of the last 5 bytes"]
 async fn k3_suffix_range_returns_last_bytes() {
     let file = std::fs::read(fixture("sine_s16_44100_stereo.flac")).unwrap();
     assert_eq!(http_range("-5").await, file[file.len() - 5..]);

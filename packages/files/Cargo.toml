@@ -67,7 +67,10 @@ tokio-stream        = { workspace = true, optional = true }
 tokio-util          = { workspace = true, optional = true }
 
 [dev-dependencies]
+actix-web         = { workspace = true }
 criterion         = { workspace = true }
+moosicbox_audio_decoder = { workspace = true, features = ["all-formats"] }
+moosicbox_audio_pipeline = { workspace = true }
 pretty_assertions = { workspace = true }
 test-log          = { workspace = true }
 

@@ -6,7 +6,7 @@
 
 #![allow(clippy::needless_for_each)]
 
-use std::str::FromStr;
+use std::{str::FromStr, time::Duration};
 
 use actix_web::{
     HttpRequest, HttpResponse, Result, Scope,
@@ -38,8 +38,7 @@ use crate::files::{
     track::{
         GetSilenceBytesError, GetTrackBytesError, TrackInfo, TrackInfoError, TrackSourceError,
         audio_format_to_content_type, get_or_init_track_visualization, get_silence_bytes,
-        get_track_bytes, get_track_id_source, get_track_info, get_tracks_info,
-        track_source_to_content_type,
+        get_track_id_source, get_track_info, get_tracks_info, track_source_to_content_type,
     },
 };
 
@@ -315,6 +314,8 @@ pub struct GetTrackQuery {
     pub quality: Option<TrackAudioQuality>,
     /// API source for the track
     pub source: Option<ApiSource>,
+    /// Start this many seconds into the track (a transcode that starts there)
+    pub seek: Option<f64>,
 }
 
 #[cfg_attr(
@@ -329,6 +330,7 @@ pub struct GetTrackQuery {
             ("format" = Option<AudioFormat>, Query, description = "The track format to return"),
             ("quality" = Option<TrackAudioQuality>, Query, description = "The quality to return"),
             ("source" = Option<ApiSource>, Query, description = "The track API source"),
+            ("seek" = Option<f64>, Query, description = "Start this many seconds into the track"),
         ),
         responses(
             (
@@ -358,11 +360,16 @@ pub async fn track_endpoint(
     music_apis: MusicApis,
 ) -> Result<HttpResponse> {
     let method = req.method();
+    let api_source = query.source.clone().unwrap_or_else(ApiSource::library);
+    let api = music_apis
+        .get(&api_source)
+        .ok_or_else(|| ErrorBadRequest("Invalid source"))?;
+    let track_id = Id::Number(query.track_id);
 
     let source = get_track_id_source(
         music_apis.clone(),
         &query.track_id.into(),
-        query.source.clone().unwrap_or_else(ApiSource::library),
+        api_source,
         query.quality,
     )
     .await?;
@@ -374,148 +381,189 @@ pub async fn track_endpoint(
         query.source
     );
 
-    let content_type = query
-        .format
-        .as_ref()
-        .and_then(audio_format_to_content_type)
-        .or_else(|| track_source_to_content_type(&source));
+    let seek = query
+        .seek
+        .map(|seconds| {
+            Duration::try_from_secs_f64(seconds)
+                .map_err(|_| ErrorBadRequest(format!("Invalid seek: {seconds}")))
+        })
+        .transpose()?
+        .filter(|seek| !seek.is_zero());
 
-    let format = query.format.unwrap_or_default();
+    // A start time on a passthrough request is a transcode to the source's own format
+    // that starts there.
+    let mut format = query.format.unwrap_or_default();
+    if seek.is_some() && format == AudioFormat::Source {
+        format = source.format();
+    }
 
     #[cfg(feature = "track-range")]
     let range = req
         .headers()
         .get(actix_web::http::header::RANGE)
-        .and_then(|x| x.to_str().ok())
-        .map(|range| {
-            log::debug!("Got range request {range:?}");
-
-            range
-                .strip_prefix("bytes=")
-                .map(ToString::to_string)
-                .ok_or_else(|| ErrorBadRequest(format!("Invalid range: {range}")))
-        })
-        .transpose()?
-        .map(|range| {
-            crate::range::parse_range(&range)
-                .map_err(|e| ErrorBadRequest(format!("Invalid bytes range: {range} ({e:?})")))
-        })
-        .transpose()?;
-
-    #[cfg(not(feature = "track-range"))]
-    let range: Option<crate::range::Range> = None;
-
-    let mut response = HttpResponse::Ok();
-    response.insert_header((actix_web::http::header::ACCEPT_RANGES, "bytes"));
-    response.insert_header((actix_web::http::header::CONTENT_ENCODING, "identity"));
-
-    if let Some(content_type) = content_type {
-        response.insert_header((actix_web::http::header::CONTENT_TYPE, content_type));
-    } else {
-        match &source {
-            TrackSource::RemoteUrl { .. } => {
-                #[cfg(feature = "format-flac")]
-                {
-                    response.insert_header((
-                        actix_web::http::header::CONTENT_TYPE,
-                        audio_format_to_content_type(&AudioFormat::Flac).unwrap(),
-                    ));
-                }
-                #[cfg(not(feature = "format-flac"))]
-                {
-                    moosicbox_assert::die_or_warn!(
-                        "No valid CONTENT_TYPE available for audio format {format:?}"
-                    );
-                }
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| match crate::range::parse_range_header(value) {
+            // Several ranges: the first is served (no multipart responses).
+            Ok(ranges) => ranges.first().copied(),
+            Err(error) => {
+                // An invalid Range header is ignored, as RFC 9110 requires.
+                log::debug!("Ignoring invalid range {value:?}: {error:?}");
+                None
             }
-            TrackSource::LocalFilePath { .. } => {
-                moosicbox_assert::die_or_warn!("Failed to get CONTENT_TYPE for track source");
+        });
+    #[cfg(not(feature = "track-range"))]
+    let range: Option<crate::range::ByteRange> = None;
+
+    let passthrough = seek.is_none() && is_passthrough(&source, format);
+    let size = if passthrough {
+        match crate::files::track::get_or_init_track_size(
+            &**api,
+            &track_id,
+            &source,
+            moosicbox_music_models::PlaybackQuality { format },
+        )
+        .await
+        {
+            Ok(size) => Some(size),
+            Err(TrackInfoError::NotFound(_)) => return Err(ErrorNotFound("Track not found")),
+            Err(error) => {
+                log::debug!("{method} /track size unknown: {error:?}");
+                None
             }
         }
+    } else {
+        None
+    };
+    track_response(&source, format, seek, range, size).await
+}
+
+fn is_passthrough(source: &TrackSource, format: AudioFormat) -> bool {
+    format == AudioFormat::Source || source.format() == format
+}
+
+/// The response for `source` in `format` (spec/audio-pipeline D8): the source's bytes
+/// with exact ranges when `size` is known, or a transcode streamed from `seek`.
+///
+/// # Errors
+///
+/// * If the source cannot be read or transcoded, or `seek` is past its end
+// actix response builders are not `Send`; handlers run on actix's per-thread runtime.
+#[allow(clippy::future_not_send)]
+pub async fn track_response(
+    source: &TrackSource,
+    format: AudioFormat,
+    seek: Option<Duration>,
+    range: Option<crate::range::ByteRange>,
+    size: Option<u64>,
+) -> Result<HttpResponse> {
+    use actix_web::http::header;
+    use moosicbox_audio_pipeline::models::TranscodeTier;
+
+    let mut response = HttpResponse::Ok();
+    response.insert_header((header::CONTENT_ENCODING, "identity"));
+    if seek.is_some() || !is_passthrough(source, format) {
+        // The type of the bytes produced (an AAC transcode is ADTS, Opus is Ogg).
+        if let Some(output) = crate::files::track_stream::output_format(format) {
+            response.insert_header((header::CONTENT_TYPE, output.mime_type()));
+        }
+        // Tier 1: a transcode streamed as it encodes, from the start time if one was given.
+        // Its length is unknown, so a Range header is ignored (a 200 with the whole body is
+        // a valid answer to one) and byte ranges are not advertised.
+        let options = crate::files::track_stream::TranscodeOptions {
+            seek,
+            ..crate::files::track_stream::TranscodeOptions::default()
+        };
+        let bytes = crate::files::track_stream::transcode(source, format, &options)
+            .await
+            .map_err(GetTrackBytesError::from)?;
+        response.insert_header((header::ACCEPT_RANGES, "none"));
+        response.insert_header(tier_header(TranscodeTier::TimeSeek));
+        insert_disposition(&mut response, bytes.filename.as_deref());
+        log::debug!("track: streaming a transcode to {format} from {seek:?}");
+        return Ok(response.streaming(body_stream(bytes)));
     }
 
-    log::debug!("{method} /track Fetching track bytes with range range={range:?}");
-
-    let bytes = get_track_bytes(
-        &**music_apis
-            .get(&query.source.clone().unwrap_or_else(ApiSource::library))
-            .ok_or_else(|| ErrorBadRequest("Invalid source"))?,
-        &Id::Number(query.track_id),
-        source,
+    // Passthrough: the source's bytes, with exact ranges when the size is known.
+    if let Some(content_type) = track_source_to_content_type(source) {
+        response.insert_header((header::CONTENT_TYPE, content_type));
+    }
+    let selected = match (range, size) {
+        (Some(range), Some(size)) => match range.resolve(size) {
+            Some(selected) => Some(selected),
+            None => {
+                return Ok(HttpResponse::RangeNotSatisfiable()
+                    .insert_header((header::CONTENT_RANGE, format!("bytes */{size}")))
+                    .finish());
+            }
+        },
+        _ => None,
+    };
+    let bytes = crate::files::track::get_audio_bytes(
+        source.clone(),
         format,
-        true,
-        range.as_ref().and_then(|r| r.start.map(|x| x as u64)),
-        range.as_ref().and_then(|r| r.end.map(|x| x as u64)),
+        size,
+        selected.map(|range| range.start),
+        selected.map(|range| range.end),
     )
     .await?;
+    response.insert_header(tier_header(TranscodeTier::Passthrough));
+    insert_disposition(&mut response, bytes.filename.as_deref());
 
+    let Some(size) = size else {
+        log::debug!("track: passthrough of unknown size");
+        return Ok(response.streaming(body_stream(bytes)));
+    };
+    response.insert_header((header::ACCEPT_RANGES, "bytes"));
+    let length = selected.map_or(size, |selected| {
+        response.status(actix_web::http::StatusCode::PARTIAL_CONTENT);
+        response.insert_header((header::CONTENT_RANGE, selected.content_range(size)));
+        selected.len()
+    });
+    log::debug!("track: passthrough {selected:?} of {size} bytes");
+    Ok(response.body(actix_web::body::SizedStream::new(
+        length,
+        body_stream(bytes),
+    )))
+}
+
+/// The response header naming how a track response was produced (D8).
+const fn tier_header(
+    tier: moosicbox_audio_pipeline::models::TranscodeTier,
+) -> (&'static str, &'static str) {
+    use moosicbox_audio_pipeline::models::TranscodeTier;
+    (
+        "X-MoosicBox-Transcode-Tier",
+        match tier {
+            TranscodeTier::Passthrough => "passthrough",
+            TranscodeTier::TimeSeek => "time-seek",
+            TranscodeTier::RangeAddressable => "range-addressable",
+            TranscodeTier::SharedRun => "shared-run",
+        },
+    )
+}
+
+fn insert_disposition(response: &mut actix_web::HttpResponseBuilder, filename: Option<&str>) {
     response.insert_header((
         actix_web::http::header::CONTENT_DISPOSITION,
         format!(
-            "inline{filename}",
-            filename = bytes
-                .filename
-                .map_or_else(String::new, |x| format!("; filename=\"{x}\""))
+            "inline{}",
+            filename.map_or_else(String::new, |name| format!("; filename=\"{name}\""))
         ),
     ));
+}
 
-    log::debug!(
-        "Got bytes with size={:?} original_size={:?}",
-        bytes.size,
-        bytes.original_size
-    );
-
-    let stream = bytes.stream.filter_map(|x| async { x.ok() });
-
-    if let Some(original_size) = bytes.original_size {
-        let size = if let Some(range) = range {
-            let mut size = original_size;
-            if let Some(end) = range.end {
-                #[allow(clippy::cast_possible_truncation)]
-                if end > size as usize {
-                    let error = format!("Range end out of bounds: {end}");
-                    log::error!("{error}");
-                    return Err(ErrorBadRequest(error));
-                }
-                size = end as u64;
-            }
-            if let Some(start) = range.start {
-                #[allow(clippy::cast_possible_truncation)]
-                if start > size as usize {
-                    let error = format!("Range start out of bounds: {start}");
-                    log::error!("{error}");
-                    return Err(ErrorBadRequest(error));
-                }
-                size -= start as u64;
-            }
-
-            response.insert_header((
-                actix_web::http::header::CONTENT_RANGE,
-                format!(
-                    "bytes {start}-{end}/{original_size}",
-                    start = range.start.map_or_else(String::new, |x| x.to_string()),
-                    end = range.end.map_or(original_size - 1, |x| x as u64),
-                ),
-            ));
-            size
-        } else {
-            response.insert_header((
-                actix_web::http::header::CONTENT_RANGE,
-                format!("bytes -{end}/{original_size}", end = original_size - 1),
-            ));
-            original_size
-        };
-
-        if size != original_size {
-            response.status(actix_web::http::StatusCode::PARTIAL_CONTENT);
+/// A track's bytes as a response body. A failure (including a stall) ends the body with
+/// the error, so the client sees a broken transfer rather than a short file (K23).
+fn body_stream(
+    bytes: crate::files::track::TrackBytes,
+) -> impl futures::Stream<Item = std::result::Result<Bytes, std::io::Error>> {
+    bytes.stream.map(|item| {
+        let item = item.and_then(|chunk| chunk);
+        if let Err(error) = &item {
+            log::error!("Track body failed: {error}");
         }
-
-        log::debug!("Returning stream body with size={size:?}");
-        Ok(response.body(actix_web::body::SizedStream::new(size, stream)))
-    } else {
-        log::debug!("No size was found for stream");
-        Ok(response.streaming(stream))
-    }
+        item
+    })
 }
 
 /// Query parameters for retrieving track metadata.
