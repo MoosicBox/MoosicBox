@@ -1,5 +1,7 @@
 //! The pipeline's single error type.
 
+use std::sync::Arc;
+
 use moosicbox_audio_pipeline_models::NodeId;
 
 /// What kind of failure an error is.
@@ -49,7 +51,9 @@ impl std::fmt::Display for ErrorKind {
 /// Nodes create errors without a node id; the pipeline stamps the id of the node the error
 /// came out of as it propagates, so an error raised deep inside a chain is attributed to
 /// the node that raised it, not to the upstream node whose `emit` call returned it.
-#[derive(Debug, thiserror::Error)]
+///
+/// Cloning is cheap (the source is shared), so one failure can be reported to every waiter.
+#[derive(Debug, Clone, thiserror::Error)]
 #[error("{kind} error{}: {message}", node.map_or_else(String::new, |n| format!(" in node {}", n.0)))]
 pub struct PipelineError {
     /// The node the error came from, once known.
@@ -59,7 +63,7 @@ pub struct PipelineError {
     /// What happened.
     pub message: String,
     #[source]
-    source: Option<Box<dyn std::error::Error + Send + Sync>>,
+    source: Option<Arc<dyn std::error::Error + Send + Sync>>,
 }
 
 impl PipelineError {
@@ -84,7 +88,7 @@ impl PipelineError {
             node: None,
             kind,
             message: source.to_string(),
-            source: Some(Box::new(source)),
+            source: Some(Arc::new(source)),
         }
     }
 
@@ -95,6 +99,12 @@ impl PipelineError {
             self.node = Some(node);
         }
         self
+    }
+
+    /// The error for a pipeline stopped on request.
+    #[must_use]
+    pub fn cancelled() -> Self {
+        Self::new(ErrorKind::Cancelled, "the pipeline was stopped")
     }
 
     /// Whether the pipeline was stopped on request rather than failing.

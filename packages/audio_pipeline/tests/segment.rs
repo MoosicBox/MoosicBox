@@ -3,10 +3,7 @@
 
 use std::{
     num::NonZeroU32,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -430,7 +427,12 @@ fn memory_sources_seek_by_time_and_position() {
     });
     let first = first.unwrap();
     assert_eq!(first.pts(), MediaPos::new(22_050, rate));
-    assert!(first.epoch() > moosicbox_audio_pipeline::models::Epoch::INITIAL);
+    // Epochs belong to the pipeline, not the source: a standalone segment stays at the
+    // initial epoch whatever the source did.
+    assert_eq!(
+        first.epoch(),
+        moosicbox_audio_pipeline::models::Epoch::INITIAL
+    );
 }
 
 /// Emits two items per input (fan-out within a node).
@@ -483,8 +485,10 @@ fn nodes_may_emit_several_items_per_input() {
 }
 
 /// Spends a fixed real time per item.
-struct Slow(Duration, Arc<AtomicU64>);
+#[cfg(not(feature = "simulator"))]
+struct Slow(Duration, Arc<std::sync::atomic::AtomicU64>);
 
+#[cfg(not(feature = "simulator"))]
 impl Processor for Slow {
     fn descriptor(&self) -> NodeDescriptor {
         processor_descriptor("slow", PortKind::Pcm, PortKind::Pcm)
@@ -496,15 +500,17 @@ impl Processor for Slow {
 
     fn process(&mut self, data: Data, out: &mut Emitter<'_>) -> Result<()> {
         std::thread::sleep(self.0);
-        self.1.fetch_add(1, Ordering::Relaxed);
+        self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         out.emit(data)
     }
 }
 
+// Measures real elapsed time; the simulator's clock only moves when the scheduler moves it.
+#[cfg(not(feature = "simulator"))]
 #[test]
 fn busy_time_excludes_downstream_work() {
     let mut chain = Chain::new(ramp_source(30, 10));
-    let calls = Arc::new(AtomicU64::new(0));
+    let calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let fast = chain.push(Gain::new());
     let slow = chain.push(Slow(Duration::from_millis(5), Arc::clone(&calls)));
     let summary = chain
@@ -512,7 +518,7 @@ fn busy_time_excludes_downstream_work() {
         .unwrap()
         .run_to_end()
         .unwrap();
-    assert_eq!(calls.load(Ordering::Relaxed), 3);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 3);
     let slow_busy = summary.nodes[&slow].stats.busy_nanos;
     let fast_busy = summary.nodes[&fast].stats.busy_nanos;
     assert!(slow_busy >= 15_000_000, "{slow_busy}");

@@ -1,4 +1,6 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
+// The simulator's scheduler bookkeeping allocates; the guarantee is for production builds.
+#![cfg(not(feature = "simulator"))]
 //! Steady-state processing allocates nothing (spec/audio-pipeline Phase 2, architecture
 //! §3.2). Its own test binary: the counting allocator is global.
 

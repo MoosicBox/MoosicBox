@@ -43,17 +43,23 @@
 
 pub mod buffer;
 pub mod error;
+pub mod events;
 pub mod item;
 pub mod node;
 pub mod nodes;
 pub mod param;
+pub mod pipeline;
+pub mod queue;
 pub mod segment;
 pub mod stats;
+pub mod sync;
+pub mod tap;
 
 pub use moosicbox_audio_pipeline_models as models;
 
 pub use buffer::{AudioBlock, BlockPool, OutputSample, SharedBlock};
 pub use error::{ErrorKind, ErrorPolicy, PipelineError, Result};
+pub use events::EventStream;
 pub use item::{
     ByteChunk, CodecPrivate, Data, EncodedPacket, FormatInfo, Item, StreamEvent, TrackInfo,
 };
@@ -62,5 +68,7 @@ pub use node::{
     SourceCaps,
 };
 pub use param::{ParamHandle, ParamSmoother, ParamSpec};
+pub use pipeline::{BlockingPipelineHandle, PipelineBuilder, PipelineHandle, PipelineOptions};
 pub use segment::{Chain, Emitter, InlineTap, RunSummary, Segment, TapView};
 pub use stats::NodeStatsCell;
+pub use tap::{Tap, TapItem, TapOptions, TapPoint, TapPolicy};

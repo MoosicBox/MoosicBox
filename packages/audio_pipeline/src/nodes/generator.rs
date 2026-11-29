@@ -45,7 +45,6 @@ pub struct MemorySource {
     position: usize,
     track: TrackTag,
     announced_track: bool,
-    epoch: Epoch,
 }
 
 impl MemorySource {
@@ -76,7 +75,6 @@ impl MemorySource {
             position: 0,
             track: TrackTag::default(),
             announced_track: false,
-            epoch: Epoch::INITIAL,
         })
     }
 
@@ -132,7 +130,6 @@ impl Source for MemorySource {
             plane.copy_from_slice(&self.planes[channel][self.position..self.position + frames]);
         }
         block.set_track(self.track);
-        block.set_epoch(self.epoch);
         self.position += frames;
         out.emit(Data::Pcm(block))?;
         Ok(if self.position >= total {
@@ -145,7 +142,6 @@ impl Source for MemorySource {
     fn seek(&mut self, to: SeekTarget) -> Result<MediaPos> {
         let frame = target_frame(to, self.rate, self.total_frames() as u64)?;
         self.position = usize::try_from(frame).unwrap_or(usize::MAX);
-        self.epoch = self.epoch.next();
         Ok(MediaPos::new(frame, self.rate))
     }
 
@@ -182,7 +178,6 @@ pub struct ToneSource {
     total_frames: u64,
     block_frames: usize,
     position: u64,
-    epoch: Epoch,
 }
 
 impl ToneSource {
@@ -199,7 +194,6 @@ impl ToneSource {
             total_frames: frames,
             block_frames: DEFAULT_BLOCK_FRAMES,
             position: 0,
-            epoch: Epoch::INITIAL,
         })
     }
 
@@ -248,7 +242,7 @@ impl Source for ToneSource {
             .unwrap_or(usize::MAX)
             .min(self.block_frames);
         let pts = MediaPos::new(self.position, self.rate);
-        let mut block = match self.signal {
+        let block = match self.signal {
             Signal::Silence => out.pool().silent_block(self.spec, frames, pts),
             Signal::Sine {
                 frequency,
@@ -269,7 +263,6 @@ impl Source for ToneSource {
                 block
             }
         };
-        block.set_epoch(self.epoch);
         self.position += frames as u64;
         out.emit(Data::Pcm(block))?;
         Ok(if self.position >= self.total_frames {
@@ -281,7 +274,6 @@ impl Source for ToneSource {
 
     fn seek(&mut self, to: SeekTarget) -> Result<MediaPos> {
         self.position = target_frame(to, self.rate, self.total_frames)?;
-        self.epoch = self.epoch.next();
         Ok(MediaPos::new(self.position, self.rate))
     }
 
@@ -301,7 +293,6 @@ pub struct MemoryByteSource {
     format: ByteFormat,
     chunk_len: usize,
     position: usize,
-    epoch: Epoch,
 }
 
 impl MemoryByteSource {
@@ -314,7 +305,6 @@ impl MemoryByteSource {
             format,
             chunk_len: 64 * 1024,
             position: 0,
-            epoch: Epoch::INITIAL,
         }
     }
 
@@ -344,7 +334,7 @@ impl Source for MemoryByteSource {
         let chunk = ByteChunk {
             data: self.data.slice(self.position..end),
             offset: self.position as u64,
-            epoch: self.epoch,
+            epoch: Epoch::INITIAL,
         };
         self.position = end;
         out.emit(Data::Bytes(chunk))?;
@@ -365,7 +355,6 @@ impl Source for MemoryByteSource {
         self.position = usize::try_from(offset)
             .unwrap_or(usize::MAX)
             .min(self.data.len());
-        self.epoch = self.epoch.next();
         // A byte source has no timeline; report the offset as frames at 1 "frame" per byte.
         Ok(MediaPos::new(self.position as u64, NonZeroU32::MIN))
     }

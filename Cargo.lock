@@ -11017,6 +11017,7 @@ dependencies = [
  "bytes",
  "moosicbox_audio_pipeline_models",
  "pretty_assertions",
+ "switchy_async",
  "switchy_thread",
  "switchy_time",
  "thiserror 2.0.21",

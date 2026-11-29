@@ -71,6 +71,15 @@ impl Data {
         }
     }
 
+    /// Moves the data to `epoch`.
+    pub const fn set_epoch(&mut self, epoch: Epoch) {
+        match self {
+            Self::Bytes(chunk) => chunk.epoch = epoch,
+            Self::Packet(packet) => packet.epoch = epoch,
+            Self::Pcm(block) => block.set_epoch(epoch),
+        }
+    }
+
     /// Frames carried (decoded audio only).
     #[must_use]
     pub const fn frames(&self) -> u64 {
