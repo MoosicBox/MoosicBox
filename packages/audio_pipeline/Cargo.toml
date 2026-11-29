@@ -1,0 +1,36 @@
+[package]
+authors     = { workspace = true }
+categories  = ["multimedia::audio"]
+description = "MoosicBox unified audio pipeline: segmented, observable, async-controlled signal chains"
+edition     = { workspace = true }
+keywords    = ["audio", "decode", "encode", "pipeline", "stream"]
+license     = { workspace = true }
+name        = "moosicbox_audio_pipeline"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.1.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+moosicbox_audio_pipeline_models = { workspace = true }
+switchy_thread                  = { workspace = true, features = ["std"] }
+switchy_time                    = { workspace = true, features = ["std"] }
+
+bytes     = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+
+[features]
+default = ["serde"]
+
+fail-on-warnings = [
+    "moosicbox_audio_pipeline_models/fail-on-warnings",
+    "switchy_thread/fail-on-warnings",
+    "switchy_time/fail-on-warnings",
+]
+
+serde = ["moosicbox_audio_pipeline_models/serde"]

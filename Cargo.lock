@@ -11011,6 +11011,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_audio_pipeline"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "moosicbox_audio_pipeline_models",
+ "pretty_assertions",
+ "switchy_thread",
+ "switchy_time",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "moosicbox_audio_pipeline_models"
 version = "0.1.0"
 dependencies = [

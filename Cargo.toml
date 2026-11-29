@@ -20,6 +20,7 @@ default-members = [
     "packages/audio_decoder",
     "packages/audio_encoder",
     "packages/audio_output",
+    "packages/audio_pipeline",
     "packages/audio_pipeline/models",
     "packages/audio_zone",
     "packages/audio_zone/models",
@@ -209,6 +210,7 @@ members = [
     "packages/audio_decoder",
     "packages/audio_encoder",
     "packages/audio_output",
+    "packages/audio_pipeline",
     "packages/audio_pipeline/models",
     "packages/audio_zone",
     "packages/audio_zone/models",
@@ -449,6 +451,7 @@ moosicbox_async_service            = { version = "0.5.0", default-features = fal
 moosicbox_audio_decoder            = { version = "0.5.0", default-features = false, path = "packages/audio_decoder" }
 moosicbox_audio_encoder            = { version = "0.5.0", default-features = false, path = "packages/audio_encoder" }
 moosicbox_audio_output             = { version = "0.5.0", default-features = false, path = "packages/audio_output" }
+moosicbox_audio_pipeline           = { version = "0.1.0", default-features = false, path = "packages/audio_pipeline" }
 moosicbox_audio_pipeline_models    = { version = "0.1.0", default-features = false, path = "packages/audio_pipeline/models" }
 moosicbox_audio_zone               = { version = "0.5.0", default-features = false, path = "packages/audio_zone" }
 moosicbox_audio_zone_models        = { version = "0.5.0", default-features = false, path = "packages/audio_zone/models" }
