@@ -11011,6 +11011,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_audio_pipeline_models"
+version = "0.1.0"
+dependencies = [
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "moosicbox_audio_zone"
 version = "0.5.0"
 dependencies = [
