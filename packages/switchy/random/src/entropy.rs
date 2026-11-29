@@ -156,16 +156,16 @@ mod imp {
         if !syscall_works() {
             return fill_from_file(dest);
         }
-        let mut rest = dest;
-        while !rest.is_empty() {
-            match getrandom(rest) {
+        let mut filled = 0;
+        while filled < dest.len() {
+            match getrandom(&mut dest[filled..]) {
                 Ok(0) => {
                     return Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
                         "getrandom returned no bytes",
                     ));
                 }
-                Ok(written) => rest = &mut rest[written.min(rest.len())..],
+                Ok(written) => filled += written.min(dest.len() - filled),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error),
             }

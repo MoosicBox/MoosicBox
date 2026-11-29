@@ -128,15 +128,18 @@ fn exclusive_options(permissions: Option<&Permissions>, append: bool) -> OpenOpt
 /// Creates the directory `path`, failing if it exists, owner-only unless `permissions` says
 /// otherwise.
 fn create_dir(path: &Path, permissions: Option<&Permissions>) -> io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-        builder.mode(permissions.map_or(0o700, Permissions::mode));
+        std::fs::DirBuilder::new()
+            .mode(permissions.map_or(0o700, Permissions::mode))
+            .create(path)
     }
     #[cfg(not(unix))]
-    let _ = permissions;
-    builder.create(path)
+    {
+        let _ = permissions;
+        std::fs::DirBuilder::new().create(path)
+    }
 }
 
 /// Builder for temporary files and directories: name parts, permissions and cleanup.
