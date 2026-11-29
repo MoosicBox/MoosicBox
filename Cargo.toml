@@ -144,11 +144,13 @@ default-members = [
     "packages/switchy/http",
     "packages/switchy/http/examples/simple_get",
     "packages/switchy/http/models",
+    "packages/switchy/http/wire",
     "packages/switchy/mdns",
     "packages/switchy/network",
     "packages/switchy/p2p",
     "packages/switchy/pty",
     "packages/switchy/random",
+    "packages/switchy/rustls",
     "packages/switchy/schema",
     "packages/switchy/schema/cli",
     "packages/switchy/schema/examples/basic_migration_test",
@@ -339,11 +341,13 @@ members = [
     "packages/switchy/http",
     "packages/switchy/http/examples/simple_get",
     "packages/switchy/http/models",
+    "packages/switchy/http/wire",
     "packages/switchy/mdns",
     "packages/switchy/network",
     "packages/switchy/p2p",
     "packages/switchy/pty",
     "packages/switchy/random",
+    "packages/switchy/rustls",
     "packages/switchy/schema",
     "packages/switchy/schema/cli",
     "packages/switchy/schema/examples/basic_migration_test",
@@ -525,11 +529,13 @@ switchy_env                 = { version = "0.5.0", default-features = false, pat
 switchy_fs                  = { version = "0.5.0", default-features = false, path = "packages/switchy/fs" }
 switchy_http                = { version = "0.5.0", default-features = false, path = "packages/switchy/http" }
 switchy_http_models         = { version = "0.5.0", default-features = false, path = "packages/switchy/http/models" }
+switchy_http_wire           = { version = "0.5.0", default-features = false, path = "packages/switchy/http/wire" }
 switchy_mdns                = { version = "0.5.0", default-features = false, path = "packages/switchy/mdns" }
 switchy_network             = { version = "0.5.0", default-features = false, path = "packages/switchy/network" }
 switchy_p2p                 = { version = "0.5.0", default-features = false, path = "packages/switchy/p2p" }
 switchy_pty                 = { version = "0.5.0", default-features = false, path = "packages/switchy/pty" }
 switchy_random              = { version = "0.5.0", default-features = false, path = "packages/switchy/random" }
+switchy_rustls              = { version = "0.5.0", default-features = false, path = "packages/switchy/rustls" }
 switchy_schema              = { version = "0.5.0", default-features = false, path = "packages/switchy/schema" }
 switchy_schema_cli          = { version = "0.5.0", default-features = false, path = "packages/switchy/schema/cli" }
 switchy_schema_test_utils   = { version = "0.5.0", default-features = false, path = "packages/switchy/schema/test_utils" }
@@ -780,6 +786,12 @@ rust_decimal = { version = "1.43.0", default-features = false }
 rust_decimal_macros = { version = "1.40.0", default-features = false }
 rustc_version = "0.4.1"
 rustix = { version = "1.1.5", default-features = false }
+rustls = { version = "0.23.46", default-features = false, features = [
+    "ring",
+    "std",
+    "tls12",
+] }
+rustls-platform-verifier = { version = "0.7.1", default-features = false }
 ryu = "1.0.23"
 scoped-tls = "1.0.1"
 semver = { version = "1.0.28", default-features = false }

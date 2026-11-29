@@ -18684,11 +18684,16 @@ dependencies = [
  "log 0.4.34",
  "paste",
  "reqwest 0.13.5",
+ "rustls 0.23.46",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "strum 0.28.0",
  "switchy_async",
  "switchy_http_models",
+ "switchy_http_wire",
+ "switchy_rustls",
+ "switchy_tcp",
  "switchy_time",
  "test-log",
  "thiserror 2.0.21",
@@ -18704,6 +18709,10 @@ dependencies = [
  "strum 0.28.0",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "switchy_http_wire"
+version = "0.5.0"
 
 [[package]]
 name = "switchy_mdns"
@@ -18764,6 +18773,14 @@ dependencies = [
  "rand 0.8.8",
  "switchy_simulation",
  "test-log",
+]
+
+[[package]]
+name = "switchy_rustls"
+version = "0.5.0"
+dependencies = [
+ "rustls 0.23.46",
+ "switchy_async",
 ]
 
 [[package]]

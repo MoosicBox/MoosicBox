@@ -1,0 +1,24 @@
+[package]
+authors     = { workspace = true }
+categories  = ["network-programming", "web-programming"]
+description = "Switchy transport-agnostic HTTP/1.1 and WebSocket wire protocol"
+edition     = { workspace = true }
+keywords    = ["http", "network", "protocol", "websocket"]
+license     = { workspace = true }
+name        = "switchy_http_wire"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.5.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "switchy"
+
+[dependencies]
+
+[features]
+default = []
+
+fail-on-warnings = []

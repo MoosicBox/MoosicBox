@@ -278,6 +278,21 @@ Common HTTP headers are available as enum variants:
 
 Enables integration with the popular `reqwest` HTTP client library.
 
+### Native features (`blocking`, `native`, `server`)
+
+Owned HTTP/1.1 over [`switchy_http_wire`](wire/README.md), with no reqwest, hyper or
+actix underneath. TLS is `rustls` with the operating system's trust store
+(`rustls-platform-verifier`) unless a configuration is supplied.
+
+- `blocking`: `switchy_http::blocking`, a client over std sockets. Explicit policy: a
+  deadline covering connect through the whole body, a connect timeout, a redirect limit,
+  `https_only`, proxies from `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY`, keep-alive
+  reuse.
+- `native`: `switchy_http::native`, the same client over `switchy_tcp` and
+  `switchy_rustls`, plus WebSocket connections (`Client::websocket`, `switchy_http::ws`).
+- `server`: `switchy_http::server`, an HTTP/1.1 server with WebSocket upgrades that
+  refuses request-smuggling framings.
+
 ### `simulator` Feature
 
 Enables a simulated HTTP backend for testing and development.

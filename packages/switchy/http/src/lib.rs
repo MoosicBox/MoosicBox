@@ -77,6 +77,17 @@ use thiserror::Error;
 /// See the [`switchy_http_models`] crate documentation for full details.
 pub use switchy_http_models as models;
 
+#[cfg(feature = "blocking")]
+pub mod blocking;
+#[cfg(any(feature = "blocking", feature = "native"))]
+mod common;
+#[cfg(feature = "native")]
+pub mod native;
+#[cfg(feature = "server")]
+pub mod server;
+#[cfg(feature = "native")]
+pub mod ws;
+
 #[cfg(feature = "reqwest")]
 pub mod reqwest;
 

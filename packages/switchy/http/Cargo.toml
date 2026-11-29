@@ -18,6 +18,16 @@ group = "switchy"
 
 [dependencies]
 switchy_http_models = { workspace = true }
+switchy_http_wire   = { workspace = true, optional = true }
+
+# blocking / native
+rustls                   = { workspace = true, optional = true }
+rustls-platform-verifier = { workspace = true, optional = true }
+switchy_rustls           = { workspace = true, optional = true }
+switchy_tcp              = { workspace = true, optional = true, features = ["tokio"] }
+
+# native
+switchy_async = { workspace = true, optional = true, features = ["io", "time", "tokio"] }
 
 # reqwest
 reqwest = { workspace = true, optional = true }
@@ -40,6 +50,7 @@ futures-util = { workspace = true }
 switchy_async = { workspace = true, features = [
     "macros",
     "net",
+    "rt-multi-thread",
     "time",
     "tokio",
 ] }
@@ -50,7 +61,27 @@ test-log     = { workspace = true }
 [features]
 default = ["json", "reqwest", "simulator", "stream"]
 
-fail-on-warnings = ["switchy_http_models/fail-on-warnings"]
+fail-on-warnings = [
+    "switchy_http_models/fail-on-warnings",
+    "switchy_async?/fail-on-warnings",
+    "switchy_http_wire?/fail-on-warnings",
+    "switchy_rustls?/fail-on-warnings",
+    "switchy_tcp?/fail-on-warnings",
+]
+
+# Blocking HTTP/1.1 client over std sockets and rustls (`switchy_http::blocking`).
+blocking = ["dep:rustls", "dep:rustls-platform-verifier", "dep:switchy_http_wire"]
+# Async HTTP/1.1 server with WebSocket upgrades (`switchy_http::server`).
+server = ["native", "switchy_async/macros"]
+# Async HTTP/1.1 client over switchy_tcp and rustls (`switchy_http::native`).
+native = [
+    "dep:rustls",
+    "dep:rustls-platform-verifier",
+    "dep:switchy_async",
+    "dep:switchy_http_wire",
+    "dep:switchy_rustls",
+    "dep:switchy_tcp",
+]
 
 reqwest   = ["dep:reqwest", "reqwest?/query", "switchy_http_models/reqwest"]
 simulator = []

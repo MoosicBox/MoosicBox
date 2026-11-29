@@ -1,0 +1,29 @@
+[package]
+authors     = { workspace = true }
+categories  = ["asynchronous", "cryptography", "network-programming"]
+description = "Switchy async TLS streams: rustls over switchy_async I/O"
+edition     = { workspace = true }
+keywords    = ["async", "rustls", "tls"]
+license     = { workspace = true }
+name        = "switchy_rustls"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.5.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "switchy"
+
+[dependencies]
+rustls        = { workspace = true }
+switchy_async = { workspace = true, features = ["io", "tokio"] }
+
+[dev-dependencies]
+switchy_async = { workspace = true, features = ["io", "macros", "net", "rt-multi-thread", "tokio"] }
+
+[features]
+default = []
+
+fail-on-warnings = ["switchy_async/fail-on-warnings"]
