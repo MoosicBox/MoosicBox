@@ -585,27 +585,61 @@ fn qualify_stream(
         );
         return;
     }
+    let start = if kind == "loud_quiet" { length / 2 } else { 0 };
+    // Approved C-relative gate (only here): pinned libopus itself cannot reach
+    // the absolute bar, so native passes a channel when it is not worse than C.
+    let reference = c_relative_case(config, kind)
+        .then(|| qualification::reference_reconstruction(config, input));
     // Per-channel gates prevent a loud channel from hiding a muted quiet one.
     for channel in 0..channels {
-        let mut signal = 0.0_f64;
-        let mut error = 0.0_f64;
-        let start = if kind == "loud_quiet" { length / 2 } else { 0 };
-        for (x, y) in input[start * channels..]
-            .chunks_exact(channels)
-            .zip(aligned[start * channels..].chunks_exact(channels))
-        {
-            let x = f64::from(x[channel]);
-            let difference = x - f64::from(y[channel]) / 32768.0;
-            signal = x.mul_add(x, signal);
-            error = difference.mul_add(difference, error);
-        }
-        let snr = 10.0 * (signal / error).log10();
+        let snr = channel_snr(input, aligned, channels, channel, start);
         eprintln!("public SILK {config:?} kind={kind} channel={channel} snr={snr}");
+        if let Some(reference) = &reference {
+            let reference_snr = channel_snr(input, reference, channels, channel, start);
+            eprintln!(
+                "public SILK C-RELATIVE {config:?} kind={kind} channel={channel} native_snr={snr} reference_snr={reference_snr} threshold=3"
+            );
+            assert!(
+                snr > 3.0 || snr >= reference_snr,
+                "public SILK {config:?} kind={kind} channel={channel} snr={snr} below 3 dB and pinned C {reference_snr}"
+            );
+            continue;
+        }
         assert!(
             snr > 3.0,
             "public SILK {config:?} kind={kind} channel={channel} snr={snr}"
         );
     }
+}
+
+/// The single approved C-relative SILK gate: 8 kHz stereo, 16 kb/s, 10 ms noise.
+fn c_relative_case(config: EncoderConfig, kind: &str) -> bool {
+    kind == "noise"
+        && config.sample_rate == SampleRate::Hz8000
+        && config.channels == crate::Channels::Stereo
+        && config.frame_size == 80
+        && config.bitrate == 16_000
+}
+
+fn channel_snr(
+    input: &[f32],
+    output: &[i16],
+    channels: usize,
+    channel: usize,
+    start: usize,
+) -> f64 {
+    let mut signal = 0.0_f64;
+    let mut error = 0.0_f64;
+    for (x, y) in input[start * channels..]
+        .chunks_exact(channels)
+        .zip(output[start * channels..].chunks_exact(channels))
+    {
+        let x = f64::from(x[channel]);
+        let difference = x - f64::from(y[channel]) / 32768.0;
+        signal = x.mul_add(x, signal);
+        error = difference.mul_add(difference, error);
+    }
+    10.0 * (signal / error).log10()
 }
 
 #[test]

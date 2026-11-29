@@ -192,3 +192,91 @@ fn noisy_low_rate_mono_stereo_policy(rate: usize, channels: usize) {
         "unqualified noisy policy cases: {failures:?}"
     );
 }
+
+/// Pinned C reconstruction of the same input and requested SILK configuration.
+///
+/// Encodes `input` (interleaved, +-1.0 full scale, rounded to i16) with forced
+/// SILK, the requested bitrate and CBR, plus enough trailing silence to cover
+/// libopus's audio-application lookahead, then returns the C-decoded stream
+/// aligned by that lookahead (Fs/400 + Fs/250).
+pub(super) fn reference_reconstruction(config: EncoderConfig, input: &[f32]) -> Vec<i16> {
+    let executable = std::env::var("MOOSICBOX_OPUS_REFERENCE_ORACLE")
+        .expect("explicit pinned C oracle required");
+    let channels = super::super::channel_count(config.channels);
+    let rate = config.sample_rate as u32;
+    let delay = (rate / 400 + rate / 250) as usize;
+    let length = input.len() / channels;
+    let mut request = format!(
+        "{{\"op\":\"encoder\",\"rate\":{rate},\"channels\":{channels}}}\n\
+         {{\"op\":\"configure\",\"controls\":[[11002,1000],[4002,{}],[4006,0]]}}\n\
+         {{\"op\":\"decoder\",\"rate\":{rate},\"channels\":{channels}}}\n",
+        config.bitrate
+    );
+    let frames = (length + delay).div_ceil(config.frame_size);
+    for frame in 0..frames {
+        let pcm: Vec<i16> = (0..config.frame_size * channels)
+            .map(|index| {
+                input
+                    .get(frame * config.frame_size * channels + index)
+                    .map_or(0, |&x| {
+                        #[allow(clippy::cast_possible_truncation)]
+                        let sample =
+                            (f64::from(x) * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
+                        sample
+                    })
+            })
+            .collect();
+        writeln!(
+            request,
+            "{{\"op\":\"encode\",\"frame_size\":{},\"pcm\":{pcm:?}}}",
+            config.frame_size
+        )
+        .unwrap();
+    }
+    // Encode everything first, then decode each returned packet in order.
+    let encoded = run_oracle(&executable, request);
+    let mut request = format!("{{\"op\":\"decoder\",\"rate\":{rate},\"channels\":{channels}}}\n");
+    for line in encoded.lines().skip(3) {
+        let begin = line.find("\"packet\":[").expect("packet response") + 10;
+        let end = line[begin..].find(']').unwrap() + begin;
+        writeln!(
+            request,
+            "{{\"op\":\"decode\",\"frame_size\":{},\"packet\":[{}]}}",
+            config.frame_size,
+            &line[begin..end]
+        )
+        .unwrap();
+    }
+    let decoded = run_oracle(&executable, request);
+    let mut output = Vec::new();
+    for line in decoded.lines().skip(1) {
+        let begin = line.find("\"pcm\":[").expect("PCM response") + 7;
+        let end = line[begin..].find(']').unwrap() + begin;
+        output.extend(
+            line[begin..end]
+                .split(',')
+                .map(|value| value.trim().parse::<i16>().unwrap()),
+        );
+    }
+    assert_eq!(output.len(), frames * config.frame_size * channels);
+    output[delay * channels..(delay + length) * channels].to_vec()
+}
+
+fn run_oracle(executable: &str, request: String) -> String {
+    let mut child = Command::new(executable)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || stdin.write_all(request.as_bytes()).unwrap());
+    let result = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    String::from_utf8(result.stdout).unwrap()
+}
