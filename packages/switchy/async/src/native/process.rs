@@ -29,7 +29,8 @@ pub use std::process::{ExitStatus, Output, Stdio};
 use crate::shared::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 
 use super::{
-    io_source::{PollEvented, no_runtime, set_nonblocking},
+    io_source::{PollEvented, set_nonblocking},
+    no_runtime,
     scheduler::{Shared, current},
     sys::Interest,
 };

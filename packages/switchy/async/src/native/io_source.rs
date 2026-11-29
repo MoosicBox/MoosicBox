@@ -1,5 +1,8 @@
 //! A non-blocking file descriptor registered with the current runtime's driver.
 
+// Processes use only part of it (their pipes and exit watches); sockets use all of it.
+#![cfg_attr(not(feature = "net"), allow(dead_code))]
+
 use std::{
     io::{self, Read, Write},
     os::fd::{AsRawFd, RawFd},
@@ -9,6 +12,7 @@ use std::{
 
 use super::{
     driver::{Direction, ScheduledIo},
+    no_runtime,
     scheduler::{Shared, current},
     sys::Interest,
 };
@@ -21,12 +25,6 @@ pub struct Registration {
     io: Arc<ScheduledIo>,
     fd: RawFd,
     interest: Interest,
-}
-
-pub fn no_runtime() -> io::Error {
-    io::Error::other(
-        "there is no reactor running, must be called from the context of a native runtime",
-    )
 }
 
 impl Registration {

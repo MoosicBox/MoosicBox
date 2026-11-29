@@ -7,8 +7,11 @@
 //! Every source is registered once, for the directions it needs, and reports edges: the driver
 //! keeps each source's readiness until an operation hits `WouldBlock`.
 
-// Without sockets or processes nothing registers I/O sources.
-#![cfg_attr(not(any(feature = "net", feature = "process")), allow(dead_code))]
+// Only Unix registers readiness sources, and only with sockets or processes.
+#![cfg_attr(
+    not(all(unix, any(feature = "net", feature = "process"))),
+    allow(dead_code)
+)]
 
 #[cfg(any(
     target_os = "macos",
@@ -54,10 +57,12 @@ impl Interest {
         readable: true,
         writable: false,
     };
+    #[cfg_attr(not(feature = "process"), allow(dead_code))]
     pub const WRITABLE: Self = Self {
         readable: false,
         writable: true,
     };
+    #[cfg_attr(not(feature = "net"), allow(dead_code))]
     pub const BOTH: Self = Self {
         readable: true,
         writable: true,

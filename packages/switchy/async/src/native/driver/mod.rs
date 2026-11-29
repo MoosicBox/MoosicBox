@@ -19,12 +19,14 @@ use std::{
 };
 
 pub use clock::Clock;
-#[cfg(any(feature = "net", feature = "process"))]
+#[cfg(all(unix, any(feature = "net", feature = "process")))]
 pub use io::Direction;
 pub use io::ScheduledIo;
 pub use timer::TimerEntry;
 
-use super::sys::{self, Event, Interest};
+#[cfg(unix)]
+use super::sys::Interest;
+use super::sys::{self, Event};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -40,8 +42,11 @@ enum Parked {
     Until(Instant),
 }
 
-// Without sockets or processes nothing registers I/O sources.
-#[cfg_attr(not(any(feature = "net", feature = "process")), allow(dead_code))]
+// Only Unix registers readiness sources, and only with sockets or processes.
+#[cfg_attr(
+    not(all(unix, any(feature = "net", feature = "process"))),
+    allow(dead_code)
+)]
 #[derive(Debug)]
 pub struct Driver {
     poller: sys::Poller,
@@ -55,7 +60,10 @@ pub struct Driver {
     events: Mutex<Vec<Event>>,
 }
 
-#[cfg_attr(not(any(feature = "net", feature = "process")), allow(dead_code))]
+#[cfg_attr(
+    not(all(unix, any(feature = "net", feature = "process"))),
+    allow(dead_code)
+)]
 impl Driver {
     pub fn new(paused: bool) -> std::io::Result<Self> {
         Ok(Self {
@@ -117,6 +125,7 @@ impl Driver {
         target_os = "openbsd",
         target_os = "dragonfly"
     ))]
+    #[cfg(feature = "process")]
     pub fn register_process(&self, pid: u32) -> std::io::Result<Arc<ScheduledIo>> {
         let io = self.new_source();
         if let Err(e) = self.poller.register_process(pid, io.token) {
@@ -134,6 +143,7 @@ impl Driver {
         target_os = "openbsd",
         target_os = "dragonfly"
     ))]
+    #[cfg(feature = "process")]
     pub fn deregister_process(&self, pid: u32, io: &ScheduledIo) {
         self.poller.deregister_process(pid);
         self.forget(io);

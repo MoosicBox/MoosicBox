@@ -984,15 +984,27 @@ pub fn block_in_place<F: FnOnce() -> R, R>(f: F) -> R {
             WORKER_OF.set(self.0);
         }
     }
+    struct Driving;
+    impl Drop for Driving {
+        fn drop(&mut self) {
+            DRIVING.set(true);
+        }
+    }
     if !DRIVING.get() {
         return f();
     }
-    let worker = on_worker();
+    let shared = current().expect("a thread driving a runtime has a current runtime");
     assert!(
-        worker,
+        shared.config.flavor == RuntimeFlavor::MultiThread,
         "can call blocking only when running on the multi-threaded runtime"
     );
-    let shared = current().expect("a worker has a current runtime");
+    if !on_worker() {
+        // The thread in a multi-thread runtime's `block_on` runs no tasks: it can block
+        // without a replacement (and may drive another future meanwhile).
+        DRIVING.set(false);
+        let _driving = Driving;
+        return f();
+    }
     // A replacement keeps the runtime's task capacity while this thread blocks.
     // Count this worker out before its replacement starts, so the replacement is not taken
     // for a surplus worker and retired before it runs anything.

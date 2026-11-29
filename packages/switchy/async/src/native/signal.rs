@@ -358,3 +358,181 @@ pub mod unix {
         }
     }
 }
+
+#[cfg(windows)]
+pub mod windows {
+    //! Windows console control events (as `tokio::signal::windows`).
+    //!
+    //! One console control handler is installed (for the rest of the process) with the first
+    //! listener. It reports an event to its listeners and claims it (`TRUE`) while any listen,
+    //! leaving it to the default handling otherwise.
+
+    use std::{
+        collections::BTreeMap,
+        io,
+        sync::{Mutex, MutexGuard, OnceLock, PoisonError},
+        task::{Context, Poll, Waker},
+    };
+
+    use windows_sys::{
+        Win32::System::Console::{
+            CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT,
+            CTRL_SHUTDOWN_EVENT, SetConsoleCtrlHandler,
+        },
+        core::BOOL,
+    };
+
+    #[derive(Default)]
+    struct Slot {
+        deliveries: u64,
+        next_listener: u64,
+        listeners: BTreeMap<u64, Option<Waker>>,
+    }
+
+    static SLOTS: Mutex<BTreeMap<u32, Slot>> = Mutex::new(BTreeMap::new());
+    static INSTALLED: OnceLock<io::Result<()>> = OnceLock::new();
+
+    fn slots() -> MutexGuard<'static, BTreeMap<u32, Slot>> {
+        SLOTS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    unsafe extern "system" fn handler(event: u32) -> BOOL {
+        let mut wakers = Vec::new();
+        let handled = {
+            let mut slots = slots();
+            match slots.get_mut(&event) {
+                Some(slot) if !slot.listeners.is_empty() => {
+                    slot.deliveries += 1;
+                    wakers.extend(slot.listeners.values_mut().filter_map(Option::take));
+                    true
+                }
+                _ => false,
+            }
+        };
+        for waker in wakers {
+            waker.wake();
+        }
+        BOOL::from(handled)
+    }
+
+    fn install() -> io::Result<()> {
+        INSTALLED
+            .get_or_init(|| {
+                // SAFETY: installs our handler, which only touches the global listener table.
+                if unsafe { SetConsoleCtrlHandler(Some(handler), 1) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            })
+            .as_ref()
+            .copied()
+            .map_err(|e| io::Error::new(e.kind(), e.to_string()))
+    }
+
+    fn listen(event: u32) -> io::Result<CtrlEvent> {
+        install()?;
+        let mut slots = slots();
+        let slot = slots.entry(event).or_default();
+        let id = slot.next_listener;
+        slot.next_listener += 1;
+        slot.listeners.insert(id, None);
+        Ok(CtrlEvent {
+            event,
+            id,
+            seen: slot.deliveries,
+        })
+    }
+
+    /// Listens for Ctrl-C.
+    ///
+    /// # Errors
+    ///
+    /// * If the handler cannot be installed
+    pub fn ctrl_c() -> io::Result<CtrlEvent> {
+        listen(CTRL_C_EVENT)
+    }
+
+    /// Listens for Ctrl-Break.
+    ///
+    /// # Errors
+    ///
+    /// * If the handler cannot be installed
+    pub fn ctrl_break() -> io::Result<CtrlEvent> {
+        listen(CTRL_BREAK_EVENT)
+    }
+
+    /// Listens for the console window closing.
+    ///
+    /// # Errors
+    ///
+    /// * If the handler cannot be installed
+    pub fn ctrl_close() -> io::Result<CtrlEvent> {
+        listen(CTRL_CLOSE_EVENT)
+    }
+
+    /// Listens for the user logging off.
+    ///
+    /// # Errors
+    ///
+    /// * If the handler cannot be installed
+    pub fn ctrl_logoff() -> io::Result<CtrlEvent> {
+        listen(CTRL_LOGOFF_EVENT)
+    }
+
+    /// Listens for the system shutting down.
+    ///
+    /// # Errors
+    ///
+    /// * If the handler cannot be installed
+    pub fn ctrl_shutdown() -> io::Result<CtrlEvent> {
+        listen(CTRL_SHUTDOWN_EVENT)
+    }
+
+    /// A stream of one console control event.
+    #[derive(Debug)]
+    pub struct CtrlEvent {
+        event: u32,
+        id: u64,
+        seen: u64,
+    }
+
+    /// Ctrl-C events ([`ctrl_c`]).
+    pub type CtrlC = CtrlEvent;
+    /// Ctrl-Break events ([`ctrl_break`]).
+    pub type CtrlBreak = CtrlEvent;
+    /// Console close events ([`ctrl_close`]).
+    pub type CtrlClose = CtrlEvent;
+    /// Log-off events ([`ctrl_logoff`]).
+    pub type CtrlLogoff = CtrlEvent;
+    /// Shutdown events ([`ctrl_shutdown`]).
+    pub type CtrlShutdown = CtrlEvent;
+
+    impl CtrlEvent {
+        /// Waits for the next event. Never ends (`None` is kept for Tokio's signature).
+        pub async fn recv(&mut self) -> Option<()> {
+            std::future::poll_fn(|cx| self.poll_recv(cx)).await
+        }
+
+        /// Polls for the next event.
+        pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<()>> {
+            let mut slots = slots();
+            let Some(slot) = slots.get_mut(&self.event) else {
+                return Poll::Ready(None);
+            };
+            if slot.deliveries > self.seen {
+                self.seen = slot.deliveries;
+                return Poll::Ready(Some(()));
+            }
+            slot.listeners.insert(self.id, Some(cx.waker().clone()));
+            Poll::Pending
+        }
+    }
+
+    impl Drop for CtrlEvent {
+        fn drop(&mut self) {
+            if let Some(slot) = slots().get_mut(&self.event) {
+                slot.listeners.remove(&self.id);
+            }
+        }
+    }
+}

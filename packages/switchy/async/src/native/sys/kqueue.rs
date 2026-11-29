@@ -112,6 +112,7 @@ impl Poller {
     }
 
     /// Reports `pid`'s exit as a readable event under `token` (one shot).
+    #[cfg(feature = "process")]
     pub fn register_process(&self, pid: u32, token: u64) -> io::Result<()> {
         let ident = usize::try_from(pid).map_err(|_| io::ErrorKind::InvalidInput)?;
         self.apply(&mut [kevent(
@@ -123,6 +124,7 @@ impl Poller {
         )])
     }
 
+    #[cfg(feature = "process")]
     pub fn deregister_process(&self, pid: u32) {
         let Ok(ident) = usize::try_from(pid) else {
             return;
