@@ -426,6 +426,12 @@ impl BoundedQueue {
         wake_all(&mut wakers);
     }
 
+    /// Whether the queue was closed or failed.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.lock().closed.is_some()
+    }
+
     /// The queue's counters and levels.
     #[must_use]
     pub fn stats(&self) -> QueueStats {

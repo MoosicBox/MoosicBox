@@ -42,6 +42,7 @@ use crate::{
     events::{DEFAULT_EVENT_CAPACITY, EventBus, EventStream},
     node::{AsyncSource, Processor, SeekTarget, Sink, Source},
     queue::{BoundedQueue, unit_for},
+    reader::{BlockingByteReader, UpstreamSeek},
     registry::{NodeEntry, NodeRegistry},
     segment::{
         Edge, EditOptions, InlineTap, ProcessorSlot, RunSummary, Segment, SinkNode, SinkSlot,
@@ -81,8 +82,18 @@ impl Default for PipelineOptions {
 enum PlanSource {
     Blocking(NodeId, Box<dyn Source>, NodeDescriptor),
     Async(NodeId, Box<dyn AsyncSource>, NodeDescriptor),
-    Queue { capacity: u64 },
+    Queue {
+        capacity: u64,
+    },
     Branch(BranchOptions),
+    /// A source reading the previous segment's bytes through a [`BlockingByteReader`].
+    Reader {
+        id: NodeId,
+        source: Box<dyn Source>,
+        descriptor: NodeDescriptor,
+        queue: Arc<BoundedQueue>,
+        link: Arc<SeekLink>,
+    },
 }
 
 struct SegmentPlan {
@@ -270,6 +281,47 @@ impl PipelineBuilder {
         id
     }
 
+    /// Ends the current trunk segment with a byte queue of `capacity` bytes and starts a new
+    /// segment whose source reads those bytes through a [`BlockingByteReader`] (typically a
+    /// demuxer). The reader's seeks restart the upstream byte source, so a time seek turns
+    /// into an HTTP range request or a file seek. Returns the new source's id.
+    pub fn reader<S: Source>(
+        &mut self,
+        capacity: u64,
+        make: impl FnOnce(BlockingByteReader) -> S,
+    ) -> NodeId {
+        let id = self.allocate();
+        if self.trunk_closed("reader") {
+            return id;
+        }
+        let queue = Arc::new(BoundedQueue::new(
+            QueueId(u32::try_from(self.segments.len() - 1).unwrap_or(u32::MAX)),
+            moosicbox_audio_pipeline_models::CostUnit::Bytes,
+            capacity,
+        ));
+        let link = Arc::new(SeekLink::default());
+        let reader = BlockingByteReader::new(
+            Arc::clone(&queue),
+            Some(Arc::clone(&link) as Arc<dyn UpstreamSeek>),
+        );
+        let source = make(reader);
+        let mut descriptor = source.descriptor();
+        // It reads the upstream bytes: its input port is the byte queue.
+        descriptor.input = Some(moosicbox_audio_pipeline_models::PortKind::Bytes);
+        self.segments.push(SegmentPlan {
+            source: PlanSource::Reader {
+                id,
+                source: Box::new(source),
+                descriptor,
+                queue,
+                link,
+            },
+            processors: vec![],
+            executor: None,
+        });
+        id
+    }
+
     /// Runs the current trunk segment on `executor` instead of the default (a dedicated
     /// thread, or the async runtime for an async source).
     pub fn executor(&mut self, executor: ExecutorKind) {
@@ -404,7 +456,9 @@ impl PipelineBuilder {
         let mut trunk: Vec<PathNode> = vec![];
         for (index, plan) in plans.iter().enumerate().take(trunk_len) {
             match &plan.source {
-                PlanSource::Blocking(id, _, descriptor) | PlanSource::Async(id, _, descriptor) => {
+                PlanSource::Blocking(id, _, descriptor)
+                | PlanSource::Async(id, _, descriptor)
+                | PlanSource::Reader { id, descriptor, .. } => {
                     trunk.push((*id, descriptor.clone(), index));
                 }
                 PlanSource::Queue { .. } | PlanSource::Branch(_) => {
@@ -484,18 +538,23 @@ impl PipelineBuilder {
             for (index, window) in path.windows(2).enumerate() {
                 let (from, to) = ((window[0].0, window[0].2), (window[1].0, window[1].2));
                 let crossing = (from.1 != to.1).then(|| {
-                    let capacity = match &plans[to.1].source {
-                        PlanSource::Queue { capacity } => *capacity,
-                        PlanSource::Branch(options) => options.capacity,
-                        _ => 0,
-                    };
                     let id = QueueId(u32::try_from(queues.len()).unwrap_or(u32::MAX));
-                    queues.push(Arc::new(BoundedQueue::new(
-                        id,
-                        unit_for(kinds[index]),
-                        capacity,
-                    )));
-                    (queues.len() - 1, id)
+                    let queue = match &plans[to.1].source {
+                        PlanSource::Reader { queue, .. } => Arc::clone(queue),
+                        PlanSource::Queue { capacity } => {
+                            Arc::new(BoundedQueue::new(id, unit_for(kinds[index]), *capacity))
+                        }
+                        PlanSource::Branch(options) => Arc::new(BoundedQueue::new(
+                            id,
+                            unit_for(kinds[index]),
+                            options.capacity,
+                        )),
+                        PlanSource::Blocking(..) | PlanSource::Async(..) => {
+                            unreachable!("a node source starts the pipeline")
+                        }
+                    };
+                    queues.push(queue);
+                    (queues.len() - 1, queues[queues.len() - 1].id())
                 });
                 let edge = Arc::new(EdgeShared::new(
                     registry.allocate_edge(),
@@ -532,6 +591,7 @@ impl PipelineBuilder {
         let mut built = vec![];
         let mut detachable = vec![];
         let mut sink_ids = vec![];
+        let mut readers = vec![];
         let mut tee_outputs = Some(tee_outputs);
         for (index, plan) in plans.into_iter().enumerate() {
             let executor = match (&plan.source, plan.executor) {
@@ -565,6 +625,22 @@ impl PipelineBuilder {
                 }
                 PlanSource::Async(id, node, descriptor) => {
                     source_slot(id, SourceNode::Async(node), descriptor, &registry, index)
+                }
+                PlanSource::Reader {
+                    id,
+                    source,
+                    descriptor,
+                    queue,
+                    link,
+                } => {
+                    readers.push((index, queue, link));
+                    source_slot(
+                        id,
+                        SourceNode::Blocking(source),
+                        descriptor,
+                        &registry,
+                        index,
+                    )
                 }
                 PlanSource::Queue { .. } | PlanSource::Branch(_) => {
                     let (queue, edge) = inbound
@@ -663,6 +739,15 @@ impl PipelineBuilder {
             });
             built.push((segment, executor));
         }
+        // Time seeks go to the most downstream trunk segment whose source is a node.
+        let seek_segment = (0..trunk_len)
+            .rev()
+            .find(|index| !built[*index].0.has_queue_source())
+            .unwrap_or(0);
+        let mut reader_inbound = vec![None; built.len()];
+        for (index, queue, _) in &readers {
+            reader_inbound[*index] = Some(Arc::clone(queue));
+        }
         let terminals: Vec<usize> = sink_ids
             .iter()
             .enumerate()
@@ -694,6 +779,8 @@ impl PipelineBuilder {
             detachable,
             sink_ids,
             inbound_queues,
+            seek_segment,
+            reader_inbound,
             ended: Mutex::new(std::collections::BTreeSet::new()),
             detached: Mutex::new(std::collections::BTreeSet::new()),
             paused: AtomicBool::new(self.options.start_paused),
@@ -710,6 +797,9 @@ impl PipelineBuilder {
             options: self.options,
             threads: Mutex::new(vec![]),
         });
+        for (index, queue, link) in readers {
+            link.bind(Arc::downgrade(&shared), index - 1, queue);
+        }
         shared.set_state(if self.options.start_paused {
             PipelineState::Paused
         } else {
@@ -783,6 +873,41 @@ fn source_slot(
 }
 
 type SeekReply = Arc<Cell<Result<Option<MediaPos>>>>;
+
+/// A reader's way back to its byte source, bound when the pipeline starts.
+#[derive(Default)]
+struct SeekLink {
+    target: std::sync::OnceLock<(std::sync::Weak<Shared>, usize, Arc<BoundedQueue>)>,
+    epochs: AtomicU64,
+}
+
+impl SeekLink {
+    fn bind(&self, shared: std::sync::Weak<Shared>, upstream: usize, queue: Arc<BoundedQueue>) {
+        let _ = self.target.set((shared, upstream, queue));
+    }
+}
+
+impl UpstreamSeek for SeekLink {
+    fn seek_bytes(&self, offset: u64) -> Result<Epoch> {
+        let (shared, upstream, queue) = self.target.get().ok_or_else(|| {
+            PipelineError::new(ErrorKind::Unsupported, "the pipeline has not started")
+        })?;
+        let shared = shared
+            .upgrade()
+            .ok_or_else(|| PipelineError::new(ErrorKind::Closed, "the pipeline is gone"))?;
+        let epoch = Epoch(self.epochs.fetch_add(1, Ordering::AcqRel) + 1);
+        queue.flush_before(epoch);
+        let reply = SeekReply::default();
+        shared.inboxes[*upstream].send(Command::Seek {
+            to: SeekTarget::Byte(offset),
+            epoch,
+            internal: true,
+            reply: Arc::clone(&reply),
+        });
+        reply.wait()?;
+        Ok(epoch)
+    }
+}
 type EditReply = Arc<Cell<Result<Option<NodeId>>>>;
 
 /// A live edit, applied by the segment owning its target.
@@ -820,6 +945,8 @@ enum Command {
     Seek {
         to: SeekTarget,
         epoch: Epoch,
+        /// A reader repositioning its byte source: no events, no state change.
+        internal: bool,
         reply: SeekReply,
     },
     Edit {
@@ -839,6 +966,10 @@ struct Shared {
     sink_ids: Vec<Option<NodeId>>,
     /// Per segment: the queue feeding it, if any.
     inbound_queues: Vec<Option<Arc<BoundedQueue>>>,
+    /// The segment time seeks go to.
+    seek_segment: usize,
+    /// Per segment: the byte queue its reader source consumes, if it has one.
+    reader_inbound: Vec<Option<Arc<BoundedQueue>>>,
     /// Terminals that consumed the current epoch's end of stream.
     ended: Mutex<std::collections::BTreeSet<usize>>,
     /// Branches that failed and were detached.
@@ -1053,7 +1184,17 @@ impl Shared {
     /// Runs `command` on `segment` (between blocks).
     fn handle_command(&self, segment: &mut Segment, command: Command) {
         match command {
-            Command::Seek { to, epoch, reply } => {
+            Command::Seek {
+                to,
+                epoch,
+                internal: true,
+                reply,
+            } => {
+                reply.set(segment.seek(to, epoch));
+            }
+            Command::Seek {
+                to, epoch, reply, ..
+            } => {
                 self.handle_seek(segment, to, epoch, &reply);
             }
             Command::Edit { op, options, reply } => {
@@ -1078,6 +1219,18 @@ fn next_action(segment: &Segment, index: usize, shared: &Shared) -> Next {
         return Next::Wait;
     }
     if segment.is_finished() {
+        let feeds_reader = shared
+            .reader_inbound
+            .get(index + 1)
+            .and_then(Option::as_ref);
+        if let Some(queue) = feeds_reader {
+            // Its reader may still seek back; it exits once the reader is gone.
+            return if queue.is_closed() {
+                Next::Exit
+            } else {
+                Next::Wait
+            };
+        }
         if segment.has_queue_source() || !shared.options.linger {
             return Next::Exit;
         }
@@ -1095,6 +1248,13 @@ fn after_step(segment: &Segment, index: usize, shared: &Shared) {
 fn exit(segment: &Segment, index: usize, shared: &Shared) {
     for queue in segment.outbound_queues() {
         queue.close();
+    }
+    if let Some(queue) = shared.reader_inbound.get(index).and_then(Option::as_ref) {
+        // The byte source upstream lingers for this reader's seeks; release it.
+        queue.fail(PipelineError::cancelled());
+        if let Some(upstream) = index.checked_sub(1) {
+            shared.inboxes[upstream].kick();
+        }
     }
     Shared::reject_commands(
         &shared.inboxes[index],
@@ -1227,12 +1387,20 @@ impl PipelineHandle {
             return reply;
         }
         let epoch = Epoch(shared.epoch.fetch_add(1, Ordering::AcqRel) + 1);
-        for queue in &shared.queues {
+        // Flush what is downstream of the seeking segment (upstream queues carry bytes in
+        // their own epochs, flushed by the reader's own seeks).
+        for queue in shared
+            .inbound_queues
+            .iter()
+            .skip(shared.seek_segment + 1)
+            .flatten()
+        {
             queue.flush_before(epoch);
         }
-        shared.inboxes[0].send(Command::Seek {
+        shared.inboxes[shared.seek_segment].send(Command::Seek {
             to,
             epoch,
+            internal: false,
             reply: Arc::clone(&reply),
         });
         reply
