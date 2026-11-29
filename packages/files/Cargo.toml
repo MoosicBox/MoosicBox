@@ -61,6 +61,7 @@ tokio-stream        = { workspace = true, optional = true }
 tokio-util          = { workspace = true, optional = true }
 
 [dev-dependencies]
+criterion         = { workspace = true }
 pretty_assertions = { workspace = true }
 test-log          = { workspace = true }
 
@@ -179,3 +180,8 @@ format-mp3  = ["moosicbox_music_models?/mp3"]
 format-opus = ["moosicbox_music_models?/opus"]
 
 profiling = ["moosicbox_audio_decoder?/profiling", "moosicbox_image?/profiling"]
+
+[[bench]]
+harness           = false
+name              = "transcode"
+required-features = ["encoder-aac", "encoder-mp3", "encoder-opus", "files"]

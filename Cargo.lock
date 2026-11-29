@@ -10942,6 +10942,7 @@ name = "moosicbox_audio_decoder"
 version = "0.5.0"
 dependencies = [
  "bytes",
+ "criterion",
  "flume",
  "futures",
  "log 0.4.34",
@@ -11176,6 +11177,7 @@ dependencies = [
  "actix-web",
  "atomic_float",
  "bytes",
+ "criterion",
  "flume",
  "futures",
  "futures-core",

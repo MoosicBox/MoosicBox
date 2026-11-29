@@ -34,6 +34,7 @@ symphonia      = { workspace = true }
 thiserror      = { workspace = true }
 
 [dev-dependencies]
+criterion         = { workspace = true }
 pretty_assertions = { workspace = true }
 test-log          = { workspace = true }
 
@@ -60,3 +61,7 @@ opus         = ["opus-libopus"]
 opus-base    = ["dep:moosicbox_opus"]
 opus-libopus = ["moosicbox_opus/libopus", "opus-base"]
 opus-native  = ["moosicbox_opus/native", "opus-base"]
+
+[[bench]]
+harness = false
+name    = "baseline"
