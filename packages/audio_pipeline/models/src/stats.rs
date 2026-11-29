@@ -108,7 +108,8 @@ pub enum PipelineState {
     Running,
     /// Paused at the sink; upstream holds its buffers.
     Paused,
-    /// Ended normally.
+    /// Reached the end of stream. A lingering pipeline (a playback session) can be sought
+    /// again, which returns it to `Running`.
     Finished,
     /// Stopped on request.
     Cancelled,
@@ -117,7 +118,8 @@ pub enum PipelineState {
 }
 
 impl PipelineState {
-    /// Whether the pipeline has ended and will move no more data.
+    /// Whether the pipeline has ended and will move no more data unless a lingering
+    /// pipeline is sought again (only `Finished` can restart).
     #[must_use]
     pub const fn is_terminal(self) -> bool {
         matches!(self, Self::Finished | Self::Cancelled | Self::Failed)
