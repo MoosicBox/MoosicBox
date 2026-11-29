@@ -422,6 +422,29 @@ class SelectionTests(unittest.TestCase):
             ci.require_filters_select("a: test\na: test\n", ["a"], "duplicate")
         ci.require_filters_select("a: test\nb: test\n", ["a", "b"], "ok")
 
+    def test_silk_noise_c_relative_gate_is_audited_from_output(self):
+        config = ci.C_RELATIVE_SILK[0]
+        class Line:
+            @staticmethod
+            def format(channel, native, reference):
+                return (f"public SILK C-RELATIVE {config} kind=noise channel={channel} "
+                        f"native_snr={native} reference_snr={reference} threshold=3\n")
+        line = Line
+        passing = line.format(0, 1.5, -1.0) + line.format(1, 1.4, -0.5)
+        gate = ci.require_c_relative_silk(passing)
+        self.assertEqual([(c["native_snr_db"], c["reference_snr_db"]) for c in gate["channels"]],
+                         [(1.5, -1.0), (1.4, -0.5)])
+        for output in ("", line.format(0, 1.5, -1.0),
+                       passing + line.format(1, 1.4, -0.5),
+                       passing.replace("kind=noise", "kind=quiet"),
+                       passing.replace("Hz8000", "Hz16000")):
+            with self.assertRaisesRegex(RuntimeError, "not recorded exactly once"):
+                ci.require_c_relative_silk(output)
+        # Measured at 088421f11: native 1.516 dB vs pinned C 2.048 dB on channel 0.
+        with self.assertRaisesRegex(RuntimeError, "gate failed"):
+            ci.require_c_relative_silk(line.format(0, 1.516, 2.048) + line.format(1, 3.5, 1.672))
+        self.assertIn(("--lib", None, ci.SYNTHETIC_TEST), ci.acceptance_inventory())
+
     def test_workflow_schedules_every_quality_shard_exactly_once(self):
         import re
         text = (ci.ROOT / ".github/workflows/opus-native-qualification.yml").read_text()

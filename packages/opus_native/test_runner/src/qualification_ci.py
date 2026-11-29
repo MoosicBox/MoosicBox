@@ -401,6 +401,34 @@ def floor_cases(shard=None):
     return cases if shard is None else cases[FLOOR_SHARDS.index(shard)::len(FLOOR_SHARDS)]
 
 
+SYNTHETIC_TEST = "encoder::silk::public::public_floor_synthetic_matrix"
+C_RELATIVE_LINE = re.compile(
+    r"^public SILK C-RELATIVE (EncoderConfig \{.*\}) kind=(\S+) channel=(\d+) "
+    r"native_snr=(\S+) reference_snr=(\S+) threshold=3$", re.MULTILINE)
+# The single approved C-relative SILK gate (pinned libopus misses 3 dB there).
+C_RELATIVE_SILK = ("EncoderConfig { sample_rate: Hz8000, channels: Stereo, bitrate: 16000, frame_size: 80 }",
+                   "noise")
+
+
+def require_c_relative_silk(output):
+    """Audit the approved SILK noise C-relative gate from retained test output.
+
+    Exactly one record per stereo channel, for exactly the approved config, each
+    passing as native > 3 dB or native >= pinned C. Both numbers are retained.
+    """
+    from qualification_inputs import c_relative_gate
+
+    records = C_RELATIVE_LINE.findall(output)
+    if (sorted((config, kind, int(channel)) for config, kind, channel, _, _ in records)
+            != [(*C_RELATIVE_SILK, 0), (*C_RELATIVE_SILK, 1)]):
+        raise RuntimeError(f"approved SILK C-relative gate not recorded exactly once per channel: {records}")
+    ordered = sorted(records, key=lambda row: int(row[2]))
+    gate = c_relative_gate([float(row[3]) for row in ordered], [float(row[4]) for row in ordered])
+    if not gate["passed"]:
+        raise RuntimeError(f"SILK C-relative gate failed: {gate['channels']}")
+    return gate
+
+
 def require_floor_pass(output, name, case):
     prefix = "public speech" if name == SPEECH_TEST else "public extended"
     lines = [line for line in output.splitlines() if line.startswith(prefix + " SILK ")]
@@ -578,6 +606,8 @@ def live_acceptance(execution, profile, env, shard=None):
         require_exact_pass(output, name)
         if name in (SPEECH_TEST, EXTENDED_TEST):
             require_floor_pass(output, name, case)
+        if name == SYNTHETIC_TEST:
+            require_c_relative_silk(output)
         if name == HYBRID_TEST and shard in HYBRID_SHARDS:
             if "public coverage executed=1 failed=0 filtered=true" not in output:
                 raise RuntimeError("hybrid cell did not prove exactly one successful execution")
