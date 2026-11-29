@@ -135,6 +135,12 @@ def verify_performance(report, source):
         raise ValueError("performance is stale, incomplete or below real time")
     if report.get("frames", 0) < 500:
         raise ValueError("final performance requires >=500 frames per repetition")
+    cold = report.get("cold_start")
+    # Cold starts must be recorded and reported, but only steady state blocks.
+    if (not isinstance(cold, dict) or cold.get("blocking") is not False
+            or cold.get("policy") != performance.COLD_START_POLICY
+            or not isinstance(cold.get("cases"), list)):
+        raise ValueError("informational cold-start record missing")
     if report.get("peak_memory_complete") is True:
         if any(not isinstance(row.get("peak_rss_bytes"), int) or row["peak_rss_bytes"] <= 0
                for row in report["cases"]):

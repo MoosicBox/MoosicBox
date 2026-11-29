@@ -244,6 +244,8 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_short_measurement_is_not_final_performance(self):
         report = performance_tests.PerformanceTests().valid_report()
+        report["cold_start"] = acceptance.performance.cold_start_summary(
+            [dict(case="hybrid-stereo", total_ns=1_280_000_000, audio_ns=320_000_000)], [])
         report.update(performance_accepted=True, peak_memory_complete=True,
                       build_receipt=dict(source_before_sha256="same", source_after_sha256="same",
                                          executable_sha256="image"), executable_sha256="image")
@@ -259,6 +261,13 @@ class AcceptanceTests(unittest.TestCase):
                 row[phase].update(total_ns=10_000_000_000, median_ns=20_000_000,
                                   p95_ns=20_000_000, max_ns=20_000_000)
         self.assertTrue(acceptance.verify_performance(report, "same")["accepted"])
+        cold = report.pop("cold_start")
+        with self.assertRaisesRegex(ValueError, "cold-start"):
+            acceptance.verify_performance(report, "same")
+        report["cold_start"] = dict(cold, blocking=True)
+        with self.assertRaisesRegex(ValueError, "cold-start"):
+            acceptance.verify_performance(report, "same")
+        report["cold_start"] = cold
         report["cases"][0]["peak_rss_bytes"] = None
         with self.assertRaisesRegex(ValueError, "RSS"):
             acceptance.verify_performance(report, "same")

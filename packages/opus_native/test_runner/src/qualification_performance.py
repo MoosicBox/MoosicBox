@@ -124,6 +124,57 @@ def measure(executable, case, frames, timeout):
         return row
 
 
+COLD_START_POLICY = (
+    "informational only: fresh-encoder construction, a 320 ms attack clip and "
+    "finish(); recorded and reported, never part of performance acceptance"
+)
+
+
+def measure_cold(executable, case, timeout):
+    """One fresh child timing a cold encoder; never a realtime gate."""
+    result = subprocess.run(
+        [str(executable), case, "cold"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=timeout,
+        check=False,
+    )
+    if result.returncode:
+        raise RuntimeError(
+            f"{case} cold start exited {result.returncode}: "
+            + result.stderr[:4096].decode(errors="replace")
+        )
+    if len(result.stdout) > 65536:
+        raise ValueError("cold-start output exceeded 64 KiB")
+    row = json.loads(result.stdout)
+    if (
+        row.get("schema") != "moosicbox.opus.performance-cold-start.v1"
+        or row.get("debug_assertions") is not False
+        or row.get("case") != case
+        or row.get("blocking") is not False
+        or row.get("audio_ns") != row.get("frames", 0) * 20_000_000
+        or not isinstance(row.get("total_ns"), int)
+        or row["total_ns"] <= 0
+    ):
+        raise ValueError("unexpected cold-start case/release identity")
+    row["audio_realtime_multiple"] = row["audio_ns"] / row["total_ns"]
+    return row
+
+
+def cold_start_summary(rows, errors):
+    """Informational record; slower-than-audio cold starts are reported, not failed."""
+    return dict(
+        blocking=False,
+        policy=COLD_START_POLICY,
+        cases=rows,
+        errors=errors,
+        slower_than_audio=sorted(
+            {row["case"] for row in rows if row["total_ns"] > row["audio_ns"]}
+        ),
+        max_total_ns=max((row["total_ns"] for row in rows), default=None),
+    )
+
+
 def performance_verdict(report):
     """Local >=1x codec-throughput gate; no invented headroom or memory budget."""
     failures = []
@@ -210,6 +261,7 @@ def performance_verdict(report):
         failures=failures,
         minimum_audio_realtime_multiple=1.0,
         latency_policy="total encode and decode each <= measured audio duration; median/p95/max retained, no headroom budget approved",
+        realtime_scope="only the steady-state (>=500-frame final) benchmark blocks; cold_start is informational",
         memory_policy="raw child high-water RSS only; launch/pre-exec floor may dominate; not isolated codec allocation proof",
     )
 
@@ -284,6 +336,25 @@ def main():
                 first = identities
                 row["repetition"] = repetition
                 report["cases"].append(row)
+        # Cold starts are recorded within the same source/image stability window,
+        # but their timing or failure never changes performance acceptance.
+        cold_rows, cold_errors = [], []
+        for case in CASES:
+            for repetition in range(args.repetitions):
+                try:
+                    row = measure_cold(executable, case, args.timeout_seconds)
+                except (
+                    RuntimeError,
+                    ValueError,
+                    subprocess.TimeoutExpired,
+                ) as error:
+                    cold_errors.append(
+                        dict(case=case, repetition=repetition, error=str(error)[:1024])
+                    )
+                    continue
+                row["repetition"] = repetition
+                cold_rows.append(row)
+        report["cold_start"] = cold_start_summary(cold_rows, cold_errors)
         report["source_after_sha256"] = native_source_identity()
         report["artifact_stable"] = digest(executable) == image
         if report["source_after_sha256"] != source or not report["artifact_stable"]:

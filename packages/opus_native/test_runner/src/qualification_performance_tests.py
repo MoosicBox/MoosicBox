@@ -10,7 +10,9 @@ from unittest.mock import patch
 
 from qualification_performance import (
     CASES,
+    cold_start_summary,
     measure,
+    measure_cold,
     verify_receipt,
     performance_verdict,
 )
@@ -110,6 +112,40 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(result["encode"]["audio_realtime_multiple"], 2)
         self.assertEqual(result["decode"]["audio_realtime_multiple"], 4)
         self.assertEqual(result["encode"]["frames_per_second"], 100)
+
+    def test_cold_start_is_recorded_but_never_blocks(self):
+        row = dict(
+            schema="moosicbox.opus.performance-cold-start.v1",
+            debug_assertions=False,
+            case="hybrid-stereo",
+            frames=16,
+            audio_ns=320_000_000,
+            total_ns=1_280_000_000,
+            blocking=False,
+        )
+        completed = SimpleNamespace(returncode=0, stdout=json.dumps(row).encode(), stderr=b"")
+        with patch("qualification_performance.subprocess.run", return_value=completed) as run:
+            measured = measure_cold(Path("image"), "hybrid-stereo", 5)
+        self.assertEqual(run.call_args.args[0], ["image", "hybrid-stereo", "cold"])
+        self.assertEqual(measured["audio_realtime_multiple"], 0.25)
+        summary = cold_start_summary([measured], [])
+        self.assertIs(summary["blocking"], False)
+        self.assertEqual(summary["slower_than_audio"], ["hybrid-stereo"])
+        self.assertEqual(summary["max_total_ns"], 1_280_000_000)
+        # A 4x-slower-than-audio cold start leaves steady-state acceptance alone.
+        report = self.valid_report()
+        report["cold_start"] = summary
+        verdict = performance_verdict(report)
+        self.assertTrue(verdict["accepted"])
+        self.assertIn("cold_start is informational", verdict["realtime_scope"])
+        # The steady-state benchmark remains the blocking realtime requirement.
+        report["cases"][0]["decode"].update(total_ns=200_000_001, max_ns=20_000_001)
+        self.assertFalse(performance_verdict(report)["accepted"])
+        for changed in (dict(blocking=True), dict(debug_assertions=True), dict(audio_ns=1)):
+            completed.stdout = json.dumps(dict(row, **changed)).encode()
+            with patch("qualification_performance.subprocess.run", return_value=completed), \
+                    self.assertRaises(ValueError):
+                measure_cold(Path("image"), "hybrid-stereo", 5)
 
     def test_standard_cases_keep_highrate_and_auto_coverage(self):
         self.assertEqual(len(CASES), len(set(CASES)))
