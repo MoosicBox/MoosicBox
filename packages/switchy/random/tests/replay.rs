@@ -1,4 +1,5 @@
 //! Replay compatibility baseline captured with rand 0.8.5 on 64-bit targets.
+#![cfg(any(feature = "rand", feature = "simulator"))]
 #![cfg(target_pointer_width = "64")]
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]

@@ -10,6 +10,9 @@
 //! Outside a run ([`switchy_simulation::in_run`]) nothing seeds the bytes, so a call panics,
 //! naming what to use instead.
 //!
+//! Only graphs that still link `getrandom` need this (the `getrandom` feature); this crate's
+//! own entropy ([`crate::os_fill_bytes`]) does not use it.
+//!
 //! `getrandom` 0.2 cannot be redirected on systems it supports natively (its custom backend
 //! is a fallback for other targets only); its users (`rand` 0.8's `OsRng` and `thread_rng`)
 //! are forbidden by the simulations' determinism check instead.

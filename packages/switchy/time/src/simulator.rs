@@ -811,7 +811,7 @@ mod tests {
     use serial_test::serial;
     use std::{collections::BTreeMap, time::Duration};
     #[cfg(feature = "random")]
-    use switchy_random::rand::rand::Rng as _;
+    use switchy_random::RngExt as _;
 
     // Note: All tests in this module use #[serial] because they interact with:
     // 1. Thread-local state (EPOCH_OFFSET, STEP_MULTIPLIER, STEP) that can be reused

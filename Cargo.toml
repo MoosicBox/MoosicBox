@@ -764,7 +764,6 @@ quote = "1.0.47"
 # Separate 0.8 API line for deterministic simulation replay (see random/tests/replay.rs).
 # Any of the 0.8 releases switchy_random has been checked against, so crates built
 # against an earlier pin (=0.8.5) can share one copy with this workspace.
-rand_08 = { package = "rand", version = ">=0.8.5, <=0.8.8", default-features = false }
 rangemap = "1.8.0"
 ratatui = "0.30.2"
 raw-window-handle = { version = "0.6.2", default-features = false }

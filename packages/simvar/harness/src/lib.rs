@@ -107,7 +107,7 @@ use simvar_utils::{
     is_simulator_cancelled, reset_simulator_cancellation_token, worker_thread_id,
 };
 use switchy::{
-    random::{rand::rand::seq::SliceRandom as _, rng},
+    random::{rng, seq::SliceRandom as _},
     time::simulator::{current_step, next_step, reset_step},
     unsync::thread_id,
 };

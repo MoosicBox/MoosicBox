@@ -591,7 +591,7 @@ pub fn process_features(
 
     // Randomize features if requested
     if randomize {
-        use switchy_random::rand::rand::seq::SliceRandom;
+        use switchy_random::seq::SliceRandom;
 
         let actual_seed = seed.unwrap_or_else(|| {
             // Generate a random seed

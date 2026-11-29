@@ -4,20 +4,35 @@ A basic random number generation library providing a unified interface for rando
 
 ## Replay compatibility
 
-The RNG backend uses the separately named workspace dependency `rand_08`, pinned
-at `0.8.8`. The main workspace's `rand` remains on its newer API line. This pin
-protects seeded simulation replay; update it only after checking historical traces.
-`tests/replay.rs` records mixed-operation baselines captured with Rand `0.8.5`
-and checks simulator reset/seed progression in an isolated process. These checks
-currently cover 64-bit targets only: `SmallRng` uses a different algorithm on
-32-bit targets and does not promise cross-version/platform reproducibility.
+The generator is this crate's own xoshiro256++ (`Xoshiro256PlusPlus`), its 64-bit
+seeds expanded by PCG32, and its sampling (`gen_range`, `random`, `gen_bool`,
+`gen_ratio`, `fill`, `seq::{SliceRandom, IteratorRandom}`) consumes words
+exactly as `rand` 0.8 did. Seeds recorded when this crate wrapped `rand` 0.8's
+`SmallRng` therefore draw the same values, now on every pointer width.
+`tests/replay.rs` freezes mixed-operation baselines captured with Rand `0.8.5`
+and checks simulator reset/seed progression in an isolated process; the
+generator's own reference vectors are unit tests. No test needs `rand`.
+
+## Operating-system entropy
+
+`os_fill_bytes` calls each system's secure source directly: the `getrandom`
+system call on Linux and Android (with a `/dev/urandom` fallback for kernels
+without it or sandboxes refusing it), `getentropy` on macOS, iOS, the BSDs,
+illumos and Solaris, `ProcessPrng` on Windows (`BCryptGenRandom` on Windows 7
+targets), and `/dev/urandom` on other Unix systems. It returns errors and never
+falls back to a seeded generator. Simulation builds (`--cfg
+getrandom_backend="custom"`) refuse it outright.
+
+The `getrandom` feature (default) defines `getrandom` 0.3/0.4's custom backend
+for those simulation builds, drawing from the run; graphs that no longer link
+`getrandom` leave it off.
 
 ## Features
 
 - **Generic RNG Interface**: Unified trait for different random number generators
 - **Thread-Safe Wrapper**: Safe concurrent access to random number generators
 - **Basic Random Generation**: Generate u32, i32, u64 values and fill byte arrays
-- **Distribution Support**: Sample from various probability distributions using rand crate
+- **Distribution Support**: Uniform ranges, whole-type values, Bernoulli coins, slice and iterator choice
 - **Optional Features**: Conditional compilation for rand and simulator modules
 - **Custom Distributions**: Non-uniform distribution utilities
 
@@ -212,7 +227,7 @@ The `RngWrapper` provides thread-safe access to random number generators using `
 
 Both features are enabled by default:
 
-- `rand`: Provides the standard `RandRng` implementation using `rand::rngs::SmallRng`
+- `rand`: Provides `RandRng`, the generator seeded from operating-system entropy
 - `simulator`: Provides `SimulatorRng` with deterministic seeding via `SIMULATOR_SEED` environment variable
 
 ## Error Handling
@@ -220,9 +235,9 @@ Both features are enabled by default:
 The library provides basic error handling for random number generation failures:
 
 - `fill`: Will panic if the underlying RNG fails to fill
-- `try_fill`: Returns `Result<(), rand::Error>` for graceful error handling
+- `try_fill`: Returns `Result<(), switchy_random::Error>` (never an error for the seeded backends)
 - `fill_bytes`: Part of the `GenericRng` trait, delegates to underlying RNG
-- `try_fill_bytes`: Returns `Result<(), rand::Error>` from the underlying RNG
+- `try_fill_bytes`: Returns `Result<(), switchy_random::Error>` from the underlying RNG
 
 ## Performance
 

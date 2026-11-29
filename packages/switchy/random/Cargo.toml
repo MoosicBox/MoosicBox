@@ -1,7 +1,7 @@
 [package]
 authors     = { workspace = true }
 categories  = ["development-tools"]
-description = "Switchy RNG package"
+description = "Switchy randomness: replayable generators, simulation streams and operating-system entropy"
 edition     = { workspace = true }
 keywords    = ["generator", "number", "random"]
 license     = { workspace = true }
@@ -19,11 +19,11 @@ group = "switchy"
 [dependencies]
 switchy_simulation = { workspace = true, optional = true }
 
-libm    = { workspace = true }
-log     = { workspace = true }
-rand_08 = { workspace = true, features = ["small_rng", "std", "std_rng"] }
+libm = { workspace = true }
+log  = { workspace = true }
 
-# Simulation builds draw every `getrandom` 0.3/0.4 call from the run's seed (src/getrandom.rs).
+# Simulation builds can draw every `getrandom` 0.3/0.4 call from the run's seed
+# (src/getrandom.rs, the `getrandom` feature): only for graphs that still link `getrandom`.
 [target.'cfg(getrandom_backend = "custom")'.dependencies]
 getrandom_04 = { workspace = true, optional = true }
 
@@ -34,9 +34,12 @@ test-log = { workspace = true }
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(getrandom_backend, values("custom"))'] }
 
 [features]
-default = ["rand", "simulator"]
+default = ["getrandom", "rand", "simulator"]
 
 fail-on-warnings = ["switchy_simulation?/fail-on-warnings"]
 
+# Defines `getrandom` 0.3/0.4's custom backend (used only by `--cfg getrandom_backend="custom"`
+# builds) to draw from the simulation run.
+getrandom = ["dep:getrandom_04", "simulator"]
 rand      = []
-simulator = ["dep:getrandom_04", "dep:switchy_simulation"]
+simulator = ["dep:switchy_simulation"]

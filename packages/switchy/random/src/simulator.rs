@@ -25,15 +25,13 @@
 
 use std::sync::{Arc, LazyLock, Mutex};
 
-use rand_08::{Rng, RngCore, SeedableRng, rngs::SmallRng};
-
-use crate::GenericRng;
+use crate::{Locked, Xoshiro256PlusPlus};
 
 /// The simulator random number generator implementation.
 ///
 /// This RNG is designed for deterministic simulation scenarios where reproducible
 /// random sequences are required. It can be seeded from the `SIMULATOR_SEED` environment variable.
-pub struct SimulatorRng(Arc<Mutex<SmallRng>>);
+pub struct SimulatorRng(Locked);
 
 /// Returns the initial seed used for simulation.
 ///
@@ -57,7 +55,7 @@ fn run_rng() -> Arc<RunRng> {
 }
 
 fn reseed(seed: u64) {
-    *run_rng().0.0.lock().unwrap().0.lock().unwrap() = SmallRng::seed_from_u64(seed);
+    run_rng().0.lock().0.reseed(seed);
 }
 
 /// Returns a clone of the simulation run's random number generator.
@@ -72,10 +70,10 @@ pub fn rng() -> crate::Rng {
     run_rng().0.clone()
 }
 
-/// The process-wide sequence that seeds simulation runs, kept on `SmallRng` so recorded run
-/// seeds (`SIMULATOR_RUNS > 1`) replay exactly as before.
-static INITIAL_RNG: LazyLock<Mutex<SmallRng>> =
-    LazyLock::new(|| Mutex::new(SmallRng::seed_from_u64(initial_seed())));
+/// The process-wide sequence that seeds simulation runs, on the same generator as before so
+/// recorded run seeds (`SIMULATOR_RUNS > 1`) replay exactly.
+static INITIAL_RNG: LazyLock<Mutex<Xoshiro256PlusPlus>> =
+    LazyLock::new(|| Mutex::new(Xoshiro256PlusPlus::seed_from_u64(initial_seed())));
 
 /// Generates a new seed value from the process-wide seed sequence.
 ///
@@ -139,70 +137,18 @@ impl SimulatorRng {
     #[must_use]
     pub fn new<T: Into<u64>, S: Into<Option<T>>>(seed: S) -> Self {
         let seed = seed.into().map(Into::into);
-        Self(Arc::new(Mutex::new(SmallRng::seed_from_u64(
+        Self(Locked::new(Xoshiro256PlusPlus::seed_from_u64(
             seed.unwrap_or_else(crate::simulator::seed),
-        ))))
+        )))
     }
 }
 
-impl GenericRng for SimulatorRng {
-    /// # Panics
-    ///
-    /// * If the internal mutex is poisoned
-    fn next_u32(&self) -> u32 {
-        self.0.lock().unwrap().next_u32()
-    }
-
-    /// # Panics
-    ///
-    /// * If the internal mutex is poisoned
-    fn next_i32(&self) -> i32 {
-        self.0.lock().unwrap().gen_range(i32::MIN..=i32::MAX)
-    }
-
-    /// # Panics
-    ///
-    /// * If the internal mutex is poisoned
-    fn next_u64(&self) -> u64 {
-        self.0.lock().unwrap().next_u64()
-    }
-
-    /// # Panics
-    ///
-    /// * If the internal mutex is poisoned
-    fn fill_bytes(&self, dest: &mut [u8]) {
-        self.0.lock().unwrap().fill_bytes(dest);
-    }
-
-    /// # Panics
-    ///
-    /// * If the internal mutex is poisoned
-    fn try_fill_bytes(&self, dest: &mut [u8]) -> Result<(), rand_08::Error> {
-        self.0.lock().unwrap().try_fill_bytes(dest)
-    }
-}
-
-impl ::rand_08::RngCore for SimulatorRng {
-    fn next_u32(&mut self) -> u32 {
-        <Self as GenericRng>::next_u32(self)
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        <Self as GenericRng>::next_u64(self)
-    }
-
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
-        <Self as GenericRng>::fill_bytes(self, dest);
-    }
-
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), ::rand_08::Error> {
-        <Self as GenericRng>::try_fill_bytes(self, dest)
-    }
-}
+crate::impl_locked_backend!(SimulatorRng);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{GenericRng, RandomSource};
 
     #[test_log::test]
     fn test_simulator_rng_seeded_reproducibility() {
@@ -387,25 +333,22 @@ mod tests {
     #[test_log::test]
     fn test_simulator_rng_mutable_rng_core_interface() {
         {
-            use rand_08::RngCore;
-
             let mut sim_rng = SimulatorRng::new(42_u64);
 
             // Test the mutable RngCore trait interface (lines 170-186 in simulator.rs)
-            let val1 = RngCore::next_u32(&mut sim_rng);
-            let val2 = RngCore::next_u64(&mut sim_rng);
+            let val1 = RandomSource::next_u32(&mut sim_rng);
+            let val2 = RandomSource::next_u64(&mut sim_rng);
             assert!(val1 > 0 || val2 > 0, "Should produce values");
 
             let mut buffer = [0_u8; 16];
-            RngCore::fill_bytes(&mut sim_rng, &mut buffer);
+            RandomSource::fill_bytes(&mut sim_rng, &mut buffer);
             assert!(
                 buffer.iter().any(|&x| x != 0),
                 "Should fill with non-zero bytes"
             );
 
             let mut buffer2 = [0_u8; 16];
-            let result = RngCore::try_fill_bytes(&mut sim_rng, &mut buffer2);
-            assert!(result.is_ok(), "try_fill_bytes should succeed");
+            RandomSource::fill_bytes(&mut sim_rng, &mut buffer2);
             assert!(
                 buffer2.iter().any(|&x| x != 0),
                 "Should fill with non-zero bytes"

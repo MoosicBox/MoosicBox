@@ -1,17 +1,18 @@
-//! Thread-safe random number generation with pluggable backends.
+//! Thread-safe random number generation with pluggable backends, and operating-system entropy.
 //!
-//! This crate provides a unified interface for random number generation with two backend
-//! implementations:
+//! Three separate capabilities, each with its own contract:
 //!
-//! * **`rand`** - Standard random number generation using `rand::rngs::SmallRng`
-//! * **`simulator`** - Deterministic random number generation for reproducible simulations
+//! * **Replayable streams** ([`Rng`], [`simulator`]): a seeded, non-cryptographic generator
+//!   ([`Xoshiro256PlusPlus`]) whose output for a seed is frozen, so simulation seeds replay.
+//! * **General-purpose randomness** ([`Rng::new`] with the `rand` backend): the same generator,
+//!   seeded from the operating system. Fast; **not** for secrets.
+//! * **Secrets** ([`os_fill_bytes`]): the operating system's cryptographically secure source,
+//!   called directly. It fails rather than fall back to anything weaker.
 //!
-//! # Features
+//! The backends:
 //!
-//! * Thread-safe RNG implementations that can be shared across threads
-//! * Consistent API regardless of backend
-//! * Support for seeded and entropy-based initialization
-//! * Non-uniform distribution helpers for advanced use cases
+//! * **`rand`** - general-purpose generators seeded from operating-system entropy
+//! * **`simulator`** - every generator drawn from the simulation run's seed
 //!
 //! # Examples
 //!
@@ -51,34 +52,137 @@
 
 use std::sync::{Arc, Mutex};
 
-extern crate rand_08 as external_rand;
-use external_rand::RngCore;
+mod entropy;
+pub mod sample;
+pub mod seq;
+mod xoshiro;
 
-/// Standard random number generation backend.
+pub use sample::{Bernoulli, Fill, Random, SampleRange, SampleUniform};
+pub use xoshiro::Xoshiro256PlusPlus;
+
+/// General-purpose generators seeded from operating-system entropy.
 ///
-/// This module provides random number generation using the `rand` crate's `SmallRng`.
-/// It's suitable for general-purpose randomness with good performance.
+/// This module provides the native backend: [`Xoshiro256PlusPlus`] seeded with 32 bytes of
+/// operating-system entropy. It's suitable for general-purpose randomness, not for secrets.
 #[cfg(feature = "rand")]
 pub mod rand;
 
 /// Deterministic simulation backend.
 ///
 /// This module provides a deterministic random number generator suitable for simulations
-/// that require reproducible random sequences. The initial seed can be configured via
-/// the `SIMULATOR_SEED` environment variable.
+/// and testing scenarios where reproducible random sequences are required.
 #[cfg(feature = "simulator")]
 pub mod simulator;
 
-/// `getrandom`'s custom backend for simulation builds: every draw comes from the current run's
-/// seed.
-#[cfg(feature = "simulator")]
+/// `getrandom` 0.3/0.4 drawn from the simulation run's seed (`--cfg getrandom_backend="custom"`
+/// builds only).
+#[cfg(feature = "getrandom")]
 pub mod getrandom;
+
+/// A source of random words: what every sampling helper here draws from.
+///
+/// Implemented by [`Xoshiro256PlusPlus`], the backend generators and [`RngWrapper`]; the
+/// helpers come from [`RngExt`].
+pub trait RandomSource {
+    /// The next 32 random bits.
+    fn next_u32(&mut self) -> u32;
+
+    /// The next 64 random bits.
+    fn next_u64(&mut self) -> u64;
+
+    /// Fills `dest` with random bytes.
+    fn fill_bytes(&mut self, dest: &mut [u8]);
+}
+
+impl<R: RandomSource + ?Sized> RandomSource for &mut R {
+    #[inline]
+    fn next_u32(&mut self) -> u32 {
+        (**self).next_u32()
+    }
+
+    #[inline]
+    fn next_u64(&mut self) -> u64 {
+        (**self).next_u64()
+    }
+
+    #[inline]
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        (**self).fill_bytes(dest);
+    }
+}
+
+/// Fills `dest` from 64-bit words, little-endian, and a final 32-bit word when at most four
+/// bytes remain (the order `rand` 0.8 used, so recorded seeds keep their bytes).
+pub fn fill_bytes_via_next<R: RandomSource + ?Sized>(rng: &mut R, dest: &mut [u8]) {
+    let (words, rest) = dest.as_chunks_mut::<8>();
+    for word in words {
+        *word = rng.next_u64().to_le_bytes();
+    }
+    let n = rest.len();
+    if n > 4 {
+        rest.copy_from_slice(&rng.next_u64().to_le_bytes()[..n]);
+    } else if n > 0 {
+        rest.copy_from_slice(&rng.next_u32().to_le_bytes()[..n]);
+    }
+}
+
+/// Sampling helpers for every [`RandomSource`].
+pub trait RngExt: RandomSource {
+    /// A value drawn uniformly from all of `T`'s values (floats: `[0, 1)`).
+    #[inline]
+    fn random<T: Random>(&mut self) -> T {
+        T::random(self)
+    }
+
+    /// A value drawn uniformly from `range` (`a..b` or `a..=b`).
+    ///
+    /// # Panics
+    ///
+    /// * If the range is empty
+    #[inline]
+    fn gen_range<T, R: SampleRange<T>>(&mut self, range: R) -> T {
+        assert!(!range.is_empty(), "cannot sample empty range");
+        range.sample_single(self)
+    }
+
+    /// `true` with probability `p`.
+    ///
+    /// # Panics
+    ///
+    /// * If `p` is not in `[0.0, 1.0]`
+    #[inline]
+    fn gen_bool(&mut self, p: f64) -> bool {
+        Bernoulli::new(p)
+            .unwrap_or_else(|| panic!("invalid probability: {p} is not in [0, 1]"))
+            .sample(self)
+    }
+
+    /// `true` with probability `numerator / denominator`.
+    ///
+    /// # Panics
+    ///
+    /// * If `numerator > denominator` or `denominator == 0`
+    #[inline]
+    fn gen_ratio(&mut self, numerator: u32, denominator: u32) -> bool {
+        Bernoulli::from_ratio(numerator, denominator)
+            .unwrap_or_else(|| panic!("invalid probability: {numerator}/{denominator}"))
+            .sample(self)
+    }
+
+    /// Fills `dest` with random data.
+    #[inline]
+    fn fill<T: Fill + ?Sized>(&mut self, dest: &mut T) {
+        dest.fill_from(self);
+    }
+}
+
+impl<R: RandomSource + ?Sized> RngExt for R {}
 
 /// A thread-safe random number generator trait.
 ///
-/// This trait extends `RngCore` with thread safety guarantees and additional methods
-/// for generating random values.
-pub trait GenericRng: Send + Sync + RngCore {
+/// The `&self` methods lock the generator for each call, so one generator can be shared
+/// between threads.
+pub trait GenericRng: Send + Sync + RandomSource {
     /// Returns the next random `u32` value.
     fn next_u32(&self) -> u32;
 
@@ -96,8 +200,116 @@ pub trait GenericRng: Send + Sync + RngCore {
     /// # Errors
     ///
     /// * If the underlying random implementation fails to fill the bytes
-    fn try_fill_bytes(&self, dest: &mut [u8]) -> Result<(), ::rand_08::Error>;
+    fn try_fill_bytes(&self, dest: &mut [u8]) -> Result<(), Error>;
 }
+
+/// A random source failed (only operating-system entropy can).
+#[derive(Debug)]
+pub struct Error(std::io::Error);
+
+impl Error {
+    /// The underlying I/O error.
+    #[must_use]
+    pub const fn io(&self) -> &std::io::Error {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "random source failed: {}", self.0)
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(error: std::io::Error) -> Self {
+        Self(error)
+    }
+}
+
+impl From<Error> for std::io::Error {
+    fn from(error: Error) -> Self {
+        error.0
+    }
+}
+
+/// A seedable generator behind a lock: the backends' common implementation.
+#[cfg(any(feature = "rand", feature = "simulator"))]
+pub(crate) struct Locked(Mutex<Xoshiro256PlusPlus>);
+
+#[cfg(any(feature = "rand", feature = "simulator"))]
+impl Locked {
+    pub(crate) const fn new(rng: Xoshiro256PlusPlus) -> Self {
+        Self(Mutex::new(rng))
+    }
+
+    pub(crate) fn with<T>(&self, draw: impl FnOnce(&mut Xoshiro256PlusPlus) -> T) -> T {
+        draw(
+            &mut self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    #[cfg(feature = "simulator")]
+    pub(crate) fn reseed(&self, seed: u64) {
+        self.with(|rng| *rng = Xoshiro256PlusPlus::seed_from_u64(seed));
+    }
+}
+
+/// Implements [`GenericRng`] and [`RandomSource`] for a backend wrapping [`Locked`].
+#[cfg(any(feature = "rand", feature = "simulator"))]
+macro_rules! impl_locked_backend {
+    ($type:ty) => {
+        impl $crate::GenericRng for $type {
+            fn next_u32(&self) -> u32 {
+                self.0.with(|rng| rng.next_u32())
+            }
+
+            fn next_i32(&self) -> i32 {
+                self.0
+                    .with(|rng| $crate::RngExt::gen_range(rng, i32::MIN..=i32::MAX))
+            }
+
+            fn next_u64(&self) -> u64 {
+                self.0.with(|rng| rng.next_u64())
+            }
+
+            fn fill_bytes(&self, dest: &mut [u8]) {
+                self.0
+                    .with(|rng| $crate::RandomSource::fill_bytes(rng, dest));
+            }
+
+            fn try_fill_bytes(&self, dest: &mut [u8]) -> Result<(), $crate::Error> {
+                $crate::GenericRng::fill_bytes(self, dest);
+                Ok(())
+            }
+        }
+
+        impl $crate::RandomSource for $type {
+            fn next_u32(&mut self) -> u32 {
+                <Self as $crate::GenericRng>::next_u32(self)
+            }
+
+            fn next_u64(&mut self) -> u64 {
+                <Self as $crate::GenericRng>::next_u64(self)
+            }
+
+            fn fill_bytes(&mut self, dest: &mut [u8]) {
+                <Self as $crate::GenericRng>::fill_bytes(self, dest);
+            }
+        }
+    };
+}
+#[cfg(any(feature = "rand", feature = "simulator"))]
+pub(crate) use impl_locked_backend;
 
 /// A thread-safe wrapper around a `GenericRng` implementation.
 ///
@@ -105,13 +317,21 @@ pub trait GenericRng: Send + Sync + RngCore {
 /// the RNG to be shared across threads and cloned.
 pub struct RngWrapper<R: GenericRng>(Arc<Mutex<R>>);
 
+impl<R: GenericRng> RngWrapper<R> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, R> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 impl<R: GenericRng> Clone for RngWrapper<R> {
     fn clone(&self) -> Self {
         Self(self.0.clone())
     }
 }
 
-impl<R: GenericRng> RngCore for RngWrapper<R> {
+impl<R: GenericRng> RandomSource for RngWrapper<R> {
     fn next_u32(&mut self) -> u32 {
         <Self as GenericRng>::next_u32(self)
     }
@@ -123,59 +343,38 @@ impl<R: GenericRng> RngCore for RngWrapper<R> {
     fn fill_bytes(&mut self, dest: &mut [u8]) {
         <Self as GenericRng>::fill_bytes(self, dest);
     }
-
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), ::rand_08::Error> {
-        <Self as GenericRng>::try_fill_bytes(self, dest)
-    }
 }
 
 impl<R: GenericRng> GenericRng for RngWrapper<R> {
-    /// # Panics
-    ///
-    /// * If the internal mutex is poisoned
     #[inline]
     fn next_u32(&self) -> u32 {
-        self.0.lock().unwrap().next_u32()
+        self.lock().next_u32()
     }
 
-    /// # Panics
-    ///
-    /// * If the internal mutex is poisoned
     #[inline]
     fn next_i32(&self) -> i32 {
-        self.0.lock().unwrap().next_i32()
+        self.lock().next_i32()
     }
 
-    /// # Panics
-    ///
-    /// * If the internal mutex is poisoned
     #[inline]
     fn next_u64(&self) -> u64 {
-        self.0.lock().unwrap().next_u64()
+        self.lock().next_u64()
     }
 
-    /// # Panics
-    ///
-    /// * If the internal mutex is poisoned
     #[inline]
     fn fill_bytes(&self, dest: &mut [u8]) {
-        self.0.lock().unwrap().fill_bytes(dest);
+        GenericRng::fill_bytes(&*self.lock(), dest);
     }
 
-    /// # Panics
-    ///
-    /// * If the internal mutex is poisoned
     #[inline]
-    fn try_fill_bytes(&self, dest: &mut [u8]) -> Result<(), ::rand_08::Error> {
-        self.0.lock().unwrap().try_fill_bytes(dest)
+    fn try_fill_bytes(&self, dest: &mut [u8]) -> Result<(), Error> {
+        self.lock().try_fill_bytes(dest)
     }
 }
 
 #[allow(unused)]
 macro_rules! impl_rng {
     ($module:ident, $type:ty $(,)?) => {
-        use external_rand::distributions::Distribution as _;
-
         pub use $module::rng;
 
         /// The primary random number generator type for this crate.
@@ -224,22 +423,18 @@ macro_rules! impl_rng {
             pub fn next_u64(&self) -> u64 {
                 <Self as GenericRng>::next_u64(self)
             }
+
+            /// Draws with the generator locked once for the whole closure.
+            fn draw<T>(&self, draw: impl FnOnce(&mut $type) -> T) -> T {
+                draw(&mut *self.lock())
+            }
         }
 
         impl Rng {
-            /// Generates a random value of type `T`.
-            ///
-            /// The type must implement the `Standard` distribution.
-            ///
-            /// # Panics
-            ///
-            /// * If the internal mutex is poisoned
+            /// Generates a random value of type `T` (floats: `[0, 1)`).
             #[must_use]
-            pub fn random<T>(&self) -> T
-            where
-                ::rand_08::distributions::Standard: ::rand_08::prelude::Distribution<T>,
-            {
-                ::rand_08::distributions::Standard.sample(&mut *self.0.lock().unwrap())
+            pub fn random<T: Random>(&self) -> T {
+                self.draw(|rng| RngExt::random(rng))
             }
 
             /// Generates a random value within the specified range.
@@ -247,15 +442,9 @@ macro_rules! impl_rng {
             /// # Panics
             ///
             /// * If the range is empty
-            /// * If the internal mutex is poisoned
             #[must_use]
-            pub fn gen_range<T, R>(&self, range: R) -> T
-            where
-                T: ::rand_08::distributions::uniform::SampleUniform,
-                R: ::rand_08::distributions::uniform::SampleRange<T>,
-            {
-                assert!(!range.is_empty(), "cannot sample empty range");
-                range.sample_single(&mut *self.0.lock().unwrap())
+            pub fn gen_range<T, R: SampleRange<T>>(&self, range: R) -> T {
+                self.draw(|rng| RngExt::gen_range(rng, range))
             }
 
             /// Generates a random value within the specified range with a non-uniform distribution.
@@ -278,16 +467,13 @@ macro_rules! impl_rng {
             /// # Panics
             ///
             /// * If the range is empty
-            /// * If the internal mutex is poisoned
             #[must_use]
             pub fn gen_range_dist<T, R>(&self, range: R, dist: f64) -> T
             where
-                T: ::rand_08::distributions::uniform::SampleUniform,
-                R: ::rand_08::distributions::uniform::SampleRange<T>,
+                R: SampleRange<T>,
                 T: F64Convertible,
             {
-                assert!(!range.is_empty(), "cannot sample empty range");
-                let value = range.sample_single(&mut *self.0.lock().unwrap());
+                let value = self.gen_range(range);
                 let value = non_uniform_distribute_f64(value.into_f64(), dist, self);
                 T::from_f64(value)
             }
@@ -312,50 +498,31 @@ macro_rules! impl_rng {
             /// # Panics
             ///
             /// * If the range is empty
-            /// * If the internal mutex is poisoned
             #[must_use]
             pub fn gen_range_disti<T, R>(&self, range: R, dist: i32) -> T
             where
-                T: ::rand_08::distributions::uniform::SampleUniform,
-                R: ::rand_08::distributions::uniform::SampleRange<T>,
+                R: SampleRange<T>,
                 T: F64Convertible,
             {
-                assert!(!range.is_empty(), "cannot sample empty range");
-                let value = range.sample_single(&mut *self.0.lock().unwrap());
+                let value = self.gen_range(range);
                 let value = non_uniform_distribute_i32(value.into_f64(), dist, self);
                 T::from_f64(value)
             }
 
-            /// Samples a value from the given distribution.
-            ///
-            /// # Panics
-            ///
-            /// * If the internal mutex is poisoned
-            #[must_use]
-            pub fn sample<T, D: ::rand_08::prelude::Distribution<T>>(&self, distr: D) -> T {
-                distr.sample(&mut *self.0.lock().unwrap())
-            }
-
             /// Fills the destination with random values.
-            ///
-            /// # Panics
-            ///
-            /// * If the underlying `Rng` implementation fails to fill
-            pub fn fill<T: ::rand_08::Fill + ?Sized>(&self, dest: &mut T) {
-                dest.try_fill(&mut *self.0.lock().unwrap())
-                    .unwrap_or_else(|_| core::panic!("Rng::fill failed"))
+            pub fn fill<T: Fill + ?Sized>(&self, dest: &mut T) {
+                self.draw(|rng| RngExt::fill(rng, dest));
             }
 
             /// Fills the destination with random values.
             ///
             /// # Errors
             ///
-            /// * If the underlying `Rng` implementation fails to fill
-            pub fn try_fill<T: ::rand_08::Fill + ?Sized>(
-                &self,
-                dest: &mut T,
-            ) -> Result<(), ::rand_08::Error> {
-                dest.try_fill(&mut *self.0.lock().unwrap())
+            /// * Never for the seeded backends; kept for callers written against fallible
+            ///   sources.
+            pub fn try_fill<T: Fill + ?Sized>(&self, dest: &mut T) -> Result<(), Error> {
+                self.fill(dest);
+                Ok(())
             }
 
             /// Generates a boolean with the given probability of being `true`.
@@ -363,11 +530,9 @@ macro_rules! impl_rng {
             /// # Panics
             ///
             /// * If `p` is not in the range `[0.0, 1.0]`
-            /// * If the internal mutex is poisoned
             #[must_use]
             pub fn gen_bool(&self, p: f64) -> bool {
-                let d = ::rand_08::distributions::Bernoulli::new(p).unwrap();
-                self.sample(d)
+                self.draw(|rng| RngExt::gen_bool(rng, p))
             }
 
             /// Generates a boolean with probability `numerator / denominator` of being `true`.
@@ -375,12 +540,9 @@ macro_rules! impl_rng {
             /// # Panics
             ///
             /// * If `numerator > denominator` or `denominator == 0`
-            /// * If the internal mutex is poisoned
             #[must_use]
             pub fn gen_ratio(&self, numerator: u32, denominator: u32) -> bool {
-                let d = ::rand_08::distributions::Bernoulli::from_ratio(numerator, denominator)
-                    .unwrap();
-                self.sample(d)
+                self.draw(|rng| RngExt::gen_ratio(rng, numerator, denominator))
             }
         }
     };
@@ -463,10 +625,6 @@ impl_f64_round_convertible!(i128);
 /// assert!(distributed > 0.0);
 /// # }
 /// ```
-///
-/// # Panics
-///
-/// * If the internal RNG mutex is poisoned
 #[must_use]
 #[cfg(any(feature = "simulator", feature = "rand"))]
 pub fn non_uniform_distribute_f64(value: f64, pow: f64, rng: &Rng) -> f64 {
@@ -492,10 +650,6 @@ pub fn non_uniform_distribute_f64(value: f64, pow: f64, rng: &Rng) -> f64 {
 /// assert!(distributed > 0.0);
 /// # }
 /// ```
-///
-/// # Panics
-///
-/// * If the internal RNG mutex is poisoned
 #[must_use]
 #[cfg(any(feature = "simulator", feature = "rand"))]
 pub fn non_uniform_distribute_i32(value: f64, pow: i32, rng: &Rng) -> f64 {
@@ -508,41 +662,30 @@ impl_rng!(simulator, simulator::SimulatorRng);
 #[cfg(all(not(feature = "simulator"), feature = "rand"))]
 impl_rng!(rand, rand::RandRng);
 
-/// Fill `dest` directly from the operating system, never from a seeded stream.
+/// Fill `dest` directly from the operating system's cryptographically secure source, never
+/// from a seeded stream.
 ///
-/// This is an explicit native capability, even when the `simulator` feature is
-/// also enabled. Do not use it for values that must replay in simulation.
+/// This is the capability for secrets (keys, tokens, unpredictable names). It is native even
+/// when the `simulator` feature is also enabled: do not use it for values that must replay in
+/// simulation. See the `entropy` module documentation for each system's source.
 ///
 /// # Errors
 ///
-/// * Returns `Unsupported` in a custom-backend build, before touching `dest`.
-/// * Returns the OS entropy error without falling back to a seeded generator.
+/// * Returns `Unsupported` in a simulation build (`--cfg getrandom_backend="custom"`), before
+///   touching `dest`.
+/// * Returns the operating system's error without falling back to a seeded generator.
 ///   Discard the buffer on error; it may be partially filled.
-#[cfg(feature = "rand")]
 pub fn os_fill_bytes(dest: &mut [u8]) -> std::io::Result<()> {
-    #[cfg(getrandom_backend = "custom")]
-    {
-        let _ = dest;
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "OS entropy disabled in a custom getrandom build",
-        ))
-    }
-    #[cfg(not(getrandom_backend = "custom"))]
-    {
-        external_rand::rngs::OsRng
-            .try_fill_bytes(dest)
-            .map_err(Into::into)
-    }
+    entropy::fill(dest)
 }
 
 #[cfg(any(feature = "rand", feature = "simulator"))]
 /// Fills a buffer with cryptographically secure randomness, except in simulation.
 ///
 /// With `rand` enabled and `simulator` disabled, this uses the operating system's
-/// random source directly, never the general-purpose `SmallRng` backend.
-/// With `simulator` enabled, this consumes the existing thread-local simulation
-/// RNG instead, respecting `SIMULATOR_SEED` and `simulator::reset_rng`.
+/// random source directly ([`os_fill_bytes`]), never the general-purpose generator.
+/// With `simulator` enabled, this consumes the simulation run's generator instead,
+/// respecting `SIMULATOR_SEED` and `simulator::reset_rng`.
 ///
 /// # Security
 ///
@@ -550,7 +693,8 @@ pub fn os_fill_bytes(dest: &mut [u8]) -> std::io::Result<()> {
 /// **Simulated output is deterministic and not cryptographically secure.** The
 /// default features include `simulator`; security-sensitive production consumers
 /// must disable default features and enable only `rand`, including throughout
-/// their dependency graph. This API does not change the ordinary RNG's behavior.
+/// their dependency graph. Code that must never take simulated bytes calls
+/// [`os_fill_bytes`] instead.
 ///
 /// # Errors
 ///
@@ -560,8 +704,7 @@ pub fn os_fill_bytes(dest: &mut [u8]) -> std::io::Result<()> {
 ///
 /// # Panics
 ///
-/// * In simulation, if `SIMULATOR_SEED` cannot be parsed as `u64`, or a simulator
-///   RNG mutex or seed lock is poisoned.
+/// * In simulation, if `SIMULATOR_SEED` cannot be parsed as `u64`.
 ///
 /// # Examples
 ///
@@ -573,20 +716,20 @@ pub fn os_fill_bytes(dest: &mut [u8]) -> std::io::Result<()> {
 /// # }
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-pub fn secure_fill_bytes(dest: &mut [u8]) -> Result<(), external_rand::Error> {
+pub fn secure_fill_bytes(dest: &mut [u8]) -> Result<(), Error> {
     #[cfg(feature = "simulator")]
     {
         simulator::rng().try_fill_bytes(dest)
     }
     #[cfg(all(feature = "rand", not(feature = "simulator")))]
     {
-        os_fill_bytes(dest).map_err(external_rand::Error::new)
+        os_fill_bytes(dest).map_err(Error)
     }
 }
 
 #[cfg(all(test, any(feature = "simulator", feature = "rand")))]
 mod secure_tests {
-    #[cfg(all(feature = "rand", getrandom_backend = "custom"))]
+    #[cfg(getrandom_backend = "custom")]
     #[test]
     fn intercepted_os_entropy_fails_before_writing() {
         let mut bytes = [0xab; 16];
@@ -599,11 +742,7 @@ mod secure_tests {
         assert_eq!(bytes, [0xab; 16]);
     }
 
-    #[cfg(all(
-        feature = "rand",
-        feature = "simulator",
-        not(getrandom_backend = "custom")
-    ))]
+    #[cfg(all(feature = "simulator", not(getrandom_backend = "custom")))]
     #[test]
     fn os_entropy_leaves_simulator_stream_untouched() {
         super::simulator::reset_rng();
@@ -813,7 +952,7 @@ mod tests {
     }
 
     #[test_log::test]
-    #[should_panic(expected = "InvalidProbability")]
+    #[should_panic(expected = "invalid probability")]
     fn test_gen_bool_panics_on_invalid_probability() {
         let rng = Rng::from_seed(42_u64);
         let _result = rng.gen_bool(1.5); // Invalid probability > 1.0
@@ -842,14 +981,14 @@ mod tests {
     }
 
     #[test_log::test]
-    #[should_panic(expected = "InvalidProbability")]
+    #[should_panic(expected = "invalid probability")]
     fn test_gen_ratio_panics_on_numerator_greater_than_denominator() {
         let rng = Rng::from_seed(42_u64);
         let _result = rng.gen_ratio(11, 10);
     }
 
     #[test_log::test]
-    #[should_panic(expected = "InvalidProbability")]
+    #[should_panic(expected = "invalid probability")]
     fn test_gen_ratio_panics_on_zero_denominator() {
         let rng = Rng::from_seed(42_u64);
         let _result = rng.gen_ratio(1, 0);
@@ -1090,51 +1229,20 @@ mod tests {
     }
 
     #[test_log::test]
-    fn test_rng_wrapper_mutable_rng_core_interface() {
-        {
-            use external_rand::RngCore;
+    fn test_rng_wrapper_random_source_interface() {
+        let mut rng = Rng::from_seed(42_u64);
 
-            let mut rng = Rng::from_seed(42_u64);
+        // The `&mut self` interface delegates to `GenericRng` through the shared lock.
+        let val1 = RandomSource::next_u32(&mut rng);
+        let val2 = RandomSource::next_u64(&mut rng);
+        assert!(val1 > 0 || val2 > 0, "Should produce values");
 
-            // Test the mutable RngCore trait interface (lines 108-124 in lib.rs)
-            // These delegate to GenericRng but through &mut self
-            let val1 = RngCore::next_u32(&mut rng);
-            let val2 = RngCore::next_u64(&mut rng);
-            assert!(val1 > 0 || val2 > 0, "Should produce values");
-
-            let mut buffer = [0_u8; 16];
-            RngCore::fill_bytes(&mut rng, &mut buffer);
-            assert!(
-                buffer.iter().any(|&x| x != 0),
-                "Should fill with non-zero bytes"
-            );
-
-            let mut buffer2 = [0_u8; 16];
-            let result = RngCore::try_fill_bytes(&mut rng, &mut buffer2);
-            assert!(result.is_ok(), "try_fill_bytes should succeed");
-            assert!(
-                buffer2.iter().any(|&x| x != 0),
-                "Should fill with non-zero bytes"
-            );
-        }
-    }
-
-    #[test_log::test]
-    fn test_sample_with_uniform_distribution() {
-        {
-            use external_rand::distributions::Uniform;
-
-            let rng = Rng::from_seed(42_u64);
-            let dist = Uniform::new(0, 100);
-
-            for _ in 0..100 {
-                let value: i32 = rng.sample(dist);
-                assert!(
-                    (0..100).contains(&value),
-                    "Sampled value {value} should be in range [0, 100)"
-                );
-            }
-        }
+        let mut buffer = [0_u8; 16];
+        RandomSource::fill_bytes(&mut rng, &mut buffer);
+        assert!(
+            buffer.iter().any(|&x| x != 0),
+            "Should fill with non-zero bytes"
+        );
     }
 
     #[test_log::test]

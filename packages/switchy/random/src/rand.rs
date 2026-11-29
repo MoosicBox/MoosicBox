@@ -1,7 +1,4 @@
-//! Standard random number generation backend using `rand::rngs::SmallRng`.
-//!
-//! This module provides the standard random number generator implementation for the crate,
-//! using the `rand` crate's `SmallRng` for good performance with general-purpose randomness.
+//! The native backend: general-purpose generators seeded from operating-system entropy.
 //!
 //! # Examples
 //!
@@ -15,22 +12,27 @@
 //! # }
 //! ```
 
-use std::sync::{Arc, Mutex};
+use crate::{Locked, Xoshiro256PlusPlus};
 
-use rand_08::{Rng as _, RngCore, SeedableRng, rngs::SmallRng};
-
-/// Re-export of the `rand` crate for access to distribution types and traits.
+/// Paths kept for code written against the former `rand` 0.8 re-export
+/// (`switchy_random::rand::rand::seq::IteratorRandom` and friends).
 ///
-/// This allows users to access `rand`'s types like `Distribution`, `Uniform`, etc.
-/// without needing to add `rand` as a separate dependency.
-pub use rand_08 as rand;
+/// They name this crate's own implementations, which draw exactly as `rand` 0.8 did. New code
+/// uses [`crate::seq`] and [`crate::RngExt`] directly.
+#[allow(clippy::module_inception)] // the former re-export's path, kept for its users
+pub mod rand {
+    pub use crate::{RandomSource as RngCore, RngExt as Rng};
 
-use crate::{GenericRng, Rng};
+    /// Random choices from slices and iterators, and shuffling.
+    pub mod seq {
+        pub use crate::seq::{IteratorRandom, SliceRandom};
+    }
+}
 
 /// The global random number generator instance.
 ///
 /// This static provides a shared RNG that can be used across the application.
-pub static RNG: std::sync::LazyLock<Rng> = std::sync::LazyLock::new(Rng::new);
+pub static RNG: std::sync::LazyLock<crate::Rng> = std::sync::LazyLock::new(crate::Rng::new);
 
 /// Returns a clone of the global random number generator.
 #[must_use]
@@ -38,81 +40,39 @@ pub fn rng() -> crate::Rng {
     RNG.clone()
 }
 
-/// The underlying random number generator implementation using `rand::rngs::SmallRng`.
-pub struct RandRng(Arc<Mutex<SmallRng>>);
+/// The native generator: [`Xoshiro256PlusPlus`], seeded from operating-system entropy unless
+/// a seed is given. Not for secrets (use [`crate::os_fill_bytes`]).
+pub struct RandRng(Locked);
 
 impl RandRng {
     /// Creates a new random number generator from an optional seed.
     ///
-    /// If `None` is provided, the RNG is seeded from entropy.
+    /// If `None` is provided, the RNG is seeded from operating-system entropy.
+    ///
+    /// # Panics
+    ///
+    /// * If `seed` is `None` and the operating system's entropy source fails, including in a
+    ///   simulation build (`--cfg getrandom_backend="custom"`), where only the `simulator`
+    ///   backend may generate unseeded values
     #[must_use]
     pub fn new<T: Into<u64>, S: Into<Option<T>>>(seed: S) -> Self {
-        Self(Arc::new(Mutex::new(
-            seed.into()
-                .map(Into::into)
-                .map_or_else(SmallRng::from_entropy, SmallRng::seed_from_u64),
-        )))
+        let rng = seed.into().map(Into::into).map_or_else(
+            || {
+                Xoshiro256PlusPlus::from_os_entropy()
+                    .expect("seeding a generator requires operating-system entropy")
+            },
+            Xoshiro256PlusPlus::seed_from_u64,
+        );
+        Self(Locked::new(rng))
     }
 }
 
-impl GenericRng for RandRng {
-    /// # Panics
-    ///
-    /// * If the internal mutex is poisoned
-    fn next_u32(&self) -> u32 {
-        self.0.lock().unwrap().next_u32()
-    }
-
-    /// # Panics
-    ///
-    /// * If the internal mutex is poisoned
-    fn next_i32(&self) -> i32 {
-        self.0.lock().unwrap().gen_range(i32::MIN..=i32::MAX)
-    }
-
-    /// # Panics
-    ///
-    /// * If the internal mutex is poisoned
-    fn next_u64(&self) -> u64 {
-        self.0.lock().unwrap().next_u64()
-    }
-
-    /// # Panics
-    ///
-    /// * If the internal mutex is poisoned
-    fn fill_bytes(&self, dest: &mut [u8]) {
-        self.0.lock().unwrap().fill_bytes(dest);
-    }
-
-    /// # Panics
-    ///
-    /// * If the internal mutex is poisoned
-    fn try_fill_bytes(&self, dest: &mut [u8]) -> Result<(), rand_08::Error> {
-        self.0.lock().unwrap().try_fill_bytes(dest)
-    }
-}
-
-impl ::rand_08::RngCore for RandRng {
-    fn next_u32(&mut self) -> u32 {
-        self.0.lock().unwrap().next_u32()
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        self.0.lock().unwrap().next_u64()
-    }
-
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
-        self.0.lock().unwrap().fill_bytes(dest);
-    }
-
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), ::rand_08::Error> {
-        self.0.lock().unwrap().try_fill_bytes(dest)
-    }
-}
+crate::impl_locked_backend!(RandRng);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::GenericRng;
 
     #[test_log::test]
     fn test_rand_rng_seeded_reproducibility() {
@@ -142,6 +102,8 @@ mod tests {
         );
     }
 
+    // A simulation build refuses operating-system entropy.
+    #[cfg(not(getrandom_backend = "custom"))]
     #[test_log::test]
     fn test_rand_rng_with_none_seed_from_entropy() {
         let rng = RandRng::new::<u64, Option<u64>>(None);
@@ -151,6 +113,8 @@ mod tests {
         let _value = rng.next_u64();
     }
 
+    // A simulation build refuses operating-system entropy (seed the global generator).
+    #[cfg(not(getrandom_backend = "custom"))]
     #[test_log::test]
     fn test_global_rng_function() {
         let rng1 = rng();
@@ -195,7 +159,7 @@ mod tests {
         let rng = RandRng::new(42_u64);
         let mut buffer = [0_u8; 32];
 
-        let result = rng.try_fill_bytes(&mut buffer);
+        let result = GenericRng::try_fill_bytes(&rng, &mut buffer);
         assert!(result.is_ok(), "try_fill_bytes should succeed");
 
         // Verify that not all bytes are zero
@@ -223,6 +187,8 @@ mod tests {
         assert!(bytes2.iter().any(|&x| x != 0));
     }
 
+    // A simulation build refuses operating-system entropy (seed the global generator).
+    #[cfg(not(getrandom_backend = "custom"))]
     #[test_log::test]
     fn test_global_rng_static_initialization() {
         // Access the global RNG multiple times
@@ -237,25 +203,24 @@ mod tests {
     #[test_log::test]
     fn test_rand_rng_mutable_rng_core_interface() {
         {
-            use rand_08::RngCore;
+            use crate::RandomSource;
 
             let mut rng = RandRng::new(42_u64);
 
             // Test the mutable RngCore trait interface (lines 95-111 in rand.rs)
-            let val1 = RngCore::next_u32(&mut rng);
-            let val2 = RngCore::next_u64(&mut rng);
+            let val1 = RandomSource::next_u32(&mut rng);
+            let val2 = RandomSource::next_u64(&mut rng);
             assert!(val1 > 0 || val2 > 0, "Should produce values");
 
             let mut buffer = [0_u8; 16];
-            RngCore::fill_bytes(&mut rng, &mut buffer);
+            RandomSource::fill_bytes(&mut rng, &mut buffer);
             assert!(
                 buffer.iter().any(|&x| x != 0),
                 "Should fill with non-zero bytes"
             );
 
             let mut buffer2 = [0_u8; 16];
-            let result = RngCore::try_fill_bytes(&mut rng, &mut buffer2);
-            assert!(result.is_ok(), "try_fill_bytes should succeed");
+            RandomSource::fill_bytes(&mut rng, &mut buffer2);
             assert!(
                 buffer2.iter().any(|&x| x != 0),
                 "Should fill with non-zero bytes"

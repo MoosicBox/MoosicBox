@@ -8,7 +8,7 @@ use std::time::Duration;
 use simvar::{
     plan::InteractionPlan,
     switchy::{
-        random::{rand::rand::seq::IteratorRandom as _, rng},
+        random::{rng, seq::IteratorRandom as _},
         time::simulator::step_multiplier,
     },
 };
