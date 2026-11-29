@@ -402,6 +402,13 @@ The builder assigns executors automatically. A blocking `Source` forces
 their upstream segment. The user can override the choice, for example to split
 a heavy encoder onto its own thread for parallelism.
 
+Segments are split explicitly with `PipelineBuilder::queue(capacity)`, which ends
+the current segment with a queue and starts the next one fed by it. An async segment
+reserves room in its outbound queue before each pull and then pushes that pull's
+output, so it can overshoot the capacity by at most one pull. Segment threads are
+joined by blocking waiters (`blocking().stop()`, `wait_exited()`), so none outlives
+them.
+
 The segment loop (blocking flavor):
 
 ```text
@@ -526,6 +533,12 @@ impl PipelineHandle {
 4. Stateful processors reset on `Discontinuity`: resampler state, encoder
    lookahead, analyzer windows.
 5. The future resolves with the actual landed position (`MediaPos`).
+
+Every data item is stamped with its segment's current epoch by the emitter (sources do
+not track epochs), so processors never handle epochs themselves. The sink's epoch check
+and its consume are not atomic with a concurrent seek, so at most the one block in flight
+at the moment of a seek can still reach a generic sink; a device sink closes that window
+with its ring's flush epoch (§7.3).
 
 Pause and resume are sink-level flags. Upstream fills its queues and parks on
 backpressure, using no CPU and losing no buffer, and resume is instant. After a

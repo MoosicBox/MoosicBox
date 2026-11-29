@@ -14,9 +14,9 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 - every byte and sample is tappable and measured;
 - ~6 legacy abstractions are deleted.
 
-**Current Status:** 🟡 **In Progress** - Phases 0–2 complete (0.5 skipped: not needed); Phase 3 next
+**Current Status:** 🟡 **In Progress** - Phases 0–3 complete (0.5 skipped: not needed); Phase 4 next
 
-**Completion Estimate:** ~12% complete
+**Completion Estimate:** ~20% complete
 
 ## Status Legend
 
@@ -486,51 +486,73 @@ single-segment runner with stats and inline taps. No threads yet.
 
 ---
 
-## Phase 3: Queues, Multi-Segment Execution, Control Plane 🔴 **NOT STARTED**
+## Phase 3: Queues, Multi-Segment Execution, Control Plane ✅ **COMPLETE**
 
 **Goal:** Real concurrency: bounded epoch-aware queues, executors, the
 `PipelineHandle`, seek, pause, stop, events, async taps, and full DST coverage.
 
 ### 3.1 `BoundedQueue`
 
-- [ ] Cost-unit capacity, blocking and async ends, `try_*`, close with `Ok`/`Err`, `flush_before(epoch)`, `QueueStats` (architecture §7.2); built on `switchy_thread::sync` + waker (requires Spike A to pass or Phase 0.5 to be complete) 🔴
+- [x] Cost-unit capacity, blocking and async ends, `try_*`, close with `Ok`/`Err`, `flush_before(epoch)`, `QueueStats` (architecture §7.2); built on `switchy_thread::sync` + waker (requires Spike A to pass or Phase 0.5 to be complete) 🔴
+      `src/queue.rs`: `push_blocking` / `poll_reserve` + `push_now` (async producers reserve, then push one pull's output) / `pop_blocking` / `poll_pop`; `close()` (consumer drains, then ends) and `fail(error)` (both ends see the error at once); entries carry their epoch, `flush_before` keeps format events so the consumer always knows the current format, and late pushes from an older epoch are discarded; an empty queue always takes one item however large
 
 ### 3.2 Executors and `Pipeline`
 
-- [ ] `Executor::{Thread, Blocking, Async, Inline}`; automatic assignment rules (architecture §7.1) with override 🔴
-- [ ] `PipelineBuilder` composing segments with queues; `build()` → `(Pipeline, PipelineHandle)`; `start()` 🔴
-- [ ] Segment control inbox (non-blocking drain per block; interruptible waits) 🔴
+- [x] `Executor::{Thread, Blocking, Async, Inline}`; automatic assignment rules (architecture §7.1) with override 🔴
+      `src/pipeline.rs`: default `Thread` (a `switchy_thread` thread, joined by blocking waiters) or `Async` for an `AsyncSource`; `PipelineBuilder::executor` overrides with `Blocking`; an async source on a thread, or `Inline` in a pipeline, is rejected at start; runtime segments started outside a runtime fail with `Unsupported` instead of panicking. `Inline` remains `Segment::run_to_end` (single segment, caller's thread)
+- [x] `PipelineBuilder` composing segments with queues; `build()` → `(Pipeline, PipelineHandle)`; `start()` 🔴
+      `PipelineBuilder::{new, new_async, push, queue(capacity), executor, tap_after, with_options, start(sink)}`; node ids are global across segments; a cross-segment edge is one logical edge observed once (on its producing side); `PipelineOptions { linger, start_paused, event_capacity, async_budget }`. **Simplification:** `start(sink)` builds and starts in one call (no separate `Pipeline` value); `start_paused` covers the "build now, run later" case
+- [x] Segment control inbox (non-blocking drain per block; interruptible waits) 🔴
+      `src/sync.rs::Inbox` (commands + kicks, blocking `wait` and async `poll_ready`). Blocked pushes need no interrupt: a seek flushes the queue (room appears) and a stop fails it (the push errors)
 - [ ] `PipelineRegistry` (weak handles, process-wide, for observability endpoints) 🟢
+      Deferred to Phase 10, its first user
 
 ### 3.3 Control plane
 
-- [ ] `PipelineHandle` async + `BlockingPipelineHandle` (architecture §9) 🔴
-- [ ] Seek protocol with epochs (architecture §9.1), returning the landed `MediaPos` 🔴
-- [ ] Pause and resume at the sink (generic flag; device-specific behavior arrives in Phase 8) 🔴
-- [ ] `stop()` → `Cancelled`; queues close; blocked producers and consumers wake 🔴
-- [ ] `finished()` future and `RunSummary` (per-node final stats) 🔴
+- [x] `PipelineHandle` async + `BlockingPipelineHandle` (architecture §9) 🔴
+      `seek`, `seek_to`, `pause`, `resume`, `stop`, `finished`, `events`, `events_from_start`, `tap`, `snapshot`, `describe`, `state`, `epoch`; `blocking()` gives `seek`, `seek_to`, `stop`, `finished`, `wait_exited`. Clones share the pipeline; dropping the last clone stops it
+- [x] Seek protocol with epochs (architecture §9.1), returning the landed `MediaPos` 🔴
+      New epoch → every queue flushed → command to the source segment → `Segment::seek` seeks the source and emits `Discontinuity { epoch, at }` → `Seeked` event → reply. The emitter stamps every data item with the segment's current epoch (sources no longer track epochs), and the terminal sink drops data older than the pipeline's epoch. A seek after the end of stream restarts a lingering pipeline (`Finished` → `Running`)
+- [x] Pause and resume at the sink (generic flag; device-specific behavior arrives in Phase 8) 🔴
+      The terminal segment parks; upstream fills its queues and parks on backpressure; nothing is lost (`starting_paused_prebuffers_and_resume_plays_everything`)
+- [x] `stop()` → `Cancelled`; queues close; blocked producers and consumers wake 🔴
+      Queues are failed with `Cancelled`, taps closed, inboxes kicked; `stop().await` / `blocking().stop()` return once every segment exited (blocking also joins the threads); a later seek returns `Closed`
+- [x] `finished()` future and `RunSummary` (per-node final stats) 🔴
 
 ### 3.4 Observability core
 
-- [ ] Event bus (lossy broadcast with a `Lagged(n)` marker) 🔴
-- [ ] `snapshot()` and `describe()` 🔴
-- [ ] Async taps: `TapPoint`, `TapOptions { capacity, policy: DropOldest | Block }`, `Tap` stream of `SharedBlock` / `EncodedPacket` / `Bytes` 🔴
+- [x] Event bus (lossy broadcast with a `Lagged(n)` marker) 🔴
+      `src/events.rs`: one bounded ring, a cursor per subscriber; `try_next`, `next_blocking`, `next().await`; closes when the pipeline is gone. Published: `StateChanged`, `FormatNegotiated`/`FormatChanged` (per edge), `Seeked`, `EndOfStream`, `Failed`
+- [x] `snapshot()` and `describe()` 🔴
+      From shared state (atomics, per-edge formats, queue stats); no segment is touched
+- [x] Async taps: `TapPoint`, `TapOptions { capacity, policy: DropOldest | Block }`, `Tap` stream of `SharedBlock` / `EncodedPacket` / `Bytes` 🔴
+      `src/tap.rs`: `TapPoint::{After, Before, Edge}`; `TapItem::{Pcm, Packet, Bytes, Event}`; one relaxed atomic load per item when no tap is attached; dropping a `Tap` detaches it
 
 ### 3.5 Tests (DST under `simvar`, ≥ 200 seeds each)
 
-- [ ] Backpressure: a slow sink bounds upstream memory to the queue capacity
-- [ ] Seek storm (100 seeks, random times) during playback: no stale-epoch item ever reaches the sink; final position correct
-- [ ] `stop()` while the producer is blocked on a full queue and while the consumer is blocked on an empty one
-- [ ] Error mid-stream in segment 1 propagates to the sink and to `finished()`
-- [ ] `DropOldest` tap that never reads does not stall the pipeline; `Block` tap does apply backpressure
-- [ ] Event subscriber lag produces `Lagged`, never blocks
+- [x] Backpressure: a slow sink bounds upstream memory to the queue capacity
+      `tests/pipeline_simulated.rs::backpressure_holds_under_every_schedule` (200 seeds: high watermark < capacity + one block, pushes == pops, every frame delivered); real threads: `tests/pipeline.rs::a_slow_sink_bounds_queue_memory`
+- [x] Seek storm (100 seeks, random times) during playback: no stale-epoch item ever reaches the sink; final position correct
+      `seek_storms_never_deliver_stale_audio_and_replay_by_seed`: 200 seeds × 10 seeks (2,000 seeks), each seed run twice and required to replay to the same trace hash and the same audio. Checked: every block's samples match its position; epochs never go backwards; each epoch starts exactly at its landing position and is contiguous; the last epoch plays to the end; at most one stale block per seek (the unavoidable check-then-consume race at the sink; measured max 2 per run of 10 seeks). **Mutation-tested:** with the sink's epoch gate disabled the test fails (a seed lets 17 stale blocks through); an earlier, weaker version of this test did not, and was strengthened
+- [x] `stop()` while the producer is blocked on a full queue and while the consumer is blocked on an empty one
+      `stopping_wakes_every_blocked_segment` (200 seeds, stop at a random point while paused); real threads: `stopping_wakes_blocked_segments_and_cancels`
+- [x] Error mid-stream in segment 1 propagates to the sink and to `finished()`
+      `failures_reach_every_waiter_and_every_segment_exits` (200 seeds, failing at a different block per seed); real threads: `a_failure_in_any_segment_fails_the_pipeline_with_the_node`
+- [x] `DropOldest` tap that never reads does not stall the pipeline; `Block` tap does apply backpressure
+      `taps_never_stall_or_lose_data_under_every_schedule` (200 seeds: an unread capacity-2 `DropOldest` tap drops and never stalls; a capacity-2 `Block` tap read by another simulated thread sees every frame)
+- [x] Event subscriber lag produces `Lagged`, never blocks
+      `events::tests::lagging_subscribers_are_told_how_much_they_missed` (publishing never waits for subscribers by construction)
+      Also (real threads): multi-segment output identical to single-segment, lifecycle events, async source feeding thread segments, async segments without a runtime rejected, processors see the discontinuity, dropping the last handle stops the pipeline; the real-thread suite passed 80 consecutive reruns under heavy machine load
 
 #### Phase 3 Verification Checklist
 
-- [ ] Run `cargo test -p moosicbox_audio_pipeline` (with and without `--features simulator`)
-- [ ] Run `cargo clippy --all-targets -p moosicbox_audio_pipeline --all-features -- -D warnings`
-- [ ] Run `cargo fmt` (format code)
-- [ ] Run `clippier machete check` (no unused dependencies)
+- [x] Run `cargo test -p moosicbox_audio_pipeline` (with and without `--features simulator`)
+      Without: 23 unit + 1 allocation + 13 pipeline + 15 segment + 2 doctests. With `simulator`: the 5 simulated scenarios (≈12 s) plus unit/segment tests; the allocation test and the real-time busy-time test are excluded under the simulator (its scheduler allocates; its clock is virtual)
+- [x] Run `cargo clippy --all-targets -p moosicbox_audio_pipeline --all-features -- -D warnings`
+      Zero warnings with default, `--no-default-features`, `--all-features`, and `--features simulator`. `--all-features` first exposed a pre-existing `switchy_async` failure (dead `spurious_point` under `simulator` without `sync` + `fail-on-warnings`), fixed in its own commit
+- [x] Run `cargo fmt` (format code)
+- [x] Run `clippier machete check` (no unused dependencies)
+      0 unused (`thiserror` reported unverified: used through a derive)
 
 ---
 
