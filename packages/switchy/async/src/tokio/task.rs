@@ -2,8 +2,10 @@
 //!
 //! This module re-exports Tokio's task spawning functions and types.
 
+pub use tokio::task::futures::TaskLocalFuture;
 pub use tokio::task::{
-    AbortHandle, JoinError, JoinHandle, JoinSet, spawn, spawn_blocking, spawn_local, yield_now,
+    AbortHandle, Id, JoinError, JoinHandle, JoinSet, LocalKey, spawn, spawn_blocking, spawn_local,
+    yield_now,
 };
 
 #[cfg(feature = "rt-multi-thread")]

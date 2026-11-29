@@ -7,7 +7,8 @@ pub use tokio::io::{AsyncBufRead, AsyncRead, AsyncSeek, AsyncWrite, ReadBuf};
 #[cfg(feature = "io")]
 pub use tokio::io::{
     AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader, BufWriter, DuplexStream,
-    Empty, Join, Lines, ReadHalf, Sink, Take, WriteHalf, copy, duplex, empty, join, sink, split,
+    Empty, Join, Lines, ReadHalf, Sink, Stderr, Stdin, Stdout, Take, WriteHalf, copy, duplex,
+    empty, join, sink, split, stderr, stdin, stdout,
 };
 
 pub use std::io::{Error, ErrorKind, Result, SeekFrom};

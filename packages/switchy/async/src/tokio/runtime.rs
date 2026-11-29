@@ -292,7 +292,8 @@ impl GenericRuntime for Runtime {
 ///
 /// * If the underlying tokio runtime fails to build
 #[allow(unused)]
-pub(crate) fn build_runtime(#[allow(unused)] builder: &Builder) -> Result<Runtime, Error> {
+pub(crate) fn build_runtime(#[allow(unused)] options: &Builder) -> Result<Runtime, Error> {
+    let builder = options;
     #[cfg(feature = "rt-multi-thread")]
     #[allow(clippy::option_if_let_else)]
     let mut builder = if builder.max_blocking_threads.is_some()
@@ -314,6 +315,19 @@ pub(crate) fn build_runtime(#[allow(unused)] builder: &Builder) -> Result<Runtim
 
     // Every driver the build has, as `#[tokio::test]` and `#[tokio::main]` do.
     builder.enable_all();
+    if let Some(name) = &options.thread_name {
+        builder.thread_name(name.clone());
+    }
+    if let Some(size) = options.thread_stack_size {
+        builder.thread_stack_size(size);
+    }
+    #[cfg(feature = "test-util")]
+    builder.start_paused(options.start_paused);
+    #[cfg(not(feature = "test-util"))]
+    assert!(
+        !options.start_paused,
+        "a paused clock on the Tokio backend needs switchy_async's `test-util` feature"
+    );
 
     Ok(Runtime {
         inner: Arc::new(builder.build()?),

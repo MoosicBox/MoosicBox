@@ -8,6 +8,16 @@ pub mod task;
 
 #[cfg(feature = "io")]
 pub mod io;
+/// Tokio's networking.
+#[cfg(feature = "net")]
+pub mod net {
+    pub use ::tokio::net::*;
+}
+/// Tokio's signals.
+#[cfg(feature = "signal")]
+pub mod signal {
+    pub use ::tokio::signal::*;
+}
 #[cfg(feature = "process")]
 pub mod process;
 #[cfg(feature = "sync")]

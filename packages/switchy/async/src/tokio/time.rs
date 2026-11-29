@@ -2,21 +2,11 @@
 //!
 //! This module re-exports Tokio's time utilities including sleep, intervals, and timeouts.
 
-pub use switchy_time::Instant;
 pub use tokio::time::{
-    Duration, Interval, MissedTickBehavior, Sleep, Timeout, error::Elapsed, interval, sleep,
-    timeout,
+    Duration, Instant, Interval, MissedTickBehavior, Sleep, Timeout, error, error::Elapsed,
+    interval, interval_at, sleep, sleep_until, timeout, timeout_at,
 };
 
-/// Sleep until `deadline`.
-pub fn sleep_until(deadline: Instant) -> Sleep {
-    sleep(deadline.remaining())
-}
-
-/// Require `future` to complete before `deadline`.
-pub fn timeout_at<F: std::future::IntoFuture>(
-    deadline: Instant,
-    future: F,
-) -> Timeout<F::IntoFuture> {
-    timeout(deadline.remaining(), future)
-}
+/// Paused-clock control (`switchy_async`'s `test-util` feature).
+#[cfg(feature = "test-util")]
+pub use tokio::time::{advance, pause, resume};

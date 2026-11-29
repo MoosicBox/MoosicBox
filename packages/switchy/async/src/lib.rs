@@ -74,6 +74,9 @@ use std::{
 #[cfg(any(feature = "owned-driver", test))]
 pub mod owned;
 
+pub mod future;
+pub mod stream;
+
 #[cfg(feature = "futures")]
 pub use futures;
 #[cfg(feature = "macros")]
@@ -304,6 +307,15 @@ macro_rules! try_join {
             @path = $crate;
             $($tokens)*
         }
+    };
+}
+
+/// Declares task-local keys (Tokio's `task_local!` with the Tokio backend).
+#[cfg(all(feature = "tokio", not(any(feature = "simulator", feature = "native"))))]
+#[macro_export]
+macro_rules! task_local {
+    ($($tokens:tt)*) => {
+        $crate::__private::tokio::task_local! { $($tokens)* }
     };
 }
 

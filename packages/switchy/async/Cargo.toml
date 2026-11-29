@@ -114,10 +114,13 @@ thread-simulator = [
 ]
 
 fs              = ["io", "tokio?/fs"]
-io              = ["tokio?/io-util"]
+io              = ["tokio?/io-std", "tokio?/io-util"]
 macros          = ["dep:switchy_async_macros", "tokio?/macros"]
 net             = ["io", "tokio?/net"]
 signal          = ["tokio?/signal"]
+# A paused clock (`start_paused`, `time::advance`) on the Tokio backend (the native backend
+# always has it).
+test-util = ["tokio?/test-util"]
 process         = ["io", "macros", "tokio?/process"]
 rt-multi-thread = ["tokio?/rt-multi-thread"]
 sync            = ["tokio?/sync"]
