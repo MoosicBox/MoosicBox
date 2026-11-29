@@ -82,15 +82,15 @@ pub use futures;
 #[cfg(feature = "macros")]
 pub use switchy_async_macros::{inject_yields, inject_yields_mod};
 
-#[cfg(all(feature = "macros", any(feature = "simulator", feature = "native")))]
+#[cfg(all(feature = "macros", switchy_owned))]
 #[doc(hidden)]
 pub use switchy_async_macros::select_internal;
 
-#[cfg(all(feature = "macros", any(feature = "simulator", feature = "native")))]
+#[cfg(all(feature = "macros", switchy_owned))]
 #[doc(hidden)]
 pub use switchy_async_macros::join_internal;
 
-#[cfg(all(feature = "macros", any(feature = "simulator", feature = "native")))]
+#[cfg(all(feature = "macros", switchy_owned))]
 #[doc(hidden)]
 pub use switchy_async_macros::try_join_internal;
 
@@ -132,11 +132,7 @@ pub use switchy_async_macros::main;
 pub use switchy_async_macros::tokio_main_wrapper as main;
 
 /// For tokio runtime - re-export tokio::select! as select_internal
-#[cfg(all(
-    feature = "macros",
-    feature = "tokio",
-    not(any(feature = "simulator", feature = "native"))
-))]
+#[cfg(all(feature = "macros", feature = "tokio", not(switchy_owned)))]
 #[macro_export]
 #[doc(hidden)]
 macro_rules! select_internal {
@@ -146,11 +142,7 @@ macro_rules! select_internal {
 }
 
 /// For tokio runtime - re-export tokio::join! as join_internal
-#[cfg(all(
-    feature = "macros",
-    feature = "tokio",
-    not(any(feature = "simulator", feature = "native"))
-))]
+#[cfg(all(feature = "macros", feature = "tokio", not(switchy_owned)))]
 #[macro_export]
 #[doc(hidden)]
 macro_rules! join_internal {
@@ -160,11 +152,7 @@ macro_rules! join_internal {
 }
 
 /// For tokio runtime - re-export tokio::try_join! as try_join_internal
-#[cfg(all(
-    feature = "macros",
-    feature = "tokio",
-    not(any(feature = "simulator", feature = "native"))
-))]
+#[cfg(all(feature = "macros", feature = "tokio", not(switchy_owned)))]
 #[macro_export]
 #[doc(hidden)]
 macro_rules! try_join_internal {
@@ -174,19 +162,11 @@ macro_rules! try_join_internal {
 }
 
 /// For tokio runtime - re-export `tokio::test` as `test_internal`
-#[cfg(all(
-    feature = "macros",
-    feature = "tokio",
-    not(any(feature = "simulator", feature = "native"))
-))]
+#[cfg(all(feature = "macros", feature = "tokio", not(switchy_owned)))]
 pub use crate::tokio::test as test_internal;
 
 /// For tokio runtime - re-export `tokio::main` as `main_internal`
-#[cfg(all(
-    feature = "macros",
-    feature = "tokio",
-    not(any(feature = "simulator", feature = "native"))
-))]
+#[cfg(all(feature = "macros", feature = "tokio", not(switchy_owned)))]
 pub use crate::tokio::main as main_internal;
 
 /// Tokio runtime implementation.
@@ -226,7 +206,7 @@ pub mod simulator;
     clippy::significant_drop_in_scrutinee,
     clippy::struct_excessive_bools
 )]
-#[cfg(any(feature = "simulator", feature = "native"))]
+#[cfg(switchy_owned)]
 pub(crate) mod shared;
 
 /// The native backend: switchy's own executor, driver and I/O.
@@ -237,13 +217,13 @@ pub(crate) mod shared;
     clippy::significant_drop_in_scrutinee,
     clippy::struct_excessive_bools
 )]
-#[cfg(all(feature = "native", not(feature = "simulator")))]
+#[cfg(switchy_native)]
 pub mod native;
 
 /// The branch a non-biased `select!` polls first, among `branches`: under the simulator, drawn
 /// from the run's seeded generator (so which ready branch wins replays by seed); otherwise from a
 /// per-thread generator, as Tokio's.
-#[cfg(all(feature = "macros", any(feature = "simulator", feature = "native")))]
+#[cfg(all(feature = "macros", switchy_owned))]
 #[doc(hidden)]
 #[must_use]
 pub fn __private_select_start(branches: usize) -> usize {
@@ -275,7 +255,7 @@ pub fn __private_select_start(branches: usize) -> usize {
 
 /// Waits on multiple concurrent futures, returning when the first one completes (as
 /// `tokio::select!`: `biased;`, `, if` preconditions, refutable patterns and `else`).
-#[cfg(all(feature = "macros", any(feature = "simulator", feature = "native")))]
+#[cfg(all(feature = "macros", switchy_owned))]
 #[macro_export]
 macro_rules! select {
     ($($tokens:tt)*) => {
@@ -287,7 +267,7 @@ macro_rules! select {
 }
 
 /// Waits for every future, returning all outputs.
-#[cfg(all(feature = "macros", any(feature = "simulator", feature = "native")))]
+#[cfg(all(feature = "macros", switchy_owned))]
 #[macro_export]
 macro_rules! join {
     ($($tokens:tt)*) => {
@@ -299,7 +279,7 @@ macro_rules! join {
 }
 
 /// Waits for every future, returning early with the first error.
-#[cfg(all(feature = "macros", any(feature = "simulator", feature = "native")))]
+#[cfg(all(feature = "macros", switchy_owned))]
 #[macro_export]
 macro_rules! try_join {
     ($($tokens:tt)*) => {
@@ -311,7 +291,7 @@ macro_rules! try_join {
 }
 
 /// Declares task-local keys (Tokio's `task_local!` with the Tokio backend).
-#[cfg(all(feature = "tokio", not(any(feature = "simulator", feature = "native"))))]
+#[cfg(switchy_tokio)]
 #[macro_export]
 macro_rules! task_local {
     ($($tokens:tt)*) => {
@@ -518,11 +498,11 @@ macro_rules! impl_async {
 
         #[cfg(feature = "io")]
         pub use $module::io;
-        #[cfg(all(feature = "net", feature = "native", not(feature = "simulator")))]
+        #[cfg(all(feature = "net", not(feature = "simulator")))]
         pub use $module::net;
         #[cfg(feature = "process")]
         pub use $module::process;
-        #[cfg(all(feature = "signal", feature = "native", not(feature = "simulator")))]
+        #[cfg(all(feature = "signal", not(feature = "simulator")))]
         pub use $module::signal;
         #[cfg(feature = "sync")]
         pub use $module::sync;
@@ -531,22 +511,13 @@ macro_rules! impl_async {
         #[cfg(feature = "util")]
         pub use $module::util;
 
-        #[cfg(all(
-            feature = "macros",
-            not(any(feature = "simulator", feature = "native"))
-        ))]
+        #[cfg(all(feature = "macros", not(switchy_owned)))]
         pub use $module::select;
 
-        #[cfg(all(
-            feature = "macros",
-            not(any(feature = "simulator", feature = "native"))
-        ))]
+        #[cfg(all(feature = "macros", not(switchy_owned)))]
         pub use $module::join;
 
-        #[cfg(all(
-            feature = "macros",
-            not(any(feature = "simulator", feature = "native"))
-        ))]
+        #[cfg(all(feature = "macros", not(switchy_owned)))]
         pub use $module::try_join;
 
         impl $module::runtime::Runtime {
@@ -583,10 +554,10 @@ macro_rules! impl_async {
 #[cfg(feature = "simulator")]
 impl_async!(simulator);
 
-#[cfg(all(not(feature = "simulator"), feature = "native"))]
+#[cfg(switchy_native)]
 impl_async!(native);
 
-#[cfg(all(not(feature = "simulator"), not(feature = "native"), feature = "tokio"))]
+#[cfg(switchy_tokio)]
 impl_async!(tokio);
 
 // Note: test macro is defined above via macro_rules!
@@ -706,7 +677,7 @@ pub mod tokio_compat {
         task::{Context, Poll},
     };
 
-    #[cfg(any(feature = "simulator", feature = "native"))]
+    #[cfg(switchy_owned)]
     use std::task::ready;
 
     /// Polls Tokio reader `reader` into the selected backend's `ReadBuf`.
@@ -719,11 +690,11 @@ pub mod tokio_compat {
         cx: &mut Context<'_>,
         buf: &mut crate::io::ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        #[cfg(not(any(feature = "simulator", feature = "native")))]
+        #[cfg(not(switchy_owned))]
         {
             reader.poll_read(cx, buf)
         }
-        #[cfg(any(feature = "simulator", feature = "native"))]
+        #[cfg(switchy_owned)]
         {
             let unfilled = buf.initialize_unfilled();
             let mut tokio_buf = ::tokio::io::ReadBuf::new(unfilled);
@@ -744,11 +715,11 @@ pub mod tokio_compat {
         cx: &mut Context<'_>,
         buf: &mut ::tokio::io::ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        #[cfg(not(any(feature = "simulator", feature = "native")))]
+        #[cfg(not(switchy_owned))]
         {
             reader.poll_read(cx, buf)
         }
-        #[cfg(any(feature = "simulator", feature = "native"))]
+        #[cfg(switchy_owned)]
         {
             let unfilled = buf.initialize_unfilled();
             let mut owned = crate::io::ReadBuf::new(unfilled);
@@ -764,7 +735,7 @@ pub mod tokio_compat {
     #[derive(Debug)]
     pub struct Compat<T>(pub T);
 
-    #[cfg(any(feature = "simulator", feature = "native"))]
+    #[cfg(switchy_owned)]
     mod bridge {
         use std::{
             io,

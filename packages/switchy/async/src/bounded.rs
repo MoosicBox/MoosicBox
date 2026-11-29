@@ -13,10 +13,10 @@
 //! Timed sends use the selected Switchy timer rather than Tokio's timer.
 use std::task::{Context, Poll};
 
-#[cfg(all(feature = "tokio", not(any(feature = "simulator", feature = "native"))))]
+#[cfg(switchy_tokio)]
 use tokio::sync::mpsc as backend;
 
-#[cfg(any(feature = "simulator", feature = "native"))]
+#[cfg(switchy_owned)]
 use crate::shared::sync::chan as backend;
 
 /// Errors from bounded channel operations.

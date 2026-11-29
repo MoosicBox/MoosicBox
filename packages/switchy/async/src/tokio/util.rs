@@ -64,7 +64,7 @@ mod tests {
 
     use crate::Builder;
     // With the Tokio backend selected, `Runtime` has inherent `block_on` and `wait`.
-    #[cfg(any(feature = "simulator", feature = "native"))]
+    #[cfg(switchy_owned)]
     use crate::GenericRuntime as _;
 
     /// Tests that our wrapper's `cancelled()` method returns a `FusedFuture` that

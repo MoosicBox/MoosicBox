@@ -4,8 +4,7 @@
 //! orders events; the few real timers only bound how long a test may take.
 
 #![cfg(all(
-    feature = "native",
-    not(feature = "simulator"),
+    switchy_native,
     unix,
     feature = "io",
     feature = "macros",
