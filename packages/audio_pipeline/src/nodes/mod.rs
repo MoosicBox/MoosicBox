@@ -8,6 +8,7 @@ pub mod measure;
 pub mod mix;
 #[cfg(feature = "resample")]
 pub mod resample;
+pub mod stream;
 pub mod transform;
 
 pub use analyze::{Buckets, Meter, MeterHandle, WaveformAnalyzer, WaveformHandle};
@@ -18,4 +19,5 @@ pub use measure::{ByteCounter, CaptureHandle, CaptureSink, Hasher, NullSink, Tot
 pub use mix::MixSource;
 #[cfg(feature = "resample")]
 pub use resample::Resample;
+pub use stream::{ByteStream, ByteStreamSink, byte_stream};
 pub use transform::{BlockTransform, TransformNode};

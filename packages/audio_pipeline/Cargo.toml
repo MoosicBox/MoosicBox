@@ -25,6 +25,7 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }
+switchy_async     = { workspace = true, features = ["time", "tokio"] }
 
 [features]
 default = ["resample", "serde"]
