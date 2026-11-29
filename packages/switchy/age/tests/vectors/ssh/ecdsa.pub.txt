@@ -1,0 +1,1 @@
+ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBMJDUGZSuwLqW8V2VkMhTWssfj33KHQa+h1ZaFXRqJdDPBhPtq2KnxX4FI6gGrYyqPq/CDRSwPaCN3NXQoZBIcs= switchy-age-test-ecdsa

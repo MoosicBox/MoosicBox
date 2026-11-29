@@ -3,8 +3,14 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-#[cfg(not(any(feature = "native", feature = "simulator")))]
-compile_error!("select native or simulator");
+#[cfg(not(any(feature = "native", feature = "owned", feature = "simulator")))]
+compile_error!("select native, owned or simulator");
+
+/// The owned age implementation (non-default `owned` feature).
+///
+/// It becomes the `wrap`/`unwrap` backend only when neither `native` nor `simulator` is enabled.
+#[cfg(feature = "owned")]
+pub mod owned;
 
 /// Secret-safe wrapping failure.
 #[derive(Debug, thiserror::Error)]
@@ -55,6 +61,24 @@ mod backend {
         let mut result = Vec::new();
         reader.read_to_end(&mut result).map_err(|_| Error)?;
         Ok(result)
+    }
+}
+
+#[cfg(all(feature = "owned", not(feature = "native"), not(feature = "simulator")))]
+mod backend {
+    use super::Error;
+    use super::owned::{Identity, Recipient, decrypt, encrypt};
+
+    pub fn wrap(recipient: &str, plaintext: &[u8]) -> Result<Vec<u8>, Error> {
+        let recipient = Recipient::from_ssh_line(recipient).map_err(|_| Error)?;
+        encrypt(&[recipient], plaintext).map_err(|_| Error)
+    }
+
+    pub fn unwrap(identity: &str, ciphertext: &[u8]) -> Result<Vec<u8>, Error> {
+        let identity = Identity::from_ssh_pem(identity).map_err(|_| Error)?;
+        decrypt(&[identity], ciphertext)
+            .map(super::owned::SecretBytes::into_vec)
+            .map_err(|_| Error)
     }
 }
 
@@ -111,5 +135,60 @@ mod tests {
         assert!(super::unwrap("sim-age:alice", &damaged).is_err());
         assert!(super::wrap("ssh-ed25519 real", b"secret").is_err());
         assert!(super::unwrap("sim-age:alice", b"age-encryption.org/v1").is_err());
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "owned",
+    not(feature = "native"),
+    not(feature = "simulator")
+))]
+mod owned_backend_tests {
+    const ED25519_PUB: &str = include_str!("../tests/vectors/ssh/ed25519.pub.txt");
+    const ED25519_KEY: &str = include_str!("../tests/vectors/ssh/ed25519.key");
+    const RSA_PUB: &str = include_str!("../tests/vectors/ssh/rsa2048.pub.txt");
+    const RSA_KEY: &str = include_str!("../tests/vectors/ssh/rsa2048.key");
+    const ENCRYPTED_KEY: &str = include_str!("../tests/vectors/ssh/ed25519-encrypted.key");
+
+    /// The owned backend serves the same API as the `age` backend, and its output opens with
+    /// the `age` crate (dev-dependency oracle) and vice versa.
+    #[test]
+    fn wrap_and_unwrap_interoperate_with_age() {
+        use std::io::{Read as _, Write as _};
+        let key = b"32-byte data key for the vault!!";
+        for (public, private) in [(ED25519_PUB, ED25519_KEY), (RSA_PUB, RSA_KEY)] {
+            let wrapped = super::wrap(public.trim(), key).unwrap();
+            assert_eq!(super::unwrap(private, &wrapped).unwrap(), key);
+            let identity =
+                age::ssh::Identity::from_buffer(std::io::Cursor::new(private.as_bytes()), None)
+                    .unwrap();
+            let mut reader = age::Decryptor::new(&wrapped[..])
+                .unwrap()
+                .decrypt(std::iter::once(&identity as &dyn age::Identity))
+                .unwrap();
+            let mut plain = Vec::new();
+            reader.read_to_end(&mut plain).unwrap();
+            assert_eq!(plain, key);
+
+            let recipient: age::ssh::Recipient = public.trim().parse().unwrap();
+            let encryptor =
+                age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+                    .unwrap();
+            let mut from_age = Vec::new();
+            let mut writer = encryptor.wrap_output(&mut from_age).unwrap();
+            writer.write_all(b"from age").unwrap();
+            writer.finish().unwrap();
+            assert_eq!(super::unwrap(private, &from_age).unwrap(), b"from age");
+        }
+        // Wrong identity, damaged envelope, encrypted key, non-SSH strings all fail.
+        let wrapped = super::wrap(ED25519_PUB, b"secret").unwrap();
+        assert!(super::unwrap(RSA_KEY, &wrapped).is_err());
+        let mut damaged = wrapped.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        assert!(super::unwrap(ED25519_KEY, &damaged).is_err());
+        assert!(super::unwrap(ENCRYPTED_KEY, &wrapped).is_err());
+        assert!(super::wrap("sim-age:alice", b"secret").is_err());
+        assert!(super::unwrap("sim-age:alice", &wrapped).is_err());
     }
 }
