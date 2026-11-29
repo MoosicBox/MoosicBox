@@ -57,6 +57,7 @@ struct Counters {
     producer_waits: AtomicU64,
     consumer_waits: AtomicU64,
     flushed_items: AtomicU64,
+    dropped_items: AtomicU64,
     len: AtomicU64,
 }
 
@@ -225,6 +226,39 @@ impl BoundedQueue {
         self.counters.producer_waits.fetch_add(1, Ordering::Relaxed);
         register(&mut state.producer_wakers, cx.waker());
         Poll::Pending
+    }
+
+    /// Pushes without waiting: when the queue is full, the oldest data entries are dropped
+    /// (events are kept) until there is room. For lossy consumers that must never slow the
+    /// producer.
+    ///
+    /// # Errors
+    ///
+    /// * If the queue was closed
+    // The guard moves into `enqueue`, which releases it before waking the consumer.
+    #[allow(clippy::significant_drop_tightening)]
+    pub fn push_dropping_oldest(&self, epoch: Epoch, item: Item) -> Result<()> {
+        let mut state = self.lock();
+        if let Some(closed) = &state.closed {
+            let error = Self::closed_error(closed);
+            drop(state);
+            return Err(error);
+        }
+        while !self.has_room(&state) {
+            let Some(index) = state
+                .entries
+                .iter()
+                .position(|entry| matches!(entry.item, Item::Data(_)))
+            else {
+                break;
+            };
+            if let Some(entry) = state.entries.remove(index) {
+                state.cost -= entry.cost;
+                self.counters.dropped_items.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        self.enqueue(state, epoch, item);
+        Ok(())
     }
 
     /// Pushes without waiting for room.
@@ -405,7 +439,7 @@ impl BoundedQueue {
             producer_waits: self.counters.producer_waits.load(Ordering::Relaxed),
             consumer_waits: self.counters.consumer_waits.load(Ordering::Relaxed),
             flushed_items: self.counters.flushed_items.load(Ordering::Relaxed),
-            dropped_items: 0,
+            dropped_items: self.counters.dropped_items.load(Ordering::Relaxed),
         }
     }
 }

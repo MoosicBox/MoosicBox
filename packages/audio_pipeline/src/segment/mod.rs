@@ -119,8 +119,19 @@ impl ProcessorSlot {
     }
 }
 
+/// One branch fed by a tee.
+pub(crate) struct TeeOutput {
+    pub(crate) queue: Arc<BoundedQueue>,
+    pub(crate) edge: Arc<EdgeShared>,
+    pub(crate) policy: crate::pipeline::BranchPolicy,
+    pub(crate) detach: bool,
+    pub(crate) alive: bool,
+}
+
 pub(crate) enum SinkNode {
     Node(Box<dyn Sink>),
+    /// Copies everything to several branches' queues.
+    Tee(Vec<TeeOutput>),
     /// The queue to the next segment; `blocking` producers wait for room, async ones
     /// reserve room before pulling.
     Queue {
@@ -411,6 +422,7 @@ impl Emitter<'_> {
         let previous = self.current.replace(sink.id);
         let call_start = switchy_time::instant_now();
         let result = match &mut sink.node {
+            SinkNode::Tee(outputs) => tee(outputs, item, self.pool, self.epoch),
             SinkNode::Queue { queue, blocking } => {
                 if *blocking {
                     queue.push_blocking(self.epoch, item)
@@ -491,6 +503,67 @@ impl Emitter<'_> {
             Some(id) => result.map_err(|e| e.at(id)),
             None => result,
         }
+    }
+}
+
+/// Copies `item` to every live branch, observing each branch edge.
+fn tee(outputs: &mut [TeeOutput], item: Item, pool: &BlockPool, epoch: Epoch) -> Result<()> {
+    let live: Vec<usize> = (0..outputs.len()).filter(|i| outputs[*i].alive).collect();
+    let Some(&last) = live.last() else {
+        return Ok(());
+    };
+    let mut item = Some(item);
+    for index in live {
+        let copy = if index == last {
+            item.take().expect("the last branch takes the original")
+        } else {
+            copy_item(item.as_ref().expect("still held"), pool)
+        };
+        let output = &mut outputs[index];
+        match &copy {
+            Item::Data(data) => {
+                if output.edge.has_taps() {
+                    output.edge.offer_data(data, pool);
+                }
+            }
+            Item::Event(event) => {
+                if let StreamEvent::Format(info) = event {
+                    output.edge.set_format(&info.format);
+                }
+                if output.edge.has_taps() {
+                    output.edge.offer_event(event);
+                }
+            }
+        }
+        let pushed = match output.policy {
+            crate::pipeline::BranchPolicy::Block => output.queue.push_blocking(epoch, copy),
+            crate::pipeline::BranchPolicy::DropOldest => {
+                output.queue.push_dropping_oldest(epoch, copy)
+            }
+        };
+        if let Err(error) = pushed {
+            if output.detach && !error.is_cancelled() {
+                output.alive = false;
+            } else {
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn copy_item(item: &Item, pool: &BlockPool) -> Item {
+    match item {
+        Item::Data(Data::Pcm(block)) => {
+            let mut copy = pool.block(*block.spec(), block.frames(), block.pts());
+            copy.samples_mut().copy_from_slice(block.samples());
+            copy.set_epoch(block.epoch());
+            copy.set_track(block.track());
+            Item::Data(Data::Pcm(copy))
+        }
+        Item::Data(Data::Packet(packet)) => Item::Data(Data::Packet(packet.clone())),
+        Item::Data(Data::Bytes(chunk)) => Item::Data(Data::Bytes(chunk.clone())),
+        Item::Event(event) => Item::Event(event.clone()),
     }
 }
 
@@ -930,7 +1003,27 @@ impl Segment {
     pub(crate) const fn outbound_queue(&self) -> Option<&Arc<BoundedQueue>> {
         match &self.sink.node {
             SinkNode::Queue { queue, .. } => Some(queue),
-            SinkNode::Node(_) => None,
+            SinkNode::Node(_) | SinkNode::Tee(_) => None,
+        }
+    }
+
+    /// Every queue this segment feeds (one, or one per branch for a tee).
+    pub(crate) fn outbound_queues(&self) -> Vec<Arc<BoundedQueue>> {
+        match &self.sink.node {
+            SinkNode::Queue { queue, .. } => vec![Arc::clone(queue)],
+            SinkNode::Tee(outputs) => outputs
+                .iter()
+                .map(|output| Arc::clone(&output.queue))
+                .collect(),
+            SinkNode::Node(_) => vec![],
+        }
+    }
+
+    /// The queue feeding this segment, if any.
+    pub(crate) fn inbound_queue(&self) -> Option<Arc<BoundedQueue>> {
+        match &self.source.node {
+            SourceNode::Queue(queue) => Some(Arc::clone(queue)),
+            SourceNode::Blocking(_) | SourceNode::Async(_) => None,
         }
     }
 

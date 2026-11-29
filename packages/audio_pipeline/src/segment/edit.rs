@@ -90,11 +90,7 @@ impl Transition {
 }
 
 /// Completes the slot's transition at once.
-pub fn finish_now(
-    transition: &mut Option<Transition>,
-    bypassed: &mut bool,
-    removed: &mut bool,
-) {
+pub fn finish_now(transition: &mut Option<Transition>, bypassed: &mut bool, removed: &mut bool) {
     let Some(transition) = transition.take() else {
         return;
     };

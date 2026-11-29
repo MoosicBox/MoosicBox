@@ -45,7 +45,7 @@ use crate::{
     registry::{NodeEntry, NodeRegistry},
     segment::{
         Edge, EditOptions, InlineTap, ProcessorSlot, RunSummary, Segment, SinkNode, SinkSlot,
-        SourceNode, SourceSlot, TapView, check_ports, edge_description, miswired,
+        SourceNode, SourceSlot, TapView, TeeOutput, check_ports, edge_description, miswired,
     },
     stats::NodeStatsCell,
     sync::{Cell, Inbox},
@@ -82,6 +82,7 @@ enum PlanSource {
     Blocking(NodeId, Box<dyn Source>, NodeDescriptor),
     Async(NodeId, Box<dyn AsyncSource>, NodeDescriptor),
     Queue { capacity: u64 },
+    Branch(BranchOptions),
 }
 
 struct SegmentPlan {
@@ -90,8 +91,56 @@ struct SegmentPlan {
     executor: Option<ExecutorKind>,
 }
 
+/// What a branch does when it cannot keep up with the trunk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BranchPolicy {
+    /// The trunk waits for the branch: lossless, the slowest branch sets the pace.
+    #[default]
+    Block,
+    /// The branch's oldest queued audio is dropped: it never slows the trunk or the other
+    /// branches.
+    DropOldest,
+}
+
+/// How a branch is fed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BranchOptions {
+    /// The branch queue's capacity in cost units (frames for decoded audio).
+    pub capacity: u64,
+    /// What happens when the branch falls behind.
+    pub policy: BranchPolicy,
+    /// If the branch fails, detach it (announcing
+    /// [`PipelineEvent::BranchDetached`]) and keep the rest of the pipeline running,
+    /// instead of failing the whole pipeline.
+    pub detach_on_failure: bool,
+}
+
+impl BranchOptions {
+    /// A blocking branch with `capacity` that fails the pipeline if it fails.
+    #[must_use]
+    pub const fn new(capacity: u64) -> Self {
+        Self {
+            capacity,
+            policy: BranchPolicy::Block,
+            detach_on_failure: false,
+        }
+    }
+}
+
+/// Identifies a branch while building.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BranchId(usize);
+
+enum Tail {
+    Sink(Box<dyn Sink>),
+    Branches(Vec<(BranchId, Box<dyn Sink>)>),
+}
+
+/// A segment's place in a path of nodes: (node, descriptor, segment index).
+type PathNode = (NodeId, NodeDescriptor, usize);
+
 /// Builds a pipeline: a source, processors, and queues splitting them into segments,
-/// then a sink.
+/// then a sink, or a tee into several branches each ending in its own sink.
 ///
 /// ```rust
 /// use moosicbox_audio_pipeline::{
@@ -115,6 +164,9 @@ struct SegmentPlan {
 /// ```
 pub struct PipelineBuilder {
     segments: Vec<SegmentPlan>,
+    branches: Vec<SegmentPlan>,
+    tee: Option<NodeId>,
+    misuse: Option<String>,
     taps: BTreeMap<NodeId, Vec<InlineTap>>,
     next_node: u32,
     pool: BlockPool,
@@ -147,6 +199,9 @@ impl PipelineBuilder {
                 processors: vec![],
                 executor: None,
             }],
+            branches: vec![],
+            tee: None,
+            misuse: None,
             taps: BTreeMap::new(),
             next_node: 1,
             pool: BlockPool::default(),
@@ -168,42 +223,98 @@ impl PipelineBuilder {
         self
     }
 
-    fn current(&mut self) -> &mut SegmentPlan {
-        self.segments
-            .last_mut()
-            .expect("a builder always has a segment")
+    const fn allocate(&mut self) -> NodeId {
+        let id = NodeId(self.next_node);
+        self.next_node += 1;
+        id
     }
 
-    /// Appends a processor to the current segment, returning its id.
+    fn trunk_closed(&mut self, what: &str) -> bool {
+        if self.tee.is_some() {
+            self.misuse
+                .get_or_insert_with(|| format!("{what} after the trunk was split into branches"));
+            return true;
+        }
+        false
+    }
+
+    /// Appends a processor to the current trunk segment, returning its id.
     pub fn push(&mut self, processor: impl Processor) -> NodeId {
         self.push_boxed(Box::new(processor))
     }
 
-    /// Appends a boxed processor to the current segment, returning its id.
+    /// Appends a boxed processor to the current trunk segment, returning its id.
     pub fn push_boxed(&mut self, processor: Box<dyn Processor>) -> NodeId {
-        let id = NodeId(self.next_node);
-        self.next_node += 1;
+        let id = self.allocate();
+        if self.trunk_closed("push") {
+            return id;
+        }
         let descriptor = processor.descriptor();
-        self.current().processors.push((id, processor, descriptor));
+        if let Some(segment) = self.segments.last_mut() {
+            segment.processors.push((id, processor, descriptor));
+        }
         id
     }
 
-    /// Ends the current segment with a queue holding up to `capacity` cost units (frames
-    /// for decoded audio, bytes otherwise) and starts a new segment fed by it.
+    /// Ends the current trunk segment with a queue holding up to `capacity` cost units
+    /// (frames for decoded audio, bytes otherwise) and starts a new segment fed by it.
     pub fn queue(&mut self, capacity: u64) -> QueueId {
         let id = QueueId(u32::try_from(self.segments.len() - 1).unwrap_or(u32::MAX));
-        self.segments.push(SegmentPlan {
-            source: PlanSource::Queue { capacity },
+        if !self.trunk_closed("queue") {
+            self.segments.push(SegmentPlan {
+                source: PlanSource::Queue { capacity },
+                processors: vec![],
+                executor: None,
+            });
+        }
+        id
+    }
+
+    /// Runs the current trunk segment on `executor` instead of the default (a dedicated
+    /// thread, or the async runtime for an async source).
+    pub fn executor(&mut self, executor: ExecutorKind) {
+        if !self.trunk_closed("executor")
+            && let Some(segment) = self.segments.last_mut()
+        {
+            segment.executor = Some(executor);
+        }
+    }
+
+    /// Splits the trunk here: adds a branch fed by its own queue. The trunk ends in a tee
+    /// that copies everything to every branch; each branch runs on its own executor and ends
+    /// in its own sink (see [`PipelineBuilder::start_branches`]).
+    pub fn branch(&mut self, options: BranchOptions) -> BranchId {
+        if self.tee.is_none() {
+            self.tee = Some(self.allocate());
+        }
+        self.branches.push(SegmentPlan {
+            source: PlanSource::Branch(options),
             processors: vec![],
             executor: None,
         });
+        BranchId(self.branches.len() - 1)
+    }
+
+    /// Appends a processor to `branch`, returning its id.
+    pub fn push_to(&mut self, branch: BranchId, processor: impl Processor) -> NodeId {
+        let id = self.allocate();
+        let processor: Box<dyn Processor> = Box::new(processor);
+        let descriptor = processor.descriptor();
+        match self.branches.get_mut(branch.0) {
+            Some(plan) => plan.processors.push((id, processor, descriptor)),
+            None => {
+                self.misuse
+                    .get_or_insert_with(|| format!("no branch {}", branch.0));
+            }
+        }
         id
     }
 
-    /// Runs the current segment on `executor` instead of the default (a dedicated thread,
-    /// or the async runtime for an async source).
-    pub fn executor(&mut self, executor: ExecutorKind) {
-        self.current().executor = Some(executor);
+    /// Runs `branch` on `executor` instead of a dedicated thread.
+    pub fn branch_executor(&mut self, branch: BranchId, executor: ExecutorKind) {
+        if let Some(plan) = self.branches.get_mut(branch.0) {
+            plan.executor = Some(executor);
+        }
     }
 
     /// Runs `tap` synchronously on every item leaving `node`.
@@ -217,6 +328,7 @@ impl PipelineBuilder {
     ///
     /// * If adjacent nodes' port kinds do not match, a segment between queues is empty, or
     ///   a tap names an unknown node
+    /// * If the trunk was split into branches (use [`PipelineBuilder::start_branches`])
     /// * If an async or blocking-pool segment is started outside an async runtime
     /// * If an async source is put on a thread executor
     pub fn start(self, sink: impl Sink) -> Result<PipelineHandle> {
@@ -228,20 +340,75 @@ impl PipelineBuilder {
     /// # Errors
     ///
     /// * See [`PipelineBuilder::start`]
-    #[allow(clippy::too_many_lines)]
-    pub fn start_boxed(mut self, sink: Box<dyn Sink>) -> Result<PipelineHandle> {
-        let sink_id = NodeId(self.next_node);
-        let sink_descriptor = sink.descriptor();
+    pub fn start_boxed(self, sink: Box<dyn Sink>) -> Result<PipelineHandle> {
+        self.start_graph(Tail::Sink(sink))
+    }
 
-        // Every node in order, and which segment each belongs to.
-        let mut order: Vec<(NodeId, NodeDescriptor, usize)> = vec![];
-        for (index, plan) in self.segments.iter().enumerate() {
+    /// Finishes every branch with its sink and starts the pipeline.
+    ///
+    /// # Errors
+    ///
+    /// * If a branch has no sink or more than one, or there are no branches
+    /// * See [`PipelineBuilder::start`]
+    pub fn start_branches(self, sinks: Vec<(BranchId, Box<dyn Sink>)>) -> Result<PipelineHandle> {
+        self.start_graph(Tail::Branches(sinks))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn start_graph(mut self, tail: Tail) -> Result<PipelineHandle> {
+        if let Some(misuse) = self.misuse.take() {
+            return Err(miswired(misuse));
+        }
+        let trunk_len = self.segments.len();
+        let trunk_last = trunk_len - 1;
+
+        // Sinks, by the segment they end.
+        let mut sinks: BTreeMap<usize, (NodeId, Box<dyn Sink>, NodeDescriptor)> = BTreeMap::new();
+        match tail {
+            Tail::Sink(sink) => {
+                if self.tee.is_some() {
+                    return Err(miswired(
+                        "a pipeline split into branches is started with start_branches".into(),
+                    ));
+                }
+                let id = self.allocate();
+                let descriptor = sink.descriptor();
+                sinks.insert(trunk_last, (id, sink, descriptor));
+            }
+            Tail::Branches(list) => {
+                if self.branches.is_empty() {
+                    return Err(miswired("start_branches needs at least one branch".into()));
+                }
+                for (branch, sink) in list {
+                    if branch.0 >= self.branches.len() {
+                        return Err(miswired(format!("no branch {}", branch.0)));
+                    }
+                    let id = self.allocate();
+                    let descriptor = sink.descriptor();
+                    if sinks
+                        .insert(trunk_len + branch.0, (id, sink, descriptor))
+                        .is_some()
+                    {
+                        return Err(miswired(format!("branch {} has two sinks", branch.0)));
+                    }
+                }
+                if sinks.len() != self.branches.len() {
+                    return Err(miswired("every branch needs a sink".into()));
+                }
+            }
+        }
+        let mut plans = std::mem::take(&mut self.segments);
+        plans.append(&mut self.branches);
+
+        // The trunk path, then one path per branch (starting at the tee).
+        let mut trunk: Vec<PathNode> = vec![];
+        for (index, plan) in plans.iter().enumerate().take(trunk_len) {
             match &plan.source {
                 PlanSource::Blocking(id, _, descriptor) | PlanSource::Async(id, _, descriptor) => {
-                    order.push((*id, descriptor.clone(), index));
+                    trunk.push((*id, descriptor.clone(), index));
                 }
-                PlanSource::Queue { .. } => {
-                    if plan.processors.is_empty() && index + 1 < self.segments.len() {
+                PlanSource::Queue { .. } | PlanSource::Branch(_) => {
+                    if plan.processors.is_empty() && index != trunk_last {
                         return Err(miswired(format!(
                             "segment {index} has no processors between its queues"
                         )));
@@ -249,62 +416,124 @@ impl PipelineBuilder {
                 }
             }
             for (id, _, descriptor) in &plan.processors {
-                order.push((*id, descriptor.clone(), index));
+                trunk.push((*id, descriptor.clone(), index));
             }
         }
-        let last_segment = self.segments.len() - 1;
-        order.push((sink_id, sink_descriptor.clone(), last_segment));
+        let tee = self.tee.map(|id| {
+            let kind = trunk
+                .last()
+                .and_then(|(_, descriptor, _)| descriptor.output)
+                .unwrap_or(moosicbox_audio_pipeline_models::PortKind::Pcm);
+            let descriptor = NodeDescriptor::new(
+                "tee",
+                moosicbox_audio_pipeline_models::NodeKind::Processor,
+                Some(kind),
+                Some(kind),
+            )
+            .with_config("branches", &(plans.len() - trunk_len));
+            (id, descriptor)
+        });
+        let mut paths: Vec<Vec<PathNode>> = vec![];
+        if let Some((id, descriptor)) = &tee {
+            {
+                let mut path = trunk;
+                path.push((*id, descriptor.clone(), trunk_last));
+                paths.push(path);
+                for (index, plan) in plans.iter().enumerate().skip(trunk_len) {
+                    let mut path = vec![(*id, descriptor.clone(), trunk_last)];
+                    for (node, _, node_descriptor) in &plan.processors {
+                        path.push((*node, node_descriptor.clone(), index));
+                    }
+                    let (sink, _, sink_descriptor) = &sinks[&index];
+                    path.push((*sink, sink_descriptor.clone(), index));
+                    paths.push(path);
+                }
+            }
+        } else {
+            let mut path = trunk;
+            let (sink, _, sink_descriptor) = &sinks[&trunk_last];
+            path.push((*sink, sink_descriptor.clone(), trunk_last));
+            paths.push(path);
+        }
         for node in self.taps.keys() {
-            if !order[..order.len() - 1].iter().any(|(id, ..)| id == node) {
+            let tappable = paths
+                .iter()
+                .any(|path| path[..path.len() - 1].iter().any(|(id, ..)| id == node));
+            if !tappable {
                 return Err(miswired(format!("no node {} to tap after", node.0)));
             }
         }
-        let kinds = check_ports(
-            &order
-                .iter()
-                .map(|(id, descriptor, _)| (*id, descriptor))
-                .collect::<Vec<_>>(),
-        )?;
 
         let bus = Arc::new(EventBus::new(self.options.event_capacity));
-        let registry = Arc::new(NodeRegistry::new(sink_id.0 + 1, Some(Arc::clone(&bus))));
+        let registry = Arc::new(NodeRegistry::new(self.next_node, Some(Arc::clone(&bus))));
+        let tee_id = tee.as_ref().map(|(id, _)| *id);
 
         // One shared edge per connection; edges crossing a segment boundary get a queue.
         let mut queues: Vec<Arc<BoundedQueue>> = vec![];
+        let mut inbound: BTreeMap<usize, (usize, Arc<EdgeShared>)> = BTreeMap::new();
+        let mut outbound: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut tee_outputs = vec![];
         let mut edges: Vec<Arc<EdgeShared>> = vec![];
-        for (index, window) in order.windows(2).enumerate() {
-            let (from, to) = ((window[0].0, window[0].2), (window[1].0, window[1].2));
-            let queue = if from.1 == to.1 {
-                None
-            } else {
-                let PlanSource::Queue { capacity } = self.segments[to.1].source else {
-                    unreachable!("every segment after the first is fed by a queue")
-                };
-                let id = QueueId(u32::try_from(queues.len()).unwrap_or(u32::MAX));
-                queues.push(Arc::new(BoundedQueue::new(
-                    id,
-                    unit_for(kinds[index]),
-                    capacity,
-                )));
-                Some(id)
-            };
-            let edge = Arc::new(EdgeShared::new(
-                registry.allocate_edge(),
-                from.0,
-                to.0,
-                kinds[index],
-                queue,
-                Some(Arc::clone(&bus)),
-            ));
-            registry.add_edge(Arc::clone(&edge));
-            edges.push(edge);
+        for path in &paths {
+            let kinds = check_ports(
+                &path
+                    .iter()
+                    .map(|(id, descriptor, _)| (*id, descriptor))
+                    .collect::<Vec<_>>(),
+            )?;
+            for (index, window) in path.windows(2).enumerate() {
+                let (from, to) = ((window[0].0, window[0].2), (window[1].0, window[1].2));
+                let crossing = (from.1 != to.1).then(|| {
+                    let capacity = match &plans[to.1].source {
+                        PlanSource::Queue { capacity } => *capacity,
+                        PlanSource::Branch(options) => options.capacity,
+                        _ => 0,
+                    };
+                    let id = QueueId(u32::try_from(queues.len()).unwrap_or(u32::MAX));
+                    queues.push(Arc::new(BoundedQueue::new(
+                        id,
+                        unit_for(kinds[index]),
+                        capacity,
+                    )));
+                    (queues.len() - 1, id)
+                });
+                let edge = Arc::new(EdgeShared::new(
+                    registry.allocate_edge(),
+                    from.0,
+                    to.0,
+                    kinds[index],
+                    crossing.map(|(_, id)| id),
+                    Some(Arc::clone(&bus)),
+                ));
+                registry.add_edge(Arc::clone(&edge));
+                if let Some((queue, _)) = crossing {
+                    inbound.insert(to.1, (queue, Arc::clone(&edge)));
+                    if Some(from.0) == tee_id {
+                        let PlanSource::Branch(options) = plans[to.1].source else {
+                            unreachable!("a tee feeds branches")
+                        };
+                        tee_outputs.push(TeeOutput {
+                            queue: Arc::clone(&queues[queue]),
+                            edge: Arc::clone(&edge),
+                            policy: options.policy,
+                            detach: options.detach_on_failure,
+                            alive: true,
+                        });
+                    } else {
+                        outbound.insert(from.1, queue);
+                    }
+                }
+                edges.push(edge);
+            }
         }
 
         let epoch = Arc::new(AtomicU64::new(0));
         let mut descriptions = vec![];
         let mut built = vec![];
-        let mut sink = Some(sink);
-        for (index, plan) in std::mem::take(&mut self.segments).into_iter().enumerate() {
+        let mut detachable = vec![];
+        let mut sink_ids = vec![];
+        let mut tee_outputs = Some(tee_outputs);
+        for (index, plan) in plans.into_iter().enumerate() {
             let executor = match (&plan.source, plan.executor) {
                 (PlanSource::Async(..), None | Some(ExecutorKind::Async)) => ExecutorKind::Async,
                 (PlanSource::Async(..), Some(other)) => {
@@ -321,6 +550,13 @@ impl PipelineBuilder {
                 (_, Some(executor)) => executor,
                 (_, None) => ExecutorKind::Thread,
             };
+            detachable.push(matches!(
+                plan.source,
+                PlanSource::Branch(BranchOptions {
+                    detach_on_failure: true,
+                    ..
+                })
+            ));
 
             let mut segment_edges = vec![];
             let source = match plan.source {
@@ -330,24 +566,14 @@ impl PipelineBuilder {
                 PlanSource::Async(id, node, descriptor) => {
                     source_slot(id, SourceNode::Async(node), descriptor, &registry, index)
                 }
-                PlanSource::Queue { .. } => {
-                    let inbound = edges
-                        .iter()
-                        .find(|edge| {
-                            edge.queue.is_some()
-                                && order
-                                    .iter()
-                                    .any(|(id, _, segment)| *segment == index && *id == edge.to())
-                        })
+                PlanSource::Queue { .. } | PlanSource::Branch(_) => {
+                    let (queue, edge) = inbound
+                        .get(&index)
                         .ok_or_else(|| miswired(format!("segment {index} has no inbound queue")))?;
-                    let queue_id = inbound
-                        .queue
-                        .ok_or_else(|| miswired(format!("segment {index} has no inbound queue")))?;
-                    let queue = Arc::clone(&queues[queue_id.0 as usize]);
-                    segment_edges.push(Edge::new(Arc::clone(inbound), vec![], false));
+                    segment_edges.push(Edge::new(Arc::clone(edge), vec![], false));
                     SourceSlot {
                         id: None,
-                        node: SourceNode::Queue(queue),
+                        node: SourceNode::Queue(Arc::clone(&queues[*queue])),
                         descriptor: None,
                         stats: Arc::default(),
                     }
@@ -355,41 +581,59 @@ impl PipelineBuilder {
             };
 
             let mut processors = vec![];
+            let mut members = vec![];
             for (id, node, descriptor) in plan.processors {
                 let slot = ProcessorSlot::new(id, node, descriptor);
                 registry.register(id, entry(&slot.descriptor, &slot.stats, index));
+                members.push(id);
                 processors.push(slot);
             }
+            if let SourceNode::Blocking(_) | SourceNode::Async(_) = &source.node
+                && let Some(id) = source.id
+            {
+                members.insert(0, id);
+            }
 
-            // The edges leaving this segment's nodes, in order.
+            // The edges leaving this segment's nodes, in path order (the tee's own edges are
+            // fed by the tee).
             for edge in &edges {
-                let leaves_here = order
-                    .iter()
-                    .any(|(id, _, segment)| *segment == index && *id == edge.from());
-                if leaves_here {
+                if members.contains(&edge.from()) && Some(edge.from()) != tee_id {
                     let taps = self.taps.remove(&edge.from()).unwrap_or_default();
                     segment_edges.push(Edge::new(Arc::clone(edge), taps, true));
                 }
             }
 
-            let sink_slot = if index == last_segment {
+            let sink_slot = if let Some((id, sink, descriptor)) = sinks.remove(&index) {
                 let stats = Arc::<NodeStatsCell>::default();
-                registry.register(sink_id, entry(&sink_descriptor, &stats, index));
+                registry.register(id, entry(&descriptor, &stats, index));
+                sink_ids.push(Some(id));
                 SinkSlot {
-                    id: Some(sink_id),
-                    node: SinkNode::Node(
-                        sink.take()
-                            .ok_or_else(|| miswired("the sink was used twice".to_string()))?,
-                    ),
-                    descriptor: Some(sink_descriptor.clone()),
+                    id: Some(id),
+                    node: SinkNode::Node(sink),
+                    descriptor: Some(descriptor),
+                    stats,
+                    adapter: None,
+                }
+            } else if let (Some((id, descriptor)), true) = (&tee, index == trunk_last) {
+                let stats = Arc::<NodeStatsCell>::default();
+                registry.register(*id, entry(descriptor, &stats, index));
+                sink_ids.push(None);
+                SinkSlot {
+                    id: Some(*id),
+                    node: SinkNode::Tee(tee_outputs.take().unwrap_or_default()),
+                    descriptor: Some(descriptor.clone()),
                     stats,
                     adapter: None,
                 }
             } else {
+                sink_ids.push(None);
+                let queue = outbound
+                    .get(&index)
+                    .ok_or_else(|| miswired(format!("segment {index} has no outbound queue")))?;
                 SinkSlot {
                     id: None,
                     node: SinkNode::Queue {
-                        queue: Arc::clone(&queues[index]),
+                        queue: Arc::clone(&queues[*queue]),
                         blocking: executor != ExecutorKind::Async,
                     },
                     descriptor: None,
@@ -397,6 +641,7 @@ impl PipelineBuilder {
                     adapter: None,
                 }
             };
+            let terminal = matches!(sink_slot.node, SinkNode::Node(_));
 
             let segment_id = SegmentId(u32::try_from(index).unwrap_or(u32::MAX));
             let mut segment = Segment::assemble(
@@ -408,7 +653,7 @@ impl PipelineBuilder {
                 segment_id,
                 Arc::clone(&registry),
             );
-            if index == last_segment {
+            if terminal {
                 segment.set_gate(Arc::clone(&epoch));
             }
             descriptions.push(SegmentDescription {
@@ -418,6 +663,12 @@ impl PipelineBuilder {
             });
             built.push((segment, executor));
         }
+        let terminals: Vec<usize> = sink_ids
+            .iter()
+            .enumerate()
+            .filter(|(_, sink)| sink.is_some())
+            .map(|(index, _)| index)
+            .collect();
 
         let needs_runtime = built
             .iter()
@@ -433,8 +684,18 @@ impl PipelineBuilder {
             None
         };
 
+        let inbound_queues = built
+            .iter()
+            .map(|(segment, _)| segment.inbound_queue())
+            .collect();
         let shared = Arc::new(Shared {
             epoch,
+            terminals,
+            detachable,
+            sink_ids,
+            inbound_queues,
+            ended: Mutex::new(std::collections::BTreeSet::new()),
+            detached: Mutex::new(std::collections::BTreeSet::new()),
             paused: AtomicBool::new(self.options.start_paused),
             stopping: AtomicBool::new(false),
             state: Mutex::new(PipelineState::Ready),
@@ -570,6 +831,18 @@ enum Command {
 
 struct Shared {
     epoch: Arc<AtomicU64>,
+    /// Segments ending in a sink node.
+    terminals: Vec<usize>,
+    /// Per segment: a branch that is detached instead of failing the pipeline.
+    detachable: Vec<bool>,
+    /// Per segment: its sink node, if it ends in one.
+    sink_ids: Vec<Option<NodeId>>,
+    /// Per segment: the queue feeding it, if any.
+    inbound_queues: Vec<Option<Arc<BoundedQueue>>>,
+    /// Terminals that consumed the current epoch's end of stream.
+    ended: Mutex<std::collections::BTreeSet<usize>>,
+    /// Branches that failed and were detached.
+    detached: Mutex<std::collections::BTreeSet<usize>>,
     paused: AtomicBool,
     stopping: AtomicBool,
     state: Mutex<PipelineState>,
@@ -618,17 +891,69 @@ impl Shared {
         self.paused.load(Ordering::Acquire)
     }
 
-    const fn terminal_segment(&self) -> usize {
-        self.inboxes.len() - 1
+    fn is_terminal(&self, index: usize) -> bool {
+        self.terminals.contains(&index)
     }
 
-    fn reached_end(&self, epoch: Epoch) {
+    /// Whether every terminal still attached has ended the current epoch.
+    fn all_ended(&self) -> bool {
+        let ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+        let detached = self.detached.lock().unwrap_or_else(PoisonError::into_inner);
+        self.terminals
+            .iter()
+            .all(|terminal| ended.contains(terminal) || detached.contains(terminal))
+    }
+
+    fn reached_end(&self, index: usize, epoch: Epoch) {
         if epoch != self.current_epoch() {
             return;
         }
-        self.bus.publish(PipelineEvent::EndOfStream);
-        self.set_state(PipelineState::Finished);
-        self.outcome.set(Ok(()));
+        self.ended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(index);
+        if self.all_ended() {
+            self.bus.publish(PipelineEvent::EndOfStream);
+            self.set_state(PipelineState::Finished);
+            self.outcome.set(Ok(()));
+        }
+    }
+
+    /// Fails the pipeline, or detaches segment `index` if it is a detachable branch.
+    fn fail_from(&self, index: usize, error: &PipelineError) {
+        if self.is_stopping() || error.is_cancelled() {
+            return;
+        }
+        if self.detachable.get(index).copied().unwrap_or(false) {
+            let all_detached = {
+                let mut detached = self.detached.lock().unwrap_or_else(PoisonError::into_inner);
+                detached.insert(index);
+                let all = self
+                    .terminals
+                    .iter()
+                    .all(|terminal| detached.contains(terminal));
+                drop(detached);
+                all
+            };
+            if !all_detached {
+                if let Some(queue) = self.inbound_queues.get(index).and_then(Option::as_ref) {
+                    queue.fail(error.clone());
+                }
+                if let Some(sink) = self.sink_ids.get(index).copied().flatten() {
+                    self.bus.publish(PipelineEvent::BranchDetached {
+                        sink,
+                        message: error.message.clone(),
+                    });
+                }
+                if self.all_ended() {
+                    self.bus.publish(PipelineEvent::EndOfStream);
+                    self.set_state(PipelineState::Finished);
+                    self.outcome.set(Ok(()));
+                }
+                return;
+            }
+        }
+        self.fail(error);
     }
 
     fn fail(&self, error: &PipelineError) {
@@ -690,6 +1015,10 @@ impl Shared {
         let result = segment.seek(to, epoch);
         match &result {
             Ok(landed) => {
+                self.ended
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clear();
                 if let Some(at) = landed {
                     self.bus.publish(PipelineEvent::Seeked { epoch, to: *at });
                 }
@@ -745,7 +1074,7 @@ fn next_action(segment: &Segment, index: usize, shared: &Shared) -> Next {
     if shared.is_stopping() || matches!(shared.state(), PipelineState::Failed) {
         return Next::Exit;
     }
-    if index == shared.terminal_segment() && shared.is_paused() {
+    if shared.is_terminal(index) && shared.is_paused() {
         return Next::Wait;
     }
     if segment.is_finished() {
@@ -758,13 +1087,13 @@ fn next_action(segment: &Segment, index: usize, shared: &Shared) -> Next {
 }
 
 fn after_step(segment: &Segment, index: usize, shared: &Shared) {
-    if index == shared.terminal_segment() && segment.take_end_of_stream() {
-        shared.reached_end(segment.epoch());
+    if shared.is_terminal(index) && segment.take_end_of_stream() {
+        shared.reached_end(index, segment.epoch());
     }
 }
 
 fn exit(segment: &Segment, index: usize, shared: &Shared) {
-    if let Some(queue) = segment.outbound_queue() {
+    for queue in segment.outbound_queues() {
         queue.close();
     }
     Shared::reject_commands(
@@ -791,7 +1120,7 @@ fn run_blocking(mut segment: Segment, index: usize, shared: &Shared) {
         match segment.step() {
             Ok(_) => after_step(&segment, index, shared),
             Err(error) => {
-                shared.fail(&error);
+                shared.fail_from(index, &error);
                 break;
             }
         }
@@ -821,7 +1150,7 @@ async fn run_async(mut segment: Segment, index: usize, shared: Arc<Shared>) {
             match segment.poll_step(cx) {
                 Poll::Ready(Ok(_)) => after_step(&segment, index, &shared),
                 Poll::Ready(Err(error)) => {
-                    shared.fail(&error);
+                    shared.fail_from(index, &error);
                     return Poll::Ready(());
                 }
                 Poll::Pending => {
@@ -951,7 +1280,7 @@ impl PipelineHandle {
             reply: Arc::clone(&reply),
         });
         // A segment waiting for input handles the edit now instead of after its next item.
-        if let Some(queue) = index.checked_sub(1).and_then(|i| shared.queues.get(i)) {
+        if let Some(queue) = shared.inbound_queues.get(index).and_then(Option::as_ref) {
             queue.interrupt_consumer();
         }
         reply
@@ -1038,7 +1367,9 @@ impl PipelineHandle {
             if matches!(shared.state(), PipelineState::Paused) {
                 shared.set_state(PipelineState::Running);
             }
-            shared.inboxes[shared.terminal_segment()].kick();
+            for terminal in &shared.terminals {
+                shared.inboxes[*terminal].kick();
+            }
         }
     }
 

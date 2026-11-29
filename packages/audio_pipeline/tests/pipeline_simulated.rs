@@ -536,3 +536,83 @@ fn live_edits_interleaved_with_seeks_keep_audio_and_graph_intact() {
         "only {total_edits} edits were exercised"
     );
 }
+
+/// A sink that yields many times per block: the slowest consumer in the run.
+struct Sluggish(Arc<Mutex<u64>>);
+
+impl Sink for Sluggish {
+    fn descriptor(&self) -> NodeDescriptor {
+        sink_descriptor("sluggish", PortKind::Pcm)
+    }
+
+    fn negotiate(&mut self, input: &FormatInfo) -> Result<Negotiated> {
+        Ok(Negotiated::accept(input))
+    }
+
+    fn consume(&mut self, item: Item) -> Result<()> {
+        if let Item::Data(Data::Pcm(block)) = item {
+            for _ in 0..50 {
+                thread::yield_now();
+            }
+            *self.0.lock().unwrap() += block.frames() as u64;
+        }
+        Ok(())
+    }
+}
+
+/// Counts frames as fast as they come.
+struct Counting(Arc<Mutex<u64>>);
+
+impl Sink for Counting {
+    fn descriptor(&self) -> NodeDescriptor {
+        sink_descriptor("counting", PortKind::Pcm)
+    }
+
+    fn negotiate(&mut self, input: &FormatInfo) -> Result<Negotiated> {
+        Ok(Negotiated::accept(input))
+    }
+
+    fn consume(&mut self, item: Item) -> Result<()> {
+        if let Item::Data(Data::Pcm(block)) = item {
+            *self.0.lock().unwrap() += block.frames() as u64;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_lossy_slow_branch_never_costs_a_lossless_branch_any_audio() {
+    use moosicbox_audio_pipeline::{BranchOptions, BranchPolicy};
+
+    for seed in 0..SEEDS {
+        simulate(seed, || {
+            let mut builder = PipelineBuilder::new(counting_source());
+            builder.push(Gain::new());
+            let lossless = builder.branch(BranchOptions::new(1_920));
+            let lossy = builder.branch(BranchOptions {
+                capacity: 960,
+                policy: BranchPolicy::DropOldest,
+                detach_on_failure: false,
+            });
+            let lossless_frames = Arc::new(Mutex::new(0));
+            let lossy_frames = Arc::new(Mutex::new(0));
+            let handle = builder
+                .start_branches(vec![
+                    (lossless, Box::new(Counting(Arc::clone(&lossless_frames)))),
+                    (lossy, Box::new(Sluggish(Arc::clone(&lossy_frames)))),
+                ])
+                .unwrap();
+            handle.blocking().finished().unwrap();
+            handle.blocking().wait_exited();
+            assert_eq!(
+                *lossless_frames.lock().unwrap(),
+                FRAMES as u64,
+                "seed {seed}"
+            );
+            assert!(
+                *lossy_frames.lock().unwrap() <= FRAMES as u64,
+                "seed {seed}"
+            );
+        });
+    }
+}
