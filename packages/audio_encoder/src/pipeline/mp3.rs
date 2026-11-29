@@ -4,6 +4,7 @@ use mp3lame_encoder::{
     Bitrate, Builder, Encoder, FlushGap, InterleavedPcm, MonoPcm, Quality, VbrMode,
 };
 
+use super::range::FrameBudget;
 use super::{
     ByteOut, ChannelLayout, Data, Emitter, FormatInfo, Negotiated, NodeDescriptor, OutputFormat,
     PortKind, Processor, RateControl, Result, StreamEvent, StreamSpec, bitrate, byte_format,
@@ -49,6 +50,7 @@ pub struct Mp3Encoder {
     mono: bool,
     pcm: Vec<i16>,
     range: Option<(RangePlan, StreamSpec)>,
+    budget: Option<FrameBudget>,
     output: ByteOut,
 }
 
@@ -60,6 +62,7 @@ impl Mp3Encoder {
             mono: false,
             pcm: Vec::new(),
             range: None,
+            budget: None,
             output: ByteOut::starting_at(0, 0),
         }
     }
@@ -69,6 +72,7 @@ impl Mp3Encoder {
     /// a restart could not rebuild.
     pub(super) const fn for_range(mut self, plan: RangePlan, spec: StreamSpec) -> Self {
         self.output = ByteOut::for_range(&plan);
+        self.budget = Some(FrameBudget::new(&plan));
         self.range = Some((plan, spec));
         self
     }
@@ -92,6 +96,33 @@ fn fix_layout(builder: &mut Builder) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+impl Mp3Encoder {
+    /// Encodes the interleaved samples in `self.pcm`.
+    fn encode_pcm(&mut self, out: &mut Emitter<'_>) -> Result<()> {
+        if self.pcm.is_empty() {
+            return Ok(());
+        }
+        let encoder = self
+            .encoder
+            .as_mut()
+            .ok_or_else(|| encode_error("the MP3 encoder was not configured"))?;
+        let channels = if self.mono { 1 } else { 2 };
+        let mut frames = Vec::with_capacity(mp3lame_encoder::max_required_buffer_size(
+            self.pcm.len() / channels,
+        ));
+        if self.mono {
+            encoder
+                .encode_to_vec(MonoPcm(self.pcm.as_slice()), &mut frames)
+                .map_err(lame_error)?;
+        } else {
+            encoder
+                .encode_to_vec(InterleavedPcm(self.pcm.as_slice()), &mut frames)
+                .map_err(lame_error)?;
+        }
+        self.output.emit(out, frames)
+    }
 }
 
 fn lame_error(error: impl std::fmt::Debug) -> moosicbox_audio_pipeline::PipelineError {
@@ -158,27 +189,27 @@ impl Processor for Mp3Encoder {
         let Data::Pcm(block) = data else {
             return Err(encode_error("an encoder takes decoded audio"));
         };
-        let encoder = self
-            .encoder
-            .as_mut()
-            .ok_or_else(|| encode_error("the MP3 encoder was not configured"))?;
+        let frames = match &mut self.budget {
+            Some(budget) => budget.take(block.frames())?,
+            None => block.frames(),
+        };
         self.pcm.resize(block.frames() * block.channels(), 0);
         block.write_interleaved(&mut self.pcm);
-        let mut frames =
-            Vec::with_capacity(mp3lame_encoder::max_required_buffer_size(block.frames()));
-        if self.mono {
-            encoder
-                .encode_to_vec(MonoPcm(self.pcm.as_slice()), &mut frames)
-                .map_err(lame_error)?;
-        } else {
-            encoder
-                .encode_to_vec(InterleavedPcm(self.pcm.as_slice()), &mut frames)
-                .map_err(lame_error)?;
-        }
-        self.output.emit(out, frames)
+        self.pcm.truncate(frames * block.channels());
+        self.encode_pcm(out)
     }
 
     fn on_event(&mut self, event: &StreamEvent, out: &mut Emitter<'_>) -> Result<()> {
+        if matches!(event, StreamEvent::EndOfStream)
+            && let Some(budget) = self.budget
+            && self.encoder.is_some()
+        {
+            // Silence owed to reach the promised length.
+            let channels = if self.mono { 1 } else { 2 };
+            self.pcm.clear();
+            self.pcm.resize(budget.shortfall()? * channels, 0);
+            self.encode_pcm(out)?;
+        }
         if matches!(event, StreamEvent::EndOfStream)
             && let Some(encoder) = &mut self.encoder
         {

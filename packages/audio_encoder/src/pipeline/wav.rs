@@ -1,5 +1,6 @@
 //! RIFF WAVE.
 
+use super::range::FrameBudget;
 use super::{
     ByteOut, Data, Emitter, ErrorKind, FormatInfo, Negotiated, NodeDescriptor, OutputFormat,
     PipelineError, PortKind, Processor, Result, SampleFormat, StreamEvent, StreamSpec, byte_format,
@@ -14,6 +15,7 @@ pub struct WavEncoder {
     bytes_per_sample: usize,
     header: Option<Vec<u8>>,
     range: Option<(RangePlan, StreamSpec)>,
+    budget: Option<FrameBudget>,
     output: ByteOut,
 }
 
@@ -35,6 +37,7 @@ impl WavEncoder {
             bytes_per_sample,
             header: None,
             range: None,
+            budget: None,
             output: ByteOut::starting_at(0, 0),
         })
     }
@@ -42,6 +45,7 @@ impl WavEncoder {
     /// Encodes `plan`'s range of an encoding of `spec` audio.
     pub(super) const fn for_range(mut self, plan: RangePlan, spec: StreamSpec) -> Self {
         self.output = ByteOut::for_range(&plan);
+        self.budget = Some(FrameBudget::new(&plan));
         self.range = Some((plan, spec));
         self
     }
@@ -96,10 +100,14 @@ impl Processor for WavEncoder {
         let Data::Pcm(block) = data else {
             return Err(encode_error("an encoder takes decoded audio"));
         };
+        let frames = match &mut self.budget {
+            Some(budget) => budget.take(block.frames())?,
+            None => block.frames(),
+        };
         let mut bytes = self.header.take().unwrap_or_default();
         let scale = f64::from((1u32 << (self.bytes_per_sample * 8 - 1)) - 1);
-        bytes.reserve(block.frames() * block.channels() * self.bytes_per_sample);
-        for frame in 0..block.frames() {
+        bytes.reserve(frames * block.channels() * self.bytes_per_sample);
+        for frame in 0..frames {
             for channel in 0..block.channels() {
                 let sample = f64::from(block.plane(channel)[frame].clamp(-1.0, 1.0));
                 #[allow(clippy::cast_possible_truncation)]
@@ -111,10 +119,16 @@ impl Processor for WavEncoder {
     }
 
     fn on_event(&mut self, event: &StreamEvent, out: &mut Emitter<'_>) -> Result<()> {
-        if matches!(event, StreamEvent::EndOfStream)
-            && let Some(header) = self.header.take()
-        {
-            self.output.emit(out, header)?;
+        if matches!(event, StreamEvent::EndOfStream) {
+            let mut bytes = self.header.take().unwrap_or_default();
+            if let Some((_, spec)) = &self.range
+                && let Some(budget) = &self.budget
+            {
+                // Silence owed to reach the promised length.
+                let block_align = usize::from(spec.channels.count()) * self.bytes_per_sample;
+                bytes.resize(bytes.len() + budget.shortfall()? * block_align, 0);
+            }
+            self.output.emit(out, bytes)?;
         }
         if matches!(event, StreamEvent::EndOfStream) {
             self.output.finish()?;

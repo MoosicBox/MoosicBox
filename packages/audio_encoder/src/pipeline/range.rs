@@ -257,6 +257,54 @@ impl RangeProfile {
     }
 }
 
+/// Frames a range encoder may trim from or pad onto its input to meet the promised length.
+///
+/// A resampled source can land a frame or two away from the exact count after a restart.
+/// A larger difference means the promised length was wrong, and is an error.
+pub const LENGTH_TOLERANCE_FRAMES: u64 = 4_096;
+
+/// How many input frames a range encoder still owes, so its output has exactly the
+/// promised length.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct FrameBudget {
+    remaining: u64,
+    excess: u64,
+}
+
+impl FrameBudget {
+    pub(super) const fn new(plan: &RangePlan) -> Self {
+        Self {
+            remaining: plan.total_frames.saturating_sub(plan.start_frame),
+            excess: 0,
+        }
+    }
+
+    /// How many of a block's `frames` to encode (the rest are past the promised end).
+    pub(super) fn take(&mut self, frames: usize) -> Result<usize> {
+        let frames = frames as u64;
+        let taken = frames.min(self.remaining);
+        self.remaining -= taken;
+        self.excess += frames - taken;
+        if self.excess > LENGTH_TOLERANCE_FRAMES {
+            return Err(super::encode_error(format!(
+                "the source is more than {LENGTH_TOLERANCE_FRAMES} frames longer than promised"
+            )));
+        }
+        usize::try_from(taken).map_err(super::encode_error)
+    }
+
+    /// At the end of the source: the frames of silence still owed.
+    pub(super) fn shortfall(&self) -> Result<usize> {
+        if self.remaining > LENGTH_TOLERANCE_FRAMES {
+            return Err(super::encode_error(format!(
+                "the source ended {} frames short of the promised length",
+                self.remaining
+            )));
+        }
+        usize::try_from(self.remaining).map_err(super::encode_error)
+    }
+}
+
 /// The supported MPEG-1 bitrate nearest to `bits_per_second`, in kbps.
 fn nearest_kbps(bits_per_second: u32) -> u32 {
     let kbps = bits_per_second / 1_000;

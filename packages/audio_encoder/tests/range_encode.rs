@@ -215,3 +215,27 @@ fn a_source_of_the_wrong_length_is_an_error_not_a_wrong_length() {
         }
     }
 }
+
+#[test]
+fn a_source_a_few_frames_off_still_gets_exactly_the_promised_length() {
+    // A resampled restart can land a frame or two away from the exact count: the encoder
+    // trims or pads with silence so the Content-Length sent up front stays true.
+    let spec = StreamSpec::new(48_000, ChannelLayout::Stereo, SampleFormat::S16);
+    let planes = hostile(48_000, 48_000);
+    for format in [
+        OutputFormat::new(Codec::Mp3),
+        OutputFormat::new(Codec::Pcm(SampleFormat::S16)),
+    ] {
+        for claimed in [48_000 - 3_000, 48_000 - 1, 48_000 + 1, 48_000 + 3_000] {
+            let profile = RangeProfile::new(&format, &spec, claimed).unwrap();
+            for byte in [0, profile.len() / 2] {
+                let encoded = range_encode(&profile, spec, &planes, byte).unwrap();
+                assert_eq!(
+                    encoded.bytes.len() as u64,
+                    profile.len() - byte,
+                    "{format:?} claiming {claimed} from byte {byte}"
+                );
+            }
+        }
+    }
+}
