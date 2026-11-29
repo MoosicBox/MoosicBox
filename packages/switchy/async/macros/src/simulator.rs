@@ -59,8 +59,8 @@ impl syn::visit_mut::VisitMut for CleanPattern {
 /// `__private_select_start` and `task::maybe_yield`.
 ///
 /// A non-biased select first draws the branch it polls first from `__private_select_start`
-/// (under the simulator, the run's seeded generator); a biased one starts at the first. Then the
-/// branch futures are created in order, each followed by its precondition. Each poll polls the enabled branches in that order and completes with the
+/// (under the simulator, the run's seeded generator); a biased one starts at the first. Then
+/// every precondition is evaluated, then every branch future created, in order. Each poll polls the enabled branches in that order and completes with the
 /// first whose output matches its pattern; one that completes with an output its pattern
 /// rejects is disabled, as is one whose precondition is false. With every branch disabled the
 /// `else` branch runs (or the select panics without one).
@@ -84,49 +84,61 @@ fn expand_select(crate_path: &TokenStream2, select_input: SelectInput) -> TokenS
     let generics: Vec<syn::Ident> = (0..count).map(|i| quote::format_ident!("T{i}")).collect();
 
     // Creating branch `i`: its future, then its precondition.
-    let create = |i: usize| {
-        let fut = &futs[i];
+    // As `tokio::select!`: every precondition first, then every branch future (a disabled
+    // branch's future is still created, never polled).
+    let guards = (0..count).map(|i| {
         let en = &enabled[i];
-        let future = &branches[i].future;
         let guard = branches[i]
             .guard
             .as_ref()
             .map_or_else(|| quote! { true }, |g| quote! { #g });
-        quote! {
-            #fut = ::core::option::Option::Some(#future);
-            #en = #guard;
-        }
-    };
-    let creates = (0..count).map(create);
+        quote! { let #en: bool = #guard; }
+    });
+    let futures = (0..count).map(|i| {
+        let fut = &futs[i];
+        let future = &branches[i].future;
+        quote! { let mut #fut = ::core::pin::pin!(#future); }
+    });
+    let creates = quote! { #(#guards)* #(#futures)* };
     let start = if biased || count <= 1 {
         quote! { 0_usize }
     } else {
         quote! { #crate_path::__private_select_start(#count) }
     };
 
-    // Polling branch `i` inside the `poll_fn`.
+    let checks: Vec<syn::Ident> = (0..count)
+        .map(|i| quote::format_ident!("__switchy_select_check_{i}"))
+        .collect();
+    // Whether branch `i`'s output matches its pattern (a fn pointer built where the output
+    // type is concrete).
+    let check_fns = (0..count).map(|i| {
+        let check_field = &checks[i];
+        let mut check = branches[i].pattern.clone();
+        CleanPattern.visit_pat_mut(&mut check);
+        quote! {
+            #check_field: {
+                #[allow(unused_variables, clippy::redundant_pattern_matching)]
+                |__switchy_out| ::core::matches!(__switchy_out, #check)
+            },
+        }
+    });
+
+    // Polling branch `i` inside the select's future.
     let polls = (0..count).map(|i| {
         let fut = &futs[i];
         let en = &enabled[i];
         let variant = &variants[i];
-        let mut check = branches[i].pattern.clone();
-        CleanPattern.visit_pat_mut(&mut check);
+        let checks = &checks[i];
         quote! {
             #i => {
-                if !#en {
+                if !__switchy_this.#en {
                     continue;
                 }
-                let ::core::option::Option::Some(__switchy_fut) = #fut.as_mut().as_pin_mut() else {
-                    continue;
-                };
-                match ::core::future::Future::poll(__switchy_fut, __switchy_cx) {
+                match ::core::future::Future::poll(__switchy_this.#fut.as_mut(), __switchy_cx) {
                     ::core::task::Poll::Ready(__switchy_out) => {
-                        #en = false;
-                        #[allow(unused_variables, clippy::match_single_binding, clippy::redundant_pattern_matching)]
-                        match &__switchy_out {
-                            #check => {}
-                            #[allow(unreachable_patterns)]
-                            _ => continue,
+                        __switchy_this.#en = false;
+                        if !(__switchy_this.#checks)(&__switchy_out) {
+                            continue;
                         }
                         return ::core::task::Poll::Ready(__SwitchySelectOut::#variant(__switchy_out));
                     }
@@ -153,19 +165,13 @@ fn expand_select(crate_path: &TokenStream2, select_input: SelectInput) -> TokenS
         },
         |handler| quote! { __SwitchySelectOut::Disabled => { #handler } },
     );
-    let declare = futs.iter().zip(&enabled).map(|(fut, en)| {
-        quote! {
-            let mut #fut = ::core::option::Option::None;
-            let mut #en: bool;
-        }
-    });
     let poll_loop = if count == 0 {
         quote! {}
     } else {
         quote! {
             for __switchy_i in 0..#count {
                 #[allow(clippy::modulo_one)]
-                let __switchy_branch = (__switchy_start + __switchy_i) % #count;
+                let __switchy_branch = (__switchy_this.start + __switchy_i) % #count;
                 match __switchy_branch {
                     #(#polls)*
                     _ => ::core::unreachable!("select branch index"),
@@ -189,19 +195,42 @@ fn expand_select(crate_path: &TokenStream2, select_input: SelectInput) -> TokenS
             // The branch futures live only in this block: they are dropped before the handler
             // runs, so it may use what they borrowed.
             let __switchy_out = {
-                #(#declare)*
-                let __switchy_start: usize = #start;
-                #(#creates)*
-                #(let mut #futs = ::core::pin::pin!(#futs);)*
-                ::core::future::poll_fn(|__switchy_cx| {
-                    let mut __switchy_pending = false;
-                    #poll_loop
-                    if __switchy_pending {
-                        ::core::task::Poll::Pending
-                    } else {
-                        ::core::task::Poll::Ready(__SwitchySelectOut::Disabled)
+                // A named future (not a closure), so `Send` is checked on plain fields.
+                #[allow(non_camel_case_types)]
+                struct __SwitchySelect<'__switchy, #(#generics: ::core::future::Future),*> {
+                    start: usize,
+                    #(#futs: ::core::pin::Pin<&'__switchy mut #generics>,)*
+                    #(#enabled: bool,)*
+                    #(#checks: fn(&<#generics as ::core::future::Future>::Output) -> bool,)*
+                }
+                impl<'__switchy, #(#generics: ::core::future::Future),*> ::core::future::Future
+                    for __SwitchySelect<'__switchy, #(#generics),*>
+                {
+                    type Output = __SwitchySelectOut<#(<#generics as ::core::future::Future>::Output),*>;
+
+                    #[allow(clippy::too_many_lines, unused_mut)]
+                    fn poll(
+                        self: ::core::pin::Pin<&mut Self>,
+                        __switchy_cx: &mut ::core::task::Context<'_>,
+                    ) -> ::core::task::Poll<Self::Output> {
+                        let __switchy_this = self.get_mut();
+                        let mut __switchy_pending = false;
+                        #poll_loop
+                        if __switchy_pending {
+                            ::core::task::Poll::Pending
+                        } else {
+                            ::core::task::Poll::Ready(__SwitchySelectOut::Disabled)
+                        }
                     }
-                })
+                }
+                let __switchy_start: usize = #start;
+                #creates
+                __SwitchySelect {
+                    start: __switchy_start,
+                    #(#futs: #futs,)*
+                    #(#enabled: #enabled,)*
+                    #(#check_fns)*
+                }
                 .await
             };
             #[allow(unreachable_code, unreachable_patterns, clippy::match_single_binding)]

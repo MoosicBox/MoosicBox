@@ -38,21 +38,40 @@ where
 }
 
 /// Waits for every future, returning their outputs in order (as `futures::future::join_all`).
-///
-/// # Panics
-///
-/// * Never: each output is set before the join completes
-pub async fn join_all<I>(futures: I) -> Vec<<I::Item as Future>::Output>
+pub fn join_all<I>(futures: I) -> JoinAll<I::Item>
 where
     I: IntoIterator,
     I::Item: Future,
 {
-    let mut futures: Vec<Pin<Box<I::Item>>> = futures.into_iter().map(Box::pin).collect();
-    let mut outputs: Vec<Option<<I::Item as Future>::Output>> =
-        futures.iter().map(|_| None).collect();
-    poll_fn(|cx| {
+    let futures: Vec<Pin<Box<I::Item>>> = futures.into_iter().map(Box::pin).collect();
+    let outputs = futures.iter().map(|_| None).collect();
+    JoinAll { futures, outputs }
+}
+
+/// The future [`join_all`] returns.
+#[must_use = "futures do nothing unless awaited"]
+pub struct JoinAll<F: Future> {
+    futures: Vec<Pin<Box<F>>>,
+    outputs: Vec<Option<F::Output>>,
+}
+
+impl<F: Future> std::fmt::Debug for JoinAll<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JoinAll")
+            .field("len", &self.futures.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<F: Future> Unpin for JoinAll<F> {}
+
+impl<F: Future> Future for JoinAll<F> {
+    type Output = Vec<F::Output>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
         let mut pending = false;
-        for (future, output) in futures.iter_mut().zip(outputs.iter_mut()) {
+        for (future, output) in this.futures.iter_mut().zip(this.outputs.iter_mut()) {
             if output.is_none() {
                 match future.as_mut().poll(cx) {
                     Poll::Ready(value) => *output = Some(value),
@@ -61,16 +80,15 @@ where
             }
         }
         if pending {
-            Poll::Pending
-        } else {
-            Poll::Ready(())
+            return Poll::Pending;
         }
-    })
-    .await;
-    outputs
-        .into_iter()
-        .map(|output| output.expect("every future completed"))
-        .collect()
+        Poll::Ready(
+            std::mem::take(&mut this.outputs)
+                .into_iter()
+                .flatten()
+                .collect(),
+        )
+    }
 }
 
 /// Helpers on every future.
