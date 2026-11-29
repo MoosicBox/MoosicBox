@@ -10,7 +10,9 @@
 //! Every path is resolved before it is judged: `use` trees with groups and aliases, glob
 //! imports, `self`/`super`/`crate`, and re-exports through the crate's own modules, so
 //! `use std::sync::Mutex as Lock;` or a `pub use` in another module cannot hide a primitive.
-//! Paths resolving into a `switchy_*` crate are what the simulation controls, and allowed.
+//! Paths resolving into a `switchy_*` crate are what the simulation controls, and allowed, except
+//! the native-only entry points a pattern names by their `switchy_*` path (operating-system
+//! entropy, native temporary files): those reach the host whatever the simulation enables.
 //! Macro invocations and `macro_rules!` bodies are scanned as tokens.
 //!
 //! It reports:
@@ -94,6 +96,21 @@ pub const FORBIDDEN: &[&str] = &[
     "tokio::sync::watch",
     "new_v4",
     "rand",
+    // Switchy's native-only entry points: operating-system entropy and the host's temporary
+    // files, never the run's (a pattern naming a `switchy_*` path applies inside switchy).
+    "switchy_random::os_fill_bytes",
+    "switchy_random::rand::rng",
+    "switchy_random::rand::RNG",
+    "switchy_random::rand::RandRng",
+    "switchy_random::Xoshiro256PlusPlus::from_os_entropy",
+    "switchy_uuid::new_v4",
+    "switchy_uuid::new_v4_string",
+    "switchy_uuid::Uuid::new_v4",
+    "switchy_uuid::uuid",
+    "switchy_fs::standard::temp_dir",
+    "switchy_fs::standard::sync::tempfile",
+    "switchy_fs::standard::sync::tempfile_in",
+    "switchy_fs::standard::sync::replace_with_tempfile",
     // Iteration order differs between processes: use `BTreeMap`/`BTreeSet`, or mark a map only
     // ever looked up.
     "HashMap",
@@ -183,6 +200,12 @@ impl Pattern {
                 .map(str::to_owned)
                 .collect(),
         )
+    }
+
+    /// Whether this pattern names a path inside a `switchy_*` crate (a native-only entry point
+    /// there), so it applies even though switchy paths are otherwise controlled.
+    fn names_switchy(&self) -> bool {
+        matches!(self, Self::Path(segments) if segments.first().is_some_and(|s| s.starts_with("switchy")))
     }
 
     fn matches_path(&self, path: &[String]) -> bool {
@@ -848,8 +871,12 @@ impl Scanner<'_> {
         self.tree
             .resolve(&self.module, path)
             .into_iter()
-            .filter(|resolved| !resolved.first().is_some_and(|s| s.starts_with("switchy")))
-            .find(|resolved| self.patterns.iter().any(|p| p.matches_path(resolved)))
+            .find(|resolved| {
+                let controlled = resolved.first().is_some_and(|s| s.starts_with("switchy"));
+                self.patterns
+                    .iter()
+                    .any(|p| p.matches_path(resolved) && (!controlled || p.names_switchy()))
+            })
     }
 
     fn item(&mut self, item: &Item) {
@@ -1263,6 +1290,43 @@ mod tests {
         assert_eq!(check("fn f() { let n = switchy_time::now(); }"), NONE);
         assert_eq!(
             check("use switchy_fs as fs;\nfn f() { fs::sync::read(\"x\"); }"),
+            NONE
+        );
+    }
+
+    #[test]
+    fn native_only_switchy_entry_points_are_reported() {
+        assert_eq!(
+            check("fn f() { let mut b = [0; 8]; switchy_random::os_fill_bytes(&mut b).unwrap(); }"),
+            ["src/lib.rs:1: uses switchy_random::os_fill_bytes"]
+        );
+        assert_eq!(
+            check("use switchy_uuid::Uuid;\nfn f() -> Uuid { Uuid::new_v4() }"),
+            ["src/lib.rs:2: uses switchy_uuid::Uuid::new_v4"]
+        );
+        assert_eq!(
+            check("fn f() -> String { switchy_uuid::new_v4_string() }").len(),
+            1
+        );
+        assert_eq!(
+            check("use switchy_fs::standard::temp_dir::TempDir;\nfn f() { TempDir::new(); }"),
+            ["src/lib.rs:1: imports switchy_fs::standard::temp_dir::TempDir"]
+        );
+        assert_eq!(
+            check("fn f() { switchy_fs::standard::temp_dir::tempdir(); }").len(),
+            1
+        );
+        // The controlled versions stay allowed, and a deliberate use can say why.
+        assert_eq!(check("fn f() { switchy_fs::tempdir(); }"), NONE);
+        assert_eq!(
+            check("fn f() { switchy_uuid::Uuid::from_random_bytes([0; 16]); }"),
+            NONE
+        );
+        assert_eq!(
+            check(
+                "fn f() {\n    // simulation-safe: a secret never replayed\n    \
+                 switchy_random::os_fill_bytes(&mut [0; 4]).unwrap();\n}"
+            ),
             NONE
         );
     }
