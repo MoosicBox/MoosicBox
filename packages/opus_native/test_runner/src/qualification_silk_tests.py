@@ -106,6 +106,21 @@ class SilkTests(unittest.TestCase):
                 with self.subTest(key=key), self.assertRaises(ValueError):
                     silk.verify_public_receipt(path, identity)
 
+    def test_stale_exact_filter_selects_zero_tests_and_fails(self):
+        import sys
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "image.py"
+            image.write_text(
+                "print('" + silk.TEST + ": test')\nprint('other: test')\n"
+            )
+            command = [sys.executable, str(image)]
+            real = subprocess.run
+            with patch.object(silk.subprocess, "run",
+                              side_effect=lambda argv, **kw: real(command + list(argv[1:]), **kw)):
+                silk.require_listed("image", silk.TEST)
+                with self.assertRaisesRegex(ValueError, "selects zero tests"):
+                    silk.require_listed("image", silk.PUBLIC_TEST)
+
     def test_enumeration_is_192_exact_filters(self):
         cases = silk.cases()
         self.assertEqual(len(cases), 192)

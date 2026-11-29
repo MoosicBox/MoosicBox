@@ -323,6 +323,7 @@ def product_tests(execution, profile):
         argv += ["--", "--test-threads=1", "--show-output"]
         output = execution.run(argv, timeout=1800, env=acceptance_environment(execution.env))
         reject_partial(output)
+        reject_zero_selection(output)
         match = re.search(r"test result: ok\. ([1-9][0-9]*) passed; 0 failed;", output)
         if not match:
             raise RuntimeError(f"required product suite did not execute: {target}")
@@ -331,14 +332,20 @@ def product_tests(execution, profile):
     return results
 
 
+PRODUCT_LIVE_TESTS = ("selected_modes_match_qualified_public_c_pcm",
+                      "changing_mode_ogg_file_matches_public_c_and_player_seek")
+
+
 def product_live_tests(execution, reference):
     env = dict(acceptance_environment(execution.env), MOOSICBOX_OPUS_REFERENCE_ORACLE=str(reference))
-    for name in ("selected_modes_match_qualified_public_c_pcm",
-                 "changing_mode_ogg_file_matches_public_c_and_player_seek"):
-        output = execution.run([
-            "cargo", "test", "--locked", "--offline", "-j", "2", "-p", "moosicbox_player",
+    base = ["cargo", "test", "--locked", "--offline", "-j", "2", "-p", "moosicbox_player",
             "--no-default-features", "--features", "encoder-opus-native", "--release",
-            "--test", "opus_encode_modes", name, "--", "--ignored", "--exact", "--test-threads=1", "--show-output",
+            "--test", "opus_encode_modes"]
+    listing = execution.run(base + ["--", "--ignored", "--list"], timeout=1800, env=env)
+    require_filters_select(listing, PRODUCT_LIVE_TESTS, "moosicbox_player opus_encode_modes")
+    for name in PRODUCT_LIVE_TESTS:
+        output = execution.run(base + [
+            name, "--", "--ignored", "--exact", "--test-threads=1", "--show-output",
         ], timeout=1800, env=env)
         require_exact_pass(output, name)
 
@@ -432,19 +439,51 @@ DECODER_FAMILIES = {
 }
 
 
-def expand_live_inventory(execution, required, profile, env):
-    if not any(target == "decoder_completion" and name in DECODER_FAMILIES
-               for _, target, name in required):
-        return required
+def listed_tests(listing):
+    """Exact libtest names from `--list` output."""
+    return re.findall(r"^(\S+): test$", listing, re.MULTILINE)
+
+
+def require_filters_select(listing, filters, context):
+    """Guard: every exact filter must select exactly one compiled test.
+
+    A stale exact name selects zero tests and libtest still exits 0, so this
+    fails the whole run before anything executes and names every stale filter.
+    """
+    names = listed_tests(listing)
+    stale = sorted({name for name in filters if names.count(name) != 1})
+    if stale:
+        raise RuntimeError(f"{context}: exact test filters select zero tests: {stale}")
+
+
+def reject_zero_selection(output):
+    """Guard: a filtered libtest run that executed no tests is a failure."""
+    if re.search(r"^running 0 tests\s*$", output, re.MULTILINE):
+        raise RuntimeError("a test filter selected zero tests")
+
+
+def ignored_listing(execution, kind, target, profile, env):
     argv = ["cargo", "test", "--locked", "--offline", "-j", "2", "-p",
-            "moosicbox_opus_native", "--no-default-features", "--features", FEATURES,
-            "--test", "decoder_completion"]
+            "moosicbox_opus_native", "--no-default-features", "--features", FEATURES, kind]
+    if target:
+        argv.append(target)
     if profile == "release":
         argv.append("--release")
-    listing = execution.run(argv + ["--", "--ignored", "--list"], env=env)
-    names = re.findall(r"^(\S+): test$", listing, re.MULTILINE)
+    return execution.run(argv + ["--", "--ignored", "--list"], env=env)
+
+
+def expand_live_inventory(execution, required, profile, env):
+    """Resolve generated families and prove every exact filter selects one test.
+
+    Each target's compiled ignored-test list is captured once, before any test
+    runs; a required name that is absent (stale) fails the run instead of
+    executing zero tests.
+    """
+    groups = dict.fromkeys((kind, target) for kind, target, _ in required)
+    listings = {group: ignored_listing(execution, *group, profile, env) for group in groups}
     expanded = []
     for kind, target, name in required:
+        names = listed_tests(listings[(kind, target)])
         if target == "decoder_completion" and name in DECODER_FAMILIES:
             children = sorted(n for n in names if n.startswith(name + "::"))
             if len(children) != DECODER_FAMILIES[name] or len(set(children)) != len(children):
@@ -452,11 +491,16 @@ def expand_live_inventory(execution, required, profile, env):
             expanded.extend((kind, target, child) for child in children)
         else:
             expanded.append((kind, target, name))
+    for group, listing in listings.items():
+        require_filters_select(listing, [name for kind, target, name in expanded
+                                         if (kind, target) == group],
+                               f"{group[0]} {group[1] or 'moosicbox_opus_native'}")
     return expanded
 
 
 def require_exact_pass(output, name):
     reject_partial(output)
+    reject_zero_selection(output)
     passed = re.findall(r"^test (\S+) \.\.\. ok$", output, re.MULTILINE)
     summaries = re.findall(r"^test result: .*", output, re.MULTILINE)
     if (passed != [name] or len(summaries) != 1

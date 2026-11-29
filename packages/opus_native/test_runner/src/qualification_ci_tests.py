@@ -10,11 +10,26 @@ import wave
 import qualification_ci as ci
 
 
+def compiled_listing():
+    """Every name an exact filter may select, as the current build lists them."""
+    names = [name for _, _, name in ci.acceptance_inventory()]
+    names += [ci.SPEECH_TEST, ci.EXTENDED_TEST, *ci.PRODUCT_LIVE_TESTS]
+    for family, count in ci.DECODER_FAMILIES.items():
+        names += [f"{family}::case_{index}" for index in range(count)]
+    return "".join(f"{name}: test\n" for name in dict.fromkeys(names))
+
+
 def named_pass(execution):
     def run(argv, **kwargs):
+        if "--list" in argv:
+            return compiled_listing()
         name = argv[argv.index("--") - 1]
         return f"test {name} ... ok\n" + execution.run.return_value
     execution.run.side_effect = run
+
+
+def executed(execution):
+    return [call for call in execution.run.call_args_list if "--list" not in call.args[0]]
 
 
 class SelectionTests(unittest.TestCase):
@@ -150,9 +165,10 @@ class SelectionTests(unittest.TestCase):
                 "MOOSICBOX_OPUS_QUALIFICATION_MEDIA": "verified-media",
             }
             ci.live_acceptance(execution, "release", env, "public-0")
-            self.assertEqual(execution.run.call_count, 8)
+            self.assertEqual(len(executed(execution)), 8)
+            self.assertEqual(execution.run.call_count, 9)
             observed = []
-            for call in execution.run.call_args_list:
+            for call in executed(execution):
                 self.assertIn(ci.PUBLIC_MEDIA_TEST, call.args[0])
                 self.assertIn("--exact", call.args[0])
                 self.assertEqual(
@@ -163,7 +179,7 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(observed, list(ci.public_cases("public-0")))
             execution.reset_mock()
             ci.live_acceptance(execution, "release", env, "live-0")
-            for call in execution.run.call_args_list:
+            for call in executed(execution):
                 self.assertNotIn("MOOSICBOX_OPUS_SILK_CASE", call.kwargs["env"])
 
     def test_layout_cells_are_exact_complete_and_proved(self):
@@ -192,7 +208,7 @@ class SelectionTests(unittest.TestCase):
                 {"MOOSICBOX_OPUS_LAYOUT_CELL": "wrong"},
                 "layout-0",
             )
-            self.assertEqual(execution.run.call_count, 1)
+            self.assertEqual(len(executed(execution)), 1)
             call = execution.run.call_args
             self.assertIn(ci.LAYOUT_TEST, call.args[0])
             self.assertEqual(call.kwargs["env"]["MOOSICBOX_OPUS_LAYOUT_CELL"], cells[0])
@@ -225,14 +241,21 @@ class SelectionTests(unittest.TestCase):
         named_pass(execution)
         execution.run.return_value = "test result: ok. 1 passed; 0 failed; 0 ignored;"
         ci.product_live_tests(execution, Path("frozen-reference"))
-        self.assertEqual(execution.run.call_count, 2)
-        for call in execution.run.call_args_list:
+        self.assertEqual(execution.run.call_count, 3)
+        self.assertEqual(len(executed(execution)), 2)
+        for call in executed(execution):
             self.assertIn("--exact", call.args[0])
             self.assertIn("--ignored", call.args[0])
             self.assertEqual(call.kwargs["env"]["MOOSICBOX_OPUS_REFERENCE_ORACLE"], "frozen-reference")
-        execution.run.return_value = "test result: ok. 0 passed; 0 failed;"
-        with self.assertRaisesRegex(RuntimeError, "did not execute once"):
+        execution.run.return_value = "running 0 tests\ntest result: ok. 0 passed; 0 failed;"
+        with self.assertRaisesRegex(RuntimeError, "selected zero tests"):
             ci.product_live_tests(execution, Path("frozen-reference"))
+        # A renamed/stale product oracle test fails before anything executes.
+        execution = Mock(env={})
+        execution.run.return_value = "selected_modes_match_qualified_public_c_pcm: test\n"
+        with self.assertRaisesRegex(RuntimeError, "changing_mode_ogg_file_matches_public_c_and_player_seek"):
+            ci.product_live_tests(execution, Path("frozen-reference"))
+        self.assertEqual(execution.run.call_count, 1)
 
     def test_full_acceptance_clears_diagnostics_and_rejects_partial(self):
         dirty = {"MOOSICBOX_OPUS_PRODUCT_CELL":"0", "MOOSICBOX_OPUS_BOUNDED_PREFIX":"1",
@@ -246,6 +269,7 @@ class SelectionTests(unittest.TestCase):
             ci.product_tests(execution,"release")
         self.assertNotIn("MOOSICBOX_OPUS_PRODUCT_CELL", execution.run.call_args.kwargs["env"])
         self.assertEqual(execution.run.call_args.kwargs["env"]["retained"], "yes")
+        named_pass(execution)
         with self.assertRaisesRegex(RuntimeError,"partial diagnostic"):
             ci.product_live_tests(execution,Path("reference"))
         self.assertIn("bounded_reviewed_music_layout",ci.DEVELOPMENT_ONLY)
@@ -273,8 +297,8 @@ class SelectionTests(unittest.TestCase):
             execution.run.return_value=('test result: ok. 1 passed; 0 failed; 0 ignored;\n'
                                         'public coverage executed=1 failed=0 filtered=true\n')
             ci.live_acceptance(execution,'release',{'MOOSICBOX_OPUS_PUBLIC_CELL':'wrong'},'hybrid-0')
-            self.assertEqual(execution.run.call_count,36)
-            observed=[call.kwargs['env']['MOOSICBOX_OPUS_PUBLIC_CELL'] for call in execution.run.call_args_list]
+            self.assertEqual(len(executed(execution)),36)
+            observed=[call.kwargs['env']['MOOSICBOX_OPUS_PUBLIC_CELL'] for call in executed(execution)]
             self.assertEqual(observed,ci.hybrid_cells('hybrid-0'))
             execution.run.return_value='test result: ok. 1 passed; 0 failed; 0 ignored;'
             with self.assertRaisesRegex(RuntimeError,'exactly one successful'):
@@ -327,9 +351,10 @@ class SelectionTests(unittest.TestCase):
                 "MOOSICBOX_OPUS_SPEECH_WAV": "reviewed.wav",
             }
             ci.live_acceptance(execution, "release", env, "live-0")
-            required = ci.selected_live_tests("live-0")
-            self.assertEqual(len(execution.run.call_args_list), len(required))
-            for call, (_, target, name) in zip(execution.run.call_args_list, required):
+            required = ci.expand_live_inventory(Mock(run=Mock(return_value=compiled_listing())),
+                                                ci.selected_live_tests("live-0"), "release", {})
+            self.assertEqual(len(executed(execution)), len(required))
+            for call, (_, target, name) in zip(executed(execution), required):
                 argv = call.args[0]
                 self.assertIn(name, argv)
                 self.assertIn("--exact", argv)
@@ -365,12 +390,45 @@ class SelectionTests(unittest.TestCase):
     def test_zero_selected_test_is_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             execution = Mock(output=Path(directory))
-            execution.run.return_value = (
-                "test result: ok. 0 passed; 0 failed; 0 ignored;\n"
-            )
+            output = ["test result: ok. 0 passed; 0 failed; 0 ignored;\n"]
+            execution.run.side_effect = lambda argv, **kwargs: (
+                compiled_listing() if "--list" in argv else output[0])
             with self.assertRaisesRegex(RuntimeError, "did not execute once"):
                 ci.live_acceptance(execution, "release", {}, "live-0")
-            self.assertEqual(execution.run.call_count, 1)
+            self.assertEqual(len(executed(execution)), 1)
+            output[0] = "running 0 tests\ntest result: ok. 0 passed;\n"
+            with self.assertRaisesRegex(RuntimeError, "selected zero tests"):
+                ci.live_acceptance(execution, "release", {}, "live-0")
+
+    def test_stale_exact_filter_fails_before_any_test_runs(self):
+        required = ci.selected_live_tests("live-0")
+        stale = required[0][2]
+        listing = compiled_listing().replace(f"{stale}: test\n", "")
+        with tempfile.TemporaryDirectory() as directory:
+            execution = Mock(output=Path(directory))
+            execution.run.side_effect = lambda argv, **kwargs: (
+                listing if "--list" in argv else self.fail("a test ran despite a stale filter"))
+            with self.assertRaisesRegex(RuntimeError, "select zero tests: .*" + stale.split("::")[-1]):
+                ci.live_acceptance(execution, "release", {}, "live-0")
+            self.assertTrue(all("--list" in call.args[0] for call in execution.run.call_args_list))
+        # Logical test_case family names are never passed as exact filters.
+        self.assertNotIn(
+            "supported_output_fixtures_match_reference",
+            [name for _, _, name in ci.expand_live_inventory(
+                Mock(run=Mock(return_value=compiled_listing())),
+                [("--test", "decoder_completion", "supported_output_fixtures_match_reference")],
+                "release", {})])
+        with self.assertRaisesRegex(RuntimeError, "select zero tests"):
+            ci.require_filters_select("a: test\na: test\n", ["a"], "duplicate")
+        ci.require_filters_select("a: test\nb: test\n", ["a", "b"], "ok")
+
+    def test_workflow_schedules_every_quality_shard_exactly_once(self):
+        import re
+        text = (ci.ROOT / ".github/workflows/opus-native-qualification.yml").read_text()
+        shards = [s.strip() for line in re.findall(r"^\s+shard: \[(.*)\]$", text, re.M)
+                  for s in line.split(",")]
+        self.assertEqual(len(shards), len(set(shards)))
+        self.assertEqual(set(shards), set(ci.QUALITY_SHARDS))
 
     def test_required_failure_stops_instead_of_skipping(self):
         with tempfile.TemporaryDirectory() as directory:

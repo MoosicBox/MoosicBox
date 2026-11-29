@@ -99,7 +99,22 @@ def source_identity():
     return h.hexdigest()
 
 
-def observation(executable, reference, media_directory):
+def require_listed(executable, test):
+    """Guard: the exact filter must select one compiled ignored test, never zero."""
+    listing = subprocess.run(
+        [str(executable), "--list", "--ignored"],
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=60,
+        check=True,
+    ).stdout.decode(errors="replace")
+    if len(re.findall(r"^" + re.escape(test) + r": test$", listing, re.MULTILINE)) != 1:
+        raise ValueError(f"exact test filter selects zero tests: {test}")
+
+
+def observation(executable, reference, media_directory, selected_test=TEST):
+    require_listed(executable, selected_test)
     manifest, media = verify_inputs(media_directory)
     reference_bytes = digest(reference)
     provenance = json.loads(
@@ -370,7 +385,7 @@ def run(
     directory = Path(directory).resolve()
 
     def observe():
-        identity = dict(observation(executable, reference, media_directory))
+        identity = dict(observation(executable, reference, media_directory, selected_test))
         identity.update(
             interface=interface,
             test=selected_test,
