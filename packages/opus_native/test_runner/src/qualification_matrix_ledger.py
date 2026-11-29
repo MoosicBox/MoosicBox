@@ -14,7 +14,7 @@ import qualification_matrix as matrix
 import qualification_ci as ci
 import qualification_performance as performance
 import qualification_silk as silk
-from qualification_inputs import MANIFEST, verify_inputs
+from qualification_inputs import C_RELATIVE_POLICY, MANIFEST, c_relative_scope, verify_inputs
 
 
 def build_ledger(media_directory):
@@ -93,43 +93,44 @@ def build_ledger(media_directory):
                             evidence="pending_actual_report",
                         )
                     )
-    media_cells = []
-    for label, entry in manifest["media"].items():
-        rate, channels = entry["rate"], entry["channels"]
-        for mode in (0, 1000, 1001, 1002) if rate >= 24000 else (0, 1000, 1002):
-            for bitrate in sorted(
-                {16000 * channels, 32000 * channels, 64000 * channels, 128000, 256000}
-            ):
-                media_cells.append(
-                    dict(
-                        media=label,
-                        rate=rate,
-                        channels=channels,
-                        mode=mode,
-                        bitrate=bitrate,
-                        duration_ms=20,
-                        interface="public_constructor_requested_not_necessarily_supported",
-                        evidence="pending_actual_report",
-                    )
-                )
-    silence_cells = []
-    for rate, modes in ((16000, (0, 1000, 1002)), (48000, (0, 1001, 1002))):
-        for channels in (1, 2):
-            for mode in modes:
-                for bitrate in (
-                    (32000, 64000, 128000) if channels == 2 else (16000, 32000, 128000)
-                ):
-                    silence_cells.append(
-                        dict(
-                            rate=rate,
-                            channels=channels,
-                            mode=mode,
-                            bitrate=bitrate,
-                            frames=12,
-                            duration_ms=20,
-                            evidence="pending_actual_report",
-                        )
-                    )
+    def gate(mode, bitrate):
+        return "c_relative" if c_relative_scope(mode, bitrate) else "absolute_snr_gt_3db"
+
+    media_cells = [
+        dict(
+            media=label,
+            rate=entry["rate"],
+            channels=entry["channels"],
+            mode=mode,
+            bitrate=bitrate,
+            duration_ms=20,
+            interface="public_constructor",
+            constructor_rejection="failure",
+            quality_gate=gate(mode, bitrate),
+            evidence="pending_actual_report",
+        )
+        for label, entry in manifest["media"].items()
+        for mode, bitrate in matrix.media_cells(entry["rate"], entry["channels"])
+    ]
+    silence_cells = [
+        dict(
+            rate=rate,
+            channels=channels,
+            mode=mode,
+            bitrate=bitrate,
+            frames=12,
+            duration_ms=20,
+            interface="public_constructor",
+            constructor_rejection="failure",
+            mode_policy=(
+                "requested or pinned-C forced-mode TOC"
+                if c_relative_scope(mode, bitrate)
+                else "requested TOC (Auto: any)"
+            ),
+            evidence="pending_actual_report",
+        )
+        for rate, channels, mode, bitrate in matrix.silence_cells()
+    ]
     return dict(
         schema="moosicbox.opus.intended-support-ledger.v1",
         runtime_source_sha256=matrix.native_source_identity(),
@@ -147,6 +148,8 @@ def build_ledger(media_directory):
                 "music_48khz": [0, 1000, 1001, 1002],
             },
             bitrate_rule="unique 16000*channels,32000*channels,64000*channels,128000,256000; 20ms; actual WAV layout",
+            acceptance="libopus-compatible: every requested cell is constructed as requested; constructor rejection fails",
+            c_relative_policy=C_RELATIVE_POLICY,
             limitation="does not cover every rate/layout/duration/low-level combination",
         ),
         public_performance_cases=list(performance.CASES),

@@ -21,6 +21,39 @@ class QualificationInputsTests(unittest.TestCase):
         self.assertNotEqual(inputs.quality_status(float("inf"), 0), "pass")
         self.assertNotEqual(inputs.quality_status(30, float("nan")), "pass")
 
+    def test_c_relative_scope_is_only_newly_supported_low_rate_non_silk(self):
+        for mode in (0, 1001, 1002):
+            self.assertTrue(inputs.c_relative_scope(mode, 16000))
+            self.assertTrue(inputs.c_relative_scope(mode, 31999))
+            self.assertFalse(inputs.c_relative_scope(mode, 32000))
+        for bitrate in (16000, 256000):
+            self.assertFalse(inputs.c_relative_scope(1000, bitrate))
+
+    def test_c_relative_gate_is_per_channel_and_records_both_numbers(self):
+        # The approved SILK noise example: native ~1.5 dB, pinned C ~-1.0/-0.5 dB.
+        gate = inputs.c_relative_gate([1.5, 1.4], [-1.0, -0.5])
+        self.assertTrue(gate["passed"])
+        self.assertEqual([c["basis"] for c in gate["channels"]],
+                         ["not_worse_than_pinned_c"] * 2)
+        self.assertEqual([(c["native_snr_db"], c["reference_snr_db"]) for c in gate["channels"]],
+                         [(1.5, -1.0), (1.4, -0.5)])
+        # One channel worse than C fails the whole cell; a loud channel cannot hide it.
+        gate = inputs.c_relative_gate([9.0, -0.6], [-1.0, -0.5])
+        self.assertFalse(gate["passed"])
+        self.assertEqual([c["basis"] for c in gate["channels"]],
+                         ["absolute", "below_absolute_and_pinned_c"])
+        # C meeting the absolute bar never lowers it for native.
+        self.assertFalse(inputs.c_relative_gate([2.0], [4.0])["passed"])
+        self.assertTrue(inputs.c_relative_gate([3.0001], [40.0])["passed"])
+        for native, reference in (([], []), ([1.0], [0.0, 0.0]),
+                                  ([float("nan")], [0.0]), ([1.0], [float("-inf")])):
+            self.assertFalse(inputs.c_relative_gate(native, reference)["passed"])
+        self.assertEqual(inputs.quality_status(1.5, 2, inputs.c_relative_gate([1.5], [1.0])), "pass")
+        self.assertEqual(inputs.quality_status(1.5, 3, inputs.c_relative_gate([1.5], [1.0])),
+                         "native_reference_error_above_2lsb")
+        self.assertEqual(inputs.quality_status(1.5, 0, inputs.c_relative_gate([1.5], [2.0])),
+                         "waveform_snr_below_absolute_and_pinned_c")
+
     def test_source_changes_and_missing_evidence_fail_acceptance(self):
         self.assertTrue(inputs.accepted(0, False, True, False, True))
         for values in (

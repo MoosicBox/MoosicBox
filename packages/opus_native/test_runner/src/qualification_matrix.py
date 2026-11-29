@@ -23,6 +23,8 @@ import time
 from qualification_inputs import (
     MANIFEST,
     accepted,
+    c_relative_gate,
+    c_relative_scope,
     quality_status,
     verify_build_receipt,
     verify_inputs,
@@ -74,6 +76,15 @@ class Native:
             self.process.kill()
         self.process.wait(timeout=2)
 
+    def _stderr_tail(self, limit=600):
+        try:
+            self.errors.seek(0, 2)
+            size = self.errors.tell()
+            self.errors.seek(max(0, size - limit))
+            return self.errors.read().decode(errors="replace").strip()
+        except (OSError, ValueError, AttributeError):
+            return ""
+
     def request(self, op, **fields):
         if getattr(self, "_failed", False):
             raise RuntimeError("native transport is unusable after a failed request")
@@ -113,9 +124,13 @@ class Native:
                     "native rejected request, truncated reply or exceeded output bound"
                 )
             return json.loads(reply)
-        except Exception:
+        except Exception as failure:
             # Killing/reaping unblocks both Windows and Unix synchronous pipe IO.
             self._abort()
+            detail = self._stderr_tail()
+            if detail and type(failure) is RuntimeError:
+                # Keep the adapter's own reason (e.g. a typed Unsupported) auditable.
+                raise RuntimeError(f"{failure}; native stderr: {detail}") from failure
             raise
         finally:
             worker.join(timeout=2)
@@ -344,6 +359,96 @@ def compare(native_executable, reference_executable, frames):
     return rows
 
 
+class ConstructorRejected(Exception):
+    """The public constructor rejected a requested configuration: a failure."""
+
+
+def controls(mode, bitrate):
+    return ([[11002, mode]] if mode else []) + [[4002, bitrate], [4006, 0]]
+
+
+def media_cells(rate, channels):
+    """Exact requested (mode, bitrate) cells for a reviewed WAV; never substituted."""
+    # Opus hybrid requires a 24/48-kHz API rate; 8-kHz speech cannot exercise it.
+    modes = (0, 1000, 1001, 1002) if rate >= 24000 else (0, 1000, 1002)
+    bitrates = sorted(
+        set((16000 * channels, 32000 * channels, 64000 * channels, 128000, 256000))
+    )
+    return [(mode, bitrate) for mode in modes for bitrate in bitrates]
+
+
+def silence_cells():
+    return [
+        (rate, channels, mode, bitrate)
+        for rate, modes in ((16000, (0, 1000, 1002)), (48000, (0, 1001, 1002)))
+        for channels in (1, 2)
+        for mode in modes
+        for bitrate in (
+            (32000, 64000, 128000) if channels == 2 else (16000, 32000, 128000)
+        )
+    ]
+
+
+def construct_native(native, rate, channels, mode, bitrate, size):
+    """Configure and construct exactly the requested public encoder.
+
+    Constructor-time rejection raises ConstructorRejected; callers record it as a
+    failed cell. No alternative legal configuration is ever substituted.
+    """
+    native.request("encoder", rate=rate, channels=channels)
+    native.request("configure", controls=controls(mode, bitrate))
+    created = native.request("create", frame_size=size)
+    if created.get("constructed") is not True:
+        raise ConstructorRejected(
+            str(created.get("unsupported") or f"constructor not confirmed: {created}")
+        )
+
+
+def reference_lookahead(rate):
+    """libopus OPUS_GET_LOOKAHEAD for the audio application: Fs/400 + Fs/250."""
+    return rate // 400 + rate // 250
+
+
+def reference_stream(reference_executable, rate, channels, mode, bitrate, blocks):
+    """Pinned C encode and decode of the same blocks with the same requested controls."""
+    size = len(blocks[0]) // channels
+    decoded, modes = [], []
+    with Oracle(reference_executable) as encoder:
+        encoder.request("encoder", rate=rate, channels=channels)
+        encoder.request("configure", controls=controls(mode, bitrate))
+        encoder.request("decoder", rate=rate, channels=channels)
+        for block in blocks:
+            packet = encoder.request("encode", frame_size=size, pcm=block)["packet"]
+            actual = packet_mode(packet)
+            if actual not in modes:
+                modes.append(actual)
+            output = encoder.request("decode", frame_size=size, packet=packet)
+            assert output["samples"] == size and len(output["pcm"]) == size * channels
+            decoded.extend(output["pcm"])
+    return decoded, modes
+
+
+def channel_snr_db(source, aligned, channels):
+    result = []
+    for channel in range(channels):
+        energy = sum(x * x for x in source[channel::channels])
+        error = sum(
+            (x - y) ** 2
+            for x, y in zip(source[channel::channels], aligned[channel::channels])
+        )
+        result.append(
+            10 * math.log10(energy / max(1, error)) if energy else float("nan")
+        )
+    return result
+
+
+def allowed_modes(mode, reference_modes):
+    """Requested TOC mode, plus what pinned C emits for that same forced request."""
+    if not mode:
+        return [1000, 1001, 1002]
+    return sorted({mode} | set(reference_modes or ()))
+
+
 def quality(native_executable, reference_executable, filename, label):
     with wave.open(str(filename), "rb") as wav:
         rate, channels = wav.getframerate(), wav.getnchannels()
@@ -353,108 +458,119 @@ def quality(native_executable, reference_executable, filename, label):
     source = list(struct.unpack("<" + "h" * (len(raw) // 2), raw))
     size = rate // 50
     assert len(source) >= size * channels * 10 and any(source)
+    blocks = []
+    for offset in range(0, len(source) + size * channels * 2, size * channels):
+        block = source[offset : offset + size * channels]
+        blocks.append(block + [0] * (size * channels - len(block)))
     rows = []
-    # Opus hybrid requires a 24/48-kHz API rate; 8-kHz speech cannot exercise it.
-    modes = (0, 1000, 1001, 1002) if rate >= 24000 else (0, 1000, 1002)
-    for mode in modes:
-        for bitrate in sorted(
-            set((16000 * channels, 32000 * channels, 64000 * channels, 128000, 256000))
-        ):
-            row = dict(
-                mode=mode,
-                bitrate=bitrate,
-                status="pass",
-                actual_modes=[],
-                output_samples_per_channel=[],
+    for mode, bitrate in media_cells(rate, channels):
+        scoped = c_relative_scope(mode, bitrate)
+        row = dict(
+            mode=mode,
+            bitrate=bitrate,
+            status="pass",
+            interface="public_constructor",
+            quality_gate="c_relative" if scoped else "absolute_snr_gt_3db",
+            actual_modes=[],
+            output_samples_per_channel=[],
+        )
+        try:
+            reference_modes = None
+            if scoped:
+                c_decoded, reference_modes = reference_stream(
+                    reference_executable, rate, channels, mode, bitrate, blocks
+                )
+                row["reference_actual_modes"] = reference_modes
+            row["allowed_modes"] = allowed_modes(mode, reference_modes)
+            with Native(native_executable) as native, Oracle(
+                reference_executable
+            ) as reference:
+                construct_native(native, rate, channels, mode, bitrate, size)
+                row["constructed"] = True
+                reference.request("decoder", rate=rate, channels=channels)
+                native.request("decoder", rate=rate, channels=channels)
+                decoded = []
+                maximum_parity_error = 0
+                encoded_bytes = 0
+                delay = None
+                for block in blocks:
+                    packet = native.request("encode", frame_size=size, pcm=block)[
+                        "packet"
+                    ]
+                    actual_mode = packet_mode(packet)
+                    if actual_mode not in row["actual_modes"]:
+                        row["actual_modes"].append(actual_mode)
+                    assert actual_mode in (1000, 1001, 1002), "invalid native TOC mode"
+                    assert (
+                        actual_mode in row["allowed_modes"]
+                    ), "native TOC mode differs from requested mode"
+                    encoded_bytes += len(packet)
+                    if delay is None:
+                        delay = native.request("lookahead")["samples"]
+                    output = reference.request(
+                        "decode", frame_size=size, packet=packet
+                    )
+                    if output["samples"] not in row["output_samples_per_channel"]:
+                        row["output_samples_per_channel"].append(output["samples"])
+                    assert output["samples"] == size
+                    actual = native.request("decode", packet=packet, frame_size=size)
+                    assert actual["samples"] == output["samples"]
+                    assert len(actual["pcm"]) == len(output["pcm"]) == size * channels
+                    maximum_parity_error = max(
+                        maximum_parity_error,
+                        max(
+                            (abs(a - b) for a, b in zip(actual["pcm"], output["pcm"])),
+                            default=0,
+                        ),
+                    )
+                    decoded.extend(output["pcm"])
+                aligned = decoded[delay * channels : delay * channels + len(source)]
+                assert len(aligned) == len(source)
+                energy = sum(x * x for x in source)
+                error = sum((x - y) ** 2 for x, y in zip(source, aligned))
+                row.update(
+                    max_native_reference_error=maximum_parity_error,
+                    snr_db=10 * math.log10(energy / max(1, error)),
+                    lookahead_samples=delay,
+                    actual_bits_per_second=encoded_bytes
+                    * 8
+                    * rate
+                    / (len(source) // channels + size * 2),
+                    clipping_samples=sum(abs(x) >= 32767 for x in aligned),
+                    decoded_sha256=digest(pcm_bytes(aligned)),
+                )
+                gate = None
+                if scoped:
+                    c_delay = reference_lookahead(rate)
+                    c_aligned = c_decoded[
+                        c_delay * channels : c_delay * channels + len(source)
+                    ]
+                    assert len(c_aligned) == len(source)
+                    gate = c_relative_gate(
+                        channel_snr_db(source, aligned, channels),
+                        channel_snr_db(source, c_aligned, channels),
+                    )
+                    gate.update(
+                        reference_lookahead_samples=c_delay,
+                        reference_decoded_sha256=digest(pcm_bytes(c_aligned)),
+                    )
+                    row["c_relative"] = gate
+                # Waveform gates are not perceptual transparency certification.
+                row["status"] = quality_status(
+                    row["snr_db"], maximum_parity_error, gate
+                )
+        except ConstructorRejected as rejection:
+            row.update(
+                status="constructor_rejected", constructed=False, error=str(rejection)[:300]
             )
-            try:
-                with Native(native_executable) as native, Oracle(
-                    reference_executable
-                ) as reference:
-                    native.request("encoder", rate=rate, channels=channels)
-                    native.request(
-                        "configure",
-                        controls=([[11002, mode]] if mode else [])
-                        + [[4002, bitrate], [4006, 0]],
-                    )
-                    reference.request("decoder", rate=rate, channels=channels)
-                    native.request("decoder", rate=rate, channels=channels)
-                    decoded = []
-                    maximum_parity_error = 0
-                    encoded_bytes = 0
-                    delay = None
-                    for offset in range(
-                        0, len(source) + size * channels * 2, size * channels
-                    ):
-                        block = source[offset : offset + size * channels]
-                        block += [0] * (size * channels - len(block))
-                        packet = native.request("encode", frame_size=size, pcm=block)[
-                            "packet"
-                        ]
-                        actual_mode = packet_mode(packet)
-                        if actual_mode not in row["actual_modes"]:
-                            row["actual_modes"].append(actual_mode)
-                        assert actual_mode in (
-                            1000,
-                            1001,
-                            1002,
-                        ), "invalid native TOC mode"
-                        if mode:
-                            assert (
-                                actual_mode == mode
-                            ), "native TOC mode differs from requested mode"
-                        encoded_bytes += len(packet)
-                        if delay is None:
-                            delay = native.request("lookahead")["samples"]
-                        output = reference.request(
-                            "decode", frame_size=size, packet=packet
-                        )
-                        if output["samples"] not in row["output_samples_per_channel"]:
-                            row["output_samples_per_channel"].append(output["samples"])
-                        assert output["samples"] == size
-                        actual = native.request(
-                            "decode", packet=packet, frame_size=size
-                        )
-                        assert actual["samples"] == output["samples"]
-                        assert (
-                            len(actual["pcm"]) == len(output["pcm"]) == size * channels
-                        )
-                        maximum_parity_error = max(
-                            maximum_parity_error,
-                            max(
-                                (
-                                    abs(a - b)
-                                    for a, b in zip(actual["pcm"], output["pcm"])
-                                ),
-                                default=0,
-                            ),
-                        )
-                        decoded.extend(output["pcm"])
-                    aligned = decoded[delay * channels : delay * channels + len(source)]
-                    assert len(aligned) == len(source)
-                    energy = sum(x * x for x in source)
-                    error = sum((x - y) ** 2 for x, y in zip(source, aligned))
-                    row.update(
-                        max_native_reference_error=maximum_parity_error,
-                        snr_db=10 * math.log10(energy / max(1, error)),
-                        lookahead_samples=delay,
-                        actual_bits_per_second=encoded_bytes
-                        * 8
-                        * rate
-                        / (len(source) // channels + size * 2),
-                        clipping_samples=sum(abs(x) >= 32767 for x in aligned),
-                        decoded_sha256=digest(pcm_bytes(aligned)),
-                    )
-                    # Waveform gates are not perceptual transparency certification.
-                    row["status"] = quality_status(row["snr_db"], maximum_parity_error)
-            except (
-                RuntimeError,
-                AssertionError,
-                BrokenPipeError,
-                TimeoutError,
-            ) as error:
-                row.update(status="codec_failure", error=str(error)[:300])
-            rows.append(row)
+        except (
+            RuntimeError,
+            AssertionError,
+            BrokenPipeError,
+            TimeoutError,
+        ) as error:
+            row.update(status="codec_failure", error=str(error)[:300])
+        rows.append(row)
     return dict(
         label=label,
         source_sha256=digest(raw),
@@ -468,88 +584,83 @@ def quality(native_executable, reference_executable, filename, label):
 def silence_matrix(native_executable, reference_executable):
     """Fresh-state and sustained encoded silence, with native/C parity and duration."""
     rows = []
-    for rate, modes in ((16000, (0, 1000, 1002)), (48000, (0, 1001, 1002))):
-        for channels in (1, 2):
-            for mode in modes:
-                bitrates = (
-                    (32000, 64000, 128000) if channels == 2 else (16000, 32000, 128000)
+    for rate, channels, mode, bitrate in silence_cells():
+        scoped = c_relative_scope(mode, bitrate)
+        row = dict(
+            rate=rate,
+            channels=channels,
+            mode=mode,
+            bitrate=bitrate,
+            frames=12,
+            status="pass",
+            interface="public_constructor",
+            max_abs_sample=0,
+            max_native_reference_error=0,
+            actual_modes=[],
+        )
+        size = rate // 50
+        try:
+            reference_modes = None
+            if scoped:
+                _, reference_modes = reference_stream(
+                    reference_executable, rate, channels, mode, bitrate,
+                    [[0] * (size * channels)] * row["frames"],
                 )
-                for bitrate in bitrates:
-                    row = dict(
-                        rate=rate,
-                        channels=channels,
-                        mode=mode,
-                        bitrate=bitrate,
-                        frames=12,
-                        status="pass",
-                        max_abs_sample=0,
-                        max_native_reference_error=0,
-                        actual_modes=[],
+                row["reference_actual_modes"] = reference_modes
+            row["allowed_modes"] = allowed_modes(mode, reference_modes)
+            with Native(native_executable) as native, Oracle(
+                reference_executable
+            ) as reference:
+                construct_native(native, rate, channels, mode, bitrate, size)
+                row["constructed"] = True
+                native.request("decoder", rate=rate, channels=channels)
+                reference.request("decoder", rate=rate, channels=channels)
+                for _ in range(row["frames"]):
+                    packet = native.request(
+                        "encode",
+                        frame_size=size,
+                        pcm=[0] * (size * channels),
+                    )["packet"]
+                    actual_mode = packet_mode(packet)
+                    assert actual_mode in (1000, 1001, 1002)
+                    assert actual_mode in row["allowed_modes"]
+                    if actual_mode not in row["actual_modes"]:
+                        row["actual_modes"].append(actual_mode)
+                    actual = native.request("decode", frame_size=size, packet=packet)
+                    expected = reference.request(
+                        "decode", frame_size=size, packet=packet
                     )
-                    try:
-                        with Native(native_executable) as native, Oracle(
-                            reference_executable
-                        ) as reference:
-                            native.request("encoder", rate=rate, channels=channels)
-                            native.request(
-                                "configure",
-                                controls=(
-                                    ([[11002, mode]] if mode else [])
-                                    + [[4002, bitrate], [4006, 0]]
-                                ),
-                            )
-                            native.request("decoder", rate=rate, channels=channels)
-                            reference.request("decoder", rate=rate, channels=channels)
-                            size = rate // 50
-                            for _ in range(row["frames"]):
-                                packet = native.request(
-                                    "encode",
-                                    frame_size=size,
-                                    pcm=[0] * (size * channels),
-                                )["packet"]
-                                actual_mode = packet_mode(packet)
-                                assert actual_mode in (1000, 1001, 1002)
-                                assert not mode or actual_mode == mode
-                                if actual_mode not in row["actual_modes"]:
-                                    row["actual_modes"].append(actual_mode)
-                                actual = native.request(
-                                    "decode", frame_size=size, packet=packet
-                                )
-                                expected = reference.request(
-                                    "decode", frame_size=size, packet=packet
-                                )
-                                assert actual["samples"] == expected["samples"] == size
-                                assert (
-                                    len(actual["pcm"])
-                                    == len(expected["pcm"])
-                                    == size * channels
-                                )
-                                row["max_abs_sample"] = max(
-                                    row["max_abs_sample"],
-                                    max(
-                                        abs(x) for x in actual["pcm"] + expected["pcm"]
-                                    ),
-                                )
-                                row["max_native_reference_error"] = max(
-                                    row["max_native_reference_error"],
-                                    max(
-                                        abs(a - b)
-                                        for a, b in zip(actual["pcm"], expected["pcm"])
-                                    ),
-                                )
-                            if row["max_abs_sample"] > 1:
-                                row["status"] = "silence_above_1lsb"
-                            if row["max_native_reference_error"] > 2:
-                                row["status"] = "native_reference_error_above_2lsb"
-                    except (
-                        RuntimeError,
-                        AssertionError,
-                        BrokenPipeError,
-                        TimeoutError,
-                        KeyError,
-                    ) as error:
-                        row.update(status="codec_failure", error=str(error)[:300])
-                    rows.append(row)
+                    assert actual["samples"] == expected["samples"] == size
+                    assert (
+                        len(actual["pcm"]) == len(expected["pcm"]) == size * channels
+                    )
+                    row["max_abs_sample"] = max(
+                        row["max_abs_sample"],
+                        max(abs(x) for x in actual["pcm"] + expected["pcm"]),
+                    )
+                    row["max_native_reference_error"] = max(
+                        row["max_native_reference_error"],
+                        max(
+                            abs(a - b) for a, b in zip(actual["pcm"], expected["pcm"])
+                        ),
+                    )
+                if row["max_abs_sample"] > 1:
+                    row["status"] = "silence_above_1lsb"
+                if row["max_native_reference_error"] > 2:
+                    row["status"] = "native_reference_error_above_2lsb"
+        except ConstructorRejected as rejection:
+            row.update(
+                status="constructor_rejected", constructed=False, error=str(rejection)[:300]
+            )
+        except (
+            RuntimeError,
+            AssertionError,
+            BrokenPipeError,
+            TimeoutError,
+            KeyError,
+        ) as error:
+            row.update(status="codec_failure", error=str(error)[:300])
+        rows.append(row)
     return rows
 
 

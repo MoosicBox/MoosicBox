@@ -143,6 +143,23 @@ fn main() -> Result<(), Error> {
                 }
                 json!({"ok":true})
             }
+            "create" => {
+                // Explicit public-constructor observation before any PCM. A typed
+                // Unsupported result is reported so the harness records it as a
+                // failed requested configuration; it is never substituted.
+                if encoder.state.is_some() {
+                    return Err("encoder already constructed".into());
+                }
+                match encoder.create(number(&v, "frame_size")?) {
+                    Ok(()) => json!({"constructed":true}),
+                    Err(error) => match error.downcast_ref::<moosicbox_opus_native::Error>() {
+                        Some(moosicbox_opus_native::Error::Unsupported(reason)) => {
+                            json!({"constructed":false,"unsupported":reason})
+                        }
+                        _ => return Err(error),
+                    },
+                }
+            }
             "encode" => {
                 let size = number(&v, "frame_size")?;
                 if encoder.state.is_none() {

@@ -44,6 +44,8 @@ class Codec:
                 if control == 11002:
                     self.mode = value
             return {"ok": True}
+        if operation == "create":
+            return {"constructed": True}
         if operation == "encode":
             return {"packet": [self.mode]}
         if operation == "decode":
@@ -85,6 +87,145 @@ class SilenceMatrixTests(unittest.TestCase):
     def test_duration_mismatch_is_failure_not_skipped(self):
         Codec.wrong_duration = True
         self.assertTrue(all(row["status"] == "codec_failure" for row in self.collect()))
+
+
+class FakeEncoder:
+    """In-process codec: a packet carries mode and gain-scaled PCM, decode returns it."""
+
+    gain = {"native": 0.2, "reference": 0.1}
+    modes = {"native": None, "reference": None}
+    reject = None
+
+    def __init__(self, role):
+        self.role = role
+        self.mode = 0
+        self.channels = 1
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *unused):
+        return False
+
+    def request(self, operation, **fields):
+        if operation in ("encoder", "decoder"):
+            self.channels = fields["channels"]
+            return {"ok": True}
+        if operation == "configure":
+            for control, value in fields["controls"]:
+                if control == 11002:
+                    self.mode = value
+            return {"ok": True}
+        if operation == "create":
+            if FakeEncoder.reject:
+                return {"constructed": False, "unsupported": FakeEncoder.reject}
+            return {"constructed": True}
+        if operation == "lookahead":
+            return {"samples": 0}
+        if operation == "encode":
+            mode = FakeEncoder.modes[self.role] or self.mode or 1000
+            scale = FakeEncoder.gain[self.role]
+            return {"packet": [mode] + [round(x * scale) for x in fields["pcm"]]}
+        if operation == "decode":
+            pcm = fields["packet"][1:]
+            return dict(samples=len(pcm) // self.channels, pcm=pcm)
+        raise AssertionError(operation)
+
+
+class QualityGateTests(unittest.TestCase):
+    """Strict core media: exact requested cells, explicit C-relative low-rate gate."""
+
+    def setUp(self):
+        import os
+        import wave
+
+        handle, path = tempfile.mkstemp(suffix=".wav")
+        os.close(handle)
+        self.addCleanup(os.unlink, path)
+        with wave.open(path, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(8000)
+            samples = [((i * 37) % 200 - 100) * 50 for i in range(4000)]
+            wav.writeframes(b"".join(x.to_bytes(2, "little", signed=True) for x in samples))
+        self.path = path
+        self.addCleanup(setattr, FakeEncoder, "gain", dict(FakeEncoder.gain))
+        self.addCleanup(setattr, FakeEncoder, "modes", dict(FakeEncoder.modes))
+        self.addCleanup(setattr, FakeEncoder, "reject", None)
+
+    def collect(self):
+        with patch.object(matrix, "Native", lambda unused: FakeEncoder("native")), \
+                patch.object(matrix, "Oracle", lambda unused: FakeEncoder("reference")), \
+                patch.object(matrix, "packet_mode", side_effect=lambda packet: packet[0]), \
+                patch.object(matrix, "reference_lookahead", return_value=0):
+            report = matrix.quality("native", "reference", self.path, "speech")
+        return {(row["mode"], row["bitrate"]): row for row in report["metrics"]}
+
+    def test_requested_cells_are_never_substituted(self):
+        rows = self.collect()
+        self.assertEqual(sorted(rows), sorted(matrix.media_cells(8000, 1)))
+        self.assertEqual(len(rows), 15)
+        self.assertTrue(all(row["interface"] == "public_constructor" for row in rows.values()))
+        scoped = {key for key, row in rows.items() if row["quality_gate"] == "c_relative"}
+        self.assertEqual(scoped, {(0, 16000), (1002, 16000)})
+
+    def test_c_relative_passes_only_when_native_not_worse_than_pinned_c(self):
+        # Native ~1.9 dB, pinned C ~0.9 dB: libopus itself misses the 3-dB bar.
+        rows = self.collect()
+        for key in ((0, 16000), (1002, 16000)):
+            row = rows[key]
+            self.assertEqual(row["status"], "pass", key)
+            channel, = row["c_relative"]["channels"]
+            self.assertEqual(channel["basis"], "not_worse_than_pinned_c")
+            self.assertAlmostEqual(channel["native_snr_db"], 1.938, places=2)
+            self.assertAlmostEqual(channel["reference_snr_db"], 0.915, places=2)
+        # Every other absolute gate is unchanged: the same 1.9 dB fails there.
+        for key, row in rows.items():
+            if row["quality_gate"] != "c_relative":
+                self.assertEqual(row["status"], "waveform_snr_not_above_3db", key)
+                self.assertNotIn("c_relative", row)
+        FakeEncoder.gain = {"native": 0.2, "reference": 0.3}
+        rows = self.collect()
+        for key in ((0, 16000), (1002, 16000)):
+            self.assertEqual(rows[key]["status"],
+                             "waveform_snr_below_absolute_and_pinned_c", key)
+            self.assertEqual(rows[key]["c_relative"]["channels"][0]["basis"],
+                             "below_absolute_and_pinned_c")
+
+    def test_absolute_bar_still_passes_c_relative_cells(self):
+        FakeEncoder.gain = {"native": 0.6, "reference": 0.9}
+        rows = self.collect()
+        self.assertTrue(all(row["status"] == "pass" for row in rows.values()))
+        self.assertEqual(rows[(1002, 16000)]["c_relative"]["channels"][0]["basis"], "absolute")
+
+    def test_constructor_rejection_is_a_failure_not_a_substitution(self):
+        FakeEncoder.gain = {"native": 0.6, "reference": 0.9}
+        FakeEncoder.reject = "adaptive encoding requires 24/48 kHz, 10/20 ms"
+        rows = self.collect()
+        self.assertEqual(len(rows), 15)
+        for row in rows.values():
+            self.assertEqual(row["status"], "constructor_rejected")
+            self.assertFalse(row["constructed"])
+            self.assertIn("adaptive encoding requires", row["error"])
+        with patch.object(matrix, "Native", lambda unused: FakeEncoder("native")), \
+                patch.object(matrix, "Oracle", lambda unused: FakeEncoder("reference")), \
+                patch.object(matrix, "packet_mode", side_effect=lambda packet: packet[0]):
+            silence = matrix.silence_matrix("native", "reference")
+        self.assertEqual(len(silence), 36)
+        self.assertTrue(all(row["status"] == "constructor_rejected" for row in silence))
+
+    def test_low_rate_mode_follows_pinned_c_never_arbitrary(self):
+        FakeEncoder.gain = {"native": 0.6, "reference": 0.9}
+        FakeEncoder.modes = {"native": 1000, "reference": 1000}
+        rows = self.collect()
+        self.assertEqual(rows[(1002, 16000)]["status"], "pass")
+        self.assertEqual(rows[(1002, 16000)]["allowed_modes"], [1000, 1002])
+        # Outside the low-rate scope, an explicit mode must be honoured exactly.
+        self.assertEqual(rows[(1002, 64000)]["status"], "codec_failure")
+        FakeEncoder.modes = {"native": 1000, "reference": 1002}
+        rows = self.collect()
+        self.assertEqual(rows[(1002, 16000)]["status"], "codec_failure")
+        self.assertIn("differs from requested mode", rows[(1002, 16000)]["error"])
 
 
 class NativeTransportTests(unittest.TestCase):
@@ -149,6 +290,14 @@ class NativeTransportTests(unittest.TestCase):
                 with self.assertRaises((RuntimeError, ValueError)):
                     client.request("bad")
                 self.assert_stopped(client)
+
+    def test_adapter_error_reason_is_retained(self):
+        client = self.client(
+            "import sys; sys.stdin.readline(); sys.stderr.write('Error: Unsupported(\"why\")'); sys.stderr.flush()"
+        )
+        with self.assertRaisesRegex(RuntimeError, r'native stderr: Error: Unsupported\("why"\)'):
+            client.request("encode")
+        self.assert_stopped(client)
 
     def test_oversize_request_rejected_before_exchange(self):
         client = self.client(

@@ -8,11 +8,13 @@ CI comparison is delegated to its existing artifact verifier (no new platform po
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path, PureWindowsPath
 import re
 from types import SimpleNamespace
 
 import qualification_ci as ci
+import qualification_inputs as inputs
 import qualification_matrix as matrix
 import qualification_performance as performance
 import qualification_silk as silk
@@ -244,6 +246,7 @@ def verify_core_matrix(report):
             or stream.get("status") != "pass" or stream.get("replay_exact") is not True
             or not re.fullmatch(r"[0-9a-f]{64}", stream.get("sha256", ""))):
         raise ValueError("core longstream requires 3000 frames, burst loss and exact replay")
+    verify_core_media(report)
     fuzz = report.get("adversarial", {})
     counts = [fuzz.get(k) for k in ("accepted", "rejected", "crashes", "timeouts")]
     if (fuzz.get("cases") != 128 or fuzz.get("seed") != 2457
@@ -252,6 +255,71 @@ def verify_core_matrix(report):
             or fuzz.get("status") != "pass"
             or not re.fullmatch(r"[0-9a-f]{64}", fuzz.get("sha256", ""))):
         raise ValueError("core adversarial requires all 128 cases without crashes/timeouts")
+
+
+def _verify_public_cell(row, scoped):
+    """One requested cell ran as itself through the public constructor and passed."""
+    if (row.get("status") != "pass" or row.get("constructed") is not True
+            or row.get("interface") != "public_constructor"):
+        raise ValueError("core cell rejected at construction, substituted or failed")
+    reference_modes = row.get("reference_actual_modes")
+    if scoped != (reference_modes is not None):
+        raise ValueError("core low-rate cell missing pinned C mode observation")
+    allowed = matrix.allowed_modes(row.get("mode"), reference_modes)
+    if (row.get("allowed_modes") != allowed or not row.get("actual_modes")
+            or not set(row["actual_modes"]) <= set(allowed)):
+        raise ValueError("core cell emitted a mode outside the requested/pinned-C modes")
+
+
+def verify_core_media(report):
+    """Reconstruct every requested media/silence cell; recompute C-relative verdicts."""
+    manifest = json.loads(inputs.MANIFEST.read_text(encoding="utf-8"))["media"]
+    media = report.get("real_media", [])
+    if sorted(m.get("label", "") for m in media) != sorted(manifest):
+        raise ValueError("core real-media evidence missing or duplicated")
+    for entry in media:
+        expected = manifest[entry["label"]]
+        rate, channels = expected["rate"], expected["channels"]
+        if (entry.get("rate"), entry.get("channels")) != (rate, channels):
+            raise ValueError("core media layout changed")
+        rows = entry.get("metrics", [])
+        if sorted((r.get("mode"), r.get("bitrate")) for r in rows) != sorted(
+                matrix.media_cells(rate, channels)):
+            raise ValueError("core media cells missing, duplicated or substituted")
+        for row in rows:
+            scoped = inputs.c_relative_scope(row["mode"], row["bitrate"])
+            _verify_public_cell(row, scoped)
+            parity, snr = row.get("max_native_reference_error"), row.get("snr_db")
+            if (type(parity) is not int or not 0 <= parity <= 2
+                    or not isinstance(snr, (int, float)) or not math.isfinite(snr)):
+                raise ValueError("core media parity/SNR missing or above 2 LSB")
+            if not scoped:
+                if (row.get("quality_gate") != "absolute_snr_gt_3db" or "c_relative" in row
+                        or not snr > inputs.ABSOLUTE_SNR_DB):
+                    raise ValueError("core absolute media gate not met")
+                continue
+            gate = row.get("c_relative") or {}
+            channels_seen = gate.get("channels", [])
+            recomputed = inputs.c_relative_gate(
+                [c.get("native_snr_db") for c in channels_seen],
+                [c.get("reference_snr_db") for c in channels_seen])
+            if (row.get("quality_gate") != "c_relative" or len(channels_seen) != channels
+                    or gate.get("policy") != inputs.C_RELATIVE_POLICY
+                    or gate.get("threshold_db") != inputs.ABSOLUTE_SNR_DB
+                    or recomputed["channels"] != channels_seen
+                    or recomputed["passed"] is not True or gate.get("passed") is not True):
+                raise ValueError("core C-relative gate missing, inconsistent or failed")
+    silence = report.get("silence_matrix", [])
+    if sorted((r.get("rate"), r.get("channels"), r.get("mode"), r.get("bitrate"))
+              for r in silence) != sorted(matrix.silence_cells()):
+        raise ValueError("core silence cells missing, duplicated or substituted")
+    for row in silence:
+        _verify_public_cell(row, inputs.c_relative_scope(row["mode"], row["bitrate"]))
+        if (row.get("frames") != 12 or type(row.get("max_abs_sample")) is not int
+                or not 0 <= row["max_abs_sample"] <= 1
+                or type(row.get("max_native_reference_error")) is not int
+                or not 0 <= row["max_native_reference_error"] <= 2):
+            raise ValueError("core silence above 1 LSB or parity above 2 LSB")
 
 
 def verify_core_evidence(platform_root):

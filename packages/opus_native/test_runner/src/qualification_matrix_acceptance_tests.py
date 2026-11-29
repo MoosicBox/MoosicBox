@@ -70,8 +70,36 @@ class AcceptanceTests(unittest.TestCase):
                             status="pass", mismatched_samples=0, max_abs_error=0,
                             actual_modes=[mode], output_samples_per_channel=[int(rate*ms/1000)],
                             pcm_sha256="a"*64))
+        def cell(mode, bitrate, channels):
+            scoped = acceptance.inputs.c_relative_scope(mode, bitrate)
+            row = dict(mode=mode, bitrate=bitrate, status="pass", constructed=True,
+                       interface="public_constructor", actual_modes=[mode or 1000],
+                       allowed_modes=acceptance.matrix.allowed_modes(mode, [1000] if scoped else None))
+            if scoped:
+                row["reference_actual_modes"] = [1000]
+            return row
+
+        media = []
+        for label, rate, channels in (("speech", 8000, 1), ("music", 48000, 2)):
+            metrics = []
+            for mode, bitrate in acceptance.matrix.media_cells(rate, channels):
+                row = cell(mode, bitrate, channels)
+                row.update(max_native_reference_error=1, snr_db=12.5,
+                           quality_gate="absolute_snr_gt_3db")
+                if acceptance.inputs.c_relative_scope(mode, bitrate):
+                    row.update(snr_db=1.5, quality_gate="c_relative",
+                               c_relative=acceptance.inputs.c_relative_gate(
+                                   [1.5] * channels, [-1.0] * channels))
+                metrics.append(row)
+            media.append(dict(label=label, rate=rate, channels=channels, metrics=metrics))
+        silence = []
+        for rate, channels, mode, bitrate in acceptance.matrix.silence_cells():
+            row = cell(mode, bitrate, channels)
+            row.update(rate=rate, channels=channels, frames=12, max_abs_sample=1,
+                       max_native_reference_error=0)
+            silence.append(row)
         return dict(schema="moosicbox.opus.native-qualification.v1", runtime_source_sha256="source",
-            accepted=True, failures=0, decoder_matrix=rows,
+            accepted=True, failures=0, decoder_matrix=rows, real_media=media, silence_matrix=silence,
             long_stream=dict(frames=3000, duration_seconds=60, loss_frames=93,
                              status="pass", replay_exact=True, sha256="b"*64),
             adversarial=dict(cases=128, seed=2457, accepted=80, rejected=48, crashes=0,
@@ -95,6 +123,25 @@ class AcceptanceTests(unittest.TestCase):
                 lambda r: r["adversarial"].update(rejected=47),
                 lambda r: r["adversarial"].update(crashes=1, rejected=47),
                 lambda r: r.update(runtime_source_sha256="stale"),
+                # Libopus-compatible acceptance: a constructor rejection or a
+                # substituted legal stream can never stand in for the request.
+                lambda r: r["real_media"][0]["metrics"][0].update(
+                    status="constructor_rejected", constructed=False),
+                lambda r: r["real_media"][0]["metrics"][0].update(bitrate=40000),
+                lambda r: r["real_media"][0]["metrics"].pop(),
+                lambda r: r["silence_matrix"][0].update(mode=1002, bitrate=56000),
+                lambda r: r["silence_matrix"][0].update(constructed=False),
+                lambda r: r["silence_matrix"][0].update(max_abs_sample=2),
+                lambda r: r["real_media"].pop(),
+                # C-relative numbers are recomputed, not trusted.
+                lambda r: r["real_media"][0]["metrics"][0]["c_relative"]["channels"][0].update(
+                    reference_snr_db=2.0),
+                lambda r: r["real_media"][0]["metrics"][0].pop("c_relative"),
+                lambda r: r["real_media"][0]["metrics"][0].pop("reference_actual_modes"),
+                lambda r: r["real_media"][0]["metrics"][10].update(actual_modes=[1001]),
+                # Absolute gates outside the low-rate scope are unchanged.
+                lambda r: r["real_media"][0]["metrics"][1].update(snr_db=3.0),
+                lambda r: r["real_media"][1]["metrics"][0].update(max_native_reference_error=3),
             ):
                 changed = copy.deepcopy(report)
                 mutate(changed)
