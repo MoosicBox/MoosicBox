@@ -14,9 +14,9 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 - every byte and sample is tappable and measured;
 - ~6 legacy abstractions are deleted.
 
-**Current Status:** 🟡 **In Progress** - Phase 0 (0.1 and 0.2 complete)
+**Current Status:** 🟡 **In Progress** - Phase 0 complete (0.5 skipped: not needed); Phase 1 next
 
-**Completion Estimate:** ~2% complete
+**Completion Estimate:** ~4% complete
 
 ## Status Legend
 
@@ -236,7 +236,7 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 
 ---
 
-## Phase 0: Baseline, Fixtures, Benches, Feasibility Spikes 🔴 **NOT STARTED**
+## Phase 0: Baseline, Fixtures, Benches, Feasibility Spikes ✅ **COMPLETE**
 
 **Goal:** Measure today's behavior so that every later claim ("parity",
 "faster", "bounded") is provable, and de-risk the two biggest unknowns before
@@ -300,48 +300,50 @@ committing to the design.
 
 ### 0.3 Baseline benches
 
-- [ ] `criterion` benches in `packages/audio_decoder/benches/baseline.rs` 🟡 **IMPORTANT**
-    - [ ] Decode-only throughput per fixture format
-    - [ ] Transcode FLAC→{Opus, MP3, AAC} wall time and time-to-first-byte through `files::get_audio_bytes`
-    - [ ] Allocation count per decoded block (counting global allocator in the bench binary)
-- [ ] Record the numbers in `spec/audio-pipeline/baseline.md`
+- [x] `criterion` benches in `packages/audio_decoder/benches/baseline.rs` 🟡 **IMPORTANT**
+      Also `packages/files/benches/transcode.rs` (the transcode bench needs `moosicbox_files`, which `audio_decoder` cannot depend on)
+    - [x] Decode-only throughput per fixture format
+          `decode_only` plus three copy strategies and `legacy_full`, five fixtures, in-memory sources
+    - [x] Transcode FLAC→{Opus, MP3, AAC} wall time and time-to-first-byte through `files::get_audio_bytes`
+          `files/benches/transcode.rs`: `ttfb` ≈ `total` for every format (K1 quantified)
+    - [x] Allocation count per decoded block (counting global allocator in the bench binary)
+          Printed before the benches run: legacy copy = 2.00 allocations per packet; reuse strategies ≈ 0
+- [x] Record the numbers in `spec/audio-pipeline/baseline.md`
 
 #### 0.3 Verification Checklist
 
-- [ ] Run `cargo bench -p moosicbox_audio_decoder --no-run` (benches compile)
-- [ ] Baseline numbers committed with the machine description
-- [ ] Run `clippier machete check` (no unused dependencies)
+- [x] Run `cargo bench -p moosicbox_audio_decoder --no-run` (benches compile)
+      Both benches compile and run; `cargo clippy --all-targets --all-features -p moosicbox_audio_decoder -p moosicbox_files -- -D warnings` is clean
+- [x] Baseline numbers committed with the machine description
+      `spec/audio-pipeline/baseline.md`; the machine had load ≈ 19 during the run, recorded as a caveat (±10 % wall-clock noise, allocation counts exact)
+- [x] Run `clippier machete check` (no unused dependencies)
+      Workspace-wide analysis is incomplete by the tool's own report; per package (`--packages`): `moosicbox_audio_decoder`, `moosicbox_files`, `moosicbox_audio_output`, `moosicbox_stream_utils`, `switchy_async` all report 0 unused
 
-### 0.4 Feasibility spikes (throwaway code, findings recorded here)
+### 0.4 Feasibility spikes (findings recorded here)
 
-- [ ] **Spike A – mixed simulator**: a `switchy_thread` simulated thread doing blocking `Condvar` waits, interoperating with a `switchy_async` simulated task through an `AtomicWaker`-style queue under one `simvar` run, deterministic across 100 seeds 🔴 **CRITICAL**
+- [x] **Spike A – mixed simulator**: a `switchy_thread` simulated thread doing blocking `Condvar` waits, interoperating with a `switchy_async` simulated task through an `AtomicWaker`-style queue under one `simvar` run, deterministic across 100 seeds 🔴 **CRITICAL**
+      **PASS.** `packages/switchy/async/tests/blocking_async_queue.rs` (feature `thread-simulator`): a capacity-4 queue with a `switchy_thread` `Mutex`/`Condvar` blocking end on a dedicated `thread::spawn` thread and a stored-`Waker` async end, 200 items with clock sleeps and close, in both directions
+      Seeds 0..100 each: every item arrives in order, each seed replays to the same trace hash, and trace hashes differ across seeds (real interleaving). Also passes with `SIMULATOR_ASYNC_WORKERS=4` and `=swarm`
+      `switchy_async`'s existing `thread-simulator` feature already integrates the two schedulers (an idle executor blocks on the run's scheduler; wakers notify it), so the pipeline can use dedicated simulated threads for segments
     - If this fails, Phase 0.5 (fix `switchy`) is required before Phase 3 starts (D13). There is no design fallback.
-- [ ] **Spike B – symphonia 0.6 zero-copy**: confirm the cheapest copy from `GenericAudioBufferRef` into a planar f32 pooled buffer for each sample format, and measure it 🟡 **IMPORTANT**
+- [x] **Spike B – symphonia 0.6 zero-copy**: confirm the cheapest copy from `GenericAudioBufferRef` into a planar f32 pooled buffer for each sample format, and measure it 🟡 **IMPORTANT**
+      **Chosen: `GenericAudioBufferRef::copy_to_slice_planar` into a reused contiguous `Vec<f32>` split with `chunks_exact_mut` into a stack array of plane slices.** It converts any sample format in one call, allocates nothing in steady state (0.01–0.03 allocations per packet vs 2.00 for the legacy copy), and its time is within noise of decode-only on s16, s24, MP3, and AAC (see `baseline.md`)
 
 #### 0.4 Verification Checklist
 
-- [ ] Findings (pass/fail, numbers) written under each spike checkbox
-- [ ] Spike code deleted or moved into Phase 2/3 tests (Spike A's test moves into `switchy` as a permanent regression test)
+- [x] Findings (pass/fail, numbers) written under each spike checkbox
+- [x] Spike code deleted or moved into Phase 2/3 tests (Spike A's test moves into `switchy` as a permanent regression test)
+      Spike A lives permanently in `packages/switchy/async/tests/blocking_async_queue.rs`; Spike B lives in the Phase 0.3 decode bench
 
 ---
 
-## Phase 0.5: Switchy Simulator Interop (conditional on Spike A failing) 🔴 **NOT STARTED**
+## Phase 0.5: Switchy Simulator Interop (conditional on Spike A failing) ✅ **SKIPPED — NOT NEEDED**
 
 **Goal:** Simulated `switchy_thread` threads and simulated `switchy_async` tasks
 share one deterministic scheduler and clock inside a `simvar` run. Skip this
 phase, with proof, if Spike A passes.
 
-- [ ] Root-cause write-up of the Spike A nondeterminism (which switch points are invisible to which scheduler) 🔴
-- [ ] Fix in `switchy_thread` / `switchy_async`. Likely candidates: waking a simulated task from a simulated thread must be a scheduler switch point, and `spawn_blocking` must run on a simulated thread 🔴
-- [ ] Permanent regression tests in `switchy` (the Spike A scenario plus: thread→task wake, task→thread wake via Condvar, timed waits on both sides advancing one clock) 🔴
-
-#### Phase 0.5 Verification Checklist
-
-- [ ] Spike A scenario deterministic across 1000 seeds (same trace hash per seed)
-- [ ] Run `cargo test -p switchy_thread -p switchy_async --all-features`
-- [ ] Run `cargo clippy --all-targets -p switchy_thread -p switchy_async --all-features -- -D warnings`
-- [ ] Run `cargo fmt` (format code)
-- [ ] Run `clippier machete check` (no unused dependencies)
+**Proof of skip:** Spike A passed (see 0.4): 100 seeds × 2 directions, all deterministic, also under multi-worker executors. The interop this phase would have built already exists as `switchy_async`'s `thread-simulator` feature.
 
 ---
 
