@@ -1,0 +1,861 @@
+# Unified Audio Pipeline - Execution Plan
+
+## Executive Summary
+
+Replace every ad-hoc audio decode, transform, encode, and output path in
+MoosicBox with one segmented, typed, observable, async-controlled pipeline
+architecture (`moosicbox_audio_pipeline`). The work then migrates the server
+(`files`, `tunnel_sender`, `music_api`, `aconverter`) and the player
+(`player`, `audio_output`) onto it. The outcomes:
+
+- server transcodes stream immediately with bounded memory;
+- seek, pause, and resume no longer rebuild the pipeline;
+- playback is gapless;
+- every byte and sample is tappable and measured;
+- ~6 legacy abstractions are deleted.
+
+**Current Status:** 🟡 **In Progress** - Phase 0 (0.1 and 0.2 complete)
+
+**Completion Estimate:** ~2% complete
+
+## Status Legend
+
+- 🔴 **Critical** - Blocks core functionality
+- 🟡 **Important** - Affects user experience or API design
+- 🟢 **Minor** - Nice-to-have or polish items
+- ✅ **Complete** - Fully implemented and validated
+- 🟡 **In Progress** - Currently being worked on
+- ❌ **Blocked** - Waiting on dependencies or design decisions
+
+## Design Decisions (RESOLVED)
+
+### D1. One core crate plus `_models`, existing crates become node providers ✅
+
+- **Decision**: New `moosicbox_audio_pipeline` (runtime + built-in DSP) and
+  `moosicbox_audio_pipeline_models` (serializable vocabulary). The crates
+  `audio_decoder`, `audio_encoder`, `audio_output`, and `stream_utils` keep
+  their names but are rewritten to provide nodes.
+- **Rationale**: Keeps codec and device dependencies out of the core, and keeps
+  the `_models` leaf importable by API and UI crates without pulling DSP.
+  Reusing crate names keeps downstream `Cargo.toml` churn low.
+- **Alternatives Considered**:
+    - One mega-crate: rejected because it drags cpal, fdk-aac, and libopus into
+      server-only builds.
+    - A crate per node: rejected as excessive.
+
+### D2. Sync DSP inside segments, async at boundaries ✅
+
+- **Decision**: `Processor`/`Source`/`Sink` are synchronous. Segments run on
+  `Thread`, `Blocking`, `Async`, or `Inline` executors. Only IO sources are
+  `AsyncSource`.
+- **Rationale**: Codecs are CPU-bound and symphonia requires `Read + Seek`.
+  Making every node async would add a poll state machine per codec with no
+  benefit and would tempt blocking on async workers. Control, taps, and byte
+  bodies are async, which is where async matters.
+- **Alternatives Considered**:
+    - Fully async `Stream` combinators: rejected because they force
+      `spawn_blocking` per packet or hide blocking calls.
+    - Fully sync with threads everywhere: rejected because HTTP bodies and
+      control want async.
+
+### D3. Linear segments + `Tee`/`Mix`, not a general DAG scheduler ✅
+
+- **Rationale**: Every MoosicBox use case is a chain with optional fan-out
+  (multi-output, tap-to-file, shared transcode) or fan-in (crossfade). A general
+  scheduler costs complexity and latency for no current need.
+
+### D4. f32 planar is the only PCM processing format ✅
+
+- **Rationale**: Exact for ≤24-bit sources, symphonia-native, and what rubato
+  and the encoders consume. One format means no generic explosion. Conversion to
+  device or encoder integer formats happens at the sink or encoder edge.
+- **Alternatives Considered**: A generic `AudioBlock<S>`, rejected because the
+  generics leak into every node and API while adding nothing measurable.
+
+### D5. Own `AudioBlock`, not symphonia `AudioBuffer`, on edges ✅
+
+- **Rationale**: It carries `pts`/`epoch`/`track` metadata and is pooled.
+  symphonia 0.6 decoders return borrowed buffer refs that must be copied out
+  anyway, and the type decouples the pipeline from symphonia (`opus_native`,
+  future decoders).
+
+### D6. In-band events + epochs for seek, flush, format change, gapless ✅
+
+- **Rationale**: This is the only way to get sample-accurate ordering of control
+  effects relative to data across thread boundaries, and it makes seek an O(queue
+  flush) operation.
+
+### D7. Dynamic dispatch per block ✅
+
+- **Rationale**: It enables runtime insert and remove, uniform taps, and simple
+  composition. The cost is one virtual call per ~1–4k frames, which is
+  unmeasurable next to codecs. Verified by the Phase 0 versus Phase 11 benches.
+
+### D8. Fast seeking on every transcode, through three tiers of addressing ✅
+
+- **Decision**: Every transcode chooses the best tier it can honestly support
+  (architecture §12.1.1). The client never needs to know which tier it got:
+    1. **Time seek, always available**: `?seek=<secs>`, or the DLNA
+       `TimeSeekRange.dlna.org: npt=<start>-[<end>]` request header, starts a
+       pipeline whose source is already seeked. Time to first byte is roughly
+       one decode block. The MoosicBox player always uses the query parameter.
+       UPnP/DLNA renderers use the header when the server advertises it
+       (`DLNA.ORG_OP` time-seek flag) and the renderer supports it.
+    2. **Exact byte ranges for range-addressable profiles**: these profiles have
+       a deterministic byte↔frame mapping. They are PCM/WAV, MP3 CBR with the bit
+       reservoir disabled, and Opus hard-CBR with a fixed packets-per-page Ogg
+       layout. The server sends the true `Content-Length` and maps any
+       `Range` → frame → time. It then re-encodes from that frame, pre-rolling the
+       encoder and discarding the overlap so the bytes are identical to a
+       full encode. Used whenever the requested format already is one of these
+       profiles, and for renderers explicitly flagged as needing byte ranges
+       (D15).
+    3. **Progressive shared cache for VBR/FLAC/AAC**: one shared transcode run per
+       (track, format, params) is teed into a progressive cache (memory with disk
+       spill). Ranges inside the already-produced region are served immediately.
+       A range beyond it waits for the producer when within the configured
+       look-ahead, and otherwise starts a time-seeked sub-run. Once the run
+       completes, the exact length is known and all later requests are plain
+       passthrough with exact ranges.
+- **Rationale**: Fast seeking is the priority. Time seek gives the MoosicBox
+  player the lowest seek latency possible. Range-addressable profiles give strict
+  HTTP clients honest ranges without pre-transcoding, and the progressive cache
+  makes VBR formats converge to exact ranges after first use. Today's behavior
+  (fake `Content-Range` from an estimate, ignored `start`/`end`) is strictly worse
+  than every tier.
+- **Alternatives Considered**:
+    - Estimated length with padding: rejected as dishonest HTTP that breaks
+      clients that validate.
+    - Pre-transcoding everything: rejected as too costly.
+    - Chunked-only transcodes: rejected because strict renderers can't seek.
+
+### D9. Size estimation replaces size-by-full-transcode ✅
+
+- **Decision**: `SizeEstimate { bytes, exact }`. It is exact for
+  range-addressable profiles (computed from the frame count) and derived from
+  codec params × duration otherwise. Exact sizes are recorded opportunistically
+  through a `ByteCounter` tap when a shared run completes.
+
+### D10. Everything through `switchy_*` ✅
+
+- **Rationale**: Full-pipeline DST under `simvar`. The cpal callback is the
+  only exception and is isolated behind `RtRing` + `SinkClock`.
+
+### D11. Big-bang API swap is forbidden; migrate behind parity tests ✅
+
+- **Rationale**: Each consumer migrates in its own phase, and the old API stays
+  until its last caller is gone. This keeps every phase shippable.
+
+### D12. Playback quality is a first-class pipeline feature for any source ✅
+
+- **Decision**: Playing at a chosen quality is supported for every source, local
+  or remote. An example is hearing a local lossless file as Opus 96k. For a
+  local file it is built in-process as `Decode → Encode → Decode` in one segment,
+  with the encoder's packets fed directly to the decoder (no muxing, no byte
+  serialization, no extra thread). It stays seekable because the seek goes to the
+  original source. For a remote source the player requests the format from the
+  server, or does the same in-process conversion, whichever the caller picks.
+- **Rationale**: This keeps today's capability (`player/src/lib.rs:1626-1778`)
+  while removing its costs: the extra thread, unbounded channel, 1 s recv
+  timeout, and lack of seeking.
+
+### D13. Switchy simulator interop is a prerequisite, not a fallback ✅
+
+- **Decision**: If Spike A shows that `switchy_thread` and `switchy_async`
+  simulations do not interoperate deterministically, `switchy` is fixed first
+  (a new Phase 0.5) before Phase 3 starts. The pipeline design is not weakened to
+  work around it.
+
+### D14. Routing features are core scope, not an appendix ✅
+
+- **Decision**: Live graph editing, `Tee`/`Mix`, shared transcodes, multi-output
+  zones, and crossfade ship in the phases that build their subsystems
+  (Phases 4, 7, 9), not in a trailing optional phase.
+
+### D15. UPnP/DLNA renderers always get the requested format ✅
+
+- **Decision**: The server never substitutes a different codec for a renderer by
+  default. For transcodes the server:
+    1. advertises DLNA time seek in protocolInfo (`DLNA.ORG_OP=10` for
+       transcodes: time seek yes, byte seek no; `DLNA.ORG_OP=11` when the
+       response is also byte-addressable, i.e. passthrough, a Tier 2 profile, or
+       a completed Tier 3 run);
+    2. serves `TimeSeekRange.dlna.org` requests through Tier 1, answering with a
+       `TimeSeekRange.dlna.org: npt=<start>-<end>/<duration>` response header;
+    3. falls back to Tier 3 (shared progressive run) for renderers that only do
+       byte ranges.
+- **Opt-in substitution**: a per-renderer quirk setting `needs_byte_ranges`,
+  stored with the UPnP device and keyed by UDN, opts that renderer into Tier 2.
+  The server then sends the nearest range-addressable profile for the requested
+  quality: MP3 CBR 320 for lossy requests, WAV for lossless requests from a
+  non-FLAC source. The substitution is reported in `describe()`, in
+  `X-MoosicBox-Transcode-Tier`, and in the playback state shown by the app.
+  It is never silent.
+- **DIDL accuracy**: the DIDL-Lite `res` protocolInfo MIME type and DLNA profile
+  always describe the bytes actually served. This replaces the hardcoded `flac`
+  (K22). Duration is always sent. Size is sent whenever it is exact, which
+  replaces the `UPNP_SEND_SIZE` env flag and its `unwrap()`s.
+- **Rationale**: This keeps the user's format choice and gives the fastest seek
+  path (Tier 1) to every renderer that supports DLNA time seek. Byte-range-only
+  renderers still play everything; they are limited only on the first play of a
+  VBR transcode, and only until the shared run completes.
+- **Alternatives Considered**: A default Tier 2 substitution for every renderer,
+  rejected because it overrides the user's format, costs quality per bit (CBR,
+  no bit reservoir), and costs bandwidth for lossless (WAV) to benefit only
+  renderers that lack time seek.
+
+## Known Defects Fixed by This Work (each needs a regression test)
+
+| ID  | Defect | Location | Fixed in |
+| --- | --- | --- | --- |
+| K1  | Transcode response waits for full encode; unbounded memory | `files/src/files/track.rs:784-817`, `stream_utils::ByteWriter` | Phase 7 |
+| K2  | `start`/`end` ignored on transcode, fake `Content-Range` from estimate | `files/src/files/track.rs`, `api.rs` | Phase 7 |
+| K3  | HTTP Range inclusive/exclusive off-by-one; suffix ranges misparsed | `files/src/range.rs`, `track.rs:276` | Phase 7 |
+| K4  | Size estimation runs a full transcode; FLAC unsupported; blocking `std::fs` in async | `library/music_api/src/lib.rs:669-735` | Phase 7 |
+| K5  | FLAC encoder emits a complete `fLaC` stream per batch | `audio_output/src/encoder/flac.rs:125-146` | Phase 6 |
+| K6  | AAC/MP3/FLAC encoders hardcode 44.1 kHz stereo; reject non-stereo | `audio_output/src/encoder/*` | Phase 6 |
+| K7  | Encoders `unwrap`/`expect`/panic on encode failure | `audio_output/src/encoder/*` | Phase 6 |
+| K8  | `RemoteByteStream` `SeekFrom::End` wrong sign + unwrap; hangs forever on mid-stream error | `stream_utils/src/remote_bytestream.rs:250-253` | Phase 5 |
+| K9  | `TrackBytesMediaSource::seek` panics; stream errors don't terminate the read loop | `files/src/files/track_bytes_media_source.rs` | Phase 5 |
+| K10 | `ByteStreamSource` forward seek past the buffer is wrong; `End` seek panics without a size | `audio_decoder/src/media_sources/bytestream_source.rs:220-251` | Phase 5 |
+| K11 | EOF detected by string compare; magic `i32` return codes | `audio_decoder/src/lib.rs:997` | Phase 5 |
+| K12 | `unsync` decode: no cancellation, unbounded channel, divergent `ResetRequired` policy | `audio_decoder/src/unsync.rs` | Phase 5 |
+| K13 | Mono input rejected by `AudioOutput`; output capped at 2 channels | `audio_output/src/lib.rs:133`, `cpal.rs` | Phase 4 / 8 |
+| K14 | Progress wrong after seek when the device rate ≠ source rate | `player/src/local.rs:631`, `audio_output/src/cpal.rs:283` | Phase 8 / 9 |
+| K15 | Locks, logging, user closure on the CPAL realtime thread | `audio_output/src/cpal.rs:343-435`, `player/src/local.rs:717` | Phase 8 |
+| K16 | Pause/seek/resume tear down the whole chain; 10 s pre-buffer; `Seek`/`Flush` stubs | `player/src/local.rs`, `audio_output/src/cpal.rs:835` | Phase 9 |
+| K17 | No gapless; next track waits for a full drain | `player/src/lib.rs:861` | Phase 9 |
+| K18 | Local quality playback runs an extra thread, an unbounded channel, and byte re-muxing, and is non-seekable | `player/src/lib.rs:1657`, `signal_chain.rs` | Phase 9 |
+| K19 | Silence endpoint errors lost | `files/src/files/track.rs:362` | Phase 7 |
+| K20 | `visualize` uses `capacity()` not `frames()`; divide by zero when `dyn_range == 0` | `files/src/files/track.rs:1189` | Phase 4 / 7 |
+| K21 | Tunnel: FLAC panics, remote always transcodes, ranges slice from 0, `todo!()` with base64+range | `tunnel_sender/src/sender.rs` | Phase 7 |
+| K22 | UPnP implements `AudioWrite` with `unimplemented!()`; DIDL hardcodes `flac` | `upnp/src/player.rs` | Phase 9 |
+| K23 | Stall errors silently dropped via `filter_map(Result::ok)` | `files/src/api.rs:454`, `track_pool.rs` | Phase 7 |
+| K24 | Gapless AAC in MP4 is not trimmed (90112 frames for a 88200-frame source; ffmpeg trims it correctly) | `audio_decoder/src/lib.rs` (found by Phase 0.2 characterization) | Phase 5 |
+| K25 | HTTP Opus transcode never sets the Ogg end-of-stream flag on its last page; `moosicbox_opus` then rejects the stream ("stream ended before EOS") although the audio is complete | `files/src/files/track.rs` transcode path + `audio_output::encoder::opus` (found by Phase 0.2 characterization) | Phase 6 / 7 |
+
+---
+
+## Phase 0: Baseline, Fixtures, Benches, Feasibility Spikes 🔴 **NOT STARTED**
+
+**Goal:** Measure today's behavior so that every later claim ("parity",
+"faster", "bounded") is provable, and de-risk the two biggest unknowns before
+committing to the design.
+
+### 0.1 Test fixtures
+
+- [x] Add a small fixture set (generated, license-free, < 2 MiB total) 🔴 **CRITICAL**
+      13 files, 1.5 MiB total, in `packages/audio_pipeline/test_fixtures/`
+    - [x] Sine and chirp: FLAC 16/44.1 stereo, FLAC 24/96 stereo, FLAC 16/48 mono, MP3 CBR 320, MP3 VBR, AAC-LC (M4A + ADTS), Ogg Opus, WAV 5.1, WAV 16/44.1 chirp
+          Durations reduced from 3 s to 2 s (hi-res 1 s, 5.1 0.5 s) to stay under 2 MiB; stereo fixtures use different frequencies per channel so channel swaps are detectable
+    - [x] Two gapless pairs (A ends mid-waveform, B continues) at the same rate and at different rates
+          `gapless_same_a_44100.flac` + `gapless_same_b_44100.flac`; rate change = `gapless_same_a_44100.flac` + `gapless_rate_b_48000.flac` (a separate rate-pair A was byte-identical, so it was dropped)
+    - [x] Generator script committed next to the fixtures so they are reproducible
+          `packages/audio_pipeline/test_fixtures/generate.py` (ffmpeg 9.0.2, `+bitexact`, metadata stripped)
+    - [x] Location: `packages/audio_pipeline/test_fixtures/` (shared through a `dev-dependency` helper crate or path constants)
+          Referenced by path relative to `CARGO_MANIFEST_DIR`
+
+#### 0.1 Verification Checklist
+
+- [x] Fixtures decode with the current `audio_decoder::decode_file_path_str`
+      All 13 decode via `decode_file_path_str_with_options` in `packages/audio_decoder/tests/characterization.rs` (Opus with `--all-features`)
+- [x] Generator is deterministic (hash of each fixture recorded in a README)
+      Two consecutive runs produced identical SHA-256 tables; recorded in `test_fixtures/README.md`
+- [x] Run `cargo fmt` (format code)
+      Ran; unrelated pre-existing format drift it produced in `packages/scan` and `packages/switchy/*` was reverted to keep the change scoped
+
+### 0.2 Characterization tests (current behavior)
+
+- [x] Record PCM hashes and frame counts for every fixture through the current decode path 🔴 **CRITICAL**
+      `packages/audio_decoder/tests/characterization.rs` + `characterization.golden`: 39 cases (13 fixtures × gapless on/off + seek 0.5 s), FNV-1a over interleaved f32 bits; `UPDATE_GOLDEN=1` regenerates
+      Findings: frame-accurate seek works (e.g. 88200 → 66150 frames); MP3 gapless trims correctly; AAC gapless does not (new K24); seeking the 0.5 s 5.1 WAV to 0.5 s yields no frames (seek to end, expected)
+- [x] Record current transcode outputs (format, decodability, duration within tolerance) for each enabled encoder
+      `packages/files/tests/transcode_characterization.rs` + `.golden`: WAV 2.0 s → AAC/FLAC/MP3/Opus through `get_audio_bytes`
+      Findings: FLAC output has 77 `fLaC` markers and fails to decode after 59016 of 88200 frames (K5 confirmed on the HTTP path); Opus output is rejected by our decoder for a missing EOS flag although ffmpeg decodes exactly 2.0 s (new K25); AAC/MP3 carry no gapless metadata (91136 / 91008 frames)
+      `TRANSCODE_DUMP_DIR=<dir>` writes the raw outputs for inspection
+- [x] Write a failing test (marked `#[ignore = "K#"]`) for each Known Defect that can be reproduced in-process: K1, K2, K3, K5, K6, K8, K9, K10, K13, K14, K20
+    - [x] K1 `files/tests/known_defects.rs::k1_transcode_streams_before_source_ends`: FIFO source delivers 1 s then stalls; times out after 10 s (unix only)
+    - [x] K2 `files/tests/known_defects.rs::k2_transcode_does_not_ignore_byte_range`: returns the whole encode for `100..200`
+    - [x] K3 `files/tests/known_defects.rs::k3_inclusive_range_end_returns_all_requested_bytes`, `k3_suffix_range_returns_last_bytes`
+    - [x] K5 `audio_output/tests/known_defects.rs::k5_flac_multi_batch_encode_is_a_single_stream`
+    - [x] K6 `audio_output/tests/known_defects.rs::k6_encoders_accept_mono_input`, `k6_encoders_keep_supported_input_rate`
+    - [x] K8 `stream_utils/src/remote_bytestream.rs::tests::k8_seek_from_end_negative_offset_lands_before_end`, `k8_mid_stream_http_error_fails_read_instead_of_hanging` (hangs; bounded by a 5 s watchdog)
+    - [x] K9 `files/src/files/track_bytes_media_source.rs::tests::k9_seek_returns_error_instead_of_panicking`
+    - [x] K10 `audio_decoder/src/media_sources/bytestream_source.rs::tests::k10_forward_seek_past_buffer_reads_target_bytes`, `k10_seek_from_end_negative_offset_lands_before_end`, `k10_seek_from_end_without_size_is_an_error`
+    - [x] K13 `audio_output/tests/known_defects.rs::k13_stereo_output_accepts_mono_input`
+    - [ ] K14 not reproducible in-process (needs a device clock); covered by the Phase 8 `ClockedSink` test instead
+    - [x] K20 `files/tests/known_defects.rs::k20_visualize_uses_frame_count_not_capacity`
+    - [x] K24 `audio_decoder/tests/characterization.rs::k24_gapless_aac_m4a_is_trimmed_to_source_length`
+    - [ ] K25 covered by the transcode characterization golden line for now; a dedicated test lands with the Phase 6 Opus muxer
+
+#### 0.2 Verification Checklist
+
+- [x] Run `cargo test -p moosicbox_audio_decoder` (characterization tests pass)
+      Passes with default features and with `--all-features`; deterministic across repeated runs
+- [x] Ignored tests compile and fail when run with `--ignored` (proof listed under each)
+      All 16 ignored tests fail at their assertions (none by compile error); K1 and K8 fail by watchdog timeout as intended
+- [x] Run `cargo clippy --all-targets -p moosicbox_audio_decoder -- -D warnings` (zero warnings)
+      Ran with `--all-features` for `moosicbox_audio_decoder`, `moosicbox_stream_utils`, `moosicbox_files`, `moosicbox_audio_output`: zero warnings
+- [x] Run `cargo fmt` (format code)
+
+### 0.3 Baseline benches
+
+- [ ] `criterion` benches in `packages/audio_decoder/benches/baseline.rs` 🟡 **IMPORTANT**
+    - [ ] Decode-only throughput per fixture format
+    - [ ] Transcode FLAC→{Opus, MP3, AAC} wall time and time-to-first-byte through `files::get_audio_bytes`
+    - [ ] Allocation count per decoded block (counting global allocator in the bench binary)
+- [ ] Record the numbers in `spec/audio-pipeline/baseline.md`
+
+#### 0.3 Verification Checklist
+
+- [ ] Run `cargo bench -p moosicbox_audio_decoder --no-run` (benches compile)
+- [ ] Baseline numbers committed with the machine description
+- [ ] Run `clippier machete check` (no unused dependencies)
+
+### 0.4 Feasibility spikes (throwaway code, findings recorded here)
+
+- [ ] **Spike A – mixed simulator**: a `switchy_thread` simulated thread doing blocking `Condvar` waits, interoperating with a `switchy_async` simulated task through an `AtomicWaker`-style queue under one `simvar` run, deterministic across 100 seeds 🔴 **CRITICAL**
+    - If this fails, Phase 0.5 (fix `switchy`) is required before Phase 3 starts (D13). There is no design fallback.
+- [ ] **Spike B – symphonia 0.6 zero-copy**: confirm the cheapest copy from `GenericAudioBufferRef` into a planar f32 pooled buffer for each sample format, and measure it 🟡 **IMPORTANT**
+
+#### 0.4 Verification Checklist
+
+- [ ] Findings (pass/fail, numbers) written under each spike checkbox
+- [ ] Spike code deleted or moved into Phase 2/3 tests (Spike A's test moves into `switchy` as a permanent regression test)
+
+---
+
+## Phase 0.5: Switchy Simulator Interop (conditional on Spike A failing) 🔴 **NOT STARTED**
+
+**Goal:** Simulated `switchy_thread` threads and simulated `switchy_async` tasks
+share one deterministic scheduler and clock inside a `simvar` run. Skip this
+phase, with proof, if Spike A passes.
+
+- [ ] Root-cause write-up of the Spike A nondeterminism (which switch points are invisible to which scheduler) 🔴
+- [ ] Fix in `switchy_thread` / `switchy_async`. Likely candidates: waking a simulated task from a simulated thread must be a scheduler switch point, and `spawn_blocking` must run on a simulated thread 🔴
+- [ ] Permanent regression tests in `switchy` (the Spike A scenario plus: thread→task wake, task→thread wake via Condvar, timed waits on both sides advancing one clock) 🔴
+
+#### Phase 0.5 Verification Checklist
+
+- [ ] Spike A scenario deterministic across 1000 seeds (same trace hash per seed)
+- [ ] Run `cargo test -p switchy_thread -p switchy_async --all-features`
+- [ ] Run `cargo clippy --all-targets -p switchy_thread -p switchy_async --all-features -- -D warnings`
+- [ ] Run `cargo fmt` (format code)
+- [ ] Run `clippier machete check` (no unused dependencies)
+
+---
+
+## Phase 1: `moosicbox_audio_pipeline_models` 🔴 **NOT STARTED**
+
+**Goal:** The serializable vocabulary shared by every crate and API.
+
+### 1.1 Package creation
+
+- [ ] Create `packages/audio_pipeline/models/` with `Cargo.toml` (`name = "moosicbox_audio_pipeline_models"`, `fail-on-warnings`, optional `serde`), README, and `lib.rs` with the standard clippy header 🔴 **CRITICAL**
+- [ ] Add to workspace `members` and `[workspace.dependencies]`
+
+### 1.2 Types (architecture §5.1)
+
+- [ ] `StreamSpec`, `ChannelLayout` (with `count()`, `from_count()`), `SampleFormat` (with `bits()`, `is_float()`) 🔴 **CRITICAL**
+- [ ] `Codec`, `Container`, `OutputFormat`, `EncoderParams` (bitrate/quality/compression level, `BTreeMap<String, String>` extras) 🔴
+- [ ] `MediaPos` (with `as_duration`, `as_secs_f64`, `rescale(rate)`, rounding-documented), `Epoch`, `TrackTag`, `NodeId`, `QueueId`, `EdgeId`, `PortKind` 🔴
+- [ ] `NodeStats`, `QueueStats`, `SinkClockStats`, `NodeSnapshot`, `PipelineSnapshot`, `PipelineDescription`, `NodeDescriptor` 🟡
+- [ ] `PipelineEvent` (`SCREAMING_SNAKE_CASE` serde tags) 🟡
+- [ ] `SizeEstimate { bytes: u64, exact: bool }` 🟡
+- [ ] Unify Opus backend: one `OpusBackend` used by decoder and encoder options (it lives in `moosicbox_opus` or here, whichever keeps `_models` a leaf; record the choice) 🟢
+
+### 1.3 Tests
+
+- [ ] `MediaPos` arithmetic and rescale round-trip properties (no drift over 10⁹ frames)
+- [ ] Serde round-trip for all serializable types
+- [ ] `ChannelLayout` count mapping is exhaustive
+
+#### Phase 1 Verification Checklist
+
+- [ ] Run `cargo build -p moosicbox_audio_pipeline_models` and `--no-default-features`
+- [ ] Run `cargo test -p moosicbox_audio_pipeline_models`
+- [ ] Run `cargo clippy --all-targets -p moosicbox_audio_pipeline_models -- -D warnings`
+- [ ] Run `cargo fmt` (format code)
+- [ ] Run `clippier machete check` (no unused dependencies)
+- [ ] Run `cargo tree -p moosicbox_audio_pipeline_models --no-default-features` (no codec/runtime deps)
+
+---
+
+## Phase 2: Core Single-Segment Runtime 🔴 **NOT STARTED**
+
+**Goal:** `AudioBlock`, pools, `Item`/events, node traits, and a synchronous
+single-segment runner with stats and inline taps. No threads yet.
+
+### 2.1 Package creation
+
+- [ ] Create `packages/audio_pipeline/` → `moosicbox_audio_pipeline` (features: `resample`, `spectrum`, `loudness`, `simulator`, `serde` default, `fail-on-warnings`) 🔴
+
+### 2.2 Buffers
+
+- [ ] `PooledPlanes<f32>` + `BlockPool` (lock-free free-list; capacity grows to the high-water mark, never shrinks below the configured floor) 🔴
+- [ ] `AudioBlock` API (architecture §5.2), `SharedBlock` (`Arc`, freezes, returns to pool on last drop) 🔴
+- [ ] `write_interleaved::<S>` for i16/i24-in-i32/i32/f32 with clipping, dithering hook (none by default) 🟡
+- [ ] `EncodedPacket`, `ByteChunk` 🔴
+
+### 2.3 Items, events, errors
+
+- [ ] `Item<T>`, `StreamEvent`, `Format` (Pcm(StreamSpec) | Packets(codec params) | Bytes(container, mime)) 🔴
+- [ ] `PipelineError`, `ErrorKind`, `NodeError`, `NegotiateError`, `ErrorPolicy` (architecture §11) 🔴
+
+### 2.4 Node traits and emitter
+
+- [ ] `Processor`, `Source`, `AsyncSource`, `Sink` exactly as architecture §6 (object safe; doc examples) 🔴
+- [ ] `Emitter` with inline taps; `Input<'_>` enum over the three port kinds 🔴
+- [ ] `ParamSpec`, `ParamHandle` (atomic f32 target + per-block linear ramp helper `ParamSmoother`) 🟡
+
+### 2.5 Segment runner (inline, single-threaded)
+
+- [ ] `ChainBuilder` → `Segment` (source + processors + sink); port-kind check at build 🔴
+- [ ] Negotiation pass on `Start`/`FormatChanged` (no auto-insert yet; mismatch is an error) 🔴
+- [ ] Per-node `NodeStats` collection (`busy_ns` via `switchy_time` instant) 🔴
+- [ ] `catch_unwind` per segment step → `ErrorKind::Internal` attributed to the node 🟡
+- [ ] `run_to_end(segment) -> Result<RunSummary, PipelineError>` (sync) 🔴
+
+### 2.6 Built-in minimal nodes
+
+- [ ] `MemorySource` (Pcm and Bytes), `ToneSource`, `Silence`, `NullSink`, `CaptureSink`, `Hasher`, `ByteCounter` 🔴
+- [ ] `Gain` with `ParamHandle` ramping 🟡
+
+### 2.7 Tests
+
+- [ ] Event ordering preserved through N processors
+- [ ] Negotiation errors name the node
+- [ ] Panicking node → `Internal` error with the node id, pipeline ends cleanly
+- [ ] Inline tap sees every item; with no tap attached, the tap path is skipped (verified by counter)
+- [ ] Pool: zero allocations after warm-up (counting allocator test)
+- [ ] `Gain` ramp is continuous across block boundaries (no step > ramp slope)
+
+#### Phase 2 Verification Checklist
+
+- [ ] Run `cargo build -p moosicbox_audio_pipeline` (default and `--no-default-features`)
+- [ ] Run `cargo test -p moosicbox_audio_pipeline`
+- [ ] Run `cargo clippy --all-targets -p moosicbox_audio_pipeline -- -D warnings`
+- [ ] Run `cargo fmt` (format code)
+- [ ] Run `clippier machete check` (no unused dependencies)
+
+---
+
+## Phase 3: Queues, Multi-Segment Execution, Control Plane 🔴 **NOT STARTED**
+
+**Goal:** Real concurrency: bounded epoch-aware queues, executors, the
+`PipelineHandle`, seek, pause, stop, events, async taps, and full DST coverage.
+
+### 3.1 `BoundedQueue`
+
+- [ ] Cost-unit capacity, blocking and async ends, `try_*`, close with `Ok`/`Err`, `flush_before(epoch)`, `QueueStats` (architecture §7.2); built on `switchy_thread::sync` + waker (requires Spike A to pass or Phase 0.5 to be complete) 🔴
+
+### 3.2 Executors and `Pipeline`
+
+- [ ] `Executor::{Thread, Blocking, Async, Inline}`; automatic assignment rules (architecture §7.1) with override 🔴
+- [ ] `PipelineBuilder` composing segments with queues; `build()` → `(Pipeline, PipelineHandle)`; `start()` 🔴
+- [ ] Segment control inbox (non-blocking drain per block; interruptible waits) 🔴
+- [ ] `PipelineRegistry` (weak handles, process-wide, for observability endpoints) 🟢
+
+### 3.3 Control plane
+
+- [ ] `PipelineHandle` async + `BlockingPipelineHandle` (architecture §9) 🔴
+- [ ] Seek protocol with epochs (architecture §9.1), returning the landed `MediaPos` 🔴
+- [ ] Pause and resume at the sink (generic flag; device-specific behavior arrives in Phase 8) 🔴
+- [ ] `stop()` → `Cancelled`; queues close; blocked producers and consumers wake 🔴
+- [ ] `finished()` future and `RunSummary` (per-node final stats) 🔴
+
+### 3.4 Observability core
+
+- [ ] Event bus (lossy broadcast with a `Lagged(n)` marker) 🔴
+- [ ] `snapshot()` and `describe()` 🔴
+- [ ] Async taps: `TapPoint`, `TapOptions { capacity, policy: DropOldest | Block }`, `Tap` stream of `SharedBlock` / `EncodedPacket` / `Bytes` 🔴
+
+### 3.5 Tests (DST under `simvar`, ≥ 200 seeds each)
+
+- [ ] Backpressure: a slow sink bounds upstream memory to the queue capacity
+- [ ] Seek storm (100 seeks, random times) during playback: no stale-epoch item ever reaches the sink; final position correct
+- [ ] `stop()` while the producer is blocked on a full queue and while the consumer is blocked on an empty one
+- [ ] Error mid-stream in segment 1 propagates to the sink and to `finished()`
+- [ ] `DropOldest` tap that never reads does not stall the pipeline; `Block` tap does apply backpressure
+- [ ] Event subscriber lag produces `Lagged`, never blocks
+
+#### Phase 3 Verification Checklist
+
+- [ ] Run `cargo test -p moosicbox_audio_pipeline` (with and without `--features simulator`)
+- [ ] Run `cargo clippy --all-targets -p moosicbox_audio_pipeline --all-features -- -D warnings`
+- [ ] Run `cargo fmt` (format code)
+- [ ] Run `clippier machete check` (no unused dependencies)
+
+---
+
+## Phase 4: Format Negotiation, Converters, Routing, Live Editing, Analyzers 🔴 **NOT STARTED**
+
+**Goal:** Auto-inserted converters, `Tee`/`Mix` routing, live graph editing,
+and the DSP nodes that replace the duplicated resampler logic and `visualize`.
+
+### 4.1 Negotiation
+
+- [ ] `Negotiated::Requires(FormatConstraint)` handling: auto-insert `Resample` / `ChannelMap`, marked `auto: true` in `describe()` 🔴
+- [ ] Runtime renegotiation on `FormatChanged` (reconfigure in place; insert or remove auto converters at the block boundary) 🔴
+
+### 4.2 Converters
+
+- [ ] `Resample` (feature `resample`) wrapping `moosicbox_resampler`: pts mapping, `latency()`, EOS flush, Discontinuity reset 🔴
+- [ ] `ChannelMap`: mono↔stereo, 5.1/7.1→stereo (ITU-R BS.775 coefficients), reorder 🔴 (fixes K13 at the pipeline level)
+
+### 4.3 Routing nodes and live graph editing (D14)
+
+- [ ] `Tee`: fan-out across queues with a per-branch `Block | DropOldest` policy and per-branch stats; a slow `DropOldest` branch never stalls the others 🔴
+- [ ] `Mix`: N PCM inputs → 1, per-input gain `ParamHandle`s, sample-aligned by `pts`, inputs negotiated to a common format (auto converters) 🔴
+- [ ] Live editing on `PipelineHandle`: `insert_after`, `insert_before`, `remove`, `replace`, `bypass(node, bool)` 🔴
+    - [ ] Applied by the owning segment at a block boundary (never mid-block), and acknowledged through the returned future
+    - [ ] Downstream renegotiation, with auto converters added or removed as needed
+    - [ ] Click-free by default: a short crossfade between the old and new chain output when the edit changes samples (configurable, can be off for analyzers)
+    - [ ] A removed node is flushed (`on_event(EndOfStream)`) so analyzers finalize
+    - [ ] `NodeInserted` / `NodeRemoved` / `NodeBypassed` events; `describe()` reflects the edit immediately
+- [ ] Edits that cross segments (e.g. inserting a heavy encoder onto a new thread) via `insert_segment_after` 🟡
+
+### 4.4 Analyzers
+
+- [ ] `Meter` (peak/RMS per channel, published lock-free) 🟡
+- [ ] `WaveformAnalyzer` (same output contract as `files::visualize` + post-processing; fixes K20) 🔴
+- [ ] `SpectrumAnalyzer` (feature `spectrum`; workspace dep added per AGENTS.md rules) 🟢
+- [ ] `LoudnessAnalyzer` (feature `loudness`) 🟢
+
+### 4.5 Tests
+
+- [ ] Insert, remove, and replace during a seek storm (DST, ≥ 200 seeds): no lost or duplicated frames except in documented crossfade regions; the graph is always consistent
+- [ ] `bypass` of `Gain` is sample-exact to the no-`Gain` chain after the transition
+- [ ] `Tee` slow-branch isolation: with `DropOldest`, the fast branch's throughput is unaffected; with `Block`, both progress at the slowest rate
+- [ ] `Mix` of two time-offset sources aligns by `pts`
+- [ ] 44.1→48 kHz resample: pts of the output block equals the input pts (source time) ± 1 frame
+- [ ] Mono fixture into a stereo-constrained sink auto-inserts `ChannelMap`, and the output L == R
+- [ ] Rate change mid-stream (`FormatChanged`) reconfigures without dropping frames (frame-count conservation within resampler latency)
+- [ ] Waveform output equals the legacy implementation on the fixtures (except the documented K20 fix)
+
+#### Phase 4 Verification Checklist
+
+- [ ] Run `cargo test -p moosicbox_audio_pipeline --all-features`
+- [ ] Run `cargo clippy --all-targets -p moosicbox_audio_pipeline --all-features -- -D warnings`
+- [ ] Run `cargo clippy --all-targets -p moosicbox_audio_pipeline --no-default-features -- -D warnings`
+- [ ] Run `cargo fmt` (format code)
+- [ ] Run `clippier machete check` (no unused dependencies)
+
+---
+
+## Phase 5: Sources and Decoding (`stream_utils`, `audio_decoder`) 🔴 **NOT STARTED**
+
+**Goal:** One byte-source abstraction, one sync bridge, and one decode
+implementation, at parity with today.
+
+### 5.1 Byte sources
+
+- [ ] `FileSource` (`switchy_fs`, range-aware, seekable) in `audio_pipeline` 🔴
+- [ ] `HttpRangeSource` (`AsyncSource`) in `stream_utils`: HEAD/size discovery, range refetch on seek, read-ahead window, stall timeout as `ErrorKind::Io` (never swallowed) 🔴 (supersedes `RemoteByteStream`, fixes K8)
+- [ ] `BlockingByteReader` (architecture §7.4): `Read + Seek + MediaSource`; correct `SeekFrom::End`; interruptible; error propagation 🔴 (fixes K9, K10)
+
+### 5.2 Decode nodes (`audio_decoder`)
+
+- [ ] `probe(source, hint) -> ProbeResult { tracks, duration, spec, codec }` using the single registry probe (symphonia + `moosicbox_opus`) 🔴
+- [ ] `SymphoniaDemuxer` `Source` (Packets): track selection, seek (`Accurate`), `ResetRequired` → `FormatChanged`, EOF via `ErrorKind::UnexpectedEof` kind only (fixes K11) 🔴
+- [ ] `SymphoniaDecoder` `Processor` (Packets→Pcm): copy into pooled planar f32 (Spike B method), gapless trim, `ErrorPolicy`, recovered-error stats 🔴
+- [ ] Convenience: `decode_pipeline(source, DecodeOptions) -> PipelineBuilder` 🔴
+
+### 5.3 Parity
+
+- [ ] PCM hashes for every fixture equal the Phase 0 characterization (local file and in-process HTTP) 🔴
+- [ ] Seek parity: frame-accurate seek lands on the same first sample as the legacy path 🔴
+- [ ] DST: HTTP source failing mid-stream yields `Io` at the sink within the stall timeout; never hangs (K8) 🔴
+- [ ] Un-ignore K8, K9, K10, K11 tests (now passing against the new path) 🔴
+
+### 5.4 Legacy deprecation
+
+- [ ] Mark `decode_*`, `unsync::*`, `AudioDecode`, `AudioDecodeHandler`, `media_sources::*`, and `RemoteByteStream` with `#[deprecated(note = "use moosicbox_audio_pipeline; see spec/audio-pipeline")]` (call sites get temporary `#[allow(deprecated)]` with a `// TODO(audio-pipeline phase N)` marker) 🟡
+
+#### Phase 5 Verification Checklist
+
+- [ ] Run `cargo test -p moosicbox_audio_decoder -p moosicbox_stream_utils -p moosicbox_audio_pipeline --all-features`
+- [ ] Run `cargo clippy --all-targets -- -D warnings` (workspace-wide; deprecations allowed only at marked sites)
+- [ ] Run `cargo build -p moosicbox_audio_decoder --no-default-features`
+- [ ] Run `cargo fmt` (format code)
+- [ ] Run `clippier machete check` (no unused dependencies)
+- [ ] Decode bench ≥ 95 % of the Phase 0 baseline (numbers recorded)
+
+---
+
+## Phase 6: Encoders and Muxers Consolidated (`audio_encoder`) 🔴 **NOT STARTED**
+
+**Goal:** One encoder home, one Opus encoder, one Ogg writer, streaming FLAC,
+any rate and channel layout, a codec registry, and no panics.
+
+### 6.1 Traits and registry
+
+- [ ] Encoders implement `Processor` (Pcm→Packets) and declare `FormatConstraint` (supported rates and layouts) instead of resampling internally 🔴 (fixes K6)
+- [ ] Muxers implement `Processor` (Packets→Bytes) 🔴
+- [ ] `CodecRegistry` (architecture §6.3): the only place codec features are consulted; `encode_pipeline(OutputFormat)` helper 🔴
+
+### 6.2 Implementations
+
+- [ ] AAC (fdk-aac): fallible construction, ADTS muxer; MP4 fragment muxer deferred 🔴
+- [ ] MP3 (mp3lame): CBR/VBR params; raw muxer 🔴
+- [ ] FLAC (flacenc): **true streaming** encoder, one `fLaC` header, STREAMINFO patched at end only when the sink is seekable (otherwise zeros, per spec) 🔴 (fixes K5)
+- [ ] Opus: port `SelectedOpusEncoder` logic (libopus/native backends, gapless pre-skip/padding, multistream) onto `moosicbox_ogg_opus::OggOpusWriter`; delete the legacy `ogg`-crate encoder 🔴
+- [ ] Wav/PCM muxer (also the simplest Tier 2 profile) 🟡
+- [ ] `SeekMap` implementations for the Tier 2 profiles (D8): WAV/PCM; MP3 CBR with the bit reservoir disabled (frame-size formula incl. padding bit); Opus hard-CBR with fixed packets-per-page Ogg layout and deterministic granule/serial/CRC 🔴
+- [ ] Encoder determinism: identical input → identical bytes across runs, and when restarting from frame N with pre-roll (per-profile test) 🔴
+- [ ] All encode errors are `ErrorKind::Encode`; no `unwrap`/`expect`/`panic!` in non-test code (fixes K7) 🔴
+
+### 6.3 Move-out
+
+- [ ] Delete `audio_output/src/encoder/` after its callers use the registry (callers migrate in Phases 7 and 9; until then, `audio_output::encoder` re-exports thin deprecated shims over the new nodes) 🟡
+
+### 6.4 Tests
+
+- [ ] Round-trip: each fixture → each encoder → `SymphoniaDecoder`; duration within codec tolerance, correlation ≥ threshold
+- [ ] FLAC output is a single valid stream (decodes end to end; exactly one `fLaC` marker)
+- [ ] Mono and 5.1 inputs encode (with an auto `ChannelMap` where the codec needs it)
+- [ ] Opus gapless: trimmed decode length equals input length
+
+#### Phase 6 Verification Checklist
+
+- [ ] Run `cargo test -p moosicbox_audio_encoder --all-features`
+- [ ] Run `cargo build -p moosicbox_audio_encoder --no-default-features`, and once per single codec feature
+- [ ] Run `cargo clippy --all-targets -p moosicbox_audio_encoder --all-features -- -D warnings`
+- [ ] Run `cargo fmt` (format code)
+- [ ] Run `clippier machete check` (no unused dependencies, `ogg` removed if unused)
+
+---
+
+## Phase 7: Server Migration (`files`, `tunnel_sender`, `music_api`, `aconverter`, `downloader`) 🔴 **NOT STARTED**
+
+**Goal:** Every server-side audio path is a pipeline. Transcodes stream.
+Ranges are correct.
+
+### 7.1 `track_stream`
+
+- [ ] `TrackStreamRequest` / `TrackStream` (architecture §12.1) in `files` 🔴
+- [ ] Passthrough: single async segment, exact ranges 🔴
+- [ ] Transcode: `ByteSource ⇒ decode ⇒ encode ⇒ ByteStreamSink`, streaming from the first block 🔴 (fixes K1, K2)
+- [ ] **Tier 1, time seek**: `?seek=<secs>` on every transcode; the source is seeked before the first decode, so TTFB is about one block 🔴
+    - [ ] `TimeSeekRange.dlna.org` request header (`npt` in seconds or `hh:mm:ss.sss`, optional end) → same path; `TimeSeekRange.dlna.org` response header; `416`-equivalent for out-of-range start
+    - [ ] `transferMode.dlna.org: Streaming` honoured; `contentFeatures.dlna.org` response header with the `DLNA.ORG_OP` flags per D15
+- [ ] **Tier 2, range-addressable profiles** (D8) 🔴
+    - [ ] `SeekMap` trait on encoder+muxer pairs: `total_len(frames) -> u64`, `byte_to_frame(u64) -> (frame, byte_skip)`, exactness flag
+    - [ ] Profiles: WAV/PCM; MP3 CBR with the bit reservoir disabled; Opus hard-CBR with a fixed packets-per-page Ogg layout
+    - [ ] Range request → frame → decode seek with encoder pre-roll → discard the overlap → skip `byte_skip` bytes; output bytes are identical to the same slice of a full encode
+    - [ ] Exact `Content-Length`, `Accept-Ranges: bytes`, real `206`
+- [ ] **Tier 3, `SharedRun` + progressive cache** (D8, D14; replaces `track_pool`) 🔴
+    - [ ] One run per (track, format, params) key, `Tee` to N subscribers; per-key locking (no global write lock)
+    - [ ] Progressive cache: memory up to a cap, then disk spill (`switchy_fs`); late subscribers replay from the cache
+    - [ ] Range inside the produced region → served immediately; beyond it but within `lookahead` → wait for the producer; otherwise → time-seeked sub-run (not cached unless it reaches the end)
+    - [ ] On completion: record the exact size (`ByteCounter`), mark the entry complete; later requests are passthrough with exact ranges
+    - [ ] Eviction by LRU with byte budget; covers passthrough remote sources too
+- [ ] Tier selection is automatic per request and visible in a response header (`X-MoosicBox-Transcode-Tier`) and in `describe()` 🟡
+- [ ] New `range` parser: inclusive end, suffix `-N`, open-ended `N-`, multiple ranges → 416 or first range (documented) 🔴 (fixes K3)
+- [ ] `track_endpoint` uses `track_stream`; errors end the body with an error, not silent truncation 🔴 (fixes K23)
+
+### 7.2 Other server paths
+
+- [ ] Visualization via `WaveformAnalyzer`; cache unchanged 🔴
+- [ ] Silence via `Silence → encode → ByteStreamSink` with error propagation 🟡 (fixes K19)
+- [ ] `music_api::track_size` → `SizeEstimate`; `ByteCounter` tap persists exact sizes after completed transcodes; no blocking `std::fs` 🔴 (fixes K4)
+- [ ] `tunnel_sender` calls `track_stream` (delete its encoder ladders and `player::symphonia` use) 🔴 (fixes K21)
+- [ ] `aconverter`, `downloader` call `track_stream`; `switchy_fs` instead of blocking `std::fs` in async 🟡
+
+### 7.3 Tests
+
+- [ ] TTFB test: the first body chunk of a FLAC→Opus transcode arrives before 1 % of the source has been decoded (assert via a `ByteCounter` on the source edge)
+- [ ] Memory bound: transcode of a long synthetic source never exceeds the configured queue capacities (assert via `QueueStats.high_watermark`)
+- [ ] Range matrix: passthrough `bytes=0-0`, `bytes=10-19`, `bytes=-5`, `bytes=100-`, out-of-range → 416
+- [ ] `?seek=1.5` on a transcode: the first decoded sample corresponds to 1.5 s; TTFB within one block of the seek target
+- [ ] `TimeSeekRange.dlna.org: npt=1.5-` and `npt=00:00:01.500-` behave identically to `?seek=1.5`; response headers match D15
+- [ ] Tier 2: for each profile, arbitrary random ranges (incl. mid-frame starts) are byte-identical to the slice of a full encode; `Content-Length` equals the full encode length
+- [ ] Tier 3: two concurrent subscribers + one late subscriber share one decode (`NodeStats` of the source show one run); a range in the produced region is served without waiting; a far range starts a sub-run; after completion the entry is passthrough with exact ranges
+- [ ] Tier 3 under DST: producer failure mid-run propagates to every subscriber; cache entry is discarded, not left half-complete
+- [ ] Tunnel: FLAC request no longer panics; range applied correctly
+- [ ] Un-ignore K1, K2, K3, K20 tests
+
+#### Phase 7 Verification Checklist
+
+- [ ] Run `cargo test -p moosicbox_files -p moosicbox_tunnel_sender -p moosicbox_library_music_api -p moosicbox_aconverter -p moosicbox_downloader`
+- [ ] Run `cargo clippy --all-targets -- -D warnings` (workspace)
+- [ ] Run `cargo build -p moosicbox_server` with default and `--no-default-features`
+- [ ] Run `cargo fmt` (format code)
+- [ ] Run `clippier machete check` (no unused dependencies)
+- [ ] TTFB and memory benches recorded against the Phase 0 baseline
+
+---
+
+## Phase 8: Realtime Device Sink (`audio_output`) 🔴 **NOT STARTED**
+
+**Goal:** A realtime-safe device output with an accurate clock, instant
+pause and flush, short buffers, and a simulated twin.
+
+### 8.1 `RtRing` and `SinkClock`
+
+- [ ] SPSC interleaved ring (`rb`), `flush_epoch` atomic, `paused` atomic with fade, underrun counter 🔴
+- [ ] `SinkClock` seqlock publishing `(epoch, track, pts_played, latency_frames)` 🔴
+
+### 8.2 `CpalSink`
+
+- [ ] Output segment thread: block → interleave → ring; device stream owned by the existing `ResourceDaemon` pattern for lifecycle only 🔴
+- [ ] Callback does no locks, logging, allocation, or user code (enforced by review plus a debug-only `assert_no_alloc`-style guard in tests) 🔴 (fixes K15)
+- [ ] Device spec negotiation from `DeviceInfo.supported`; no 2-channel cap 🔴 (fixes K13)
+- [ ] Idle release and transparent reacquire after a configurable pause timeout 🟢
+
+### 8.3 Device discovery
+
+- [ ] `DeviceInfo`, `DeviceSinkFactory`, scanner (replaces `AudioOutputFactory`/`AUDIO_OUTPUT_SCANNER`; API endpoint shape preserved) 🔴
+
+### 8.4 Simulated device
+
+- [ ] `ClockedSink` (in `audio_pipeline`, feature `simulator`) with the same `RtRing`/`SinkClock` semantics, driven by `switchy_time` 🔴
+
+### 8.5 Clock monitor
+
+- [ ] Async task reading `SinkClock` → `Progress`, `TrackStarted`, `TrackEnded`, `Underrun` events 🔴
+
+### 8.6 Tests (DST with `ClockedSink`)
+
+- [ ] Progress after seek with a 44.1 kHz source on a 48 kHz device equals the source position (fixes K14)
+- [ ] Flush on a new epoch silences within one period
+- [ ] Pause → no samples consumed, no buffer lost; resume continues from the exact frame
+- [ ] Underruns counted and reported, never panic
+
+#### Phase 8 Verification Checklist
+
+- [ ] Run `cargo test -p moosicbox_audio_output -p moosicbox_audio_pipeline --all-features`
+- [ ] Run `cargo build -p moosicbox_audio_output --no-default-features`
+- [ ] Run `cargo clippy --all-targets -p moosicbox_audio_output --all-features -- -D warnings`
+- [ ] Run `cargo fmt` (format code)
+- [ ] Run `clippier machete check` (no unused dependencies)
+- [ ] Manual: play a fixture on a real device; seek, pause, resume, volume (record results)
+
+---
+
+## Phase 9: Player Migration (`player`, `upnp`, `server` players) 🔴 **NOT STARTED**
+
+**Goal:** `LocalPlayer` is a thin adapter over a persistent `PlaybackSession`.
+Playback is gapless, and control is instant.
+
+### 9.1 `Sequencer` and `PlaybackSession`
+
+- [ ] `Sequencer` source (architecture §9.2): preroll, `TrackBoundary`, `FormatChanged`, `set_queue`/`skip`/`clear` 🔴
+- [ ] `PlaybackSession` (architecture §12.2): persistent device sink + output segment + `Gain` param 🔴
+
+### 9.2 `LocalPlayer` rewrite
+
+- [ ] `trigger_play/stop/seek/pause/resume` and volume → handle calls; delete the coordinator, forwarder, and thread-local processor chain 🔴 (fixes K16)
+- [ ] Playback progress and position driven by clock-monitor events; `Playback.volume` bound to the `Gain` param 🔴
+- [ ] Remote sources use the server's time seek (`format` + `seek`) for instant seeks 🔴
+- [ ] Playback quality for any source (D12): `PlaybackQuality` → in-process `Decode → Encode → Decode` (packets-direct, seekable) for local files; for remote sources, the caller chooses between a server transcode and the in-process conversion 🔴 (fixes K18)
+- [ ] Gapless across the playlist by default 🔴 (fixes K17)
+- [ ] Crossfade (D14): `Sequencer` uses `Mix` to overlap the outgoing and incoming tracks; configurable duration (0 = gapless), equal-power curve; skipped for continuous albums when "gapless album" metadata or setting says so; runtime-changeable setting 🔴
+
+### 9.2a Multi-output zones (D14)
+
+- [ ] One `PlaybackSession` per zone; the output segment ends in a `Tee` to N device sinks, each with its own converters (rate and layout per device) and its own `Gain` trim 🔴
+- [ ] Per-device latency compensation: align devices by `SinkClock.latency_frames` (delay lines on the faster outputs) 🟡
+- [ ] Add or remove an output while playing (live graph edit) 🔴
+- [ ] A failing device is detached and reported (`Failed` event for that branch) without stopping the zone 🔴
+- [ ] The zone's progress clock comes from a designated primary output 🔴
+
+### 9.3 UPnP and server players
+
+- [ ] Remove `AudioWrite` impls from `upnp` 🟡 (fixes K22)
+- [ ] DIDL-Lite `res`: MIME type and DLNA profile from the format actually served; `DLNA.ORG_OP` per D15; duration always; size whenever exact (drop `UPNP_SEND_SIZE` and its `unwrap()`s) 🔴 (fixes K22)
+- [ ] `needs_byte_ranges` renderer quirk (persisted per UDN, editable via the UPnP API/app settings); when set, request the Tier 2 substitute profile and surface the substitution in playback state 🟡
+- [ ] Manual renderer matrix (record results): at least one DLNA renderer with time seek, one byte-range-only renderer; for each: passthrough FLAC seek, transcode seek (first play and after the run completes), quirk on and off 🔴
+- [ ] `server/src/players/local.rs` creates one `PlaybackSession` per zone output via `DeviceSinkFactory` 🔴
+
+### 9.4 Deletions
+
+- [ ] Delete `player/src/{signal_chain.rs, symphonia.rs, symphonia_unsync.rs, volume_mixer.rs}` and their duplicate `PlaybackError`s 🔴
+
+### 9.5 Tests (DST with `ClockedSink`)
+
+- [ ] Gapless pair (same rate and rate-changing): output sample stream equals the concatenation (same rate) / no inserted silence (rate change)
+- [ ] Seek latency to first new sample < 100 ms simulated time; pause/resume latency < one period
+- [ ] Rapid next/prev/seek interleavings for 500 seeds: no deadlock, final state consistent
+- [ ] Crossfade: the overlap region equals the equal-power mix of both tracks; seek during a crossfade cancels it cleanly
+- [ ] Multi-output: two `ClockedSink`s with different rates receive time-aligned audio; detaching one mid-playback doesn't interrupt the other
+- [ ] Quality playback: a local FLAC fixture played as Opus is seekable, and its output correlates with a server-side Opus transcode
+- [ ] `PlaybackHandler` integration: existing player tests pass unchanged or are updated with documented reasons
+
+#### Phase 9 Verification Checklist
+
+- [ ] Run `cargo test -p moosicbox_player -p moosicbox_upnp -p moosicbox_server`
+- [ ] Run `cargo clippy --all-targets -- -D warnings` (workspace)
+- [ ] Run `cargo build -p moosicbox_app_native` (or the app crates that embed the player)
+- [ ] Run `cargo fmt` (format code)
+- [ ] Run `clippier machete check` (no unused dependencies)
+- [ ] Manual: app playback through the server: gapless album, seek, pause, volume, next track
+
+---
+
+## Phase 10: Observability Surfaces 🟡 **NOT STARTED**
+
+**Goal:** Make the visibility built into the core reachable by humans and tools.
+
+- [ ] `GET /audio-pipeline/sessions` → list of `{ id, description, snapshot }` from `PipelineRegistry` 🟡
+- [ ] `GET /audio-pipeline/sessions/{id}` 🟡
+- [ ] WS subscription: events + throttled `Meter`/`SpectrumAnalyzer` taps per session (lossy) 🟡
+- [ ] `admin_htmx` page: graph (nodes, auto converters, formats), queue fill bars, per-node busy %, underruns, live meters 🟢
+- [ ] Live waveform/spectrum in the app driven by the playback session tap (replacing the offline-only visualization when playing locally) 🟢
+
+#### Phase 10 Verification Checklist
+
+- [ ] Run `cargo test` for the touched packages; API tests cover serialization shape
+- [ ] Run `cargo clippy --all-targets -- -D warnings`
+- [ ] Run `cargo fmt` (format code)
+- [ ] Run `clippier machete check` (no unused dependencies)
+
+---
+
+## Phase 11: Legacy Removal and Final Validation 🔴 **NOT STARTED**
+
+- [ ] Delete deprecated APIs: `AudioDecode`, `AudioDecodeHandler`, `decode_*`, `unsync`, `media_sources/*`, `AudioWrite`, `AudioOutput`, `AudioOutputFactory`, `audio_output::encoder`, `ByteWriter`/`ByteStream` (if no non-audio users remain; covers are a separate concern), `RemoteByteStream`, `TrackBytesMediaSource`, `track_pool` 🔴
+- [ ] Remove every `#[allow(deprecated)] // TODO(audio-pipeline ...)` marker (grep returns nothing) 🔴
+- [ ] Collapse feature flags: `format-*` / `encoder-*` / `encoder-opus-native` → one codec feature set forwarded to the registry 🟡
+- [ ] READMEs for every touched crate with full-version install examples 🟡
+- [ ] Final benches vs the Phase 0 baseline meet architecture §14 targets (table recorded) 🔴
+- [ ] Every Known Defect K1–K25 has a passing regression test (list test names as proof) 🔴
+
+#### Phase 11 Verification Checklist
+
+- [ ] Run `cargo build` and `cargo build --no-default-features` on all touched packages
+- [ ] Run `cargo test` (workspace)
+- [ ] Run `cargo clippy --all-targets -- -D warnings` (workspace)
+- [ ] Run `cargo fmt` (format code)
+- [ ] Run `clippier machete check` (no unused dependencies)
+- [ ] `rg 'AudioDecodeHandler|AudioWrite\b|unsync::|SignalChain'` returns no results outside the spec
+
+---
+
+## Success Criteria
+
+1. Exactly one decode implementation, one encoder trait home, one sync↔async
+   byte bridge, and one sink abstraction remain in the workspace.
+2. Every audio path in §1 of the architecture is built from `PipelineBuilder`.
+3. Transcode TTFB and memory meet the §14 targets; decode throughput ≥ 95 % of baseline.
+4. Seek, pause, resume, and volume do not rebuild pipelines; playback is gapless.
+5. Every transcode supports instant time seek; range-addressable profiles serve exact byte ranges; shared runs converge to exact ranges.
+6. Gapless, crossfade, multi-output zones, live graph editing, and quality playback for any source all ship.
+7. Any edge in any live pipeline can be tapped; every node and queue reports
+   stats; the graph is describable over HTTP.
+8. The full pipeline (minus the cpal callback) is exercised under `simvar` with deterministic seeds.
+9. K1–K25 regression tests pass.
+
+## Risks and Mitigations
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| Mixed `switchy_thread` + `switchy_async` simulation not deterministic | DST coverage of the core; schedule (Phase 0.5) | Spike A in Phase 0; fix `switchy` in Phase 0.5 before Phase 3 (D13) |
+| symphonia 0.6 API churn (buffer refs, seek semantics) | Decode node rework | All symphonia contact isolated in two nodes in `audio_decoder` |
+| Copy cost into `AudioBlock` | Throughput target | Spike B; pooled buffers; bench gate in Phase 5 |
+| Byte-range-only renderers on VBR transcodes before the shared run completes | Renderer can't seek past the transcoded region on first play | DLNA time seek for renderers that support it; Tier 3 converges to exact ranges after first play; opt-in `needs_byte_ranges` quirk (D15); manual renderer matrix in Phase 9 |
+| Renderers that misbehave on advertised DLNA time seek (claim support, then send byte ranges or malformed `npt`) | Seek fails on those devices | Parse `npt` leniently (`hh:mm:ss.sss` and seconds); always also honour byte ranges per tier; quirk setting to disable advertising time seek per renderer |
+| Tier 2 byte-identity depends on encoder determinism (LAME/libopus versions, SIMD paths) | Range slices that don't match a full encode | Pin the encoder settings per profile; byte-identity tests in CI on every target; fall back to Tier 3 for a profile whose determinism test fails |
+| Device-specific cpal quirks (rates, channel counts) | Playback failures | Negotiation from `DeviceInfo.supported`; auto converters; manual device matrix in Phase 8 |
+| Long migration leaves two stacks coexisting | Confusion | Deprecation markers with phase tags; Phase 11 grep gate |
+| Realtime regression (xruns) from new ring sizing | Audible glitches | Sizes configurable; underrun events visible in Phase 10 UI; conservative defaults until measured |
