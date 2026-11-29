@@ -97,7 +97,7 @@ jobs:
     quality:
         name: Strict frozen-C and reviewed media ${{ matrix.platform.id }} ${{ matrix.shard }}
         runs-on: ${{ matrix.platform.runner }}
-        timeout-minutes: 90
+        timeout-minutes: 120
         strategy:
             fail-fast: false
             matrix:
@@ -163,7 +163,7 @@ jobs:
     layout:
         name: Required layout cell ${{ matrix.platform.id }} ${{ matrix.shard }}
         runs-on: ${{ matrix.platform.runner }}
-        timeout-minutes: 90
+        timeout-minutes: 120
         strategy:
             fail-fast: false
             matrix:
@@ -225,7 +225,7 @@ jobs:
     hybrid:
         name: Required public hybrid Auto cells ${{ matrix.platform.id }} ${{ matrix.shard }}
         runs-on: ${{ matrix.platform.runner }}
-        timeout-minutes: 90
+        timeout-minutes: 120
         strategy:
             fail-fast: false
             matrix:

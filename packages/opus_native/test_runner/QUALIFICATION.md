@@ -70,6 +70,14 @@ generated decoder_completion `test_case` families) selects exactly one test.
 The player oracle tests and the SILK runner have the same preflight, and any
 filtered run printing `running 0 tests` fails.
 
+Floor media cases are single indivisible 30-s reviewed streams with pinned-C
+parity. The ordinary per-case bound stays 600 s. Extended music, stereo, 10 ms
+at <=24 kb/s (20 cases) measured 458-498 s locally under load, versus <=360 s for
+every other measured case, and exceeded 600 s on slower runners; that class gets
+a 1800-s per-case bound and is dealt first so no floor shard owns more than one
+of them. Quality job limits are 120 minutes to fit one such stream, seven
+ordinary ones and the release build. Every case still runs and is verified.
+
 Use explicit Cargo artifact paths (or Cargo JSON artifact records), not newest
 cache discovery. No automatic reference fallback exists. Strict media coverage
 includes Auto and explicit modes, >3-dB waveform SNR and <=2-LSB native/C decode

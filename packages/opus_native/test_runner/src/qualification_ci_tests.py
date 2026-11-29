@@ -445,6 +445,38 @@ class SelectionTests(unittest.TestCase):
             ci.require_c_relative_silk(line.format(0, 1.516, 2.048) + line.format(1, 3.5, 1.672))
         self.assertIn(("--lib", None, ci.SYNTHETIC_TEST), ci.acceptance_inventory())
 
+    def test_heavy_floor_streams_spread_with_justified_bound(self):
+        heavy = [pair for pair in ci.floor_cases() if ci.heavy_floor_case(*pair)]
+        self.assertEqual(len(heavy), 20)
+        self.assertIn((ci.EXTENDED_TEST, "music/16000/2/10/16000/1"), heavy)
+        self.assertIn((ci.EXTENDED_TEST, "music/48000/2/10/16000/1"), heavy)
+        for shard in ci.FLOOR_SHARDS:
+            cases = ci.floor_cases(shard)
+            self.assertLessEqual(sum(ci.heavy_floor_case(*pair) for pair in cases), 1)
+            self.assertLessEqual(len(cases), 8)
+        self.assertEqual(ci.floor_timeout(*heavy[0]), 1800)
+        self.assertEqual(ci.floor_timeout(ci.EXTENDED_TEST, "speech/16000/2/10/16000/1"), 600)
+        self.assertEqual(ci.floor_timeout(ci.SPEECH_TEST, "speech/8000/2/10/16000"), 600)
+        self.assertEqual(ci.floor_timeout(ci.LAYOUT_TEST, None), 600)
+        name, case = ci.floor_cases("floor-0")[0]
+        self.assertTrue(ci.heavy_floor_case(name, case))
+        with tempfile.TemporaryDirectory() as directory:
+            execution = Mock(output=Path(directory))
+            def run(argv, **kwargs):
+                if "--list" in argv:
+                    return compiled_listing()
+                selected = kwargs["env"]["MOOSICBOX_OPUS_SILK_CASE"]
+                prefix = "public speech" if argv[argv.index("--") - 1] == ci.SPEECH_TEST else "public extended"
+                return (f"test {argv[argv.index('--') - 1]} ... ok\n"
+                        f"{prefix} SILK CASE START {selected}\n{prefix} SILK matrix executed=1 failures=0\n"
+                        "test result: ok. 1 passed; 0 failed; 0 ignored;\n")
+            execution.run.side_effect = run
+            ci.live_acceptance(execution, "release", {}, "floor-0")
+            timeouts = [(c.kwargs["env"]["MOOSICBOX_OPUS_SILK_CASE"], c.kwargs["timeout"])
+                        for c in executed(execution)]
+            self.assertEqual(timeouts[0], (case, 1800))
+            self.assertTrue(all(t == 600 for _, t in timeouts[1:]))
+
     def test_workflow_schedules_every_quality_shard_exactly_once(self):
         import re
         text = (ci.ROOT / ".github/workflows/opus-native-qualification.yml").read_text()

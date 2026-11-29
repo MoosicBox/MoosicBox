@@ -39,6 +39,13 @@ HYBRID_TEST = "encoder::adaptive::tests::reference_public_hybrid_auto_matrix"
 FLOOR_SHARDS = tuple(f"floor-{index}" for index in range(67))
 SPEECH_TEST = "encoder::silk::public::public_floor_real_speech_matrix"
 EXTENDED_TEST = "encoder::silk::public::public_extended_floor_media_matrix"
+# Each floor case is one indivisible whole reviewed-media stream with pinned-C
+# parity, so it cannot be split without changing the Rust gate. Extended music,
+# stereo, 10 ms at <=24 kb/s measured 458-498 s locally under load (every other
+# measured case <=360 s), which exceeds the 600-s bound on slower hosted
+# runners. That class gets a longer bound and at most one member per shard.
+FLOOR_CASE_TIMEOUT = 600
+HEAVY_FLOOR_CASE_TIMEOUT = 1800
 QUALITY_SHARDS = ("core",) + LIVE_SHARDS + PUBLIC_SHARDS + LAYOUT_SHARDS + HYBRID_SHARDS + FLOOR_SHARDS
 LAYOUT_TEST = "encoder::adaptive::tests::reference_practical_layout_quality"
 PUBLIC_MEDIA_TEST = "encoder::silk::public::public_practical_floor_media_matrix"
@@ -385,7 +392,10 @@ def hybrid_cells(shard):
 
 
 def floor_cases(shard=None):
-    """Ordered (test, selector) pairs. Each floor shard owns eight whole streams."""
+    """Ordered (test, selector) pairs. Each floor shard owns eight whole streams.
+
+    Heavy streams are dealt first, so no shard owns more than one of them.
+    """
     rates = (8000, 12000, 16000, 24000, 48000)
     speech = [(SPEECH_TEST, f"{kind}/{rate}/{ch}/{ms}/{bps}")
               for rate in rates for ch in (1, 2) for ms in (10, 20, 40, 60)
@@ -398,7 +408,22 @@ def floor_cases(shard=None):
     if len(set(speech)) != 120 or len(set(extended)) != 416:
         raise RuntimeError("floor case enumeration changed")
     cases = speech + extended
-    return cases if shard is None else cases[FLOOR_SHARDS.index(shard)::len(FLOOR_SHARDS)]
+    if shard is None:
+        return cases
+    ordered = ([case for case in cases if heavy_floor_case(*case)]
+               + [case for case in cases if not heavy_floor_case(*case)])
+    return ordered[FLOOR_SHARDS.index(shard)::len(FLOOR_SHARDS)]
+
+
+def heavy_floor_case(name, case):
+    if name != EXTENDED_TEST:
+        return False
+    kind, _, channels, milliseconds, bitrate, _ = case.split("/")
+    return kind == "music" and channels == "2" and milliseconds == "10" and int(bitrate) <= 24000
+
+
+def floor_timeout(name, case):
+    return HEAVY_FLOOR_CASE_TIMEOUT if case and heavy_floor_case(name, case) else FLOOR_CASE_TIMEOUT
 
 
 SYNTHETIC_TEST = "encoder::silk::public::public_floor_synthetic_matrix"
@@ -602,7 +627,7 @@ def live_acceptance(execution, profile, env, shard=None):
             "--test-threads=1",
             "--show-output",
         ]
-        output = execution.run(args, timeout=600, env=selected_env)
+        output = execution.run(args, timeout=floor_timeout(name, case), env=selected_env)
         require_exact_pass(output, name)
         if name in (SPEECH_TEST, EXTENDED_TEST):
             require_floor_pass(output, name, case)
