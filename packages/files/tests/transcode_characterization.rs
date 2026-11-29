@@ -6,7 +6,8 @@
     feature = "encoder-opus"
 ))]
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
-//! Characterization of the legacy transcode path (spec/audio-pipeline Phase 0.2).
+//! Characterization of the transcode path (spec/audio-pipeline Phase 0.2; since Phase 7 the
+//! audio pipeline, whose fixes of K5 and K25 changed the golden lines).
 //!
 //! Transcodes a 2.0 s 44.1 kHz stereo WAV fixture to every enabled output format through
 //! `get_audio_bytes`, then decodes the result and records what came out (rate,
@@ -129,7 +130,7 @@ fn summarize(format: AudioFormat, bytes: Vec<u8>) -> String {
 }
 
 #[test_log::test(switchy_async::test(real_fs))]
-async fn legacy_transcode_matches_golden_summaries() {
+async fn transcode_matches_golden_summaries() {
     let update = std::env::var("UPDATE_GOLDEN").is_ok_and(|v| v == "1");
     let mut actual = BTreeMap::new();
     for format in [
@@ -151,8 +152,11 @@ async fn legacy_transcode_matches_golden_summaries() {
         std::fs::write(
             golden_path(),
             format!(
-                "# Legacy transcode characterization (spec/audio-pipeline Phase 0.2).\n\
-                 # Source: chirp_s16_44100_stereo.wav (2.0 s = 88200 frames, 44.1 kHz stereo).\n{rendered}"
+                "# Transcode characterization (spec/audio-pipeline Phase 0.2; pipeline since Phase 7).\n\
+                 # Source: chirp_s16_44100_stereo.wav (2.0 s = 88200 frames, 44.1 kHz stereo).\n\
+                 # The legacy path recorded: FLAC decode=err(unexpected end of file) frames=59016\n\
+                 # flac_markers=77 (K5); MP3 frames=91008; OPUS decode=err(stream ended before EOS)\n\
+                 # (K25); AAC unchanged.\n{rendered}"
             ),
         )
         .unwrap();

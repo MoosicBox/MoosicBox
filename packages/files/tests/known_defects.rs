@@ -70,7 +70,6 @@ async fn k3_suffix_range_returns_last_bytes() {
 /// K2: a byte range on a transcode must either be honoured exactly or be rejected;
 /// it must never silently return the whole encode.
 #[test_log::test(switchy_async::test(real_fs))]
-#[ignore = "K2: start/end are ignored on the transcode path"]
 async fn k2_transcode_does_not_ignore_byte_range() {
     let result = get_audio_bytes(
         local(fixture("sine_s16_44100_stereo.flac"), AudioFormat::Flac),
@@ -98,7 +97,6 @@ async fn k2_transcode_does_not_ignore_byte_range() {
 /// implementation awaits the whole encode and never returns.
 #[cfg(unix)]
 #[test_log::test(switchy_async::test(real_fs, real_time))]
-#[ignore = "K1: get_audio_bytes awaits the complete transcode before returning"]
 async fn k1_transcode_streams_before_source_ends() {
     use std::io::Write as _;
 

@@ -16,6 +16,7 @@ pub mod track;
 mod track_bytes_media_source;
 /// Track byte stream pooling and caching service.
 pub mod track_pool;
+pub mod track_stream;
 
 /// Extracts the filename from a file path string.
 ///

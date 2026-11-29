@@ -270,6 +270,13 @@ pub async fn get_silence_endpoint(query: web::Query<GetSilenceQuery>) -> Result<
     }
 }
 
+fn range_not_satisfiable(
+    err: impl std::fmt::Debug + std::fmt::Display + 'static,
+) -> actix_web::Error {
+    actix_web::error::InternalError::new(err, actix_web::http::StatusCode::RANGE_NOT_SATISFIABLE)
+        .into()
+}
+
 impl From<GetTrackBytesError> for actix_web::Error {
     fn from(err: GetTrackBytesError) -> Self {
         match err {
@@ -284,6 +291,13 @@ impl From<GetTrackBytesError> for actix_web::Error {
             | GetTrackBytesError::TrackInfo(_) => ErrorInternalServerError(err),
             GetTrackBytesError::NotFound => ErrorNotFound(err),
             GetTrackBytesError::UnsupportedFormat => ErrorBadRequest(err),
+            GetTrackBytesError::RangeNotSatisfiable(_) => range_not_satisfiable(err),
+            GetTrackBytesError::Pipeline(ref error) => match error.kind {
+                moosicbox_audio_pipeline::ErrorKind::Unsupported => ErrorBadRequest(err),
+                // A start position past the end of the track.
+                moosicbox_audio_pipeline::ErrorKind::Seek => range_not_satisfiable(err),
+                _ => ErrorInternalServerError(err),
+            },
         }
     }
 }

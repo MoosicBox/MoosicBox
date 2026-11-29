@@ -215,6 +215,12 @@ pub enum GetTrackBytesError {
     /// Unsupported audio format
     #[error("Unsupported format")]
     UnsupportedFormat,
+    /// A byte range was requested that this response cannot serve exactly
+    #[error("Byte range not satisfiable: {0}")]
+    RangeNotSatisfiable(String),
+    /// The audio pipeline failed to start
+    #[error(transparent)]
+    Pipeline(#[from] moosicbox_audio_pipeline::PipelineError),
 }
 
 /// Errors that can occur when processing track byte streams.
@@ -286,7 +292,10 @@ pub async fn get_track_bytes(
         "get_track_bytes: Getting track bytes track_id={track_id} format={format:?} try_to_get_size={try_to_get_size} start={start:?} end={end:?}"
     );
 
-    let size = if try_to_get_size {
+    // A transcode's size is not known up front (sizing it used to mean running the whole
+    // transcode first, K4); only passthrough has one.
+    let passthrough = format == AudioFormat::Source || source.format() == format;
+    let size = if try_to_get_size && passthrough {
         match get_or_init_track_size(api, track_id, &source, PlaybackQuality { format }).await {
             Ok(size) => Some(size),
             Err(err) => match err {
@@ -644,6 +653,26 @@ async fn get_audio_bytes_impl(
     >,
 ) -> Result<TrackBytes, GetTrackBytesError> {
     log::debug!("Getting audio bytes format={format:?} size={size:?} start={start:?} end={end:?}");
+
+    let transcoding = format != AudioFormat::Source && source.format() != format;
+    #[cfg(any(feature = "encoder-opus", feature = "encoder-opus-native"))]
+    let custom_opus = opus_config.is_some();
+    #[cfg(not(any(feature = "encoder-opus", feature = "encoder-opus-native")))]
+    let custom_opus = false;
+    // Transcodes run on the audio pipeline; explicit Opus encoder configurations keep the
+    // legacy encoder until the Opus rework lands.
+    if transcoding && !custom_opus {
+        if start.is_some() || end.is_some() {
+            return Err(GetTrackBytesError::RangeNotSatisfiable(
+                "byte ranges of a transcode are not addressable".to_string(),
+            ));
+        }
+        let options = super::track_stream::TranscodeOptions {
+            decode: options,
+            ..super::track_stream::TranscodeOptions::default()
+        };
+        return Ok(super::track_stream::transcode(&source, format, &options).await?);
+    }
 
     let fetch: super::track_pool::FetchTrackBytesFunc = Box::new({
         let source = source.clone();
