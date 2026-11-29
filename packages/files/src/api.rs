@@ -466,6 +466,12 @@ pub async fn track_response(
         if let Some(output) = crate::files::track_stream::output_format(format) {
             response.insert_header((header::CONTENT_TYPE, output.mime_type()));
         }
+        // Tier 2: a fixed byte layout, so exact lengths and real ranges.
+        if seek.is_none()
+            && let Some(profile) = crate::files::track_stream::range_profile(source, format).await
+        {
+            return range_addressable(response, source, format, &profile, range).await;
+        }
         // Tier 1: a transcode streamed as it encodes, from the start time if one was given.
         // Its length is unknown, so a Range header is ignored (a 200 with the whole body is
         // a valid answer to one) and byte ranges are not advertised.
@@ -524,6 +530,75 @@ pub async fn track_response(
         length,
         body_stream(bytes),
     )))
+}
+
+/// A Tier 2 transcode response: the exact length, and `range` (if any) served by
+/// restarting the encode at the frame that holds its first byte.
+#[allow(clippy::future_not_send)]
+async fn range_addressable(
+    mut response: actix_web::HttpResponseBuilder,
+    source: &TrackSource,
+    format: AudioFormat,
+    profile: &moosicbox_audio_encoder::pipeline::range::RangeProfile,
+    range: Option<crate::range::ByteRange>,
+) -> Result<HttpResponse> {
+    use actix_web::http::header;
+
+    let len = profile.len();
+    let selected = match range.map(|range| range.resolve(len)) {
+        Some(Some(selected)) => Some(selected),
+        Some(None) => {
+            return Ok(HttpResponse::RangeNotSatisfiable()
+                .insert_header((header::CONTENT_RANGE, format!("bytes */{len}")))
+                .finish());
+        }
+        None => None,
+    };
+    let bytes = crate::files::track_stream::range_encode(
+        source,
+        format,
+        profile,
+        selected.map_or(0, |selected| selected.start),
+        &crate::files::track_stream::TranscodeOptions::default(),
+    )
+    .await
+    .map_err(GetTrackBytesError::from)?;
+    response.insert_header((header::ACCEPT_RANGES, "bytes"));
+    response.insert_header(tier_header(
+        moosicbox_audio_pipeline::models::TranscodeTier::RangeAddressable,
+    ));
+    insert_disposition(&mut response, bytes.filename.as_deref());
+    let length = selected.map_or(len, |selected| {
+        response.status(actix_web::http::StatusCode::PARTIAL_CONTENT);
+        response.insert_header((header::CONTENT_RANGE, selected.content_range(len)));
+        selected.len()
+    });
+    log::debug!("track: range-addressable transcode to {format}, {selected:?} of {len} bytes");
+    Ok(response.body(actix_web::body::SizedStream::new(
+        length,
+        limit(body_stream(bytes), length),
+    )))
+}
+
+/// Ends `stream` after `len` bytes (dropping the rest, which stops its producer).
+fn limit(
+    stream: impl futures::Stream<Item = std::result::Result<Bytes, std::io::Error>>,
+    len: u64,
+) -> impl futures::Stream<Item = std::result::Result<Bytes, std::io::Error>> {
+    stream.scan(len, |remaining, item| {
+        let item = match item {
+            Ok(_) if *remaining == 0 => None,
+            Ok(mut chunk) => {
+                let take =
+                    usize::try_from(*remaining).map_or(chunk.len(), |left| left.min(chunk.len()));
+                chunk.truncate(take);
+                *remaining -= take as u64;
+                Some(Ok(chunk))
+            }
+            Err(error) => Some(Err(error)),
+        };
+        futures::future::ready(item)
+    })
 }
 
 /// The response header naming how a track response was produced (D8).

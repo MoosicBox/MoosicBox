@@ -1,13 +1,15 @@
 #![cfg(all(
     feature = "api",
     feature = "track-range",
+    feature = "encoder-aac",
     feature = "encoder-flac",
     feature = "encoder-mp3"
 ))]
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 //! The `/track` response (spec/audio-pipeline Phase 7): exact byte ranges on passthrough
-//! (K3), streamed transcodes that never fake a length (K2), and time seeks that start the
-//! decode at the requested position (Tier 1).
+//! (K3), streamed transcodes that never fake a length (K2), time seeks that start the
+//! decode at the requested position (Tier 1), and exact lengths and ranges for transcodes
+//! with a fixed byte layout (Tier 2).
 
 use std::{io::Cursor, time::Duration};
 
@@ -33,6 +35,10 @@ fn fixture(name: &str) -> String {
 }
 
 fn local(name: &str) -> TrackSource {
+    local_flac(name)
+}
+
+fn local_flac(name: &str) -> TrackSource {
     TrackSource::LocalFilePath {
         path: fixture(name),
         format: AudioFormat::Flac,
@@ -44,6 +50,8 @@ fn local(name: &str) -> TrackSource {
 struct Response {
     status: StatusCode,
     headers: actix_web::http::header::HeaderMap,
+    /// The body's declared length (the `Content-Length` actix sends), `None` if chunked.
+    length: Option<u64>,
     body: Vec<u8>,
 }
 
@@ -59,12 +67,26 @@ async fn get(
     range: Option<&str>,
     size: Option<u64>,
 ) -> Response {
+    get_file(FLAC, format, seek, range, size).await
+}
+
+async fn get_file(
+    name: &str,
+    format: AudioFormat,
+    seek: Option<Duration>,
+    range: Option<&str>,
+    size: Option<u64>,
+) -> Response {
     let range = range.map(|value| parse_range_header(value).unwrap()[0]);
-    let response = track_response(&local(FLAC), format, seek, range, size)
+    let response = track_response(&local(name), format, seek, range, size)
         .await
         .unwrap();
     let status = response.status();
     let headers = response.headers().clone();
+    let length = match actix_web::body::MessageBody::size(response.body()) {
+        actix_web::body::BodySize::Sized(length) => Some(length),
+        _ => None,
+    };
     let body = actix_web::body::to_bytes(response.into_body())
         .await
         .map_err(|error| error.to_string())
@@ -73,6 +95,7 @@ async fn get(
     Response {
         status,
         headers,
+        length,
         body,
     }
 }
@@ -107,6 +130,7 @@ async fn passthrough_ranges_are_exact() {
     );
     assert_eq!(whole.header("content-type"), Some("audio/flac"));
     assert!(whole.body == file);
+    assert_eq!(whole.length, Some(len));
 
     for (header, start, end) in [
         ("bytes=0-0", 0, 1),
@@ -141,17 +165,20 @@ async fn passthrough_ranges_are_exact() {
 async fn a_transcode_streams_without_a_fake_length() {
     // A Range header on a transcode of unknown length is ignored: a 200 with the whole
     // body, no Content-Range, and byte ranges not advertised (K2).
-    let response = get(AudioFormat::Mp3, None, Some("bytes=100-199"), None).await;
+    let response = get(AudioFormat::Aac, None, Some("bytes=100-199"), None).await;
     assert_eq!(response.status, StatusCode::OK);
     assert_eq!(response.header("content-range"), None);
-    assert_eq!(response.header("content-length"), None);
+    assert_eq!(
+        response.length, None,
+        "a transcode of unknown length is chunked"
+    );
     assert_eq!(response.header("accept-ranges"), Some("none"));
     assert_eq!(
         response.header("x-moosicbox-transcode-tier"),
         Some("time-seek")
     );
-    assert_eq!(response.header("content-type"), Some("audio/mpeg"));
-    let samples = decode(response.body, "mp3", None);
+    assert_eq!(response.header("content-type"), Some("audio/aac"));
+    let samples = decode(response.body, "aac", None);
     assert!(samples.len() / 2 >= 88_200, "{} frames", samples.len() / 2);
 }
 
@@ -194,4 +221,108 @@ async fn a_time_seek_past_the_end_is_not_satisfiable() {
         StatusCode::RANGE_NOT_SATISFIABLE,
         "{error}"
     );
+}
+
+/// Byte offsets to request ranges at: frame boundaries, frame middles, the edges.
+fn range_starts(len: u64) -> Vec<u64> {
+    let mut starts = vec![
+        0,
+        1,
+        959,
+        960,
+        961,
+        len / 3,
+        len / 2 + 17,
+        len - 961,
+        len - 1,
+    ];
+    starts.retain(|start| *start < len);
+    starts
+}
+
+#[test_log::test(switchy_async::test(real_fs, real_time))]
+async fn an_mp3_transcode_of_a_lossless_file_has_exact_ranges() {
+    // A 48 kHz source needs no resampling, so every range is the matching slice of the
+    // whole response, byte for byte.
+    let name = "sine_s16_48000_mono.flac";
+    let whole = get_file(name, AudioFormat::Mp3, None, None, None).await;
+    assert_eq!(whole.status, StatusCode::OK);
+    assert_eq!(
+        whole.header("x-moosicbox-transcode-tier"),
+        Some("range-addressable")
+    );
+    assert_eq!(whole.header("accept-ranges"), Some("bytes"));
+    assert_eq!(whole.header("content-type"), Some("audio/mpeg"));
+    let len = whole.body.len() as u64;
+    assert_eq!(whole.length, Some(len));
+    // 2 s at 48 kHz: 84 frames for 96000 samples, plus the delay frame, 960 bytes each.
+    assert_eq!(len, 85 * 960);
+    assert!(decode(whole.body.clone(), "mp3", None).len() >= 96_000);
+
+    for start in range_starts(len) {
+        for end in [start + 1, start + 1_000, len] {
+            let end = end.min(len);
+            let header = format!("bytes={start}-{}", end - 1);
+            let part = get_file(name, AudioFormat::Mp3, None, Some(&header), None).await;
+            assert_eq!(part.status, StatusCode::PARTIAL_CONTENT, "{header}");
+            assert_eq!(
+                part.header("content-range"),
+                Some(format!("bytes {start}-{}/{len}", end - 1).as_str())
+            );
+            assert_eq!(part.length, Some(end - start), "{header}");
+            let expected =
+                &whole.body[usize::try_from(start).unwrap()..usize::try_from(end).unwrap()];
+            assert!(
+                part.body == expected,
+                "{header}: the range differs from the whole"
+            );
+        }
+    }
+
+    let outside = get_file(
+        name,
+        AudioFormat::Mp3,
+        None,
+        Some(&format!("bytes={len}-")),
+        None,
+    )
+    .await;
+    assert_eq!(outside.status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        outside.header("content-range"),
+        Some(format!("bytes */{len}").as_str())
+    );
+}
+
+#[test_log::test(switchy_async::test(real_fs, real_time))]
+async fn a_resampled_mp3_transcode_keeps_exact_lengths_and_frame_positions() {
+    // 44.1 kHz is resampled to the profile's 48 kHz: lengths stay exact and every frame
+    // header is where the whole response has it.
+    let whole = get(AudioFormat::Mp3, None, None, None).await;
+    assert_eq!(
+        whole.header("x-moosicbox-transcode-tier"),
+        Some("range-addressable")
+    );
+    let len = whole.body.len() as u64;
+    assert_eq!(whole.length, Some(len));
+    for start in range_starts(len) {
+        let part = get(
+            AudioFormat::Mp3,
+            None,
+            Some(&format!("bytes={start}-")),
+            None,
+        )
+        .await;
+        assert_eq!(part.body.len() as u64, len - start, "from {start}");
+        let first_frame = start.div_ceil(960) * 960;
+        for frame in (first_frame..len).step_by(960) {
+            let at = usize::try_from(frame - start).unwrap();
+            let full = usize::try_from(frame).unwrap();
+            assert_eq!(
+                part.body[at..at + 4],
+                whole.body[full..full + 4],
+                "frame at {frame}"
+            );
+        }
+    }
 }

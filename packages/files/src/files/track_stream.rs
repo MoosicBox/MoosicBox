@@ -5,8 +5,10 @@
 //! handed to the response body through a bounded byte queue. Bytes stream as soon as the
 //! first block is encoded and memory stays bounded however long the track is (K1). A
 //! requested start time seeks the source before anything is decoded, so the first byte
-//! is about one block away whatever the position (Tier 1 of D8). A failure ends the body
-//! with the error instead of a silently short body (K23).
+//! is about one block away whatever the position (Tier 1 of D8). Formats with a fixed
+//! byte layout are range addressable: their exact length is known before encoding, and a
+//! range restarts the encode at the frame holding its first byte (Tier 2). A failure ends
+//! the body with the error instead of a silently short body (K23).
 
 use std::time::Duration;
 
@@ -15,6 +17,7 @@ use moosicbox_audio_decoder::{
     DecodeOptions,
     pipeline::{SymphoniaDecoder, SymphoniaDemuxer},
 };
+use moosicbox_audio_encoder::pipeline::range::RangeProfile;
 use moosicbox_audio_pipeline::{
     PipelineBuilder, PipelineError, PipelineHandle, PipelineOptions,
     models::{Codec, OutputFormat},
@@ -187,4 +190,69 @@ pub(crate) fn body(stream: ByteStream) -> impl futures::Stream<Item = BytesStrea
         let item = stream.next().await?;
         Some((item.map_err(std::io::Error::other), stream))
     })
+}
+
+/// The range-addressable profile for transcoding `source` to `format` (Tier 2 of D8).
+///
+/// There is one for a local lossless source whose container states its exact length
+/// (FLAC, WAV), to an output with a fixed byte layout (CBR MP3, WAV).
+pub async fn range_profile(source: &TrackSource, format: AudioFormat) -> Option<RangeProfile> {
+    let TrackSource::LocalFilePath { path, .. } = source else {
+        return None;
+    };
+    let output = output_format(format)?;
+    let path = path.clone();
+    let probe = switchy_async::runtime::Handle::current()
+        .spawn_blocking_with_name("files: probe for a range profile", move || {
+            moosicbox_audio_decoder::pipeline::probe_file(path)
+        })
+        .await
+        .ok()?
+        .ok()?;
+    // Only lossless containers state a length that decoding reproduces exactly.
+    if !matches!(probe.format.codec, Codec::Flac | Codec::Pcm(_)) {
+        return None;
+    }
+    RangeProfile::new(&output, &probe.format.spec, probe.duration?.frames())
+}
+
+/// Transcodes `source` with `profile` from byte `byte` of the encoding to its end: a
+/// response body for a range of a Tier 2 transcode (`size` is its exact length).
+///
+/// # Errors
+///
+/// * If `byte` is past the end, or the source cannot be opened or seeked
+pub async fn range_encode(
+    source: &TrackSource,
+    format: AudioFormat,
+    profile: &RangeProfile,
+    byte: u64,
+    options: &TranscodeOptions,
+) -> Result<TrackBytes, PipelineError> {
+    let start = profile.start(byte).ok_or_else(|| {
+        PipelineError::new(
+            moosicbox_audio_pipeline::ErrorKind::Seek,
+            format!("byte {byte} is past the end ({} bytes)", profile.len()),
+        )
+    })?;
+    let restart = start.position.frames() > 0;
+    let mut builder = decode_pipeline(
+        source,
+        options,
+        PipelineOptions {
+            start_paused: restart,
+            ..PipelineOptions::default()
+        },
+    )?;
+    builder.push_boxed(profile.encoder(&start)?);
+    let (sink, stream) = byte_stream(options.buffer.unwrap_or(DEFAULT_BUFFER));
+    let handle = builder.start(sink)?;
+    if restart {
+        handle.seek(start.position.as_duration()).await?;
+        handle.resume();
+    }
+    let mut bytes = track_bytes(stream, handle, source, format);
+    bytes.size = Some(profile.len() - byte);
+    bytes.original_size = Some(profile.len());
+    Ok(bytes)
 }
