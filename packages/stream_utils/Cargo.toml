@@ -14,7 +14,8 @@ version     = "0.5.0"
 examples = true
 
 [dependencies]
-moosicbox_assert = { workspace = true }
+moosicbox_assert         = { workspace = true }
+moosicbox_audio_pipeline = { workspace = true, optional = true }
 switchy_async = { workspace = true, features = [
     "macros",
     "sync",
@@ -40,14 +41,21 @@ test-log     = { workspace = true }
 tokio        = { workspace = true, features = ["macros", "rt", "time"] }
 
 [features]
-default = ["remote-bytestream", "stalled-monitor"]
+default = ["http-range-source", "remote-bytestream", "stalled-monitor"]
 
 fail-on-warnings = [
     "moosicbox_assert/fail-on-warnings",
+    "moosicbox_audio_pipeline?/fail-on-warnings",
     "switchy_async/fail-on-warnings",
     "switchy_http?/fail-on-warnings",
 ]
 
+# An HTTP byte stream as an audio pipeline source.
+http-range-source = [
+    "dep:moosicbox_audio_pipeline",
+    "remote-bytestream",
+    "stalled-monitor",
+]
 remote-bytestream = ["dep:switchy_http", "switchy_async/util"]
 stalled-monitor   = ["dep:thiserror", "switchy_async/sync", "switchy_async/time"]
 

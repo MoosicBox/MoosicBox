@@ -38,6 +38,8 @@ use std::{
 use bytes::Bytes;
 use switchy_async::sync::mpsc::{Receiver, Sender, unbounded};
 
+#[cfg(feature = "http-range-source")]
+pub mod http_range_source;
 #[cfg(feature = "remote-bytestream")]
 pub mod remote_bytestream;
 #[cfg(feature = "stalled-monitor")]
