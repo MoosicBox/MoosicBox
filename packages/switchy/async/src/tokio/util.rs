@@ -62,7 +62,7 @@ impl Default for CancellationToken {
 mod tests {
     use super::*;
 
-    use crate::{Builder, GenericRuntime as _};
+    use crate::Builder;
 
     /// Tests that our wrapper's `cancelled()` method returns a `FusedFuture` that
     /// completes when the token is already cancelled
