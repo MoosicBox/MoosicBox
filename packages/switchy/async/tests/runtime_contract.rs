@@ -390,3 +390,20 @@ fn an_idle_multi_thread_runtime_does_not_spin() {
     });
     // Measured by the native backend's own test (process CPU time); here it only runs.
 }
+
+#[cfg(feature = "rt-multi-thread")]
+#[test]
+fn every_handle_of_a_runtime_has_its_id() {
+    for runtime in [current_thread(), multi_thread(2)] {
+        let id = runtime.handle().id();
+        assert_ne!(current_thread().handle().id(), id);
+        let seen = runtime.block_on(async {
+            let current = switchy_async::runtime::Handle::current().id();
+            let spawned = task::spawn(async { switchy_async::runtime::Handle::current().id() })
+                .await
+                .unwrap();
+            (current, spawned)
+        });
+        assert_eq!(seen, (id, id));
+    }
+}

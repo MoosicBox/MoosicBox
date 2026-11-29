@@ -177,9 +177,19 @@ impl Handle {
     }
 
     /// An identifier of the runtime, unique among live runtimes in this process.
+    ///
+    /// # Panics
+    ///
+    /// * If Tokio's runtime id does not print as a number (it always does)
     #[must_use]
     pub fn id(&self) -> usize {
-        self.runtime.as_ptr() as usize
+        // Tokio's own identifier (the same for every handle of a runtime, however obtained);
+        // it is a number, printed as one.
+        self.inner
+            .id()
+            .to_string()
+            .parse()
+            .expect("Tokio runtime ids are numbers")
     }
 
     /// How the runtime runs its tasks.
