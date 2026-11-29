@@ -43,6 +43,8 @@ struct State {
     cost: u64,
     min_epoch: Epoch,
     closed: Option<Closed>,
+    /// A blocked consumer should return so its runner can handle a command.
+    interrupted: bool,
     consumer_wakers: Vec<Waker>,
     producer_wakers: Vec<Waker>,
 }
@@ -79,6 +81,17 @@ impl std::fmt::Debug for BoundedQueue {
     }
 }
 
+/// What [`BoundedQueue::pop_interruptible`] returned.
+#[derive(Debug)]
+pub enum Popped {
+    /// The next item and its epoch.
+    Item(Epoch, Item),
+    /// The producer ended and everything was consumed.
+    End,
+    /// [`BoundedQueue::interrupt_consumer`] was called while waiting.
+    Interrupted,
+}
+
 /// The cost unit for a queue carrying `kind` data.
 #[must_use]
 pub const fn unit_for(kind: PortKind) -> CostUnit {
@@ -110,6 +123,7 @@ impl BoundedQueue {
                 cost: 0,
                 min_epoch: Epoch::INITIAL,
                 closed: None,
+                interrupted: false,
                 consumer_wakers: vec![],
                 producer_wakers: vec![],
             }),
@@ -250,16 +264,39 @@ impl BoundedQueue {
     ///
     /// * If the queue was closed with an error (after nothing older remains)
     pub fn pop_blocking(&self) -> Result<Option<(Epoch, Item)>> {
+        loop {
+            match self.pop_interruptible()? {
+                Popped::Item(epoch, item) => return Ok(Some((epoch, item))),
+                Popped::End => return Ok(None),
+                Popped::Interrupted => {}
+            }
+        }
+    }
+
+    /// Like [`BoundedQueue::pop_blocking`], but also returns
+    /// [`Popped::Interrupted`] when [`BoundedQueue::interrupt_consumer`] is called while it
+    /// waits.
+    ///
+    /// # Errors
+    ///
+    /// * If the queue was closed with an error
+    pub fn pop_interruptible(&self) -> Result<Popped> {
         let mut state = self.lock();
         let mut waited = false;
         loop {
             if !state.entries.is_empty() {
-                return Ok(self.dequeue(state));
+                return Ok(self
+                    .dequeue(state)
+                    .map_or(Popped::End, |(epoch, item)| Popped::Item(epoch, item)));
             }
             match &state.closed {
-                Some(Closed::Ended) => return Ok(None),
+                Some(Closed::Ended) => return Ok(Popped::End),
                 Some(Closed::Failed(error)) => return Err(error.clone()),
                 None => {}
+            }
+            if state.interrupted {
+                state.interrupted = false;
+                return Ok(Popped::Interrupted);
             }
             if !waited {
                 waited = true;
@@ -290,6 +327,15 @@ impl BoundedQueue {
         self.counters.consumer_waits.fetch_add(1, Ordering::Relaxed);
         register(&mut state.consumer_wakers, cx.waker());
         Poll::Pending
+    }
+
+    /// Makes a consumer blocked in [`BoundedQueue::pop_interruptible`] return
+    /// [`Popped::Interrupted`] (once), so its runner can handle a command.
+    pub fn interrupt_consumer(&self) {
+        let mut state = self.lock();
+        state.interrupted = true;
+        drop(state);
+        self.not_empty.notify_all();
     }
 
     /// Drops every entry from an epoch older than `epoch` (except format events) and

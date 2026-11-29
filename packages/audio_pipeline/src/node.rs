@@ -131,6 +131,10 @@ pub trait Processor: Send + 'static {
     fn latency_frames(&self) -> u64 {
         0
     }
+
+    /// Called when the node is removed from a running pipeline (or replaced). Anything it
+    /// still holds is discarded; analyzers finalize their results here.
+    fn on_remove(&mut self) {}
 }
 
 /// A node that produces data and may block while doing so (file reads, demuxing).

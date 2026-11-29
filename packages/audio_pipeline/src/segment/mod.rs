@@ -17,10 +17,14 @@ use std::{
 };
 
 use moosicbox_audio_pipeline_models::{
-    EdgeDescription, EdgeId, Epoch, ExecutorKind, MediaPos, NodeDescriptor, NodeId, NodeKind,
-    NodeSnapshot, PipelineDescription, PortKind, SegmentDescription, SegmentId,
+    EdgeDescription, Epoch, ExecutorKind, MediaPos, NodeDescriptor, NodeId, NodeKind, NodeSnapshot,
+    PipelineDescription, PortKind, SegmentDescription, SegmentId,
 };
 use switchy_thread::sync::Arc;
+
+mod edit;
+
+pub use edit::EditOptions;
 
 use crate::{
     adapter::Adapter,
@@ -28,7 +32,7 @@ use crate::{
     error::{ErrorKind, PipelineError, Result},
     item::{Data, FormatInfo, Item, StreamEvent},
     node::{AsyncSource, Negotiated, Processor, Pull, SeekTarget, Sink, Source, SourceCaps},
-    queue::BoundedQueue,
+    queue::{BoundedQueue, Popped},
     registry::{NodeEntry, NodeRegistry},
     stats::NodeStatsCell,
     tap::EdgeShared,
@@ -87,6 +91,32 @@ pub(crate) struct ProcessorSlot {
     pub(crate) stats: Arc<NodeStatsCell>,
     /// Converters the runtime put in front of the node during negotiation.
     pub(crate) adapter: Option<Adapter>,
+    /// Bypassed: data and formats pass straight through.
+    pub(crate) bypassed: bool,
+    /// Removed but still in place until the next block boundary (acts bypassed).
+    pub(crate) removed: bool,
+    /// A crossfade in progress after a live edit.
+    pub(crate) transition: Option<edit::Transition>,
+}
+
+impl ProcessorSlot {
+    pub(crate) fn new(id: NodeId, node: Box<dyn Processor>, descriptor: NodeDescriptor) -> Self {
+        Self {
+            id,
+            node,
+            descriptor,
+            stats: Arc::default(),
+            adapter: None,
+            bypassed: false,
+            removed: false,
+            transition: None,
+        }
+    }
+
+    /// Whether the slot passes everything through untouched.
+    const fn passes_through(&self) -> bool {
+        (self.bypassed || self.removed) && self.transition.is_none()
+    }
 }
 
 pub(crate) enum SinkNode {
@@ -216,36 +246,51 @@ impl Emitter<'_> {
             let mut child = child_emitter!(self, &next.stats, slots);
             let call_start = switchy_time::instant_now();
             let mut converting = 0;
-            let result = match (&mut next.adapter, data) {
-                (Some(adapter), Data::Pcm(block)) => {
-                    let adapter_id = adapter.id();
-                    let adapter_stats = Arc::clone(adapter.stats());
-                    adapter_stats.record_block_in(&block);
-                    let convert_start = switchy_time::instant_now();
-                    let converted = adapter.run(block, pool);
-                    converting = elapsed_nanos(convert_start);
-                    adapter_stats.record_call(converting);
-                    match converted {
-                        Ok(blocks) => {
-                            let mut result = Ok(());
-                            for mut block in blocks.drain(..) {
-                                block.set_epoch(epoch);
-                                let data = Data::Pcm(block);
-                                adapter_stats.record_out(&data);
-                                next.stats.record_in(&data);
-                                result = next.node.process(data, &mut child);
-                                if result.is_err() {
-                                    break;
+            let result = if next.passes_through() {
+                child.emit(data)
+            } else if next.transition.is_some() {
+                edit::through_transition(
+                    &mut next.transition,
+                    &mut next.node,
+                    &mut next.bypassed,
+                    &mut next.removed,
+                    data,
+                    pool,
+                    epoch,
+                    &mut child,
+                )
+            } else {
+                match (&mut next.adapter, data) {
+                    (Some(adapter), Data::Pcm(block)) => {
+                        let adapter_id = adapter.id();
+                        let adapter_stats = Arc::clone(adapter.stats());
+                        adapter_stats.record_block_in(&block);
+                        let convert_start = switchy_time::instant_now();
+                        let converted = adapter.run(block, pool);
+                        converting = elapsed_nanos(convert_start);
+                        adapter_stats.record_call(converting);
+                        match converted {
+                            Ok(blocks) => {
+                                let mut result = Ok(());
+                                for mut block in blocks.drain(..) {
+                                    block.set_epoch(epoch);
+                                    let data = Data::Pcm(block);
+                                    adapter_stats.record_out(&data);
+                                    next.stats.record_in(&data);
+                                    result = next.node.process(data, &mut child);
+                                    if result.is_err() {
+                                        break;
+                                    }
                                 }
+                                result
                             }
-                            result
+                            Err(error) => Err(error.at(adapter_id)),
                         }
-                        Err(error) => Err(error.at(adapter_id)),
                     }
-                }
-                (_, data) => {
-                    next.stats.record_in(&data);
-                    next.node.process(data, &mut child)
+                    (_, data) => {
+                        next.stats.record_in(&data);
+                        next.node.process(data, &mut child)
+                    }
                 }
             };
             let downstream = child.downstream_nanos;
@@ -306,9 +351,14 @@ impl Emitter<'_> {
             let previous = self.current.replace(Some(next.id));
             let (epoch, pool, registry, segment) =
                 (self.epoch, self.pool, self.registry, self.segment);
+            // Any event ends a crossfade at once (formats, seeks, and the end of stream are
+            // not crossfaded).
+            edit::finish_now(&mut next.transition, &mut next.bypassed, &mut next.removed);
+            let passes_through = next.passes_through();
             let mut child = child_emitter!(self, &next.stats, slots);
             let call_start = switchy_time::instant_now();
             let result = match &event {
+                _ if passes_through => child.emit_event(event.clone()),
                 StreamEvent::Format(info) => {
                     // Audio the old converters still hold belongs before the new format.
                     let flushed = flush_adapter(&mut next.adapter, pool, epoch, |data| {
@@ -682,17 +732,19 @@ impl Chain {
         ids.extend(self.processors.iter().map(|(id, ..)| *id));
         ids.push(sink_id);
 
+        let registry = Arc::new(NodeRegistry::new(sink_id.0 + 1, None));
         let mut edges = vec![];
         for (index, window) in ids.windows(2).enumerate() {
             let (from, to) = (window[0], window[1]);
             let shared = Arc::new(EdgeShared::new(
-                EdgeId(u32::try_from(index).unwrap_or(u32::MAX)),
+                registry.allocate_edge(),
                 from,
                 to,
                 kinds[index],
                 None,
                 None,
             ));
+            registry.add_edge(Arc::clone(&shared));
             edges.push(Edge::new(
                 shared,
                 self.taps.remove(&from).unwrap_or_default(),
@@ -709,13 +761,7 @@ impl Chain {
             },
             self.processors
                 .into_iter()
-                .map(|(id, node, descriptor)| ProcessorSlot {
-                    id,
-                    node,
-                    descriptor,
-                    stats: Arc::default(),
-                    adapter: None,
-                })
+                .map(|(id, node, descriptor)| ProcessorSlot::new(id, node, descriptor))
                 .collect(),
             edges,
             SinkSlot {
@@ -727,7 +773,7 @@ impl Chain {
             },
             self.pool,
             SegmentId(0),
-            Arc::new(NodeRegistry::new(sink_id.0 + 1, None)),
+            registry,
         ))
     }
 }
@@ -976,17 +1022,19 @@ impl Segment {
         self.start()?;
         if let SourceNode::Queue(queue) = &self.source.node {
             let queue = Arc::clone(queue);
-            return self.guarded(|segment| match queue.pop_blocking()? {
-                None => {
+            return self.guarded(|segment| match queue.pop_interruptible()? {
+                Popped::Interrupted => Ok(Pull::More),
+                Popped::End => {
                     segment.finished = true;
                     Ok(Pull::End)
                 }
-                Some((epoch, item)) => {
+                Popped::Item(epoch, item) => {
                     segment.epoch = epoch;
                     segment.with_emitter(epoch, |_, out| match item {
                         Item::Data(data) => out.emit(data),
                         Item::Event(event) => out.emit_event(event),
                     })?;
+                    segment.apply_pending_removals()?;
                     Ok(Pull::More)
                 }
             });
@@ -1005,6 +1053,7 @@ impl Segment {
         if pull == Pull::End {
             self.finish()?;
         }
+        self.apply_pending_removals()?;
         Ok(pull)
     }
 
@@ -1063,8 +1112,12 @@ impl Segment {
             })
         });
         match pull {
-            Ok(Some(Pull::End)) => Poll::Ready(self.finish().map(|()| Pull::End)),
-            Ok(Some(Pull::More)) => Poll::Ready(Ok(Pull::More)),
+            Ok(Some(Pull::End)) => Poll::Ready(
+                self.finish()
+                    .and_then(|()| self.apply_pending_removals())
+                    .map(|()| Pull::End),
+            ),
+            Ok(Some(Pull::More)) => Poll::Ready(self.apply_pending_removals().map(|()| Pull::More)),
             Ok(None) => Poll::Pending,
             Err(error) => Poll::Ready(Err(error)),
         }
@@ -1226,8 +1279,8 @@ impl Segment {
 pub(crate) fn edge_description(shared: &EdgeShared) -> EdgeDescription {
     EdgeDescription {
         id: shared.id,
-        from: shared.from,
-        to: shared.to,
+        from: shared.from(),
+        to: shared.to(),
         kind: shared.kind,
         format: shared.format(),
         queue: shared.queue,

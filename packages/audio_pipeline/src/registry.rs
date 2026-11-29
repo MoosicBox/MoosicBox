@@ -7,11 +7,11 @@ use std::{
 };
 
 use moosicbox_audio_pipeline_models::{
-    NodeDescriptor, NodeId, NodeSnapshot, PipelineEvent, SegmentId,
+    EdgeId, NodeDescriptor, NodeId, NodeSnapshot, PipelineEvent, SegmentId,
 };
 use switchy_thread::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::{events::EventBus, stats::NodeStatsCell};
+use crate::{events::EventBus, stats::NodeStatsCell, tap::EdgeShared};
 
 /// One node's registration.
 #[derive(Debug, Clone)]
@@ -26,10 +26,12 @@ pub struct NodeEntry {
     pub bypassed: bool,
 }
 
-/// Every node in a pipeline.
+/// Every node and edge in a pipeline.
 pub struct NodeRegistry {
     nodes: Mutex<BTreeMap<NodeId, NodeEntry>>,
+    edges: Mutex<Vec<Arc<EdgeShared>>>,
     next_id: AtomicU32,
+    next_edge: AtomicU32,
     bus: Option<Arc<EventBus>>,
 }
 
@@ -49,7 +51,9 @@ impl NodeRegistry {
     pub fn new(next_id: u32, bus: Option<Arc<EventBus>>) -> Self {
         Self {
             nodes: Mutex::new(BTreeMap::new()),
+            edges: Mutex::new(vec![]),
             next_id: AtomicU32::new(next_id),
+            next_edge: AtomicU32::new(0),
             bus,
         }
     }
@@ -141,6 +145,41 @@ impl NodeRegistry {
             .filter(|(_, entry)| entry.segment == segment)
             .map(|(id, _)| *id)
             .collect()
+    }
+
+    /// A fresh edge id.
+    pub fn allocate_edge(&self) -> EdgeId {
+        EdgeId(self.next_edge.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Registers an edge (its id must come from [`NodeRegistry::allocate_edge`]).
+    pub fn add_edge(&self, edge: Arc<EdgeShared>) {
+        self.edges
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(edge);
+    }
+
+    /// Unregisters an edge, closing its taps.
+    pub fn remove_edge(&self, id: EdgeId) {
+        let mut edges = self.edges.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(index) = edges.iter().position(|edge| edge.id == id) {
+            let edge = edges.remove(index);
+            drop(edges);
+            edge.close_taps();
+        }
+    }
+
+    /// Every edge, in id order.
+    #[must_use]
+    pub fn edges(&self) -> Vec<Arc<EdgeShared>> {
+        let mut edges = self
+            .edges
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        edges.sort_by_key(|edge| edge.id);
+        edges
     }
 
     /// The bus changes are announced on.

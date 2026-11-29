@@ -71,6 +71,6 @@ pub use node::{
 };
 pub use param::{ParamHandle, ParamSmoother, ParamSpec};
 pub use pipeline::{BlockingPipelineHandle, PipelineBuilder, PipelineHandle, PipelineOptions};
-pub use segment::{Chain, Emitter, InlineTap, RunSummary, Segment, TapView};
+pub use segment::{Chain, EditOptions, Emitter, InlineTap, RunSummary, Segment, TapView};
 pub use stats::NodeStatsCell;
 pub use tap::{Tap, TapItem, TapOptions, TapPoint, TapPolicy};

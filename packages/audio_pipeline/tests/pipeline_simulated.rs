@@ -388,3 +388,151 @@ fn taps_never_stall_or_lose_data_under_every_schedule() {
         });
     }
 }
+
+/// Multiplies by 1.0: audible-neutral, so edits must not change any sample.
+struct Unity;
+
+impl Processor for Unity {
+    fn descriptor(&self) -> NodeDescriptor {
+        processor_descriptor("unity", PortKind::Pcm, PortKind::Pcm)
+    }
+
+    fn negotiate(&mut self, input: &FormatInfo) -> Result<Negotiated> {
+        Ok(Negotiated::accept(input))
+    }
+
+    fn process(&mut self, data: Data, out: &mut Emitter<'_>) -> Result<()> {
+        out.emit(data)
+    }
+}
+
+type EditStormResult = (Vec<(Epoch, u64, f32, usize)>, Vec<(Epoch, u64)>, usize);
+
+/// Interleaves seeks with inserts, removals, and bypass toggles of neutral nodes in every
+/// segment, then plays the last epoch out.
+fn edit_storm(seed: u64) -> EditStormResult {
+    let blocks = Blocks::default();
+    let slot = HandleSlot::default();
+    let mut builder = PipelineBuilder::new(counting_source()).with_options(PipelineOptions {
+        linger: true,
+        ..PipelineOptions::default()
+    });
+    let first = builder.push(Unity);
+    builder.queue(1_920);
+    let middle = builder.push(Gain::new());
+    builder.queue(1_920);
+    let last = builder.push(Yielder);
+    let handle = builder
+        .start(StaleCountingSink {
+            blocks: Arc::clone(&blocks),
+            handle: Arc::clone(&slot),
+            stale: Arc::new(Mutex::new(0)),
+        })
+        .unwrap();
+    *slot.lock().unwrap() = Some(handle.clone());
+
+    let mut rng = Lcg(seed);
+    let mut landings = vec![(Epoch(0), 0)];
+    let mut inserted = vec![];
+    let mut bypassed = false;
+    let mut edits = 0;
+    for _ in 0..16 {
+        for _ in 0..rng.next(40) {
+            thread::yield_now();
+        }
+        let blocking = handle.blocking();
+        match rng.next(5) {
+            0 => {
+                let landed = blocking
+                    .seek(Duration::from_millis(rng.next(1_000)))
+                    .unwrap();
+                landings.push((handle.epoch(), landed.frames()));
+            }
+            1 => {
+                let at = [first, middle, last][usize::try_from(rng.next(3)).unwrap()];
+                inserted.push(blocking.insert_after(at, Unity).unwrap());
+                edits += 1;
+            }
+            2 => {
+                if let Some(node) = inserted.pop() {
+                    blocking.remove(node).unwrap();
+                    edits += 1;
+                }
+            }
+            3 => {
+                bypassed = !bypassed;
+                blocking.bypass(middle, bypassed).unwrap();
+                edits += 1;
+            }
+            _ => {
+                let at = [middle, last][usize::try_from(rng.next(2)).unwrap()];
+                inserted.push(blocking.insert_before(at, Unity).unwrap());
+                edits += 1;
+            }
+        }
+    }
+    handle.blocking().finished().unwrap();
+    let description = handle.describe();
+    assert_connected(&description);
+    handle.blocking().stop();
+    let blocks = blocks.lock().unwrap().clone();
+    (blocks, landings, edits)
+}
+
+/// The description's edges form one path from the source to the sink.
+fn assert_connected(description: &moosicbox_audio_pipeline::models::PipelineDescription) {
+    let mut edges = description.edges.clone();
+    let mut at = moosicbox_audio_pipeline::models::NodeId(0);
+    let mut visited = 1;
+    while let Some(index) = edges.iter().position(|edge| edge.from == at) {
+        at = edges.remove(index).to;
+        visited += 1;
+    }
+    assert!(edges.is_empty(), "dangling edges: {edges:?}");
+    let real = description.nodes.values().filter(|d| !d.auto).count();
+    assert_eq!(visited, real, "{description:?}");
+}
+
+#[test]
+fn live_edits_interleaved_with_seeks_keep_audio_and_graph_intact() {
+    let mut total_edits = 0;
+    for seed in 0..SEEDS {
+        let ((blocks, landings, edits), hash) = simulate(seed, || edit_storm(seed));
+        total_edits += edits;
+        let landing = |epoch: Epoch| {
+            landings
+                .iter()
+                .find(|(e, _)| *e == epoch)
+                .map(|(_, frames)| *frames)
+                .unwrap_or_else(|| panic!("seed {seed}: unknown epoch {epoch:?}"))
+        };
+        let mut previous: Option<(Epoch, u64)> = None;
+        for &(epoch, pts, first, frames) in &blocks {
+            #[allow(clippy::cast_precision_loss)]
+            let expected = pts as f32;
+            assert!(
+                (first - expected).abs() <= expected * 1e-6 + 1e-6,
+                "seed {seed}: an edit changed the audio ({first} at {pts})"
+            );
+            match previous {
+                Some((last_epoch, next)) if last_epoch == epoch => {
+                    assert_eq!(pts, next, "seed {seed}: gap or repeat in {epoch:?}");
+                }
+                Some((last_epoch, _)) => {
+                    assert!(epoch > last_epoch, "seed {seed}");
+                    assert_eq!(pts, landing(epoch), "seed {seed}");
+                }
+                None => assert_eq!(pts, landing(epoch), "seed {seed}"),
+            }
+            previous = Some((epoch, pts + frames as u64));
+        }
+        assert_eq!(previous.map(|p| p.1), Some(FRAMES as u64), "seed {seed}");
+        let ((replayed, _, _), replay) = simulate(seed, || edit_storm(seed));
+        assert_eq!(replay, hash, "seed {seed} did not replay");
+        assert_eq!(replayed, blocks, "seed {seed}");
+    }
+    assert!(
+        total_edits as u64 > SEEDS * 5,
+        "only {total_edits} edits were exercised"
+    );
+}

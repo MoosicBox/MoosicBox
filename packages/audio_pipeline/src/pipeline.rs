@@ -30,9 +30,9 @@ use std::{
 };
 
 use moosicbox_audio_pipeline_models::{
-    EdgeId, Epoch, ExecutorKind, MediaPos, NodeDescriptor, NodeId, NodeSnapshot,
-    PipelineDescription, PipelineEvent, PipelineSnapshot, PipelineState, QueueDescription, QueueId,
-    SegmentDescription, SegmentId,
+    Epoch, ExecutorKind, MediaPos, NodeDescriptor, NodeId, NodeSnapshot, PipelineDescription,
+    PipelineEvent, PipelineSnapshot, PipelineState, QueueDescription, QueueId, SegmentDescription,
+    SegmentId,
 };
 use switchy_thread::sync::{Arc, Mutex, PoisonError};
 
@@ -44,8 +44,8 @@ use crate::{
     queue::{BoundedQueue, unit_for},
     registry::{NodeEntry, NodeRegistry},
     segment::{
-        Edge, InlineTap, ProcessorSlot, RunSummary, Segment, SinkNode, SinkSlot, SourceNode,
-        SourceSlot, TapView, check_ports, edge_description, miswired,
+        Edge, EditOptions, InlineTap, ProcessorSlot, RunSummary, Segment, SinkNode, SinkSlot,
+        SourceNode, SourceSlot, TapView, check_ports, edge_description, miswired,
     },
     stats::NodeStatsCell,
     sync::{Cell, Inbox},
@@ -267,6 +267,7 @@ impl PipelineBuilder {
         )?;
 
         let bus = Arc::new(EventBus::new(self.options.event_capacity));
+        let registry = Arc::new(NodeRegistry::new(sink_id.0 + 1, Some(Arc::clone(&bus))));
 
         // One shared edge per connection; edges crossing a segment boundary get a queue.
         let mut queues: Vec<Arc<BoundedQueue>> = vec![];
@@ -287,18 +288,19 @@ impl PipelineBuilder {
                 )));
                 Some(id)
             };
-            edges.push(Arc::new(EdgeShared::new(
-                EdgeId(u32::try_from(index).unwrap_or(u32::MAX)),
+            let edge = Arc::new(EdgeShared::new(
+                registry.allocate_edge(),
                 from.0,
                 to.0,
                 kinds[index],
                 queue,
                 Some(Arc::clone(&bus)),
-            )));
+            ));
+            registry.add_edge(Arc::clone(&edge));
+            edges.push(edge);
         }
 
         let epoch = Arc::new(AtomicU64::new(0));
-        let registry = Arc::new(NodeRegistry::new(sink_id.0 + 1, Some(Arc::clone(&bus))));
         let mut descriptions = vec![];
         let mut built = vec![];
         let mut sink = Some(sink);
@@ -335,7 +337,7 @@ impl PipelineBuilder {
                             edge.queue.is_some()
                                 && order
                                     .iter()
-                                    .any(|(id, _, segment)| *segment == index && *id == edge.to)
+                                    .any(|(id, _, segment)| *segment == index && *id == edge.to())
                         })
                         .ok_or_else(|| miswired(format!("segment {index} has no inbound queue")))?;
                     let queue_id = inbound
@@ -354,24 +356,18 @@ impl PipelineBuilder {
 
             let mut processors = vec![];
             for (id, node, descriptor) in plan.processors {
-                let stats = Arc::<NodeStatsCell>::default();
-                registry.register(id, entry(&descriptor, &stats, index));
-                processors.push(ProcessorSlot {
-                    id,
-                    node,
-                    descriptor,
-                    stats,
-                    adapter: None,
-                });
+                let slot = ProcessorSlot::new(id, node, descriptor);
+                registry.register(id, entry(&slot.descriptor, &slot.stats, index));
+                processors.push(slot);
             }
 
             // The edges leaving this segment's nodes, in order.
             for edge in &edges {
                 let leaves_here = order
                     .iter()
-                    .any(|(id, _, segment)| *segment == index && *id == edge.from);
+                    .any(|(id, _, segment)| *segment == index && *id == edge.from());
                 if leaves_here {
-                    let taps = self.taps.remove(&edge.from).unwrap_or_default();
+                    let taps = self.taps.remove(&edge.from()).unwrap_or_default();
                     segment_edges.push(Edge::new(Arc::clone(edge), taps, true));
                 }
             }
@@ -449,7 +445,6 @@ impl PipelineBuilder {
             inboxes: built.iter().map(|_| Arc::default()).collect(),
             queues,
             registry,
-            edges,
             segments: descriptions,
             options: self.options,
             threads: Mutex::new(vec![]),
@@ -527,12 +522,49 @@ fn source_slot(
 }
 
 type SeekReply = Arc<Cell<Result<Option<MediaPos>>>>;
+type EditReply = Arc<Cell<Result<Option<NodeId>>>>;
+
+/// A live edit, applied by the segment owning its target.
+enum EditOp {
+    InsertAfter(NodeId, Box<dyn Processor>),
+    InsertBefore(NodeId, Box<dyn Processor>),
+    Remove(NodeId),
+    Replace(NodeId, Box<dyn Processor>),
+    Bypass(NodeId, bool),
+}
+
+impl EditOp {
+    const fn target(&self) -> NodeId {
+        match self {
+            Self::InsertAfter(node, _)
+            | Self::InsertBefore(node, _)
+            | Self::Remove(node)
+            | Self::Replace(node, _)
+            | Self::Bypass(node, _) => *node,
+        }
+    }
+
+    fn apply(self, segment: &mut Segment, options: EditOptions) -> Result<Option<NodeId>> {
+        match self {
+            Self::InsertAfter(at, node) => segment.insert_after(at, node, options).map(Some),
+            Self::InsertBefore(at, node) => segment.insert_before(at, node, options).map(Some),
+            Self::Remove(node) => segment.remove(node, options).map(|()| None),
+            Self::Replace(node, with) => segment.replace(node, with, options).map(Some),
+            Self::Bypass(node, bypassed) => segment.bypass(node, bypassed, options).map(|()| None),
+        }
+    }
+}
 
 enum Command {
     Seek {
         to: SeekTarget,
         epoch: Epoch,
         reply: SeekReply,
+    },
+    Edit {
+        op: EditOp,
+        options: EditOptions,
+        reply: EditReply,
     },
 }
 
@@ -551,7 +583,6 @@ struct Shared {
     inboxes: Vec<Arc<Inbox<Command>>>,
     queues: Vec<Arc<BoundedQueue>>,
     registry: Arc<NodeRegistry>,
-    edges: Vec<Arc<EdgeShared>>,
     segments: Vec<SegmentDescription>,
     options: PipelineOptions,
     /// Dedicated segment threads, joined by blocking waiters so none outlives the wait.
@@ -629,7 +660,7 @@ impl Shared {
         for queue in &self.queues {
             queue.fail(PipelineError::cancelled());
         }
-        for edge in &self.edges {
+        for edge in self.registry.edges() {
             edge.close_taps();
         }
         self.kick_all();
@@ -643,7 +674,7 @@ impl Shared {
 
     fn segment_exited(&self) {
         if self.live.fetch_sub(1, Ordering::AcqRel) == 1 {
-            for edge in &self.edges {
+            for edge in self.registry.edges() {
                 edge.close_taps();
             }
             if self.outcome.get().is_none() {
@@ -677,10 +708,28 @@ impl Shared {
         reply.set(result);
     }
 
-    fn reject_seeks(inbox: &Inbox<Command>, error: &PipelineError) {
+    fn reject_commands(inbox: &Inbox<Command>, error: &PipelineError) {
         for command in inbox.drain() {
-            let Command::Seek { reply, .. } = command;
-            reply.set(Err(error.clone()));
+            match command {
+                Command::Seek { reply, .. } => {
+                    reply.set(Err(error.clone()));
+                }
+                Command::Edit { reply, .. } => {
+                    reply.set(Err(error.clone()));
+                }
+            }
+        }
+    }
+
+    /// Runs `command` on `segment` (between blocks).
+    fn handle_command(&self, segment: &mut Segment, command: Command) {
+        match command {
+            Command::Seek { to, epoch, reply } => {
+                self.handle_seek(segment, to, epoch, &reply);
+            }
+            Command::Edit { op, options, reply } => {
+                reply.set(op.apply(segment, options));
+            }
         }
     }
 }
@@ -718,7 +767,7 @@ fn exit(segment: &Segment, index: usize, shared: &Shared) {
     if let Some(queue) = segment.outbound_queue() {
         queue.close();
     }
-    Shared::reject_seeks(
+    Shared::reject_commands(
         &shared.inboxes[index],
         &PipelineError::new(ErrorKind::Closed, "the pipeline's source has exited"),
     );
@@ -729,11 +778,7 @@ fn run_blocking(mut segment: Segment, index: usize, shared: &Shared) {
     let inbox = Arc::clone(&shared.inboxes[index]);
     loop {
         for command in inbox.drain() {
-            match command {
-                Command::Seek { to, epoch, reply } => {
-                    shared.handle_seek(&mut segment, to, epoch, &reply);
-                }
-            }
+            shared.handle_command(&mut segment, command);
         }
         match next_action(&segment, index, shared) {
             Next::Exit => break,
@@ -761,11 +806,7 @@ async fn run_async(mut segment: Segment, index: usize, shared: Arc<Shared>) {
         let mut steps = 0;
         loop {
             for command in inbox.drain() {
-                match command {
-                    Command::Seek { to, epoch, reply } => {
-                        shared.handle_seek(&mut segment, to, epoch, &reply);
-                    }
-                }
+                shared.handle_command(&mut segment, command);
             }
             match next_action(&segment, index, &shared) {
                 Next::Exit => return Poll::Ready(()),
@@ -888,6 +929,98 @@ impl PipelineHandle {
         landed(reply.wait_async().await)
     }
 
+    fn begin_edit(&self, op: EditOp, options: EditOptions) -> EditReply {
+        let shared = self.shared();
+        let reply = EditReply::default();
+        let target = op.target();
+        let Some(entry) = shared.registry.get(target) else {
+            reply.set(Err(miswired(format!("no node {}", target.0))));
+            return reply;
+        };
+        if shared.is_stopping() || shared.live.load(Ordering::Acquire) == 0 {
+            reply.set(Err(PipelineError::new(
+                ErrorKind::Closed,
+                "the pipeline has stopped",
+            )));
+            return reply;
+        }
+        let index = entry.segment.0 as usize;
+        shared.inboxes[index].send(Command::Edit {
+            op,
+            options,
+            reply: Arc::clone(&reply),
+        });
+        // A segment waiting for input handles the edit now instead of after its next item.
+        if let Some(queue) = index.checked_sub(1).and_then(|i| shared.queues.get(i)) {
+            queue.interrupt_consumer();
+        }
+        reply
+    }
+
+    /// Inserts `processor` right after node `at`, crossfading it in. Applied between
+    /// blocks by the segment running `at`; resolves with the new node's id.
+    ///
+    /// # Errors
+    ///
+    /// * If `at` is unknown or a sink, the processor does not fit the edge, or it rejects
+    ///   the format
+    pub async fn insert_after(&self, at: NodeId, processor: impl Processor) -> Result<NodeId> {
+        let reply = self.begin_edit(
+            EditOp::InsertAfter(at, Box::new(processor)),
+            EditOptions::default(),
+        );
+        edited(reply.wait_async().await)
+    }
+
+    /// Inserts `processor` right before node `at`; see [`PipelineHandle::insert_after`].
+    ///
+    /// # Errors
+    ///
+    /// * If `at` is unknown or a source, the processor does not fit the edge, or it rejects
+    ///   the format
+    pub async fn insert_before(&self, at: NodeId, processor: impl Processor) -> Result<NodeId> {
+        let reply = self.begin_edit(
+            EditOp::InsertBefore(at, Box::new(processor)),
+            EditOptions::default(),
+        );
+        edited(reply.wait_async().await)
+    }
+
+    /// Removes processor `node`, crossfading it out.
+    ///
+    /// # Errors
+    ///
+    /// * If `node` is unknown or not a processor
+    pub async fn remove(&self, node: NodeId) -> Result<()> {
+        let reply = self.begin_edit(EditOp::Remove(node), EditOptions::default());
+        reply.wait_async().await.map(|_| ())
+    }
+
+    /// Replaces processor `node` with `processor`, crossfading between them; resolves with
+    /// the new node's id.
+    ///
+    /// # Errors
+    ///
+    /// * If `node` is unknown, the processors' ports differ, or the new one rejects the
+    ///   format (the old one stays)
+    pub async fn replace(&self, node: NodeId, processor: impl Processor) -> Result<NodeId> {
+        let reply = self.begin_edit(
+            EditOp::Replace(node, Box::new(processor)),
+            EditOptions::default(),
+        );
+        edited(reply.wait_async().await)
+    }
+
+    /// Bypasses (or re-enables) processor `node`, crossfading.
+    ///
+    /// # Errors
+    ///
+    /// * If `node` is unknown or changes the kind of data
+    pub async fn bypass(&self, node: NodeId, bypassed: bool) -> Result<()> {
+        let reply = self.begin_edit(EditOp::Bypass(node, bypassed), EditOptions::default());
+        reply.wait_async().await.map(|_| ())
+    }
+
     /// Pauses at the sink: upstream fills its queues and waits, losing nothing.
     pub fn pause(&self) {
         let shared = self.shared();
@@ -946,11 +1079,12 @@ impl PipelineHandle {
     pub fn tap(&self, at: TapPoint, options: TapOptions) -> Result<Tap> {
         let edge = self
             .shared()
-            .edges
-            .iter()
+            .registry
+            .edges()
+            .into_iter()
             .find(|edge| match at {
-                TapPoint::After(node) => edge.from == node,
-                TapPoint::Before(node) => edge.to == node,
+                TapPoint::After(node) => edge.from() == node,
+                TapPoint::Before(node) => edge.to() == node,
                 TapPoint::Edge(id) => edge.id == id,
             })
             .ok_or_else(|| miswired(format!("no edge at {at:?}")))?;
@@ -986,7 +1120,8 @@ impl PipelineHandle {
         PipelineDescription {
             nodes: shared.registry.descriptors(),
             edges: shared
-                .edges
+                .registry
+                .edges()
                 .iter()
                 .map(|edge| edge_description(edge))
                 .collect(),
@@ -1030,6 +1165,10 @@ impl PipelineHandle {
     }
 }
 
+fn edited(result: Result<Option<NodeId>>) -> Result<NodeId> {
+    result?.ok_or_else(|| PipelineError::new(ErrorKind::Internal, "an insert produced no node"))
+}
+
 fn landed(result: Result<Option<MediaPos>>) -> Result<MediaPos> {
     result?.ok_or_else(|| {
         PipelineError::new(
@@ -1062,6 +1201,89 @@ impl BlockingPipelineHandle<'_> {
     /// * See [`PipelineHandle::seek`]
     pub fn seek_to(&self, to: SeekTarget) -> Result<MediaPos> {
         landed(self.handle.begin_seek(to).wait())
+    }
+
+    /// Inserts `processor` after `at`; see [`PipelineHandle::insert_after`].
+    ///
+    /// # Errors
+    ///
+    /// * See [`PipelineHandle::insert_after`]
+    pub fn insert_after(&self, at: NodeId, processor: impl Processor) -> Result<NodeId> {
+        self.insert_after_with(at, Box::new(processor), EditOptions::default())
+    }
+
+    /// Inserts `processor` after `at` with explicit edit options.
+    ///
+    /// # Errors
+    ///
+    /// * See [`PipelineHandle::insert_after`]
+    pub fn insert_after_with(
+        &self,
+        at: NodeId,
+        processor: Box<dyn Processor>,
+        options: EditOptions,
+    ) -> Result<NodeId> {
+        edited(
+            self.handle
+                .begin_edit(EditOp::InsertAfter(at, processor), options)
+                .wait(),
+        )
+    }
+
+    /// Inserts `processor` before `at`; see [`PipelineHandle::insert_before`].
+    ///
+    /// # Errors
+    ///
+    /// * See [`PipelineHandle::insert_before`]
+    pub fn insert_before(&self, at: NodeId, processor: impl Processor) -> Result<NodeId> {
+        edited(
+            self.handle
+                .begin_edit(
+                    EditOp::InsertBefore(at, Box::new(processor)),
+                    EditOptions::default(),
+                )
+                .wait(),
+        )
+    }
+
+    /// Removes `node`; see [`PipelineHandle::remove`].
+    ///
+    /// # Errors
+    ///
+    /// * See [`PipelineHandle::remove`]
+    pub fn remove(&self, node: NodeId) -> Result<()> {
+        self.handle
+            .begin_edit(EditOp::Remove(node), EditOptions::default())
+            .wait()
+            .map(|_| ())
+    }
+
+    /// Replaces `node`; see [`PipelineHandle::replace`].
+    ///
+    /// # Errors
+    ///
+    /// * See [`PipelineHandle::replace`]
+    pub fn replace(&self, node: NodeId, processor: impl Processor) -> Result<NodeId> {
+        edited(
+            self.handle
+                .begin_edit(
+                    EditOp::Replace(node, Box::new(processor)),
+                    EditOptions::default(),
+                )
+                .wait(),
+        )
+    }
+
+    /// Bypasses or re-enables `node`; see [`PipelineHandle::bypass`].
+    ///
+    /// # Errors
+    ///
+    /// * See [`PipelineHandle::bypass`]
+    pub fn bypass(&self, node: NodeId, bypassed: bool) -> Result<()> {
+        self.handle
+            .begin_edit(EditOp::Bypass(node, bypassed), EditOptions::default())
+            .wait()
+            .map(|_| ())
     }
 
     /// Stops the pipeline, blocking until every segment exited.

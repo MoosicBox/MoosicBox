@@ -9,7 +9,7 @@
 
 use std::{
     collections::VecDeque,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     task::{Context, Poll, Waker},
 };
 
@@ -223,10 +223,8 @@ impl Drop for Tap {
 pub struct EdgeShared {
     /// The edge.
     pub id: EdgeId,
-    /// Upstream node.
-    pub from: NodeId,
-    /// Downstream node.
-    pub to: NodeId,
+    from: AtomicU32,
+    to: AtomicU32,
     /// What flows along it.
     pub kind: PortKind,
     /// The queue carrying it across segments, if it crosses one.
@@ -241,8 +239,8 @@ impl std::fmt::Debug for EdgeShared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EdgeShared")
             .field("id", &self.id)
-            .field("from", &self.from)
-            .field("to", &self.to)
+            .field("from", &self.from())
+            .field("to", &self.to())
             .field("kind", &self.kind)
             .finish_non_exhaustive()
     }
@@ -262,8 +260,8 @@ impl EdgeShared {
     ) -> Self {
         Self {
             id,
-            from,
-            to,
+            from: AtomicU32::new(from.0),
+            to: AtomicU32::new(to.0),
             kind,
             queue,
             format: Mutex::new(None),
@@ -271,6 +269,28 @@ impl EdgeShared {
             taps: Mutex::new(vec![]),
             bus,
         }
+    }
+
+    /// The upstream node.
+    #[must_use]
+    pub fn from(&self) -> NodeId {
+        NodeId(self.from.load(Ordering::Acquire))
+    }
+
+    /// The downstream node.
+    #[must_use]
+    pub fn to(&self) -> NodeId {
+        NodeId(self.to.load(Ordering::Acquire))
+    }
+
+    /// Reconnects the edge's upstream end (live editing).
+    pub(crate) fn set_from(&self, node: NodeId) {
+        self.from.store(node.0, Ordering::Release);
+    }
+
+    /// Reconnects the edge's downstream end (live editing).
+    pub(crate) fn set_to(&self, node: NodeId) {
+        self.to.store(node.0, Ordering::Release);
     }
 
     /// The negotiated format, once known.
@@ -323,6 +343,19 @@ impl EdgeShared {
         drop(taps);
         self.active.store(true, Ordering::Release);
         Tap { channel }
+    }
+
+    /// Moves every attached tap to `other` (when an edit removes this edge).
+    pub(crate) fn transfer_taps_to(&self, other: &Self) {
+        let taps = std::mem::take(&mut *self.taps.lock().unwrap_or_else(PoisonError::into_inner));
+        self.active.store(false, Ordering::Release);
+        if taps.is_empty() {
+            return;
+        }
+        let mut target = other.taps.lock().unwrap_or_else(PoisonError::into_inner);
+        target.extend(taps);
+        drop(target);
+        other.active.store(true, Ordering::Release);
     }
 
     /// Closes every tap (readers drain, then end).
