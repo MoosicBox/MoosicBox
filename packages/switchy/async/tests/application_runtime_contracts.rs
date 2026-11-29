@@ -557,9 +557,7 @@ fn mpsc_accepts_borrowed_payload_and_remains_send_sync() {
     assert_eq!(receiver.try_recv().unwrap(), "borrowed");
 }
 
-// Flume's zero-capacity rendezvous; the native and simulator backends share switchy's own
-// channel, whose rendezvous does not complete a pending send for a pending receiver.
-#[cfg(not(any(feature = "simulator", feature = "native")))]
+#[cfg(not(feature = "simulator"))]
 #[test]
 fn mpmc_rendezvous_wakes_each_registered_receiver() {
     use std::future::Future as _;
@@ -667,9 +665,7 @@ fn mpmc_mixed_receive_apis_do_not_reserve_values_for_pollers() {
     assert_eq!(receiver.poll_recv(&mut context), Poll::Ready(None));
 }
 
-// Flume's zero-capacity rendezvous; the native and simulator backends share switchy's own
-// channel, whose rendezvous does not complete a pending send for a pending receiver.
-#[cfg(not(any(feature = "simulator", feature = "native")))]
+#[cfg(not(feature = "simulator"))]
 #[test]
 fn mpmc_blocking_rendezvous_notifies_pending_poller() {
     use std::task::{Context, Poll, Waker};

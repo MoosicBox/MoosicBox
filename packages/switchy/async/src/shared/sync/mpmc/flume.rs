@@ -27,6 +27,14 @@ struct SharedCounts {
 ///
 /// This contains the actual message queue and waker lists for coordinating
 /// between senders and receivers in an async context.
+/// A pending send's value offered to receivers of a zero-capacity channel (rendezvous; native
+/// only: the simulator keeps its own cooperative channel).
+struct Offer<T> {
+    value: Mutex<Option<T>>,
+    waker: Mutex<Option<Waker>>,
+    taken: std::sync::atomic::AtomicBool,
+}
+
 struct ChannelInner<T> {
     /// Queue of pending messages
     queue: VecDeque<T>,
@@ -38,6 +46,8 @@ struct ChannelInner<T> {
     sender_wakers: Vec<Waker>,
     /// Weak registrations owned by pending asynchronous sends.
     send_waiters: Vec<std::sync::Weak<Mutex<Option<Waker>>>>,
+    /// Values of pending sends to a zero-capacity channel, oldest first.
+    offers: VecDeque<Arc<Offer<T>>>,
 }
 
 impl<T> ChannelInner<T> {
@@ -49,7 +59,22 @@ impl<T> ChannelInner<T> {
             receiver_wakers: Vec::new(),
             sender_wakers: Vec::new(),
             send_waiters: Vec::new(),
+            offers: VecDeque::new(),
         }
+    }
+
+    /// Takes the oldest offered value (rendezvous), with its sender's waker to wake once the
+    /// lock is released.
+    fn take_offer(&mut self) -> Option<(T, Option<Waker>)> {
+        while let Some(offer) = self.offers.pop_front() {
+            let value = offer.value.lock().unwrap().take();
+            if let Some(value) = value {
+                offer.taken.store(true, Ordering::SeqCst);
+                let waker = offer.waker.lock().unwrap().take();
+                return Some((value, waker));
+            }
+        }
+        None
     }
 
     /// Removes pending sender notifications for dispatch outside the channel lock.
@@ -167,6 +192,16 @@ impl<T> Receiver<T> {
     pub fn try_recv(&self) -> Result<T, TryRecvError> {
         let mut inner = self.inner.lock().unwrap();
 
+        if inner.queue.is_empty()
+            && let Some((value, sender)) = inner.take_offer()
+        {
+            drop(inner);
+            if let Some(sender) = sender {
+                sender.wake();
+            }
+            return Ok(value);
+        }
+
         inner.queue.pop_front().map_or_else(
             || {
                 if self.is_disconnected() {
@@ -230,6 +265,12 @@ impl<T> Receiver<T> {
             drop(inner);
             for waker in wakers {
                 waker.wake();
+            }
+            std::task::Poll::Ready(Some(value))
+        } else if let Some((value, sender)) = inner.take_offer() {
+            drop(inner);
+            if let Some(sender) = sender {
+                sender.wake();
             }
             std::task::Poll::Ready(Some(value))
         } else if self.is_disconnected() {
@@ -324,7 +365,13 @@ impl<T> Drop for Receiver<T> {
         if old_count == 1 {
             // Last receiver dropped
             if let Ok(mut inner) = self.inner.lock() {
-                let senders = inner.take_sender_wakers();
+                let mut senders = inner.take_sender_wakers();
+                senders.extend(
+                    inner
+                        .offers
+                        .iter()
+                        .filter_map(|offer| offer.waker.lock().unwrap().take()),
+                );
                 let receivers = std::mem::take(&mut inner.receiver_wakers);
                 let queued = std::mem::take(&mut inner.queue);
                 drop(inner);
@@ -361,6 +408,15 @@ impl<T> Sender<T> {
     /// * If the internal mutex is poisoned
     pub fn send(&self, mut value: T) -> Result<(), SendError<T>> {
         log::trace!("Channel send() called");
+
+        // Outside the simulator, block the thread until a waker fires instead of spinning.
+        #[cfg(not(feature = "simulator"))]
+        if self.capacity().is_some() {
+            return super::super::blocking::block_on(
+                super::super::blocking::Wait::Lock,
+                self.send_async(value),
+            );
+        }
 
         // Check disconnection first (like flume)
         if self.is_disconnected() {
@@ -435,6 +491,10 @@ impl<T> Sender<T> {
                 drop(waker);
             }
         }
+        #[cfg(not(feature = "simulator"))]
+        if self.capacity() == Some(0) {
+            return self.rendezvous(value).await;
+        }
         let registration = Registration {
             inner: &self.inner,
             slot: Arc::new(Mutex::new(None)),
@@ -470,6 +530,66 @@ impl<T> Sender<T> {
             std::task::Poll::Ready(Ok(()))
         })
         .await
+    }
+
+    /// Sends to a zero-capacity channel: offers the value to the receivers (waking them) and
+    /// completes once one of them takes it.
+    #[cfg(not(feature = "simulator"))]
+    async fn rendezvous(&self, value: T) -> Result<(), SendError<T>> {
+        /// Withdraws the offer if the send is dropped before a receiver took it.
+        struct Withdraw<'a, T> {
+            inner: &'a Mutex<ChannelInner<T>>,
+            offer: Arc<Offer<T>>,
+        }
+        impl<T> Drop for Withdraw<'_, T> {
+            fn drop(&mut self) {
+                let mut inner = self.inner.lock().unwrap();
+                inner.offers.retain(|o| !Arc::ptr_eq(o, &self.offer));
+                drop(inner);
+                let value = self.offer.value.lock().unwrap().take();
+                let waker = self.offer.waker.lock().unwrap().take();
+                drop(value);
+                drop(waker);
+            }
+        }
+        let offer = Arc::new(Offer {
+            value: Mutex::new(Some(value)),
+            waker: Mutex::new(None),
+            taken: std::sync::atomic::AtomicBool::new(false),
+        });
+        let withdraw = Withdraw {
+            inner: &self.inner,
+            offer: Arc::clone(&offer),
+        };
+        let mut offered = false;
+        std::future::poll_fn(|cx| {
+            if offer.taken.load(Ordering::SeqCst) {
+                return std::task::Poll::Ready(Ok(()));
+            }
+            let mut inner = self.inner.lock().unwrap();
+            if self.is_disconnected() {
+                inner.offers.retain(|o| !Arc::ptr_eq(o, &offer));
+                drop(inner);
+                let value = offer.value.lock().unwrap().take();
+                return std::task::Poll::Ready(value.map_or(Ok(()), |value| Err(SendError(value))));
+            }
+            let old = offer.waker.lock().unwrap().replace(cx.waker().clone());
+            let receivers = if offered {
+                Vec::new()
+            } else {
+                offered = true;
+                inner.offers.push_back(Arc::clone(&offer));
+                std::mem::take(&mut inner.receiver_wakers)
+            };
+            drop(inner);
+            drop(old);
+            for receiver in receivers {
+                receiver.wake();
+            }
+            std::task::Poll::Pending
+        })
+        .await
+        .inspect(|()| drop(withdraw))
     }
 
     /// Try to send a value without blocking.
