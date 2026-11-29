@@ -5,6 +5,10 @@
 //! still there until [`advance`], or until the runtime has nothing else to do and moves it to
 //! the next timer.
 
+// Not `const` where Tokio's are not: code written for either backend must compile on both
+// (and would be told to make its own functions `const` on this one only).
+#![allow(clippy::missing_const_for_fn)]
+
 use std::{
     fmt,
     future::{Future, IntoFuture},
@@ -57,13 +61,13 @@ impl Instant {
 
     /// Wraps a `std` instant.
     #[must_use]
-    pub const fn from_std(instant: std::time::Instant) -> Self {
+    pub fn from_std(instant: std::time::Instant) -> Self {
         Self(instant)
     }
 
     /// The `std` instant.
     #[must_use]
-    pub const fn into_std(self) -> std::time::Instant {
+    pub fn into_std(self) -> std::time::Instant {
         self.0
     }
 
@@ -193,7 +197,7 @@ impl Sleep {
 
     /// The deadline.
     #[must_use]
-    pub const fn deadline(&self) -> Instant {
+    pub fn deadline(&self) -> Instant {
         self.deadline
     }
 
@@ -314,12 +318,12 @@ pub struct Timeout<F> {
 
 impl<F> Timeout<F> {
     /// The wrapped future.
-    pub const fn get_ref(&self) -> &F {
+    pub fn get_ref(&self) -> &F {
         &self.future
     }
 
     /// The wrapped future.
-    pub const fn get_mut(&mut self) -> &mut F {
+    pub fn get_mut(&mut self) -> &mut F {
         &mut self.future
     }
 
@@ -465,18 +469,18 @@ impl Interval {
 
     /// The period.
     #[must_use]
-    pub const fn period(&self) -> Duration {
+    pub fn period(&self) -> Duration {
         self.period
     }
 
     /// What happens to missed ticks.
     #[must_use]
-    pub const fn missed_tick_behavior(&self) -> MissedTickBehavior {
+    pub fn missed_tick_behavior(&self) -> MissedTickBehavior {
         self.missed_tick_behavior
     }
 
     /// Sets what happens to missed ticks.
-    pub const fn set_missed_tick_behavior(&mut self, behavior: MissedTickBehavior) {
+    pub fn set_missed_tick_behavior(&mut self, behavior: MissedTickBehavior) {
         self.missed_tick_behavior = behavior;
     }
 }

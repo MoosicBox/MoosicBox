@@ -1,5 +1,9 @@
 //! Spawning and joining tasks on the native runtime.
 
+// Not `const` where Tokio's are not: code written for either backend must compile on both
+// (and would be told to make its own functions `const` on this one only).
+#![allow(clippy::missing_const_for_fn)]
+
 use std::{
     fmt,
     future::Future,
@@ -147,7 +151,7 @@ impl<T> JoinHandle<T> {
 
     /// The task's id.
     #[must_use]
-    pub const fn id(&self) -> Id {
+    pub fn id(&self) -> Id {
         Id(self.id)
     }
 }
@@ -190,7 +194,7 @@ impl AbortHandle {
 
     /// The task's id.
     #[must_use]
-    pub const fn id(&self) -> Id {
+    pub fn id(&self) -> Id {
         Id(self.id)
     }
 }
@@ -251,7 +255,7 @@ pub fn yield_after<F: IntoFuture>(future: F) -> F::IntoFuture {
 
 /// The id of the task being polled, if any.
 #[must_use]
-pub const fn try_id() -> Option<Id> {
+pub fn try_id() -> Option<Id> {
     None
 }
 
@@ -277,7 +281,7 @@ impl<T> Default for JoinSet<T> {
 impl<T> JoinSet<T> {
     /// An empty set.
     #[must_use]
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             handles: Vec::new(),
         }
@@ -285,13 +289,13 @@ impl<T> JoinSet<T> {
 
     /// How many tasks the set holds.
     #[must_use]
-    pub const fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.handles.len()
     }
 
     /// Whether the set holds no task.
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.handles.is_empty()
     }
 
