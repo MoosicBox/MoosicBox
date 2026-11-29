@@ -1,0 +1,6 @@
+# Legacy transcode characterization (spec/audio-pipeline Phase 0.2).
+# Source: chirp_s16_44100_stereo.wav (2.0 s = 88200 frames, 44.1 kHz stereo).
+AAC decode=ok(0) rate=44100 channels=2 frames=91136 flac_markers=0 nonempty=true
+FLAC decode=err(unexpected end of file) rate=44100 channels=2 frames=59016 flac_markers=77 nonempty=true
+MP3 decode=ok(0) rate=44100 channels=2 frames=91008 flac_markers=0 nonempty=true
+OPUS decode=err(stream ended before EOS) rate=0 channels=0 frames=0 flac_markers=0 nonempty=true

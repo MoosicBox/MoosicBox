@@ -11191,6 +11191,7 @@ dependencies = [
  "moosicbox_music_models",
  "moosicbox_parsing_utils",
  "moosicbox_stream_utils",
+ "pretty_assertions",
  "regex",
  "serde",
  "strum 0.28.0",
