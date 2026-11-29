@@ -14,9 +14,9 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 - every byte and sample is tappable and measured;
 - ~6 legacy abstractions are deleted.
 
-**Current Status:** 🟡 **In Progress** - Phase 0 complete (0.5 skipped: not needed); Phase 1 next
+**Current Status:** 🟡 **In Progress** - Phases 0 and 1 complete (0.5 skipped: not needed); Phase 2 next
 
-**Completion Estimate:** ~4% complete
+**Completion Estimate:** ~7% complete
 
 ## Status Legend
 
@@ -347,39 +347,56 @@ phase, with proof, if Spike A passes.
 
 ---
 
-## Phase 1: `moosicbox_audio_pipeline_models` 🔴 **NOT STARTED**
+## Phase 1: `moosicbox_audio_pipeline_models` ✅ **COMPLETE**
 
 **Goal:** The serializable vocabulary shared by every crate and API.
 
 ### 1.1 Package creation
 
-- [ ] Create `packages/audio_pipeline/models/` with `Cargo.toml` (`name = "moosicbox_audio_pipeline_models"`, `fail-on-warnings`, optional `serde`), README, and `lib.rs` with the standard clippy header 🔴 **CRITICAL**
-- [ ] Add to workspace `members` and `[workspace.dependencies]`
+- [x] Create `packages/audio_pipeline/models/` with `Cargo.toml` (`name = "moosicbox_audio_pipeline_models"`, `fail-on-warnings`, optional `serde`), README, and `lib.rs` with the standard clippy header 🔴 **CRITICAL**
+      `packages/audio_pipeline/models/{Cargo.toml,README.md,src/lib.rs}`; version 0.1.0; only dependency is optional `serde` (default feature)
+- [x] Add to workspace `members` and `[workspace.dependencies]`
+      Root `Cargo.toml`: `default-members`, `members`, and `moosicbox_audio_pipeline_models = { version = "0.1.0", default-features = false, path = ... }`
 
 ### 1.2 Types (architecture §5.1)
 
-- [ ] `StreamSpec`, `ChannelLayout` (with `count()`, `from_count()`), `SampleFormat` (with `bits()`, `is_float()`) 🔴 **CRITICAL**
-- [ ] `Codec`, `Container`, `OutputFormat`, `EncoderParams` (bitrate/quality/compression level, `BTreeMap<String, String>` extras) 🔴
-- [ ] `MediaPos` (with `as_duration`, `as_secs_f64`, `rescale(rate)`, rounding-documented), `Epoch`, `TrackTag`, `NodeId`, `QueueId`, `EdgeId`, `PortKind` 🔴
-- [ ] `NodeStats`, `QueueStats`, `SinkClockStats`, `NodeSnapshot`, `PipelineSnapshot`, `PipelineDescription`, `NodeDescriptor` 🟡
-- [ ] `PipelineEvent` (`SCREAMING_SNAKE_CASE` serde tags) 🟡
-- [ ] `SizeEstimate { bytes: u64, exact: bool }` 🟡
+- [x] `StreamSpec`, `ChannelLayout` (with `count()`, `from_count()`), `SampleFormat` (with `bits()`, `is_float()`) 🔴 **CRITICAL**
+      `src/spec.rs`; also `SampleFormat::is_exact_in_f32()` (bit-transparency checks) and `StreamSpec::same_signal_shape()` (ignores the informational native format)
+- [x] `Codec`, `Container`, `OutputFormat`, `EncoderParams` (bitrate/quality/compression level, `BTreeMap<String, String>` extras) 🔴
+      `src/codec.rs`; bit allocation is `RateControl::{ConstantBitrate, AverageBitrate, VariableQuality}` (integers, so every type is `Eq`); `Codec::default_container()`, `OutputFormat::mime_type()` (for `Content-Type` and DIDL, D15); also `TranscodeTier` (D8)
+- [x] `MediaPos` (with `as_duration`, `as_secs_f64`, `rescale(rate)`, rounding-documented), `Epoch`, `TrackTag`, `NodeId`, `QueueId`, `EdgeId`, `PortKind` 🔴
+      `src/time.rs`, `src/graph.rs`; `MediaPos` rate is `NonZeroU32` (a zero rate cannot be built or deserialized); exact `u128` arithmetic rounded to nearest, ties away from zero, saturating; `Epoch` is `u64`; also `SegmentId`, `NodeKind`, `ExecutorKind`, `CostUnit`
+- [x] `NodeStats`, `QueueStats`, `SinkClockStats`, `NodeSnapshot`, `PipelineSnapshot`, `PipelineDescription`, `NodeDescriptor` 🟡
+      `src/stats.rs`, `src/graph.rs`; plus `PipelineState`, the serializable edge `Format` (`Bytes(ByteFormat)` / `Packets(PacketFormat)` / `Pcm(StreamSpec)`), `EdgeDescription`, `SegmentDescription`, `QueueDescription`
+- [x] `PipelineEvent` (`SCREAMING_SNAKE_CASE` serde tags) 🟡
+      `src/event.rs`; internally tagged (`"type": "SEEKED"`); `EventRecord { seq, at_micros, event }` carries ordering and time
+- [x] `SizeEstimate { bytes: u64, exact: bool }` 🟡
+      `src/codec.rs`
 - [ ] Unify Opus backend: one `OpusBackend` used by decoder and encoder options (it lives in `moosicbox_opus` or here, whichever keeps `_models` a leaf; record the choice) 🟢
+      **Choice recorded:** the canonical enum is `moosicbox_opus::OpusBackend` (the crate that implements both backends). `OpusDecodeBackend` (audio_decoder) and `OpusEncodeBackend` (audio_encoder) are replaced by it in Phases 5 and 6, when those crates are rewritten; adding it to this leaf crate now would only add a dependency
+- [ ] `TryFrom<music_models::AudioFormat> for OutputFormat` (architecture §5.1) is deferred to Phase 7, its first user; it needs a `moosicbox_music_models` dependency this crate does not otherwise want
 
 ### 1.3 Tests
 
-- [ ] `MediaPos` arithmetic and rescale round-trip properties (no drift over 10⁹ frames)
-- [ ] Serde round-trip for all serializable types
-- [ ] `ChannelLayout` count mapping is exhaustive
+- [x] `MediaPos` arithmetic and rescale round-trip properties (no drift over 10⁹ frames)
+      `time::tests`: exact duration round trip at whole frames for 6 rates; whole-second rescale exact both ways; 10⁹ frames rescaled equals the exact rational rounded; 96k↔44.1k round trip within 2 frames; round-to-nearest boundary; saturation
+- [x] Serde round-trip for all serializable types
+      `serde_tests::every_type_round_trips`, plus `serde_uses_screaming_snake_case` and `zero_rate_positions_do_not_deserialize`
+- [x] `ChannelLayout` count mapping is exhaustive
+      `spec::tests::from_count_is_canonical_and_round_trips` (0..=64)
 
 #### Phase 1 Verification Checklist
 
-- [ ] Run `cargo build -p moosicbox_audio_pipeline_models` and `--no-default-features`
-- [ ] Run `cargo test -p moosicbox_audio_pipeline_models`
-- [ ] Run `cargo clippy --all-targets -p moosicbox_audio_pipeline_models -- -D warnings`
-- [ ] Run `cargo fmt` (format code)
-- [ ] Run `clippier machete check` (no unused dependencies)
-- [ ] Run `cargo tree -p moosicbox_audio_pipeline_models --no-default-features` (no codec/runtime deps)
+- [x] Run `cargo build -p moosicbox_audio_pipeline_models` and `--no-default-features`
+- [x] Run `cargo test -p moosicbox_audio_pipeline_models`
+      18 passed (15 with `--no-default-features`)
+- [x] Run `cargo clippy --all-targets -p moosicbox_audio_pipeline_models -- -D warnings`
+      Zero warnings with default, `--no-default-features`, and `--all-features`
+- [x] Run `cargo fmt` (format code)
+- [x] Run `clippier machete check` (no unused dependencies)
+      `--packages moosicbox_audio_pipeline_models`: 0 unused
+- [x] Run `cargo tree -p moosicbox_audio_pipeline_models --no-default-features` (no codec/runtime deps)
+      No dependencies at all without features; only `serde` with defaults
 
 ---
 
