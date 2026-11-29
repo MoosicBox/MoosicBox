@@ -25,13 +25,11 @@
 
 use std::{
     cell::Cell,
-    future::Future,
-    pin::Pin,
     sync::{
         Arc, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    task::{Context, Poll},
+    task::Context,
 };
 
 /// The environment variable that sets each run's late wakeup probability.
@@ -270,28 +268,31 @@ pub fn spurious_pending_now(cx: &Context<'_>, ready: impl FnOnce() -> bool) -> b
 /// A point before a leaf operation of an `async fn` (a receive, a send) that returns a
 /// spurious `Pending` at most once, on its first poll, when `ready` says the operation would
 /// complete at once (see [`spurious_pending_now`]).
+#[cfg(feature = "sync")]
 pub const fn spurious_point<F: FnOnce() -> bool + Unpin>(ready: F) -> SpuriousPoint<F> {
     SpuriousPoint { ready: Some(ready) }
 }
 
 /// The future [`spurious_point`] returns.
+#[cfg(feature = "sync")]
 pub struct SpuriousPoint<F> {
     ready: Option<F>,
 }
 
-impl<F: FnOnce() -> bool + Unpin> Future for SpuriousPoint<F> {
+#[cfg(feature = "sync")]
+impl<F: FnOnce() -> bool + Unpin> std::future::Future for SpuriousPoint<F> {
     type Output = ();
 
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> std::task::Poll<()> {
         let spurious = self
             .get_mut()
             .ready
             .take()
             .is_some_and(|ready| spurious_pending_now(cx, ready));
         if spurious {
-            Poll::Pending
+            std::task::Poll::Pending
         } else {
-            Poll::Ready(())
+            std::task::Poll::Ready(())
         }
     }
 }
