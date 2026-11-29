@@ -88,6 +88,7 @@ class AcceptanceTests(unittest.TestCase):
                            quality_gate="absolute_snr_gt_3db")
                 if acceptance.inputs.c_relative_scope(mode, bitrate):
                     row.update(snr_db=1.5, quality_gate="c_relative",
+                               reference_channel_snr_db=[-1.0] * channels,
                                c_relative=acceptance.inputs.c_relative_gate(
                                    [1.5] * channels, [-1.0] * channels))
                 metrics.append(row)
@@ -137,6 +138,7 @@ class AcceptanceTests(unittest.TestCase):
                 lambda r: r["real_media"][0]["metrics"][0]["c_relative"]["channels"][0].update(
                     reference_snr_db=2.0),
                 lambda r: r["real_media"][0]["metrics"][0].pop("c_relative"),
+                lambda r: r["real_media"][0]["metrics"][0].update(reference_channel_snr_db=[-2.0]),
                 lambda r: r["real_media"][0]["metrics"][0].pop("reference_actual_modes"),
                 lambda r: r["real_media"][0]["metrics"][10].update(actual_modes=[1001]),
                 # Absolute gates outside the low-rate scope are unchanged.

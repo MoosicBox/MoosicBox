@@ -477,10 +477,21 @@ def quality(native_executable, reference_executable, filename, label):
         try:
             reference_modes = None
             if scoped:
+                # Pinned C first, so its numbers are retained even if native fails.
                 c_decoded, reference_modes = reference_stream(
                     reference_executable, rate, channels, mode, bitrate, blocks
                 )
-                row["reference_actual_modes"] = reference_modes
+                c_delay = reference_lookahead(rate)
+                c_aligned = c_decoded[
+                    c_delay * channels : c_delay * channels + len(source)
+                ]
+                assert len(c_aligned) == len(source)
+                row.update(
+                    reference_actual_modes=reference_modes,
+                    reference_channel_snr_db=channel_snr_db(source, c_aligned, channels),
+                    reference_lookahead_samples=c_delay,
+                    reference_decoded_sha256=digest(pcm_bytes(c_aligned)),
+                )
             row["allowed_modes"] = allowed_modes(mode, reference_modes)
             with Native(native_executable) as native, Oracle(
                 reference_executable
@@ -541,18 +552,9 @@ def quality(native_executable, reference_executable, filename, label):
                 )
                 gate = None
                 if scoped:
-                    c_delay = reference_lookahead(rate)
-                    c_aligned = c_decoded[
-                        c_delay * channels : c_delay * channels + len(source)
-                    ]
-                    assert len(c_aligned) == len(source)
                     gate = c_relative_gate(
                         channel_snr_db(source, aligned, channels),
-                        channel_snr_db(source, c_aligned, channels),
-                    )
-                    gate.update(
-                        reference_lookahead_samples=c_delay,
-                        reference_decoded_sha256=digest(pcm_bytes(c_aligned)),
+                        row["reference_channel_snr_db"],
                     )
                     row["c_relative"] = gate
                 # Waveform gates are not perceptual transparency certification.

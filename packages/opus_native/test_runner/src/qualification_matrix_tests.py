@@ -179,6 +179,7 @@ class QualityGateTests(unittest.TestCase):
             self.assertEqual(channel["basis"], "not_worse_than_pinned_c")
             self.assertAlmostEqual(channel["native_snr_db"], 1.938, places=2)
             self.assertAlmostEqual(channel["reference_snr_db"], 0.915, places=2)
+            self.assertEqual(row["reference_channel_snr_db"], [channel["reference_snr_db"]])
         # Every other absolute gate is unchanged: the same 1.9 dB fails there.
         for key, row in rows.items():
             if row["quality_gate"] != "c_relative":
@@ -207,6 +208,8 @@ class QualityGateTests(unittest.TestCase):
             self.assertEqual(row["status"], "constructor_rejected")
             self.assertFalse(row["constructed"])
             self.assertIn("adaptive encoding requires", row["error"])
+        # Pinned C numbers stay on record for the rejected low-rate requests.
+        self.assertAlmostEqual(rows[(1002, 16000)]["reference_channel_snr_db"][0], 20.0, places=1)
         with patch.object(matrix, "Native", lambda unused: FakeEncoder("native")), \
                 patch.object(matrix, "Oracle", lambda unused: FakeEncoder("reference")), \
                 patch.object(matrix, "packet_mode", side_effect=lambda packet: packet[0]):

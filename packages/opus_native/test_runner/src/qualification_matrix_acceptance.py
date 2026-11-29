@@ -313,6 +313,8 @@ def verify_core_media(report):
                     or gate.get("policy") != inputs.C_RELATIVE_POLICY
                     or gate.get("threshold_db") != inputs.ABSOLUTE_SNR_DB
                     or recomputed["channels"] != channels_seen
+                    or row.get("reference_channel_snr_db")
+                    != [c.get("reference_snr_db") for c in channels_seen]
                     or recomputed["passed"] is not True or gate.get("passed") is not True):
                 raise ValueError("core C-relative gate missing, inconsistent or failed")
     silence = report.get("silence_matrix", [])
