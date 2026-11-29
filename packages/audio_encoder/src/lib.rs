@@ -49,6 +49,8 @@ pub mod opus_stream;
 #[cfg(feature = "opus")]
 pub mod opus;
 
+pub mod pipeline;
+
 /// Information about an encoding operation.
 ///
 /// Contains the amount of output produced and input consumed during encoding.

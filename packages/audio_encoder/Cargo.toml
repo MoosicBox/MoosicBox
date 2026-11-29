@@ -33,10 +33,16 @@ switchy_fs = { workspace = true, optional = true, features = ["std"] }
 # Mp3 dependencies
 mp3lame-encoder = { workspace = true, optional = true }
 
+moosicbox_audio_pipeline = { workspace = true }
+
+bytes     = { workspace = true }
 log       = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+moosicbox_audio_decoder  = { workspace = true, features = ["all-formats", "opus-libopus"] }
+moosicbox_audio_pipeline = { workspace = true, features = ["resample"] }
+symphonia                = { workspace = true }
 switchy_async = { workspace = true, features = ["macros", "tokio"] }
 switchy_fs    = { workspace = true, features = ["simulator-real-fs"] }
 test-log      = { workspace = true }
@@ -45,6 +51,7 @@ test-log      = { workspace = true }
 default = ["aac", "flac", "mp3", "opus"]
 
 fail-on-warnings = [
+    "moosicbox_audio_pipeline/fail-on-warnings",
     "moosicbox_ogg_opus?/fail-on-warnings",
     "moosicbox_opus_native?/fail-on-warnings",
     "switchy_fs?/fail-on-warnings",

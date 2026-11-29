@@ -10967,9 +10967,12 @@ name = "moosicbox_audio_encoder"
 version = "0.5.0"
 dependencies = [
  "audiopus",
+ "bytes",
  "fdk-aac",
  "flacenc",
  "log 0.4.34",
+ "moosicbox_audio_decoder",
+ "moosicbox_audio_pipeline",
  "moosicbox_ogg_opus",
  "moosicbox_opus_native",
  "mp3lame-encoder",
@@ -10977,6 +10980,7 @@ dependencies = [
  "opus",
  "switchy_async",
  "switchy_fs",
+ "symphonia",
  "test-log",
  "thiserror 2.0.21",
 ]
