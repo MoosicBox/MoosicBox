@@ -14,9 +14,9 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 - every byte and sample is tappable and measured;
 - ~6 legacy abstractions are deleted.
 
-**Current Status:** 🟡 **In Progress** - Phases 0 and 1 complete (0.5 skipped: not needed); Phase 2 next
+**Current Status:** 🟡 **In Progress** - Phases 0–2 complete (0.5 skipped: not needed); Phase 3 next
 
-**Completion Estimate:** ~7% complete
+**Completion Estimate:** ~12% complete
 
 ## Status Legend
 
@@ -400,62 +400,89 @@ phase, with proof, if Spike A passes.
 
 ---
 
-## Phase 2: Core Single-Segment Runtime 🔴 **NOT STARTED**
+## Phase 2: Core Single-Segment Runtime ✅ **COMPLETE**
 
 **Goal:** `AudioBlock`, pools, `Item`/events, node traits, and a synchronous
 single-segment runner with stats and inline taps. No threads yet.
 
 ### 2.1 Package creation
 
-- [ ] Create `packages/audio_pipeline/` → `moosicbox_audio_pipeline` (features: `resample`, `spectrum`, `loudness`, `simulator`, `serde` default, `fail-on-warnings`) 🔴
+- [x] Create `packages/audio_pipeline/` → `moosicbox_audio_pipeline` (features: `resample`, `spectrum`, `loudness`, `simulator`, `serde` default, `fail-on-warnings`) 🔴
+      `packages/audio_pipeline/{Cargo.toml,README.md,src/lib.rs}`, in workspace members and dependencies. Features present now: `serde` (default) and `fail-on-warnings`; `resample`/`spectrum`/`loudness` arrive with their nodes in Phase 4 and `simulator` with the queues in Phase 3 (an empty feature now would be dead configuration)
 
 ### 2.2 Buffers
 
-- [ ] `PooledPlanes<f32>` + `BlockPool` (lock-free free-list; capacity grows to the high-water mark, never shrinks below the configured floor) 🔴
-- [ ] `AudioBlock` API (architecture §5.2), `SharedBlock` (`Arc`, freezes, returns to pool on last drop) 🔴
-- [ ] `write_interleaved::<S>` for i16/i24-in-i32/i32/f32 with clipping, dithering hook (none by default) 🟡
-- [ ] `EncodedPacket`, `ByteChunk` 🔴
+- [x] `PooledPlanes<f32>` + `BlockPool` (lock-free free-list; capacity grows to the high-water mark, never shrinks below the configured floor) 🔴
+      `src/buffer.rs`. **Deviation:** the free list is a `switchy_thread::sync::Mutex<Vec<Vec<f32>>>` rather than lock-free: it is uncontended in practice, is a deterministic switch point under the simulator, and the realtime thread never touches it (architecture §5.2 updated). The pool retains up to `max_retained` buffers and reuses any large enough; `allocations()`/`reuses()` counters
+- [x] `AudioBlock` API (architecture §5.2), `SharedBlock` (`Arc`, freezes, returns to pool on last drop) 🔴
+      Planar contiguous storage; `plane`/`plane_mut`/`planes`/`planes_mut`/`samples`; `trim_start` (advances `pts`), `truncate`; `from_planes` for tests
+- [x] `write_interleaved::<S>` for i16/i24-in-i32/i32/f32 with clipping, dithering hook (none by default) 🟡
+      `OutputSample` implemented for `f32`, `i16`, `i32`; 24-bit packing and dithering arrive with the first sink that needs them (Phase 8)
+- [x] `EncodedPacket`, `ByteChunk` 🔴
+      `src/item.rs`
 
 ### 2.3 Items, events, errors
 
-- [ ] `Item<T>`, `StreamEvent`, `Format` (Pcm(StreamSpec) | Packets(codec params) | Bytes(container, mime)) 🔴
-- [ ] `PipelineError`, `ErrorKind`, `NodeError`, `NegotiateError`, `ErrorPolicy` (architecture §11) 🔴
+- [x] `Item<T>`, `StreamEvent`, `Format` (Pcm(StreamSpec) | Packets(codec params) | Bytes(container, mime)) 🔴
+      `src/item.rs`. **Refinement:** one owned `Data` enum (`Bytes`/`Packet`/`Pcm`) instead of a generic `Item<T>`, since port kinds are checked at runtime anyway; `Item = Data | Event`. `FormatInfo` = the serializable models `Format` plus optional opaque `CodecPrivate` (for decoder parameters). `StreamEvent::{Format, Track, Discontinuity, EndOfStream}` (`Format` covers both start and change)
+- [x] `PipelineError`, `ErrorKind`, `NodeError`, `NegotiateError`, `ErrorPolicy` (architecture §11) 🔴
+      `src/error.rs`. **Refinement:** a single `PipelineError` (no separate `NodeError`/`NegotiateError`): nodes create it without a node id and the runner stamps the failing node (`at()`, first attribution wins), so errors from deep in a chain are never misattributed
 
 ### 2.4 Node traits and emitter
 
-- [ ] `Processor`, `Source`, `AsyncSource`, `Sink` exactly as architecture §6 (object safe; doc examples) 🔴
-- [ ] `Emitter` with inline taps; `Input<'_>` enum over the three port kinds 🔴
-- [ ] `ParamSpec`, `ParamHandle` (atomic f32 target + per-block linear ramp helper `ParamSmoother`) 🟡
+- [x] `Processor`, `Source`, `AsyncSource`, `Sink` exactly as architecture §6 (object safe; doc examples) 🔴
+      `src/node.rs`; plus `Negotiated::{Output, Requires}`, `FormatConstraint`, `Pull`, `SeekTarget`, `SourceCaps`, `pcm_spec()` helper. `AsyncSource` is defined; its executor lands in Phase 3
+- [x] `Emitter` with inline taps; `Input<'_>` enum over the three port kinds 🔴
+      `src/segment.rs`. **Refinement:** `process` takes owned `Data` (not a borrowed `Input<'_>`), so processors mutate blocks in place and forward them with no copy. `Emitter::{emit, emit_event, pool, stats, format}`
+- [x] `ParamSpec`, `ParamHandle` (atomic f32 target + per-block linear ramp helper `ParamSmoother`) 🟡
+      `src/param.rs`; clamps to range, ignores NaN, retargets mid-ramp from the current value
 
 ### 2.5 Segment runner (inline, single-threaded)
 
-- [ ] `ChainBuilder` → `Segment` (source + processors + sink); port-kind check at build 🔴
-- [ ] Negotiation pass on `Start`/`FormatChanged` (no auto-insert yet; mismatch is an error) 🔴
-- [ ] Per-node `NodeStats` collection (`busy_ns` via `switchy_time` instant) 🔴
-- [ ] `catch_unwind` per segment step → `ErrorKind::Internal` attributed to the node 🟡
-- [ ] `run_to_end(segment) -> Result<RunSummary, PipelineError>` (sync) 🔴
+- [x] `ChainBuilder` → `Segment` (source + processors + sink); port-kind check at build 🔴
+      `Chain::new(source)`, `push(processor) -> NodeId`, `tap_after(node, tap)`, `into_segment(sink)`; mismatched ports fail at build with `ErrorKind::Internal`
+- [x] Negotiation pass on `Start`/`FormatChanged` (no auto-insert yet; mismatch is an error) 🔴
+      **Framework-driven:** when a `Format` event crosses an edge, the emitter records it on the edge, calls the next node's `negotiate`, and forwards that node's output format; nodes never forward format events themselves. `Requires` is a `Negotiation` error naming the node until Phase 4 adds auto-insertion
+- [x] Per-node `NodeStats` collection (`busy_ns` via `switchy_time` instant) 🔴
+      `src/stats.rs` (`NodeStatsCell`, relaxed atomics). Busy time is **exclusive**: time inside downstream `emit` calls is subtracted, so a node is never billed for the nodes after it (tested)
+- [x] `catch_unwind` per segment step → `ErrorKind::Internal` attributed to the node 🟡
+      The runner tracks the innermost executing node; a panic becomes `Internal` with that node's id and its `last_error` is recorded; a failed segment is finished and returns `Pull::End` thereafter
+- [x] `run_to_end(segment) -> Result<RunSummary, PipelineError>` (sync) 🔴
+      Plus `start()`, `step()`, `finish()` (the primitives Phase 3 executors drive), `snapshot()`, `describe()`
 
 ### 2.6 Built-in minimal nodes
 
-- [ ] `MemorySource` (Pcm and Bytes), `ToneSource`, `Silence`, `NullSink`, `CaptureSink`, `Hasher`, `ByteCounter` 🔴
-- [ ] `Gain` with `ParamHandle` ramping 🟡
+- [x] `MemorySource` (Pcm and Bytes), `ToneSource`, `Silence`, `NullSink`, `CaptureSink`, `Hasher`, `ByteCounter` 🔴
+      `src/nodes/generator.rs` (`MemorySource`, `MemoryByteSource`, `ToneSource` with `Signal::{Sine, Silence}` and `ToneSource::silence`, all seekable), `src/nodes/measure.rs`
+- [x] `Gain` with `ParamHandle` ramping 🟡
+      `src/nodes/gain.rs`: `volume` 0–4, 10 ms linear ramp, unity is a no-op fast path
 
 ### 2.7 Tests
 
-- [ ] Event ordering preserved through N processors
-- [ ] Negotiation errors name the node
-- [ ] Panicking node → `Internal` error with the node id, pipeline ends cleanly
-- [ ] Inline tap sees every item; with no tap attached, the tap path is skipped (verified by counter)
-- [ ] Pool: zero allocations after warm-up (counting allocator test)
-- [ ] `Gain` ramp is continuous across block boundaries (no step > ramp slope)
+- [x] Event ordering preserved through N processors
+      `tests/segment.rs::events_and_data_reach_every_node_in_order`
+- [x] Negotiation errors name the node
+      `unmet_format_requirements_name_the_node`; also `downstream_errors_are_attributed_to_the_failing_node_not_the_emitter`, `miswired_chains_are_rejected_at_build_time`
+- [x] Panicking node → `Internal` error with the node id, pipeline ends cleanly
+      `a_panicking_node_fails_the_segment_with_its_id`
+- [x] Inline tap sees every item; with no tap attached, the tap path is skipped (verified by counter)
+      `inline_taps_see_every_item_on_their_edge`; an edge with no taps does one empty-`Vec` check (covered by the allocation test's untapped chain)
+- [x] Pool: zero allocations after warm-up (counting allocator test)
+      `tests/allocations.rs`: **0 heap allocations** across 1000 steady-state blocks through a 5-node chain (tone → gain → hasher → counter → null); `steady_state_processing_reuses_pooled_blocks` (1 pool allocation for 469 blocks)
+- [x] `Gain` ramp is continuous across block boundaries (no step > ramp slope)
+      `gain_changes_ramp_continuously_across_blocks` (480-frame ramp across 64-frame blocks)
+      Also: positions, seek by time/position, block-size-independent hashing, multi-emit nodes, exclusive busy time, byte streaming
 
 #### Phase 2 Verification Checklist
 
-- [ ] Run `cargo build -p moosicbox_audio_pipeline` (default and `--no-default-features`)
-- [ ] Run `cargo test -p moosicbox_audio_pipeline`
-- [ ] Run `cargo clippy --all-targets -p moosicbox_audio_pipeline -- -D warnings`
-- [ ] Run `cargo fmt` (format code)
-- [ ] Run `clippier machete check` (no unused dependencies)
+- [x] Run `cargo build -p moosicbox_audio_pipeline` (default and `--no-default-features`)
+- [x] Run `cargo test -p moosicbox_audio_pipeline`
+      14 unit + 15 segment + 1 allocation + 1 doctest; same with `--no-default-features`
+- [x] Run `cargo clippy --all-targets -p moosicbox_audio_pipeline -- -D warnings`
+      Zero warnings with default, `--no-default-features`, and `--all-features`
+- [x] Run `cargo fmt` (format code)
+- [x] Run `clippier machete check` (no unused dependencies)
+      0 unused (an unused `log` dependency was found by inspection and removed; `thiserror` is reported "unverified" because it is used through a derive)
 
 ---
 

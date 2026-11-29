@@ -247,7 +247,9 @@ impl AudioBlock {
 - **Block size** is decoder-native (one packet). Nodes that need fixed frame
   counts (Opus 20 ms, AAC 1024, FFT) buffer internally and report `latency()`.
 - **Pools**: `BlockPool` per segment hands out `PooledPlanes`. Drop returns the
-  allocation through a lock-free free-list. In steady state nothing allocates.
+  allocation to the pool's free list, a `switchy_thread` mutex that is uncontended in
+  practice, deterministic under the simulator, and never touched by the realtime thread.
+  In steady state nothing allocates (verified with a counting allocator).
 - `pts` is in **source time** and is carried through resampling (the resampler
   maps it), so playback progress is always correct regardless of device rate.
 
@@ -259,18 +261,23 @@ pub struct EncodedPacket { data: Bytes, pts: MediaPos, dur: u32, epoch: Epoch, t
 // Bytes edges use `bytes::Bytes` chunks plus a `ByteChunkMeta { offset: u64, epoch }`.
 ```
 
-### 5.4 `Item<T>`: data plus in-band events
+### 5.4 `Item`: data plus in-band events
 
 ```rust
-pub enum Item<T> { Data(T), Event(StreamEvent) }
+pub enum Data { Bytes(ByteChunk), Packet(EncodedPacket), Pcm(AudioBlock) }   // owned
+pub enum Item { Data(Data), Event(StreamEvent) }
 pub enum StreamEvent {
-    Start { format: Format, track: TrackInfo },     // first item on every edge
-    FormatChanged(Format),                          // renegotiate downstream
-    Discontinuity { epoch: Epoch, at: MediaPos },   // after seek/flush: reset state
-    TrackBoundary { next: TrackInfo },              // gapless transition point
+    Format(FormatInfo),                                   // first item on every edge, and on every change
+    Track(TrackInfo),                                     // a track starts here (gapless boundary)
+    Discontinuity { epoch: Epoch, at: Option<MediaPos> }, // after seek/flush: reset state
     EndOfStream,
 }
+pub struct FormatInfo { pub format: Format, pub private: Option<CodecPrivate> } // + opaque codec setup data
 ```
+
+Format events are negotiated by the runtime, not forwarded by nodes: when one crosses an
+edge, the emitter records it, calls the next node's `negotiate`, and forwards that
+node's output format.
 
 Events are ordered with data, so a node never sees samples from after a seek
 before it has seen the `Discontinuity`.
@@ -286,14 +293,15 @@ pub trait Processor: Send + 'static {
     fn ports(&self) -> (PortKind, PortKind);
     /// Called on Start/FormatChanged. Returns this node's output format or a
     /// requirement the builder can satisfy by inserting a converter.
-    fn negotiate(&mut self, input: &Format) -> Result<Negotiated, NegotiateError>;
-    fn process(&mut self, input: Input<'_>, out: &mut Emitter<'_>) -> Result<(), NodeError>;
+    fn descriptor(&self) -> NodeDescriptor;            // name, ports, config, for snapshots
+    fn negotiate(&mut self, input: &FormatInfo) -> Result<Negotiated>;
+    /// Owned data: mutate in place and forward, no copy.
+    fn process(&mut self, data: Data, out: &mut Emitter<'_>) -> Result<()>;
     /// Default: forward. Override to reset state on Discontinuity, drain on EOS, etc.
-    fn on_event(&mut self, ev: &StreamEvent, out: &mut Emitter<'_>) -> Result<(), NodeError>;
-    fn latency(&self) -> u64 { 0 }                     // frames held internally
-    fn params(&self) -> &[ParamSpec] { &[] }           // controllable parameters
-    fn describe(&self) -> NodeDescriptor;              // name, kind, config, for snapshots
+    fn on_event(&mut self, ev: &StreamEvent, out: &mut Emitter<'_>) -> Result<()>;
+    fn latency_frames(&self) -> u64 { 0 }             // frames held internally
 }
+// Parameters are exposed by each node as typed `ParamHandle`s (e.g. `Gain::volume()`).
 
 pub enum Negotiated { Output(Format), Requires(FormatConstraint) }
 
@@ -326,7 +334,9 @@ pub trait Sink: Send + 'static {
 ```
 
 `Emitter` pushes synchronously into the next node of the segment (or the
-segment's outbound queue). It also runs the taps attached to that edge.
+segment's outbound queue). It also runs the taps attached to that edge, counts items,
+frames, and bytes for both nodes, measures each node's **exclusive** busy time (time in
+downstream calls is subtracted), and stamps errors with the node that raised them.
 Processors never see a channel or a thread.
 
 ### 6.1 Built-in nodes (in `moosicbox_audio_pipeline`)
@@ -574,7 +584,8 @@ Observability is layered from always-on and nearly free to opt-in:
 ## 11. Errors
 
 ```rust
-pub struct PipelineError { pub node: Option<NodeId>, pub kind: ErrorKind, source: Option<Box<dyn Error + Send + Sync>> }
+pub struct PipelineError { pub node: Option<NodeId>, pub kind: ErrorKind, pub message: String, source: Option<Box<dyn Error + Send + Sync>> }
+// One type everywhere: nodes create it without a node id; the runtime stamps the failing node.
 pub enum ErrorKind { Io, Unsupported, Negotiation, Decode, Encode, Device, Seek, Cancelled, Closed, Internal }
 pub enum ErrorPolicy { Fail, SkipPacket { max_consecutive: u32 } }   // per decoder node, default SkipPacket{8}
 ```
