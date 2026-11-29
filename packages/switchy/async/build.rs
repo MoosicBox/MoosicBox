@@ -19,6 +19,12 @@ fn main() {
     if native {
         println!("cargo::rustc-cfg=switchy_native");
     }
+    // Under the simulator with `native` too, the native sockets and signals are still built,
+    // so code that links (but never runs) them in a simulation compiles, as with Tokio's.
+    println!("cargo::rustc-check-cfg=cfg(switchy_native_built)");
+    if feature("native") && !tokio {
+        println!("cargo::rustc-cfg=switchy_native_built");
+    }
     if tokio {
         println!("cargo::rustc-cfg=switchy_tokio");
     }

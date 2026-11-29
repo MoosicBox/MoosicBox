@@ -99,10 +99,13 @@ impl<T: Send + 'static> JoinHandle<T> {
         let job = {
             let guard = Guard(Arc::clone(&join), id);
             let aborted = Arc::clone(&aborted);
+            let runtime = Arc::downgrade(shared);
             Box::new(move || {
                 if aborted.load(Ordering::SeqCst) {
                     return;
                 }
+                // As Tokio's blocking threads, the closure runs with its runtime current.
+                let _current = runtime.upgrade().map(super::scheduler::CurrentGuard::enter);
                 let result = catch_unwind(AssertUnwindSafe(f));
                 guard
                     .0

@@ -125,6 +125,12 @@ pub struct Handle {
 }
 
 impl Handle {
+    /// An identifier of the runtime, unique within a run.
+    #[must_use]
+    pub fn id(&self) -> usize {
+        usize::try_from(self.runtime.id).unwrap_or(usize::MAX)
+    }
+
     /// Runs a future to completion on the runtime.
     ///
     /// This blocks the current thread until the future completes. Called from within this
@@ -1010,7 +1016,7 @@ impl AbortHandle {
     }
 }
 
-impl<T: Send + Unpin> JoinHandle<T> {
+impl<T> JoinHandle<T> {
     /// Checks if the task has completed.
     ///
     /// Returns `true` if the task has finished executing, `false` otherwise.
@@ -1031,7 +1037,18 @@ impl<T: Send + Unpin> JoinHandle<T> {
     }
 }
 
-impl<T: Send + Unpin> Future for JoinHandle<T> {
+impl<T> std::fmt::Debug for JoinHandle<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JoinHandle")
+            .field("finished", &self.finished)
+            .finish_non_exhaustive()
+    }
+}
+
+// The output is never pinned: it is moved out when ready.
+impl<T> Unpin for JoinHandle<T> {}
+
+impl<T> Future for JoinHandle<T> {
     type Output = Result<T, task::JoinError>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {

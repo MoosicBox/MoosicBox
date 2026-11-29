@@ -217,7 +217,9 @@ pub(crate) mod shared;
     clippy::significant_drop_in_scrutinee,
     clippy::struct_excessive_bools
 )]
-#[cfg(switchy_native)]
+// Under the simulator only its sockets and signals are used.
+#[cfg_attr(feature = "simulator", allow(dead_code, unused_imports))]
+#[cfg(switchy_native_built)]
 pub mod native;
 
 /// The branch a non-biased `select!` polls first, among `branches`: under the simulator, drawn
@@ -508,11 +510,14 @@ macro_rules! impl_async {
 
         #[cfg(feature = "io")]
         pub use $module::io;
-        #[cfg(all(feature = "net", not(feature = "simulator")))]
+        #[cfg(all(feature = "net", any(not(feature = "simulator"), switchy_native_built)))]
         pub use $module::net;
         #[cfg(feature = "process")]
         pub use $module::process;
-        #[cfg(all(feature = "signal", not(feature = "simulator")))]
+        #[cfg(all(
+            feature = "signal",
+            any(not(feature = "simulator"), switchy_native_built)
+        ))]
         pub use $module::signal;
         #[cfg(feature = "sync")]
         pub use $module::sync;
@@ -673,6 +678,20 @@ mod tests {
         builder.max_blocking_threads(None);
         assert_eq!(builder.max_blocking_threads, None);
     }
+}
+
+/// The operating system's processes, whatever the backend.
+///
+/// Tokio's or the native runtime's; under a simulation that also builds the native runtime, the
+/// native runtime's, for code it links but never runs (the simulator's own `process` is
+/// simulated).
+#[cfg(all(feature = "process", any(switchy_tokio, switchy_native_built)))]
+pub mod os {
+    #[cfg(switchy_tokio)]
+    pub use crate::tokio::process;
+
+    #[cfg(not(switchy_tokio))]
+    pub use crate::native::process;
 }
 
 /// Bridges between Tokio's I/O traits and the selected backend's, for code that keeps Tokio

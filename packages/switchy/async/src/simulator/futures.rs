@@ -84,6 +84,15 @@ impl Future for Sleep {
 }
 
 impl Sleep {
+    /// Moves the deadline to `deadline` (the sleep can complete again).
+    pub fn reset(self: Pin<&mut Self>, deadline: switchy_time::Instant) {
+        let this = self.get_mut();
+        this.now = switchy_time::Instant::now();
+        this.duration = deadline.remaining();
+        this.polled = false;
+        this.completed = false;
+    }
+
     /// Whether the sleep has completed.
     #[must_use]
     pub const fn is_terminated(&self) -> bool {
@@ -208,6 +217,21 @@ impl Interval {
             period: interval,
             missed_tick_behavior: MissedTickBehavior::Burst,
         }
+    }
+
+    /// An interval whose first tick is due at `start`.
+    ///
+    /// # Panics
+    ///
+    /// * If the interval is zero.
+    #[must_use]
+    pub fn starting_at(start: switchy_time::Instant, interval: Duration) -> Self {
+        let mut this = Self::new(interval);
+        let now = switchy_time::instant_now();
+        this.now = now
+            .checked_add(start.remaining())
+            .expect("interval deadline overflow");
+        this
     }
 
     /// Returns the policy used for missed ticks.

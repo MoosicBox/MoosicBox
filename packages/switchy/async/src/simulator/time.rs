@@ -5,10 +5,25 @@
 
 use std::future::IntoFuture;
 
-use crate::simulator::futures::{Sleep, Timeout};
+pub use crate::simulator::futures::{Sleep, Timeout};
 
 // Re-export types for compatibility
 pub use crate::simulator::futures::{Elapsed, Interval, MissedTickBehavior};
+
+/// Timeout errors (as `tokio::time::error`).
+pub mod error {
+    pub use crate::simulator::futures::Elapsed;
+}
+
+/// An interval whose first tick is at `start` (on the run's clock).
+///
+/// # Panics
+///
+/// * If the period is zero
+#[must_use]
+pub fn interval_at(start: Instant, period: Duration) -> crate::simulator::futures::Interval {
+    crate::simulator::futures::Interval::starting_at(start, period)
+}
 pub use std::time::Duration;
 pub use switchy_time::Instant;
 

@@ -436,3 +436,15 @@ fn task_locals_follow_their_future() {
         assert!(REQUEST.try_with(|v| *v).is_err());
     });
 }
+
+#[test]
+fn spawn_blocking_runs_with_its_runtime_current() {
+    let runtime = multi_thread(2);
+    let id = runtime.handle().id();
+    let seen = runtime.block_on(async {
+        task::spawn_blocking(|| switchy_async::runtime::Handle::current().id())
+            .await
+            .unwrap()
+    });
+    assert_eq!(seen, id);
+}
