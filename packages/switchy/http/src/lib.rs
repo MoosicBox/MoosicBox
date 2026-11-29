@@ -83,6 +83,8 @@ pub mod blocking;
 mod common;
 #[cfg(feature = "native")]
 pub mod native;
+#[cfg(feature = "native")]
+pub mod net;
 #[cfg(feature = "server")]
 pub mod server;
 #[cfg(feature = "native")]

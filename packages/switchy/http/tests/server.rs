@@ -31,7 +31,7 @@ where
         let (stream, _) = listener.accept().unwrap();
         client(stream)
     });
-    let stream = switchy_tcp::TokioTcpStream::connect(&address.to_string())
+    let stream = switchy_http::net::connect("127.0.0.1", address.port())
         .await
         .unwrap();
     let _ = serve_connection(Box::new(stream), address, config, &handler).await;

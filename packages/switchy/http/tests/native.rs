@@ -313,7 +313,7 @@ async fn async_tls_server_side() {
         tls.read_to_end(&mut reply).unwrap();
         reply
     });
-    let socket = switchy_tcp::TokioTcpStream::connect(&address.to_string())
+    let socket = switchy_http::net::connect("127.0.0.1", address.port())
         .await
         .unwrap();
     let mut tls = switchy_rustls::accept(server_config(), socket)

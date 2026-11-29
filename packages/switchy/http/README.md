@@ -292,6 +292,9 @@ actix underneath. TLS is `rustls` with the operating system's trust store
   `switchy_rustls`, plus WebSocket connections (`Client::websocket`, `switchy_http::ws`).
 - `server`: `switchy_http::server`, an HTTP/1.1 server with WebSocket upgrades that
   refuses request-smuggling framings.
+- Sockets for `native` and `server`: `net-switchy` (`switchy_async::net`, switchy's own
+  runtime) or `net-tokio` (`switchy_tcp` on Tokio, for programs not yet on the native
+  backend). One of them is required.
 
 ### `simulator` Feature
 

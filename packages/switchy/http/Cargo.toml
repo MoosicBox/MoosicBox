@@ -24,10 +24,10 @@ switchy_http_wire   = { workspace = true, optional = true }
 rustls                   = { workspace = true, optional = true }
 rustls-platform-verifier = { workspace = true, optional = true }
 switchy_rustls           = { workspace = true, optional = true }
-switchy_tcp              = { workspace = true, optional = true, features = ["tokio"] }
+switchy_tcp              = { workspace = true, optional = true }
 
 # native
-switchy_async = { workspace = true, optional = true, features = ["io", "time", "tokio"] }
+switchy_async = { workspace = true, optional = true, features = ["io", "time"] }
 
 # reqwest
 reqwest = { workspace = true, optional = true }
@@ -49,7 +49,6 @@ thiserror   = { workspace = true }
 futures-util = { workspace = true }
 switchy_async = { workspace = true, features = [
     "macros",
-    "net",
     "rt-multi-thread",
     "time",
     "tokio",
@@ -71,17 +70,22 @@ fail-on-warnings = [
 
 # Blocking HTTP/1.1 client over std sockets and rustls (`switchy_http::blocking`).
 blocking = ["dep:rustls", "dep:rustls-platform-verifier", "dep:switchy_http_wire"]
-# Async HTTP/1.1 server with WebSocket upgrades (`switchy_http::server`).
-server = ["native", "switchy_async/macros"]
-# Async HTTP/1.1 client over switchy_tcp and rustls (`switchy_http::native`).
+# Async HTTP/1.1 client and WebSocket over rustls (`switchy_http::native`). Sockets come from
+# `net-switchy` (default) or `net-tokio`.
 native = [
     "dep:rustls",
     "dep:rustls-platform-verifier",
     "dep:switchy_async",
     "dep:switchy_http_wire",
     "dep:switchy_rustls",
-    "dep:switchy_tcp",
 ]
+# Async HTTP/1.1 server with WebSocket upgrades (`switchy_http::server`).
+server = ["native", "switchy_async/macros"]
+# Sockets from switchy's own runtime (`switchy_async::net`, the native backend).
+net-switchy = ["native", "switchy_async/native", "switchy_async/net", "switchy_rustls/native"]
+# Sockets from Tokio (`switchy_tcp`), for programs still on the Tokio backend. Ignored when
+# `net-switchy` is enabled too.
+net-tokio = ["dep:switchy_tcp", "native", "switchy_rustls/tokio", "switchy_tcp/tokio"]
 
 reqwest   = ["dep:reqwest", "reqwest?/query", "switchy_http_models/reqwest"]
 simulator = []

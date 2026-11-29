@@ -18,12 +18,13 @@ group = "switchy"
 
 [dependencies]
 rustls        = { workspace = true }
-switchy_async = { workspace = true, features = ["io", "tokio"] }
-
-[dev-dependencies]
-switchy_async = { workspace = true, features = ["io", "macros", "net", "rt-multi-thread", "tokio"] }
+switchy_async = { workspace = true, features = ["io"] }
 
 [features]
-default = []
+default = ["native"]
+
+# The `switchy_async` backend whose I/O traits the streams implement.
+native = ["switchy_async/native"]
+tokio  = ["switchy_async/tokio"]
 
 fail-on-warnings = ["switchy_async/fail-on-warnings"]

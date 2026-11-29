@@ -1,4 +1,4 @@
-//! Async HTTP/1.1 client over `switchy_tcp` sockets and rustls (`switchy_rustls`).
+//! Async HTTP/1.1 client over [`crate::net`] sockets and rustls (`switchy_rustls`).
 //!
 //! The protocol is [`switchy_http_wire`]; this module supplies the async transport. Policy
 //! is explicit and the same as [`crate::blocking`]: a per-request deadline covering
@@ -48,8 +48,7 @@ const READ_CHUNK: usize = 16 * 1024;
 const MAX_IDLE: usize = 8;
 const MAX_DRAIN: u64 = 64 * 1024;
 
-// Named explicitly: the `TcpStream` alias turns into the simulator when any crate enables it.
-type Tcp = switchy_tcp::TokioTcpStream;
+type Tcp = crate::net::TcpStream;
 
 /// Configures a [`Client`].
 #[derive(Debug, Clone)]
@@ -488,12 +487,9 @@ impl Client {
                 || (url.host_str(), url.port_or_default()),
                 |proxy| (proxy.host_str(), proxy.port_or_default()),
             );
-            let address = if host.contains(':') {
-                format!("[{host}]:{port}")
-            } else {
-                format!("{host}:{port}")
-            };
-            let tcp = Tcp::connect(&address).await.map_err(Error::Connect)?;
+            let tcp = crate::net::connect(&host, port)
+                .await
+                .map_err(Error::Connect)?;
             let mut tcp = Transport::Plain(tcp);
             if let Some(proxy) = proxy
                 && url.scheme().is_secure()

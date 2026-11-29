@@ -1,4 +1,4 @@
-//! Async HTTP/1.1 server with WebSocket upgrades, over `switchy_tcp` sockets.
+//! Async HTTP/1.1 server with WebSocket upgrades, over [`crate::net`] sockets.
 //!
 //! The protocol is [`switchy_http_wire`]: every request head is parsed strictly, and the
 //! framings request smuggling relies on (`Content-Length` with `Transfer-Encoding`,
@@ -32,14 +32,9 @@ pub trait Acceptor: Send + Sync {
     fn accept(&self) -> impl Future<Output = io::Result<(Connection, SocketAddr)>> + Send;
 }
 
-impl Acceptor for switchy_tcp::TokioTcpListener {
+impl Acceptor for crate::net::TcpListener {
     async fn accept(&self) -> io::Result<(Connection, SocketAddr)> {
-        let (stream, peer) = switchy_tcp::GenericTcpListener::accept(self)
-            .await
-            .map_err(|error| match error {
-                switchy_tcp::Error::IO(error) => error,
-                other => io::Error::other(other),
-            })?;
+        let (stream, peer) = crate::net::accept(self).await?;
         Ok((Box::new(stream), peer))
     }
 }
