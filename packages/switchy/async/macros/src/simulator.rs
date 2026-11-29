@@ -116,10 +116,8 @@ fn expand_select(crate_path: &TokenStream2, select_input: SelectInput) -> TokenS
         let mut check = branches[i].pattern.clone();
         CleanPattern.visit_pat_mut(&mut check);
         quote! {
-            #check_field: {
-                #[allow(unused_variables, clippy::redundant_pattern_matching)]
-                |__switchy_out| ::core::matches!(__switchy_out, #check)
-            },
+            #[allow(unused_variables, clippy::redundant_pattern_matching)]
+            let #check_field = |__switchy_out: &_| ::core::matches!(__switchy_out, #check);
         }
     });
 
@@ -194,7 +192,15 @@ fn expand_select(crate_path: &TokenStream2, select_input: SelectInput) -> TokenS
             }
             // The branch futures live only in this block: they are dropped before the handler
             // runs, so it may use what they borrowed.
-            let __switchy_out = {
+            // Matched directly (not bound first), so no binding outlives the handler.
+            #[allow(
+                unreachable_code,
+                unreachable_patterns,
+                unused_braces,
+                clippy::match_single_binding,
+                clippy::significant_drop_in_scrutinee
+            )]
+            let __switchy_select_output = match {
                 // A named future (not a closure), so `Send` is checked on plain fields.
                 #[allow(non_camel_case_types)]
                 struct __SwitchySelect<'__switchy, #(#generics: ::core::future::Future),*> {
@@ -225,16 +231,15 @@ fn expand_select(crate_path: &TokenStream2, select_input: SelectInput) -> TokenS
                 }
                 let __switchy_start: usize = #start;
                 #creates
+                #(#check_fns)*
                 __SwitchySelect {
                     start: __switchy_start,
                     #(#futs: #futs,)*
                     #(#enabled: #enabled,)*
-                    #(#check_fns)*
+                    #(#checks: #checks,)*
                 }
                 .await
-            };
-            #[allow(unreachable_code, unreachable_patterns, clippy::match_single_binding)]
-            let __switchy_select_output = match __switchy_out {
+            } {
                 #(#arms)*
                 #else_arm
                 #[allow(unreachable_patterns)]
