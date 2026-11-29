@@ -23,6 +23,8 @@ pub enum Codec {
     Vorbis,
     /// Apple Lossless.
     Alac,
+    /// A codec with no variant here (decodable when a decoder for it is registered).
+    Other,
 }
 
 impl Codec {
@@ -42,6 +44,7 @@ impl Codec {
             Self::Aac => Container::Adts,
             Self::Opus | Self::Vorbis => Container::Ogg,
             Self::Alac => Container::Mp4,
+            Self::Other => Container::Raw,
         }
     }
 }
