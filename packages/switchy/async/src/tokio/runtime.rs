@@ -166,6 +166,12 @@ impl Handle {
         self.inner.enter()
     }
 
+    /// An identifier of the runtime, unique among live runtimes in this process.
+    #[must_use]
+    pub fn id(&self) -> usize {
+        self.runtime.as_ptr() as usize
+    }
+
     /// How the runtime runs its tasks.
     #[must_use]
     pub fn runtime_flavor(&self) -> crate::RuntimeFlavor {
@@ -260,6 +266,27 @@ impl Runtime {
     #[must_use]
     pub fn handle(&self) -> Handle {
         Handle::new(&self.inner)
+    }
+
+    /// Makes this runtime current on this thread until the guard drops.
+    pub fn enter(&self) -> tokio::runtime::EnterGuard<'_> {
+        self.inner.enter()
+    }
+
+    /// Shuts down, waiting at most `timeout` for blocking threads.
+    pub fn shutdown_timeout(self, timeout: Duration) {
+        match Arc::try_unwrap(self.inner) {
+            Ok(runtime) => runtime.shutdown_timeout(timeout),
+            Err(_) => log::warn!("Runtime has outstanding references, not shutting it down"),
+        }
+    }
+
+    /// Shuts down without waiting for blocking threads.
+    pub fn shutdown_background(self) {
+        match Arc::try_unwrap(self.inner) {
+            Ok(runtime) => runtime.shutdown_background(),
+            Err(_) => log::warn!("Runtime has outstanding references, not shutting it down"),
+        }
     }
 }
 

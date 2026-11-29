@@ -352,6 +352,16 @@ pub enum Error {
     Join(#[from] task::JoinError),
 }
 
+impl From<Error> for std::io::Error {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::IO(error) => error,
+            #[cfg(feature = "_any_backend")]
+            Error::Join(error) => Self::other(error.to_string()),
+        }
+    }
+}
+
 /// A trait for generic async runtime operations.
 ///
 /// This trait provides a common interface for different async runtime implementations

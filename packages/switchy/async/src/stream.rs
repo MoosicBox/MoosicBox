@@ -59,6 +59,17 @@ pub trait StreamExt: Stream {
         Next { stream: self }
     }
 
+    /// This stream's values, then `other`'s.
+    fn chain<S: Stream<Item = Self::Item>>(self, other: S) -> Chain<Self, S>
+    where
+        Self: Sized,
+    {
+        Chain {
+            first: Some(self),
+            second: other,
+        }
+    }
+
     /// Polls for the next value of an `Unpin` stream.
     fn poll_next_unpin(&mut self, cx: &mut Context<'_>) -> Poll<Option<Self::Item>>
     where
@@ -82,6 +93,36 @@ impl<S: Stream + Unpin + ?Sized> Future for Next<'_, S> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         Pin::new(&mut *self.get_mut().stream).poll_next(cx)
+    }
+}
+
+/// The stream [`StreamExt::chain`] returns.
+#[derive(Debug)]
+#[must_use = "streams do nothing unless polled"]
+pub struct Chain<A, B> {
+    first: Option<A>,
+    second: B,
+}
+
+impl<A: Unpin, B: Unpin> Unpin for Chain<A, B> {}
+
+impl<A: Stream, B: Stream<Item = A::Item>> Stream for Chain<A, B> {
+    type Item = A::Item;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<A::Item>> {
+        // SAFETY: both streams are structurally pinned: never moved out (the first is only
+        // dropped in place, by setting it to `None`).
+        let this = unsafe { self.get_unchecked_mut() };
+        if let Some(first) = this.first.as_mut() {
+            // SAFETY: see above.
+            match unsafe { Pin::new_unchecked(first) }.poll_next(cx) {
+                Poll::Ready(Some(item)) => return Poll::Ready(Some(item)),
+                Poll::Ready(None) => this.first = None,
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        // SAFETY: see above.
+        unsafe { Pin::new_unchecked(&mut this.second) }.poll_next(cx)
     }
 }
 
@@ -110,6 +151,28 @@ impl<I: Iterator> Stream for Iter<I> {
 
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.iter.size_hint()
+    }
+}
+
+/// A stream of `f`'s values, forever.
+pub const fn repeat_with<T, F: FnMut() -> T>(f: F) -> RepeatWith<F> {
+    RepeatWith { f }
+}
+
+/// The stream [`repeat_with`] returns.
+#[derive(Debug)]
+#[must_use = "streams do nothing unless polled"]
+pub struct RepeatWith<F> {
+    f: F,
+}
+
+impl<F> Unpin for RepeatWith<F> {}
+
+impl<T, F: FnMut() -> T> Stream for RepeatWith<F> {
+    type Item = T;
+
+    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<T>> {
+        Poll::Ready(Some((self.f)()))
     }
 }
 
