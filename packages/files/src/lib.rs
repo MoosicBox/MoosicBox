@@ -65,6 +65,10 @@ pub mod api;
 #[cfg(feature = "files")]
 pub mod files;
 
+/// DLNA streaming headers: time seeks and content features (spec/audio-pipeline D15).
+#[cfg(feature = "files")]
+pub mod dlna;
+
 /// Byte range parsing for HTTP partial content requests.
 ///
 /// Supports parsing RFC 7233 byte range specifications for streaming media.

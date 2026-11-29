@@ -381,14 +381,29 @@ pub async fn track_endpoint(
         query.source
     );
 
-    let seek = query
-        .seek
-        .map(|seconds| {
-            Duration::try_from_secs_f64(seconds)
-                .map_err(|_| ErrorBadRequest(format!("Invalid seek: {seconds}")))
+    // A DLNA renderer seeks by time with a header; it means the same as `seek`.
+    let dlna_seek = req
+        .headers()
+        .get(crate::dlna::TIME_SEEK_RANGE)
+        .map(|value| {
+            value
+                .to_str()
+                .map_err(|_| ErrorBadRequest("Invalid TimeSeekRange.dlna.org"))
+                .and_then(|value| {
+                    crate::dlna::parse_time_seek_range(value)
+                        .map_err(|error| ErrorBadRequest(error.to_string()))
+                })
         })
-        .transpose()?
-        .filter(|seek| !seek.is_zero());
+        .transpose()?;
+    let seek = match (query.seek, dlna_seek) {
+        (Some(seconds), _) => Some(
+            Duration::try_from_secs_f64(seconds)
+                .map_err(|_| ErrorBadRequest(format!("Invalid seek: {seconds}")))?,
+        ),
+        (None, Some(range)) => Some(range.start),
+        (None, None) => None,
+    }
+    .filter(|seek| !seek.is_zero());
 
     // A start time on a passthrough request is a transcode to the source's own format
     // that starts there.
@@ -434,7 +449,77 @@ pub async fn track_endpoint(
     } else {
         None
     };
-    track_response(&source, format, seek, range, size).await
+    let mut response = track_response(&source, format, seek, range, size).await?;
+    add_dlna_headers(&req, &mut response, &**api, &track_id, format, dlna_seek).await;
+    Ok(response)
+}
+
+/// Adds the DLNA streaming headers a renderer asked for (D15): the transfer mode, the
+/// content features matching how the response was produced, and the served time range.
+#[allow(clippy::future_not_send)]
+async fn add_dlna_headers(
+    req: &HttpRequest,
+    response: &mut HttpResponse,
+    api: &dyn moosicbox_music_api::MusicApi,
+    track_id: &Id,
+    format: AudioFormat,
+    time_seek: Option<crate::dlna::TimeSeekRange>,
+) {
+    use actix_web::http::header::{HeaderName, HeaderValue};
+    use moosicbox_audio_pipeline::models::TranscodeTier;
+
+    if !response.status().is_success() {
+        return;
+    }
+    let insert = |response: &mut HttpResponse, name: &'static str, value: String| {
+        if let Ok(value) = HeaderValue::from_str(&value) {
+            response
+                .headers_mut()
+                .insert(HeaderName::from_static(name), value);
+        }
+    };
+    if req.headers().contains_key(crate::dlna::TRANSFER_MODE) {
+        insert(response, "transfermode.dlna.org", "Streaming".to_string());
+    }
+    if req
+        .headers()
+        .contains_key(crate::dlna::GET_CONTENT_FEATURES)
+    {
+        let tier = match response
+            .headers()
+            .get("x-moosicbox-transcode-tier")
+            .and_then(|value| value.to_str().ok())
+        {
+            Some("passthrough") => TranscodeTier::Passthrough,
+            Some("range-addressable") => TranscodeTier::RangeAddressable,
+            Some("shared-run") => TranscodeTier::SharedRun,
+            _ => TranscodeTier::TimeSeek,
+        };
+        #[allow(unreachable_patterns)]
+        let profile = match format {
+            #[cfg(feature = "format-mp3")]
+            AudioFormat::Mp3 => Some("MP3"),
+            _ => None,
+        };
+        insert(
+            response,
+            "contentfeatures.dlna.org",
+            crate::dlna::content_features(tier, profile),
+        );
+    }
+    if let Some(range) = time_seek {
+        let duration = api
+            .track(track_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|track| Duration::try_from_secs_f64(track.duration).ok());
+        insert(
+            response,
+            "timeseekrange.dlna.org",
+            crate::dlna::time_seek_range_response(range.start, duration),
+        );
+    }
 }
 
 fn is_passthrough(source: &TrackSource, format: AudioFormat) -> bool {
