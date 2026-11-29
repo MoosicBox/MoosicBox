@@ -656,15 +656,16 @@ pub struct TrackStream { pub body: ByteStreamSink, pub headers: StreamHeaders /*
 | Tier | When | Seek mechanism | HTTP semantics |
 | --- | --- | --- | --- |
 | 1. Time seek | Always | `?seek=<secs>` or the DLNA `TimeSeekRange.dlna.org: npt=` header: the source is seeked before the first decode; TTFB is about one block | `200`, chunked (or Tier 2/3 headers if also eligible) |
-| 2. Range-addressable profile | Encoder+muxer has an exact `SeekMap`: WAV/PCM, MP3 CBR (bit reservoir off), Opus hard-CBR (fixed packets per Ogg page) | `Range` → `SeekMap::byte_to_frame` → decode seek with encoder pre-roll → discard overlap → skip `byte_skip` bytes. Output is byte-identical to the same slice of a full encode | Exact `Content-Length`, `Accept-Ranges: bytes`, real `206` from the first request |
+| 2. Range-addressable profile | The encoding has a fixed layout (`RangeProfile`): WAV/PCM, MP3 CBR at 48 kHz (bit reservoir and ATH auto-adjustment off); Opus hard-CBR later | `Range` → `RangeProfile::start` → decode seek to the restart frame (pre-roll included) → the profile's encoder emits exactly `[byte, len)`. Byte-identical to the same slice of a full encode when no resampling is involved; the layout is exact either way | Exact `Content-Length`, `Accept-Ranges: bytes`, real `206` from the first request |
 | 3. Shared progressive run | Any other format (VBR MP3, AAC, FLAC, VBR Opus) | One `SharedRun` per (track, format, params): `Tee` into a progressive cache (memory, then disk spill). A range in the produced region is served immediately; one just ahead waits within `lookahead`; one far ahead gets a time-seeked sub-run | Until complete: `200` and chunked (the size is unknowable). After completion: exact passthrough with ranges |
 
 ```rust
-pub trait SeekMap: Send + Sync {
-    fn total_len(&self, total_frames: u64) -> u64;
-    /// The frame to restart encoding at, and the bytes to skip in that frame's output.
-    fn byte_to_frame(&self, byte: u64) -> (u64, u64);
-    fn preroll_frames(&self) -> u64;           // encoder warm-up discarded before the target frame
+impl RangeProfile {                              // audio_encoder::pipeline::range
+    pub fn new(format: &OutputFormat, input: &StreamSpec, total_frames: u64) -> Option<Self>;
+    pub fn len(&self) -> u64;                    // exact, before encoding anything
+    pub fn spec(&self) -> StreamSpec;            // what the encoder takes (e.g. 48 kHz for MP3)
+    pub fn start(&self, byte: u64) -> Option<RangeStart>;   // restart frame, pre-roll included
+    pub fn encoder(&self, start: &RangeStart) -> Result<Box<dyn Processor>>; // emits [byte, len)
 }
 ```
 

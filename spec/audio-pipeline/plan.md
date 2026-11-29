@@ -14,9 +14,9 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 - every byte and sample is tappable and measured;
 - ~6 legacy abstractions are deleted.
 
-**Current Status:** 🟡 **In Progress** - Phases 0–5 complete (0.5 skipped: not needed); Phase 6 next
+**Current Status:** 🟡 **In Progress** - Phases 0–6 complete (0.5 skipped: not needed; Phase 6 Opus items wait for the separate Opus rework); Phase 7 next
 
-**Completion Estimate:** ~38% complete
+**Completion Estimate:** ~45% complete
 
 ## Status Legend
 
@@ -102,14 +102,17 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
        UPnP/DLNA renderers use the header when the server advertises it
        (`DLNA.ORG_OP` time-seek flag) and the renderer supports it.
     2. **Exact byte ranges for range-addressable profiles**: these profiles have
-       a deterministic byte↔frame mapping. They are PCM/WAV, MP3 CBR with the bit
-       reservoir disabled, and Opus hard-CBR with a fixed packets-per-page Ogg
-       layout. The server sends the true `Content-Length` and maps any
+       a deterministic byte↔frame mapping. They are PCM/WAV and MP3 CBR at
+       48 kHz with the bit reservoir and ATH auto-adjustment disabled (Opus
+       hard-CBR with a fixed packets-per-page Ogg layout is deferred; see Phase
+       6.2). The server sends the true `Content-Length` and maps any
        `Range` → frame → time. It then re-encodes from that frame, pre-rolling the
-       encoder and discarding the overlap so the bytes are identical to a
-       full encode. Used whenever the requested format already is one of these
-       profiles, and for renderers explicitly flagged as needing byte ranges
-       (D15).
+       encoder and discarding the overlap. The layout is always exact; the bytes
+       are identical to a full encode whenever no resampling is involved
+       (measured in Phase 6; with resampling they decode to the same audio but
+       may differ near the restart point). Used whenever the requested format
+       already is one of these profiles, and for renderers explicitly flagged as
+       needing byte ranges (D15).
     3. **Progressive shared cache for VBR/FLAC/AAC**: one shared transcode run per
        (track, format, params) is teed into a progressive cache (memory with disk
        spill). Ranges inside the already-produced region are served immediately.
@@ -212,9 +215,9 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 | K2  | `start`/`end` ignored on transcode, fake `Content-Range` from estimate | `files/src/files/track.rs`, `api.rs` | Phase 7 |
 | K3  | HTTP Range inclusive/exclusive off-by-one; suffix ranges misparsed | `files/src/range.rs`, `track.rs:276` | Phase 7 |
 | K4  | Size estimation runs a full transcode; FLAC unsupported; blocking `std::fs` in async | `library/music_api/src/lib.rs:669-735` | Phase 7 |
-| K5  | FLAC encoder emits a complete `fLaC` stream per batch | `audio_output/src/encoder/flac.rs:125-146` | Phase 6 |
-| K6  | AAC/MP3/FLAC encoders hardcode 44.1 kHz stereo; reject non-stereo | `audio_output/src/encoder/*` | Phase 6 |
-| K7  | Encoders `unwrap`/`expect`/panic on encode failure | `audio_output/src/encoder/*` | Phase 6 |
+| K5  | FLAC encoder emits a complete `fLaC` stream per batch | `audio_output/src/encoder/flac.rs:125-146` | Fixed on the new path (Phase 6); legacy until Phase 11 |
+| K6  | AAC/MP3/FLAC encoders hardcode 44.1 kHz stereo; reject non-stereo | `audio_output/src/encoder/*` | Fixed on the new path (Phase 6); legacy until Phase 11 |
+| K7  | Encoders `unwrap`/`expect`/panic on encode failure | `audio_output/src/encoder/*` | Fixed on the new path (Phase 6); legacy until Phase 11 |
 | K8  | `RemoteByteStream` `SeekFrom::End` wrong sign + unwrap; hangs forever on mid-stream error | `stream_utils/src/remote_bytestream.rs:250-253` | Phase 5 |
 | K9  | `TrackBytesMediaSource::seek` panics; stream errors don't terminate the read loop | `files/src/files/track_bytes_media_source.rs` | Phase 5 |
 | K10 | `ByteStreamSource` forward seek past the buffer is wrong; `End` seek panics without a size | `audio_decoder/src/media_sources/bytestream_source.rs:220-251` | Phase 5 |
@@ -232,7 +235,7 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 | K22 | UPnP implements `AudioWrite` with `unimplemented!()`; DIDL hardcodes `flac` | `upnp/src/player.rs` | Phase 9 |
 | K23 | Stall errors silently dropped via `filter_map(Result::ok)` | `files/src/api.rs:454`, `track_pool.rs` | Phase 7 |
 | K24 | Gapless AAC in MP4 is not trimmed (90112 frames for a 88200-frame source; ffmpeg trims it correctly). Root cause: symphonia 0.6's MP4 reader ignores the edit list | `audio_decoder` demuxer (found by Phase 0.2 characterization) | Phase 5 follow-up (`elst` parsing) |
-| K25 | HTTP Opus transcode never sets the Ogg end-of-stream flag on its last page; `moosicbox_opus` then rejects the stream ("stream ended before EOS") although the audio is complete | `files/src/files/track.rs` transcode path + `audio_output::encoder::opus` (found by Phase 0.2 characterization) | Phase 6 / 7 |
+| K25 | HTTP Opus transcode never sets the Ogg end-of-stream flag on its last page; `moosicbox_opus` then rejects the stream ("stream ended before EOS") although the audio is complete | `files/src/files/track.rs` transcode path + `audio_output::encoder::opus` (found by Phase 0.2 characterization) | Fixed in the pipeline Opus node (Phase 6); the HTTP path switches in Phase 7 |
 
 ---
 
@@ -696,46 +699,62 @@ implementation, at parity with today.
 
 ---
 
-## Phase 6: Encoders and Muxers Consolidated (`audio_encoder`) 🔴 **NOT STARTED**
+## Phase 6: Encoders and Muxers Consolidated (`audio_encoder`) ✅ **COMPLETE** (Opus items deferred)
 
 **Goal:** One encoder home, one Opus encoder, one Ogg writer, streaming FLAC,
 any rate and channel layout, a codec registry, and no panics.
 
 ### 6.1 Traits and registry
 
-- [ ] Encoders implement `Processor` (Pcm→Packets) and declare `FormatConstraint` (supported rates and layouts) instead of resampling internally 🔴 (fixes K6)
+- [x] Encoders implement `Processor` and declare `FormatConstraint` (supported rates and layouts) instead of resampling internally 🔴 (fixes K6)
+      `packages/audio_encoder/src/pipeline/`: the pipeline inserts the resampler or channel map an encoder requires (96 kHz → MP3, 5.1 → AAC are tested)
 - [ ] Muxers implement `Processor` (Packets→Bytes) 🔴
-- [ ] `CodecRegistry` (architecture §6.3): the only place codec features are consulted; `encode_pipeline(OutputFormat)` helper 🔴
+      **Changed:** every codec library here frames its own output (ADTS, MP3 frames, native FLAC, Ogg via `moosicbox_ogg_opus`), so each encoder node is Pcm→Bytes and encoding and muxing are one node. A packet-output encoder (for the in-process quality path of D12, and an MP4 fragment muxer) is added in Phase 9 with its first user
+- [x] `CodecRegistry` (architecture §6.3): the only place codec features are consulted; `encode_pipeline(OutputFormat)` helper 🔴
+      `pipeline::encoder(&OutputFormat)` and `pipeline::supports`; unsupported pairs and disabled features are `ErrorKind::Unsupported`. The composition helper lands with its Phase 7 callers (like `decode_pipeline`)
 
 ### 6.2 Implementations
 
-- [ ] AAC (fdk-aac): fallible construction, ADTS muxer; MP4 fragment muxer deferred 🔴
-- [ ] MP3 (mp3lame): CBR/VBR params; raw muxer 🔴
-- [ ] FLAC (flacenc): **true streaming** encoder, one `fLaC` header, STREAMINFO patched at end only when the sink is seekable (otherwise zeros, per spec) 🔴 (fixes K5)
+- [x] AAC (fdk-aac): fallible construction, ADTS muxer; MP4 fragment muxer deferred 🔴
+      Mono/stereo at the 12 AAC rates; CBR or VBR-very-high; end-of-stream padding covers the codec delay so no audio is lost
+- [x] MP3 (mp3lame): CBR/VBR params; raw muxer 🔴
+      Nearest supported bitrate, VBR quality mapping, no VBR tag frame (unwritable in a stream). **The end of stream uses LAME's padding flush**: the no-gap flush the legacy code uses leaves up to ~1.5 frames of samples unencoded (1152 input samples produced no frame at all)
+- [x] FLAC (flacenc): **true streaming** encoder, one `fLaC` header, STREAMINFO patched at end only when the sink is seekable (otherwise zeros, per spec) 🔴 (fixes K5)
+      One `fLaC` + STREAMINFO (fixed 4096-frame blocks, unknown frame sizes/length as 0), then one frame per block; 16-bit or 24-bit by source format; 1–8 channels. Patching STREAMINFO for seekable sinks comes with file output (Phase 7 downloader)
 - [ ] Opus: port `SelectedOpusEncoder` logic (libopus/native backends, gapless pre-skip/padding, multistream) onto `moosicbox_ogg_opus::OggOpusWriter`; delete the legacy `ogg`-crate encoder 🔴
-- [ ] Wav/PCM muxer (also the simplest Tier 2 profile) 🟡
-- [ ] `SeekMap` implementations for the Tier 2 profiles (D8): WAV/PCM; MP3 CBR with the bit reservoir disabled (frame-size formula incl. padding bit); Opus hard-CBR with fixed packets-per-page Ogg layout and deterministic granule/serial/CRC 🔴
-- [ ] Encoder determinism: identical input → identical bytes across runs, and when restarting from frame N with pre-roll (per-profile test) 🔴
-- [ ] All encode errors are `ErrorKind::Encode`; no `unwrap`/`expect`/`panic!` in non-test code (fixes K7) 🔴
+      **Partly done, rest deferred:** the pipeline node wraps `OpusStreamEncoder` (already `moosicbox_ogg_opus`-based, libopus or native backend, exact EOS granule; K25 fixed on the new path, tested by walking the Ogg pages). The Opus encoder/decoder is being reworked end to end on a separate branch (2026-11-29), so the legacy encoder's deletion and multistream wait for that work to land; the legacy encoder also still has callers until Phases 7 and 9
+- [x] Wav/PCM muxer (also the simplest Tier 2 profile) 🟡
+      16/24/32-bit integer PCM; streamed header with "unknown" sizes, exact sizes in a range encode
+- [x] `SeekMap` implementations for the Tier 2 profiles (D8): WAV/PCM; MP3 CBR with the bit reservoir disabled (frame-size formula incl. padding bit); Opus hard-CBR with fixed packets-per-page Ogg layout and deterministic granule/serial/CRC 🔴
+      `pipeline::range::RangeProfile` (a concrete type rather than a trait: two layouts) gives the exact length, the restart position for any byte, and the encoder that emits exactly `[byte, len)` with chunk offsets as positions in the full encode; a source of the wrong length is an `Encode` error, never a wrong length. **MP3 findings:** (1) at 44.1 kHz LAME pads frames on a schedule counted from the stream start, which a restart cannot reproduce, so the profile is 48 kHz (no padding at any bitrate; a 44.1 kHz source is resampled); (2) with the reservoir off, LAME's ATH auto-adjustment still carries state across more than 16 frames (a restart at frame 77 of a chirp differed for 40 frames whatever the pre-roll), so the profile disables it, after which a 4-frame pre-roll was byte-exact at every one of ~140 restart points (8 used); (3) LAME writes `ceil(samples / 1152) + 1` frames. **Opus hard-CBR deferred** with the Opus rework above
+- [x] Encoder determinism: identical input → identical bytes across runs, and when restarting from frame N with pre-roll (per-profile test) 🔴
+      `tests/range_encode.rs`: WAV (16/24-bit) and MP3 (320 and 128 kbps) ranges from header bytes, frame boundaries, frame middles, and the last byte are byte-identical to the full encode on adversarial audio (noise, silence, near-silence, mixes); mutation-checked (no pre-roll fails at byte 6720, ATH adaptation on fails at byte 26880). With resampling (44.1 kHz source → 48 kHz MP3) the length and every frame header position are exact
+- [x] All encode errors are `ErrorKind::Encode`; no `unwrap`/`expect`/`panic!` in non-test code (fixes K7) 🔴
+      True of the pipeline nodes; K5–K7 remain in the legacy `audio_output` encoders until their callers migrate (Phases 7 and 9) and they are deleted (Phase 11)
 
 ### 6.3 Move-out
 
 - [ ] Delete `audio_output/src/encoder/` after its callers use the registry (callers migrate in Phases 7 and 9; until then, `audio_output::encoder` re-exports thin deprecated shims over the new nodes) 🟡
+      Deferred to Phases 7, 9, and 11, as planned
 
 ### 6.4 Tests
 
-- [ ] Round-trip: each fixture → each encoder → `SymphoniaDecoder`; duration within codec tolerance, correlation ≥ threshold
-- [ ] FLAC output is a single valid stream (decodes end to end; exactly one `fLaC` marker)
-- [ ] Mono and 5.1 inputs encode (with an auto `ChannelMap` where the codec needs it)
+- [x] Round-trip: each fixture → each encoder → `SymphoniaDecoder`; duration within codec tolerance, correlation ≥ threshold
+      `tests/pipeline_encode.rs` uses generated tones (exact reference, any rate/layout) rather than fixtures: FLAC and WAV lossless to one quantization step; MP3 and AAC keep pitch and level and never come out shorter than the input
+- [x] FLAC output is a single valid stream (decodes end to end; exactly one `fLaC` marker)
+- [x] Mono and 5.1 inputs encode (with an auto `ChannelMap` where the codec needs it)
 - [ ] Opus gapless: trimmed decode length equals input length
+      Deferred with the Opus rework
 
 #### Phase 6 Verification Checklist
 
-- [ ] Run `cargo test -p moosicbox_audio_encoder --all-features`
-- [ ] Run `cargo build -p moosicbox_audio_encoder --no-default-features`, and once per single codec feature
-- [ ] Run `cargo clippy --all-targets -p moosicbox_audio_encoder --all-features -- -D warnings`
-- [ ] Run `cargo fmt` (format code)
-- [ ] Run `clippier machete check` (no unused dependencies, `ogg` removed if unused)
+- [x] Run `cargo test -p moosicbox_audio_encoder --all-features`
+- [x] Run `cargo build -p moosicbox_audio_encoder --no-default-features`, and once per single codec feature
+      Clippy clean with no features, default, all, and each of `flac`, `mp3`, `aac`, `opus-native` alone
+- [x] Run `cargo clippy --all-targets -p moosicbox_audio_encoder --all-features -- -D warnings`
+- [x] Run `cargo fmt` (format code)
+- [x] Run `clippier machete check` (no unused dependencies, `ogg` removed if unused)
+      0 unused; `ogg` is still used by the legacy encoder (removed with it)
 
 ---
 
