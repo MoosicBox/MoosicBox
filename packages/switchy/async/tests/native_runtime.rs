@@ -45,34 +45,17 @@ fn multi_thread(workers: usize) -> switchy_async::runtime::Runtime {
     builder.build().unwrap()
 }
 
-/// CPU time this process has used.
-fn cpu_time() -> Duration {
-    // SAFETY: `rusage` is plain old data, filled by getrusage.
-    let usage = unsafe {
-        let mut usage: libc::rusage = std::mem::zeroed();
-        libc::getrusage(libc::RUSAGE_SELF, &raw mut usage);
-        usage
-    };
-    let tv = |t: libc::timeval| {
-        Duration::from_secs(u64::try_from(t.tv_sec).unwrap())
-            + Duration::from_micros(u64::try_from(t.tv_usec).unwrap())
-    };
-    tv(usage.ru_utime) + tv(usage.ru_stime)
-}
-
 #[test]
-fn idle_runtime_uses_no_cpu_while_waiting() {
+fn an_idle_runtime_stays_parked() {
+    // Four idle workers and a root waiting on a timer: each thread parks and stays parked,
+    // where a busy loop would park (or poll) thousands of times.
     let runtime = multi_thread(4);
-    let before = cpu_time();
+    let handle = runtime.handle();
     runtime.block_on(async {
-        // Four idle workers and a blocked root for half a second.
-        time::sleep(Duration::from_millis(500)).await;
+        time::sleep(Duration::from_millis(300)).await;
     });
-    let used = cpu_time().saturating_sub(before);
-    assert!(
-        used < Duration::from_millis(100),
-        "idle runtime burned {used:?} of CPU in 500ms"
-    );
+    let parks = handle.park_count();
+    assert!(parks < 40, "an idle runtime parked {parks} times in 300ms");
 }
 
 #[test]

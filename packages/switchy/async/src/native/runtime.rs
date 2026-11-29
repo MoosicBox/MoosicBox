@@ -278,6 +278,14 @@ impl Handle {
         self.shared.config.flavor
     }
 
+    /// How many times the runtime's threads have parked (for tests that check an idle runtime
+    /// stays parked instead of spinning).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn park_count(&self) -> u64 {
+        self.shared.parks.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// An identifier of the runtime, unique in this process.
     #[must_use]
     pub fn id(&self) -> usize {

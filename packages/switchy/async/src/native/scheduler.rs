@@ -540,6 +540,9 @@ pub struct Shared {
     /// Worker threads alive (a multi-thread runtime; more than configured while some block in
     /// place).
     workers_alive: AtomicUsize,
+    /// How many times a thread parked (in the driver or on its parker): an idle runtime parks
+    /// once per thread and stays parked, a spinning one would count up fast.
+    pub parks: AtomicU64,
     /// Workers blocked in `block_in_place` (their replacements are not surplus).
     in_place: AtomicUsize,
     worker_threads: Mutex<Vec<thread::JoinHandle<()>>>,
@@ -574,6 +577,7 @@ impl Shared {
             tasks: Mutex::new(BTreeMap::new()),
             workers_alive: AtomicUsize::new(0),
             in_place: AtomicUsize::new(0),
+            parks: AtomicU64::new(0),
             worker_threads: Mutex::new(Vec::new()),
             core_taken: Mutex::new(false),
             core_waiters: Mutex::new(Vec::new()),
@@ -727,6 +731,7 @@ impl Shared {
         {
             return;
         }
+        self.parks.fetch_add(1, Ordering::Relaxed);
         if queue.driver_taken {
             queue.idle.push(Arc::clone(parker));
             drop(queue);

@@ -742,3 +742,22 @@ impl AsyncRead for ChildStderr {
         self.io.poll_read(cx, buf)
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::{ExitWatch, pidfd};
+
+    #[test]
+    fn a_child_exit_is_watched_through_a_pidfd() {
+        let runtime = crate::Builder::new().build().unwrap();
+        runtime.block_on(async {
+            let mut child = std::process::Command::new("true").spawn().unwrap();
+            let watch = pidfd(child.id()).expect("the kernel offers pidfd_open");
+            assert!(matches!(watch, ExitWatch::Pidfd(_)));
+            std::future::poll_fn(|cx| watch.poll_exit(cx))
+                .await
+                .unwrap();
+            assert!(child.try_wait().unwrap().is_some());
+        });
+    }
+}
