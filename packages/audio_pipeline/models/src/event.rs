@@ -99,6 +99,13 @@ pub enum PipelineEvent {
         /// Whether it is now bypassed.
         bypassed: bool,
     },
+    /// A branch failed and was detached; the rest of the pipeline continues.
+    BranchDetached {
+        /// The branch's sink.
+        sink: NodeId,
+        /// What happened.
+        message: String,
+    },
     /// The last data reached the sink.
     EndOfStream,
     /// This subscriber fell behind and missed events.
