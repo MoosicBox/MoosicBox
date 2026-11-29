@@ -347,8 +347,8 @@ Processors never see a channel or a thread.
 | `ChannelMap` | Pcm→Pcm | up/down-mix (mono→stereo, 5.1→stereo matrix), channel reorder |
 | `Gain` | Pcm→Pcm | volume param with per-block linear ramp (no zipper noise), mute |
 | `Silence` / `ToneSource` | →Pcm | silence endpoint, tests |
-| `Tee` | X→X,X… | fan-out across queues (e.g. play locally and stream); per-branch policy `Block` or `DropOldest` |
-| `Mix` | Pcm,Pcm→Pcm | crossfade, multi-source overlay, sample-aligned by `pts` |
+| `Tee` | X→X,X… | `PipelineBuilder::branch`: fan-out into branches, each a queue-fed segment with its own sink; per-branch `Block` or `DropOldest`, optionally detached on failure |
+| `MixSource` | →Pcm | sums input chains (each converted automatically to the mix format) with ramped per-input gains; crossfades and overlays |
 | `Meter` | Pcm→Pcm | peak/RMS per channel → `Param` readouts (lock-free) |
 | `WaveformAnalyzer` | Pcm→∅/Pcm | replaces `files::visualize`, bucketed peaks, fixed for `frames()` vs `capacity()` |
 | `SpectrumAnalyzer` (feature `spectrum`) | Pcm→Pcm | windowed FFT bins for live visualization |
@@ -499,6 +499,14 @@ inserts `Resample(→48k)`. A 2-channel cpal device fed mono gets
 A mid-stream `FormatChanged`, such as a gapless transition into a 96 kHz track
 on a 48 kHz device, reconfigures the existing converters in place. Devices and
 encoders keep their output format.
+
+Converters live in an *adapter* inside the slot of the node that required them (not as
+separate slots), so the runtime can add, retune, or remove them at any format change
+without restructuring a running segment; each adapter is still registered and reported
+as one `auto_convert` node. On a format change the adapter's held audio is flushed into
+its node before renegotiating, so nothing is lost. Resampling uses rubato directly on
+planar buffers; its delay is measured once and removed, and each stream ends at exactly
+the converted length.
 
 ## 9. Control Plane
 

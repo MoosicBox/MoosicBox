@@ -14,9 +14,9 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 - every byte and sample is tappable and measured;
 - ~6 legacy abstractions are deleted.
 
-**Current Status:** 🟡 **In Progress** - Phases 0–3 complete (0.5 skipped: not needed); Phase 4 next
+**Current Status:** 🟡 **In Progress** - Phases 0–4 complete (0.5 skipped: not needed); Phase 5 next
 
-**Completion Estimate:** ~20% complete
+**Completion Estimate:** ~30% complete
 
 ## Status Legend
 
@@ -556,58 +556,86 @@ single-segment runner with stats and inline taps. No threads yet.
 
 ---
 
-## Phase 4: Format Negotiation, Converters, Routing, Live Editing, Analyzers 🔴 **NOT STARTED**
+## Phase 4: Format Negotiation, Converters, Routing, Live Editing, Analyzers ✅ **COMPLETE**
 
 **Goal:** Auto-inserted converters, `Tee`/`Mix` routing, live graph editing,
 and the DSP nodes that replace the duplicated resampler logic and `visualize`.
 
 ### 4.1 Negotiation
 
-- [ ] `Negotiated::Requires(FormatConstraint)` handling: auto-insert `Resample` / `ChannelMap`, marked `auto: true` in `describe()` 🔴
-- [ ] Runtime renegotiation on `FormatChanged` (reconfigure in place; insert or remove auto converters at the block boundary) 🔴
+- [x] `Negotiated::Requires(FormatConstraint)` handling: auto-insert `Resample` / `ChannelMap`, marked `auto: true` in `describe()` 🔴
+      `src/adapter.rs` + `segment::negotiate_slot`. **Refinement:** converters live in an *adapter* inside the requiring node's slot (processor or sink) rather than as separate slots, so they can be added, retuned, or removed at any format change without restructuring the running segment; each adapter is registered as one `auto_convert` node (`config: before=<node>, steps=channel_map(...) -> resample(...)`) with its own counters. Planning picks the least lossy target (stereo if allowed; the lowest allowed rate at or above the input). A new `NodeRegistry` (`src/registry.rs`) tracks nodes and edges added while running
+- [x] Runtime renegotiation on `FormatChanged` (reconfigure in place; insert or remove auto converters at the block boundary) 🔴
+      Before renegotiating, an existing adapter's held audio is flushed into its node, so a gapless rate change loses nothing; the adapter is removed once the node accepts its input directly (`tests/negotiation.rs`)
 
 ### 4.2 Converters
 
-- [ ] `Resample` (feature `resample`) wrapping `moosicbox_resampler`: pts mapping, `latency()`, EOS flush, Discontinuity reset 🔴
-- [ ] `ChannelMap`: mono↔stereo, 5.1/7.1→stereo (ITU-R BS.775 coefficients), reorder 🔴 (fixes K13 at the pipeline level)
+- [x] `Resample` (feature `resample`) wrapping `moosicbox_resampler`: pts mapping, `latency()`, EOS flush, Discontinuity reset 🔴
+      `src/nodes/resample.rs`. **Deviation:** uses `rubato::FftFixedIn` directly on planar buffers (zero-copy, allocation-free) instead of wrapping `moosicbox_resampler` (which converts through symphonia buffers); `moosicbox_resampler` stays for legacy callers until Phase 11. rubato 0.12 has no delay query, so the delay is measured once with an impulse and removed; the end-of-stream flush trims to exactly `round(in × out / in_rate)` frames; positions are mapped in source time. Tested: exact lengths for 4 rate pairs, a 44.1→48 kHz sine matches a native 48 kHz sine within 0.01 over 40 000 frames (alignment), passthrough at equal rates, reset
+- [x] `ChannelMap`: mono↔stereo, 5.1/7.1→stereo (ITU-R BS.775 coefficients), reorder 🔴 (fixes K13 at the pipeline level)
+      `src/nodes/channel_map.rs`: down-mix coefficients normalized so full-scale input cannot clip; LFE dropped; unknown layouts keep the common channels. Both converters implement `BlockTransform` (`src/nodes/transform.rs`) and are also ordinary processors via `TransformNode`
 
 ### 4.3 Routing nodes and live graph editing (D14)
 
-- [ ] `Tee`: fan-out across queues with a per-branch `Block | DropOldest` policy and per-branch stats; a slow `DropOldest` branch never stalls the others 🔴
-- [ ] `Mix`: N PCM inputs → 1, per-input gain `ParamHandle`s, sample-aligned by `pts`, inputs negotiated to a common format (auto converters) 🔴
-- [ ] Live editing on `PipelineHandle`: `insert_after`, `insert_before`, `remove`, `replace`, `bypass(node, bool)` 🔴
-    - [ ] Applied by the owning segment at a block boundary (never mid-block), and acknowledged through the returned future
-    - [ ] Downstream renegotiation, with auto converters added or removed as needed
-    - [ ] Click-free by default: a short crossfade between the old and new chain output when the edit changes samples (configurable, can be off for analyzers)
-    - [ ] A removed node is flushed (`on_event(EndOfStream)`) so analyzers finalize
-    - [ ] `NodeInserted` / `NodeRemoved` / `NodeBypassed` events; `describe()` reflects the edit immediately
+- [x] `Tee`: fan-out across queues with a per-branch `Block | DropOldest` policy and per-branch stats; a slow `DropOldest` branch never stalls the others 🔴
+      `PipelineBuilder::branch(BranchOptions { capacity, policy, detach_on_failure })`, `push_to(branch, ..)`, `branch_executor`, `start_branches(sinks)`. The trunk ends in a `tee` node; each branch is a queue-fed segment ending in its own sink. A `detach_on_failure` branch that fails is detached (`BranchDetached` event) and the pipeline finishes on the remaining branches (the multi-output-zone behavior Phase 9 needs). The pipeline finishes when every attached terminal ends; seek, pause, and the epoch gate span every branch. Queue stats count `dropped_items`
+- [x] `Mix`: N PCM inputs → 1, per-input gain `ParamHandle`s, sample-aligned by `pts`, inputs negotiated to a common format (auto converters) 🔴
+      `src/nodes/mix.rs::MixSource`: each input is a full `Chain` (any source + processors), finished with a sink that *requires* the mix format, so the runtime converts every input automatically; inputs are summed frame by frame with ramped gains, an input that ends early contributes silence, and a seek moves every input. **Refinement:** inputs are aligned by frame count from a common start rather than by `pts`, which is what crossfading tracks with independent timelines needs
+- [x] Live editing on `PipelineHandle`: `insert_after`, `insert_before`, `remove`, `replace`, `bypass(node, bool)` 🔴
+      `src/segment/edit.rs` (+ `PipelineHandle` async and blocking variants; also callable on a standalone `Segment`)
+    - [x] Applied by the owning segment at a block boundary (never mid-block), and acknowledged through the returned future
+          Routed via the node registry to the owning segment's inbox; a segment waiting for input is woken (`BoundedQueue::interrupt_consumer`) to apply it at once. A segment blocked delivering a block (downstream full) applies it after that delivery
+    - [x] Downstream renegotiation, with auto converters added or removed as needed
+          A failed insert or replace rolls back (the graph and audio continue unchanged)
+    - [x] Click-free by default: a short crossfade between the old and new chain output when the edit changes samples (configurable, can be off for analyzers)
+          `EditOptions { crossfade }` (5 ms default, zero switches at once): both paths run on each block and are mixed with a linear ramp; when the paths do not line up (latency, format change, an adapter) the edit switches at once. A new edit on a node mid-crossfade completes the previous crossfade first
+    - [x] A removed node is flushed (`on_event(EndOfStream)`) so analyzers finalize
+          **Refinement:** a dedicated `Processor::on_remove` hook rather than an end-of-stream event (which would propagate downstream)
+    - [x] `NodeInserted` / `NodeRemoved` / `NodeBypassed` events; `describe()` reflects the edit immediately
 - [ ] Edits that cross segments (e.g. inserting a heavy encoder onto a new thread) via `insert_segment_after` 🟡
+      Deferred until a caller needs it; today an insert stays within the target's segment
 
 ### 4.4 Analyzers
 
-- [ ] `Meter` (peak/RMS per channel, published lock-free) 🟡
-- [ ] `WaveformAnalyzer` (same output contract as `files::visualize` + post-processing; fixes K20) 🔴
+- [x] `Meter` (peak/RMS per channel, published lock-free) 🟡
+      `src/nodes/analyze.rs::{Meter, MeterHandle}`
+- [x] `WaveformAnalyzer` (same output contract as `files::visualize` + post-processing; fixes K20) 🔴
+      `WaveformAnalyzer` + `WaveformHandle`: bucketed peaks (`Buckets::Count` from the track duration, or `Buckets::Frames`), every frame counted once whatever the block size (the K20 class of bug). Byte-for-byte parity with the legacy `visualize` post-processing is checked when `files` migrates (Phase 7), which owns that output format
 - [ ] `SpectrumAnalyzer` (feature `spectrum`; workspace dep added per AGENTS.md rules) 🟢
+      Deferred to Phase 10 (live visualization is its first user)
 - [ ] `LoudnessAnalyzer` (feature `loudness`) 🟢
+      Deferred to Phase 10 / a ReplayGain follow-up
 
 ### 4.5 Tests
 
-- [ ] Insert, remove, and replace during a seek storm (DST, ≥ 200 seeds): no lost or duplicated frames except in documented crossfade regions; the graph is always consistent
-- [ ] `bypass` of `Gain` is sample-exact to the no-`Gain` chain after the transition
-- [ ] `Tee` slow-branch isolation: with `DropOldest`, the fast branch's throughput is unaffected; with `Block`, both progress at the slowest rate
-- [ ] `Mix` of two time-offset sources aligns by `pts`
-- [ ] 44.1→48 kHz resample: pts of the output block equals the input pts (source time) ± 1 frame
-- [ ] Mono fixture into a stereo-constrained sink auto-inserts `ChannelMap`, and the output L == R
-- [ ] Rate change mid-stream (`FormatChanged`) reconfigures without dropping frames (frame-count conservation within resampler latency)
+- [x] Insert, remove, and replace during a seek storm (DST, ≥ 200 seeds): no lost or duplicated frames except in documented crossfade regions; the graph is always consistent
+      `pipeline_simulated.rs::live_edits_interleaved_with_seeks_keep_audio_and_graph_intact`: 200 seeds × (16 random seeks / inserts / removes / bypass toggles across all three segments, >1000 edits total), each replayed; audible-neutral nodes, so every sample must still equal its position; contiguous epochs; the last epoch plays to the end; the description is one connected path afterwards
+- [x] `bypass` of `Gain` is sample-exact to the no-`Gain` chain after the transition
+      `tests/edit.rs::bypassing_and_re_enabling_crossfade_both_ways` (exact after each 240-frame crossfade, never a step larger than the fade slope)
+- [x] `Tee` slow-branch isolation: with `DropOldest`, the fast branch's throughput is unaffected; with `Block`, both progress at the slowest rate
+      `tests/tee.rs::a_slow_drop_oldest_branch_never_slows_the_others` (real threads, 50 reruns at load ≈ 20) and `pipeline_simulated.rs::a_lossy_slow_branch_never_costs_a_lossless_branch_any_audio` (200 seeds); `every_blocking_branch_receives_the_same_audio` (identical hashes)
+- [x] `Mix` of two time-offset sources aligns by `pts`
+      Replaced by frame alignment (see 4.3): `nodes::mix::tests` (different formats converted and summed, rate conversion, seek moves every input)
+- [x] 44.1→48 kHz resample: pts of the output block equals the input pts (source time) ± 1 frame
+      `resample::tests::positions_stay_in_source_time_and_contiguous`
+- [x] Mono fixture into a stereo-constrained sink auto-inserts `ChannelMap`, and the output L == R
+      `tests/negotiation.rs::a_sink_requiring_another_format_gets_converters_inserted` (mono 44.1 kHz → stereo 48 kHz, exactly 48 000 frames, positions in source time)
+- [x] Rate change mid-stream (`FormatChanged`) reconfigures without dropping frames (frame-count conservation within resampler latency)
+      `a_mid_stream_rate_change_reconfigures_without_losing_frames` (exact count, adapter removed afterwards)
 - [ ] Waveform output equals the legacy implementation on the fixtures (except the documented K20 fix)
+      Moves to Phase 7 with the `files` migration (see 4.4)
+      Also: zero allocations across 1000 blocks of mono→stereo→48 kHz conversion (`tests/allocations.rs`)
 
 #### Phase 4 Verification Checklist
 
-- [ ] Run `cargo test -p moosicbox_audio_pipeline --all-features`
-- [ ] Run `cargo clippy --all-targets -p moosicbox_audio_pipeline --all-features -- -D warnings`
-- [ ] Run `cargo clippy --all-targets -p moosicbox_audio_pipeline --no-default-features -- -D warnings`
-- [ ] Run `cargo fmt` (format code)
-- [ ] Run `clippier machete check` (no unused dependencies)
+- [x] Run `cargo test -p moosicbox_audio_pipeline --all-features`
+      All suites pass; simulator suite: 7 scenarios × 200 seeds
+- [x] Run `cargo clippy --all-targets -p moosicbox_audio_pipeline --all-features -- -D warnings`
+- [x] Run `cargo clippy --all-targets -p moosicbox_audio_pipeline --no-default-features -- -D warnings`
+      Also default and `--features simulator`: zero warnings
+- [x] Run `cargo fmt` (format code)
+- [x] Run `clippier machete check` (no unused dependencies)
+      0 unused
 
 ---
 
