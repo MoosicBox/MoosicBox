@@ -25,6 +25,16 @@ pub struct Handle {
     runtime: Weak<tokio::runtime::Runtime>,
 }
 
+impl From<tokio::runtime::Handle> for Handle {
+    /// Wraps a Tokio handle (from code that created its own Tokio runtime).
+    fn from(inner: tokio::runtime::Handle) -> Self {
+        Self {
+            inner,
+            runtime: Weak::new(),
+        }
+    }
+}
+
 impl Handle {
     /// Creates a new Handle from an Arc-wrapped runtime.
     fn new(runtime: &Arc<tokio::runtime::Runtime>) -> Self {
