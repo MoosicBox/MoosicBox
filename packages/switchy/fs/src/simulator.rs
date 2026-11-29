@@ -3944,12 +3944,12 @@ pub mod temp_dir {
         /// Create a native temporary directory (explicit real-filesystem mode).
         #[cfg(feature = "simulator-real-fs")]
         fn real_tempdir(&self, dir: Option<&Path>) -> std::io::Result<TempDir> {
-            let mut builder = tempfile::Builder::new();
+            let mut builder = crate::standard::temp_dir::Builder::new();
             if let Some(prefix) = &self.prefix {
-                builder.prefix(prefix);
+                builder.prefix(prefix.as_os_str());
             }
             if let Some(suffix) = &self.suffix {
-                builder.suffix(suffix);
+                builder.suffix(suffix.as_os_str());
             }
             builder.rand_bytes(self.rand_bytes);
             let real_temp = match dir {

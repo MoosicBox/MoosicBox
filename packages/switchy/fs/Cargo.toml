@@ -27,8 +27,10 @@ switchy_time       = { workspace = true, optional = true }
 
 log        = { workspace = true }
 scoped-tls = { workspace = true, optional = true }
-tempfile   = { workspace = true, optional = true }
 tokio      = { workspace = true, optional = true }
+
+# Unpredictable temporary names come from operating-system entropy.
+switchy_random = { workspace = true, optional = true, default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true, optional = true }
@@ -80,7 +82,7 @@ simulator-real-fs = [
     "switchy_async/rt-multi-thread",
     "tokio",
 ]
-std = ["dep:rustix", "dep:tempfile", "native-directories", "sync"]
+std = ["dep:rustix", "dep:switchy_random", "native-directories", "sync"]
 tokio = [
     "async",
     "dep:rustix",

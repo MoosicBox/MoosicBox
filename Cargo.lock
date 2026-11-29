@@ -18665,9 +18665,9 @@ dependencies = [
  "rustix 1.1.5",
  "scoped-tls",
  "switchy_async",
+ "switchy_random",
  "switchy_simulation",
  "switchy_time",
- "tempfile",
  "test-log",
  "tokio",
  "windows-sys 0.61.2",
@@ -18770,7 +18770,6 @@ dependencies = [
  "getrandom 0.4.3",
  "libm",
  "log 0.4.34",
- "rand 0.8.8",
  "switchy_simulation",
  "test-log",
 ]
