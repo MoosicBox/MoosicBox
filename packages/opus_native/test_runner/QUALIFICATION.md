@@ -63,11 +63,30 @@ python3 -B packages/opus_native/test_runner/src/qualification_matrix.py \
   --output "$QUALIFICATION_REPORT"
 ```
 
+Every exact test filter must select a compiled test. Before any live test runs,
+`qualification_ci` captures each target's `--ignored --list` once and fails the
+run, naming every stale filter, unless each exact name (after expanding the
+generated decoder_completion `test_case` families) selects exactly one test.
+The player oracle tests and the SILK runner have the same preflight, and any
+filtered run printing `running 0 tests` fails.
+
 Use explicit Cargo artifact paths (or Cargo JSON artifact records), not newest
 cache discovery. No automatic reference fallback exists. Strict media coverage
 includes Auto and explicit modes, >3-dB waveform SNR and <=2-LSB native/C decode
-parity. Unsupported requested configurations still fail; a diagnostic collection
-is not acceptance. `--diagnostic` permits legacy individual WAV paths but cannot
+parity. A diagnostic collection is not acceptance.
+
+Acceptance is libopus-compatible: every requested real-media and silence cell
+is constructed exactly as requested (explicit `create` adapter op) and must
+encode an ordinary positive stream. A constructor-time `Unsupported` result is
+recorded as `constructor_rejected` and is a failure; no substitute legal stream
+is ever run in its place. Newly accepted low-rate Auto/Hybrid/CELT requests
+(total bitrate below the former 32 kb/s floor) use an explicit **C-relative
+gate**: per channel, native passes on the unchanged >3-dB bar or, only when it
+misses that bar, when its SNR is at least the pinned C encoder's on the same
+input and controls (`c_relative` records both numbers, the basis and policy).
+In that scope an explicit mode may also emit the TOC mode pinned C emits for the
+same forced request. Every other absolute gate is unchanged. The finish verifier
+reconstructs every requested cell and recomputes each C-relative verdict. `--diagnostic` permits legacy individual WAV paths but cannot
 supply strict build/media evidence. The optional transient WAV remains diagnostic,
 not a substitute for speech and music. Ordinary `qualification_completion` adds
 <=1-LSB encoded-silence coverage with feature-aware constructors.
@@ -223,6 +242,13 @@ or candidate-only coverage fail and return nonzero. Median/p95/max remain explic
 observations; no prior numerical headroom promise is inferred. Proposed future
 headroom policy, requiring explicit approval: >=2x for each phase and p95 <= one
 frame duration. That proposal is not enforced or claimed as existing acceptance.
+
+Only that steady-state benchmark is a blocking realtime requirement. Cold start
+(`qualification_performance CASE cold`: fresh-encoder construction, a 320 ms
+silence-then-attack clip and `finish()`) is measured for every case and
+repetition and recorded under `cold_start` with `blocking: false`, listing any
+case slower than its audio. Its timings or failures never change
+`performance_accepted`; the finish verifier only requires the record to exist.
 
 Raw `wait4` peak RSS may retain a pre-exec launch footprint; identical RSS across
 all cases can be dominated by that floor. It is the measured child high-water
