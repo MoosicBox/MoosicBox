@@ -171,3 +171,34 @@ impl MediaSource for TrackBytesMediaSource {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::track::{BytesStream, TrackBytes};
+    use moosicbox_music_models::AudioFormat;
+    use moosicbox_stream_utils::stalled_monitor::StalledReadMonitor;
+
+    /// K9 (spec/audio-pipeline): an unseekable source must report seeks as an
+    /// `io::Error`, never panic inside the decoder thread.
+    #[test_log::test]
+    #[ignore = "K9: TrackBytesMediaSource::seek panics"]
+    fn k9_seek_returns_error_instead_of_panicking() {
+        let stream: BytesStream = Box::pin(futures::stream::empty());
+        let mut source = TrackBytesMediaSource::new(TrackBytes {
+            id: 0,
+            stream: StalledReadMonitor::new(stream),
+            size: None,
+            original_size: None,
+            format: AudioFormat::Source,
+            filename: None,
+        });
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            source.seek(std::io::SeekFrom::Start(0))
+        }));
+        assert!(
+            matches!(result, Ok(Err(_))),
+            "expected an io::Error, got a panic or success"
+        );
+    }
+}

@@ -1485,4 +1485,86 @@ mod tests {
         // Verify position was updated
         assert_eq!(stream.read_position, 500);
     }
+
+    /// Fetcher that yields one chunk and then fails mid-stream.
+    #[derive(Clone)]
+    struct FailingHttpFetcher;
+
+    #[async_trait::async_trait]
+    impl HttpFetcher for FailingHttpFetcher {
+        async fn fetch_range(
+            &self,
+            _url: &str,
+            _start: u64,
+            _end: Option<u64>,
+        ) -> Result<
+            Box<
+                dyn futures::Stream<Item = Result<Bytes, Box<dyn std::error::Error + Send + Sync>>>
+                    + Send
+                    + Unpin,
+            >,
+            Box<dyn std::error::Error + Send + Sync>,
+        > {
+            let items: Vec<Result<Bytes, Box<dyn std::error::Error + Send + Sync>>> = vec![
+                Ok(Bytes::from_static(b"0123456789")),
+                Err("connection reset".into()),
+            ];
+            Ok(Box::new(stream::iter(items)))
+        }
+    }
+
+    /// K8 (spec/audio-pipeline): `SeekFrom::End(-n)` must land `n` bytes before the end.
+    #[test_log::test(switchy_async::test)]
+    #[ignore = "K8: SeekFrom::End uses the wrong sign (size - offset instead of size + offset)"]
+    async fn k8_seek_from_end_negative_offset_lands_before_end() {
+        let mut stream = RemoteByteStream::new(
+            "https://example.com/file.mp3".to_string(),
+            Some(1000),
+            false,
+            true,
+            CancellationToken::new(),
+        );
+
+        let pos = stream.seek(SeekFrom::End(-10)).unwrap();
+        assert_eq!(pos, 990);
+    }
+
+    /// K8 (spec/audio-pipeline): an HTTP error mid-stream must surface as a read error,
+    /// not block the reader forever.
+    #[test_log::test(switchy_async::test)]
+    #[ignore = "K8: a mid-stream HTTP error never sends EOF, so read() blocks forever"]
+    async fn k8_mid_stream_http_error_fails_read_instead_of_hanging() {
+        let mut stream = RemoteByteStream::new_with_fetcher(
+            "https://example.com/file.mp3".to_string(),
+            Some(100),
+            true,
+            true,
+            CancellationToken::new(),
+            FailingHttpFetcher,
+        );
+
+        switchy_async::task::yield_now().await;
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 100];
+            let mut total = 0;
+            let result = loop {
+                match stream.read(&mut buf[total..]) {
+                    Ok(0) => break Ok(total),
+                    Ok(n) => total += n,
+                    Err(e) => break Err(e),
+                }
+            };
+            let _ = tx.send(result);
+        });
+
+        let result = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("read() hung after a mid-stream HTTP error");
+        assert!(
+            result.is_err(),
+            "a truncated stream must be an error, got {result:?}"
+        );
+    }
 }

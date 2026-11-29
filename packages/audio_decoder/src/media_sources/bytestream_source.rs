@@ -488,4 +488,64 @@ mod tests {
         let source = create_test_instance(None, true, 0);
         assert_eq!(source.byte_len(), None);
     }
+
+    /// Reads `len` bytes on a separate thread (reads block on the fetcher channel) while
+    /// the async test keeps yielding so the fetcher task can make progress.
+    async fn read_on_thread(mut source: ByteStreamSource, len: usize) -> std::io::Result<Vec<u8>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = vec![0u8; len];
+            let result = source.read_exact(&mut buf).map(|()| buf);
+            let _ = tx.send(result);
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Ok(result) = rx.try_recv() {
+                return result;
+            }
+            assert!(std::time::Instant::now() < deadline, "read hung");
+            switchy_async::task::yield_now().await;
+        }
+    }
+
+    /// K10 (spec/audio-pipeline): seeking forward past the buffered region must make the
+    /// next read return the bytes at the seek target.
+    #[test_log::test(switchy_async::test)]
+    #[ignore = "K10: forward seek past the buffer only moves read_position; reads return bytes from the old stream position"]
+    async fn k10_forward_seek_past_buffer_reads_target_bytes() {
+        let data: Vec<u8> = (0..=255u8).collect();
+        let chunks: Vec<std::io::Result<Bytes>> = data
+            .chunks(16)
+            .map(|c| Ok(Bytes::copy_from_slice(c)))
+            .collect();
+        let stream: ByteStreamType = Box::new(futures::stream::iter(chunks));
+        let mut source =
+            ByteStreamSource::new(stream, Some(256), true, true, CancellationToken::new());
+
+        source.seek(std::io::SeekFrom::Start(100)).unwrap();
+        let bytes = read_on_thread(source, 4).await.unwrap();
+        assert_eq!(bytes, vec![100, 101, 102, 103]);
+    }
+
+    /// K10 (spec/audio-pipeline): `SeekFrom::End(-n)` lands `n` bytes before the end.
+    #[test_log::test]
+    #[ignore = "K10: SeekFrom::End uses the wrong sign (size - offset instead of size + offset)"]
+    fn k10_seek_from_end_negative_offset_lands_before_end() {
+        let mut source = create_test_instance(Some(1000), true, 0);
+        assert_eq!(source.seek(std::io::SeekFrom::End(-10)).unwrap(), 990);
+    }
+
+    /// K10 (spec/audio-pipeline): `SeekFrom::End` with an unknown size is an error, not a panic.
+    #[test_log::test]
+    #[ignore = "K10: SeekFrom::End unwraps the unknown size and panics"]
+    fn k10_seek_from_end_without_size_is_an_error() {
+        let mut source = create_test_instance(None, true, 0);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            source.seek(std::io::SeekFrom::End(0))
+        }));
+        assert!(
+            matches!(result, Ok(Err(_))),
+            "expected an io::Error, got a panic or success"
+        );
+    }
 }
