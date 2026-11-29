@@ -20,13 +20,14 @@ switchy_thread                  = { workspace = true, features = ["std"] }
 switchy_time                    = { workspace = true, features = ["std"] }
 
 bytes     = { workspace = true }
+rubato    = { workspace = true, optional = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }
 
 [features]
-default = ["serde"]
+default = ["resample", "serde"]
 
 fail-on-warnings = [
     "moosicbox_audio_pipeline_models/fail-on-warnings",
@@ -35,7 +36,9 @@ fail-on-warnings = [
     "switchy_time/fail-on-warnings",
 ]
 
-serde = ["moosicbox_audio_pipeline_models/serde"]
+# Sample-rate conversion (the Resample node and automatic rate conversion).
+resample = ["dep:rubato"]
+serde    = ["moosicbox_audio_pipeline_models/serde"]
 
 # Run under switchy's deterministic simulator: simulated threads, executor, and clock.
 simulator = [

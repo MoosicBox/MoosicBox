@@ -41,6 +41,7 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
+pub mod adapter;
 pub mod buffer;
 pub mod error;
 pub mod events;
@@ -50,6 +51,7 @@ pub mod nodes;
 pub mod param;
 pub mod pipeline;
 pub mod queue;
+pub mod registry;
 pub mod segment;
 pub mod stats;
 pub mod sync;

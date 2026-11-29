@@ -144,11 +144,12 @@ impl Processor for Picky {
 
     fn negotiate(&mut self, input: &FormatInfo) -> Result<Negotiated> {
         let spec = pcm_spec(input)?;
+        // Accepts only a rate nothing can convert to: no rate is allowed at all.
         Ok(if spec.sample_rate == 48_000 {
             Negotiated::accept(input)
         } else {
             Negotiated::Requires(FormatConstraint {
-                sample_rates: Some([48_000].into()),
+                sample_rates: Some(std::collections::BTreeSet::new()),
                 channels: None,
             })
         })
@@ -160,7 +161,7 @@ impl Processor for Picky {
 }
 
 #[test]
-fn unmet_format_requirements_name_the_node() {
+fn unsatisfiable_format_requirements_name_the_node() {
     let mut chain = Chain::new(ramp_source(10, 4));
     chain.push(Gain::new());
     let picky = chain.push(Picky);

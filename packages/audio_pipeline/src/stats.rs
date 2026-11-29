@@ -33,6 +33,12 @@ impl NodeStatsCell {
         self.bytes_in.fetch_add(data.byte_len(), Ordering::Relaxed);
     }
 
+    pub(crate) fn record_block_in(&self, block: &crate::buffer::AudioBlock) {
+        self.items_in.fetch_add(1, Ordering::Relaxed);
+        self.frames_in
+            .fetch_add(block.frames() as u64, Ordering::Relaxed);
+    }
+
     pub(crate) fn record_out(&self, data: &Data) {
         self.items_out.fetch_add(1, Ordering::Relaxed);
         self.frames_out.fetch_add(data.frames(), Ordering::Relaxed);

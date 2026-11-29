@@ -6,7 +6,7 @@
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
-    sync::atomic::{AtomicU64, Ordering},
+    cell::Cell,
 };
 
 use moosicbox_audio_pipeline::{
@@ -17,12 +17,24 @@ use moosicbox_audio_pipeline::{
 
 struct Counting;
 
-static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    /// Allocations made by this thread (tests run in parallel; each counts its own).
+    static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
+}
+
+fn count() {
+    // `try_with`: allocations during thread teardown happen after the slot is gone.
+    let _ = ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
+}
+
+fn allocations() -> u64 {
+    ALLOCATIONS.with(Cell::get)
+}
 
 #[allow(unsafe_code)]
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        count();
         unsafe { System.alloc(layout) }
     }
 
@@ -31,7 +43,7 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        count();
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -66,11 +78,42 @@ fn steady_state_blocks_allocate_nothing() {
         assert_eq!(segment.step().unwrap(), Pull::More);
     }
 
-    let before = ALLOCATIONS.load(Ordering::Relaxed);
+    let before = allocations();
     for _ in 0..1000 {
         assert_eq!(segment.step().unwrap(), Pull::More);
     }
-    let allocations = ALLOCATIONS.load(Ordering::Relaxed) - before;
+    let allocations = allocations() - before;
     assert_eq!(allocations, 0, "allocations in 1000 steady-state blocks");
     assert_eq!(totals.items(), 1016);
+}
+
+#[cfg(feature = "resample")]
+#[test]
+fn steady_state_conversion_allocates_nothing() {
+    use moosicbox_audio_pipeline::nodes::{ChannelMap, Resample};
+
+    let spec = StreamSpec::new(44_100, ChannelLayout::Mono, SampleFormat::S16);
+    let source = ToneSource::new(
+        spec,
+        Signal::Sine {
+            frequency: 440.0,
+            amplitude: 0.5,
+        },
+        44_100 * 60,
+    )
+    .unwrap();
+    let mut chain = Chain::new(source);
+    chain.push(ChannelMap::node(ChannelLayout::Stereo));
+    chain.push(Resample::node(48_000).unwrap());
+    let mut segment = chain.into_segment(NullSink::new(PortKind::Pcm)).unwrap();
+
+    for _ in 0..32 {
+        assert_eq!(segment.step().unwrap(), Pull::More);
+    }
+    let before = allocations();
+    for _ in 0..1000 {
+        assert_eq!(segment.step().unwrap(), Pull::More);
+    }
+    let allocations = allocations() - before;
+    assert_eq!(allocations, 0, "allocations in 1000 converted blocks");
 }

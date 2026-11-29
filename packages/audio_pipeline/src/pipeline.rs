@@ -42,6 +42,7 @@ use crate::{
     events::{DEFAULT_EVENT_CAPACITY, EventBus, EventStream},
     node::{AsyncSource, Processor, SeekTarget, Sink, Source},
     queue::{BoundedQueue, unit_for},
+    registry::{NodeEntry, NodeRegistry},
     segment::{
         Edge, InlineTap, ProcessorSlot, RunSummary, Segment, SinkNode, SinkSlot, SourceNode,
         SourceSlot, TapView, check_ports, edge_description, miswired,
@@ -297,7 +298,7 @@ impl PipelineBuilder {
         }
 
         let epoch = Arc::new(AtomicU64::new(0));
-        let mut nodes = BTreeMap::new();
+        let registry = Arc::new(NodeRegistry::new(sink_id.0 + 1, Some(Arc::clone(&bus))));
         let mut descriptions = vec![];
         let mut built = vec![];
         let mut sink = Some(sink);
@@ -322,10 +323,10 @@ impl PipelineBuilder {
             let mut segment_edges = vec![];
             let source = match plan.source {
                 PlanSource::Blocking(id, node, descriptor) => {
-                    source_slot(id, SourceNode::Blocking(node), descriptor, &mut nodes)
+                    source_slot(id, SourceNode::Blocking(node), descriptor, &registry, index)
                 }
                 PlanSource::Async(id, node, descriptor) => {
-                    source_slot(id, SourceNode::Async(node), descriptor, &mut nodes)
+                    source_slot(id, SourceNode::Async(node), descriptor, &registry, index)
                 }
                 PlanSource::Queue { .. } => {
                     let inbound = edges
@@ -354,12 +355,13 @@ impl PipelineBuilder {
             let mut processors = vec![];
             for (id, node, descriptor) in plan.processors {
                 let stats = Arc::<NodeStatsCell>::default();
-                nodes.insert(id, (descriptor.clone(), Arc::clone(&stats)));
+                registry.register(id, entry(&descriptor, &stats, index));
                 processors.push(ProcessorSlot {
                     id,
                     node,
                     descriptor,
                     stats,
+                    adapter: None,
                 });
             }
 
@@ -376,7 +378,7 @@ impl PipelineBuilder {
 
             let sink_slot = if index == last_segment {
                 let stats = Arc::<NodeStatsCell>::default();
-                nodes.insert(sink_id, (sink_descriptor.clone(), Arc::clone(&stats)));
+                registry.register(sink_id, entry(&sink_descriptor, &stats, index));
                 SinkSlot {
                     id: Some(sink_id),
                     node: SinkNode::Node(
@@ -385,6 +387,7 @@ impl PipelineBuilder {
                     ),
                     descriptor: Some(sink_descriptor.clone()),
                     stats,
+                    adapter: None,
                 }
             } else {
                 SinkSlot {
@@ -395,6 +398,7 @@ impl PipelineBuilder {
                     },
                     descriptor: None,
                     stats: Arc::default(),
+                    adapter: None,
                 }
             };
 
@@ -406,6 +410,7 @@ impl PipelineBuilder {
                 sink_slot,
                 self.pool.clone(),
                 segment_id,
+                Arc::clone(&registry),
             );
             if index == last_segment {
                 segment.set_gate(Arc::clone(&epoch));
@@ -443,7 +448,7 @@ impl PipelineBuilder {
             bus,
             inboxes: built.iter().map(|_| Arc::default()).collect(),
             queues,
-            nodes,
+            registry,
             edges,
             segments: descriptions,
             options: self.options,
@@ -495,14 +500,24 @@ impl PipelineBuilder {
     }
 }
 
+fn entry(descriptor: &NodeDescriptor, stats: &Arc<NodeStatsCell>, segment: usize) -> NodeEntry {
+    NodeEntry {
+        descriptor: descriptor.clone(),
+        stats: Arc::clone(stats),
+        segment: SegmentId(u32::try_from(segment).unwrap_or(u32::MAX)),
+        bypassed: false,
+    }
+}
+
 fn source_slot(
     id: NodeId,
     node: SourceNode,
     descriptor: NodeDescriptor,
-    nodes: &mut BTreeMap<NodeId, (NodeDescriptor, Arc<NodeStatsCell>)>,
+    registry: &NodeRegistry,
+    segment: usize,
 ) -> SourceSlot {
     let stats = Arc::<NodeStatsCell>::default();
-    nodes.insert(id, (descriptor.clone(), Arc::clone(&stats)));
+    registry.register(id, entry(&descriptor, &stats, segment));
     SourceSlot {
         id: Some(id),
         node,
@@ -535,7 +550,7 @@ struct Shared {
     bus: Arc<EventBus>,
     inboxes: Vec<Arc<Inbox<Command>>>,
     queues: Vec<Arc<BoundedQueue>>,
-    nodes: BTreeMap<NodeId, (NodeDescriptor, Arc<NodeStatsCell>)>,
+    registry: Arc<NodeRegistry>,
     edges: Vec<Arc<EdgeShared>>,
     segments: Vec<SegmentDescription>,
     options: PipelineOptions,
@@ -960,20 +975,7 @@ impl PipelineHandle {
     }
 
     fn node_snapshots(&self) -> BTreeMap<NodeId, NodeSnapshot> {
-        self.shared()
-            .nodes
-            .iter()
-            .map(|(id, (descriptor, stats))| {
-                (
-                    *id,
-                    NodeSnapshot {
-                        descriptor: descriptor.clone(),
-                        stats: stats.snapshot(),
-                        bypassed: false,
-                    },
-                )
-            })
-            .collect()
+        self.shared().registry.snapshot()
     }
 
     /// The pipeline's shape: nodes, edges with negotiated formats, segments with their
@@ -982,17 +984,20 @@ impl PipelineHandle {
     pub fn describe(&self) -> PipelineDescription {
         let shared = self.shared();
         PipelineDescription {
-            nodes: shared
-                .nodes
-                .iter()
-                .map(|(id, (descriptor, _))| (*id, descriptor.clone()))
-                .collect(),
+            nodes: shared.registry.descriptors(),
             edges: shared
                 .edges
                 .iter()
                 .map(|edge| edge_description(edge))
                 .collect(),
-            segments: shared.segments.clone(),
+            segments: shared
+                .segments
+                .iter()
+                .map(|segment| SegmentDescription {
+                    nodes: shared.registry.segment_nodes(segment.id),
+                    ..segment.clone()
+                })
+                .collect(),
             queues: shared
                 .queues
                 .iter()

@@ -23,11 +23,13 @@ use moosicbox_audio_pipeline_models::{
 use switchy_thread::sync::Arc;
 
 use crate::{
+    adapter::Adapter,
     buffer::BlockPool,
     error::{ErrorKind, PipelineError, Result},
     item::{Data, FormatInfo, Item, StreamEvent},
     node::{AsyncSource, Negotiated, Processor, Pull, SeekTarget, Sink, Source, SourceCaps},
     queue::BoundedQueue,
+    registry::{NodeEntry, NodeRegistry},
     stats::NodeStatsCell,
     tap::EdgeShared,
 };
@@ -83,6 +85,8 @@ pub(crate) struct ProcessorSlot {
     pub(crate) node: Box<dyn Processor>,
     pub(crate) descriptor: NodeDescriptor,
     pub(crate) stats: Arc<NodeStatsCell>,
+    /// Converters the runtime put in front of the node during negotiation.
+    pub(crate) adapter: Option<Adapter>,
 }
 
 pub(crate) enum SinkNode {
@@ -100,6 +104,8 @@ pub(crate) struct SinkSlot {
     pub(crate) node: SinkNode,
     pub(crate) descriptor: Option<NodeDescriptor>,
     pub(crate) stats: Arc<NodeStatsCell>,
+    /// Converters the runtime put in front of the sink during negotiation.
+    pub(crate) adapter: Option<Adapter>,
 }
 
 fn elapsed_nanos(start: std::time::Instant) -> u64 {
@@ -116,6 +122,8 @@ pub struct Emitter<'a> {
     current: &'a Cell<Option<NodeId>>,
     eos: &'a Cell<bool>,
     gate: Option<&'a AtomicU64>,
+    registry: &'a NodeRegistry,
+    segment: SegmentId,
     epoch: Epoch,
     downstream_nanos: u64,
 }
@@ -133,6 +141,8 @@ macro_rules! child_emitter {
             current: $self.current,
             eos: $self.eos,
             gate: $self.gate,
+            registry: $self.registry,
+            segment: $self.segment,
             epoch: $self.epoch,
             downstream_nanos: 0,
         }
@@ -200,14 +210,50 @@ impl Emitter<'_> {
 
         let start = switchy_time::instant_now();
         let result = if let Some((next, slots)) = self.slots.split_first_mut() {
-            next.stats.record_in(&data);
             let previous = self.current.replace(Some(next.id));
+            let epoch = self.epoch;
+            let pool = self.pool;
             let mut child = child_emitter!(self, &next.stats, slots);
             let call_start = switchy_time::instant_now();
-            let result = next.node.process(data, &mut child);
+            let mut converting = 0;
+            let result = match (&mut next.adapter, data) {
+                (Some(adapter), Data::Pcm(block)) => {
+                    let adapter_id = adapter.id();
+                    let adapter_stats = Arc::clone(adapter.stats());
+                    adapter_stats.record_block_in(&block);
+                    let convert_start = switchy_time::instant_now();
+                    let converted = adapter.run(block, pool);
+                    converting = elapsed_nanos(convert_start);
+                    adapter_stats.record_call(converting);
+                    match converted {
+                        Ok(blocks) => {
+                            let mut result = Ok(());
+                            for mut block in blocks.drain(..) {
+                                block.set_epoch(epoch);
+                                let data = Data::Pcm(block);
+                                adapter_stats.record_out(&data);
+                                next.stats.record_in(&data);
+                                result = next.node.process(data, &mut child);
+                                if result.is_err() {
+                                    break;
+                                }
+                            }
+                            result
+                        }
+                        Err(error) => Err(error.at(adapter_id)),
+                    }
+                }
+                (_, data) => {
+                    next.stats.record_in(&data);
+                    next.node.process(data, &mut child)
+                }
+            };
             let downstream = child.downstream_nanos;
-            next.stats
-                .record_call(elapsed_nanos(call_start).saturating_sub(downstream));
+            next.stats.record_call(
+                elapsed_nanos(call_start)
+                    .saturating_sub(downstream)
+                    .saturating_sub(converting),
+            );
             self.current.set(previous);
             result.map_err(|e| e.at(next.id))
         } else {
@@ -258,17 +304,44 @@ impl Emitter<'_> {
         let start = switchy_time::instant_now();
         let result = if let Some((next, slots)) = self.slots.split_first_mut() {
             let previous = self.current.replace(Some(next.id));
+            let (epoch, pool, registry, segment) =
+                (self.epoch, self.pool, self.registry, self.segment);
             let mut child = child_emitter!(self, &next.stats, slots);
             let call_start = switchy_time::instant_now();
             let result = match &event {
-                StreamEvent::Format(info) => match next.node.negotiate(info) {
-                    Ok(Negotiated::Output(output)) => child.emit_event(StreamEvent::Format(output)),
-                    Ok(Negotiated::Requires(constraint)) => {
-                        Err(unmet(&next.descriptor.name, info, &constraint))
+                StreamEvent::Format(info) => {
+                    // Audio the old converters still hold belongs before the new format.
+                    let flushed = flush_adapter(&mut next.adapter, pool, epoch, |data| {
+                        next.stats.record_in(&data);
+                        next.node.process(data, &mut child)
+                    });
+                    let node = &mut next.node;
+                    flushed
+                        .and_then(|()| {
+                            negotiate_slot(
+                                &next.descriptor.name,
+                                |input| node.negotiate(input),
+                                &mut next.adapter,
+                                next.id,
+                                segment,
+                                info,
+                                registry,
+                            )
+                        })
+                        .and_then(|output| child.emit_event(StreamEvent::Format(output)))
+                }
+                StreamEvent::EndOfStream => flush_adapter(&mut next.adapter, pool, epoch, |data| {
+                    next.stats.record_in(&data);
+                    next.node.process(data, &mut child)
+                })
+                .and_then(|()| next.node.on_event(&event, &mut child)),
+                StreamEvent::Discontinuity { .. } => {
+                    if let Some(adapter) = &mut next.adapter {
+                        adapter.reset();
                     }
-                    Err(error) => Err(error),
-                },
-                _ => next.node.on_event(&event, &mut child),
+                    next.node.on_event(&event, &mut child)
+                }
+                StreamEvent::Track(_) => next.node.on_event(&event, &mut child),
             };
             let downstream = child.downstream_nanos;
             next.stats
@@ -303,28 +376,62 @@ impl Emitter<'_> {
                     if stale {
                         Ok(())
                     } else {
-                        sink.stats.record_in(&data);
-                        node.consume(Item::Data(data))
+                        consume_data(
+                            node.as_mut(),
+                            &mut sink.adapter,
+                            &sink.stats,
+                            data,
+                            self.pool,
+                            self.epoch,
+                        )
                     }
                 }
-                Item::Event(StreamEvent::Format(info)) => match node.negotiate(&info) {
-                    Ok(Negotiated::Output(_)) => {
-                        node.consume(Item::Event(StreamEvent::Format(info)))
-                    }
-                    Ok(Negotiated::Requires(constraint)) => Err(unmet(
-                        sink.descriptor.as_ref().map_or("sink", |d| d.name.as_str()),
-                        &info,
-                        &constraint,
-                    )),
-                    Err(error) => Err(error),
-                },
+                Item::Event(StreamEvent::Format(info)) => {
+                    let epoch = self.epoch;
+                    let stats = &sink.stats;
+                    let flushed = flush_adapter(&mut sink.adapter, self.pool, epoch, |data| {
+                        stats.record_in(&data);
+                        node.consume(Item::Data(data))
+                    });
+                    let name = sink
+                        .descriptor
+                        .as_ref()
+                        .map_or_else(|| "sink".to_string(), |d| d.name.clone());
+                    flushed
+                        .and_then(|()| {
+                            negotiate_slot(
+                                &name,
+                                |input| node.negotiate(input),
+                                &mut sink.adapter,
+                                sink.id.unwrap_or(NodeId(u32::MAX)),
+                                self.segment,
+                                &info,
+                                self.registry,
+                            )
+                        })
+                        .and_then(|output| node.consume(Item::Event(StreamEvent::Format(output))))
+                }
                 Item::Event(event) => {
+                    let mut result = Ok(());
                     match &event {
-                        StreamEvent::EndOfStream => self.eos.set(true),
-                        StreamEvent::Discontinuity { .. } => self.eos.set(false),
+                        StreamEvent::EndOfStream => {
+                            let stats = &sink.stats;
+                            result =
+                                flush_adapter(&mut sink.adapter, self.pool, self.epoch, |data| {
+                                    stats.record_in(&data);
+                                    node.consume(Item::Data(data))
+                                });
+                            self.eos.set(true);
+                        }
+                        StreamEvent::Discontinuity { .. } => {
+                            if let Some(adapter) = &mut sink.adapter {
+                                adapter.reset();
+                            }
+                            self.eos.set(false);
+                        }
                         _ => {}
                     }
-                    node.consume(Item::Event(event))
+                    result.and_then(|()| node.consume(Item::Event(event)))
                 }
             },
         };
@@ -337,6 +444,36 @@ impl Emitter<'_> {
     }
 }
 
+/// Hands data to a sink node, through its converters if it has any.
+fn consume_data(
+    node: &mut dyn Sink,
+    adapter: &mut Option<Adapter>,
+    stats: &NodeStatsCell,
+    data: Data,
+    pool: &BlockPool,
+    epoch: Epoch,
+) -> Result<()> {
+    let (adapter, block) = match (adapter, data) {
+        (Some(adapter), Data::Pcm(block)) => (adapter, block),
+        (_, data) => {
+            stats.record_in(&data);
+            return node.consume(Item::Data(data));
+        }
+    };
+    let adapter_id = adapter.id();
+    let adapter_stats = Arc::clone(adapter.stats());
+    adapter_stats.record_block_in(&block);
+    let blocks = adapter.run(block, pool).map_err(|e| e.at(adapter_id))?;
+    for mut block in blocks.drain(..) {
+        block.set_epoch(epoch);
+        let data = Data::Pcm(block);
+        adapter_stats.record_out(&data);
+        stats.record_in(&data);
+        node.consume(Item::Data(data))?;
+    }
+    Ok(())
+}
+
 fn unmet(
     name: &str,
     input: &FormatInfo,
@@ -347,6 +484,94 @@ fn unmet(
         format!(
             "{name} requires {constraint:?} but receives {:?}",
             input.format
+        ),
+    )
+}
+
+/// Flushes `adapter`'s held audio (if any) into `deliver`, stamped with `epoch`.
+fn flush_adapter(
+    adapter: &mut Option<Adapter>,
+    pool: &BlockPool,
+    epoch: Epoch,
+    mut deliver: impl FnMut(Data) -> Result<()>,
+) -> Result<()> {
+    let Some(adapter) = adapter else {
+        return Ok(());
+    };
+    let id = adapter.id();
+    let stats = Arc::clone(adapter.stats());
+    let blocks = adapter.flush(pool).map_err(|e| e.at(id))?;
+    for mut block in blocks.drain(..) {
+        block.set_epoch(epoch);
+        let data = Data::Pcm(block);
+        stats.record_out(&data);
+        deliver(data)?;
+    }
+    Ok(())
+}
+
+/// Negotiates `input` with a node, putting converters in front of it if it requires a
+/// different PCM format (and removing them once it no longer does). Returns the node's
+/// output format.
+fn negotiate_slot(
+    name: &str,
+    mut negotiate: impl FnMut(&FormatInfo) -> Result<Negotiated>,
+    adapter: &mut Option<Adapter>,
+    node: NodeId,
+    segment: SegmentId,
+    input: &FormatInfo,
+    registry: &NodeRegistry,
+) -> Result<FormatInfo> {
+    let constraint = match negotiate(input)? {
+        Negotiated::Output(output) => {
+            if let Some(removed) = adapter.take() {
+                registry.remove(removed.id());
+            }
+            return Ok(output);
+        }
+        Negotiated::Requires(constraint) => constraint,
+    };
+    let moosicbox_audio_pipeline_models::Format::Pcm(spec) = &input.format else {
+        return Err(unmet(name, input, &constraint));
+    };
+    let (transforms, converted) = Adapter::plan(spec, &constraint)
+        .map_err(|e| unmet_because(name, input, &constraint, &e))?;
+    let converted_input = FormatInfo {
+        format: moosicbox_audio_pipeline_models::Format::Pcm(converted),
+        private: input.private.clone(),
+    };
+    let output = match negotiate(&converted_input)? {
+        Negotiated::Output(output) => output,
+        Negotiated::Requires(again) => return Err(unmet(name, &converted_input, &again)),
+    };
+    let id = adapter
+        .as_ref()
+        .map_or_else(|| registry.allocate(), Adapter::id);
+    let installed = Adapter::new(id, node, transforms);
+    registry.insert(
+        id,
+        NodeEntry {
+            descriptor: installed.descriptor(),
+            stats: Arc::clone(installed.stats()),
+            segment,
+            bypassed: false,
+        },
+    );
+    *adapter = Some(installed);
+    Ok(output)
+}
+
+fn unmet_because(
+    name: &str,
+    input: &FormatInfo,
+    constraint: &crate::node::FormatConstraint,
+    cause: &PipelineError,
+) -> PipelineError {
+    PipelineError::new(
+        cause.kind,
+        format!(
+            "{name} requires {constraint:?} but receives {:?}, and it cannot be converted: {}",
+            input.format, cause.message
         ),
     )
 }
@@ -489,6 +714,7 @@ impl Chain {
                     node,
                     descriptor,
                     stats: Arc::default(),
+                    adapter: None,
                 })
                 .collect(),
             edges,
@@ -497,9 +723,11 @@ impl Chain {
                 node: SinkNode::Node(sink),
                 descriptor: Some(sink_descriptor),
                 stats: Arc::default(),
+                adapter: None,
             },
             self.pool,
             SegmentId(0),
+            Arc::new(NodeRegistry::new(sink_id.0 + 1, None)),
         ))
     }
 }
@@ -558,21 +786,24 @@ pub struct Segment {
     current: Cell<Option<NodeId>>,
     eos: Cell<bool>,
     gate: Option<Arc<AtomicU64>>,
+    registry: Arc<NodeRegistry>,
     epoch: Epoch,
     started: bool,
     finished: bool,
 }
 
 impl Segment {
-    pub(crate) const fn assemble(
+    /// Assembles a segment, registering any of its nodes `registry` does not know yet.
+    pub(crate) fn assemble(
         source: SourceSlot,
         slots: Vec<ProcessorSlot>,
         edges: Vec<Edge>,
         sink: SinkSlot,
         pool: BlockPool,
         id: SegmentId,
+        registry: Arc<NodeRegistry>,
     ) -> Self {
-        Self {
+        let segment = Self {
             id,
             source,
             slots,
@@ -582,10 +813,25 @@ impl Segment {
             current: Cell::new(None),
             eos: Cell::new(false),
             gate: None,
+            registry,
             epoch: Epoch::INITIAL,
             started: false,
             finished: false,
+        };
+        for (node, descriptor, stats) in segment.nodes() {
+            if segment.registry.get(node).is_none() {
+                segment.registry.register(
+                    node,
+                    NodeEntry {
+                        descriptor: descriptor.clone(),
+                        stats: Arc::clone(stats),
+                        segment: id,
+                        bypassed: false,
+                    },
+                );
+            }
         }
+        segment
     }
 
     /// Drops data from epochs older than `gate` at this segment's sink.
@@ -649,6 +895,7 @@ impl Segment {
         f: impl FnOnce(&mut SourceNode, &mut Emitter<'_>) -> Result<T>,
     ) -> Result<T> {
         let Self {
+            id: segment,
             source,
             slots,
             edges,
@@ -657,6 +904,7 @@ impl Segment {
             current,
             eos,
             gate,
+            registry,
             ..
         } = self;
         current.set(source.id);
@@ -669,6 +917,8 @@ impl Segment {
             current,
             eos,
             gate: gate.as_deref(),
+            registry,
+            segment: *segment,
             epoch,
             downstream_nanos: 0,
         };
@@ -887,20 +1137,16 @@ impl Segment {
         })
     }
 
-    /// Every node's descriptor and counters.
+    /// Every node's descriptor and counters (including converters the runtime inserted).
     #[must_use]
-    pub fn snapshot(&self) -> BTreeMap<NodeId, NodeSnapshot> {
-        self.nodes()
+    pub fn snapshot(&self) -> BTreeMap<NodeId, moosicbox_audio_pipeline_models::NodeSnapshot> {
+        self.registry
+            .snapshot()
             .into_iter()
-            .map(|(id, descriptor, stats)| {
-                (
-                    id,
-                    NodeSnapshot {
-                        descriptor: descriptor.clone(),
-                        stats: stats.snapshot(),
-                        bypassed: false,
-                    },
-                )
+            .filter(|(id, _)| {
+                self.registry
+                    .get(*id)
+                    .is_some_and(|entry| entry.segment == self.id)
             })
             .collect()
     }
@@ -924,8 +1170,11 @@ impl Segment {
     #[must_use]
     pub fn describe(&self) -> PipelineDescription {
         let mut description = PipelineDescription::default();
-        for (id, descriptor, _) in self.nodes() {
-            description.nodes.insert(id, descriptor.clone());
+        let nodes = self.registry.segment_nodes(self.id);
+        for id in &nodes {
+            if let Some(entry) = self.registry.get(*id) {
+                description.nodes.insert(*id, entry.descriptor);
+            }
         }
         description.edges = self
             .edges
@@ -936,16 +1185,13 @@ impl Segment {
         description.segments.push(SegmentDescription {
             id: self.id,
             executor: ExecutorKind::Inline,
-            nodes: self.nodes().into_iter().map(|(id, ..)| id).collect(),
+            nodes,
         });
         description
     }
 
     fn stats_of(&self, node: NodeId) -> Option<Arc<NodeStatsCell>> {
-        self.nodes()
-            .into_iter()
-            .find(|(id, ..)| *id == node)
-            .map(|(_, _, stats)| Arc::clone(stats))
+        self.registry.get(node).map(|entry| entry.stats)
     }
 
     /// Runs `f`, turning a node panic into an error naming the node, and recording the
