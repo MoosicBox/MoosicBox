@@ -557,6 +557,11 @@ pub async fn track_response(
         {
             return range_addressable(response, source, format, &profile, range).await;
         }
+        // Tier 3: no fixed layout; one shared run produces it and caches it for every
+        // request (with exact ranges once it is complete).
+        if seek.is_none() {
+            return shared_run(response, source, format, range).await;
+        }
         // Tier 1: a transcode streamed as it encodes, from the start time if one was given.
         // Its length is unknown, so a Range header is ignored (a 200 with the whole body is
         // a valid answer to one) and byte ranges are not advertised.
@@ -662,6 +667,100 @@ async fn range_addressable(
     Ok(response.body(actix_web::body::SizedStream::new(
         length,
         limit(body_stream(bytes), length),
+    )))
+}
+
+/// A Tier 3 transcode response, served from the track's shared run.
+#[allow(clippy::future_not_send)]
+async fn shared_run(
+    mut response: actix_web::HttpResponseBuilder,
+    source: &TrackSource,
+    format: AudioFormat,
+    range: Option<crate::range::ByteRange>,
+) -> Result<HttpResponse> {
+    use actix_web::http::header;
+
+    use crate::{
+        files::shared_run::{DEFAULT_WAIT, SharedRuns},
+        range::ByteRange,
+    };
+
+    let run = SharedRuns::global().get_or_start(source, format);
+    let mut progress = run.progress();
+    // A range waits until its first byte exists (a suffix range, until the length does).
+    if let Some(range) = range {
+        let first = match range {
+            ByteRange::FromTo { first, .. } | ByteRange::From { first } => first,
+            ByteRange::Suffix { .. } => u64::MAX,
+        };
+        if progress.outcome.is_none() && progress.produced <= first {
+            progress = run.wait_for(first, DEFAULT_WAIT).await;
+        }
+    }
+    if let Some(Err(error)) = &progress.outcome {
+        return Err(ErrorInternalServerError(error.clone()));
+    }
+
+    response.insert_header((header::ACCEPT_RANGES, "bytes"));
+    response.insert_header(tier_header(
+        moosicbox_audio_pipeline::models::TranscodeTier::SharedRun,
+    ));
+    if let TrackSource::LocalFilePath { path, .. } = source {
+        insert_disposition(
+            &mut response,
+            crate::files::filename_from_path_str(path).as_deref(),
+        );
+    }
+
+    if let Some(len) = progress.complete_len() {
+        // Complete: served like a file.
+        let selected = match range.map(|range| range.resolve(len)) {
+            Some(Some(selected)) => Some(selected),
+            Some(None) => {
+                return Ok(HttpResponse::RangeNotSatisfiable()
+                    .insert_header((header::CONTENT_RANGE, format!("bytes */{len}")))
+                    .finish());
+            }
+            None => None,
+        };
+        let (start, end) = selected.map_or((0, len), |selected| (selected.start, selected.end));
+        if let Some(selected) = selected {
+            response.status(actix_web::http::StatusCode::PARTIAL_CONTENT);
+            response.insert_header((header::CONTENT_RANGE, selected.content_range(len)));
+        }
+        return Ok(response.body(actix_web::body::SizedStream::new(
+            end - start,
+            run.read(start, Some(end)),
+        )));
+    }
+
+    let Some(range) = range else {
+        // The whole run, following the producer.
+        return Ok(response.streaming(run.read(0, None)));
+    };
+    // In progress: the requested bytes that exist, with the total still unknown.
+    let (first, last) = match range {
+        ByteRange::FromTo { first, last } => (first, Some(last)),
+        ByteRange::From { first } => (first, None),
+        ByteRange::Suffix { .. } => (u64::MAX, None),
+    };
+    if first >= progress.produced {
+        return Ok(HttpResponse::ServiceUnavailable()
+            .insert_header((header::RETRY_AFTER, "5"))
+            .finish());
+    }
+    let end = last.map_or(progress.produced, |last| {
+        last.saturating_add(1).min(progress.produced)
+    });
+    response.status(actix_web::http::StatusCode::PARTIAL_CONTENT);
+    response.insert_header((
+        header::CONTENT_RANGE,
+        format!("bytes {first}-{}/*", end - 1),
+    ));
+    log::debug!("track: shared run of {format}, bytes {first}..{end} of an unfinished run");
+    Ok(response.body(actix_web::body::SizedStream::new(
+        end - first,
+        run.read(first, Some(end)),
     )))
 }
 

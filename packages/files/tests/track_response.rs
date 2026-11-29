@@ -162,10 +162,16 @@ async fn passthrough_ranges_are_exact() {
 }
 
 #[test_log::test(switchy_async::test(real_fs, real_time))]
-async fn a_transcode_streams_without_a_fake_length() {
-    // A Range header on a transcode of unknown length is ignored: a 200 with the whole
-    // body, no Content-Range, and byte ranges not advertised (K2).
-    let response = get(AudioFormat::Aac, None, Some("bytes=100-199"), None).await;
+async fn a_time_seeked_transcode_streams_without_a_fake_length() {
+    // A transcode from a start time has no known length: a Range header is ignored (a 200
+    // with the whole body), with no Content-Range and byte ranges not advertised (K2).
+    let response = get(
+        AudioFormat::Aac,
+        Some(Duration::from_millis(500)),
+        Some("bytes=100-199"),
+        None,
+    )
+    .await;
     assert_eq!(response.status, StatusCode::OK);
     assert_eq!(response.header("content-range"), None);
     assert_eq!(
@@ -179,7 +185,7 @@ async fn a_transcode_streams_without_a_fake_length() {
     );
     assert_eq!(response.header("content-type"), Some("audio/aac"));
     let samples = decode(response.body, "aac", None);
-    assert!(samples.len() / 2 >= 88_200, "{} frames", samples.len() / 2);
+    assert!(samples.len() / 2 >= 66_150, "{} frames", samples.len() / 2);
 }
 
 #[test_log::test(switchy_async::test(real_fs, real_time))]
@@ -325,4 +331,84 @@ async fn a_resampled_mp3_transcode_keeps_exact_lengths_and_frame_positions() {
             );
         }
     }
+}
+
+#[test_log::test(switchy_async::test(real_fs, real_time))]
+async fn a_transcode_without_a_fixed_layout_is_shared_and_exact_once_complete() {
+    use moosicbox_files::files::shared_run::SharedRuns;
+
+    let name = "gapless_same_a_44100.flac";
+    let whole = get_file(name, AudioFormat::Aac, None, None, None).await;
+    assert_eq!(whole.status, StatusCode::OK);
+    assert_eq!(
+        whole.header("x-moosicbox-transcode-tier"),
+        Some("shared-run")
+    );
+    assert_eq!(whole.header("content-type"), Some("audio/aac"));
+    assert!(!decode(whole.body.clone(), "aac", None).is_empty());
+    let len = whole.body.len() as u64;
+
+    // The whole body was read, so the run is complete: exact lengths and ranges.
+    let run = SharedRuns::global().get_or_start(&local(name), AudioFormat::Aac);
+    assert_eq!(run.progress().complete_len(), Some(len));
+    for (header, start, end) in [
+        ("bytes=100-199", 100, 200),
+        ("bytes=-10", len - 10, len),
+        ("bytes=1000-", 1_000, len),
+    ] {
+        let part = get_file(name, AudioFormat::Aac, None, Some(header), None).await;
+        assert_eq!(part.status, StatusCode::PARTIAL_CONTENT, "{header}");
+        assert_eq!(
+            part.header("content-range"),
+            Some(format!("bytes {start}-{}/{len}", end - 1).as_str())
+        );
+        assert_eq!(part.length, Some(end - start));
+        assert!(
+            part.body == whole.body[usize::try_from(start).unwrap()..usize::try_from(end).unwrap()],
+            "{header}"
+        );
+    }
+    let outside = get_file(
+        name,
+        AudioFormat::Aac,
+        None,
+        Some(&format!("bytes={len}-")),
+        None,
+    )
+    .await;
+    assert_eq!(outside.status, StatusCode::RANGE_NOT_SATISFIABLE);
+}
+
+#[test_log::test(switchy_async::test(real_fs, real_time))]
+async fn concurrent_and_late_requests_share_one_decode() {
+    use futures::StreamExt as _;
+    use moosicbox_files::files::shared_run::{DEFAULT_BUDGET, SharedRuns};
+
+    async fn collect(
+        run: std::sync::Arc<moosicbox_files::files::shared_run::SharedRun>,
+    ) -> Vec<u8> {
+        let mut stream = std::pin::pin!(run.read(0, None));
+        let mut out = vec![];
+        while let Some(chunk) = stream.next().await {
+            out.extend_from_slice(&chunk.unwrap());
+        }
+        out
+    }
+
+    let runs = std::sync::Arc::new(SharedRuns::new(DEFAULT_BUDGET));
+    let source = local("gapless_same_b_44100.flac");
+    let readers: Vec<_> = (0..3)
+        .map(|_| {
+            switchy_async::runtime::Handle::current()
+                .spawn(collect(runs.get_or_start(&source, AudioFormat::Mp3)))
+        })
+        .collect();
+    let mut bodies = vec![];
+    for reader in readers {
+        bodies.push(reader.await.unwrap());
+    }
+    let late = collect(runs.get_or_start(&source, AudioFormat::Mp3)).await;
+    assert_eq!(runs.runs_started(), 1, "every request shares one run");
+    assert!(!late.is_empty());
+    assert!(bodies.iter().all(|body| *body == late));
 }
