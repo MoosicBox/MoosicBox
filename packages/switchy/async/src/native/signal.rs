@@ -161,10 +161,16 @@ pub mod unix {
 
     static GLOBALS: OnceLock<io::Result<Globals>> = OnceLock::new();
 
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(target_os = "linux")]
     unsafe fn errno() -> *mut libc::c_int {
         // SAFETY: returns this thread's errno location.
         unsafe { libc::__errno_location() }
+    }
+
+    #[cfg(target_os = "android")]
+    unsafe fn errno() -> *mut libc::c_int {
+        // SAFETY: returns this thread's errno location.
+        unsafe { libc::__errno() }
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "android")))]

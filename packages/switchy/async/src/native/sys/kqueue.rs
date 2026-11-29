@@ -11,25 +11,25 @@ use super::{Event, Interest, WAKE_TOKEN};
 
 /// A `kqueue` with a user event to wake it.
 #[derive(Debug)]
-pub(crate) struct Poller {
+pub struct Poller {
     kq: OwnedFd,
 }
 
 const MAX_EVENTS: usize = 256;
 
-fn kevent(ident: usize, filter: i16, flags: u16, fflags: u32, udata: u64) -> libc::kevent {
+const fn kevent(ident: usize, filter: i16, flags: u16, note: u32, udata: u64) -> libc::kevent {
     // SAFETY: `kevent` is plain old data; all-zero is a valid value.
     let mut ev: libc::kevent = unsafe { std::mem::zeroed() };
     ev.ident = ident as _;
     ev.filter = filter as _;
     ev.flags = flags as _;
-    ev.fflags = fflags as _;
+    ev.fflags = note as _;
     ev.udata = udata as _;
     ev
 }
 
 impl Poller {
-    pub(crate) fn new() -> io::Result<Self> {
+    pub fn new() -> io::Result<Self> {
         // SAFETY: plain syscall.
         let fd = unsafe { libc::kqueue() };
         if fd < 0 {
@@ -85,7 +85,7 @@ impl Poller {
         Ok(())
     }
 
-    pub(crate) fn register(&self, fd: RawFd, token: u64, interest: Interest) -> io::Result<()> {
+    pub fn register(&self, fd: RawFd, token: u64, interest: Interest) -> io::Result<()> {
         let ident = usize::try_from(fd).map_err(|_| io::ErrorKind::InvalidInput)?;
         let flags = libc::EV_ADD | libc::EV_CLEAR | libc::EV_RECEIPT;
         let mut changes = Vec::with_capacity(2);
@@ -98,7 +98,7 @@ impl Poller {
         self.apply(&mut changes)
     }
 
-    pub(crate) fn deregister(&self, fd: RawFd, interest: Interest) -> io::Result<()> {
+    pub fn deregister(&self, fd: RawFd, interest: Interest) -> io::Result<()> {
         let ident = usize::try_from(fd).map_err(|_| io::ErrorKind::InvalidInput)?;
         let flags = libc::EV_DELETE | libc::EV_RECEIPT;
         let mut changes = Vec::with_capacity(2);
@@ -112,7 +112,7 @@ impl Poller {
     }
 
     /// Reports `pid`'s exit as a readable event under `token` (one shot).
-    pub(crate) fn register_process(&self, pid: u32, token: u64) -> io::Result<()> {
+    pub fn register_process(&self, pid: u32, token: u64) -> io::Result<()> {
         let ident = usize::try_from(pid).map_err(|_| io::ErrorKind::InvalidInput)?;
         self.apply(&mut [kevent(
             ident,
@@ -123,7 +123,7 @@ impl Poller {
         )])
     }
 
-    pub(crate) fn deregister_process(&self, pid: u32) {
+    pub fn deregister_process(&self, pid: u32) {
         let Ok(ident) = usize::try_from(pid) else {
             return;
         };
@@ -138,12 +138,12 @@ impl Poller {
     }
 
     /// Waits for events (at most `timeout`; `None` waits indefinitely) and appends them.
-    pub(crate) fn poll(&self, events: &mut Vec<Event>, timeout: Option<Duration>) -> io::Result<()> {
+    pub fn poll(&self, events: &mut Vec<Event>, timeout: Option<Duration>) -> io::Result<()> {
         // SAFETY: `kevent` is plain old data.
         let mut raw: [libc::kevent; MAX_EVENTS] = unsafe { std::mem::zeroed() };
         let ts = timeout.map(|t| libc::timespec {
             tv_sec: libc::time_t::try_from(t.as_secs()).unwrap_or(libc::time_t::MAX),
-            tv_nsec: libc::c_long::from(t.subsec_nanos().min(999_999_999) as i32),
+            tv_nsec: libc::c_long::from(t.subsec_nanos()),
         });
         let ts_ptr = ts.as_ref().map_or(ptr::null(), ptr::from_ref);
         // SAFETY: `raw` has room for `MAX_EVENTS` events; no changes are passed.
@@ -153,7 +153,7 @@ impl Poller {
                 ptr::null(),
                 0,
                 raw.as_mut_ptr(),
-                MAX_EVENTS as i32,
+                i32::try_from(MAX_EVENTS).unwrap_or(i32::MAX),
                 ts_ptr,
             )
         };
@@ -199,7 +199,7 @@ impl Poller {
     }
 
     /// Wakes a thread blocked in [`Self::poll`] (or the next one to call it).
-    pub(crate) fn wake(&self) -> io::Result<()> {
+    pub fn wake(&self) -> io::Result<()> {
         self.apply(&mut [kevent(
             0,
             libc::EVFILT_USER,

@@ -5,8 +5,6 @@ mod addr;
 pub mod tcp;
 #[cfg(unix)]
 pub mod unix;
-#[cfg(windows)]
-pub mod windows;
 
 pub use addr::{ToSocketAddrs, lookup_host};
 #[cfg(unix)]

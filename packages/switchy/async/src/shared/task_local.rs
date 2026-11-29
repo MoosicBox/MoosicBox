@@ -64,7 +64,7 @@ impl std::error::Error for AccessError {}
 
 impl<T: 'static> LocalKey<T> {
     /// Runs `future` with this key set to `value` during each of its polls.
-    pub fn scope<F: Future>(&'static self, value: T, future: F) -> TaskLocalFuture<T, F> {
+    pub const fn scope<F: Future>(&'static self, value: T, future: F) -> TaskLocalFuture<T, F> {
         TaskLocalFuture {
             key: self,
             slot: Some(value),

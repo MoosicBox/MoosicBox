@@ -14,7 +14,8 @@ use std::{
 };
 
 use crate::shared::task::{
-    AbortHandle as FutureAbortHandle, Abortable, SlotReceiver, SlotSender, scoped_thread_local, slot,
+    AbortHandle as FutureAbortHandle, Abortable, SlotReceiver, SlotSender, scoped_thread_local,
+    slot,
 };
 use switchy_random::{rand::rand::seq::IteratorRandom, rng};
 
@@ -42,10 +43,7 @@ struct LocalFutureProxy {
 }
 
 impl LocalFutureProxy {
-    fn new<T: 'static>(
-        future: impl Future<Output = T> + 'static,
-        sender: SlotSender<T>,
-    ) -> Self {
+    fn new<T: 'static>(future: impl Future<Output = T> + 'static, sender: SlotSender<T>) -> Self {
         let id = next_task_id();
 
         let wrapped_future = async move {

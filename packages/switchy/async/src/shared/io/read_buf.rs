@@ -241,7 +241,7 @@ mod tests {
     fn uninit_initializes_on_demand() {
         let mut storage = [std::mem::MaybeUninit::<u8>::uninit(); 4];
         let mut buf = ReadBuf::uninit(&mut storage);
-        assert!(buf.initialized().is_empty());
+        assert_eq!(buf.initialized(), []);
         buf.initialize_unfilled_to(2).copy_from_slice(b"xy");
         buf.advance(2);
         assert_eq!(buf.filled(), b"xy");

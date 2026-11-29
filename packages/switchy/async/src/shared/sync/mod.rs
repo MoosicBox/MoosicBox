@@ -12,7 +12,7 @@
 pub mod barrier;
 mod blocking;
 pub mod broadcast;
-pub(crate) mod chan;
+pub mod chan;
 pub mod mpmc;
 pub mod mpsc;
 mod mutex;

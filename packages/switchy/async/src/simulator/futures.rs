@@ -14,7 +14,6 @@ use std::{
 #[cfg(test)]
 use switchy_time::instant_now;
 
-
 /// A future that completes after a specified duration.
 ///
 /// This is the simulator's implementation of a sleep future. Time advancement

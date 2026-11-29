@@ -24,38 +24,38 @@ mod kqueue;
     target_os = "openbsd",
     target_os = "dragonfly"
 ))]
-pub(crate) use kqueue::Poller;
+pub use kqueue::Poller;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod epoll;
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub(crate) use epoll::Poller;
+pub use epoll::Poller;
 
 #[cfg(windows)]
-pub(crate) mod iocp;
+pub mod iocp;
 #[cfg(windows)]
-pub(crate) use iocp::Poller;
+pub use iocp::Poller;
 
 /// The token the poller's own wakeup is reported under.
-pub(crate) const WAKE_TOKEN: u64 = u64::MAX;
+pub const WAKE_TOKEN: u64 = u64::MAX;
 
 /// Directions a source is registered for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Interest {
-    pub(crate) readable: bool,
-    pub(crate) writable: bool,
+pub struct Interest {
+    pub readable: bool,
+    pub writable: bool,
 }
 
 impl Interest {
-    pub(crate) const READABLE: Self = Self {
+    pub const READABLE: Self = Self {
         readable: true,
         writable: false,
     };
-    pub(crate) const WRITABLE: Self = Self {
+    pub const WRITABLE: Self = Self {
         readable: false,
         writable: true,
     };
-    pub(crate) const BOTH: Self = Self {
+    pub const BOTH: Self = Self {
         readable: true,
         writable: true,
     };
@@ -63,11 +63,11 @@ impl Interest {
 
 /// What one event reported for a source.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Event {
-    pub(crate) token: u64,
-    pub(crate) readable: bool,
-    pub(crate) writable: bool,
-    pub(crate) read_closed: bool,
-    pub(crate) write_closed: bool,
-    pub(crate) error: bool,
+pub struct Event {
+    pub token: u64,
+    pub readable: bool,
+    pub writable: bool,
+    pub read_closed: bool,
+    pub write_closed: bool,
+    pub error: bool,
 }

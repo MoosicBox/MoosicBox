@@ -98,7 +98,7 @@ impl<T: Sealed + ?Sized> Sealed for &T {
 impl<T: ToSocketAddrs + ?Sized> ToSocketAddrs for &T {}
 
 /// Resolves `addr`, looking host names up on the blocking pool.
-pub(crate) async fn resolve<A: ToSocketAddrs>(addr: A) -> io::Result<Vec<SocketAddr>> {
+pub async fn resolve<A: ToSocketAddrs>(addr: A) -> io::Result<Vec<SocketAddr>> {
     match addr.resolution() {
         Resolution::Ready(addrs) => Ok(addrs),
         Resolution::Error(e) => Err(e),
@@ -115,6 +115,8 @@ pub(crate) async fn resolve<A: ToSocketAddrs>(addr: A) -> io::Result<Vec<SocketA
 /// # Errors
 ///
 /// * The resolution error
-pub async fn lookup_host<A: ToSocketAddrs>(host: A) -> io::Result<impl Iterator<Item = SocketAddr>> {
+pub async fn lookup_host<A: ToSocketAddrs>(
+    host: A,
+) -> io::Result<impl Iterator<Item = SocketAddr>> {
     Ok(resolve(host).await?.into_iter())
 }

@@ -29,7 +29,6 @@ pub use std::process::{ExitStatus, Output, Stdio};
 use crate::shared::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 
 use super::{
-    driver::{Direction, ScheduledIo},
     io_source::{PollEvented, no_runtime, set_nonblocking},
     scheduler::{Shared, current},
     sys::Interest,
@@ -270,7 +269,7 @@ enum ExitWatch {
     ))]
     Kqueue {
         shared: Arc<Shared>,
-        io: Arc<ScheduledIo>,
+        io: Arc<super::driver::ScheduledIo>,
         pid: u32,
     },
     /// The child's pidfd becomes readable on exit.
@@ -279,6 +278,7 @@ enum ExitWatch {
     /// A thread blocked in `waitid(WNOWAIT)` reports the exit.
     Thread(Arc<ThreadWatch>),
     /// Already exited when registering.
+    #[cfg_attr(any(target_os = "linux", target_os = "android"), allow(dead_code))]
     Exited,
 }
 
@@ -327,9 +327,7 @@ impl ThreadWatch {
 /// Blocks until `pid` exits, without reaping it.
 #[cfg(unix)]
 fn wait_exit_no_reap(pid: u32) {
-    let Ok(id) = libc::id_t::try_from(pid) else {
-        return;
-    };
+    let id: libc::id_t = pid;
     loop {
         // SAFETY: `siginfo_t` is plain old data, filled by waitid.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -392,9 +390,13 @@ impl ExitWatch {
                 target_os = "openbsd",
                 target_os = "dragonfly"
             ))]
-            Self::Kqueue { io, .. } => io.poll_ready(cx, Direction::Read).map_ok(drop),
+            Self::Kqueue { io, .. } => io
+                .poll_ready(cx, super::driver::Direction::Read)
+                .map_ok(drop),
             #[cfg(target_os = "linux")]
-            Self::Pidfd(io) => io.registration().poll_ready(cx, Direction::Read),
+            Self::Pidfd(io) => io
+                .registration()
+                .poll_ready(cx, super::driver::Direction::Read),
             Self::Thread(watch) => watch.poll(cx).map(Ok),
             Self::Exited => Poll::Ready(Ok(())),
         }
@@ -494,6 +496,10 @@ impl Child {
     /// # Errors
     ///
     /// * The OS error
+    ///
+    /// # Panics
+    ///
+    /// * Never: `try_wait` fails first if the child was consumed
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
         drop(self.stdin.take());
         loop {
@@ -736,4 +742,3 @@ impl AsyncRead for ChildStderr {
         self.io.poll_read(cx, buf)
     }
 }
-

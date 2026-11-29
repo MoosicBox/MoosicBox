@@ -316,10 +316,12 @@ fn finish_text(
             let mut bytes = e.into_bytes();
             bytes.truncate(start);
             *out = String::from_utf8(bytes).unwrap_or_default();
-            result.and(Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "stream did not contain valid UTF-8",
-            )))
+            result.and_then(|_| {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "stream did not contain valid UTF-8",
+                ))
+            })
         }
     }
 }

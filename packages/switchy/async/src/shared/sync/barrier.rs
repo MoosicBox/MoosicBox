@@ -171,9 +171,10 @@ mod tests {
             let b1 = barrier.clone();
             let b2 = barrier.clone();
 
-            let (r1, r2) = crate::join!(async move { b1.wait().await }, async move {
-                b2.wait().await
-            });
+            let (r1, r2) = crate::join!(
+                async move { b1.wait().await },
+                async move { b2.wait().await }
+            );
 
             // Exactly one leader
             assert_ne!(r1.is_leader(), r2.is_leader());
@@ -255,9 +256,11 @@ mod tests {
                 let b1 = barrier.clone();
                 let b2 = barrier.clone();
 
-                let (r1, r2) = crate::join!(async move { b1.wait().await }, async move {
-                    b2.wait().await
-                });
+                let (r1, r2) =
+                    crate::join!(
+                        async move { b1.wait().await },
+                        async move { b2.wait().await }
+                    );
 
                 // Each cycle should have exactly one leader
                 assert_ne!(

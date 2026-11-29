@@ -37,10 +37,7 @@ pub(crate) fn note_paused(paused: bool) {
 }
 
 fn clock_now(shared: Option<&Shared>) -> std::time::Instant {
-    match shared {
-        Some(shared) => shared.driver.clock.now(),
-        None => std::time::Instant::now(),
-    }
+    shared.map_or_else(std::time::Instant::now, |shared| shared.driver.clock.now())
 }
 
 /// A monotonic instant, read from the current runtime's clock (paused or not).
@@ -148,7 +145,7 @@ impl Sub<Duration> for Instant {
     type Output = Self;
 
     fn sub(self, rhs: Duration) -> Self {
-        Self(self.0 - rhs)
+        Self(self.0.checked_sub(rhs).unwrap())
     }
 }
 
@@ -278,7 +275,7 @@ pub fn sleep_until(deadline: Instant) -> Sleep {
 
 fn far_future(now: Instant) -> Instant {
     // About 30 years, as Tokio.
-    now + Duration::from_secs(86_400 * 365 * 30)
+    now + Duration::from_hours(262_800)
 }
 
 /// Errors of [`timeout`].
@@ -405,6 +402,7 @@ pub struct Interval {
 /// # Panics
 ///
 /// * If `period` is zero
+#[must_use]
 pub fn interval(period: Duration) -> Interval {
     interval_at(Instant::now(), period)
 }
@@ -414,6 +412,7 @@ pub fn interval(period: Duration) -> Interval {
 /// # Panics
 ///
 /// * If `period` is zero
+#[must_use]
 pub fn interval_at(start: Instant, period: Duration) -> Interval {
     assert!(period > Duration::ZERO, "`period` must be non-zero.");
     Interval {

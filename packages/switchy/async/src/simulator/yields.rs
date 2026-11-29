@@ -18,7 +18,6 @@ use std::{
     task::{Context, Poll},
 };
 
-
 /// The environment variable that overrides each run's yield probability.
 pub const YIELD_PROBABILITY_ENV: &str = "SIMULATOR_YIELD_PROBABILITY";
 

@@ -369,9 +369,8 @@ fn block_in_place_lets_the_worker_drive_a_nested_block_on() {
     runtime.block_on(async {
         let value = task::spawn(async {
             task::block_in_place(|| {
-                switchy_async::runtime::Handle::current().block_on(async {
-                    task::spawn(async { 9 }).await.unwrap()
-                })
+                switchy_async::runtime::Handle::current()
+                    .block_on(async { task::spawn(async { 9 }).await.unwrap() })
             })
         })
         .await

@@ -132,7 +132,7 @@ pub mod error {
 
     /// The channel is closed.
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-    pub struct RecvError(pub(crate) ());
+    pub struct RecvError(pub ());
 
     impl fmt::Display for RecvError {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -233,7 +233,7 @@ impl<T> Chan<T> {
 
     /// Queue `value` (the caller holds a permit, or the channel is unbounded) and wake the
     /// receiver.
-    fn push(&self, mut state: MutexGuard<'_, State<T>>, value: T) {
+    fn push(mut state: MutexGuard<'_, State<T>>, value: T) {
         if state.receiver_dropped {
             drop(state);
             drop(value);
@@ -368,7 +368,7 @@ impl<T> Chan<T> {
     fn send_reserved(&self, value: T) {
         let mut state = self.state();
         state.reserved -= 1;
-        self.push(state, value);
+        Self::push(state, value);
     }
 }
 
@@ -841,7 +841,7 @@ impl<T> UnboundedSender<T> {
         if state.receiver_closed {
             return Err(SendError(value));
         }
-        self.chan.push(state, value);
+        Chan::push(state, value);
         Ok(())
     }
 

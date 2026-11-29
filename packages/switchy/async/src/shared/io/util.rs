@@ -48,7 +48,8 @@ impl<R> BufReader<R> {
     }
 
     /// The wrapped reader, pinned.
-    pub fn get_pin_mut(self: Pin<&mut Self>) -> Pin<&mut R>
+    #[must_use]
+    pub const fn get_pin_mut(self: Pin<&mut Self>) -> Pin<&mut R>
     where
         R: Unpin,
     {
@@ -281,6 +282,7 @@ pub struct WriteHalf<T> {
 
 impl<T> ReadHalf<T> {
     /// Whether `other` is the write half split from the same stream.
+    #[must_use]
     pub fn is_pair_of(&self, other: &WriteHalf<T>) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
@@ -389,12 +391,12 @@ impl Pipe {
         }
     }
 
-    fn close_write(&mut self) -> Option<Waker> {
+    const fn close_write(&mut self) -> Option<Waker> {
         self.write_closed = true;
         self.read_waker.take()
     }
 
-    fn close_read(&mut self) -> Option<Waker> {
+    const fn close_read(&mut self) -> Option<Waker> {
         self.read_closed = true;
         self.write_waker.take()
     }

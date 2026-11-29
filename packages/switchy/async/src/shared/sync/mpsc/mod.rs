@@ -168,8 +168,7 @@ impl<T> Receiver<T> {
     /// * Returns `RecvError::Disconnected` if all senders have been dropped
     pub async fn recv_async(&mut self) -> Result<T, RecvError> {
         let inner = &mut self.inner;
-        crate::shared::faults::spurious_point(move || !inner.is_empty() || inner.is_closed())
-            .await;
+        crate::shared::faults::spurious_point(move || !inner.is_empty() || inner.is_closed()).await;
         self.inner.recv().await.ok_or(RecvError::Disconnected)
     }
 }

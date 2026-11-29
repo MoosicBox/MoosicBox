@@ -16,7 +16,7 @@ const ERROR: u8 = 1 << 4;
 
 /// Which side of a source an operation waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Direction {
+pub enum Direction {
     Read,
     Write,
 }
@@ -32,15 +32,9 @@ impl Direction {
 
 /// Readiness observed at one tick, to clear only if nothing newer arrived.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ReadyEvent {
+pub struct ReadyEvent {
     tick: u64,
     ready: u8,
-}
-
-impl ReadyEvent {
-    pub(crate) const fn is_read_closed(self) -> bool {
-        self.ready & READ_CLOSED != 0
-    }
 }
 
 #[derive(Debug, Default)]
@@ -53,13 +47,13 @@ struct State {
 }
 
 #[derive(Debug)]
-pub(crate) struct ScheduledIo {
-    pub(crate) token: u64,
+pub struct ScheduledIo {
+    pub token: u64,
     state: Mutex<State>,
 }
 
 impl ScheduledIo {
-    pub(crate) fn new(token: u64) -> Self {
+    pub fn new(token: u64) -> Self {
         Self {
             token,
             state: Mutex::new(State::default()),
@@ -71,7 +65,7 @@ impl ScheduledIo {
     }
 
     /// Records `event` and wakes the tasks waiting for what it made ready.
-    pub(crate) fn set_ready(&self, event: &Event) {
+    pub fn set_ready(&self, event: &Event) {
         let mut bits = 0;
         if event.readable {
             bits |= READABLE;
@@ -93,13 +87,13 @@ impl ScheduledIo {
 
     /// Marks the source readable (a completion arrived, or a child exited).
     #[allow(dead_code)]
-    pub(crate) fn set_readable(&self) {
+    pub fn set_readable(&self) {
         self.set_ready_bits(READABLE);
     }
 
     /// Marks the source writable.
     #[allow(dead_code)]
-    pub(crate) fn set_writable(&self) {
+    pub fn set_writable(&self) {
         self.set_ready_bits(WRITABLE);
     }
 
@@ -127,7 +121,7 @@ impl ScheduledIo {
     }
 
     /// Ready (with what was observed) once the source is ready in `direction`.
-    pub(crate) fn poll_ready(
+    pub fn poll_ready(
         &self,
         cx: &mut Context<'_>,
         direction: Direction,
@@ -158,14 +152,14 @@ impl ScheduledIo {
 
     /// Clears what `event` observed, unless newer readiness arrived since. Closed and error
     /// states stay: they are final.
-    pub(crate) fn clear_readiness(&self, event: ReadyEvent) {
+    pub fn clear_readiness(&self, event: ReadyEvent) {
         let mut state = self.state();
         if state.tick == event.tick {
             state.ready &= !(event.ready & (READABLE | WRITABLE));
         }
     }
 
-    pub(crate) fn shutdown(&self) {
+    pub fn shutdown(&self) {
         let mut state = self.state();
         state.shutdown = true;
         let reader = state.reader.take();

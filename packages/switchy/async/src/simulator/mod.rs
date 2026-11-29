@@ -41,8 +41,6 @@ pub mod time;
 #[cfg(feature = "util")]
 pub use crate::shared::util;
 
-
-
 #[cfg(feature = "macros")]
 #[cfg(test)]
 mod test {

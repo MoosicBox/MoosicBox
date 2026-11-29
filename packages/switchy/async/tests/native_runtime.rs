@@ -144,7 +144,9 @@ fn a_panic_in_a_task_does_not_take_its_worker_down() {
     let runtime = multi_thread(1);
     runtime.block_on(async {
         for _ in 0..10 {
-            let error = task::spawn(async { panic!("task panic") }).await.unwrap_err();
+            let error = task::spawn(async { panic!("task panic") })
+                .await
+                .unwrap_err();
             assert!(error.is_panic());
         }
         assert_eq!(task::spawn(async { 5 }).await.unwrap(), 5);
@@ -236,10 +238,15 @@ fn unix_streams_carry_bytes_and_report_the_peer() {
             let (read, mut write) = stream.into_split();
             let mut lines = BufReader::new(read).lines();
             while let Some(line) = lines.next_line().await.unwrap() {
-                write.write_all(format!("{line}!\n").as_bytes()).await.unwrap();
+                write
+                    .write_all(format!("{line}!\n").as_bytes())
+                    .await
+                    .unwrap();
             }
         });
-        let mut client = switchy_async::net::UnixStream::connect(&path).await.unwrap();
+        let mut client = switchy_async::net::UnixStream::connect(&path)
+            .await
+            .unwrap();
         client.write_all(b"hello\nworld\n").await.unwrap();
         client.shutdown().await.unwrap();
         let mut reply = String::new();
@@ -286,9 +293,8 @@ fn tcp_streams_connect_and_echo() {
 fn connecting_to_a_closed_port_fails() {
     let runtime = current_thread();
     runtime.block_on(async {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
+        // Port 0 never accepts (a freed ephemeral port could be taken by a concurrent test).
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
         assert!(switchy_async::net::TcpStream::connect(addr).await.is_err());
     });
 }

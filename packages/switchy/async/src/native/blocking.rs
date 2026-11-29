@@ -39,7 +39,7 @@ impl Inner {
     }
 }
 
-pub(crate) struct BlockingPool {
+pub struct BlockingPool {
     inner: Arc<Inner>,
 }
 
@@ -50,7 +50,7 @@ impl std::fmt::Debug for BlockingPool {
 }
 
 impl BlockingPool {
-    pub(crate) fn new(name: String, max: usize) -> Self {
+    pub fn new(name: String, max: usize) -> Self {
         Self {
             inner: Arc::new(Inner {
                 state: Mutex::new(State::default()),
@@ -63,7 +63,7 @@ impl BlockingPool {
     }
 
     /// Runs `job` on a pool thread. Returns `false` (dropping it) after shutdown.
-    pub(crate) fn spawn(&self, job: Job) -> bool {
+    pub fn spawn(&self, job: Job) -> bool {
         let mut state = self.inner.state();
         if state.shutdown {
             return false;
@@ -93,14 +93,14 @@ impl BlockingPool {
     }
 
     /// Whether no blocking work is queued or running.
-    pub(crate) fn is_idle(&self) -> bool {
+    pub fn is_idle(&self) -> bool {
         let state = self.inner.state();
         state.queue.is_empty() && state.running == 0
     }
 
     /// Stops accepting work and lets threads exit once the queue is empty. With `None`, waits
     /// for every thread; with a timeout, waits at most that long.
-    pub(crate) fn shutdown(&self, timeout: Option<Duration>) {
+    pub fn shutdown(&self, timeout: Option<Duration>) {
         let mut state = self.inner.state();
         state.shutdown = true;
         self.inner.condvar.notify_all();

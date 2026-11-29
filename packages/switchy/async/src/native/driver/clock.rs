@@ -10,21 +10,21 @@ use std::{
 };
 
 #[derive(Debug)]
-pub(crate) struct Clock {
+pub struct Clock {
     paused: AtomicBool,
     /// While paused: the time it shows.
     frozen: Mutex<Instant>,
 }
 
 impl Clock {
-    pub(crate) fn new(paused: bool) -> Self {
+    pub fn new(paused: bool) -> Self {
         Self {
             paused: AtomicBool::new(paused),
             frozen: Mutex::new(Instant::now()),
         }
     }
 
-    pub(crate) fn now(&self) -> Instant {
+    pub fn now(&self) -> Instant {
         if self.paused.load(Ordering::Acquire) {
             *self.frozen.lock().unwrap_or_else(PoisonError::into_inner)
         } else {
@@ -32,12 +32,12 @@ impl Clock {
         }
     }
 
-    pub(crate) fn is_paused(&self) -> bool {
+    pub fn is_paused(&self) -> bool {
         self.paused.load(Ordering::Acquire)
     }
 
     /// Pauses the clock at the current time.
-    pub(crate) fn pause(&self) {
+    pub fn pause(&self) {
         let mut frozen = self.frozen.lock().unwrap_or_else(PoisonError::into_inner);
         if !self.paused.load(Ordering::Acquire) {
             *frozen = Instant::now();
@@ -46,7 +46,7 @@ impl Clock {
     }
 
     /// Lets the clock run again (from the real time).
-    pub(crate) fn resume(&self) {
+    pub fn resume(&self) {
         self.paused.store(false, Ordering::Release);
     }
 
@@ -55,7 +55,7 @@ impl Clock {
     /// # Panics
     ///
     /// * If the clock is not paused
-    pub(crate) fn advance(&self, duration: Duration) {
+    pub fn advance(&self, duration: Duration) {
         assert!(self.is_paused(), "time is not paused");
         let mut frozen = self.frozen.lock().unwrap_or_else(PoisonError::into_inner);
         *frozen += duration;

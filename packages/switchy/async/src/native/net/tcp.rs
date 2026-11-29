@@ -272,7 +272,7 @@ impl TcpStream {
     }
 
     /// Borrowed read and write halves.
-    pub fn split(&mut self) -> (ReadHalf<'_>, WriteHalf<'_>) {
+    pub const fn split(&mut self) -> (ReadHalf<'_>, WriteHalf<'_>) {
         (ReadHalf(self), WriteHalf(self))
     }
 
@@ -607,10 +607,11 @@ impl TcpListener {
     /// * The OS error
     pub fn poll_accept(&self, cx: &mut Context<'_>) -> Poll<io::Result<(TcpStream, SocketAddr)>> {
         let listener = self.io.get_ref();
-        let (stream, addr) =
-            std::task::ready!(self.io.registration().poll_io(cx, Direction::Read, || {
-                listener.accept()
-            }))?;
+        let (stream, addr) = std::task::ready!(self.io.registration().poll_io(
+            cx,
+            Direction::Read,
+            || { listener.accept() }
+        ))?;
         Poll::Ready(TcpStream::from_std(stream).map(|stream| (stream, addr)))
     }
 

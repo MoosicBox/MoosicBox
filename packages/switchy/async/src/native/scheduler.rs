@@ -41,13 +41,13 @@ const DRIVER_INTERVAL: u32 = 61;
 
 /// Blocks a thread until unparked (a token, so an unpark before the park is not lost).
 #[derive(Debug, Default)]
-pub(crate) struct Parker {
+pub struct Parker {
     notified: Mutex<bool>,
     condvar: Condvar,
 }
 
 impl Parker {
-    pub(crate) fn park(&self) {
+    pub fn park(&self) {
         let mut notified = lock(&self.notified);
         while !*notified {
             notified = self
@@ -58,7 +58,7 @@ impl Parker {
         *notified = false;
     }
 
-    pub(crate) fn unpark(&self) {
+    pub fn unpark(&self) {
         *lock(&self.notified) = true;
         self.condvar.notify_one();
     }
@@ -80,14 +80,16 @@ enum Repr {
 }
 
 impl JoinError {
-    pub(crate) const fn cancelled(id: u64) -> Self {
+    #[must_use]
+    pub const fn cancelled(id: u64) -> Self {
         Self {
             repr: Repr::Cancelled,
             id,
         }
     }
 
-    pub(crate) fn panic(id: u64, payload: Box<dyn Any + Send + 'static>) -> Self {
+    #[must_use]
+    pub fn panic(id: u64, payload: Box<dyn Any + Send + 'static>) -> Self {
         Self {
             repr: Repr::Panic(Mutex::new(payload)),
             id,
@@ -124,7 +126,9 @@ impl JoinError {
     /// * The error itself if it is not a panic
     pub fn try_into_panic(self) -> Result<Box<dyn Any + Send + 'static>, Self> {
         match self.repr {
-            Repr::Panic(payload) => Ok(payload.into_inner().unwrap_or_else(PoisonError::into_inner)),
+            Repr::Panic(payload) => {
+                Ok(payload.into_inner().unwrap_or_else(PoisonError::into_inner))
+            }
             Repr::Cancelled => Err(self),
         }
     }
@@ -150,7 +154,9 @@ impl fmt::Display for JoinError {
             Repr::Panic(payload) => {
                 let payload = lock(payload);
                 match panic_message(&**payload) {
-                    Some(message) => write!(f, "task {} panicked with message {message:?}", self.id),
+                    Some(message) => {
+                        write!(f, "task {} panicked with message {message:?}", self.id)
+                    }
                     None => write!(f, "task {} panicked", self.id),
                 }
             }
@@ -182,19 +188,19 @@ impl From<JoinError> for std::io::Error {
 }
 
 /// Where a task's output goes, and who waits for it.
-pub(crate) struct JoinState<T> {
+pub struct JoinState<T> {
     output: Mutex<Option<Result<T, JoinError>>>,
     waker: Mutex<Option<Waker>>,
-    pub(crate) finished: Arc<AtomicBool>,
+    pub finished: Arc<AtomicBool>,
 }
 
 impl<T> JoinState<T> {
-    pub(crate) fn new_blocking() -> Self {
+    pub fn new_blocking() -> Self {
         Self::new()
     }
 
     /// Completes the join (a blocking closure's result).
-    pub(crate) fn finish(&self, result: Result<T, JoinError>) {
+    pub fn finish(&self, result: Result<T, JoinError>) {
         if !self.is_finished() {
             self.complete(result);
         }
@@ -217,11 +223,11 @@ impl<T> JoinState<T> {
         }
     }
 
-    pub(crate) fn is_finished(&self) -> bool {
+    pub fn is_finished(&self) -> bool {
         self.finished.load(Ordering::Acquire)
     }
 
-    pub(crate) fn poll_output(&self, cx: &mut Context<'_>) -> Poll<Result<T, JoinError>> {
+    pub fn poll_output(&self, cx: &mut Context<'_>) -> Poll<Result<T, JoinError>> {
         if self.is_finished() {
             if let Some(output) = lock(&self.output).take() {
                 return Poll::Ready(output);
@@ -292,12 +298,12 @@ const DONE: u8 = 4;
 
 static NEXT_TASK_ID: AtomicU64 = AtomicU64::new(1);
 
-pub(crate) fn next_task_id() -> u64 {
+pub fn next_task_id() -> u64 {
     NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed)
 }
 
-pub(crate) struct Task {
-    pub(crate) id: u64,
+pub struct Task {
+    pub id: u64,
     state: AtomicU8,
     aborted: AtomicBool,
     future: Mutex<Option<Pin<Box<dyn Erased>>>>,
@@ -341,13 +347,9 @@ impl Task {
         }
     }
 
-    pub(crate) fn abort(self: &Arc<Self>) {
+    pub fn abort(self: &Arc<Self>) {
         self.aborted.store(true, Ordering::SeqCst);
         self.schedule();
-    }
-
-    pub(crate) fn is_done(&self) -> bool {
-        self.state.load(Ordering::Acquire) == DONE
     }
 
     /// Drops the future (if still there) and completes the join as cancelled.
@@ -453,12 +455,12 @@ thread_local! {
 }
 
 /// Makes `shared` current on this thread until dropped.
-pub(crate) struct CurrentGuard {
+pub struct CurrentGuard {
     _not_send: std::marker::PhantomData<*const ()>,
 }
 
 impl CurrentGuard {
-    pub(crate) fn enter(shared: Arc<Shared>) -> Self {
+    pub fn enter(shared: Arc<Shared>) -> Self {
         CURRENT.with_borrow_mut(|current| current.push(shared));
         Self {
             _not_send: std::marker::PhantomData,
@@ -473,7 +475,7 @@ impl Drop for CurrentGuard {
 }
 
 /// The runtime current on this thread.
-pub(crate) fn current() -> Option<Arc<Shared>> {
+pub fn current() -> Option<Arc<Shared>> {
     CURRENT.with_borrow(|current| current.last().cloned())
 }
 
@@ -519,25 +521,27 @@ struct Queue {
 
 /// The configuration a runtime was built with.
 #[derive(Debug, Clone)]
-pub(crate) struct Config {
-    pub(crate) flavor: RuntimeFlavor,
-    pub(crate) workers: usize,
-    pub(crate) thread_name: String,
-    pub(crate) stack_size: Option<usize>,
-    pub(crate) max_blocking_threads: usize,
+pub struct Config {
+    pub flavor: RuntimeFlavor,
+    pub workers: usize,
+    pub thread_name: String,
+    pub stack_size: Option<usize>,
+    pub max_blocking_threads: usize,
 }
 
-pub(crate) struct Shared {
-    pub(crate) id: usize,
-    pub(crate) config: Config,
+pub struct Shared {
+    pub id: usize,
+    pub config: Config,
     queue: Mutex<Queue>,
-    pub(crate) driver: Driver,
-    pub(crate) blocking: BlockingPool,
+    pub driver: Driver,
+    pub blocking: BlockingPool,
     /// Every unfinished task, to drop at shutdown.
     tasks: Mutex<BTreeMap<u64, Weak<Task>>>,
     /// Worker threads alive (a multi-thread runtime; more than configured while some block in
     /// place).
     workers_alive: AtomicUsize,
+    /// Workers blocked in `block_in_place` (their replacements are not surplus).
+    in_place: AtomicUsize,
     worker_threads: Mutex<Vec<thread::JoinHandle<()>>>,
     /// The thread holding a current-thread runtime's core (running its tasks), if any.
     core_taken: Mutex<bool>,
@@ -557,7 +561,7 @@ impl fmt::Debug for Shared {
 static NEXT_RUNTIME_ID: AtomicUsize = AtomicUsize::new(1);
 
 impl Shared {
-    pub(crate) fn new(config: Config, paused: bool) -> std::io::Result<Arc<Self>> {
+    pub fn new(config: Config, paused: bool) -> std::io::Result<Arc<Self>> {
         let shared = Arc::new(Self {
             id: NEXT_RUNTIME_ID.fetch_add(1, Ordering::Relaxed),
             blocking: BlockingPool::new(
@@ -569,6 +573,7 @@ impl Shared {
             driver: Driver::new(paused)?,
             tasks: Mutex::new(BTreeMap::new()),
             workers_alive: AtomicUsize::new(0),
+            in_place: AtomicUsize::new(0),
             worker_threads: Mutex::new(Vec::new()),
             core_taken: Mutex::new(false),
             core_waiters: Mutex::new(Vec::new()),
@@ -608,6 +613,7 @@ impl Shared {
         }
     }
 
+    #[allow(clippy::needless_pass_by_value)] // the worker thread owns its runtime handle
     fn worker_main(shared: Arc<Self>) {
         let _current = CurrentGuard::enter(Arc::clone(&shared));
         let _driving = DrivingGuard::enter();
@@ -638,7 +644,7 @@ impl Shared {
     /// With more workers alive than configured (one that blocked in place came back), counts
     /// one out and returns `true` for the caller to exit.
     fn retire_surplus_worker(&self) -> bool {
-        let target = self.config.workers.max(1);
+        let target = self.config.workers.max(1) + self.in_place.load(Ordering::SeqCst);
         let mut alive = self.workers_alive.load(Ordering::SeqCst);
         while alive > target {
             match self.workers_alive.compare_exchange(
@@ -654,15 +660,15 @@ impl Shared {
         false
     }
 
-    pub(crate) fn is_shutdown(&self) -> bool {
+    pub fn is_shutdown(&self) -> bool {
         lock(&self.queue).shutdown
     }
 
-    pub(crate) fn pop(&self) -> Option<Arc<Task>> {
+    pub fn pop(&self) -> Option<Arc<Task>> {
         lock(&self.queue).tasks.pop_front()
     }
 
-    pub(crate) fn push(&self, task: Arc<Task>) {
+    pub fn push(&self, task: Arc<Task>) {
         let mut queue = lock(&self.queue);
         if queue.shutdown {
             drop(queue);
@@ -686,7 +692,7 @@ impl Shared {
     }
 
     /// Wakes whoever turns the driver, if it is blocked.
-    pub(crate) fn wake_driver(&self) {
+    pub fn wake_driver(&self) {
         let mut queue = lock(&self.queue);
         if queue.driver_parked {
             queue.driver_parked = false;
@@ -713,7 +719,7 @@ impl Shared {
     /// Parks the calling thread until there is work: turns the driver if free (for at most
     /// `max_wait`), else sleeps on `parker`. `ready` is checked under the queue lock first: when
     /// it holds (a root future was woken), this returns at once.
-    pub(crate) fn park(&self, parker: &Arc<Parker>, ready: Option<&AtomicBool>) {
+    pub fn park(&self, parker: &Arc<Parker>, ready: Option<&AtomicBool>) {
         let mut queue = lock(&self.queue);
         if !queue.tasks.is_empty()
             || queue.shutdown
@@ -761,7 +767,7 @@ impl Shared {
     // Spawning
     // -----------------------------------------------------------------------------------------
 
-    pub(crate) fn spawn<F>(self: &Arc<Self>, future: F) -> (Arc<Task>, Arc<JoinState<F::Output>>)
+    pub fn spawn<F>(self: &Arc<Self>, future: F) -> (Arc<Task>, Arc<JoinState<F::Output>>)
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
@@ -788,7 +794,7 @@ impl Shared {
 
     /// Runs `future` to completion on this thread. On a current-thread runtime this thread also
     /// runs the runtime's tasks while it holds the core (one thread at a time does).
-    pub(crate) fn block_on<F: Future>(self: &Arc<Self>, future: F) -> F::Output {
+    pub fn block_on<F: Future>(self: &Arc<Self>, future: F) -> F::Output {
         let _driving = DrivingGuard::enter();
         let _current = CurrentGuard::enter(Arc::clone(self));
         let parker = Arc::new(Parker::default());
@@ -806,13 +812,13 @@ impl Shared {
             if !multi && !root.core.load(Ordering::SeqCst) && self.try_take_core() {
                 root.core.store(true, Ordering::SeqCst);
             }
-            if root.woken.swap(false, Ordering::SeqCst) {
-                if let Poll::Ready(output) = future.as_mut().poll(&mut cx) {
-                    if root.core.swap(false, Ordering::SeqCst) {
-                        self.release_core();
-                    }
-                    return output;
+            if root.woken.swap(false, Ordering::SeqCst)
+                && let Poll::Ready(output) = future.as_mut().poll(&mut cx)
+            {
+                if root.core.swap(false, Ordering::SeqCst) {
+                    self.release_core();
                 }
+                return output;
             }
             if root.core.load(Ordering::SeqCst) {
                 self.run_core_turn(&root, &parker);
@@ -881,7 +887,7 @@ impl Shared {
 
     /// Stops the runtime: workers exit, every unfinished task's future is dropped (its join
     /// reports cancellation), pending I/O fails and timers fire.
-    pub(crate) fn shutdown(&self, wait_workers: Option<Duration>) {
+    pub fn shutdown(&self, wait_workers: Option<Duration>) {
         {
             let mut queue = lock(&self.queue);
             if queue.shutdown {
@@ -954,7 +960,7 @@ impl Wake for RootWaker {
 }
 
 /// Whether the calling thread is a worker of a multi-thread runtime.
-pub(crate) fn on_worker() -> bool {
+pub fn on_worker() -> bool {
     WORKER_OF.get() != 0
 }
 
@@ -964,7 +970,15 @@ pub(crate) fn on_worker() -> bool {
 /// # Panics
 ///
 /// * On a thread driving a current-thread runtime
-pub(crate) fn block_in_place<F: FnOnce() -> R, R>(f: F) -> R {
+pub fn block_in_place<F: FnOnce() -> R, R>(f: F) -> R {
+    struct Restore(usize, Arc<Shared>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            self.1.in_place.fetch_sub(1, Ordering::SeqCst);
+            DRIVING.set(true);
+            WORKER_OF.set(self.0);
+        }
+    }
     if !DRIVING.get() {
         return f();
     }
@@ -975,17 +989,13 @@ pub(crate) fn block_in_place<F: FnOnce() -> R, R>(f: F) -> R {
     );
     let shared = current().expect("a worker has a current runtime");
     // A replacement keeps the runtime's task capacity while this thread blocks.
+    // Count this worker out before its replacement starts, so the replacement is not taken
+    // for a surplus worker and retired before it runs anything.
+    shared.in_place.fetch_add(1, Ordering::SeqCst);
     let _ = Shared::start_worker(&shared);
     let previous_worker = WORKER_OF.replace(0);
     DRIVING.set(false);
-    struct Restore(usize);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            DRIVING.set(true);
-            WORKER_OF.set(self.0);
-        }
-    }
-    let _restore = Restore(previous_worker);
+    let _restore = Restore(previous_worker, shared);
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(value) => value,
         Err(payload) => resume_unwind(payload),

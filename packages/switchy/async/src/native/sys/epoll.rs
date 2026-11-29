@@ -10,12 +10,17 @@ use super::{Event, Interest, WAKE_TOKEN};
 
 /// An `epoll` instance with an `eventfd` to wake it.
 #[derive(Debug)]
-pub(crate) struct Poller {
+pub struct Poller {
     epoll: OwnedFd,
     wake: OwnedFd,
 }
 
 const MAX_EVENTS: usize = 256;
+
+/// An epoll flag as the event mask bits.
+const fn bits(flag: libc::c_int) -> u32 {
+    flag.cast_unsigned()
+}
 
 fn check(ret: libc::c_int) -> io::Result<libc::c_int> {
     if ret < 0 {
@@ -26,9 +31,10 @@ fn check(ret: libc::c_int) -> io::Result<libc::c_int> {
 }
 
 impl Poller {
-    pub(crate) fn new() -> io::Result<Self> {
+    pub fn new() -> io::Result<Self> {
         // SAFETY: plain syscalls; the descriptors are new and owned here.
-        let epoll = unsafe { OwnedFd::from_raw_fd(check(libc::epoll_create1(libc::EPOLL_CLOEXEC))?) };
+        let epoll =
+            unsafe { OwnedFd::from_raw_fd(check(libc::epoll_create1(libc::EPOLL_CLOEXEC))?) };
         // SAFETY: as above.
         let wake = unsafe {
             OwnedFd::from_raw_fd(check(libc::eventfd(
@@ -40,7 +46,7 @@ impl Poller {
         poller.ctl(
             libc::EPOLL_CTL_ADD,
             poller.wake.as_raw_fd(),
-            (libc::EPOLLIN | libc::EPOLLET) as u32,
+            bits(libc::EPOLLIN | libc::EPOLLET),
             WAKE_TOKEN,
         )?;
         Ok(poller)
@@ -53,18 +59,18 @@ impl Poller {
         Ok(())
     }
 
-    pub(crate) fn register(&self, fd: RawFd, token: u64, interest: Interest) -> io::Result<()> {
-        let mut events = libc::EPOLLET as u32;
+    pub fn register(&self, fd: RawFd, token: u64, interest: Interest) -> io::Result<()> {
+        let mut events = bits(libc::EPOLLET);
         if interest.readable {
-            events |= (libc::EPOLLIN | libc::EPOLLRDHUP) as u32;
+            events |= bits(libc::EPOLLIN | libc::EPOLLRDHUP);
         }
         if interest.writable {
-            events |= libc::EPOLLOUT as u32;
+            events |= bits(libc::EPOLLOUT);
         }
         self.ctl(libc::EPOLL_CTL_ADD, fd, events, token)
     }
 
-    pub(crate) fn deregister(&self, fd: RawFd, _interest: Interest) -> io::Result<()> {
+    pub fn deregister(&self, fd: RawFd, _interest: Interest) -> io::Result<()> {
         match self.ctl(libc::EPOLL_CTL_DEL, fd, 0, 0) {
             Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(()),
             other => other,
@@ -72,7 +78,7 @@ impl Poller {
     }
 
     /// Waits for events (at most `timeout`; `None` waits indefinitely) and appends them.
-    pub(crate) fn poll(&self, events: &mut Vec<Event>, timeout: Option<Duration>) -> io::Result<()> {
+    pub fn poll(&self, events: &mut Vec<Event>, timeout: Option<Duration>) -> io::Result<()> {
         // SAFETY: `epoll_event` is plain old data.
         let mut raw: [libc::epoll_event; MAX_EVENTS] = unsafe { std::mem::zeroed() };
         let timeout_ms = timeout.map_or(-1, |t| {
@@ -85,7 +91,7 @@ impl Poller {
             libc::epoll_wait(
                 self.epoll.as_raw_fd(),
                 raw.as_mut_ptr(),
-                MAX_EVENTS as i32,
+                i32::try_from(MAX_EVENTS).unwrap_or(i32::MAX),
                 timeout_ms,
             )
         };
@@ -110,17 +116,14 @@ impl Poller {
                 });
                 continue;
             }
-            let bits = ev.events;
-            let error = bits & (libc::EPOLLERR as u32) != 0;
-            let hup = bits & (libc::EPOLLHUP as u32) != 0;
-            let rdhup = bits & (libc::EPOLLRDHUP as u32) != 0;
+            let mask = ev.events;
+            let error = mask & bits(libc::EPOLLERR) != 0;
+            let hup = mask & bits(libc::EPOLLHUP) != 0;
+            let rdhup = mask & bits(libc::EPOLLRDHUP) != 0;
             events.push(Event {
                 token,
-                readable: bits & ((libc::EPOLLIN | libc::EPOLLPRI) as u32) != 0
-                    || rdhup
-                    || hup
-                    || error,
-                writable: bits & (libc::EPOLLOUT as u32) != 0 || hup || error,
+                readable: mask & bits(libc::EPOLLIN | libc::EPOLLPRI) != 0 || rdhup || hup || error,
+                writable: mask & bits(libc::EPOLLOUT) != 0 || hup || error,
                 read_closed: rdhup || hup,
                 write_closed: hup,
                 error,
@@ -130,7 +133,7 @@ impl Poller {
     }
 
     /// Wakes a thread blocked in [`Self::poll`] (or the next one to call it).
-    pub(crate) fn wake(&self) -> io::Result<()> {
+    pub fn wake(&self) -> io::Result<()> {
         let one: u64 = 1;
         // SAFETY: writes 8 bytes from `one` to our eventfd.
         let n = unsafe {

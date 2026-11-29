@@ -80,12 +80,8 @@ fn expand_select(crate_path: &TokenStream2, select_input: SelectInput) -> TokenS
     let enabled: Vec<syn::Ident> = (0..count)
         .map(|i| quote::format_ident!("__switchy_select_enabled_{i}"))
         .collect();
-    let variants: Vec<syn::Ident> = (0..count)
-        .map(|i| quote::format_ident!("_{i}"))
-        .collect();
-    let generics: Vec<syn::Ident> = (0..count)
-        .map(|i| quote::format_ident!("T{i}"))
-        .collect();
+    let variants: Vec<syn::Ident> = (0..count).map(|i| quote::format_ident!("_{i}")).collect();
+    let generics: Vec<syn::Ident> = (0..count).map(|i| quote::format_ident!("T{i}")).collect();
 
     // Creating branch `i`: its future, then its precondition.
     let create = |i: usize| {

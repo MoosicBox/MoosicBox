@@ -33,8 +33,8 @@
 
 use std::{marker::PhantomData, net::SocketAddr};
 
-use switchy_async::io::{AsyncRead, AsyncWrite};
 use async_trait::async_trait;
+use switchy_async::io::{AsyncRead, AsyncWrite};
 use thiserror::Error;
 
 /// Real TCP networking implementation using tokio.

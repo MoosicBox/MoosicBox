@@ -60,7 +60,9 @@ pub struct JoinHandle<T> {
 
 impl<T> fmt::Debug for JoinHandle<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("JoinHandle").field("id", &self.id).finish()
+        f.debug_struct("JoinHandle")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
     }
 }
 
@@ -84,9 +86,6 @@ impl<T: Send + 'static> JoinHandle<T> {
     where
         F: FnOnce() -> T + Send + 'static,
     {
-        let join = Arc::new(JoinState::new_blocking());
-        let aborted = Arc::new(AtomicBool::new(false));
-        let id = super::scheduler::next_task_id();
         /// Reports cancellation if the job is dropped without running (pool shut down).
         struct Guard<T>(Arc<JoinState<T>>, u64);
         impl<T> Drop for Guard<T> {
@@ -94,6 +93,9 @@ impl<T: Send + 'static> JoinHandle<T> {
                 self.0.finish(Err(JoinError::cancelled(self.1)));
             }
         }
+        let join = Arc::new(JoinState::new_blocking());
+        let aborted = Arc::new(AtomicBool::new(false));
+        let id = super::scheduler::next_task_id();
         let job = {
             let guard = Guard(Arc::clone(&join), id);
             let aborted = Arc::clone(&aborted);
@@ -165,7 +167,9 @@ pub struct AbortHandle {
 
 impl fmt::Debug for AbortHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AbortHandle").field("id", &self.id).finish()
+        f.debug_struct("AbortHandle")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
     }
 }
 
@@ -189,9 +193,8 @@ impl AbortHandle {
 }
 
 fn current_shared() -> Arc<Shared> {
-    super::scheduler::current().expect(
-        "there is no reactor running, must be called from the context of a native runtime",
-    )
+    super::scheduler::current()
+        .expect("there is no reactor running, must be called from the context of a native runtime")
 }
 
 /// Spawns `future` on the current runtime.
@@ -245,7 +248,7 @@ pub fn yield_after<F: IntoFuture>(future: F) -> F::IntoFuture {
 
 /// The id of the task being polled, if any.
 #[must_use]
-pub fn try_id() -> Option<Id> {
+pub const fn try_id() -> Option<Id> {
     None
 }
 
@@ -279,13 +282,13 @@ impl<T> JoinSet<T> {
 
     /// How many tasks the set holds.
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.handles.len()
     }
 
     /// Whether the set holds no task.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.handles.is_empty()
     }
 

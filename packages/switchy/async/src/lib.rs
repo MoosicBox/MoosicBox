@@ -214,10 +214,26 @@ pub mod __private {
 pub mod simulator;
 
 /// What the native and simulator backends share (I/O, sync primitives, cancellation).
+// Poll functions take `&mut Context` by convention even where they only clone its waker; lock
+// guards here are scoped to the critical sections the wakes must follow (dropping one earlier
+// would reorder wakes); readiness and event structs are bit sets spelled as bools.
+#[allow(
+    clippy::needless_pass_by_ref_mut,
+    clippy::significant_drop_tightening,
+    clippy::significant_drop_in_scrutinee,
+    clippy::struct_excessive_bools
+)]
 #[cfg(any(feature = "simulator", feature = "native"))]
 pub(crate) mod shared;
 
 /// The native backend: switchy's own executor, driver and I/O.
+// See `shared` for these lints.
+#[allow(
+    clippy::needless_pass_by_ref_mut,
+    clippy::significant_drop_tightening,
+    clippy::significant_drop_in_scrutinee,
+    clippy::struct_excessive_bools
+)]
 #[cfg(all(feature = "native", not(feature = "simulator")))]
 pub mod native;
 
@@ -492,10 +508,10 @@ macro_rules! impl_async {
         pub use $module::io;
         #[cfg(all(feature = "net", feature = "native", not(feature = "simulator")))]
         pub use $module::net;
-        #[cfg(all(feature = "signal", feature = "native", not(feature = "simulator")))]
-        pub use $module::signal;
         #[cfg(feature = "process")]
         pub use $module::process;
+        #[cfg(all(feature = "signal", feature = "native", not(feature = "simulator")))]
+        pub use $module::signal;
         #[cfg(feature = "sync")]
         pub use $module::sync;
         #[cfg(feature = "time")]
@@ -503,13 +519,22 @@ macro_rules! impl_async {
         #[cfg(feature = "util")]
         pub use $module::util;
 
-        #[cfg(all(feature = "macros", not(any(feature = "simulator", feature = "native"))))]
+        #[cfg(all(
+            feature = "macros",
+            not(any(feature = "simulator", feature = "native"))
+        ))]
         pub use $module::select;
 
-        #[cfg(all(feature = "macros", not(any(feature = "simulator", feature = "native"))))]
+        #[cfg(all(
+            feature = "macros",
+            not(any(feature = "simulator", feature = "native"))
+        ))]
         pub use $module::join;
 
-        #[cfg(all(feature = "macros", not(any(feature = "simulator", feature = "native"))))]
+        #[cfg(all(
+            feature = "macros",
+            not(any(feature = "simulator", feature = "native"))
+        ))]
         pub use $module::try_join;
 
         impl $module::runtime::Runtime {

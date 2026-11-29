@@ -125,7 +125,7 @@ fn sockaddr_un(path: &Path) -> io::Result<(libc::sockaddr_un, libc::socklen_t)> 
         ));
     }
     for (dst, src) in addr.sun_path.iter_mut().zip(bytes) {
-        *dst = *src as libc::c_char;
+        *dst = libc::c_char::from_ne_bytes([*src]);
     }
     let base = mem::offset_of!(libc::sockaddr_un, sun_path);
     let len = libc::socklen_t::try_from(base + bytes.len() + 1)
@@ -323,7 +323,7 @@ impl UnixStream {
     }
 
     /// Borrowed read and write halves.
-    pub fn split(&mut self) -> (ReadHalf<'_>, WriteHalf<'_>) {
+    pub const fn split(&mut self) -> (ReadHalf<'_>, WriteHalf<'_>) {
         (ReadHalf(self), WriteHalf(self))
     }
 
@@ -682,10 +682,11 @@ impl UnixListener {
     /// * The OS error
     pub fn poll_accept(&self, cx: &mut Context<'_>) -> Poll<io::Result<(UnixStream, SocketAddr)>> {
         let listener = self.io.get_ref();
-        let (stream, addr) =
-            std::task::ready!(self.io.registration().poll_io(cx, Direction::Read, || {
-                listener.accept()
-            }))?;
+        let (stream, addr) = std::task::ready!(self.io.registration().poll_io(
+            cx,
+            Direction::Read,
+            || { listener.accept() }
+        ))?;
         Poll::Ready(UnixStream::from_std(stream).map(|stream| (stream, addr)))
     }
 
