@@ -14,6 +14,7 @@ version     = "0.5.0"
 examples = true
 
 [dependencies]
+moosicbox_audio_pipeline = { workspace = true }
 moosicbox_stream_utils = { workspace = true, features = [
     "remote-bytestream",
     "stalled-monitor",
@@ -34,6 +35,9 @@ symphonia      = { workspace = true }
 thiserror      = { workspace = true }
 
 [dev-dependencies]
+async-trait            = { workspace = true }
+moosicbox_stream_utils = { workspace = true, features = ["http-range-source"] }
+switchy_thread    = { workspace = true, features = ["std"] }
 criterion         = { workspace = true }
 pretty_assertions = { workspace = true }
 test-log          = { workspace = true }
@@ -42,6 +46,7 @@ test-log          = { workspace = true }
 default = []
 
 fail-on-warnings = [
+    "moosicbox_audio_pipeline/fail-on-warnings",
     "moosicbox_opus?/fail-on-warnings",
     "moosicbox_stream_utils/fail-on-warnings",
     "switchy_async/fail-on-warnings",

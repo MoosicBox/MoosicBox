@@ -67,6 +67,7 @@ pub use options::{DecodeOptions, OpusDecodeBackend};
 mod options;
 
 pub mod media_sources;
+pub mod pipeline;
 pub mod unsync;
 
 /// Errors that can occur during audio decoding operations.
