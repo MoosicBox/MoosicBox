@@ -114,6 +114,26 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocket<S> {
         Ok(())
     }
 
+    /// Send a binary message from borrowed data (no copy into a [`Message`]).
+    ///
+    /// # Errors
+    ///
+    /// * As [`WebSocket::send`]
+    pub async fn send_binary(&mut self, data: &[u8]) -> Result<(), Error> {
+        if self.sent_close {
+            return Err(Error::Closed);
+        }
+        let mut frame = Vec::with_capacity(data.len() + 14);
+        switchy_http_wire::ws::encode_binary(
+            data,
+            (self.role == Role::Client).then(mask),
+            &mut frame,
+        );
+        self.stream.write_all(&frame).await?;
+        self.stream.flush().await?;
+        Ok(())
+    }
+
     /// The next message; `None` once the peer has closed the connection.
     ///
     /// A received close is returned as [`Message::Close`] (and answered with an echo); the

@@ -534,6 +534,15 @@ pub fn encode(message: &Message, mask: Option<[u8; 4]>, out: &mut Vec<u8>) {
             (Opcode::Close, payload.into())
         }
     };
+    encode_frame(opcode, &payload, mask, out);
+}
+
+/// Write one binary message frame from borrowed data, without building a [`Message`].
+pub fn encode_binary(data: &[u8], mask: Option<[u8; 4]>, out: &mut Vec<u8>) {
+    encode_frame(Opcode::Binary, data, mask, out);
+}
+
+fn encode_frame(opcode: Opcode, payload: &[u8], mask: Option<[u8; 4]>, out: &mut Vec<u8>) {
     assert!(
         !opcode.is_control() || payload.len() <= 125,
         "control payload over 125 bytes"
@@ -554,9 +563,9 @@ pub fn encode(message: &Message, mask: Option<[u8; 4]>, out: &mut Vec<u8>) {
     if let Some(mask) = mask {
         out.extend_from_slice(&mask);
         let start = out.len();
-        out.extend_from_slice(&payload);
+        out.extend_from_slice(payload);
         apply_mask(&mut out[start..], mask);
     } else {
-        out.extend_from_slice(&payload);
+        out.extend_from_slice(payload);
     }
 }
