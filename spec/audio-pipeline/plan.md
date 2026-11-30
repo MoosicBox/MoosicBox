@@ -14,9 +14,9 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 - every byte and sample is tappable and measured;
 - ~6 legacy abstractions are deleted.
 
-**Current Status:** 🟡 **In Progress** - Phases 0–9 complete (0.5 skipped: not needed; Opus items wait for the separate Opus rework); Phase 10 next
+**Current Status:** 🟡 **In Progress** - Phases 0–10 complete (0.5 skipped: not needed; Opus items wait for the separate Opus rework); Phase 11 next
 
-**Completion Estimate:** ~80% complete
+**Completion Estimate:** ~88% complete
 
 ## Status Legend
 
@@ -1002,22 +1002,32 @@ Playback is gapless, and control is instant.
 
 ---
 
-## Phase 10: Observability Surfaces 🟡 **NOT STARTED**
+## Phase 10: Observability Surfaces ✅ **COMPLETE** (one 🟢 item deferred)
 
 **Goal:** Make the visibility built into the core reachable by humans and tools.
 
-- [ ] `GET /audio-pipeline/sessions` → list of `{ id, description, snapshot }` from `PipelineRegistry` 🟡
-- [ ] `GET /audio-pipeline/sessions/{id}` 🟡
-- [ ] WS subscription: events + throttled `Meter`/`SpectrumAnalyzer` taps per session (lossy) 🟡
-- [ ] `admin_htmx` page: graph (nodes, auto converters, formats), queue fill bars, per-node busy %, underruns, live meters 🟢
+- [x] `GET /audio-pipeline/sessions` → list of `{ id, description, snapshot }` from `PipelineRegistry` 🟡
+      `audio_pipeline::live::PipelineRegistry` (process-wide, weak references only: a listed pipeline is never kept alive). A pipeline is listed when built with `PipelineBuilder::with_label`; playback sessions are labelled `playback: player <id>`, server transcodes `track: <file name>` (remote URLs without their query, which may carry credentials). Served by `audio_pipeline::api` (`api` feature), mounted by the server at `/audio-pipeline` (`audio-pipeline-api`, part of `app-apis`)
+- [x] `GET /audio-pipeline/sessions/{id}` 🟡
+      Snapshot plus the full description (nodes with automatic converters, edges with negotiated formats, segments, queues); 404 once the pipeline is gone
+- [x] WS subscription: events + throttled `Meter`/`SpectrumAnalyzer` taps per session (lossy) 🟡
+      `GET /audio-pipeline/sessions/{id}/ws` streams `MonitorMessage`s (`EVENT`, `MONITOR` with per channel peak/RMS and a log-spaced spectrum, periodic `SNAPSHOT`, `CLOSED`); `intervalMs`, `bands`, `snapshotMs` query settings. Built on `audio_pipeline::Monitor` (a `DropOldest` tap on the edge into the primary sink, so a slow client loses frames and never slows audio) and `nodes::analyze::spectrum` (Hann-windowed radix-2 FFT, no new dependencies). OpenAPI schemas not added (the models have no `utoipa` derives)
+- [x] `admin_htmx` page: graph (nodes, auto converters, formats), queue fill bars, per-node busy %, underruns, live meters 🟢
+      `/admin/audio-pipeline` (`audio-pipeline` feature): nodes in flow order with configs and auto converters, out formats, frames/bytes, average busy % and longest call, errors; queue fill meters, waits, flushes and drops; device clock position, latency, underruns; live level and spectrum canvases from the websocket. Refreshes every second
 - [ ] Live waveform/spectrum in the app driven by the playback session tap (replacing the offline-only visualization when playing locally) 🟢
+      Deferred: the app's visualization is a whole-track waveform used as a seek bar, which a live tap (audio only as it plays) cannot replace; a live meter is a separate UI addition. `PlaybackSession::handle().live_id()` and `Monitor` are ready for it
+
+Found and fixed on the way: a segment blocked pushing into a full queue (its consumer paused) never took edits, so `insert`/`remove` before `resume` could deadlock (`pipeline_edits_reach_the_segment_running_the_node` hung in about half of runs). The wait for room is now interruptible; the block in hand is held and sent first on the next step (`a_segment_waiting_for_room_downstream_takes_edits`, which hangs without the fix)
 
 #### Phase 10 Verification Checklist
 
-- [ ] Run `cargo test` for the touched packages; API tests cover serialization shape
-- [ ] Run `cargo clippy --all-targets -- -D warnings`
-- [ ] Run `cargo fmt` (format code)
-- [ ] Run `clippier machete check` (no unused dependencies)
+- [x] Run `cargo test` for the touched packages; API tests cover serialization shape
+      `audio_pipeline` (`tests/live.rs`, `tests/api.rs` over HTTP and a real websocket, `spectrum` unit test), `audio_pipeline_models` (`live_pipelines_serialize`), `admin_htmx` (renders a live pipeline with its converter)
+- [x] Run `cargo clippy --all-targets -- -D warnings`
+      `audio_pipeline` (all, default, no default, simulator), models, `admin_htmx` (all, default), `files`, `player`, `server`
+- [x] Run `cargo fmt` (format code)
+- [x] Run `clippier machete check` (no unused dependencies)
+      0 unused for `audio_pipeline`, models, `admin_htmx`, `player`, `files`
 
 ---
 
