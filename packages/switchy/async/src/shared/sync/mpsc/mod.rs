@@ -141,14 +141,24 @@ impl<T> Receiver<T> {
         &mut self,
         timeout: std::time::Duration,
     ) -> Result<T, RecvTimeoutError> {
-        crate::select! {
-            result = self.recv_async() => {
-                Ok(result?)
+        // The backend's sleep (present without the `time` feature too).
+        #[cfg(not(feature = "simulator"))]
+        use crate::native::time::sleep;
+        #[cfg(feature = "simulator")]
+        use crate::simulator::time::sleep;
+
+        let mut recv = std::pin::pin!(self.recv_async());
+        let mut timer = std::pin::pin!(sleep(timeout));
+        std::future::poll_fn(|cx| {
+            if let Poll::Ready(result) = recv.as_mut().poll(cx) {
+                return Poll::Ready(Ok(result?));
             }
-            () = crate::time::sleep(timeout) => {
-                Err(RecvTimeoutError::Timeout)
+            if timer.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(Err(RecvTimeoutError::Timeout));
             }
-        }
+            Poll::Pending
+        })
+        .await
     }
 
     /// Poll to receive a value (for async contexts).

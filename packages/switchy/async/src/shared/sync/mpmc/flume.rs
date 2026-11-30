@@ -9,7 +9,17 @@ use std::sync::{Arc, Mutex};
 use std::task::Waker;
 use std::time::Duration;
 
-use switchy_time::instant_now;
+/// The backend's clock: the run's under the simulator (and the native runtime's, which a test
+/// may pause, otherwise).
+#[cfg(feature = "simulator")]
+fn instant_now() -> std::time::Instant {
+    switchy_time::instant_now()
+}
+
+#[cfg(not(feature = "simulator"))]
+fn instant_now() -> crate::native::time::Instant {
+    crate::native::time::Instant::now()
+}
 
 // Re-export flume error types for compatibility
 pub use super::errors::{RecvError, RecvTimeoutError, SendError, TryRecvError, TrySendError};

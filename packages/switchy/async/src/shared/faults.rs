@@ -4,7 +4,10 @@
 //! leaf is always ready and nothing is drawn.
 
 #[cfg(feature = "simulator")]
-pub use crate::simulator::faults::{spurious_pending_now, spurious_point};
+pub use crate::simulator::faults::spurious_pending_now;
+// Only the synchronization primitives have switch points.
+#[cfg(all(feature = "simulator", feature = "sync"))]
+pub use crate::simulator::faults::spurious_point;
 
 #[cfg(not(feature = "simulator"))]
 mod none {
@@ -21,12 +24,14 @@ mod none {
     }
 
     /// Ready at once outside the simulator.
+    #[cfg_attr(not(feature = "sync"), allow(dead_code))]
     #[inline]
     pub fn spurious_point<F: FnOnce() -> bool + Unpin>(_ready: F) -> SpuriousPoint {
         SpuriousPoint
     }
 
     /// The future [`spurious_point`] returns.
+    #[cfg_attr(not(feature = "sync"), allow(dead_code))]
     pub struct SpuriousPoint;
 
     impl Future for SpuriousPoint {
@@ -39,4 +44,6 @@ mod none {
 }
 
 #[cfg(not(feature = "simulator"))]
-pub use none::{spurious_pending_now, spurious_point};
+pub use none::spurious_pending_now;
+#[cfg(all(not(feature = "simulator"), feature = "sync"))]
+pub use none::spurious_point;
