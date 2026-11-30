@@ -3,7 +3,22 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use time::{Date, OffsetDateTime};
+
+/// The UTC calendar day `at` falls on.
+fn utc_day(at: SystemTime) -> Date {
+    OffsetDateTime::from(at).date()
+}
+
+/// The file a day's logs go to: `{prefix}.{YYYY-MM-DD}`, or the bare date without a prefix.
+fn file_name(prefix: &str, day: Date) -> String {
+    if prefix.is_empty() {
+        day.to_string()
+    } else {
+        format!("{prefix}.{day}")
+    }
+}
 
 pub struct DailyFile {
     dir: PathBuf,
@@ -14,7 +29,7 @@ pub struct DailyFile {
 
 impl DailyFile {
     pub(super) fn new(dir: &Path, prefix: &str) -> Self {
-        let day = OffsetDateTime::now_utc().date();
+        let day = utc_day(SystemTime::now());
         Self {
             dir: dir.into(),
             prefix: prefix.into(),
@@ -42,12 +57,7 @@ impl DailyFile {
 }
 
 fn open(dir: &Path, prefix: &str, day: Date) -> io::Result<File> {
-    let name = if prefix.is_empty() {
-        day.to_string()
-    } else {
-        format!("{prefix}.{day}")
-    };
-    let path = dir.join(name);
+    let path = dir.join(file_name(prefix, day));
     let mut options = OpenOptions::new();
     options.create(true).append(true);
     options.open(&path).or_else(|_| {
@@ -60,7 +70,7 @@ fn open(dir: &Path, prefix: &str, day: Date) -> io::Result<File> {
 
 impl Write for DailyFile {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.rotate(OffsetDateTime::now_utc().date());
+        self.rotate(utc_day(SystemTime::now()));
         self.file.write(buf)
     }
 
@@ -72,6 +82,32 @@ impl Write for DailyFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    /// The exact names log files get, pinned before the calendar code changed hands.
+    #[test]
+    fn file_names_follow_the_utc_day() {
+        let cases: &[(u64, &str, &str)] = &[
+            (0, "bmux.log", "bmux.log.1970-01-01"),
+            (86_399, "bmux.log", "bmux.log.1970-01-01"),
+            (86_400, "bmux.log", "bmux.log.1970-01-02"),
+            (951_782_400, "app", "app.2000-02-29"),
+            (1_709_164_799, "app", "app.2024-02-28"),
+            (1_709_164_800, "app", "app.2024-02-29"),
+            (1_796_083_199, "bmux.log", "bmux.log.2026-11-30"),
+            (1_796_083_200, "bmux.log", "bmux.log.2026-12-01"),
+            (1_798_761_599, "", "2026-12-31"),
+            (1_798_761_600, "", "2027-01-01"),
+            (4_107_542_400, "x", "x.2100-03-01"),
+            (253_402_300_799, "late", "late.9999-12-31"),
+        ];
+        for &(secs, prefix, expected) in cases {
+            let day = utc_day(UNIX_EPOCH + Duration::from_secs(secs));
+            assert_eq!(file_name(prefix, day), expected, "at {secs}s");
+        }
+        let before_epoch = utc_day(UNIX_EPOCH - Duration::from_nanos(1));
+        assert_eq!(file_name("bmux.log", before_epoch), "bmux.log.1969-12-31");
+    }
 
     #[test]
     fn empty_prefix_and_failed_roll_forward() {

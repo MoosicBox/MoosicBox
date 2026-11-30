@@ -2180,3 +2180,100 @@ mod tui {
 #[cfg(feature = "tui")]
 /// Re-export of the interactive watch entrypoint.
 pub use tui::run_watch;
+
+#[cfg(test)]
+mod since_tests {
+    use super::{line_matches_since, parse_since_cutoff, parse_since_duration};
+
+    fn cutoff(rfc3339: &str) -> time::OffsetDateTime {
+        time::OffsetDateTime::parse(rfc3339, &time::format_description::well_known::Rfc3339)
+            .unwrap()
+    }
+
+    fn seconds(raw: &str) -> i64 {
+        parse_since_duration(raw).unwrap().whole_seconds()
+    }
+
+    #[test]
+    fn durations_count_seconds_minutes_hours_and_days() {
+        assert_eq!(seconds("45s"), 45);
+        assert_eq!(seconds("30"), 30);
+        assert_eq!(seconds(" 10m "), 600);
+        assert_eq!(seconds("2h"), 7_200);
+        assert_eq!(seconds("1d"), 86_400);
+        assert_eq!(seconds("0s"), 0);
+        assert_eq!(seconds("007m"), 420);
+    }
+
+    #[test]
+    fn duration_errors_keep_their_messages() {
+        let message = |raw: &str| format!("{:#}", parse_since_duration(raw).unwrap_err());
+        assert_eq!(
+            message(""),
+            "--since must be a non-empty duration like 30s, 10m, 2h, or 1d"
+        );
+        assert_eq!(message("   "), message(""));
+        assert_eq!(message("abc"), "--since must start with a number");
+        assert_eq!(message("-1m"), "--since must start with a number");
+        assert_eq!(
+            message("5w"),
+            "invalid --since unit 'w' (use s, m, h, d; example: 30s, 10m, 2h, 1d)"
+        );
+        assert_eq!(
+            message("5 m"),
+            "invalid --since unit ' m' (use s, m, h, d; example: 30s, 10m, 2h, 1d)"
+        );
+        assert_eq!(
+            message("99999999999999999999s"),
+            "invalid --since value '99999999999999999999s': number too large to fit in target type"
+        );
+        assert!(parse_since_cutoff("1x").is_err());
+    }
+
+    /// Which lines `--since` keeps, pinned before the timestamp parser changed hands.
+    #[test]
+    fn lines_match_on_their_leading_rfc3339_timestamp() {
+        let at = cutoff("2026-03-15T10:00:00Z");
+        let cases: &[(&str, bool)] = &[
+            // The fmt layer's own timestamps.
+            ("2026-03-15T10:00:00.000000Z  INFO bmux: started", true),
+            ("2026-03-15T09:59:59.999999Z  INFO bmux: started", false),
+            ("2026-03-15T10:30:00Z INFO bmux started", true),
+            ("2026-03-15T09:30:00Z INFO bmux started", false),
+            ("   2026-03-15T10:00:00Z leading whitespace", true),
+            ("2026-03-15t10:00:00z lowercase", true),
+            ("2026-03-15T11:00:00+01:00 offset equal", true),
+            ("2026-03-15T10:59:59+01:00 offset earlier", false),
+            ("2026-03-15T05:00:00-05:00 negative offset", true),
+            ("2026-03-15T09:59:59.9999999999Z ten digits truncate", false),
+            ("2026-03-15X10:00:00Z any one-byte separator", true),
+            ("2026-03-15T10:00:00 no offset", false),
+            ("2026-03-15T10:00:00Zjunk trailing", false),
+            ("2026-03-15T24:00:00Z hour out of range", false),
+            ("2026-02-30T10:00:00Z no such day", false),
+            ("2026-03-31T23:59:60Z leap second at month end", true),
+            ("2026-03-30T23:59:60Z leap second elsewhere", false),
+            ("INFO missing timestamp", false),
+            ("", false),
+        ];
+        for &(line, expected) in cases {
+            assert_eq!(line_matches_since(line, Some(at)), expected, "{line:?}");
+        }
+        assert!(line_matches_since("anything", None));
+        let nanos = cutoff("2026-03-15T10:00:00.000000001Z");
+        assert!(!line_matches_since("2026-03-15T10:00:00Z x", Some(nanos)));
+        assert!(line_matches_since(
+            "2026-03-15T10:00:00.000000001Z x",
+            Some(nanos)
+        ));
+    }
+
+    #[test]
+    fn cutoff_is_that_long_before_now() {
+        let before = time::OffsetDateTime::now_utc();
+        let at = parse_since_cutoff("1h").unwrap();
+        let after = time::OffsetDateTime::now_utc();
+        assert!(at >= before - time::Duration::hours(1));
+        assert!(at <= after - time::Duration::hours(1));
+    }
+}
