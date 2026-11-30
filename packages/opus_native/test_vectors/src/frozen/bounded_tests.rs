@@ -56,8 +56,16 @@ fn genuine_corpus_special_files_fail_within_deadline() {
         os::unix::{fs::symlink, net::UnixListener},
         process::Command,
     };
+    // Removes the copied corpus even when an assertion fails part-way.
+    struct RemoveOnDrop(std::path::PathBuf);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(".s-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
+    let _cleanup = RemoveOnDrop(root.clone());
     let manifest = json(MANIFEST).unwrap();
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("frozen/corpus");
     for relative in manifest["files"].as_object().unwrap().keys() {
