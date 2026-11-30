@@ -97,64 +97,76 @@ fn celt_all_rates_and_channels_match_common_packet_and_pcm_baselines() {
     // bit-exactly (0 LSB) with pinned C. Probe-input SNR: 8k 39.39->39.58,
     // 35.69->35.64; 12k 33.70->34.43, 29.40->29.93; 16k 32.93->33.77,
     // 28.08->28.11; 24k 28.72->29.06, 24.66->24.65 dB.
+    // Reviewed again 2026-11-30: CELT now codes digitally silent frames with
+    // the silence flag and decides short blocks with the ported fixed-point
+    // libopus transient_analysis (level-relative; it agreed with the pinned
+    // C function on 400 of 400 randomized frames). The zero-stuffed 8/12 kHz
+    // probe input is transient in nearly every frame, as for pinned C (8 kHz:
+    // 100/100 frames both), which moves those streams to short blocks. Every
+    // stream, including the 2-minute one, decodes bit-exactly (0 LSB) with
+    // pinned C. Probe-input SNR: 8k 39.58->33.91, 35.64->32.60; 12k
+    // 34.43->30.48, 29.93->29.02; 16k 33.77->33.72, 28.11->28.19; 24k
+    // 29.06->29.12, 24.65->24.64; 48k 22.77, 19.03 and the 2-minute stream
+    // 19.06 dB unchanged (pinned C on the same input: 21.83 dB at 8 kHz,
+    // 21.85 dB at 12 kHz, 19.01 dB at 48 kHz stereo).
     let cases = [
-        (8000, 1, 32320, 0xb952_cfa6_04b9_02f3, 0x7258_affd_6a49_7979),
-        (8000, 2, 64640, 0x98a5_74ec_5fa4_2edc, 0x8943_43f3_20c8_2d2b),
+        (8000, 1, 32320, 0xfe1a_ece4_b3c6_6609, 0x1f0b_b71a_9a0f_94d5),
+        (8000, 2, 64640, 0x8c9c_1989_b44e_b19c, 0xad40_ffef_c957_d024),
         (
             12000,
             1,
             48480,
-            0xb389_9102_01b1_1bbc,
-            0x0b74_b4f3_4b34_a37c,
+            0xe444_674e_075b_7ac3,
+            0x6110_792b_a23d_a59f,
         ),
         (
             12000,
             2,
             96960,
-            0xe8fe_3f68_71cf_3f4f,
-            0x2ae3_4185_14e0_e9ae,
+            0x1335_4cb9_c2f5_9ff2,
+            0xc763_9328_23f3_ddb2,
         ),
         (
             16000,
             1,
             64640,
-            0xf9fd_a893_378f_be55,
-            0x5a85_ce0d_aed5_5e3b,
+            0xad0d_69c3_1dc1_246a,
+            0x951b_ec00_2b85_4aff,
         ),
         (
             16000,
             2,
             129_280,
-            0xf276_3e99_88e7_2b49,
-            0x6d26_c557_0f9e_8676,
+            0x4f04_430e_7860_f5d9,
+            0x7a34_bdbb_344a_57d8,
         ),
         (
             24000,
             1,
             96960,
-            0x8efa_61ee_90ca_f2dc,
-            0x92a8_0586_335d_ea9b,
+            0x0181_1d55_e121_19da,
+            0x04ad_8f13_c6b2_189f,
         ),
         (
             24000,
             2,
             193_920,
-            0x2e8f_a3fd_ba63_b281,
-            0xd56e_4afd_35e5_b9dc,
+            0x231a_9f7f_8a27_6a50,
+            0x740e_7cb9_04bc_b953,
         ),
         (
             48000,
             1,
             193_920,
-            0x50dc_fdc3_330f_61ae,
-            0x60fa_b675_3951_bccf,
+            0x5073_5a9c_56eb_bbfa,
+            0xd5cf_0493_a361_ad5e,
         ),
         (
             48000,
             2,
             387_840,
-            0x505a_12b0_71e5_28b0,
-            0x01b0_e6ec_1755_bf83,
+            0x84bf_5b3a_5528_c281,
+            0x5b5c_28f6_9296_0822,
         ),
     ];
     let directory = Directory::new();
@@ -219,12 +231,12 @@ fn two_minute_stream_matches_common_native_packet_and_pcm_baselines() {
         &directory.0,
         "celt-48000-2-6000",
         "packets",
-        (1_464_244, 0xc334_dd59_c773_5444),
+        (1_464_244, 0x6548_b3bd_2fb5_d76f),
     );
     check(
         &directory.0,
         "celt-48000-2-6000",
         "pcm",
-        (23_043_840, 0xc13e_ea0e_1885_2a25),
+        (23_043_840, 0x9632_58fe_c447_783c),
     );
 }

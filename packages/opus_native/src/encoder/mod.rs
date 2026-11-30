@@ -138,6 +138,8 @@ struct PracticalCandidate {
 }
 
 #[derive(Clone)]
+// Independent per-packet coding flags; none is a combinable mode.
+#[allow(clippy::struct_excessive_bools)]
 struct PreparedCeltFrame {
     joint_hybrid: bool,
     range: RangeEncoder,
@@ -145,6 +147,9 @@ struct PreparedCeltFrame {
     target_energy: Vec<i32>,
     energy: Vec<i32>,
     transient: bool,
+    /// libopus CELT silence: a digitally silent CELT-only frame is coded as
+    /// the silence flag alone (the rest of the packet is zero padding).
+    silence: bool,
     hybrid: bool,
     channels: usize,
     lm: usize,
@@ -2062,6 +2067,7 @@ impl Encoder {
             analysis_pcm
         };
         let resampled = self.interpolator.process(analysis_pcm);
+        let silence = !hybrid && self.analysis.silent(&resampled);
         let internal_size = self.config.frame_size * rate_factor(self.config.sample_rate);
         let bytes = (self.config.bitrate as usize * internal_size / 384_000)
             .saturating_sub(1 + redundant.map_or(0, |(_, data)| data.len()));
@@ -2261,6 +2267,7 @@ impl Encoder {
             target_energy,
             energy,
             transient,
+            silence,
             hybrid,
             channels,
             lm,
@@ -2288,6 +2295,7 @@ impl Encoder {
             target_energy,
             mut energy,
             transient,
+            silence,
             hybrid,
             channels,
             lm,
@@ -2296,6 +2304,12 @@ impl Encoder {
             start,
             end,
         } = prepared;
+        if silence {
+            // As libopus: only the silence flag; the decoder outputs zeros
+            // (with the previous overlap) and floors every band energy.
+            enc.ec_enc_bit_logp(true, 15).map_err(entropy)?;
+            return Self::celt_packet(enc, hybrid, end, lm, channels, redundant);
+        }
         if !hybrid {
             enc.ec_enc_bit_logp(false, 15).map_err(entropy)?; // Not the silence shortcut.
             enc.ec_enc_bit_logp(false, 1).map_err(entropy)?; // No pitch postfilter.
@@ -2499,8 +2513,19 @@ impl Encoder {
                 end,
             )?;
         }
+        Self::celt_packet(enc, hybrid, end, lm, channels, redundant)
+    }
+
+    fn celt_packet(
+        enc: RangeEncoder,
+        hybrid: bool,
+        end: usize,
+        lm: usize,
+        channels: usize,
+        redundant: Option<(bool, &[u8])>,
+    ) -> Result<Vec<u8>> {
         let payload = enc.finish().map_err(entropy)?;
-        let mut packet = Vec::with_capacity(bytes + 1);
+        let mut packet = Vec::with_capacity(payload.len() + 1);
         let bandwidth_base = match end {
             13 => 0x80,
             17 => 0xa0,
