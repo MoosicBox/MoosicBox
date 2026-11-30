@@ -1,5 +1,8 @@
 //! Timers, ordered by deadline and then by registration.
 
+// Without the `time` feature nothing creates timers.
+#![cfg_attr(not(feature = "time"), allow(dead_code))]
+
 use std::{
     collections::BTreeMap,
     sync::{

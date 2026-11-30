@@ -4,7 +4,7 @@
 
 mod blocking;
 mod driver;
-#[cfg(unix)]
+#[cfg(all(unix, any(feature = "net", feature = "process")))]
 mod io_source;
 mod scheduler;
 mod sys;
@@ -24,7 +24,9 @@ pub mod signal;
 pub use crate::shared::sync;
 #[cfg(feature = "time")]
 pub mod time;
+// The driver notes paused clocks through it; its timers are unused without `time`.
 #[cfg(not(feature = "time"))]
+#[allow(dead_code)]
 pub(crate) mod time;
 #[cfg(feature = "util")]
 pub use crate::shared::util;

@@ -3,7 +3,19 @@
 //! Every wait here is on an event (a message, a readiness, an exit), never a real sleep that
 //! orders events; the few real timers only bound how long a test may take.
 
-#![cfg(all(feature = "native", not(feature = "simulator"), unix))]
+#![cfg(all(
+    feature = "native",
+    not(feature = "simulator"),
+    unix,
+    feature = "io",
+    feature = "macros",
+    feature = "net",
+    feature = "process",
+    feature = "rt-multi-thread",
+    feature = "signal",
+    feature = "sync",
+    feature = "time"
+))]
 #![allow(clippy::unwrap_used, clippy::missing_panics_doc)]
 
 use std::{

@@ -37,6 +37,7 @@ impl Clock {
     }
 
     /// Pauses the clock at the current time.
+    #[cfg_attr(not(feature = "time"), allow(dead_code))]
     pub fn pause(&self) {
         let mut frozen = self.frozen.lock().unwrap_or_else(PoisonError::into_inner);
         if !self.paused.load(Ordering::Acquire) {

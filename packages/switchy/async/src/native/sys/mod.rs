@@ -7,6 +7,9 @@
 //! Every source is registered once, for the directions it needs, and reports edges: the driver
 //! keeps each source's readiness until an operation hits `WouldBlock`.
 
+// Without sockets or processes nothing registers I/O sources.
+#![cfg_attr(not(any(feature = "net", feature = "process")), allow(dead_code))]
+
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",

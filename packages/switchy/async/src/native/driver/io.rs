@@ -1,5 +1,8 @@
 //! The readiness of one registered I/O source.
 
+// Without sockets or processes nothing registers I/O sources.
+#![cfg_attr(not(any(feature = "net", feature = "process")), allow(dead_code))]
+
 use std::{
     io,
     sync::{Mutex, MutexGuard, PoisonError},

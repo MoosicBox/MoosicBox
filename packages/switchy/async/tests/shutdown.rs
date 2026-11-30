@@ -1,5 +1,5 @@
 //! `Runtime::shutdown_now`: a runtime stopped at once, as a killed process's.
-#![cfg(feature = "simulator")]
+#![cfg(all(feature = "simulator", feature = "sync"))]
 
 use std::{
     rc::Rc,

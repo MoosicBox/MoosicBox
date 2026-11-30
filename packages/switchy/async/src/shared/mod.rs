@@ -1,6 +1,7 @@
 //! What the native and simulator backends share: the I/O traits and utilities, the
 //! synchronization primitives and the cancellation token, none of which needs Tokio.
 
+#[cfg(any(feature = "sync", feature = "util"))]
 pub mod faults;
 #[cfg(feature = "io")]
 pub mod io;

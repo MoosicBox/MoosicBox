@@ -28,6 +28,7 @@ use super::{
 /// without looking for the current runtime.
 static PAUSED_RUNTIMES: AtomicUsize = AtomicUsize::new(0);
 
+#[allow(clippy::redundant_pub_crate)] // crate-internal, in a module that is public with `time`
 pub(crate) fn note_paused(paused: bool) {
     if paused {
         PAUSED_RUNTIMES.fetch_add(1, Ordering::SeqCst);

@@ -28,7 +28,7 @@ use std::{
 };
 
 use switchy_async::{
-    Builder, RuntimeFlavor,
+    Builder,
     sync::{Notify, Semaphore, oneshot, watch},
     task,
     time::{self, Instant},
@@ -41,7 +41,7 @@ fn current_thread() -> switchy_async::runtime::Runtime {
 #[cfg(feature = "rt-multi-thread")]
 fn multi_thread(workers: usize) -> switchy_async::runtime::Runtime {
     let mut builder = Builder::new();
-    builder.flavor(RuntimeFlavor::MultiThread);
+    builder.flavor(switchy_async::RuntimeFlavor::MultiThread);
     builder.worker_threads(workers);
     builder.build().unwrap()
 }

@@ -19,7 +19,9 @@ use std::{
 };
 
 pub use clock::Clock;
-pub use io::{Direction, ScheduledIo};
+#[cfg(any(feature = "net", feature = "process"))]
+pub use io::Direction;
+pub use io::ScheduledIo;
 pub use timer::TimerEntry;
 
 use super::sys::{self, Event, Interest};
@@ -38,6 +40,8 @@ enum Parked {
     Until(Instant),
 }
 
+// Without sockets or processes nothing registers I/O sources.
+#[cfg_attr(not(any(feature = "net", feature = "process")), allow(dead_code))]
 #[derive(Debug)]
 pub struct Driver {
     poller: sys::Poller,
@@ -51,6 +55,7 @@ pub struct Driver {
     events: Mutex<Vec<Event>>,
 }
 
+#[cfg_attr(not(any(feature = "net", feature = "process")), allow(dead_code))]
 impl Driver {
     pub fn new(paused: bool) -> std::io::Result<Self> {
         Ok(Self {
