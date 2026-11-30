@@ -43,9 +43,8 @@ use std::path::PathBuf;
 
 use proc_macro::TokenStream;
 
-use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::TokenStream as TokenStream2;
-use quote::{format_ident, quote};
+use quote::quote;
 use syn::{Item, ItemMod, parse_macro_input};
 
 #[cfg(feature = "select")]
@@ -235,40 +234,27 @@ impl syn::parse::Parse for RuntimeOptions {
     }
 }
 
-fn found_crate_path(found: FoundCrate) -> TokenStream2 {
-    match found {
-        FoundCrate::Itself => quote!(crate),
-        FoundCrate::Name(name) => {
-            let ident = format_ident!("{name}");
-            quote!(::#ident)
+/// The crate a macro is exported for, which fixes the path its expansion names the runtime by.
+///
+/// Each macro is reached through one facade (`switchy_async::test`, `switchy::unsync::main`),
+/// whose crate the caller depends on directly, so the path is a property of the macro, not of
+/// the caller's manifest.
+#[derive(Clone, Copy)]
+enum Facade {
+    /// `switchy_async`: `test`, `main`, `inject_yields`, `inject_yields_mod` and the Tokio
+    /// wrappers.
+    Async,
+    /// The umbrella's `switchy::unsync`: `unsync_test` and `unsync_main`.
+    Unsync,
+}
+
+impl Facade {
+    fn path(self) -> TokenStream2 {
+        match self {
+            Self::Async => quote!(::switchy_async),
+            Self::Unsync => quote!(::switchy::unsync),
         }
     }
-}
-
-fn switchy_async_path() -> TokenStream2 {
-    if let Ok(found) = crate_name("switchy_async") {
-        return found_crate_path(found);
-    }
-
-    if let Ok(found) = crate_name("switchy") {
-        let root = found_crate_path(found);
-        return quote!(#root::unsync);
-    }
-
-    quote!(::switchy_async)
-}
-
-fn switchy_unsync_path() -> TokenStream2 {
-    if let Ok(found) = crate_name("switchy") {
-        let root = found_crate_path(found);
-        return quote!(#root::unsync);
-    }
-
-    if let Ok(found) = crate_name("switchy_async") {
-        return found_crate_path(found);
-    }
-
-    quote!(::switchy::unsync)
 }
 
 /// Helper function to convert `TestArgs` to the internal token format.
@@ -429,7 +415,7 @@ pub fn inject_yields(_attr: TokenStream, item: TokenStream) -> TokenStream {
     {
         let mut ast = parse_macro_input!(item as Item);
         let mut injector = yields::YieldInjector {
-            yield_path: switchy_unsync_path(),
+            yield_path: Facade::Async.path(),
         };
         injector.inject_item(&mut ast);
         TokenStream::from(quote!(#ast))
@@ -738,7 +724,7 @@ pub fn test(args: TokenStream, item: TokenStream) -> TokenStream {
     };
 
     let item_tokens: TokenStream2 = item.into();
-    let input_tokens = build_test_tokens(&switchy_async_path(), &test_args, &item_tokens);
+    let input_tokens = build_test_tokens(&Facade::Async.path(), &test_args, &item_tokens);
 
     test_internal(input_tokens.into())
 }
@@ -797,7 +783,7 @@ pub fn unsync_test(args: TokenStream, item: TokenStream) -> TokenStream {
     };
 
     let item_tokens: TokenStream2 = item.into();
-    let input_tokens = build_test_tokens(&switchy_unsync_path(), &test_args, &item_tokens);
+    let input_tokens = build_test_tokens(&Facade::Unsync.path(), &test_args, &item_tokens);
 
     test_internal(input_tokens.into())
 }
@@ -857,7 +843,7 @@ pub fn tokio_test_wrapper(args: TokenStream, item: TokenStream) -> TokenStream {
         .filter(|attr| !attr.path().is_ident("test"))
         .collect();
 
-    let runtime_path = switchy_async_path();
+    let runtime_path = Facade::Async.path();
     let flavor = runtime_options.multi_thread.then(|| {
         quote! { builder.flavor(#runtime_path::RuntimeFlavor::MultiThread); }
     });
@@ -1100,7 +1086,7 @@ pub fn main(args: TokenStream, item: TokenStream) -> TokenStream {
     }
 
     let item_tokens: TokenStream2 = item.into();
-    let input_tokens = build_main_tokens(&switchy_async_path(), &item_tokens);
+    let input_tokens = build_main_tokens(&Facade::Async.path(), &item_tokens);
 
     main_internal(input_tokens.into())
 }
@@ -1148,7 +1134,7 @@ pub fn unsync_main(args: TokenStream, item: TokenStream) -> TokenStream {
     }
 
     let item_tokens: TokenStream2 = item.into();
-    let input_tokens = build_main_tokens(&switchy_unsync_path(), &item_tokens);
+    let input_tokens = build_main_tokens(&Facade::Unsync.path(), &item_tokens);
 
     main_internal(input_tokens.into())
 }
@@ -1203,7 +1189,7 @@ pub fn tokio_main_wrapper(_args: TokenStream, item: TokenStream) -> TokenStream 
         .filter(|attr| !attr.path().is_ident("main"))
         .collect();
 
-    let runtime_path = switchy_async_path();
+    let runtime_path = Facade::Async.path();
 
     let result = quote! {
         #(#filtered_attrs)*
@@ -1270,7 +1256,7 @@ pub fn inject_yields_mod(input: TokenStream) -> TokenStream {
         }
         let mut item = Item::Mod(module);
         let mut injector = yields::YieldInjector {
-            yield_path: switchy_unsync_path(),
+            yield_path: Facade::Async.path(),
         };
         injector.inject_item(&mut item);
         if let Item::Mod(module) = &mut item

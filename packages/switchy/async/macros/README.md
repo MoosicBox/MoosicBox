@@ -174,8 +174,8 @@ let result = ::switchy_async::task::yield_after(async_call()).await;
 `yield_after` awaits its future, then yields with the run's probability (with probability 0
 it is ready at once and polls no yield). It is a plain call, so the rewrite fits wherever the
 `.await` did (`?`, method chains, `match` scrutinees, `let ... else`, `while let` heads) and
-keeps temporaries and drop order. The path is `switchy::unsync` when the crate depends on
-`switchy`. A value held across the yield must be `Send` for a `Send` future, as across any
+keeps temporaries and drop order. The path names `switchy_async`, which a crate using these
+macros depends on directly (as `switchy::unsync::main` and `unsync_test` name `switchy`). A value held across the yield must be `Send` for a `Send` future, as across any
 other `.await`.
 
 ### Supported Constructs
