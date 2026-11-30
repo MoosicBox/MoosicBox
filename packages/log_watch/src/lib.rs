@@ -8,7 +8,8 @@
 use anyhow::{Context, Result};
 use regex::{Regex, RegexBuilder};
 use std::path::{Path, PathBuf};
-use time::{Duration as TimeDuration, OffsetDateTime, format_description::well_known::Rfc3339};
+use std::time::{Duration, SystemTime};
+use switchy_time::calendar::UtcDateTime;
 
 /// Include/exclude mode for a log filter rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -282,10 +283,11 @@ pub fn active_log_file_path(log_dir: &Path, file_prefix: &str) -> PathBuf {
 /// # Errors
 ///
 /// * Returns an error when `raw` is empty, malformed, negative, or uses an unsupported unit.
-pub fn parse_since_cutoff(raw: &str) -> Result<OffsetDateTime> {
+pub fn parse_since_cutoff(raw: &str) -> Result<UtcDateTime> {
     let duration = parse_since_duration(raw)?;
-    let now = OffsetDateTime::now_utc();
-    Ok(now - duration)
+    UtcDateTime::from(SystemTime::now())
+        .checked_sub(duration)
+        .with_context(|| format!("--since value '{raw}' reaches past the earliest time"))
 }
 
 /// Parses a relative duration like `30s`, `10m`, `2h`, or `1d`.
@@ -296,16 +298,17 @@ pub fn parse_since_cutoff(raw: &str) -> Result<OffsetDateTime> {
 /// * Returns an error when `raw` does not start with an integer value.
 /// * Returns an error when the parsed value is negative.
 /// * Returns an error when the unit is not one of `s`, `m`, `h`, `d`.
+/// * Returns an error when the duration has more seconds than an `i64` holds.
 ///
 /// # Examples
 ///
 /// ```
-/// use time::Duration;
+/// use std::time::Duration;
 ///
 /// let duration = moosicbox_log_watch::parse_since_duration("10m").unwrap();
-/// assert_eq!(duration, Duration::minutes(10));
+/// assert_eq!(duration, Duration::from_secs(600));
 /// ```
-pub fn parse_since_duration(raw: &str) -> Result<TimeDuration> {
+pub fn parse_since_duration(raw: &str) -> Result<Duration> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         anyhow::bail!("--since must be a non-empty duration like 30s, 10m, 2h, or 1d");
@@ -326,32 +329,35 @@ pub fn parse_since_duration(raw: &str) -> Result<TimeDuration> {
         anyhow::bail!("--since must be non-negative");
     }
 
-    let duration = match unit_part {
-        "" | "s" => TimeDuration::seconds(amount),
-        "m" => TimeDuration::minutes(amount),
-        "h" => TimeDuration::hours(amount),
-        "d" => TimeDuration::days(amount),
+    let unit_seconds: i64 = match unit_part {
+        "" | "s" => 1,
+        "m" => 60,
+        "h" => 3_600,
+        "d" => 86_400,
         _ => {
             anyhow::bail!(
                 "invalid --since unit '{unit_part}' (use s, m, h, d; example: 30s, 10m, 2h, 1d)"
             )
         }
     };
-    Ok(duration)
+    let seconds = amount
+        .checked_mul(unit_seconds)
+        .with_context(|| format!("--since value '{raw}' is too large"))?;
+    Ok(Duration::from_secs(seconds.unsigned_abs()))
 }
 
 /// Returns whether a log line is on or after the optional timestamp cutoff.
 ///
 /// The function expects the line to start with an RFC 3339 timestamp.
 #[must_use]
-pub fn line_matches_since(line: &str, cutoff: Option<OffsetDateTime>) -> bool {
+pub fn line_matches_since(line: &str, cutoff: Option<UtcDateTime>) -> bool {
     let Some(cutoff) = cutoff else {
         return true;
     };
     let Some(timestamp) = line.split_whitespace().next() else {
         return false;
     };
-    let Ok(parsed) = OffsetDateTime::parse(timestamp, &Rfc3339) else {
+    let Ok(parsed) = UtcDateTime::parse_rfc3339(timestamp) else {
         return false;
     };
     parsed >= cutoff
@@ -676,7 +682,7 @@ mod tui {
     use std::io::{BufRead, Read, Seek, Write};
     use std::path::{Path, PathBuf};
     use std::time::Duration;
-    use time::OffsetDateTime;
+    use switchy_time::calendar::UtcDateTime;
 
     const WATCH_BUFFER_LIMIT: usize = 20_000;
     // Fail explicitly on oversized records; never pretend truncated output is complete.
@@ -1537,7 +1543,7 @@ mod tui {
         path: &Path,
         entries: &mut VecDeque<WatchEntry>,
         lines: usize,
-        since_cutoff: Option<OffsetDateTime>,
+        since_cutoff: Option<UtcDateTime>,
         max_entries: usize,
         input_format: &WatchInputFormat,
     ) -> Result<()> {
@@ -2184,14 +2190,15 @@ pub use tui::run_watch;
 #[cfg(test)]
 mod since_tests {
     use super::{line_matches_since, parse_since_cutoff, parse_since_duration};
+    use std::time::{Duration, SystemTime};
+    use switchy_time::calendar::UtcDateTime;
 
-    fn cutoff(rfc3339: &str) -> time::OffsetDateTime {
-        time::OffsetDateTime::parse(rfc3339, &time::format_description::well_known::Rfc3339)
-            .unwrap()
+    fn cutoff(rfc3339: &str) -> UtcDateTime {
+        UtcDateTime::parse_rfc3339(rfc3339).unwrap()
     }
 
-    fn seconds(raw: &str) -> i64 {
-        parse_since_duration(raw).unwrap().whole_seconds()
+    fn seconds(raw: &str) -> u64 {
+        parse_since_duration(raw).unwrap().as_secs()
     }
 
     #[test]
@@ -2270,10 +2277,25 @@ mod since_tests {
 
     #[test]
     fn cutoff_is_that_long_before_now() {
-        let before = time::OffsetDateTime::now_utc();
+        let hour = Duration::from_secs(3_600);
+        let before = UtcDateTime::from(SystemTime::now());
         let at = parse_since_cutoff("1h").unwrap();
-        let after = time::OffsetDateTime::now_utc();
-        assert!(at >= before - time::Duration::hours(1));
-        assert!(at <= after - time::Duration::hours(1));
+        let after = UtcDateTime::from(SystemTime::now());
+        assert!(at >= before.checked_sub(hour).unwrap());
+        assert!(at <= after.checked_sub(hour).unwrap());
+    }
+
+    /// Durations whose seconds overflow, or cutoffs before year -9999, panicked under `time`.
+    #[test]
+    fn huge_durations_fail_or_reach_far_back_without_panicking() {
+        assert_eq!(
+            format!(
+                "{:#}",
+                parse_since_duration("9223372036854775807d").unwrap_err()
+            ),
+            "--since value '9223372036854775807d' is too large"
+        );
+        let far = parse_since_cutoff("9223372036854775807s").unwrap();
+        assert!(line_matches_since("0000-01-01T00:00:00Z x", Some(far)));
     }
 }

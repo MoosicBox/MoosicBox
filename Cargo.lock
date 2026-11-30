@@ -11348,9 +11348,9 @@ name = "moosicbox_log_runtime"
 version = "0.5.0"
 dependencies = [
  "switchy_fs",
+ "switchy_time",
  "tempfile",
  "thiserror 2.0.21",
- "time 0.3.55",
  "tracing",
  "tracing-log",
  "tracing-subscriber",
@@ -11369,7 +11369,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
- "time 0.3.55",
+ "switchy_time",
 ]
 
 [[package]]

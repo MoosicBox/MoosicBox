@@ -4,11 +4,11 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-use time::{Date, OffsetDateTime};
+use switchy_time::calendar::{Date, UtcDateTime};
 
 /// The UTC calendar day `at` falls on.
 fn utc_day(at: SystemTime) -> Date {
-    OffsetDateTime::from(at).date()
+    UtcDateTime::from(at).date()
 }
 
 /// The file a day's logs go to: `{prefix}.{YYYY-MM-DD}`, or the bare date without a prefix.

@@ -16,9 +16,9 @@ path              = "src/main.rs"
 required-features = ["cli", "tui"]
 
 [dependencies]
-anyhow = { workspace = true }
-regex  = { workspace = true }
-time   = { workspace = true, features = ["formatting", "parsing"] }
+anyhow       = { workspace = true }
+regex        = { workspace = true }
+switchy_time = { workspace = true }
 
 bmux_terminal         = { workspace = true, optional = true }
 bmux_tui              = { workspace = true, optional = true }
@@ -30,7 +30,10 @@ serde_json            = { workspace = true, optional = true }
 
 [features]
 default          = []
-fail-on-warnings = ["moosicbox_log_runtime?/fail-on-warnings"]
+fail-on-warnings = [
+    "moosicbox_log_runtime?/fail-on-warnings",
+    "switchy_time/fail-on-warnings",
+]
 
 cli              = ["dep:clap", "dep:moosicbox_log_runtime"]
 persistence-json = ["dep:serde", "dep:serde_json"]

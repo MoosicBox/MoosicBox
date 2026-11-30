@@ -3,7 +3,8 @@
 use moosicbox_log_runtime::LogRuntimePaths;
 use moosicbox_log_runtime::init::{FileMode, FileSinkConfig, InitConfig, init};
 use std::fs;
-use time::OffsetDateTime;
+use std::time::SystemTime;
+use switchy_time::calendar::UtcDateTime;
 
 #[test]
 fn nested_daily_prefix_opens_immediately_and_appends() {
@@ -14,7 +15,7 @@ fn nested_daily_prefix_opens_immediately_and_appends() {
     };
     let parent = dir.path().join("nested");
     fs::create_dir(&parent).unwrap();
-    let today = OffsetDateTime::now_utc().date();
+    let today = UtcDateTime::from(SystemTime::now()).date();
     // Seed both possible dates in case the test crosses UTC midnight.
     for day in [today, today.next_day().unwrap()] {
         fs::write(parent.join(format!("app.{day}")), "old\n").unwrap();
