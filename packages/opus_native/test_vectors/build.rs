@@ -776,7 +776,14 @@ fn generate_sequences(base: &Path) -> Result<(), OpusError> {
 fn write_inventory(base: &Path) {
     fn visit(base: &Path, dir: &Path, cases: &mut Vec<String>) {
         if dir.join("sequence.json").exists() || dir.join("meta.json").exists() {
-            let path = dir.strip_prefix(base).unwrap().to_str().unwrap();
+            // Case ids are portable `/`-separated paths on every platform.
+            let path = dir
+                .strip_prefix(base)
+                .unwrap()
+                .components()
+                .map(|component| component.as_os_str().to_str().unwrap())
+                .collect::<Vec<_>>()
+                .join("/");
             let sequence = dir.join("sequence.json").exists();
             cases.push(format!(
                 r#"{{"id":"{path}","path":"{path}","kind":"{}","packet_count":{}}}"#,
