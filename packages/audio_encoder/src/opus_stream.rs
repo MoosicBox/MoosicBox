@@ -31,14 +31,18 @@ pub enum OpusEncodeMode {
     /// kHz, 2.5/5 ms or below 32 kbps) the mode is fixed at construction by
     /// libopus's SILK/CELT threshold and controls are rejected.
     Auto,
-    /// Force native CELT transform coding (2.5/5/10/20 ms). Like libopus, any
-    /// positive bitrate is accepted and clamped to at most 256 kbps.
+    /// Force native CELT transform coding (2.5..=120 ms; packets above 20 ms
+    /// carry 20 ms frames, as in libopus). Like libopus, any positive bitrate
+    /// is accepted, clamped to 300 kbps per channel and rounded to the CBR
+    /// packet size.
     Celt,
-    /// Force native SILK predictive coding (8/12/16/24/48 kHz, 10/20/40/60 ms;
-    /// bitrate clamped to 8..=128 kbps mono, 16..=128 kbps stereo).
+    /// Force native SILK predictive coding (8/12/16/24/48 kHz, 10..=120 ms;
+    /// bitrate clamped to 6..=128 kbps mono, 12..=128 kbps stereo, or 8 and
+    /// 16 kbps minimum for 10 ms).
     Silk,
-    /// Force native Hybrid coding (24/48 kHz, 10/20 ms; bitrate clamped to
-    /// 16..=256 kbps, or 24..=256 kbps for 10 ms stereo).
+    /// Force native Hybrid coding (24/48 kHz, 10..=120 ms; bitrate clamped to
+    /// libopus's 15 kbps hybrid floor, 24 kbps for 10 ms stereo, and 300 kbps
+    /// per channel).
     Hybrid,
 }
 
@@ -60,8 +64,8 @@ pub struct OpusEncodeConfig {
     pub channels: u8,
     /// Target bitrate in bits per second.
     pub bitrate: u32,
-    /// Samples per channel per packet at `sample_rate` (2.5/5/10/20 ms,
-    /// or 40/60 ms for explicit native SILK only).
+    /// Samples per channel per packet at `sample_rate`: 2.5, 5, 10, 20, 40,
+    /// 60, 80, 100 or 120 ms, as libopus accepts.
     pub frame_size: usize,
 }
 impl Default for OpusEncodeConfig {
@@ -156,26 +160,16 @@ impl<W: Write> OpusStreamEncoder<W> {
     /// * Propagates codec initialization, header, and output errors.
     #[allow(clippy::too_many_lines)] // Keep backend initialization and header validation atomic.
     pub fn new(sink: W, config: OpusEncodeConfig) -> io::Result<Self> {
-        let long_silk_frame = config.backend == OpusEncodeBackend::Native
-            && config.mode == OpusEncodeMode::Silk
-            && [
-                config.sample_rate as usize / 25,
-                config.sample_rate as usize * 3 / 50,
-            ]
-            .contains(&config.frame_size);
+        // Legal Opus durations in tenths of a millisecond.
+        let tenths = [25, 50, 100, 200, 400, 600, 800, 1000, 1200];
         if ![8_000, 12_000, 16_000, 24_000, 48_000].contains(&config.sample_rate)
             || !(1..=2).contains(&config.channels)
-            || (!long_silk_frame
-                && ![
-                    config.sample_rate as usize / 400,
-                    config.sample_rate as usize / 200,
-                    config.sample_rate as usize / 100,
-                    config.sample_rate as usize / 50,
-                ]
-                .contains(&config.frame_size))
+            || !tenths
+                .iter()
+                .any(|&tenths| config.sample_rate as usize * tenths / 10_000 == config.frame_size)
         {
             return Err(invalid(
-                "Opus stream requires 8/12/16/24/48 kHz, mono/stereo, and 2.5/5/10/20 ms frames (40/60 ms only for native SILK)",
+                "Opus stream requires 8/12/16/24/48 kHz, mono/stereo, and 2.5/5/10/20/40/60/80/100/120 ms frames",
             ));
         }
         if config.backend == OpusEncodeBackend::Libopus && config.mode != OpusEncodeMode::Default {
@@ -428,7 +422,8 @@ impl<W: Write> OpusStreamEncoder<W> {
             })?,
             #[cfg(feature = "opus")]
             Backend::Libopus(encoder) => {
-                let mut output = vec![0; 4000];
+                // libopus's largest packet: six 1,276-byte frames.
+                let mut output = vec![0; 1276 * 6];
                 let len = encoder
                     .get_mut()
                     .map_err(invalid)?

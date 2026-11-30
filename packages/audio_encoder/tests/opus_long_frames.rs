@@ -1,6 +1,6 @@
 #![cfg(feature = "opus-native")]
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
-//! Qualified native SILK long-frame stream clocks and exact tail finalization.
+//! Long-frame (40..=120 ms) stream clocks and exact tail finalization.
 use moosicbox_audio_encoder::opus_stream::{
     OpusEncodeBackend, OpusEncodeConfig, OpusEncodeMode, OpusStreamEncoder,
 };
@@ -11,7 +11,7 @@ use std::io::Cursor;
 fn native_silk_long_frames_preserve_packet_and_audible_clocks() {
     for rate in [8000u32, 12000, 16000, 24000, 48000] {
         for channels in [1u8, 2] {
-            for millis in [40usize, 60] {
+            for millis in [40usize, 60, 80, 100, 120] {
                 let frame = rate as usize * millis / 1000;
                 for frames in [frame - 1, frame, frame + 1, 2457] {
                     let config = OpusEncodeConfig {
@@ -142,35 +142,77 @@ fn native_stereo_fullband_hybrid_low_bitrates_preserve_lifecycle_and_clocks() {
 }
 
 #[test]
-fn long_frames_remain_invalid_outside_explicit_native_silk() {
-    for rate in [8000u32, 12000, 16000, 24000, 48000] {
-        for millis in [40usize, 60] {
-            for backend in [OpusEncodeBackend::Native, OpusEncodeBackend::Libopus] {
-                for mode in [
-                    OpusEncodeMode::Default,
-                    OpusEncodeMode::Auto,
-                    OpusEncodeMode::Celt,
-                    OpusEncodeMode::Hybrid,
-                ] {
-                    let mut sink = Vec::new();
-                    let result = OpusStreamEncoder::new(
-                        &mut sink,
-                        OpusEncodeConfig {
-                            backend,
-                            mode,
-                            sample_rate: rate,
-                            frame_size: rate as usize * millis / 1000,
-                            ..Default::default()
-                        },
-                    );
-                    assert!(
-                        result.is_err(),
-                        "rate={rate} ms={millis} backend={backend:?} mode={mode:?}"
-                    );
-                    drop(result);
-                    assert!(sink.is_empty(), "invalid configuration emitted headers");
-                }
+fn long_frames_follow_libopus_for_every_mode_and_backend() {
+    // libopus accepts every legal duration; CELT and hybrid packets above
+    // 20 ms carry several 20 ms frames.
+    for rate in [16_000u32, 48_000] {
+        for millis in [40usize, 60, 80, 100, 120] {
+            let mut modes = vec![
+                (OpusEncodeBackend::Native, OpusEncodeMode::Default),
+                (OpusEncodeBackend::Native, OpusEncodeMode::Auto),
+                (OpusEncodeBackend::Native, OpusEncodeMode::Celt),
+                (OpusEncodeBackend::Native, OpusEncodeMode::Silk),
+            ];
+            if rate == 48_000 {
+                modes.push((OpusEncodeBackend::Native, OpusEncodeMode::Hybrid));
             }
+            #[cfg(feature = "opus")]
+            modes.push((OpusEncodeBackend::Libopus, OpusEncodeMode::Default));
+            for (backend, mode) in modes {
+                let frame = rate as usize * millis / 1000;
+                let frames = 2457;
+                let config = OpusEncodeConfig {
+                    backend,
+                    mode,
+                    sample_rate: rate,
+                    channels: 2,
+                    bitrate: 64_000,
+                    frame_size: frame,
+                };
+                let mut encoder = OpusStreamEncoder::new(Vec::new(), config)
+                    .unwrap_or_else(|error| panic!("{config:?}: {error}"));
+                let pcm: Vec<_> = (0..frames * 2)
+                    .map(|index| (index as f32 * 0.013).sin() * 0.1)
+                    .collect();
+                for chunk in pcm.chunks(26) {
+                    encoder.write(chunk).unwrap();
+                }
+                let bytes = encoder.finish().unwrap().unwrap();
+                let expected = frames as u64 * u64::from(48000 / rate);
+                let mut reader = OggOpusReader::new(Cursor::new(bytes)).unwrap();
+                assert_eq!(reader.total_samples().unwrap(), expected, "{config:?}");
+                let mut audible = 0u64;
+                while let Some(packet) = reader.next_packet().unwrap() {
+                    assert_eq!(
+                        packet_duration(&packet.data).unwrap(),
+                        (millis * 48) as u32,
+                        "{config:?}"
+                    );
+                    audible += u64::from(packet.audible_samples());
+                }
+                assert_eq!(audible, expected, "{config:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn illegal_frame_durations_remain_invalid_before_headers() {
+    for rate in [8000u32, 48000] {
+        for frame_size in [1, rate as usize * 3 / 100, rate as usize / 8] {
+            let mut sink = Vec::new();
+            let result = OpusStreamEncoder::new(
+                &mut sink,
+                OpusEncodeConfig {
+                    backend: OpusEncodeBackend::Native,
+                    sample_rate: rate,
+                    frame_size,
+                    ..Default::default()
+                },
+            );
+            assert!(result.is_err(), "rate={rate} frame_size={frame_size}");
+            drop(result);
+            assert!(sink.is_empty(), "invalid configuration emitted headers");
         }
     }
 }
