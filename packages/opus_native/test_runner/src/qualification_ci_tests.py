@@ -8,6 +8,22 @@ from unittest.mock import Mock, patch
 import wave
 
 import qualification_ci as ci
+import qualification_inputs as ci_inputs
+
+
+def hybrid_cell_output(cell, overrides=None):
+    """The public hybrid test's per-region audit lines, as the Rust test prints them."""
+    if ci.hybrid_negative_control(cell):
+        return f"public negative-control cell=[{cell.replace(':', ', ')}] explicit-SWB rejection PASS\n"
+    lines = []
+    for region in ci_inputs.HYBRID_REGIONS:
+        metric, native, reference = (overrides or {}).get(region, ("snr_db", 12.5, 13.25))
+        gate = ci_inputs.hybrid_region_gate(metric, native, reference)
+        lines.append(
+            f"public hybrid C-RELATIVE cell=[{cell.replace(':', ', ')}] region={region} metric={metric} "
+            f"native={native} reference={reference} reference_absolute={str(gate['reference_absolute']).lower()} "
+            f"basis={gate['basis']} pass={str(gate['passed']).lower()}\n")
+    return "".join(lines)
 
 
 def compiled_listing():
@@ -119,6 +135,9 @@ class SelectionTests(unittest.TestCase):
                                     row["floor_cases"] = ci.floor_cases(shard)
                                 if shard in ci.HYBRID_SHARDS:
                                     row["hybrid_cells"] = ci.hybrid_cells(shard)
+                                    row["hybrid_region_gates"] = {
+                                        cell: ci.require_hybrid_regions(hybrid_cell_output(cell), cell)
+                                        for cell in row["hybrid_cells"]}
                                 if shard in ci.LAYOUT_SHARDS:
                                     row["layout_cell"] = ci.layout_cell(shard)
                                 if shard in ci.PUBLIC_SHARDS:
@@ -136,6 +155,20 @@ class SelectionTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "public 192-case shard coverage"):
                 ci.compare(argparse.Namespace(root=root))
             public_report.write_text(public_original)
+            hybrid_report = root / "linux-x64-release-quality-hybrid-3/ci.json"
+            hybrid_original = hybrid_report.read_text()
+            forged_hybrid = json.loads(hybrid_original)
+            first = next(cell for cell in forged_hybrid["hybrid_cells"]
+                         if not ci.hybrid_negative_control(cell))
+            forged_hybrid["hybrid_region_gates"][first][0]["native"] = 1.0
+            ci.write_json(hybrid_report, forged_hybrid)
+            with self.assertRaisesRegex(RuntimeError, "verdict does not recompute"):
+                ci.compare(argparse.Namespace(root=root))
+            del forged_hybrid["hybrid_region_gates"]
+            ci.write_json(hybrid_report, forged_hybrid)
+            with self.assertRaisesRegex(RuntimeError, "region gate evidence missing"):
+                ci.compare(argparse.Namespace(root=root))
+            hybrid_report.write_text(hybrid_original)
             report = root / "windows-x64-release-quality-live-7/ci.json"
             original = report.read_text()
             report.unlink()
@@ -293,16 +326,73 @@ class SelectionTests(unittest.TestCase):
         self.assertLessEqual(len(ci.HYBRID_SHARDS)*len(ci.PLATFORMS),256)
         with tempfile.TemporaryDirectory() as directory:
             execution=Mock(output=Path(directory))
-            named_pass(execution)
-            execution.run.return_value=('test result: ok. 1 passed; 0 failed; 0 ignored;\n'
-                                        'public coverage executed=1 failed=0 filtered=true\n')
-            ci.live_acceptance(execution,'release',{'MOOSICBOX_OPUS_PUBLIC_CELL':'wrong'},'hybrid-0')
+            def run(argv, **kwargs):
+                if "--list" in argv:
+                    return compiled_listing()
+                name = argv[argv.index("--") - 1]
+                cell = kwargs['env'].get('MOOSICBOX_OPUS_PUBLIC_CELL')
+                return (f"test {name} ... ok\n" + execution.proof
+                        + (hybrid_cell_output(cell) if cell else ''))
+            execution.run.side_effect = run
+            execution.proof=('test result: ok. 1 passed; 0 failed; 0 ignored;\n'
+                             'public coverage executed=1 failed=0 filtered=true\n')
+            gates = ci.live_acceptance(execution,'release',{'MOOSICBOX_OPUS_PUBLIC_CELL':'wrong'},'hybrid-0')
             self.assertEqual(len(executed(execution)),36)
             observed=[call.kwargs['env']['MOOSICBOX_OPUS_PUBLIC_CELL'] for call in executed(execution)]
             self.assertEqual(observed,ci.hybrid_cells('hybrid-0'))
-            execution.run.return_value='test result: ok. 1 passed; 0 failed; 0 ignored;'
+            self.assertEqual(sorted(gates), sorted(ci.hybrid_cells('hybrid-0')))
+            ci.verify_hybrid_gates(gates, ci.hybrid_cells('hybrid-0'))
+            execution.proof='test result: ok. 1 passed; 0 failed; 0 ignored;'
             with self.assertRaisesRegex(RuntimeError,'exactly one successful'):
                 ci.live_acceptance(execution,'release',{},'hybrid-0')
+
+    def test_public_hybrid_region_gate_is_c_relative_only_where_c_misses(self):
+        from qualification_inputs import hybrid_region_gate
+        self.assertEqual(hybrid_region_gate("snr_db", 3.5, -1.0)["basis"], "absolute")
+        self.assertEqual(hybrid_region_gate("rms_lsb", 1.0, 9.0)["basis"], "absolute")
+        # Pinned C meets the absolute bar: it applies unchanged.
+        self.assertFalse(hybrid_region_gate("snr_db", 2.9, 3.1)["passed"])
+        self.assertFalse(hybrid_region_gate("rms_lsb", 1.5, 0.5)["passed"])
+        # Pinned C misses it: native passes when not worse than C.
+        self.assertEqual(hybrid_region_gate("snr_db", 1.0, 1.0)["basis"], "not_worse_than_pinned_c")
+        self.assertEqual(hybrid_region_gate("rms_lsb", 2.0, 13.9)["basis"], "not_worse_than_pinned_c")
+        self.assertFalse(hybrid_region_gate("snr_db", -3.6, -3.3)["passed"])
+        self.assertFalse(hybrid_region_gate("rms_lsb", 3.0, 2.5)["passed"])
+        self.assertTrue(hybrid_region_gate("snr_db", float("inf"), float("inf"))["passed"])
+        self.assertFalse(hybrid_region_gate("snr_db", -12.0, float("inf"))["passed"])
+        self.assertFalse(hybrid_region_gate("snr_db", float("nan"), -1.0)["passed"])
+        with self.assertRaises(ValueError):
+            hybrid_region_gate("snr", 1.0, 1.0)
+
+    def test_public_hybrid_regions_are_audited_from_output(self):
+        cell = "48000:2:10:64000:1:0:0:2"
+        output = hybrid_cell_output(cell, {"12..14": ("rms_lsb", 1.91, 12.78), "16..18": ("snr_db", -3.5, -6.9)})
+        gates = ci.require_hybrid_regions(output, cell)
+        self.assertEqual([g["region"] for g in gates], list(ci_inputs.HYBRID_REGIONS))
+        self.assertEqual(gates[4]["basis"], "not_worse_than_pinned_c")
+        for broken, message in (
+            (output.replace("region=4..6", "region=6..12"), "exactly once"),
+            ("\n".join(output.splitlines()[:-1]), "exactly once"),
+            (output.replace("basis=not_worse_than_pinned_c", "basis=absolute", 1), "does not recompute"),
+            (output.replace(cell.replace(":", ", "), "24000, 2, 10, 64000, 1, 0, 0, 2", 1), "another cell"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, message):
+                ci.require_hybrid_regions(broken, cell)
+        # Measured at 088421f11: native -3.52 dB where pinned C reaches 11.51 dB.
+        with self.assertRaisesRegex(RuntimeError, "gate failed"):
+            ci.require_hybrid_regions(hybrid_cell_output(cell, {"16..18": ("snr_db", -3.52, 11.51)}), cell)
+        negative = "24000:1:10:32000:0:0:0:3"
+        with self.assertRaisesRegex(RuntimeError, "negative control"):
+            ci.require_hybrid_regions("", negative)
+        self.assertEqual(ci.require_hybrid_regions("public negative-control cell=[] explicit-SWB rejection PASS\n", negative), [])
+        gates = {cell: ci.require_hybrid_regions(output, cell)}
+        ci.verify_hybrid_gates(gates, [cell])
+        forged = {cell: [dict(row) for row in gates[cell]]}
+        forged[cell][5]["native"] = -9.0
+        with self.assertRaisesRegex(RuntimeError, "does not recompute"):
+            ci.verify_hybrid_gates(forged, [cell])
+        with self.assertRaisesRegex(RuntimeError, "missing or changed"):
+            ci.verify_hybrid_gates({}, [cell])
 
     def test_current_ignored_inventory_is_explicitly_classified(self):
         required = ci.acceptance_inventory()

@@ -1084,6 +1084,161 @@ mod tests {
         (sample * 32768.0).round().clamp(-32768.0, 32767.0) / 32768.0
     }
 
+    /// Per-region verdict of the public hybrid matrix. Silent regions compare
+    /// RMS error in LSB against 1 LSB; other regions compare SNR in dB against
+    /// 3 dB. Where pinned C meets that absolute bar it applies unchanged; only
+    /// where C also misses it does native pass by being not worse than C.
+    #[derive(Debug, PartialEq, Eq)]
+    struct RegionVerdict {
+        reference_absolute: bool,
+        basis: &'static str,
+        pass: bool,
+    }
+
+    fn public_region_verdict(silent: bool, native: f64, reference: f64) -> RegionVerdict {
+        let absolute = |value: f64| {
+            if silent {
+                value <= 1.0
+            } else {
+                value.is_finite() && value > 3.0
+            }
+        };
+        let reference_absolute = absolute(reference);
+        let (basis, pass) = if absolute(native) {
+            ("absolute", true)
+        } else if reference_absolute || reference.is_nan() || native.is_nan() {
+            ("below_absolute", false)
+        } else if (silent && native <= reference) || (!silent && native >= reference) {
+            ("not_worse_than_pinned_c", true)
+        } else {
+            ("below_absolute_and_pinned_c", false)
+        };
+        RegionVerdict {
+            reference_absolute,
+            basis,
+            pass,
+        }
+    }
+
+    #[test]
+    fn public_region_verdict_keeps_absolute_bar_where_c_meets_it() {
+        let v = public_region_verdict;
+        assert_eq!(v(false, 3.5, -1.0).basis, "absolute");
+        assert_eq!(v(true, 1.0, 9.0).basis, "absolute");
+        // C meets the bar: native must too, however it compares with C.
+        assert!(!v(false, 2.9, 3.1).pass);
+        assert!(!v(true, 1.5, 0.5).pass);
+        // C misses the bar: native passes when it is not worse than C.
+        assert_eq!(v(false, 1.0, 1.0).basis, "not_worse_than_pinned_c");
+        assert_eq!(v(true, 2.0, 13.9).basis, "not_worse_than_pinned_c");
+        assert!(!v(false, -3.6, -3.3).pass);
+        assert!(!v(true, 3.0, 2.5).pass);
+        // An infinite (exact) C SNR is not a finite pass; only an equally
+        // exact native region matches it.
+        assert!(v(false, f64::INFINITY, f64::INFINITY).pass);
+        assert!(!v(false, -12.0, f64::INFINITY).pass);
+        assert!(!v(false, f64::NAN, -1.0).pass);
+        assert!(!v(false, 1.0, f64::NAN).pass);
+    }
+
+    /// Replay one public hybrid cell's per-frame requests through the pinned C
+    /// encoder: application audio, CBR, then per frame `FORCE_MODE` (1001 Hybrid,
+    /// 1002 CELT, -1000 Auto), `BITRATE` and `BANDWIDTH`, on the same int16 input.
+    /// Trailing silence covers libopus's lookahead (Fs/400 + Fs/250). Returns
+    /// the pinned C decoder's output aligned by that delay, as normalized PCM.
+    #[cfg(feature = "hybrid")]
+    fn reference_public_hybrid(
+        oracle: &std::ffi::OsStr,
+        [rate, count, frame_size]: [usize; 3],
+        bandwidth: Bandwidth,
+        schedule: &[(EncoderMode, u32)],
+        source: &[f32],
+    ) -> Vec<f32> {
+        use std::fmt::Write as _;
+        let delay = rate / 400 + rate / 250;
+        let band = if bandwidth == Bandwidth::SuperWideband {
+            1104
+        } else {
+            1105
+        };
+        let mut request = format!(
+            "{{\"op\":\"encoder\",\"rate\":{rate},\"channels\":{count},\"application\":2049}}\n\
+             {{\"op\":\"configure\",\"controls\":[[4006,0]]}}\n"
+        );
+        let frames = schedule.len() + delay.div_ceil(frame_size);
+        for frame in 0..frames {
+            if let Some(&(mode, bitrate)) = schedule.get(frame) {
+                let force = match mode {
+                    EncoderMode::Hybrid => 1001,
+                    EncoderMode::Celt => 1002,
+                    _ => -1000,
+                };
+                writeln!(
+                    request,
+                    "{{\"op\":\"configure\",\"controls\":[[11002,{force}],[4002,{bitrate}],[4008,{band}]]}}"
+                )
+                .unwrap();
+            }
+            let pcm: Vec<i16> = (0..frame_size * count)
+                .map(|i| {
+                    source.get(frame * frame_size * count + i).map_or(0, |&x| {
+                        (x * 32768.0).round().clamp(-32768.0, 32767.0) as i16
+                    })
+                })
+                .collect();
+            writeln!(
+                request,
+                "{{\"op\":\"encode\",\"frame_size\":{frame_size},\"pcm\":{pcm:?}}}"
+            )
+            .unwrap();
+        }
+        let encoded = run_reference_oracle(oracle, request);
+        let packets: Vec<Vec<u8>> = encoded
+            .lines()
+            .filter_map(|line| {
+                let begin = line.find("\"packet\":[")? + 10;
+                let end = line[begin..].find(']')? + begin;
+                Some(
+                    line[begin..end]
+                        .split(',')
+                        .filter(|v| !v.trim().is_empty())
+                        .map(|v| v.trim().parse().unwrap())
+                        .collect(),
+                )
+            })
+            .collect();
+        assert_eq!(packets.len(), frames, "pinned C encoder packet count");
+        let decoded = decode_candidate_rate(&packets, oracle, count, rate as u32);
+        assert_eq!(
+            decoded.len(),
+            frames * frame_size * count,
+            "pinned C duration"
+        );
+        decoded[delay * count..delay * count + source.len()].to_vec()
+    }
+
+    #[cfg(feature = "hybrid")]
+    fn run_reference_oracle(oracle: &std::ffi::OsStr, request: String) -> String {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(oracle)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let writer = std::thread::spawn(move || stdin.write_all(request.as_bytes()).unwrap());
+        let result = child.wait_with_output().unwrap();
+        writer.join().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    }
+
     #[test]
     #[cfg(feature = "hybrid")]
     fn public_sub_lsb_reference_has_zero_optimum() {
@@ -1287,6 +1442,8 @@ mod tests {
         let lookahead = encoder.lookahead();
         let mut packets = Vec::new();
         let mut source = Vec::new();
+        // The same per-frame requests, replayed through the pinned C encoder.
+        let mut reference_schedule = Vec::new();
         for frame in 0..32 {
             let requested_mode =
                 if scenario == 2 && !(4..12).contains(&frame) && !(16..24).contains(&frame) {
@@ -1348,6 +1505,7 @@ mod tests {
                     "frame={frame} explicit Hybrid silently routed elsewhere"
                 ));
             }
+            reference_schedule.push((requested_mode, requested_rate));
             source.extend(pcm);
             packets.push(packet);
         }
@@ -1401,6 +1559,15 @@ mod tests {
         let source: Vec<f32> = source.iter().map(|&x| public_pcm_reference(x)).collect();
         trace_public_entry(&packets, &decoded, &source, config, lookahead);
         let aligned = &decoded[lookahead * count..lookahead * count + source.len()];
+        // Approved C-relative region gate: a region where pinned libopus also
+        // misses the absolute bar passes when native is not worse than C there.
+        let reference = reference_public_hybrid(
+            oracle,
+            [rate, count, frame_size],
+            bandwidth,
+            &reference_schedule,
+            &source,
+        );
         let mut quality_failures: Vec<String> = Vec::new();
         for (begin, end) in [
             (0, 2),
@@ -1424,13 +1591,26 @@ mod tests {
                 .map(|(&a, &b)| f64::from(a - b).powi(2))
                 .sum();
             let snr = 10.0 * (signal / error).log10();
-            let pass = if signal <= 1e-12 {
-                (error / range.len() as f64).sqrt() <= 1.0 / 32768.0
+            let reference_error: f64 = source[range.clone()]
+                .iter()
+                .zip(&reference[range.clone()])
+                .map(|(&a, &b)| f64::from(a - b).powi(2))
+                .sum();
+            let silent = signal <= 1e-12;
+            let (metric, native_value, reference_value) = if silent {
+                let rms = |e: f64| (e / range.len() as f64).sqrt() * 32768.0;
+                ("rms_lsb", rms(error), rms(reference_error))
             } else {
-                snr.is_finite() && snr > 3.0
+                ("snr_db", snr, 10.0 * (signal / reference_error).log10())
             };
+            let verdict = public_region_verdict(silent, native_value, reference_value);
+            let pass = verdict.pass;
             eprintln!(
                 "public quality cell={cell:?} region={begin}..{end} signal={signal} error={error} SNR={snr} pass={pass}"
+            );
+            eprintln!(
+                "public hybrid C-RELATIVE cell={cell:?} region={begin}..{end} metric={metric} native={native_value:?} reference={reference_value:?} reference_absolute={} basis={} pass={pass}",
+                verdict.reference_absolute, verdict.basis
             );
             if !pass {
                 quality_failures.push(format!(

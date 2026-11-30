@@ -486,6 +486,66 @@ def require_c_relative_silk(output):
     return gates
 
 
+HYBRID_REGION_LINE = re.compile(
+    r"^public hybrid C-RELATIVE cell=\[([0-9, ]+)\] region=(\d+\.\.\d+) metric=(snr_db|rms_lsb) "
+    r"native=(\S+) reference=(\S+) reference_absolute=(true|false) basis=(\S+) pass=(true|false)$",
+    re.MULTILINE)
+
+
+def hybrid_negative_control(cell):
+    """Cold explicit-Hybrid SWB cells only prove the constructor rejection."""
+    _, _, _, _, mode, scenario, bandwidth, _ = cell.split(":")
+    return (mode, scenario, bandwidth) == ("0", "0", "0")
+
+
+def require_hybrid_regions(output, cell):
+    """Audit one public hybrid cell's per-region gate from retained test output.
+
+    Every region is printed exactly once with the native and pinned C numbers,
+    its basis and verdict; the verdict is recomputed here and must pass. The
+    negative-control cells print no regions and must prove the rejection.
+    """
+    from qualification_inputs import HYBRID_REGIONS, hybrid_region_gate
+
+    records = [row for row in HYBRID_REGION_LINE.findall(output)
+               if ":".join(row[0].replace(" ", "").split(",")) == cell]
+    if len(records) != len(HYBRID_REGION_LINE.findall(output)):
+        raise RuntimeError(f"hybrid region records for another cell: {cell}")
+    if hybrid_negative_control(cell):
+        if records or "explicit-SWB rejection PASS" not in output:
+            raise RuntimeError(f"hybrid negative control not proved: {cell}")
+        return []
+    if [row[1] for row in records] != list(HYBRID_REGIONS):
+        raise RuntimeError(f"hybrid regions not recorded exactly once each: {cell}")
+    gates = []
+    for _, region, metric, native, reference, reference_absolute, basis, passed in records:
+        gate = hybrid_region_gate(metric, float(native), float(reference))
+        if (gate["basis"] != basis or str(gate["passed"]).lower() != passed
+                or str(gate["reference_absolute"]).lower() != reference_absolute):
+            raise RuntimeError(f"hybrid region verdict does not recompute: {cell} {region}")
+        if not gate["passed"]:
+            raise RuntimeError(f"hybrid region gate failed: {cell} {region} {gate}")
+        gates.append(dict(region=region, **gate))
+    return gates
+
+
+def verify_hybrid_gates(recorded, cells):
+    """Recompute every retained hybrid region verdict for a shard's exact cells."""
+    from qualification_inputs import HYBRID_REGIONS, hybrid_region_gate
+
+    if not isinstance(recorded, dict) or sorted(recorded) != sorted(cells):
+        raise RuntimeError("public hybrid region gate evidence missing or changed")
+    for cell in cells:
+        rows = recorded[cell]
+        expected = [] if hybrid_negative_control(cell) else list(HYBRID_REGIONS)
+        if [row.get("region") for row in rows] != expected:
+            raise RuntimeError(f"public hybrid region coverage changed: {cell}")
+        for row in rows:
+            gate = hybrid_region_gate(row["metric"], row["native"], row["reference"])
+            if any(row.get(key) != value for key, value in gate.items()) or not gate["passed"]:
+                raise RuntimeError(f"public hybrid region verdict does not recompute: {cell}")
+
+
 def require_floor_pass(output, name, case):
     prefix = "public speech" if name == SPEECH_TEST else "public extended"
     lines = [line for line in output.splitlines() if line.startswith(prefix + " SILK ")]
@@ -632,6 +692,7 @@ def live_acceptance(execution, profile, env, shard=None):
                 key = "MOOSICBOX_OPUS_PUBLIC_CELL" if name == HYBRID_TEST else "MOOSICBOX_OPUS_SILK_CASE"
                 clean_env[key] = case
             invocations.append((kind, target, name, case, clean_env))
+    hybrid_gates = {}
     for kind, target, name, case, selected_env in invocations:
         args = [
             "cargo",
@@ -668,6 +729,7 @@ def live_acceptance(execution, profile, env, shard=None):
         if name == HYBRID_TEST and shard in HYBRID_SHARDS:
             if "public coverage executed=1 failed=0 filtered=true" not in output:
                 raise RuntimeError("hybrid cell did not prove exactly one successful execution")
+            hybrid_gates[case] = require_hybrid_regions(output, case)
         if name == LAYOUT_TEST and shard in LAYOUT_SHARDS:
             # Rust harness diagnostics are normally captured on success. Request
             # --show-output below so the cell's explicit proof count is retained.
@@ -675,6 +737,7 @@ def live_acceptance(execution, profile, env, shard=None):
                 raise RuntimeError(
                     "layout shard did not prove exactly one filtered cell"
                 )
+    return hybrid_gates
 
 
 def media_environment(directory, destination, base_env, reference):
@@ -919,12 +982,13 @@ def run(args):
             live_env = media_environment(
                 output / "media", output, execution.env, reference
             )
-            live_acceptance(execution, args.profile, live_env, args.quality_shard)
+            hybrid_gates = live_acceptance(execution, args.profile, live_env, args.quality_shard)
             report["required_tests"] = selected_live_tests(args.quality_shard)
             if args.quality_shard in FLOOR_SHARDS:
                 report["floor_cases"] = floor_cases(args.quality_shard)
             if args.quality_shard in HYBRID_SHARDS:
                 report["hybrid_cells"] = hybrid_cells(args.quality_shard)
+                report["hybrid_region_gates"] = hybrid_gates
             if args.quality_shard in LAYOUT_SHARDS:
                 report["layout_cell"] = layout_cell(args.quality_shard)
             if args.quality_shard in PUBLIC_SHARDS:
@@ -1020,6 +1084,7 @@ def compare(args):
             if report["quality_shard"] in HYBRID_SHARDS:
                 if report.get("hybrid_cells") != hybrid_cells(report["quality_shard"]):
                     raise RuntimeError("public hybrid 1728-cell coverage changed")
+                verify_hybrid_gates(report.get("hybrid_region_gates"), report["hybrid_cells"])
             if report["quality_shard"] in LAYOUT_SHARDS:
                 if report.get("layout_cell") != layout_cell(report["quality_shard"]):
                     raise RuntimeError("required 40-cell layout coverage changed")

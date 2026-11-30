@@ -120,6 +120,41 @@ def c_relative_gate(native_snr_db, reference_snr_db, threshold=ABSOLUTE_SNR_DB):
                 passed=all(row["passed"] for row in channels))
 
 
+HYBRID_REGIONS = ("0..2", "2..4", "4..6", "6..12", "12..14", "16..18", "18..24", "24..26", "26..32")
+HYBRID_REGION_POLICY = (
+    "per public hybrid region: native SNR > 3 dB (digitally silent regions: RMS "
+    "error <= 1 LSB); where the pinned C encoder, on the same input and per-frame "
+    "requests decoded by pinned C at its declared delay, misses that bar, native "
+    "passes when it is not worse than C (SNR >= C, or RMS error <= C)"
+)
+
+
+def hybrid_region_gate(metric, native, reference):
+    """Recompute one public hybrid region verdict from its two printed numbers.
+
+    Mirrors the Rust public_region_verdict exactly: the absolute bar applies
+    unchanged wherever pinned C meets it; NaN never passes.
+    """
+    if metric not in ("snr_db", "rms_lsb"):
+        raise ValueError(f"unknown hybrid region metric: {metric}")
+    silent = metric == "rms_lsb"
+
+    def absolute(value):
+        return value <= 1.0 if silent else (math.isfinite(value) and value > ABSOLUTE_SNR_DB)
+
+    reference_absolute = absolute(reference)
+    if absolute(native):
+        basis, passed = "absolute", True
+    elif reference_absolute or math.isnan(reference) or math.isnan(native):
+        basis, passed = "below_absolute", False
+    elif (native <= reference) if silent else (native >= reference):
+        basis, passed = "not_worse_than_pinned_c", True
+    else:
+        basis, passed = "below_absolute_and_pinned_c", False
+    return dict(metric=metric, native=native, reference=reference,
+                reference_absolute=reference_absolute, basis=basis, passed=passed)
+
+
 def quality_status(snr_db, maximum_parity_error, gate=None):
     if not math.isfinite(snr_db) or not math.isfinite(maximum_parity_error):
         return "nonfinite_quality_metric"
