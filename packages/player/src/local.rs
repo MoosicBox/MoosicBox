@@ -74,9 +74,11 @@ pub struct LocalPlayer {
     playback_type: PlaybackType,
     decode_options: crate::DecodeOptions,
     source: PlayerSource,
-    /// The audio output this player plays to
+    /// The audio output this player plays to (the primary, with several)
     pub output: Option<Arc<Mutex<AudioOutputFactory>>>,
-    sinks: Option<SinkFactory>,
+    /// Every audio output of the zone, the primary first
+    outputs: Vec<AudioOutputFactory>,
+    sinks: Vec<SinkFactory>,
     /// Current playback session state
     pub playback: Arc<RwLock<Option<Playback>>>,
     /// Playback handler for this player
@@ -277,7 +279,8 @@ impl LocalPlayer {
             },
             source,
             output: None,
-            sinks: None,
+            outputs: vec![],
+            sinks: vec![],
             playback: Arc::new(RwLock::new(None)),
             playback_handler: Arc::new(RwLock::new(None)),
             shared: Arc::new(Shared {
@@ -299,15 +302,32 @@ impl LocalPlayer {
 
     /// Plays to `output` (resolved to its device when playback starts).
     #[must_use]
-    pub fn with_output(mut self, output: AudioOutputFactory) -> Self {
-        self.output.replace(Arc::new(Mutex::new(output)));
+    pub fn with_output(self, output: AudioOutputFactory) -> Self {
+        self.with_outputs(vec![output])
+    }
+
+    /// Plays to every output of an audio zone at once; the first is the primary, whose
+    /// clock the progress follows.
+    #[must_use]
+    pub fn with_outputs(mut self, outputs: Vec<AudioOutputFactory>) -> Self {
+        self.output = outputs
+            .first()
+            .cloned()
+            .map(|output| Arc::new(Mutex::new(output)));
+        self.outputs = outputs;
         self
     }
 
     /// Plays to sinks from `sinks` (a device, or a simulated one) instead of `output`.
     #[must_use]
-    pub fn with_sink_factory(mut self, sinks: SinkFactory) -> Self {
-        self.sinks = Some(sinks);
+    pub fn with_sink_factory(self, sinks: SinkFactory) -> Self {
+        self.with_sink_factories(vec![sinks])
+    }
+
+    /// Plays to a sink from each of `sinks` at once (a zone); the first is the primary.
+    #[must_use]
+    pub fn with_sink_factories(mut self, sinks: Vec<SinkFactory>) -> Self {
+        self.sinks = sinks;
         self
     }
 
@@ -347,20 +367,33 @@ impl LocalPlayer {
         }
     }
 
-    fn sink_factory(&self) -> Result<SinkFactory, PlayerError> {
-        if let Some(sinks) = &self.sinks {
-            return Ok(Arc::clone(sinks));
+    fn sink_factories(&self) -> Result<Vec<SinkFactory>, PlayerError> {
+        if !self.sinks.is_empty() {
+            return Ok(self.sinks.clone());
         }
         #[cfg(feature = "cpal")]
         {
-            let id = self.output.as_ref().map(|output| lock(output).id.clone());
-            let device = moosicbox_audio_output::device::scan_devices()
-                .into_iter()
-                .find(|device| Some(&device.info.id) == id.as_ref())
-                .or_else(moosicbox_audio_output::device::default_device)
-                .ok_or(PlayerError::NoAudioOutputs)?;
-            log::debug!("LocalPlayer {}: playing to {}", self.id, device.info.name);
-            Ok(Arc::new(move || device.open()))
+            let devices = moosicbox_audio_output::device::scan_devices();
+            let mut factories: Vec<SinkFactory> = vec![];
+            for output in &self.outputs {
+                let Some(device) = devices.iter().find(|device| device.info.id == output.id) else {
+                    log::warn!(
+                        "LocalPlayer {}: no device for output {}",
+                        self.id,
+                        output.id
+                    );
+                    continue;
+                };
+                log::debug!("LocalPlayer {}: playing to {}", self.id, device.info.name);
+                let device = device.clone();
+                factories.push(Arc::new(move || device.open()));
+            }
+            if factories.is_empty() {
+                let device = moosicbox_audio_output::device::default_device()
+                    .ok_or(PlayerError::NoAudioOutputs)?;
+                factories.push(Arc::new(move || device.open()));
+            }
+            Ok(factories)
         }
         #[cfg(not(feature = "cpal"))]
         Err(PlayerError::NoAudioOutputs)
@@ -373,7 +406,7 @@ impl LocalPlayer {
             return Ok(Arc::clone(session));
         }
         let session =
-            Arc::new(PlaybackSession::start(&self.sink_factory()?).map_err(playback_error)?);
+            Arc::new(PlaybackSession::start_zone(&self.sink_factories()?).map_err(playback_error)?);
         session.set_volume(self.volume());
         session.set_crossfade(*lock(&self.shared.crossfade));
         self.listen(&session);

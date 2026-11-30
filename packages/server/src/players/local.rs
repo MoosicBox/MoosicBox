@@ -135,16 +135,21 @@ fn handle_server_playback_update(
                 } else {
                     let outputs = moosicbox_audio_output::output_factories().await;
 
-                    // TODO: handle more than one output
-                    let output = audio_zone
+                    // Every output of the zone plays at once; the first is the primary.
+                    let zone_outputs: Vec<_> = audio_zone
                         .players
                         .into_iter()
-                        .find_map(|x| outputs.iter().find(|output| output.id == x.audio_output_id))
-                        .cloned();
+                        .filter_map(|x| {
+                            outputs
+                                .iter()
+                                .find(|output| output.id == x.audio_output_id)
+                                .cloned()
+                        })
+                        .collect();
 
-                    let Some(output) = output else {
+                    if zone_outputs.is_empty() {
                         moosicbox_assert::die_or_panic!("No output available");
-                    };
+                    }
 
                     let mut players = SERVER_PLAYERS.write().await;
 
@@ -159,7 +164,7 @@ fn handle_server_playback_update(
                             moosicbox_assert::die_or_panic!("Failed to create new player: {e:?}")
                         }
                     }
-                    .with_output(output);
+                    .with_outputs(zone_outputs);
 
                     let playback = local_player.playback.clone();
                     let output = local_player.output.clone();

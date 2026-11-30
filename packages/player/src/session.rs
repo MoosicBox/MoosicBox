@@ -43,7 +43,10 @@ const FEED_FRAMES: u64 = 2 * 48_000;
 pub struct PlaybackSession {
     handle: PipelineHandle,
     sequencer: SequencerHandle,
-    clock: SinkClock,
+    /// One per output; the first is the primary (the zone's progress follows it).
+    clocks: Vec<SinkClock>,
+    /// Per output volume trims, and the session volume they multiply.
+    levels: std::sync::Mutex<(Vec<f64>, f64)>,
 }
 
 impl std::fmt::Debug for PlaybackSession {
@@ -62,28 +65,71 @@ impl PlaybackSession {
     /// * If the sink cannot be made, has no clock (it is not a device), or the pipeline
     ///   cannot start
     pub fn start(sinks: &SinkFactory) -> Result<Self, PipelineError> {
-        let sink = sinks()?;
-        let clock = sink.clock().ok_or_else(|| {
-            PipelineError::new(
+        Self::start_zone(std::slice::from_ref(sinks))
+    }
+
+    /// Starts a session for an audio zone playing to every output in `outputs` at once
+    /// (each converted for its own device and with its own volume trim). The first output
+    /// is the primary: progress follows its clock. A device that fails is detached and the
+    /// others keep playing.
+    ///
+    /// # Errors
+    ///
+    /// * If `outputs` is empty, a sink cannot be made or is not a device, or the pipeline
+    ///   cannot start
+    pub fn start_zone(outputs: &[SinkFactory]) -> Result<Self, PipelineError> {
+        let mut sinks = outputs
+            .iter()
+            .map(|make| make())
+            .collect::<Result<Vec<_>, _>>()?;
+        if sinks.is_empty() {
+            return Err(PipelineError::new(
                 ErrorKind::Unsupported,
-                "a playback session needs a device sink",
-            )
-        })?;
+                "a playback session needs an output",
+            ));
+        }
+        let clocks = sinks
+            .iter()
+            .map(|sink| {
+                sink.clock().ok_or_else(|| {
+                    PipelineError::new(
+                        ErrorKind::Unsupported,
+                        "a playback session needs device sinks",
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let (sequencer, control) = Sequencer::new(StreamSpec::new(
             48_000,
             ChannelLayout::Stereo,
             SampleFormat::F32,
         ));
-        let handle = PipelineBuilder::new(sequencer)
-            .with_options(PipelineOptions {
-                linger: true,
-                ..PipelineOptions::default()
-            })
-            .start_boxed(sink)?;
+        let mut builder = PipelineBuilder::new(sequencer).with_options(PipelineOptions {
+            linger: true,
+            ..PipelineOptions::default()
+        });
+        let handle = if sinks.len() == 1 {
+            builder.start_boxed(sinks.remove(0))?
+        } else {
+            let branches = sinks
+                .into_iter()
+                .map(|sink| {
+                    let branch = builder.branch(moosicbox_audio_pipeline::BranchOptions {
+                        capacity: 48_000,
+                        policy: moosicbox_audio_pipeline::BranchPolicy::Block,
+                        detach_on_failure: true,
+                    });
+                    (branch, sink)
+                })
+                .collect();
+            builder.start_branches(branches)?
+        };
+        let trims = vec![1.0; clocks.len()];
         Ok(Self {
             handle,
             sequencer: control,
-            clock,
+            clocks,
+            levels: std::sync::Mutex::new((trims, 1.0)),
         })
     }
 
@@ -126,7 +172,7 @@ impl PlaybackSession {
     /// Whether the session is paused.
     #[must_use]
     pub fn is_paused(&self) -> bool {
-        self.clock.is_paused()
+        self.clocks[0].is_paused()
     }
 
     /// Overlaps consecutive tracks by `duration` (zero for gapless), from the next track
@@ -135,10 +181,38 @@ impl PlaybackSession {
         self.sequencer.set_crossfade(duration);
     }
 
-    /// Sets the volume (1.0 = unchanged), heard within one device callback.
+    /// Sets the volume (1.0 = unchanged), heard within one device callback on every
+    /// output.
+    // Applied under the lock, so concurrent volume and trim changes apply in order.
+    #[allow(clippy::significant_drop_tightening)]
     pub fn set_volume(&self, volume: f64) {
-        #[allow(clippy::cast_possible_truncation)]
-        self.clock.set_volume(volume as f32);
+        let mut levels = self
+            .levels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        levels.1 = volume;
+        self.apply(&levels);
+    }
+
+    /// Sets output `index`'s volume trim (1.0 = unchanged), on top of the session volume.
+    // Applied under the lock, so concurrent volume and trim changes apply in order.
+    #[allow(clippy::significant_drop_tightening)]
+    pub fn set_trim(&self, index: usize, trim: f64) {
+        let mut levels = self
+            .levels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(slot) = levels.0.get_mut(index) {
+            *slot = trim;
+        }
+        self.apply(&levels);
+    }
+
+    fn apply(&self, (trims, volume): &(Vec<f64>, f64)) {
+        for (clock, trim) in self.clocks.iter().zip(trims) {
+            #[allow(clippy::cast_possible_truncation)]
+            clock.set_volume((volume * trim) as f32);
+        }
     }
 
     /// Stops playback: silence at once, nothing queued.
@@ -157,10 +231,16 @@ impl PlaybackSession {
         self.handle.events()
     }
 
-    /// The device's clock (what it played).
+    /// The primary output's clock (what it played).
     #[must_use]
-    pub const fn clock(&self) -> &SinkClock {
-        &self.clock
+    pub fn clock(&self) -> &SinkClock {
+        &self.clocks[0]
+    }
+
+    /// Every output's clock, the primary first.
+    #[must_use]
+    pub fn clocks(&self) -> &[SinkClock] {
+        &self.clocks
     }
 
     /// The session's pipeline.
