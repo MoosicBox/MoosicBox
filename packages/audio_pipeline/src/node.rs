@@ -236,6 +236,12 @@ pub trait Sink: Send + 'static {
     ///
     /// * If consuming fails
     fn consume(&mut self, item: Item) -> Result<()>;
+
+    /// The playback clock of a device sink (or its simulation): the pipeline pauses,
+    /// flushes, and closes the device through it, and reads what it played.
+    fn clock(&self) -> Option<crate::rt::SinkClock> {
+        None
+    }
 }
 
 /// Convenience for PCM-only nodes: the stream spec of a PCM format.

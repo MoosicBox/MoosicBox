@@ -117,3 +117,45 @@ fn steady_state_conversion_allocates_nothing() {
     let allocations = allocations() - before;
     assert_eq!(allocations, 0, "allocations in 1000 converted blocks");
 }
+
+/// The device callback allocates nothing (K15): playing, running dry, flushing for a seek,
+/// pausing, and resuming, with positions published throughout.
+#[test]
+fn the_device_callback_allocates_nothing() {
+    use moosicbox_audio_pipeline::{
+        Mark, SinkClock,
+        models::{Epoch, MediaPos, TrackTag},
+        rt_ring,
+    };
+
+    let clock = SinkClock::new();
+    let (mut producer, mut consumer) = rt_ring(4_800, 2, 48_000, clock.clone());
+    let samples = vec![0.5f32; 960];
+    let mut out = vec![0.0f32; 960];
+    let mark = |epoch: u64, frames: u64| Mark {
+        epoch: Epoch(epoch),
+        track: TrackTag(1),
+        pts: MediaPos::new(frames, std::num::NonZeroU32::new(44_100).unwrap()),
+    };
+    producer.push(&samples, mark(0, 0));
+    consumer.fill(&mut out);
+
+    let before = allocations();
+    for round in 0..1_000u64 {
+        producer.push(&samples, mark(round / 100, round * 441));
+        match round % 100 {
+            10 => clock.flush(Epoch(round / 100 + 1)),
+            20 => clock.pause(),
+            40 => clock.resume(),
+            _ => {}
+        }
+        consumer.fill(&mut out);
+        if round % 7 == 0 {
+            // Run dry: an underrun.
+            consumer.fill(&mut out);
+        }
+        let _ = clock.stats();
+    }
+    assert_eq!(allocations() - before, 0, "the device callback allocated");
+    assert!(clock.stats().underruns > 0);
+}

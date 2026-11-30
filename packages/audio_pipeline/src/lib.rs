@@ -53,6 +53,7 @@ pub mod pipeline;
 pub mod queue;
 pub mod reader;
 pub mod registry;
+pub mod rt;
 pub mod segment;
 pub mod stats;
 pub mod sync;
@@ -76,6 +77,7 @@ pub use pipeline::{
     PipelineOptions,
 };
 pub use reader::{BlockingByteReader, UpstreamSeek};
+pub use rt::{Mark, RtConsumer, RtProducer, SinkClock, rt_ring};
 pub use segment::{Chain, EditOptions, Emitter, InlineTap, RunSummary, Segment, TapView};
 pub use stats::NodeStatsCell;
 pub use tap::{Tap, TapItem, TapOptions, TapPoint, TapPolicy};

@@ -44,6 +44,7 @@ use crate::{
     queue::{BoundedQueue, unit_for},
     reader::{BlockingByteReader, UpstreamSeek},
     registry::{NodeEntry, NodeRegistry},
+    rt::SinkClock,
     segment::{
         Edge, EditOptions, InlineTap, ProcessorSlot, RunSummary, Segment, SinkNode, SinkSlot,
         SourceNode, SourceSlot, TapView, TeeOutput, check_ports, edge_description, miswired,
@@ -66,6 +67,9 @@ pub struct PipelineOptions {
     /// Start paused: upstream fills its queues (pre-buffering) until
     /// [`PipelineHandle::resume`].
     pub start_paused: bool,
+    /// How often a device sink's clock is read into `Progress`, `TrackStarted`,
+    /// `TrackEnded`, and `Underrun` events.
+    pub clock_interval: Duration,
 }
 
 impl Default for PipelineOptions {
@@ -75,6 +79,7 @@ impl Default for PipelineOptions {
             event_capacity: DEFAULT_EVENT_CAPACITY,
             async_budget: 32,
             start_paused: false,
+            clock_interval: Duration::from_millis(100),
         }
     }
 }
@@ -416,6 +421,8 @@ impl PipelineBuilder {
 
         // Sinks, by the segment they end.
         let mut sinks: BTreeMap<usize, (NodeId, Box<dyn Sink>, NodeDescriptor)> = BTreeMap::new();
+        // The device clock, if a sink plays to a device (the first one that does).
+        let mut clock: Option<(NodeId, SinkClock)> = None;
         match tail {
             Tail::Sink(sink) => {
                 if self.tee.is_some() {
@@ -425,6 +432,7 @@ impl PipelineBuilder {
                 }
                 let id = self.allocate();
                 let descriptor = sink.descriptor();
+                clock = sink.clock().map(|clock| (id, clock));
                 sinks.insert(trunk_last, (id, sink, descriptor));
             }
             Tail::Branches(list) => {
@@ -437,6 +445,9 @@ impl PipelineBuilder {
                     }
                     let id = self.allocate();
                     let descriptor = sink.descriptor();
+                    if clock.is_none() {
+                        clock = sink.clock().map(|clock| (id, clock));
+                    }
                     if sinks
                         .insert(trunk_len + branch.0, (id, sink, descriptor))
                         .is_some()
@@ -796,7 +807,13 @@ impl PipelineBuilder {
             segments: descriptions,
             options: self.options,
             threads: Mutex::new(vec![]),
+            clock,
         });
+        if let Some((_, clock)) = &shared.clock
+            && self.options.start_paused
+        {
+            clock.pause();
+        }
         for (index, queue, link) in readers {
             link.bind(Arc::downgrade(&shared), index - 1, queue);
         }
@@ -835,6 +852,16 @@ impl PipelineBuilder {
             }
         }
 
+        if shared.clock.is_some() {
+            let monitor = Arc::clone(&shared);
+            threads.push(
+                switchy_thread::thread::Builder::new()
+                    .name("audio_pipeline: clock monitor".to_string())
+                    .spawn(move || monitor_clock(&monitor))
+                    .map_err(PipelineError::from)?,
+            );
+        }
+
         *shared
             .threads
             .lock()
@@ -843,6 +870,63 @@ impl PipelineBuilder {
         Ok(PipelineHandle {
             inner: Arc::new(HandleInner { shared }),
         })
+    }
+}
+
+/// Reads the device clock into events until the pipeline has exited: `TrackStarted` and
+/// `TrackEnded` when the audible track changes, `Progress` as the played position moves,
+/// and `Underrun` when the device ran dry. The only way playback position leaves the
+/// device (K14, K15).
+fn monitor_clock(shared: &Shared) {
+    let Some((node, clock)) = &shared.clock else {
+        return;
+    };
+    let mut track = None;
+    let mut played = None;
+    let mut underruns = 0;
+    loop {
+        let done = shared.exited.get().is_some();
+        let stats = clock.stats();
+        if stats.track != track {
+            if let Some(ended) = track {
+                shared
+                    .bus
+                    .publish(PipelineEvent::TrackEnded { track: ended });
+            }
+            if let Some(started) = stats.track {
+                shared
+                    .bus
+                    .publish(PipelineEvent::TrackStarted { track: started });
+            }
+            track = stats.track;
+        }
+        if stats.played != played {
+            if let (Some(track), Some(position)) = (stats.track, stats.played) {
+                shared
+                    .bus
+                    .publish(PipelineEvent::Progress { track, position });
+            }
+            played = stats.played;
+        }
+        if stats.underruns > underruns {
+            underruns = stats.underruns;
+            shared.bus.publish(PipelineEvent::Underrun {
+                node: *node,
+                total: underruns,
+            });
+        }
+        if done {
+            // Played to the end: the last track ended.
+            if let Some(ended) = track
+                && matches!(shared.outcome.get(), Some(Ok(())))
+            {
+                shared
+                    .bus
+                    .publish(PipelineEvent::TrackEnded { track: ended });
+            }
+            return;
+        }
+        switchy_thread::thread::sleep(shared.options.clock_interval);
     }
 }
 
@@ -991,6 +1075,8 @@ struct Shared {
     options: PipelineOptions,
     /// Dedicated segment threads, joined by blocking waiters so none outlives the wait.
     threads: Mutex<Vec<switchy_thread::thread::JoinHandle<()>>>,
+    /// The device sink and its clock, if the pipeline plays to a device.
+    clock: Option<(NodeId, SinkClock)>,
 }
 
 impl Shared {
@@ -1097,6 +1183,9 @@ impl Shared {
         });
         self.set_state(PipelineState::Failed);
         self.outcome.replace(Some(Err(error.clone())));
+        if let Some((_, clock)) = &self.clock {
+            clock.close();
+        }
         for queue in &self.queues {
             queue.fail(error.clone());
         }
@@ -1106,6 +1195,9 @@ impl Shared {
     fn stop(&self) {
         if self.stopping.swap(true, Ordering::AcqRel) {
             return;
+        }
+        if let Some((_, clock)) = &self.clock {
+            clock.close();
         }
         if !matches!(self.state(), PipelineState::Failed) {
             self.set_state(PipelineState::Cancelled);
@@ -1387,6 +1479,11 @@ impl PipelineHandle {
             return reply;
         }
         let epoch = Epoch(shared.epoch.fetch_add(1, Ordering::AcqRel) + 1);
+        // The device drops what it holds now: a seek is heard at once (as silence until the
+        // new position arrives), not after the buffered audio plays out.
+        if let Some((_, clock)) = &shared.clock {
+            clock.flush(epoch);
+        }
         // Flush what is downstream of the seeking segment (upstream queues carry bytes in
         // their own epochs, flushed by the reader's own seeks).
         for queue in shared
@@ -1521,6 +1618,9 @@ impl PipelineHandle {
     /// Pauses at the sink: upstream fills its queues and waits, losing nothing.
     pub fn pause(&self) {
         let shared = self.shared();
+        if let Some((_, clock)) = &shared.clock {
+            clock.pause();
+        }
         if !shared.paused.swap(true, Ordering::AcqRel)
             && matches!(shared.state(), PipelineState::Running)
         {
@@ -1531,6 +1631,9 @@ impl PipelineHandle {
     /// Resumes after [`PipelineHandle::pause`].
     pub fn resume(&self) {
         let shared = self.shared();
+        if let Some((_, clock)) = &shared.clock {
+            clock.resume();
+        }
         if shared.paused.swap(false, Ordering::AcqRel) {
             if matches!(shared.state(), PipelineState::Paused) {
                 shared.set_state(PipelineState::Running);
@@ -1603,7 +1706,7 @@ impl PipelineHandle {
                 .iter()
                 .map(|queue| (queue.id(), queue.stats()))
                 .collect(),
-            clock: None,
+            clock: shared.clock.as_ref().map(|(_, clock)| clock.stats()),
         }
     }
 
