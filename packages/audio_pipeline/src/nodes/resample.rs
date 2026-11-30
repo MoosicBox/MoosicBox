@@ -9,7 +9,7 @@
 
 use std::num::NonZeroU32;
 
-use moosicbox_audio_pipeline_models::{MediaPos, NodeDescriptor, PortKind, StreamSpec};
+use moosicbox_audio_pipeline_models::{MediaPos, NodeDescriptor, PortKind, StreamSpec, TrackTag};
 use rubato::{FftFixedIn, Resampler as _};
 
 use crate::{
@@ -69,8 +69,16 @@ struct State {
     frames_in: u64,
     /// Output frames emitted since the last reset.
     frames_out: u64,
-    /// Source position of the first input frame since the last reset.
-    start: Option<MediaPos>,
+    /// Where each run of input starts (input frame index, track, source position), so
+    /// output keeps each input frame's track and position across track boundaries.
+    marks: std::collections::VecDeque<InputMark>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct InputMark {
+    at: u64,
+    track: TrackTag,
+    pts: MediaPos,
 }
 
 impl State {
@@ -82,7 +90,7 @@ impl State {
         self.to_skip = self.delay;
         self.frames_in = 0;
         self.frames_out = 0;
-        self.start = None;
+        self.marks.clear();
         Ok(())
     }
 
@@ -115,19 +123,41 @@ impl State {
             let room = usize::try_from(limit.saturating_sub(self.frames_out)).unwrap_or(usize::MAX);
             frames = frames.min(room);
         }
-        if frames == 0 {
-            return Ok(());
-        }
-        let start = self.start.unwrap_or_else(|| MediaPos::zero(self.from));
-        let offset = MediaPos::new(self.frames_out, self.to)
-            .rescale(start.rate())
-            .frames();
-        let mut block = pool.block(self.output_spec, frames, start.advance(offset));
-        for (channel, plane) in block.planes_mut().enumerate() {
-            plane.copy_from_slice(&self.output[channel][skip..skip + frames]);
+        let (from, to) = (u128::from(self.from.get()), u128::from(self.to.get()));
+        let mut emitted = 0;
+        while emitted < frames {
+            let first = self.frames_out + emitted as u64;
+            // The input frame this output frame comes from.
+            let input = u64::try_from(u128::from(first) * from / to).unwrap_or(u64::MAX);
+            while self.marks.len() > 1 && self.marks[1].at <= input {
+                self.marks.pop_front();
+            }
+            let mark = self.marks.front().copied().unwrap_or_else(|| InputMark {
+                at: 0,
+                track: TrackTag::default(),
+                pts: MediaPos::zero(self.from),
+            });
+            // Split where the next run of input (a new track, or a jump) starts.
+            let run_end = self.marks.get(1).map_or(u64::MAX, |next| {
+                u64::try_from((u128::from(next.at) * to).div_ceil(from)).unwrap_or(u64::MAX)
+            });
+            let count = usize::try_from(run_end.saturating_sub(first))
+                .unwrap_or(usize::MAX)
+                .clamp(1, frames - emitted);
+            let into_run = u128::from(input - mark.at) * u128::from(mark.pts.rate().get()) / from;
+            let pts = mark
+                .pts
+                .advance(u64::try_from(into_run).unwrap_or(u64::MAX));
+            let mut block = pool.block(self.output_spec, count, pts);
+            block.set_track(mark.track);
+            for (channel, plane) in block.planes_mut().enumerate() {
+                plane
+                    .copy_from_slice(&self.output[channel][skip + emitted..skip + emitted + count]);
+            }
+            out.push(block);
+            emitted += count;
         }
         self.frames_out += frames as u64;
-        out.push(block);
         Ok(())
     }
 }
@@ -207,7 +237,7 @@ impl BlockTransform for Resample {
             to_skip: delay,
             frames_in: 0,
             frames_out: 0,
-            start: None,
+            marks: std::collections::VecDeque::new(),
         });
         Ok(output_spec)
     }
@@ -225,8 +255,18 @@ impl BlockTransform for Resample {
                 return Ok(());
             }
         };
-        if state.start.is_none() {
-            state.start = Some(block.pts());
+        // A new run unless this block continues the last one (same track, next position).
+        let continues = state.marks.back().is_some_and(|last| {
+            last.track == block.track()
+                && last.pts.rate() == block.pts().rate()
+                && last.pts.frames() + (state.frames_in - last.at) == block.pts().frames()
+        });
+        if !continues {
+            state.marks.push_back(InputMark {
+                at: state.frames_in,
+                track: block.track(),
+                pts: block.pts(),
+            });
         }
         let mut offset = 0;
         while offset < block.frames() {
@@ -411,5 +451,59 @@ mod tests {
         resample.flush(&pool, &mut out).unwrap();
         assert_eq!(out[0].pts().frames(), 22_050);
         assert_eq!(out.iter().map(AudioBlock::frames).sum::<usize>(), 4_800);
+    }
+
+    #[test]
+    fn output_keeps_each_tracks_tag_and_position_across_a_boundary() {
+        let pool = BlockPool::default();
+        let mut resample = Resample::new(48_000).unwrap();
+        resample.configure(&spec(44_100)).unwrap();
+        let mut out = vec![];
+        // Track 1 for 0.1 s from its start, then track 2 from its start.
+        for (track, start) in [
+            (1, 0),
+            (1, 1_470),
+            (1, 2_940),
+            (2, 0),
+            (2, 1_470),
+            (2, 2_940),
+        ] {
+            let mut block = sine_block(44_100, start, 1_470, &pool);
+            block.set_track(TrackTag(track));
+            resample.transform(block, &pool, &mut out).unwrap();
+        }
+        resample.flush(&pool, &mut out).unwrap();
+
+        let frames_of = |track| -> usize {
+            out.iter()
+                .filter(|block| block.track() == TrackTag(track))
+                .map(AudioBlock::frames)
+                .sum()
+        };
+        // 4410 frames each at 44.1 kHz are 4800 at 48 kHz.
+        assert!(frames_of(1).abs_diff(4_800) <= 1, "{}", frames_of(1));
+        assert!(frames_of(2).abs_diff(4_800) <= 1, "{}", frames_of(2));
+        // Track 1 entirely before track 2, and track 2 starts again at 0.
+        let first_two = out
+            .iter()
+            .position(|block| block.track() == TrackTag(2))
+            .unwrap();
+        assert!(
+            out[first_two..]
+                .iter()
+                .all(|block| block.track() == TrackTag(2))
+        );
+        assert!(
+            out[first_two].pts().frames() <= 1,
+            "{:?}",
+            out[first_two].pts()
+        );
+        // Positions stay in each track's source time and keep increasing within it.
+        for pair in out[..first_two]
+            .windows(2)
+            .chain(out[first_two..].windows(2))
+        {
+            assert!(pair[1].pts().frames() > pair[0].pts().frames());
+        }
     }
 }
