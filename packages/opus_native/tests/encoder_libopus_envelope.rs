@@ -375,6 +375,40 @@ fn packets_without_room_for_celt_are_toc_only_like_libopus() {
     }
 }
 
+/// Below libopus's stereo threshold (equivalent rate at most 16,281 for a
+/// stream that starts stereo) CELT and hybrid code stereo input as a mono
+/// stream of the downmix, as libopus does; above it they keep stereo.
+#[test]
+fn low_rate_stereo_codes_a_mono_downmix_like_libopus() {
+    for (mode, bitrate, ms, mono) in [
+        (HYBRID, 15_200, 20, true),
+        (HYBRID, 17_600, 20, true),
+        (HYBRID, 18_000, 20, false),
+        (HYBRID, 15_000, 40, true),
+        (HYBRID, 24_000, 10, false),
+        (CELT, 6_000, 20, true),
+        (CELT, 17_600, 20, true),
+        (CELT, 18_000, 20, false),
+        (CELT, 3_000, 80, true),
+        (CELT, 24_000, 10, false),
+    ] {
+        let case = timed(48000, 2, mode, bitrate, ms, mode);
+        let input = speech(case.rate, 2, 0.3);
+        let (packets, _) = encode(case, &input);
+        for packet in &packets {
+            assert_eq!(packet[0] & 4 == 0, mono, "{case:?}");
+        }
+        let encoder = encoder(case);
+        assert_eq!(encoder.config().channels, Channels::Stereo, "{case:?}");
+        let decoded = native_decode(case, &packets);
+        if mono {
+            // Both output channels carry the decoded downmix.
+            assert!(decoded.as_chunks::<2>().0.iter().all(|[l, r]| l == r));
+        }
+        assert!(decoded.iter().any(|&x| x != 0), "{case:?}");
+    }
+}
+
 #[test]
 fn input_rate_limits_celt_bandwidth() {
     for (rate, frame_size, base) in [

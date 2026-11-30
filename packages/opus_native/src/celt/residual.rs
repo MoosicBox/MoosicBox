@@ -119,12 +119,19 @@ fn rotate_once(x: &mut [i16], stride: usize, c: i16, s: i16) {
     }
 }
 
-/// Inverse fixed-point spreading, operating on normalized Q14 coefficients.
-/// Preconditions: 1 <= blocks <= len, len divisible by blocks, spread <= 3.
-pub(super) fn inverse_spread(x: &mut [i16], pulses: usize, blocks: usize, spread: u8) {
-    let len = x.len();
+/// Spreading rotation of `exp_rotation` for a `len`-sample vector of
+/// `blocks` blocks holding `pulses` pulses: the Q15 cosine and sine of its
+/// angle and the block-interleaving stride (zero for none). `None` when the
+/// vector is not rotated. Preconditions: `blocks >= 1`, `spread <= 3`.
+#[must_use]
+pub fn spread_rotation(
+    len: usize,
+    pulses: usize,
+    blocks: usize,
+    spread: u8,
+) -> Option<(i16, i16, usize)> {
     if len == 0 || 2 * pulses >= len || spread == 0 {
-        return;
+        return None;
     }
     let factor = [15, 10, 5][usize::from(spread - 1)];
     let numerator = (32767 * len) as i64;
@@ -140,6 +147,16 @@ pub(super) fn inverse_spread(x: &mut [i16], pulses: usize, blocks: usize, spread
             stride2 += 1;
         }
     }
+    Some((c, s, stride2))
+}
+
+/// Inverse fixed-point spreading, operating on normalized Q14 coefficients.
+/// Preconditions: 1 <= blocks <= len, len divisible by blocks, spread <= 3.
+pub(super) fn inverse_spread(x: &mut [i16], pulses: usize, blocks: usize, spread: u8) {
+    let len = x.len();
+    let Some((c, s, stride2)) = spread_rotation(len, pulses, blocks, spread) else {
+        return;
+    };
     for block in x.chunks_exact_mut(len / blocks) {
         if stride2 != 0 {
             rotate_once(block, stride2, s, c);

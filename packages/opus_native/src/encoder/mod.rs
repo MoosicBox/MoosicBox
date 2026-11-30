@@ -125,6 +125,21 @@ pub struct Encoder {
     multiframe: Option<Box<Self>>,
     /// Multi-frame packets too small to code: libopus emits TOC-only frames.
     plc: bool,
+    /// Stereo input coded as a mono stream of its downmix, as libopus codes
+    /// stereo below its stereo threshold. `config` describes the mono stream.
+    downmix: bool,
+    /// Decoder band energies mirrored for inter-predicted CELT energy coding.
+    celt_history: Option<quantize::EnergyHistory>,
+    /// Decoder mirror ranking the spreading of CELT frames below ten bytes
+    /// per channel by their reconstruction.
+    celt_synthesis: Option<Box<CeltSynthesis>>,
+}
+
+/// A decoder fed every packet, with the input delayed to its output.
+#[derive(Clone)]
+struct CeltSynthesis {
+    decoder: crate::Decoder,
+    delayed: Vec<f32>,
 }
 
 #[cfg(feature = "hybrid")]
@@ -178,15 +193,36 @@ impl Encoder {
     /// Packets of 40..=120 ms carry two to six 20 ms CELT frames with
     /// libopus's per-frame budget and code 1/3 framing.
     ///
+    /// Stereo input below libopus's stereo threshold (about 17.8 kbit/s at
+    /// 20 ms) is coded, as libopus codes it, as a mono stream of the
+    /// `(L+R)/2` downmix, which decoders output on both channels. Such an
+    /// encoder keeps its constructor controls.
+    ///
     /// # Errors
     /// * Returns `InvalidArgument` for a zero bitrate or a frame duration
     ///   libopus rejects (anything but 2.5/5/10/20/40/60/80/100/120 ms).
     pub fn new(config: EncoderConfig) -> Result<Self> {
         let size = frame_size_48k(config)?;
-        let config = EncoderConfig {
+        let mut config = EncoderConfig {
             bitrate: requested_bitrate(config)?,
             ..config
         };
+        let bytes = packet::cbr_bytes(config.bitrate, size);
+        // libopus emits TOC-only packets before its stereo decision, so
+        // those keep the input layout.
+        if libopus_codes_mono(config, packet::cbr_bitrate(bytes, size), size)
+            && !packet::libopus_plc(bytes, size)
+        {
+            config.channels = Channels::Mono;
+            let mut encoder = Self::new_celt_layout(config, size)?;
+            encoder.downmix = true;
+            return Ok(encoder);
+        }
+        Self::new_celt_layout(config, size)
+    }
+
+    /// CELT encoder for the stream layout `config` describes.
+    fn new_celt_layout(config: EncoderConfig, size: usize) -> Result<Self> {
         if size <= 960 {
             return Self::new_celt_frame(config);
         }
@@ -227,7 +263,7 @@ impl Encoder {
             size,
         ));
         config.bitrate = packet::frame_bitrate(bytes.min(packet::MAX_FRAME_BYTES), size);
-        Ok(Self {
+        let mut encoder = Self {
             config,
             adaptive: None,
             #[cfg(feature = "hybrid")]
@@ -269,7 +305,30 @@ impl Encoder {
             effective_bitrate,
             multiframe: None,
             plc: false,
-        })
+            downmix: false,
+            celt_history: None,
+            celt_synthesis: None,
+        };
+        let payload = (config.bitrate as usize * size / 384_000).saturating_sub(1);
+        let channels = channel_count(config.channels);
+        // Below libopus's low-bitrate boundary (a 64 kbit/s CELT equivalent
+        // rate, where `alloc_trim_analysis` also changes regime) intra-only
+        // band energies take a large share of the frame: code them as
+        // libopus does, inter-predicted from the previous frame. Higher
+        // rates keep their established intra coding.
+        let lm = i64::from((size / 120).ilog2());
+        let equiv_rate =
+            ((payload as i64 * 400) << (3 - lm)) - (40 * channels as i64 + 20) * ((400 >> lm) - 50);
+        if equiv_rate < 64_000 {
+            encoder.celt_history = Some(quantize::EnergyHistory::new());
+        }
+        if (2..10 * channels).contains(&payload) {
+            encoder.celt_synthesis = Some(Box::new(CeltSynthesis {
+                decoder: crate::Decoder::new(config.sample_rate, config.channels)?,
+                delayed: vec![0.0; encoder.lookahead() * channels],
+            }));
+        }
+        Ok(encoder)
     }
 
     /// Packet of several coded frames, as libopus's `encode_multiframe_packet`
@@ -404,6 +463,8 @@ impl Encoder {
     /// bits/s floor, the smallest that always fits two SILK channels and the
     /// CELT suffix. [`Self::bitrate`] reports the effective value. Packets of
     /// 40..=120 ms carry two to six 20 ms hybrid frames, as in libopus.
+    /// As in libopus, stereo input below its stereo threshold (about 17.8
+    /// kbit/s at 20 ms) is coded as a mono stream of the `(L+R)/2` downmix.
     ///
     /// # Errors
     /// * Returns `InvalidArgument` for a zero bitrate or an illegal duration.
@@ -425,15 +486,22 @@ impl Encoder {
         }
         let bytes = packet::cbr_bytes(config.bitrate, size)
             .max(hybrid_minimum_bytes(config.channels, size));
-        if size > 960 {
-            return Self::new_multiframe(config, bytes, 960, Self::new_hybrid_frame);
+        let downmix = libopus_codes_mono(config, packet::cbr_bitrate(bytes, size), size);
+        if downmix {
+            config.channels = Channels::Mono;
         }
-        let mut encoder = Self::new_hybrid_frame(EncoderConfig {
-            bitrate: packet::frame_bitrate(bytes.min(packet::MAX_FRAME_BYTES), size),
-            ..config
-        })?;
-        encoder.packet_bytes = bytes;
-        encoder.effective_bitrate = packet::cbr_bitrate(bytes, size);
+        let mut encoder = if size > 960 {
+            Self::new_multiframe(config, bytes, 960, Self::new_hybrid_frame)?
+        } else {
+            let mut encoder = Self::new_hybrid_frame(EncoderConfig {
+                bitrate: packet::frame_bitrate(bytes.min(packet::MAX_FRAME_BYTES), size),
+                ..config
+            })?;
+            encoder.packet_bytes = bytes;
+            encoder.effective_bitrate = packet::cbr_bitrate(bytes, size);
+            encoder
+        };
+        encoder.downmix = downmix;
         Ok(encoder)
     }
 
@@ -745,6 +813,11 @@ impl Encoder {
                 "multi-frame packets keep their constructor controls",
             ));
         }
+        if self.downmix {
+            return Err(adaptive::unavailable(
+                "a mono downmix stream keeps its constructor controls",
+            ));
+        }
         Ok(())
     }
 
@@ -841,6 +914,11 @@ impl Encoder {
     pub const fn config(&self) -> EncoderConfig {
         EncoderConfig {
             bitrate: self.effective_bitrate,
+            channels: if self.downmix {
+                Channels::Stereo
+            } else {
+                self.config.channels
+            },
             ..self.config
         }
     }
@@ -901,13 +979,27 @@ impl Encoder {
     ///   State is unchanged on error.
     pub fn encode(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
         if self.finished
-            || pcm.len() != self.config.frame_size * channel_count(self.config.channels)
+            || pcm.len() != self.config.frame_size * channel_count(self.config().channels)
             || pcm.iter().any(|x| !x.is_finite() || x.abs() > 1.0)
         {
             return Err(Error::Unsupported(
                 "invalid encoder PCM frame or encoder already finished".into(),
             ));
         }
+        let mixed;
+        let pcm = if self.downmix {
+            // Exact in f32 for PCM on the 16-bit grid; SILK and CELT see the
+            // same (L+R)/2 downmix libopus forms for a mono stream.
+            mixed = pcm
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|[left, right]| (left + right) * 0.5)
+                .collect::<Vec<_>>();
+            &mixed[..]
+        } else {
+            pcm
+        };
         let mut next = self.clone();
         let packet = next.encode_prepared(pcm)?;
         *self = next;
@@ -1276,7 +1368,8 @@ impl Encoder {
                                 for x in &mut suffix.target_energy {
                                     *x += db * 10885;
                                 }
-                                let Ok(packet) = Self::encode_celt_suffix(suffix, None) else {
+                                let Ok(packet) = Self::encode_celt_suffix(suffix, None, None)
+                                else {
                                     continue;
                                 };
                                 let mut dec = shadow.decoder.clone();
@@ -1365,7 +1458,8 @@ impl Encoder {
                                             }
                                         }
                                     }
-                                    let Ok(packet) = Self::encode_celt_suffix(alt, None) else {
+                                    let Ok(packet) = Self::encode_celt_suffix(alt, None, None)
+                                    else {
                                         continue;
                                     };
                                     let mut dec = shadow.decoder.clone();
@@ -1475,7 +1569,7 @@ impl Encoder {
                                         (db + slope * (band as i32 - 18)) * 10_885;
                                 }
                             }
-                            Self::encode_celt_suffix(suffix, None)
+                            Self::encode_celt_suffix(suffix, None, None)
                         },
                     );
                     #[cfg(test)]
@@ -1683,7 +1777,50 @@ impl Encoder {
             // cannot hold three bytes, leaving encoder state untouched.
             return Ok(vec![libopus_plc_toc(internal_size, self.config.channels)]);
         }
+        if self.celt_synthesis.is_some() && self.adaptive.is_none() {
+            return self.encode_spread_ranked(pcm);
+        }
         self.encode_coding_frame(pcm, None)
+    }
+
+    /// Below ten bytes per channel libopus spreads every coded band
+    /// (`SPREAD_NORMAL`); whether rotated or unrotated pulses reconstruct a
+    /// frame better depends on its spectrum. Code it both ways and keep the
+    /// packet whose decoded output is closer to the input.
+    fn encode_spread_ranked(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
+        let mut best: Option<(f64, Self, Vec<u8>)> = None;
+        for spread in [2, 0] {
+            let mut candidate = self.clone();
+            if let Some(history) = &mut candidate.celt_history {
+                history.spread = spread;
+            }
+            let packet = candidate.encode_coding_frame(pcm, None)?;
+            let synthesis = candidate
+                .celt_synthesis
+                .as_deref_mut()
+                .ok_or_else(|| adaptive::unavailable("missing CELT synthesis"))?;
+            let mut output = vec![0_i16; pcm.len()];
+            synthesis
+                .decoder
+                .decode(Some(&packet), &mut output, false)?;
+            let mut target = std::mem::take(&mut synthesis.delayed);
+            target.extend_from_slice(pcm);
+            let error = output
+                .iter()
+                .zip(&target)
+                .map(|(&y, &x)| f64::from(x).mul_add(-32768.0, f64::from(y)).powi(2))
+                .sum::<f64>();
+            synthesis.delayed = target.split_off(pcm.len());
+            if best
+                .as_ref()
+                .is_none_or(|(previous, _, _)| error < *previous)
+            {
+                best = Some((error, candidate, packet));
+            }
+        }
+        let (_, encoder, packet) = best.ok_or_else(|| adaptive::unavailable("no spreading"))?;
+        *self = encoder;
+        Ok(packet)
     }
 
     /// Experimental standard non-redundant boundary, inaccessible to public controls.
@@ -2308,19 +2445,24 @@ impl Encoder {
             *capture = Some(prepared);
             return Ok(Vec::new());
         }
-        Self::encode_celt_suffix(prepared, redundant)
+        let history = self
+            .celt_history
+            .as_mut()
+            .filter(|_| !hybrid && self.adaptive.is_none());
+        Self::encode_celt_suffix(prepared, redundant, history)
     }
 
     #[allow(clippy::too_many_lines)] // Ordered CELT suffix entropy stages, shared by legacy and RD paths.
     fn encode_celt_suffix(
         prepared: PreparedCeltFrame,
         redundant: Option<(bool, &[u8])>,
+        history: Option<&mut quantize::EnergyHistory>,
     ) -> Result<Vec<u8>> {
         let PreparedCeltFrame {
             joint_hybrid,
             range: mut enc,
             spectrum,
-            target_energy,
+            mut target_energy,
             mut energy,
             transient,
             silence,
@@ -2336,6 +2478,9 @@ impl Encoder {
             // As libopus: only the silence flag; the decoder outputs zeros
             // (with the previous overlap) and floors every band energy.
             enc.ec_enc_bit_logp(true, 15).map_err(entropy)?;
+            if let Some(history) = history {
+                history.silence(channels, start, end);
+            }
             return Self::celt_packet(enc, hybrid, end, lm, channels, redundant);
         }
         if !hybrid {
@@ -2345,43 +2490,50 @@ impl Encoder {
         if lm > 0 {
             enc.ec_enc_bit_logp(transient, 3).map_err(entropy)?;
         } // MDCT block layout.
-        enc.ec_enc_bit_logp(true, 3).map_err(entropy)?; // Intra energy prediction.
-        let model = &ENERGY_PROB_MODEL[lm][1];
-        let mut prediction = vec![0_i32; channels];
-        for band in start..end {
-            for (channel, prediction) in prediction.iter_mut().enumerate() {
-                let index = channel * 21 + band;
-                let mut qi = (target_energy[index] - *prediction + 32768) >> 16;
-                let remaining = (bytes * 8).saturating_sub(enc.tell() as usize);
-                qi = quantize::coarse_energy_budget(qi, remaining, channels, band, start, end);
-                if remaining >= 15 {
-                    quantize::laplace(
-                        &mut enc,
-                        &mut qi,
-                        u32::from(model[2 * band]) << 7,
-                        u32::from(model[2 * band + 1]) << 6,
-                    )?;
-                } else if remaining >= 2 {
-                    qi = qi.clamp(-1, 1);
-                    enc.ec_enc_icdf(((2 * qi) ^ -i32::from(qi < 0)) as usize, &[2, 1, 0], 2)
-                        .map_err(entropy)?;
-                } else if remaining >= 1 {
-                    qi = qi.clamp(-1, 0);
-                    enc.ec_enc_bit_logp(qi != 0, 1).map_err(entropy)?;
-                } else {
-                    qi = -1;
-                }
-                energy[index] = (*prediction + qi * 65536).clamp(-28 * 65536, 28 * 65536);
-                *prediction += qi * (65536 - 9830);
-            }
-        }
+        let coarse = if let Some(history) = history.as_deref() {
+            history.bias_targets(&mut target_energy, channels, start, end);
+            Some(quantize::coarse_energy(
+                &mut enc,
+                &target_energy,
+                &mut energy,
+                history,
+                channels,
+                lm,
+                start,
+                end,
+                bytes * 8,
+            )?)
+        } else {
+            Self::coarse_energy_intra(
+                &mut enc,
+                &target_energy,
+                &mut energy,
+                channels,
+                lm,
+                start,
+                end,
+                bytes,
+            )?;
+            None
+        };
         if end == 21 {
             quantize::tf_neutral(&mut enc, start, lm, transient, bytes * 8)?;
         } else {
             quantize::tf_neutral_end(&mut enc, start, end, lm, transient, bytes * 8)?;
         }
+        // Spreading: libopus uses SPREAD_NORMAL below ten bytes per channel
+        // (and whenever the decision cannot be coded); its tonality-driven
+        // decision above that is not ported, so those frames keep none.
+        // Without an energy history the established no-spreading coding holds.
+        let mut spread = match history.as_deref() {
+            Some(history) if bytes < 10 * channels => history.spread,
+            _ => 0,
+        };
         if enc.tell() as usize + 4 <= bytes * 8 {
-            enc.ec_enc_icdf(0, &[25, 23, 2, 0], 5).map_err(entropy)?; // No spreading.
+            enc.ec_enc_icdf(usize::from(spread), &[25, 23, 2, 0], 5)
+                .map_err(entropy)?;
+        } else if coarse.is_some() {
+            spread = 2;
         }
         for _ in start..end {
             if enc.tell_frac() as usize + 48 < bytes * 64 {
@@ -2486,6 +2638,7 @@ impl Encoder {
                     lm as i32,
                     &mut remaining,
                     blocks,
+                    spread,
                 )?;
             } else if channels == 2 && !allocation.dual {
                 quantize::stereo_band(
@@ -2497,6 +2650,7 @@ impl Encoder {
                     lm as i32,
                     &mut remaining,
                     blocks,
+                    spread,
                 )?;
             } else {
                 for values in &spectrum {
@@ -2508,6 +2662,7 @@ impl Encoder {
                         lm as i32,
                         &mut remaining,
                         blocks,
+                        spread,
                     )?;
                 }
             }
@@ -2541,6 +2696,9 @@ impl Encoder {
                 end,
             )?;
         }
+        if let (Some(history), Some(coarse)) = (history, coarse) {
+            history.commit(&coarse, &target_energy, &energy, channels, start, end);
+        }
         Self::celt_packet(enc, hybrid, end, lm, channels, redundant)
     }
 
@@ -2572,6 +2730,51 @@ impl Encoder {
             packet.extend_from_slice(data);
         }
         Ok(packet)
+    }
+
+    /// Intra-only coarse energy, as coded without an energy history.
+    #[allow(clippy::too_many_arguments)]
+    fn coarse_energy_intra(
+        enc: &mut RangeEncoder,
+        target_energy: &[i32],
+        energy: &mut [i32],
+        channels: usize,
+        lm: usize,
+        start: usize,
+        end: usize,
+        bytes: usize,
+    ) -> Result<()> {
+        enc.ec_enc_bit_logp(true, 3).map_err(entropy)?; // Intra energy prediction.
+        let model = &ENERGY_PROB_MODEL[lm][1];
+        let mut prediction = vec![0_i32; channels];
+        for band in start..end {
+            for (channel, prediction) in prediction.iter_mut().enumerate() {
+                let index = channel * 21 + band;
+                let mut qi = (target_energy[index] - *prediction + 32768) >> 16;
+                let remaining = (bytes * 8).saturating_sub(enc.tell() as usize);
+                qi = quantize::coarse_energy_budget(qi, remaining, channels, band, start, end);
+                if remaining >= 15 {
+                    quantize::laplace(
+                        enc,
+                        &mut qi,
+                        u32::from(model[2 * band]) << 7,
+                        u32::from(model[2 * band + 1]) << 6,
+                    )?;
+                } else if remaining >= 2 {
+                    qi = qi.clamp(-1, 1);
+                    enc.ec_enc_icdf(((2 * qi) ^ -i32::from(qi < 0)) as usize, &[2, 1, 0], 2)
+                        .map_err(entropy)?;
+                } else if remaining >= 1 {
+                    qi = qi.clamp(-1, 0);
+                    enc.ec_enc_bit_logp(qi != 0, 1).map_err(entropy)?;
+                } else {
+                    qi = -1;
+                }
+                energy[index] = (*prediction + qi * 65536).clamp(-28 * 65536, 28 * 65536);
+                *prediction += qi * (65536 - 9830);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -2674,6 +2877,18 @@ fn libopus_selects_celt(config: EncoderConfig, frame_size_48k: usize) -> bool {
     frame_size_48k < 480
         || packet::cbr_bytes(config.bitrate, frame_size_48k) < floor * frame_size_48k / 384_000
         || libopus_equivalent_rate(config, frame_size_48k) >= 17_593
+}
+
+/// Whether libopus codes stereo input at this effective CBR rate as a mono
+/// stream (`opus_encode_native`'s rate-dependent stereo decision). Its stereo
+/// threshold interpolates the music/voice thresholds (17,000 and 19,000) for
+/// the default voice estimate of 48/127, giving 17,281; a stream that starts
+/// stereo keeps stereo down to 1,000 below it. The rate is constant, so the
+/// first frame's decision holds for the whole stream.
+fn libopus_codes_mono(config: EncoderConfig, bitrate: u32, frame_size_48k: usize) -> bool {
+    config.channels == Channels::Stereo
+        && libopus_equivalent_rate(EncoderConfig { bitrate, ..config }, frame_size_48k)
+            <= 17_281 - 1_000
 }
 
 /// Smallest hybrid packet in bytes; lower explicit requests are raised to it.

@@ -125,6 +125,237 @@ pub(super) fn coarse_energy_budget(
     }
 }
 
+/// Q24 log2-amplitude unit of the decoder's band energies.
+const ONE_Q24: i32 = 1 << 24;
+
+/// Decoder band-energy state an inter-predicting CELT encoder mirrors.
+///
+/// `old` is the decoder's previous final band energy (Q24, `oldBandE`),
+/// exactly as the decoder reconstructs it, and `error` libopus's clamped
+/// quantization error of that frame (`energyError`). Both start at zero, as in
+/// a freshly initialized libopus encoder and decoder.
+#[derive(Clone, Debug)]
+pub(super) struct EnergyHistory {
+    old: [i32; 42],
+    error: [i32; 42],
+    /// Spreading for frames below ten bytes per channel (libopus: normal).
+    pub spread: u8,
+}
+
+impl EnergyHistory {
+    pub(super) const fn new() -> Self {
+        Self {
+            old: [0; 42],
+            error: [0; 42],
+            spread: 2,
+        }
+    }
+
+    /// libopus's error-feedback bias (`celt_encode_with_ec`): where the
+    /// energy is stable (within 2 log2 units of the previous frame), move the
+    /// target a quarter of the previous error back, trading fluctuations for a
+    /// constant offset. Applied to the Q16 targets of bands `start..end`.
+    pub(super) fn bias_targets(
+        &self,
+        target: &mut [i32],
+        channels: usize,
+        start: usize,
+        end: usize,
+    ) {
+        for channel in 0..channels {
+            for band in start..end {
+                let index = channel * 21 + band;
+                let x = target[index] << 8;
+                if (x - self.old[index]).abs() < 2 * ONE_Q24 {
+                    target[index] = (x - mult_q15(8192, self.error[index])) >> 8;
+                }
+            }
+        }
+    }
+
+    /// A silence frame: like the decoder, floor the coded bands' energies
+    /// (-28 log2 units) and reset the rest, with no error feedback.
+    pub(super) fn silence(&mut self, channels: usize, start: usize, end: usize) {
+        self.old = [0; 42];
+        self.error = [0; 42];
+        for channel in 0..channels {
+            for band in start..end {
+                self.old[channel * 21 + band] = -28 * ONE_Q24;
+            }
+        }
+    }
+
+    /// Adopt the decoder's final energies after the frame: the coarse Q24
+    /// values plus the fine/final refinements (exact multiples of 2^-16), with
+    /// bands outside `start..end` reset as libopus resets them.
+    pub(super) fn commit(
+        &mut self,
+        coarse: &CoarseEnergy,
+        target: &[i32],
+        energy: &[i32],
+        channels: usize,
+        start: usize,
+        end: usize,
+    ) {
+        self.old = [0; 42];
+        self.error = [0; 42];
+        for channel in 0..channels {
+            for band in start..end {
+                let index = channel * 21 + band;
+                let refined = coarse.q24[index] + ((energy[index] - coarse.q16[index]) << 8);
+                self.old[index] = refined;
+                self.error[index] =
+                    ((target[index] << 8) - refined).clamp(-ONE_Q24 / 2, ONE_Q24 / 2);
+            }
+        }
+    }
+}
+
+const fn mult_q15(a: i32, b: i32) -> i32 {
+    ((a as i64 * b as i64) >> 15) as i32
+}
+
+/// Coarse band energies as coded: the decoder's Q24 values and the Q16
+/// values the encoder's later stages refine.
+pub(super) struct CoarseEnergy {
+    q24: Vec<i32>,
+    q16: Vec<i32>,
+}
+
+/// libopus `quant_coarse_energy` for an encoder at complexity 10 without
+/// packet loss: code the band energies both intra and inter-predicted from
+/// `history`, keeping the pass with fewer clamped residuals (ties: fewer
+/// bits). Decays are limited to `max_decay` per frame (an eighth of a log2
+/// unit per available byte when more than ten bands are coded). Returns the
+/// coarse energies; `energy` receives their Q16 values.
+#[allow(clippy::too_many_arguments)] // Entropy stage with band range and budgets.
+pub(super) fn coarse_energy(
+    enc: &mut RangeEncoder,
+    target: &[i32],
+    energy: &mut [i32],
+    history: &EnergyHistory,
+    channels: usize,
+    lm: usize,
+    start: usize,
+    end: usize,
+    budget: usize,
+) -> Result<CoarseEnergy> {
+    let available_bytes = budget / 8;
+    let two_pass = enc.tell() as usize + 3 <= budget;
+    let max_decay = if end - start > 10 {
+        (available_bytes.min(128) as i32) << 21
+    } else {
+        16 * ONE_Q24
+    };
+    let intra = if two_pass {
+        let mut intra_enc = enc.clone();
+        let intra = coarse_pass(
+            &mut intra_enc,
+            target,
+            history,
+            (channels, lm, start, end),
+            true,
+            max_decay,
+            budget,
+        )?;
+        Some((intra_enc, intra))
+    } else {
+        None
+    };
+    let inter = coarse_pass(
+        enc,
+        target,
+        history,
+        (channels, lm, start, end),
+        false,
+        max_decay,
+        budget,
+    )?;
+    let chosen = match intra {
+        Some((intra_enc, intra))
+            if intra.1 < inter.1
+                || (intra.1 == inter.1 && enc.tell_frac() > intra_enc.tell_frac()) =>
+        {
+            *enc = intra_enc;
+            intra.0
+        }
+        _ => inter.0,
+    };
+    let q16: Vec<i32> = chosen.iter().map(|&value| value >> 8).collect();
+    energy.copy_from_slice(&q16);
+    Ok(CoarseEnergy { q24: chosen, q16 })
+}
+
+/// One `quant_coarse_energy_impl` pass; returns the Q24 energies and the
+/// pass's badness (total residual clamping).
+fn coarse_pass(
+    enc: &mut RangeEncoder,
+    target: &[i32],
+    history: &EnergyHistory,
+    (channels, lm, start, end): (usize, usize, usize, usize),
+    intra: bool,
+    max_decay: i32,
+    budget: usize,
+) -> Result<(Vec<i32>, u32)> {
+    use crate::celt::constants::{
+        ENERGY_ALPHA_INTER, ENERGY_BETA_INTER, ENERGY_BETA_INTRA, ENERGY_PROB_MODEL,
+    };
+    if enc.tell() as usize + 3 <= budget {
+        enc.ec_enc_bit_logp(intra, 3).map_err(entropy)?;
+    }
+    let (coef, beta) = if intra {
+        (0, i32::from(ENERGY_BETA_INTRA))
+    } else {
+        (
+            i32::from(ENERGY_ALPHA_INTER[lm]),
+            i32::from(ENERGY_BETA_INTER[lm]),
+        )
+    };
+    let model = &ENERGY_PROB_MODEL[lm][usize::from(intra)];
+    let mut energy = vec![0; target.len()];
+    let mut prev = [0_i32; 2];
+    let mut badness = 0;
+    for band in start..end {
+        for (channel, prev) in prev.iter_mut().enumerate().take(channels) {
+            let index = channel * 21 + band;
+            let x = target[index] << 8;
+            let previous = history.old[index];
+            let old = previous.max(-9 * ONE_Q24);
+            let f = x - mult_q15(coef, old) - *prev;
+            let mut qi = (f + ONE_Q24 / 2) >> 24;
+            let decay_bound = (previous - max_decay).max(-28 * ONE_Q24);
+            if qi < 0 && x < decay_bound {
+                qi = (qi + ((decay_bound - x) >> 24)).min(0);
+            }
+            let wanted = qi;
+            let remaining = budget.saturating_sub(enc.tell() as usize);
+            qi = coarse_energy_budget(qi, remaining, channels, band, start, end);
+            if remaining >= 15 {
+                laplace(
+                    enc,
+                    &mut qi,
+                    u32::from(model[2 * band]) << 7,
+                    u32::from(model[2 * band + 1]) << 6,
+                )?;
+            } else if remaining >= 2 {
+                qi = qi.clamp(-1, 1);
+                enc.ec_enc_icdf(((2 * qi) ^ -i32::from(qi < 0)) as usize, &[2, 1, 0], 2)
+                    .map_err(entropy)?;
+            } else if remaining >= 1 {
+                qi = qi.clamp(-1, 0);
+                enc.ec_enc_bit_logp(qi != 0, 1).map_err(entropy)?;
+            } else {
+                qi = -1;
+            }
+            badness += wanted.abs_diff(qi);
+            let q = qi * ONE_Q24;
+            energy[index] = (mult_q15(coef, old) + *prev + q).clamp(-28 * ONE_Q24, 28 * ONE_Q24);
+            *prev += q - mult_q15(beta, q);
+        }
+    }
+    Ok((energy, badness))
+}
+
 pub(super) fn laplace(
     enc: &mut RangeEncoder,
     value: &mut i32,
@@ -261,11 +492,12 @@ pub(super) fn stereo_band(
     lm: i32,
     remaining: &mut i32,
     blocks: usize,
+    spread: u8,
 ) -> Result<()> {
     let n = left.len();
     if n == 1 {
-        partition(enc, left, bits, band_index, lm, remaining)?;
-        return partition(enc, right, bits, band_index, lm, remaining);
+        partition(enc, left, bits, band_index, lm, remaining, spread)?;
+        return partition(enc, right, bits, band_index, lm, remaining, spread);
     }
     let normalize = |input: &[i32]| {
         let power = input
@@ -307,7 +539,9 @@ pub(super) fn stereo_band(
     let before = enc.tell_frac() as i32;
     let theta = if qn == 1 {
         // The qn=1 stereo syntax is intensity plus optional inversion.
-        return intensity_band(enc, &left, &right, bits, band_index, lm, remaining, blocks);
+        return intensity_band(
+            enc, &left, &right, bits, band_index, lm, remaining, blocks, spread,
+        );
     } else {
         let symbol = (0..=qn)
             .min_by_key(|&q| {
@@ -356,6 +590,7 @@ pub(super) fn stereo_band(
             lm,
             remaining,
             blocks,
+            spread,
         );
     }
     let delta = if theta == 0 {
@@ -369,19 +604,27 @@ pub(super) fn stereo_band(
     let mut side_bits = bits - mid_bits;
     let prior = *remaining;
     if mid_bits >= side_bits {
-        band(enc, &mid, mid_bits, band_index, lm, remaining, blocks)?;
+        band(
+            enc, &mid, mid_bits, band_index, lm, remaining, blocks, spread,
+        )?;
         let rebalance = mid_bits - (prior - *remaining);
         if rebalance > 24 && theta != 0 {
             side_bits += rebalance - 24;
         }
-        band(enc, &side, side_bits, band_index, lm, remaining, blocks)
+        band(
+            enc, &side, side_bits, band_index, lm, remaining, blocks, spread,
+        )
     } else {
-        band(enc, &side, side_bits, band_index, lm, remaining, blocks)?;
+        band(
+            enc, &side, side_bits, band_index, lm, remaining, blocks, spread,
+        )?;
         let rebalance = side_bits - (prior - *remaining);
         if rebalance > 24 && theta != 16384 {
             mid_bits += rebalance - 24;
         }
-        band(enc, &mid, mid_bits, band_index, lm, remaining, blocks)
+        band(
+            enc, &mid, mid_bits, band_index, lm, remaining, blocks, spread,
+        )
     }
 }
 
@@ -397,12 +640,13 @@ pub(super) fn intensity_band(
     lm: i32,
     remaining: &mut i32,
     blocks: usize,
+    spread: u8,
 ) -> Result<()> {
     // The one-dimensional stereo case has two independent sign bits, even
     // above the intensity boundary (quant_band_n1 in the pinned reference).
     if left.len() == 1 {
-        partition(enc, left, bits, band_index, lm, remaining)?;
-        return partition(enc, right, bits, band_index, lm, remaining);
+        partition(enc, left, bits, band_index, lm, remaining, spread)?;
+        return partition(enc, right, bits, band_index, lm, remaining, spread);
     }
     let dot: i128 = left
         .iter()
@@ -426,7 +670,7 @@ pub(super) fn intensity_band(
             i64::from(l).midpoint(if inverse { -i64::from(r) } else { i64::from(r) }) as i32
         })
         .collect();
-    band(enc, &shape, bits, band_index, lm, remaining, blocks)
+    band(enc, &shape, bits, band_index, lm, remaining, blocks, spread)
 }
 
 /// Recursively split overlarge pulse codebooks, quantize their angle, and emit
@@ -439,12 +683,15 @@ pub(super) fn partition(
     band: usize,
     lm: i32,
     remaining: &mut i32,
+    spread: u8,
 ) -> Result<()> {
-    partition_blocks(enc, x, bits, band, lm, remaining, 1)
+    partition_blocks(enc, x, bits, band, lm, remaining, 1, spread)
 }
 
 /// Quantize a band in frequency-major short-block order. TF changes must be
-/// zero, spreading must be disabled, and `blocks` must match the transient LM.
+/// zero, `spread` must be the signaled spreading (pulses are searched in the
+/// rotated domain the decoder reconstructs), and `blocks` must match the
+/// transient LM.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn band(
     enc: &mut RangeEncoder,
@@ -454,15 +701,16 @@ pub(super) fn band(
     lm: i32,
     remaining: &mut i32,
     blocks: usize,
+    spread: u8,
 ) -> Result<()> {
     if blocks == 1 {
-        return partition(enc, x, bits, band, lm, remaining);
+        return partition(enc, x, bits, band, lm, remaining, spread);
     }
     let width = x.len() / blocks;
     let ordered: Vec<_> = (0..blocks)
         .flat_map(|block| (0..width).map(move |bin| x[bin * blocks + block]))
         .collect();
-    partition_blocks(enc, &ordered, bits, band, lm, remaining, blocks)
+    partition_blocks(enc, &ordered, bits, band, lm, remaining, blocks, spread)
 }
 
 #[allow(
@@ -478,6 +726,7 @@ fn partition_blocks(
     mut lm: i32,
     remaining: &mut i32,
     blocks: usize,
+    spread: u8,
 ) -> Result<()> {
     let n = x.len();
     if n == 1 {
@@ -596,19 +845,55 @@ fn partition_blocks(
         *remaining -= cost;
         let prior = *remaining;
         if mbits >= sbits {
-            partition_blocks(enc, &x[..half], mbits, band, lm, remaining, next_blocks)?;
+            partition_blocks(
+                enc,
+                &x[..half],
+                mbits,
+                band,
+                lm,
+                remaining,
+                next_blocks,
+                spread,
+            )?;
             let rebalance = mbits - (prior - *remaining);
             if rebalance > 24 && theta != 0 {
                 sbits += rebalance - 24;
             }
-            partition_blocks(enc, &x[half..], sbits, band, lm, remaining, next_blocks)?;
+            partition_blocks(
+                enc,
+                &x[half..],
+                sbits,
+                band,
+                lm,
+                remaining,
+                next_blocks,
+                spread,
+            )?;
         } else {
-            partition_blocks(enc, &x[half..], sbits, band, lm, remaining, next_blocks)?;
+            partition_blocks(
+                enc,
+                &x[half..],
+                sbits,
+                band,
+                lm,
+                remaining,
+                next_blocks,
+                spread,
+            )?;
             let rebalance = sbits - (prior - *remaining);
             if rebalance > 24 && theta != 16384 {
                 mbits += rebalance - 24;
             }
-            partition_blocks(enc, &x[..half], mbits, band, lm, remaining, next_blocks)?;
+            partition_blocks(
+                enc,
+                &x[..half],
+                mbits,
+                band,
+                lm,
+                remaining,
+                next_blocks,
+                spread,
+            )?;
         }
         return Ok(());
     }
@@ -645,13 +930,50 @@ fn partition_blocks(
     } else {
         (8 + (q & 7)) << ((q >> 3) - 1)
     };
-    let pulses = search(x, k);
+    let rotated = crate::celt::spread_rotation(n, k, blocks, spread)
+        .map(|rotation| rotate(x, blocks, rotation));
+    let pulses = search(rotated.as_deref().unwrap_or(x), k);
     let (index, total) = rank(&pulses, k);
     enc.ec_enc_uint(index, total).map_err(|error| {
         crate::Error::Unsupported(format!(
             "PVQ n={n} k={k} index={index} total={total}: {error}"
         ))
     })
+}
+
+/// libopus `exp_rotation` in the forward (encoder) direction, inverse to the
+/// decoder's spreading, so the pulse search sees the shape the decoder's
+/// rotated codebook reconstructs.
+#[allow(clippy::many_single_char_names)]
+fn rotate(x: &[i32], blocks: usize, (c, s, stride2): (i16, i16, usize)) -> Vec<i32> {
+    fn once(x: &mut [f64], stride: usize, c: f64, s: f64) {
+        let len = x.len();
+        let mut step = |i: usize| {
+            let (a, b) = (x[i], x[i + stride]);
+            x[i + stride] = c.mul_add(b, s * a);
+            x[i] = c.mul_add(a, -s * b);
+        };
+        for i in 0..len - stride {
+            step(i);
+        }
+        if len > 2 * stride {
+            for i in (0..len - 2 * stride).rev() {
+                step(i);
+            }
+        }
+    }
+    let (c, s) = (f64::from(c) / 32768.0, f64::from(s) / 32768.0);
+    let mut y: Vec<f64> = x.iter().map(|&v| f64::from(v)).collect();
+    let len = y.len() / blocks;
+    for block in y.chunks_exact_mut(len) {
+        once(block, 1, c, -s);
+        if stride2 != 0 {
+            once(block, stride2, s, -c);
+        }
+    }
+    y.into_iter()
+        .map(|v| v.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32)
+        .collect()
 }
 
 #[allow(clippy::many_single_char_names)] // Integer normalized-correlation pulse search.
@@ -730,7 +1052,18 @@ mod tests {
             let right = left.map(|x| if inverse { -x } else { x });
             let mut encoder = RangeEncoder::new(128).unwrap();
             let mut remaining = 8000;
-            stereo_band(&mut encoder, &left, &right, 1024, 0, 3, &mut remaining, 1).unwrap();
+            stereo_band(
+                &mut encoder,
+                &left,
+                &right,
+                1024,
+                0,
+                3,
+                &mut remaining,
+                1,
+                0,
+            )
+            .unwrap();
             // qn=256 at this budget and dimension. Its stereo step PDF has
             // mass 3 on symbols 0..128 and mass 1 on 129..256.
             let packet = encoder.finish().unwrap();
