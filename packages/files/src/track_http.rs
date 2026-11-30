@@ -563,6 +563,60 @@ fn limit(
 mod tests {
     use super::*;
 
+    fn track_bytes(
+        stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
+        timeout: Option<std::time::Duration>,
+    ) -> TrackBytes {
+        let stream: crate::files::track::BytesStream = Box::pin(stream);
+        let mut monitor = moosicbox_stream_utils::stalled_monitor::StalledReadMonitor::new(stream);
+        if let Some(timeout) = timeout {
+            monitor = monitor.with_timeout(timeout);
+        }
+        TrackBytes {
+            id: 0,
+            stream: monitor,
+            size: None,
+            original_size: None,
+            format: AudioFormat::Source,
+            filename: None,
+        }
+    }
+
+    /// K23: a stalled source ends the body with an error (the client sees a failed
+    /// transfer), not a silently short body.
+    #[test_log::test(switchy_async::test(real_time))]
+    async fn a_stalled_track_fails_its_body() {
+        let stream = futures::stream::iter([Ok(Bytes::from_static(b"head"))])
+            .chain(futures::stream::pending());
+        let mut body = body(track_bytes(
+            stream,
+            Some(std::time::Duration::from_millis(50)),
+        ));
+        assert_eq!(
+            body.next().await.unwrap().unwrap(),
+            Bytes::from_static(b"head")
+        );
+        let stalled = switchy_async::time::timeout(std::time::Duration::from_secs(5), body.next())
+            .await
+            .expect("the stall was not detected");
+        assert!(matches!(stalled, Some(Err(_))), "{stalled:?}");
+    }
+
+    /// K23: an error from the source mid stream reaches the body.
+    #[test_log::test(switchy_async::test)]
+    async fn a_failing_track_fails_its_body() {
+        let stream = futures::stream::iter([
+            Ok(Bytes::from_static(b"head")),
+            Err(std::io::Error::other("decode failed")),
+        ]);
+        let items: Vec<_> = body(track_bytes(stream, None)).collect().await;
+        assert_eq!(items.len(), 2);
+        assert!(
+            matches!(&items[1], Err(error) if error.to_string().contains("decode failed")),
+            "{items:?}"
+        );
+    }
+
     fn assert_send<T: Send>(_: &T) {}
 
     /// The tunnel spawns track requests on a multi-threaded runtime: they must be `Send`.

@@ -71,7 +71,7 @@ tokio-util          = { workspace = true, optional = true }
 actix-web         = { workspace = true }
 criterion         = { workspace = true }
 moosicbox_audio_decoder = { workspace = true, features = ["all-formats"] }
-moosicbox_audio_encoder = { workspace = true, features = ["mp3"] }
+moosicbox_audio_encoder = { workspace = true, features = ["flac", "mp3"] }
 moosicbox_audio_pipeline = { workspace = true }
 pretty_assertions = { workspace = true }
 test-log          = { workspace = true }
@@ -212,6 +212,11 @@ format-mp3  = ["moosicbox_music_models?/mp3"]
 format-opus = ["moosicbox_music_models?/opus"]
 
 profiling = ["moosicbox_audio_decoder?/profiling", "moosicbox_image?/profiling"]
+
+[[bench]]
+harness           = false
+name              = "final_table"
+required-features = ["encoder-aac", "encoder-mp3", "encoder-opus", "files"]
 
 [[bench]]
 harness           = false
