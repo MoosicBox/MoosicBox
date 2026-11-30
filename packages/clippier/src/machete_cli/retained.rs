@@ -68,8 +68,9 @@ pub(super) fn save(flags: &Flags, report: &MacheteReport) -> Result<PathBuf, Box
         }
     }
     let path = directory.path().join("report.json");
-    let file = fs::File::create(&path)?;
-    serde_json::to_writer(file, &snapshot)?;
+    let mut file = std::io::BufWriter::new(fs::File::create(&path)?);
+    serde_json::to_writer(&mut file, &snapshot)?;
+    file.flush()?;
     let _ = directory.keep();
     Ok(path)
 }
