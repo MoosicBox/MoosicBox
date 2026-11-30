@@ -14,9 +14,9 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 - every byte and sample is tappable and measured;
 - ~6 legacy abstractions are deleted.
 
-**Current Status:** 🟡 **In Progress** - Phases 0–7 complete (0.5 skipped: not needed; Opus items wait for the separate Opus rework); Phase 8 next
+**Current Status:** 🟡 **In Progress** - Phases 0–8 complete (0.5 skipped: not needed; Opus items wait for the separate Opus rework); Phase 9 next
 
-**Completion Estimate:** ~58% complete
+**Completion Estimate:** ~66% complete
 
 ## Status Legend
 
@@ -223,9 +223,9 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 | K10 | `ByteStreamSource` forward seek past the buffer is wrong; `End` seek panics without a size | `audio_decoder/src/media_sources/bytestream_source.rs:220-251` | Phase 5 |
 | K11 | EOF detected by string compare; magic `i32` return codes | `audio_decoder/src/lib.rs:997` | Phase 5 |
 | K12 | `unsync` decode: no cancellation, unbounded channel, divergent `ResetRequired` policy | `audio_decoder/src/unsync.rs` | Phase 5 |
-| K13 | Mono input rejected by `AudioOutput`; output capped at 2 channels | `audio_output/src/lib.rs:133`, `cpal.rs` | Phase 4 / 8 |
-| K14 | Progress wrong after seek when the device rate ≠ source rate | `player/src/local.rs:631`, `audio_output/src/cpal.rs:283` | Phase 8 / 9 |
-| K15 | Locks, logging, user closure on the CPAL realtime thread | `audio_output/src/cpal.rs:343-435`, `player/src/local.rs:717` | Phase 8 |
+| K13 | Mono input rejected by `AudioOutput`; output capped at 2 channels | `audio_output/src/lib.rs:133`, `cpal.rs` | Fixed on the new path (Phase 8); legacy output until Phase 11 |
+| K14 | Progress wrong after seek when the device rate ≠ source rate | `player/src/local.rs:631`, `audio_output/src/cpal.rs:283` | Fixed in the device clock (Phase 8); the player adopts it in Phase 9 |
+| K15 | Locks, logging, user closure on the CPAL realtime thread | `audio_output/src/cpal.rs:343-435`, `player/src/local.rs:717` | Fixed on the new path (Phase 8); legacy output until Phase 11 |
 | K16 | Pause/seek/resume tear down the whole chain; 10 s pre-buffer; `Seek`/`Flush` stubs | `player/src/local.rs`, `audio_output/src/cpal.rs:835` | Phase 9 |
 | K17 | No gapless; next track waits for a full drain | `player/src/lib.rs:861` | Phase 9 |
 | K18 | Local quality playback runs an extra thread, an unbounded channel, and byte re-muxing, and is non-seekable | `player/src/lib.rs:1657`, `signal_chain.rs` | Phase 9 |
@@ -855,50 +855,65 @@ Ranges are correct.
 
 ---
 
-## Phase 8: Realtime Device Sink (`audio_output`) 🔴 **NOT STARTED**
+## Phase 8: Realtime Device Sink (`audio_output`) ✅ **COMPLETE** (deferred items noted)
 
 **Goal:** A realtime-safe device output with an accurate clock, instant
 pause and flush, short buffers, and a simulated twin.
 
 ### 8.1 `RtRing` and `SinkClock`
 
-- [ ] SPSC interleaved ring (`rb`), `flush_epoch` atomic, `paused` atomic with fade, underrun counter 🔴
-- [ ] `SinkClock` seqlock publishing `(epoch, track, pts_played, latency_frames)` 🔴
+- [x] SPSC interleaved ring (`rb`), `flush_epoch` atomic, `paused` atomic with fade, underrun counter 🔴
+      `audio_pipeline::rt`. **Changed:** not `rb`, which takes a mutex on every `read` and `write`; the ring stores samples as `f32` bits in `AtomicU32`s with release/acquire indices (no `unsafe`, no locks). A parallel marker ring carries each run's epoch, track, and source position. Flush discards every run older than the flush epoch (and skips stale runs pushed after it); pause fades out over 5 ms and then holds without consuming; resume fades in from the exact frame; running dry mid-stream counts an underrun, a pause or the drained end does not
+- [x] `SinkClock` seqlock publishing `(epoch, track, pts_played, latency_frames)` 🔴
+      Also the controls the pipeline sets (`pause`, `flush`, `close`) and a **volume** the callback ramps to within one callback (instant volume without waiting out the buffer, as the legacy callback did). Positions are in source time, converted from device frames (K14)
 
 ### 8.2 `CpalSink`
 
-- [ ] Output segment thread: block → interleave → ring; device stream owned by the existing `ResourceDaemon` pattern for lifecycle only 🔴
-- [ ] Callback does no locks, logging, allocation, or user code (enforced by review plus a debug-only `assert_no_alloc`-style guard in tests) 🔴 (fixes K15)
-- [ ] Device spec negotiation from `DeviceInfo.supported`; no 2-channel cap 🔴 (fixes K13)
+- [x] Output segment thread: block → interleave → ring; device stream owned by the existing `ResourceDaemon` pattern for lifecycle only 🔴
+      `nodes::RtRingSink` (any device) and `audio_output::device::cpal_sink`: the `!Send` stream lives on its own thread until the clock closes; the callback only calls `RtConsumer::fill` (non-`f32` devices convert through a scratch buffer allocated up front). At the end of stream the sink waits until the device has played everything
+- [x] Callback does no locks, logging, allocation, or user code (enforced by review plus a debug-only `assert_no_alloc`-style guard in tests) 🔴 (fixes K15)
+      `tests/allocations.rs::the_device_callback_allocates_nothing` (counting allocator across play, dry, flush, pause, resume)
+- [x] Device spec negotiation from `DeviceInfo.supported`; no 2-channel cap 🔴 (fixes K13)
+      The sink requires the device's rate and layout; the pipeline inserts the resampler and channel map. Tests: mono on a stereo device, 5.1 on a 5.1 device with all six channels
 - [ ] Idle release and transparent reacquire after a configurable pause timeout 🟢
+      Deferred to Phase 9 (the session owns the device and knows when it is idle)
 
 ### 8.3 Device discovery
 
-- [ ] `DeviceInfo`, `DeviceSinkFactory`, scanner (replaces `AudioOutputFactory`/`AUDIO_OUTPUT_SCANNER`; API endpoint shape preserved) 🔴
+- [x] `DeviceInfo`, `DeviceSinkFactory`, scanner (replaces `AudioOutputFactory`/`AUDIO_OUTPUT_SCANNER`; API endpoint shape preserved) 🔴
+      `audio_output::device::{DeviceInfo, Device, scan_devices, default_device}`, beside the legacy scanner: the player and the outputs API move to it in Phase 9, then the legacy scanner is deleted (Phase 11)
 
 ### 8.4 Simulated device
 
-- [ ] `ClockedSink` (in `audio_pipeline`, feature `simulator`) with the same `RtRing`/`SinkClock` semantics, driven by `switchy_time` 🔴
+- [x] `ClockedSink` (in `audio_pipeline`, feature `simulator`) with the same `RtRing`/`SinkClock` semantics, driven by `switchy_time` 🔴
+      Always available (not only with `simulator`). It plays the frames owed for the time passed on each wake, so it keeps its true rate whatever the clock's granularity (the simulated clock's step size is drawn per seed and can be hours); timing tests pin a 1 ms step. `DeviceCapture` records what it played
 
 ### 8.5 Clock monitor
 
-- [ ] Async task reading `SinkClock` → `Progress`, `TrackStarted`, `TrackEnded`, `Underrun` events 🔴
+- [x] Async task reading `SinkClock` → `Progress`, `TrackStarted`, `TrackEnded`, `Underrun` events 🔴
+      A pipeline thread (deterministic under the simulator, joined with the segments) at `PipelineOptions::clock_interval` (100 ms). The pipeline also drives the clock: pause/resume, flush on seek (the instant a seek is asked), close on stop or failure (which also frees a sink blocked on a full ring), and `snapshot().clock`
 
 ### 8.6 Tests (DST with `ClockedSink`)
 
-- [ ] Progress after seek with a 44.1 kHz source on a 48 kHz device equals the source position (fixes K14)
-- [ ] Flush on a new epoch silences within one period
-- [ ] Pause → no samples consumed, no buffer lost; resume continues from the exact frame
-- [ ] Underruns counted and reported, never panic
+`tests/device_simulated.rs`, 20 seeds each, mutation-checked (no flush on seek, and device frames taken as source frames, each fail):
+
+- [x] Progress after seek with a 44.1 kHz source on a 48 kHz device equals the source position (fixes K14)
+- [x] Flush on a new epoch silences within one period
+- [x] Pause → no samples consumed, no buffer lost; resume continues from the exact frame
+- [x] Underruns counted and reported, never panic
+      Plus: `TrackStarted`, `Progress` (monotonic, ending at the source's end), `TrackEnded` in order
 
 #### Phase 8 Verification Checklist
 
-- [ ] Run `cargo test -p moosicbox_audio_output -p moosicbox_audio_pipeline --all-features`
-- [ ] Run `cargo build -p moosicbox_audio_output --no-default-features`
-- [ ] Run `cargo clippy --all-targets -p moosicbox_audio_output --all-features -- -D warnings`
-- [ ] Run `cargo fmt` (format code)
-- [ ] Run `clippier machete check` (no unused dependencies)
+- [x] Run `cargo test -p moosicbox_audio_output -p moosicbox_audio_pipeline --all-features`
+      Run with default features plus `--features simulator` for the simulated suites
+- [x] Run `cargo build -p moosicbox_audio_output --no-default-features`
+- [x] Run `cargo clippy --all-targets -p moosicbox_audio_output --all-features -- -D warnings`
+      Also default and no-default for `audio_output`; all four configurations for `audio_pipeline`
+- [x] Run `cargo fmt` (format code)
+- [x] Run `clippier machete check` (no unused dependencies)
 - [ ] Manual: play a fixture on a real device; seek, pause, resume, volume (record results)
+      `audio_output/tests/device.rs` (ignored; plays silence on the default device) could not run here: the Nix ALSA library needs a newer glibc than the test binary loads. To run: `cargo test -p moosicbox_audio_output --test device -- --ignored --nocapture`. Audible seek/pause/volume checks need the Phase 9 player
 
 ---
 
