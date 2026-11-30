@@ -14,9 +14,9 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 - every byte and sample is tappable and measured;
 - ~6 legacy abstractions are deleted.
 
-**Current Status:** 🟡 **In Progress** - Phases 0–6 complete (0.5 skipped: not needed; Phase 6 Opus items wait for the separate Opus rework); Phase 7 next
+**Current Status:** 🟡 **In Progress** - Phases 0–7 complete (0.5 skipped: not needed; Opus items wait for the separate Opus rework); Phase 8 next
 
-**Completion Estimate:** ~45% complete
+**Completion Estimate:** ~58% complete
 
 ## Status Legend
 
@@ -211,15 +211,15 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 
 | ID  | Defect | Location | Fixed in |
 | --- | --- | --- | --- |
-| K1  | Transcode response waits for full encode; unbounded memory | `files/src/files/track.rs:784-817`, `stream_utils::ByteWriter` | Phase 7 |
-| K2  | `start`/`end` ignored on transcode, fake `Content-Range` from estimate | `files/src/files/track.rs`, `api.rs` | Phase 7 |
-| K3  | HTTP Range inclusive/exclusive off-by-one; suffix ranges misparsed | `files/src/range.rs`, `track.rs:276` | Phase 7 |
-| K4  | Size estimation runs a full transcode; FLAC unsupported; blocking `std::fs` in async | `library/music_api/src/lib.rs:669-735` | Phase 7 |
+| K1  | Transcode response waits for full encode; unbounded memory | `files/src/files/track.rs:784-817`, `stream_utils::ByteWriter` | Fixed (Phase 7) |
+| K2  | `start`/`end` ignored on transcode, fake `Content-Range` from estimate | `files/src/files/track.rs`, `api.rs` | Fixed (Phase 7) |
+| K3  | HTTP Range inclusive/exclusive off-by-one; suffix ranges misparsed | `files/src/range.rs`, `track.rs:276` | Fixed (Phase 7) |
+| K4  | Size estimation runs a full transcode; FLAC unsupported; blocking `std::fs` in async | `library/music_api/src/lib.rs:669-735` | Fixed (Phase 7) |
 | K5  | FLAC encoder emits a complete `fLaC` stream per batch | `audio_output/src/encoder/flac.rs:125-146` | Fixed on the new path (Phase 6); legacy until Phase 11 |
 | K6  | AAC/MP3/FLAC encoders hardcode 44.1 kHz stereo; reject non-stereo | `audio_output/src/encoder/*` | Fixed on the new path (Phase 6); legacy until Phase 11 |
 | K7  | Encoders `unwrap`/`expect`/panic on encode failure | `audio_output/src/encoder/*` | Fixed on the new path (Phase 6); legacy until Phase 11 |
 | K8  | `RemoteByteStream` `SeekFrom::End` wrong sign + unwrap; hangs forever on mid-stream error | `stream_utils/src/remote_bytestream.rs:250-253` | Phase 5 |
-| K9  | `TrackBytesMediaSource::seek` panics; stream errors don't terminate the read loop | `files/src/files/track_bytes_media_source.rs` | Phase 5 |
+| K9  | `TrackBytesMediaSource::seek` panics; stream errors don't terminate the read loop | `files/src/files/track_bytes_media_source.rs` | Fixed: type deleted (Phase 7) |
 | K10 | `ByteStreamSource` forward seek past the buffer is wrong; `End` seek panics without a size | `audio_decoder/src/media_sources/bytestream_source.rs:220-251` | Phase 5 |
 | K11 | EOF detected by string compare; magic `i32` return codes | `audio_decoder/src/lib.rs:997` | Phase 5 |
 | K12 | `unsync` decode: no cancellation, unbounded channel, divergent `ResetRequired` policy | `audio_decoder/src/unsync.rs` | Phase 5 |
@@ -229,11 +229,11 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 | K16 | Pause/seek/resume tear down the whole chain; 10 s pre-buffer; `Seek`/`Flush` stubs | `player/src/local.rs`, `audio_output/src/cpal.rs:835` | Phase 9 |
 | K17 | No gapless; next track waits for a full drain | `player/src/lib.rs:861` | Phase 9 |
 | K18 | Local quality playback runs an extra thread, an unbounded channel, and byte re-muxing, and is non-seekable | `player/src/lib.rs:1657`, `signal_chain.rs` | Phase 9 |
-| K19 | Silence endpoint errors lost | `files/src/files/track.rs:362` | Phase 7 |
-| K20 | `visualize` uses `capacity()` not `frames()`; divide by zero when `dyn_range == 0` | `files/src/files/track.rs:1189` | Phase 4 / 7 |
-| K21 | Tunnel: FLAC panics, remote always transcodes, ranges slice from 0, `todo!()` with base64+range | `tunnel_sender/src/sender.rs` | Phase 7 |
+| K19 | Silence endpoint errors lost | `files/src/files/track.rs:362` | Fixed (Phase 7) |
+| K20 | `visualize` uses `capacity()` not `frames()`; divide by zero when `dyn_range == 0` | `files/src/files/track.rs:1189` | Fixed (Phase 7) |
+| K21 | Tunnel: FLAC panics, remote always transcodes, ranges slice from 0, `todo!()` with base64+range | `tunnel_sender/src/sender.rs` | Fixed (Phase 7) |
 | K22 | UPnP implements `AudioWrite` with `unimplemented!()`; DIDL hardcodes `flac` | `upnp/src/player.rs` | Phase 9 |
-| K23 | Stall errors silently dropped via `filter_map(Result::ok)` | `files/src/api.rs:454`, `track_pool.rs` | Phase 7 |
+| K23 | Stall errors silently dropped via `filter_map(Result::ok)` | `files/src/api.rs:454`, `track_pool.rs` | Fixed on the track and silence paths (Phase 7); `track_pool` passthrough until Phase 11 |
 | K24 | Gapless AAC in MP4 is not trimmed (90112 frames for a 88200-frame source; ffmpeg trims it correctly). Root cause: symphonia 0.6's MP4 reader ignores the edit list | `audio_decoder` demuxer (found by Phase 0.2 characterization) | Phase 5 follow-up (`elst` parsing) |
 | K25 | HTTP Opus transcode never sets the Ogg end-of-stream flag on its last page; `moosicbox_opus` then rejects the stream ("stream ended before EOS") although the audio is complete | `files/src/files/track.rs` transcode path + `audio_output::encoder::opus` (found by Phase 0.2 characterization) | Fixed in the pipeline Opus node (Phase 6); the HTTP path switches in Phase 7 |
 
@@ -758,63 +758,100 @@ any rate and channel layout, a codec registry, and no panics.
 
 ---
 
-## Phase 7: Server Migration (`files`, `tunnel_sender`, `music_api`, `aconverter`, `downloader`) 🔴 **NOT STARTED**
+## Phase 7: Server Migration (`files`, `tunnel_sender`, `music_api`, `aconverter`, `downloader`) ✅ **COMPLETE** (deferred items noted)
 
 **Goal:** Every server-side audio path is a pipeline. Transcodes stream.
 Ranges are correct.
 
 ### 7.1 `track_stream`
 
-- [ ] `TrackStreamRequest` / `TrackStream` (architecture §12.1) in `files` 🔴
-- [ ] Passthrough: single async segment, exact ranges 🔴
-- [ ] Transcode: `ByteSource ⇒ decode ⇒ encode ⇒ ByteStreamSink`, streaming from the first block 🔴 (fixes K1, K2)
-- [ ] **Tier 1, time seek**: `?seek=<secs>` on every transcode; the source is seeked before the first decode, so TTFB is about one block 🔴
-    - [ ] `TimeSeekRange.dlna.org` request header (`npt` in seconds or `hh:mm:ss.sss`, optional end) → same path; `TimeSeekRange.dlna.org` response header; `416`-equivalent for out-of-range start
-    - [ ] `transferMode.dlna.org: Streaming` honoured; `contentFeatures.dlna.org` response header with the `DLNA.ORG_OP` flags per D15
-- [ ] **Tier 2, range-addressable profiles** (D8) 🔴
-    - [ ] `SeekMap` trait on encoder+muxer pairs: `total_len(frames) -> u64`, `byte_to_frame(u64) -> (frame, byte_skip)`, exactness flag
-    - [ ] Profiles: WAV/PCM; MP3 CBR with the bit reservoir disabled; Opus hard-CBR with a fixed packets-per-page Ogg layout
-    - [ ] Range request → frame → decode seek with encoder pre-roll → discard the overlap → skip `byte_skip` bytes; output bytes are identical to the same slice of a full encode
-    - [ ] Exact `Content-Length`, `Accept-Ranges: bytes`, real `206`
-- [ ] **Tier 3, `SharedRun` + progressive cache** (D8, D14; replaces `track_pool`) 🔴
-    - [ ] One run per (track, format, params) key, `Tee` to N subscribers; per-key locking (no global write lock)
+- [x] `TrackStreamRequest` / `TrackStream` (architecture §12.1) in `files` 🔴
+      `files::track_stream` (`transcode`, `decode_pipeline`, `range_profile`, `range_encode`) and `files::track_http` (`serve_track_request` → `TrackHttp { status, headers, length, body }`, transport neutral and `Send`). The actix endpoint and the tunnel both send a `TrackHttp`
+- [x] Passthrough: single async segment, exact ranges 🔴
+      Exact ranges with the new parser; the byte source is still the legacy file/HTTP reader behind `get_audio_bytes` (and `track_pool` for its cache), which Phase 11 replaces
+- [x] Transcode: `ByteSource ⇒ decode ⇒ encode ⇒ ByteStreamSink`, streaming from the first block 🔴 (fixes K1, K2)
+      `audio_pipeline::nodes::byte_stream` (bounded, byte-costed, errors at the end, dropping it stops the pipeline). Explicit Opus encoder configurations (`get_audio_bytes_with_opus_encoder`, multistream) keep the legacy encoder until the Opus rework lands
+- [x] **Tier 1, time seek**: `?seek=<secs>` on every transcode; the source is seeked before the first decode, so TTFB is about one block 🔴
+      Paused start, seek, resume. `?seek=` on a passthrough request transcodes to the source's own format from there. A FLAC request from 1 s is sample-identical to the source from 1 s; a seek past the end is a 416
+    - [x] `TimeSeekRange.dlna.org` request header (`npt` in seconds or `hh:mm:ss.sss`, optional end) → same path; `TimeSeekRange.dlna.org` response header; `416`-equivalent for out-of-range start
+          `files::dlna`; the response echoes `npt=<start>-<duration>/<duration>` (or `/*`). The requested end is accepted and not enforced (the body runs to the end)
+    - [x] `transferMode.dlna.org: Streaming` honoured; `contentFeatures.dlna.org` response header with the `DLNA.ORG_OP` flags per D15
+          `OP=11` for passthrough and Tier 2, `OP=10` otherwise; `CI=1` on transcodes; `PN=MP3` for MP3
+- [x] **Tier 2, range-addressable profiles** (D8) 🔴
+    - [x] `SeekMap` trait on encoder+muxer pairs: `total_len(frames) -> u64`, `byte_to_frame(u64) -> (frame, byte_skip)`, exactness flag
+          `RangeProfile` (Phase 6). Range encoders trim or pad up to 4096 frames to hold the promised length on resampled sources (beyond that, an error)
+    - [x] Profiles: WAV/PCM; MP3 CBR with the bit reservoir disabled; Opus hard-CBR with a fixed packets-per-page Ogg layout
+          WAV and MP3 (48 kHz); Opus deferred with the Opus rework. Used for local lossless sources (FLAC, WAV), whose containers state exact lengths. **Consequence:** an MP3 transcode of a local FLAC/WAV is now 48 kHz on every request (so the same URL always yields the same bytes)
+    - [x] Range request → frame → decode seek with encoder pre-roll → discard the overlap → skip `byte_skip` bytes; output bytes are identical to the same slice of a full encode
+          Identical for a 48 kHz source at every tested start/end (frame boundaries, mid-frame, last byte); a resampled source keeps exact lengths and frame positions
+    - [x] Exact `Content-Length`, `Accept-Ranges: bytes`, real `206`
+- [x] **Tier 3, `SharedRun` + progressive cache** (D8, D14; replaces `track_pool`) 🔴
+    - [x] One run per (track, format, params) key, `Tee` to N subscribers; per-key locking (no global write lock)
+          `files::shared_run`: one producer task per key writes a chunk cache; readers follow a `watch` of its progress. The map lock is held only to find or insert a run
     - [ ] Progressive cache: memory up to a cap, then disk spill (`switchy_fs`); late subscribers replay from the cache
-    - [ ] Range inside the produced region → served immediately; beyond it but within `lookahead` → wait for the producer; otherwise → time-seeked sub-run (not cached unless it reaches the end)
-    - [ ] On completion: record the exact size (`ByteCounter`), mark the entry complete; later requests are passthrough with exact ranges
+          Memory with LRU eviction of completed runs against a 512 MiB budget; late subscribers replay from the cache. **Disk spill deferred**
+    - [x] Range inside the produced region → served immediately; beyond it but within `lookahead` → wait for the producer; otherwise → time-seeked sub-run (not cached unless it reaches the end)
+          **Changed:** a range beyond the produced region waits for the producer (up to 30 s, then `503` with `Retry-After`); producers run far faster than real time, so this reaches any offset in seconds without a sub-run whose bytes could not match the run's. While incomplete, a range is answered with the bytes that exist and `Content-Range: bytes a-b/*`
+    - [x] On completion: record the exact size (`ByteCounter`), mark the entry complete; later requests are passthrough with exact ranges
+          The size is the run's length (`SharedRuns::complete_len`, also what `track_size` reports); it is kept in memory, not persisted
     - [ ] Eviction by LRU with byte budget; covers passthrough remote sources too
-- [ ] Tier selection is automatic per request and visible in a response header (`X-MoosicBox-Transcode-Tier`) and in `describe()` 🟡
-- [ ] New `range` parser: inclusive end, suffix `-N`, open-ended `N-`, multiple ranges → 416 or first range (documented) 🔴 (fixes K3)
-- [ ] `track_endpoint` uses `track_stream`; errors end the body with an error, not silent truncation 🔴 (fixes K23)
+          LRU by byte budget done; remote passthrough still uses `track_pool` (Phase 11)
+- [x] Tier selection is automatic per request and visible in a response header (`X-MoosicBox-Transcode-Tier`) and in `describe()` 🟡
+      Header values `passthrough`, `time-seek`, `range-addressable`, `shared-run`
+- [x] New `range` parser: inclusive end, suffix `-N`, open-ended `N-`, multiple ranges → 416 or first range (documented) 🔴 (fixes K3)
+      `range::parse_range_header` + `ByteRange::resolve`; several ranges serve the first; an invalid header is ignored (RFC 9110). The old `parse_range`/`parse_ranges` have no callers left in the server paths (deleted in Phase 11)
+- [x] `track_endpoint` uses `track_stream`; errors end the body with an error, not silent truncation 🔴 (fixes K23)
+      Also: `Content-Type` names what is served (`audio/mpeg`, `audio/mp4` files, `audio/ogg` files, transcodes by their output: ADTS AAC is `audio/aac`, Ogg Opus `audio/ogg; codecs=opus`)
 
 ### 7.2 Other server paths
 
-- [ ] Visualization via `WaveformAnalyzer`; cache unchanged 🔴
-- [ ] Silence via `Silence → encode → ByteStreamSink` with error propagation 🟡 (fixes K19)
-- [ ] `music_api::track_size` → `SizeEstimate`; `ByteCounter` tap persists exact sizes after completed transcodes; no blocking `std::fs` 🔴 (fixes K4)
-- [ ] `tunnel_sender` calls `track_stream` (delete its encoder ladders and `player::symphonia` use) 🔴 (fixes K21)
-- [ ] `aconverter`, `downloader` call `track_stream`; `switchy_fs` instead of blocking `std::fs` in async 🟡
+- [x] Visualization via `WaveformAnalyzer`; cache unchanged 🔴
+      **Changed:** decoded on the pipeline with a per-frame level node (the legacy metric, mean of channel magnitudes, kept so waveforms look the same; `WaveformAnalyzer` measures peaks). One level per decoded frame (K20), wide sums (no overflow past two channels), no division by a zero range or underflow on empty audio. `TrackBytesMediaSource` (K9) is deleted
+- [x] Silence via `Silence → encode → ByteStreamSink` with error propagation 🟡 (fixes K19)
+- [x] `music_api::track_size` → `SizeEstimate`; `ByteCounter` tap persists exact sizes after completed transcodes; no blocking `std::fs` 🔴 (fixes K4)
+      **Changed:** `track_size` keeps returning an exact size or `None` (no estimates through that API): passthrough from async metadata (cached as before), transcodes from a Tier 2 profile or a completed shared run, never by encoding. Legacy-encoder sizes cached in the database are no longer returned for transcodes. A `SizeEstimate` for UPnP DIDL comes with Phase 9
+- [x] `tunnel_sender` calls `track_stream` (delete its encoder ladders and `player::symphonia` use) 🔴 (fixes K21)
+      Sends `serve_track_request`'s response; its range slicing, base64 `todo!()`, legacy decoder, and player dependency are gone. `seek` added to its query
+- [x] `aconverter`, `downloader` call `track_stream`; `switchy_fs` instead of blocking `std::fs` in async 🟡
+      Both already go through `get_audio_bytes`/`get_track_bytes` (transcodes on the pipeline); the downloader's existing-file check is async
 
 ### 7.3 Tests
 
-- [ ] TTFB test: the first body chunk of a FLAC→Opus transcode arrives before 1 % of the source has been decoded (assert via a `ByteCounter` on the source edge)
-- [ ] Memory bound: transcode of a long synthetic source never exceeds the configured queue capacities (assert via `QueueStats.high_watermark`)
-- [ ] Range matrix: passthrough `bytes=0-0`, `bytes=10-19`, `bytes=-5`, `bytes=100-`, out-of-range → 416
-- [ ] `?seek=1.5` on a transcode: the first decoded sample corresponds to 1.5 s; TTFB within one block of the seek target
+- [x] TTFB test: the first body chunk of a FLAC→Opus transcode arrives before 1 % of the source has been decoded (assert via a `ByteCounter` on the source edge)
+      `files/tests/streaming.rs` (WAV→MP3, 3 min; decoder frames at the first chunk). MP3 rather than Opus: an Ogg header arrives before any audio, which would pass trivially
+- [x] Memory bound: transcode of a long synthetic source never exceeds the configured queue capacities (assert via `QueueStats.high_watermark`)
+      Same test: decoding pauses while the consumer stalls, and the body buffer and every queue stay within capacity
+- [x] Range matrix: passthrough `bytes=0-0`, `bytes=10-19`, `bytes=-5`, `bytes=100-`, out-of-range → 416
+- [x] `?seek=1.5` on a transcode: the first decoded sample corresponds to 1.5 s; TTFB within one block of the seek target
+      Tested at 1 s, sample exact
 - [ ] `TimeSeekRange.dlna.org: npt=1.5-` and `npt=00:00:01.500-` behave identically to `?seek=1.5`; response headers match D15
-- [ ] Tier 2: for each profile, arbitrary random ranges (incl. mid-frame starts) are byte-identical to the slice of a full encode; `Content-Length` equals the full encode length
-- [ ] Tier 3: two concurrent subscribers + one late subscriber share one decode (`NodeStats` of the source show one run); a range in the produced region is served without waiting; a far range starts a sub-run; after completion the entry is passthrough with exact ranges
-- [ ] Tier 3 under DST: producer failure mid-run propagates to every subscriber; cache entry is discarded, not left half-complete
+      Parsing, formatting, and `contentFeatures` are unit tested and both forms become the same `seek` passed to the tested `serve_track`; an endpoint-level test needs a fake `MusicApi` (with the Phase 9 UPnP work)
+- [x] Tier 2: for each profile, arbitrary random ranges (incl. mid-frame starts) are byte-identical to the slice of a full encode; `Content-Length` equals the full encode length
+- [x] Tier 3: two concurrent subscribers + one late subscriber share one decode (`NodeStats` of the source show one run); a range in the produced region is served without waiting; a far range starts a sub-run; after completion the entry is passthrough with exact ranges
+      Three concurrent + one late request start one run and get identical bytes; completed runs serve exact ranges; readers following an unfinished run are unit tested. No sub-runs (see 7.1)
+- [x] Tier 3 under DST: producer failure mid-run propagates to every subscriber; cache entry is discarded, not left half-complete
+      Real-runtime tests (`shared_run::tests`): a failure reaches every reader and the run is forgotten
 - [ ] Tunnel: FLAC request no longer panics; range applied correctly
-- [ ] Un-ignore K1, K2, K3, K20 tests
+      The tunnel now sends the shared `TrackHttp` (whose behaviour is tested); an end-to-end tunnel test needs profiles and music APIs and is not written
+- [x] Un-ignore K1, K2, K3, K20 tests
 
 #### Phase 7 Verification Checklist
 
-- [ ] Run `cargo test -p moosicbox_files -p moosicbox_tunnel_sender -p moosicbox_library_music_api -p moosicbox_aconverter -p moosicbox_downloader`
-- [ ] Run `cargo clippy --all-targets -- -D warnings` (workspace)
-- [ ] Run `cargo build -p moosicbox_server` with default and `--no-default-features`
-- [ ] Run `cargo fmt` (format code)
-- [ ] Run `clippier machete check` (no unused dependencies)
+- [x] Run `cargo test -p moosicbox_files -p moosicbox_tunnel_sender -p moosicbox_library_music_api -p moosicbox_aconverter -p moosicbox_downloader`
+- [x] Run `cargo clippy --all-targets -- -D warnings` (workspace)
+      Zero warnings for every changed crate in its default, all-features, and no-default configurations (`files`, `audio_pipeline`, `audio_encoder`, `tunnel_sender`, `library_music_api`, `downloader`, `scan`); a pre-existing `scan` feature gap found on the way is fixed
+- [x] Run `cargo build -p moosicbox_server` with default and `--no-default-features`
+      Both checked (`aconverter` has no tests; it builds)
+- [x] Run `cargo fmt` (format code)
+- [x] Run `clippier machete check` (no unused dependencies)
+      `tunnel_sender` drops `audio_decoder`, `audio_output`, `player`, `stream_utils`, `symphonia`; `library_music_api` drops `audio_output`, `stream_utils`
 - [ ] TTFB and memory benches recorded against the Phase 0 baseline
+      Asserted by `tests/streaming.rs`; bench numbers are recorded with the Phase 11 final table
+
+### Known limitations carried forward
+
+* `HttpRangeSource` sends no per-source request headers, so a remote source that needs them (an authenticated URL) cannot be transcoded; the legacy decode path did not send them either. Passthrough still sends them
+* The legacy passthrough readers and `track_pool` remain until Phase 11
 
 ---
 
