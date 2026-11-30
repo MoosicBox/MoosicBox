@@ -892,29 +892,44 @@ fn metadata_units(
             let alias = dependency["rename"].as_str().unwrap_or(dependency_name);
             let declaration_kind = dependency["kind"].as_str().unwrap_or("normal");
             let declaration_target = dependency["target"].as_str();
-            let edges: Vec<_> = node["deps"]
+            let resolve_edges = node["deps"]
                 .as_array()
-                .ok_or("metadata resolve edges missing")?
-                .iter()
-                .filter(|edge| declaration_edge_matches(edge, dependency, packages))
-                .filter_map(|edge| {
-                    let kinds: Vec<_> = edge["dep_kinds"]
-                        .as_array()?
-                        .iter()
-                        .filter(|kind| {
-                            kind["kind"].as_str().unwrap_or("normal") == declaration_kind
-                                && kind["target"].as_str() == declaration_target
-                        })
-                        .cloned()
-                        .collect();
-                    if kinds.is_empty() {
-                        return None;
-                    }
-                    let mut edge = edge.clone();
-                    edge["dep_kinds"] = serde_json::Value::Array(kinds);
-                    Some(edge)
-                })
-                .collect();
+                .ok_or("metadata resolve edges missing")?;
+            let select = |strict_source: bool| -> Vec<serde_json::Value> {
+                resolve_edges
+                    .iter()
+                    .filter(|edge| {
+                        declaration_edge_matches(edge, dependency, packages, strict_source)
+                    })
+                    .filter_map(|edge| {
+                        let kinds: Vec<_> = edge["dep_kinds"]
+                            .as_array()?
+                            .iter()
+                            .filter(|kind| {
+                                kind["kind"].as_str().unwrap_or("normal") == declaration_kind
+                                    && kind["target"].as_str() == declaration_target
+                            })
+                            .cloned()
+                            .collect();
+                        if kinds.is_empty() {
+                            return None;
+                        }
+                        let mut edge = edge.clone();
+                        edge["dep_kinds"] = serde_json::Value::Array(kinds);
+                        Some(edge)
+                    })
+                    .collect()
+            };
+            // `[patch]`, `[replace]` and Cargo source replacement resolve a
+            // declaration to a package from another source. Fall back to the
+            // source-agnostic match only when it is unique for this kind/target.
+            let mut edges = select(true);
+            if edges.is_empty() {
+                let relaxed = select(false);
+                if relaxed.len() == 1 {
+                    edges = relaxed;
+                }
+            }
             if edges.len() > 1 {
                 return Err(format!("ambiguous resolved package identity for {name} dependency {alias} ({declaration_kind})").into());
             }
@@ -945,6 +960,7 @@ fn declaration_edge_matches(
     edge: &serde_json::Value,
     dependency: &serde_json::Value,
     packages: &[serde_json::Value],
+    strict_source: bool,
 ) -> bool {
     let Some(edge_name) = edge["name"].as_str() else {
         return false;
@@ -973,7 +989,7 @@ fn declaration_edge_matches(
         {
             return false;
         }
-    } else if dependency["source"] != resolved["source"] {
+    } else if strict_source && dependency["source"] != resolved["source"] {
         return false;
     }
     edge_name == package_name.replace('-', "_")
@@ -2688,6 +2704,37 @@ mod tests {
         assert_eq!(declarations[1].resolved_edges[0]["pkg"], "build-id");
     }
 
+    #[test]
+    fn patched_registry_declarations_join_their_replacement_package() {
+        let metadata = serde_json::json!({
+            "workspace_members": ["owner-id"],
+            "packages": [
+                {"id": "owner-id", "name": "owner", "manifest_path": "/project/Cargo.toml", "targets": [],
+                    "dependencies": [{"name": "tool", "rename": null, "kind": null, "target": null, "optional": false,
+                        "source": "registry+https://github.com/rust-lang/crates.io-index"}]},
+                {"id": "tool-git-id", "name": "tool", "manifest_path": "/cache/tool/Cargo.toml",
+                    "source": "git+https://example.com/tool.git?branch=main#0123456789abcdef",
+                    "targets": [{"name": "tool", "kind": ["lib"]}]}
+            ],
+            "resolve": {"nodes": [{"id": "owner-id", "features": [], "deps": [
+                {"name": "tool", "pkg": "tool-git-id", "dep_kinds": [{"kind": null, "target": null}]}
+            ]}]}
+        });
+        let profile = VerificationProfile {
+            name: "default".into(),
+            ..VerificationProfile::default()
+        };
+        let (_, declarations) = metadata_units(
+            &metadata,
+            Path::new("/project"),
+            &profile,
+            &mut BTreeSet::new(),
+        )
+        .unwrap();
+        assert_eq!(declarations[0].resolved_edges.len(), 1);
+        assert_eq!(declarations[0].resolved_edges[0]["pkg"], "tool-git-id");
+    }
+
     #[cfg(unix)]
     #[test]
     fn relative_internal_file_links_preserve_text_and_content() {
@@ -2790,14 +2837,16 @@ mod tests {
         assert!(declaration_edge_matches(
             &edge,
             &dependency,
-            std::slice::from_ref(&package)
+            std::slice::from_ref(&package),
+            true
         ));
         let mut other_path = dependency.clone();
         other_path["path"] = serde_json::json!("/project/another-version");
         assert!(!declaration_edge_matches(
             &edge,
             &other_path,
-            std::slice::from_ref(&package)
+            std::slice::from_ref(&package),
+            true
         ));
         let mut other_source = dependency.clone();
         other_source.as_object_mut().unwrap().remove("path");
@@ -2805,20 +2854,30 @@ mod tests {
         assert!(!declaration_edge_matches(
             &edge,
             &other_source,
-            std::slice::from_ref(&package)
+            std::slice::from_ref(&package),
+            true
+        ));
+        // `[patch]`/source replacement: only the source-agnostic match accepts it.
+        assert!(declaration_edge_matches(
+            &edge,
+            &other_source,
+            std::slice::from_ref(&package),
+            false
         ));
         let mut renamed = dependency;
         renamed["rename"] = serde_json::json!("renamed-lib");
         assert!(!declaration_edge_matches(
             &edge,
             &renamed,
-            std::slice::from_ref(&package)
+            std::slice::from_ref(&package),
+            true
         ));
         let renamed_edge = serde_json::json!({"name": "renamed_lib", "pkg": "library-id"});
         assert!(declaration_edge_matches(
             &renamed_edge,
             &renamed,
-            &[package]
+            &[package],
+            true
         ));
     }
 
