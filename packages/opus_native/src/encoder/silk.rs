@@ -1653,14 +1653,16 @@ impl SilkEncoder {
         // hybrid prefixes and the unranked high-rate path stay unvoiced.
         let stereo_mid_pitch =
             channels == 2 && shared.is_none() && self.layout == LayoutRanking::Candidate;
+        // libopus's per-frame decisions apply to the ranked standalone search;
+        // hybrid prefixes and the unranked high-rate path keep their coding.
+        let libopus_decisions = shared.is_none() && expanded_standalone;
         // libopus sets each 5 ms subframe's gain from its prediction
         // residual (process_gains_FIX.c); standalone frames do too.
         let mut plans: Vec<Option<Vec<i32>>> = inputs
             .iter()
             .zip(&models)
             .map(|(input, model)| {
-                shared
-                    .is_none()
+                libopus_decisions
                     .then(|| gains::plan(input, &model.lpc, subframes))
                     .flatten()
             })
@@ -1684,7 +1686,7 @@ impl SilkEncoder {
         let periodic: Vec<bool> = (0..channels)
             .map(|c| {
                 pitches[c].is_some()
-                    || (shared.is_none()
+                    || (libopus_decisions
                         && prediction::analyze(
                             &inputs[c],
                             &self.pcm_history[c],
@@ -1708,7 +1710,7 @@ impl SilkEncoder {
                 // libopus's sparseness test (noise_shape_analysis_FIX.c).
                 // Digital silence keeps the low offset: libopus codes it as
                 // inactive, and a high offset would dither it.
-                shared.is_none()
+                libopus_decisions
                     && !periodic
                     && input.iter().any(|&x| x != 0)
                     && gains::stationary(input, rate / 1000, subframes)
@@ -2324,7 +2326,7 @@ impl SilkEncoder {
                 }
             }
         }
-        if shared.is_none()
+        if libopus_decisions
             && optimize_distortion
             && self.config.bitrate / channels as u32 <= 24_000
             && let Some(candidate) = best.as_mut()
