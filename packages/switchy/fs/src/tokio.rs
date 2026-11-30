@@ -167,6 +167,10 @@ pub mod unsync {
         }
     }
 
+    // And switchy_async's, when the selected backend's are its own (under the simulator, or
+    // the native runtime), so code using switchy_async::io works with these files too.
+    switchy_async::impl_backend_io_for_tokio_newtype!(File);
+
     pub use crate::types::{Metadata, Permissions};
 
     /// Async directory reader that yields directory entries

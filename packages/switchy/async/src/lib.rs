@@ -709,6 +709,91 @@ pub mod os {
     pub use crate::native::process;
 }
 
+/// Implements the selected backend's I/O traits for a newtype over Tokio I/O.
+///
+/// `AsyncRead`, `AsyncWrite` and `AsyncSeek`, for newtype `$ty` whose field `.0` implements
+/// Tokio's; with the Tokio backend selected (where the traits are Tokio's already) it expands
+/// to nothing. For crates whose types wrap Tokio I/O (`switchy_fs`'s Tokio files), so they work
+/// on every backend.
+#[cfg(all(feature = "tokio", feature = "io", switchy_owned))]
+#[macro_export]
+macro_rules! impl_backend_io_for_tokio_newtype {
+    ($ty:ty) => {
+        impl $crate::io::AsyncRead for $ty {
+            fn poll_read(
+                mut self: ::std::pin::Pin<&mut Self>,
+                cx: &mut ::std::task::Context<'_>,
+                buf: &mut $crate::io::ReadBuf<'_>,
+            ) -> ::std::task::Poll<::std::io::Result<()>> {
+                $crate::tokio_compat::poll_read(::std::pin::Pin::new(&mut self.0), cx, buf)
+            }
+        }
+
+        impl $crate::io::AsyncWrite for $ty {
+            fn poll_write(
+                mut self: ::std::pin::Pin<&mut Self>,
+                cx: &mut ::std::task::Context<'_>,
+                buf: &[u8],
+            ) -> ::std::task::Poll<::std::io::Result<usize>> {
+                $crate::__private::tokio::io::AsyncWrite::poll_write(
+                    ::std::pin::Pin::new(&mut self.0),
+                    cx,
+                    buf,
+                )
+            }
+
+            fn poll_flush(
+                mut self: ::std::pin::Pin<&mut Self>,
+                cx: &mut ::std::task::Context<'_>,
+            ) -> ::std::task::Poll<::std::io::Result<()>> {
+                $crate::__private::tokio::io::AsyncWrite::poll_flush(
+                    ::std::pin::Pin::new(&mut self.0),
+                    cx,
+                )
+            }
+
+            fn poll_shutdown(
+                mut self: ::std::pin::Pin<&mut Self>,
+                cx: &mut ::std::task::Context<'_>,
+            ) -> ::std::task::Poll<::std::io::Result<()>> {
+                $crate::__private::tokio::io::AsyncWrite::poll_shutdown(
+                    ::std::pin::Pin::new(&mut self.0),
+                    cx,
+                )
+            }
+        }
+
+        impl $crate::io::AsyncSeek for $ty {
+            fn start_seek(
+                mut self: ::std::pin::Pin<&mut Self>,
+                position: ::std::io::SeekFrom,
+            ) -> ::std::io::Result<()> {
+                $crate::__private::tokio::io::AsyncSeek::start_seek(
+                    ::std::pin::Pin::new(&mut self.0),
+                    position,
+                )
+            }
+
+            fn poll_complete(
+                mut self: ::std::pin::Pin<&mut Self>,
+                cx: &mut ::std::task::Context<'_>,
+            ) -> ::std::task::Poll<::std::io::Result<u64>> {
+                $crate::__private::tokio::io::AsyncSeek::poll_complete(
+                    ::std::pin::Pin::new(&mut self.0),
+                    cx,
+                )
+            }
+        }
+    };
+}
+
+/// See the other definition: with the Tokio backend selected the traits are Tokio's already.
+#[cfg(all(feature = "tokio", feature = "io", not(switchy_owned)))]
+#[macro_export]
+macro_rules! impl_backend_io_for_tokio_newtype {
+    ($ty:ty) => {};
+}
+
 /// Bridges between Tokio's I/O traits and the selected backend's, for code that keeps Tokio
 /// I/O types (HTTP stacks) while switchy's own runtime drives everything else.
 ///
