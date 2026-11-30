@@ -34,6 +34,7 @@ moosicbox_stream_utils = { workspace = true, optional = true, features = [
 ] }
 
 switchy_async = { workspace = true, features = [
+    "io",
     "macros",
     "sync",
     "time",

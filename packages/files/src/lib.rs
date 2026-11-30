@@ -48,10 +48,9 @@ use futures::{StreamExt, TryStreamExt};
 use futures_core::{Future, Stream};
 use moosicbox_audiotags::AudioTag;
 use thiserror::Error;
-use tokio::{
-    io::{AsyncSeekExt, AsyncWriteExt, BufWriter},
-    pin,
-};
+// switchy_fs's files implement switchy_async's I/O traits (Tokio's only on the Tokio backend).
+use switchy_async::io::{AsyncSeekExt, AsyncWriteExt, BufWriter};
+use tokio::pin;
 
 /// HTTP API endpoints for file services using Actix-web.
 ///
