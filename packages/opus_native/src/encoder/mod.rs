@@ -459,9 +459,10 @@ impl Encoder {
     /// and larger packets are padded). libopus codes forced hybrid as SILK
     /// when the packet rate is below 15,000 bits/s; requests below that floor
     /// are raised to it, since an explicit native mode never changes its
-    /// coding mode. Ten-millisecond stereo packets keep the native 24,000
-    /// bits/s floor, the smallest that always fits two SILK channels and the
-    /// CELT suffix. [`Self::bitrate`] reports the effective value. Packets of
+    /// coding mode. Ten-millisecond packets coded as a stereo stream (from
+    /// 29 bytes) keep the native 24,000 bits/s floor, the smallest that always
+    /// fits two SILK channels and the CELT suffix. [`Self::bitrate`] reports
+    /// the effective value. Packets of
     /// 40..=120 ms carry two to six 20 ms hybrid frames, as in libopus.
     /// As in libopus, stereo input below its stereo threshold (about 17.8
     /// kbit/s at 20 ms) is coded as a mono stream of the `(L+R)/2` downmix.
@@ -484,9 +485,14 @@ impl Encoder {
                 "native hybrid encoder requires 24/48 kHz and 10..=120 ms frames".into(),
             ));
         }
-        let bytes = packet::cbr_bytes(config.bitrate, size)
-            .max(hybrid_minimum_bytes(config.channels, size));
+        let mut bytes = packet::cbr_bytes(config.bitrate, size).max(hybrid_minimum_bytes(size));
         let downmix = libopus_codes_mono(config, packet::cbr_bitrate(bytes, size), size);
+        if config.channels == Channels::Stereo && !downmix && size == 480 {
+            // A 10 ms stereo stream above the stereo threshold (29 bytes)
+            // keeps the native 30-byte floor: smaller packets cannot always
+            // hold two native SILK channels and a CELT suffix.
+            bytes = bytes.max(30);
+        }
         if downmix {
             config.channels = Channels::Mono;
         }
@@ -2896,14 +2902,11 @@ fn libopus_codes_mono(config: EncoderConfig, bitrate: u32, frame_size_48k: usize
 /// libopus limits SILK/hybrid streams to wideband (coding forced hybrid as
 /// SILK) when the CBR packet rate, `frame_rate * bytes * 8` with the integer
 /// frame rate, is below 15,000 bits/s; this is the smallest packet at or
-/// above that rate. Ten-millisecond stereo packets keep the native 24 kbit/s
-/// (30-byte) floor: smaller ones cannot always hold two native SILK channels
-/// and a CELT suffix (measured on reviewed speech up to 20.8 kbit/s).
+/// above that rate, for mono and stereo input alike: below libopus's stereo
+/// threshold stereo input is coded as a mono stream (see
+/// [`libopus_codes_mono`]).
 #[cfg(feature = "hybrid")]
-const fn hybrid_minimum_bytes(channels: Channels, frame_size_48k: usize) -> usize {
-    if matches!(channels, Channels::Stereo) && frame_size_48k == 480 {
-        return 30;
-    }
+const fn hybrid_minimum_bytes(frame_size_48k: usize) -> usize {
     let mut bytes = 1;
     while packet::libopus_max_rate(bytes, frame_size_48k) < 15_000 {
         bytes += 1;

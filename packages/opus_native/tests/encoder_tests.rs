@@ -916,13 +916,9 @@ fn bitrate_requests_clamp_like_libopus_instead_of_rejecting() {
                     bitrate: 16_000,
                 };
                 // libopus codes forced hybrid as SILK below a 15 kbit/s
-                // packet rate: 19 bytes per 10 ms, 38 per 20 ms. Native
-                // 10 ms stereo keeps 24 kbit/s.
-                let hybrid_minimum = if channels == Channels::Stereo && milliseconds == 10 {
-                    24_000
-                } else {
-                    15_200
-                };
+                // packet rate: 19 bytes per 10 ms, 38 per 20 ms. Stereo input
+                // there is a mono downmix stream, as in libopus.
+                let hybrid_minimum = 15_200;
                 let cap = 300_000 * if channels == Channels::Mono { 1 } else { 2 };
                 for (bitrate, effective) in [
                     (1, hybrid_minimum),

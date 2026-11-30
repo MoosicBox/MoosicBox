@@ -386,6 +386,9 @@ fn low_rate_stereo_codes_a_mono_downmix_like_libopus() {
         (HYBRID, 18_000, 20, false),
         (HYBRID, 15_000, 40, true),
         (HYBRID, 24_000, 10, false),
+        (HYBRID, 15_200, 10, true),
+        (HYBRID, 22_000, 10, true),
+        (CELT, 1_000, 20, true),
         (CELT, 6_000, 20, true),
         (CELT, 17_600, 20, true),
         (CELT, 18_000, 20, false),
@@ -750,8 +753,9 @@ fn bitrate_caps_and_floors_follow_libopus() {
     }
     // libopus codes forced hybrid as SILK below a 15 kbit/s packet rate
     // (integer frame rate times CBR bits); the native floor is that packet.
-    // Native 10 ms stereo keeps its 24 kbit/s (30-byte) floor.
-    for (ms, mono_bytes) in [
+    // Stereo input there is a mono stream, as in libopus, with the same
+    // floor. 10 ms stereo streams (from 29 bytes) keep the native 30 bytes.
+    for (ms, bytes) in [
         (10, 19),
         (20, 38),
         (40, 75),
@@ -760,11 +764,6 @@ fn bitrate_caps_and_floors_follow_libopus() {
         (120, 235),
     ] {
         for channels in [1, 2] {
-            let bytes = if channels == 2 && ms == 10 {
-                30
-            } else {
-                mono_bytes
-            };
             let case = timed(48000, channels, HYBRID, 1, ms, HYBRID);
             assert_eq!(
                 encoder(case).bitrate(),
@@ -778,6 +777,15 @@ fn bitrate_caps_and_floors_follow_libopus() {
             }
             decoded_duration(case, &packets, true);
         }
+    }
+    for (bitrate, bytes) in [(22_400, 28), (22_800, 30)] {
+        let case = timed(48000, 2, HYBRID, bitrate, 10, HYBRID);
+        assert_eq!(encoder(case).bitrate(), cbr_bitrate(bytes, 100), "{case:?}");
+        let (packets, _) = encode(case, &speech(48000, 2, 0.3));
+        assert!(
+            packets.iter().all(|packet| packet.len() == bytes),
+            "{case:?}"
+        );
     }
     // Native SILK floors: libopus's 5 kbit/s per channel from 20 ms (the
     // nearest CBR byte is 5.2 kbit/s at 20 ms); 10 ms needs 7.2/10.4 kbit/s.
@@ -901,6 +909,11 @@ fn framing_cases() -> Vec<Framed> {
         exact(timed(48000, 2, HYBRID, 15_200, 20, HYBRID)),
         exact(timed(48000, 1, HYBRID, 15_000, 40, HYBRID)),
         exact(timed(48000, 1, HYBRID, 15_733, 60, HYBRID)),
+        // Low-rate stereo is a mono downmix stream, as in libopus.
+        exact(timed(48000, 2, HYBRID, 15_200, 10, HYBRID)),
+        exact(timed(48000, 2, HYBRID, 22_400, 10, HYBRID)),
+        exact(timed(48000, 2, CELT, 1_000, 20, CELT)),
+        exact(timed(48000, 2, CELT, 2_400, 20, CELT)),
         // TOC-only (libopus PLC) packets, short and multi-frame.
         plc(timed(48000, 1, CELT, 2_000, 40, CELT)),
         plc(timed(48000, 1, CELT, 1_000, 60, CELT)),
