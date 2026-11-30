@@ -96,9 +96,14 @@ fn play(bytes: Vec<u8>, seek: Option<f64>) -> Vec<Vec<f32>> {
     assert_eq!(captured.flushes, 1);
     captured.planes.clone()
 }
+/// Decode through ffmpeg with its libopus decoder. ffmpeg's built-in Opus
+/// decoder drops samples when an Ogg end trim follows SILK narrowband (24 at
+/// the start, 12 restored at the end), while libopus/opusdec are exact.
 fn ffmpeg(bytes: &[u8]) -> Vec<f32> {
     let mut child = Command::new("ffmpeg")
-        .args(["-v", "error", "-i", "pipe:0", "-f", "f32le", "pipe:1"])
+        .args([
+            "-v", "error", "-c:a", "libopus", "-i", "pipe:0", "-f", "f32le", "pipe:1",
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
