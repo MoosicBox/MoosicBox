@@ -1100,7 +1100,8 @@ mod tests {
             if silent {
                 value <= 1.0
             } else {
-                value.is_finite() && value > 3.0
+                // Approved: zero error (an exact region, SNR = +inf) passes.
+                value == f64::INFINITY || (value.is_finite() && value > 3.0)
             }
         };
         let reference_absolute = absolute(reference);
@@ -1133,10 +1134,13 @@ mod tests {
         assert_eq!(v(true, 2.0, 13.9).basis, "not_worse_than_pinned_c");
         assert!(!v(false, -3.6, -3.3).pass);
         assert!(!v(true, 3.0, 2.5).pass);
-        // An infinite (exact) C SNR is not a finite pass; only an equally
-        // exact native region matches it.
-        assert!(v(false, f64::INFINITY, f64::INFINITY).pass);
+        // Zero error on a region with signal (SNR = +inf) passes the bar,
+        // for native and for pinned C alike.
+        assert_eq!(v(false, f64::INFINITY, 3.01).basis, "absolute");
+        assert_eq!(v(false, f64::INFINITY, f64::INFINITY).basis, "absolute");
+        assert!(v(false, f64::INFINITY, f64::INFINITY).reference_absolute);
         assert!(!v(false, -12.0, f64::INFINITY).pass);
+        assert!(!v(false, f64::NEG_INFINITY, -1.0).pass);
         assert!(!v(false, f64::NAN, -1.0).pass);
         assert!(!v(false, 1.0, f64::NAN).pass);
     }

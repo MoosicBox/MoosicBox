@@ -105,7 +105,8 @@ The 1,728-cell public Hybrid/Auto matrix (`hybrid-N` shards) has an approved
 requests (`FORCE_MODE`, `BITRATE`, `BANDWIDTH`, CBR) through the pinned C
 encoder on the same int16 input and decodes with pinned C at its declared delay
 (Fs/400 + Fs/250); no frozen table is used. A region passes on the unchanged bar
-(SNR > 3 dB; digitally silent regions RMS error <= 1 LSB). Where pinned C meets
+(SNR > 3 dB, or zero error on a region with signal; digitally silent regions
+RMS error <= 1 LSB). Where pinned C meets
 that bar it applies unchanged; only where C also misses it does native pass by
 being not worse than C (SNR >= C, or RMS error <= C). Each region prints one
 `public hybrid C-RELATIVE` line with both numbers, C's absolute verdict, the

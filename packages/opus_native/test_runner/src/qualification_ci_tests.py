@@ -358,8 +358,15 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(hybrid_region_gate("rms_lsb", 2.0, 13.9)["basis"], "not_worse_than_pinned_c")
         self.assertFalse(hybrid_region_gate("snr_db", -3.6, -3.3)["passed"])
         self.assertFalse(hybrid_region_gate("rms_lsb", 3.0, 2.5)["passed"])
-        self.assertTrue(hybrid_region_gate("snr_db", float("inf"), float("inf"))["passed"])
+        # Approved: zero error on a region with signal (SNR = +inf) passes the
+        # absolute bar, for native and pinned C alike.
+        exact = hybrid_region_gate("snr_db", float("inf"), 3.0103)
+        self.assertEqual((exact["basis"], exact["passed"]), ("absolute", True))
+        self.assertTrue(hybrid_region_gate("snr_db", float("inf"), float("inf"))["reference_absolute"])
         self.assertFalse(hybrid_region_gate("snr_db", -12.0, float("inf"))["passed"])
+        self.assertFalse(hybrid_region_gate("snr_db", float("-inf"), -1.0)["passed"])
+        # Silent regions keep the RMS rule: zero signal is never an SNR region.
+        self.assertFalse(hybrid_region_gate("rms_lsb", float("inf"), 9.0)["passed"])
         self.assertFalse(hybrid_region_gate("snr_db", float("nan"), -1.0)["passed"])
         with self.assertRaises(ValueError):
             hybrid_region_gate("snr", 1.0, 1.0)
@@ -393,6 +400,32 @@ class SelectionTests(unittest.TestCase):
             ci.verify_hybrid_gates(forged, [cell])
         with self.assertRaisesRegex(RuntimeError, "missing or changed"):
             ci.verify_hybrid_gates({}, [cell])
+
+    def test_exact_hybrid_region_is_audited_and_survives_report_json(self):
+        import json
+        # Measured on the branch: 24k stereo -40 dB opening reconstructs exactly
+        # (Rust prints SNR=inf) where pinned C reaches 3.0103 dB.
+        cell = "24000:2:10:128000:1:2:0:4"
+        output = hybrid_cell_output(cell, {"0..2": ("snr_db", float("inf"), 3.010299956639812)})
+        self.assertIn("native=inf reference=3.010299956639812 reference_absolute=true basis=absolute pass=true", output)
+        gates = {cell: ci.require_hybrid_regions(output, cell)}
+        retained = json.loads(json.dumps(gates))
+        ci.verify_hybrid_gates(retained, [cell])
+        # Forged: an exact region recorded as finite, or missing entirely.
+        forged = json.loads(json.dumps(gates))
+        forged[cell][0]["native"] = 2.9
+        with self.assertRaisesRegex(RuntimeError, "does not recompute"):
+            ci.verify_hybrid_gates(forged, [cell])
+        forged = json.loads(json.dumps(gates))
+        del forged[cell][0]
+        with self.assertRaisesRegex(RuntimeError, "coverage changed"):
+            ci.verify_hybrid_gates(forged, [cell])
+        # The printed verdict must also recompute: an exact region cannot be
+        # reported as a failure, nor a 2.9 dB region with C at 3.01 as a pass.
+        with self.assertRaisesRegex(RuntimeError, "does not recompute"):
+            ci.require_hybrid_regions(output.replace("basis=absolute pass=true", "basis=below_absolute pass=false", 1), cell)
+        with self.assertRaisesRegex(RuntimeError, "gate failed"):
+            ci.require_hybrid_regions(hybrid_cell_output(cell, {"0..2": ("snr_db", 2.9, 3.010299956639812)}), cell)
 
     def test_current_ignored_inventory_is_explicitly_classified(self):
         required = ci.acceptance_inventory()
