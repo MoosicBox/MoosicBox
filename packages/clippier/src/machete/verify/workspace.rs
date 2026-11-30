@@ -143,6 +143,11 @@ pub struct WorkspaceCompilerReport {
     pub commands: Vec<VerificationCommandReport>,
     /// Root build failures, independent of routine progress and coverage gaps.
     pub blockers: Vec<CompilerBlocker>,
+    /// Selected rustc's built-in cfgs per compilation target (`rustc --print cfg`).
+    /// Unit cfg sets add the `--cfg` arguments Cargo actually passed.
+    pub target_cfgs: BTreeMap<String, Vec<String>>,
+    /// Compiler host triple; units compiled without `--target` use its cfgs.
+    pub host_target: Option<String>,
     /// Explicit failures and missing-coverage explanations.
     pub diagnostics: Vec<String>,
     /// All requested finite targets captured successfully, not all possible cfgs.
@@ -244,6 +249,8 @@ pub fn capture_workspace_dependencies_with_progress(
         declarations: Vec::new(),
         commands: Vec::new(),
         blockers: Vec::new(),
+        target_cfgs: BTreeMap::new(),
+        host_target: None,
         diagnostics: Vec::new(),
         complete: false,
     };
@@ -273,6 +280,41 @@ pub fn capture_workspace_dependencies_with_progress(
             .push("cannot establish compiler host target for filtered metadata".into());
         return Ok(report);
     };
+    report.host_target = Some(host.clone());
+    let targets = std::iter::once(host.clone())
+        .chain(
+            policy
+                .profiles
+                .iter()
+                .filter_map(|profile| profile.target.clone()),
+        )
+        .collect::<BTreeSet<_>>();
+    for target in targets {
+        let command = execute(
+            &project,
+            isolation.path(),
+            &[
+                "--print".into(),
+                "cfg".into(),
+                "--target".into(),
+                target.clone(),
+            ],
+            &compiler_policy,
+        )?;
+        if matches!(command.status, VerificationStatus::Passed) && !command.output_truncated {
+            report.target_cfgs.insert(
+                target,
+                command
+                    .stdout
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            );
+        }
+        // Without built-ins, target-gated references stay undecided in reconciliation.
+    }
     let wrapper_script = workspace_wrapper_script()?;
     for (profile_index, profile) in policy.profiles.iter().enumerate() {
         // Changing only the workspace wrapper path forces fresh selected-unit

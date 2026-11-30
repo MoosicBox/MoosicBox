@@ -198,6 +198,8 @@ fn has_compiler_use(
 }
 
 fn reconcile_declarations(report: &mut MacheteReport, capture: &WorkspaceCompilerReport) {
+    let root = report.root.clone();
+    let evidence = &report.evidence;
     for dependency in &mut report.dependencies {
         if matches!(
             dependency.status,
@@ -238,26 +240,14 @@ fn reconcile_declarations(report: &mut MacheteReport, capture: &WorkspaceCompile
             .collect::<Vec<_>>();
         let mut observed = false;
         let mut used = false;
+        let mut checked_units = Vec::new();
         let mut identity_missing = declarations.is_empty();
         let mut all_inactive = !declarations.is_empty();
         for declaration in declarations {
             all_inactive &= declaration.resolved_edges.is_empty()
                 && (declaration.optional || declaration.target.is_some());
-            let units = capture.units.iter().filter(|unit| {
-                unit.scope.owner_manifest == owner
-                    && unit.scope.profile == declaration.profile
-                    && match dependency.kind {
-                        DependencyKind::Build => unit.scope.target_kinds.contains("custom-build"),
-                        DependencyKind::Dev => {
-                            unit.scope.test
-                                || unit.scope.target_kinds.iter().any(|role| {
-                                    matches!(role.as_str(), "test" | "example" | "bench")
-                                })
-                        }
-                        DependencyKind::Normal => !unit.scope.target_kinds.contains("custom-build"),
-                    }
-            });
-            for unit in units {
+            for unit in applicable_units(capture, owner, &declaration.profile, dependency.kind) {
+                checked_units.push(unit);
                 for fact in &unit.externs {
                     // Cargo's resolve edge name is the actual extern spelling;
                     // an unrenamed package may customize its library target name.
@@ -288,19 +278,202 @@ fn reconcile_declarations(report: &mut MacheteReport, capture: &WorkspaceCompile
         } else if all_inactive {
             dependency.status = DependencyStatus::Inactive;
             dependency.reason = "Cargo resolve metadata does not activate this optional/target declaration in the selected configurations".into();
+        } else if observed && used {
+            dependency.status = DependencyStatus::Used;
+            dependency.reason =
+                "compiler-resolved extern usage in the selected finite configurations".into();
         } else if observed {
-            dependency.status = if used {
-                DependencyStatus::Used
-            } else {
-                DependencyStatus::Unused
-            };
-            dependency.reason = if used { "compiler-resolved extern usage in the selected finite configurations" } else { "compiler explicitly reported this extern unused in every covered applicable unit; finite configurations only" }.into();
+            let activity = source_activity(dependency, &root, evidence, &checked_units, capture);
+            classify_compiler_unused(dependency, activity);
         } else {
             // No extern observation is never absence proof. Optional/target gates
             // require exact activation evidence before they can be called inactive.
             dependency.status = DependencyStatus::Incomplete;
             dependency.reason = "declaration has no applicable compiler extern observation in the selected configurations".into();
         }
+    }
+}
+
+fn applicable_units<'a>(
+    capture: &'a WorkspaceCompilerReport,
+    owner: &'a std::path::Path,
+    profile: &'a str,
+    kind: DependencyKind,
+) -> impl Iterator<Item = &'a super::verify::WorkspaceCompilerUnit> {
+    capture.units.iter().filter(move |unit| {
+        unit.scope.owner_manifest == owner
+            && unit.scope.profile == profile
+            && match kind {
+                DependencyKind::Build => unit.scope.target_kinds.contains("custom-build"),
+                DependencyKind::Dev => {
+                    unit.scope.test
+                        || unit
+                            .scope
+                            .target_kinds
+                            .iter()
+                            .any(|role| matches!(role.as_str(), "test" | "example" | "bench"))
+                }
+                DependencyKind::Normal => !unit.scope.target_kinds.contains("custom-build"),
+            }
+    })
+}
+
+fn classify_compiler_unused(dependency: &mut super::MacheteDependency, activity: SourceActivity) {
+    match activity {
+        SourceActivity::Exercised => {
+            dependency.status = DependencyStatus::Unused;
+            dependency.reason = "compiler explicitly reported this extern unused in every covered applicable unit; finite configurations only".into();
+        }
+        SourceActivity::Inactive(condition) => {
+            dependency.status = DependencyStatus::Inactive;
+            dependency.reason = format!(
+                "source references are compiled out of every checked unit ({condition}); used only in other configurations"
+            );
+        }
+        SourceActivity::Undecided(condition) => {
+            dependency.status = DependencyStatus::Incomplete;
+            dependency.reason = format!(
+                "compiler reported this extern unused, but source references under {condition} could not be decided for the checked units"
+            );
+        }
+    }
+}
+
+/// Whether the declaration's source references were part of the checked compilations.
+enum SourceActivity {
+    /// Some reference was compiled with its cfg active (or no reference exists).
+    Exercised,
+    /// Every reference was compiled out: its file or its cfg was inactive.
+    Inactive(String),
+    /// Some reference's cfg could not be decided for a compilation that included it.
+    Undecided(String),
+}
+
+// Codegen-dependent built-ins whose values `rustc --print cfg` alone cannot settle.
+const UNDECIDED_CFG_NAMES: &[&str] = &[
+    "debug_assertions",
+    "target_feature",
+    "panic",
+    "overflow_checks",
+    "ub_checks",
+    "relocation_model",
+    "sanitize",
+    "fmt_debug",
+    "contract_checks",
+];
+
+/// Exact cfg set of one compilation: rustc built-ins for its target plus the
+/// `--cfg` arguments and test harness flag Cargo actually passed.
+fn unit_cfgs(
+    unit: &super::verify::WorkspaceCompilerUnit,
+    capture: &WorkspaceCompilerReport,
+) -> Option<BTreeSet<String>> {
+    let arguments = &unit.invocation.arguments;
+    if unit.invocation.arguments_truncated {
+        return None;
+    }
+    let mut active = BTreeSet::new();
+    let mut target = None;
+    let mut pairs = arguments.iter();
+    while let Some(argument) = pairs.next() {
+        match argument.as_str() {
+            "--cfg" => active.insert(pairs.next()?.clone()),
+            "--target" => {
+                target = Some(pairs.next()?.clone());
+                true
+            }
+            "--test" => active.insert("test".into()),
+            other => {
+                if let Some(value) = other.strip_prefix("--cfg=") {
+                    active.insert(value.into());
+                } else if let Some(value) = other.strip_prefix("--target=") {
+                    target = Some(value.into());
+                }
+                true
+            }
+        };
+    }
+    let target = target.or_else(|| capture.host_target.clone())?;
+    // `--print cfg` reports default codegen settings, not this unit's.
+    active.extend(
+        capture
+            .target_cfgs
+            .get(&target)?
+            .iter()
+            .filter(|cfg| {
+                let name = cfg.split('=').next().unwrap_or(cfg).trim();
+                !UNDECIDED_CFG_NAMES.contains(&name)
+            })
+            .cloned(),
+    );
+    Some(active)
+}
+
+fn source_activity(
+    dependency: &super::MacheteDependency,
+    root: &std::path::Path,
+    evidence: &[super::DependencyEvidence],
+    units: &[&super::verify::WorkspaceCompilerUnit],
+    capture: &WorkspaceCompilerReport,
+) -> SourceActivity {
+    use super::{ConditionValue, EvidenceKind, evaluate_in_compilation};
+    let alias = &dependency.dependency;
+    let references = evidence
+        .iter()
+        .filter(|item| {
+            item.manifest_path == dependency.manifest_path
+                && item.alias == *alias
+                && item.dependency_kind == dependency.kind
+                && item.target == dependency.target
+                && !matches!(item.kind, EvidenceKind::Feature | EvidenceKind::Implicit)
+        })
+        .collect::<Vec<_>>();
+    if references.is_empty() || units.is_empty() {
+        return SourceActivity::Exercised;
+    }
+    let mut inactive = None;
+    let mut undecided = None;
+    for reference in references {
+        let condition = if reference.conditions.is_empty() {
+            "an unconditional reference".to_owned()
+        } else {
+            format!("cfg({})", reference.conditions.join(") + cfg("))
+        };
+        for unit in units {
+            let compiled = unit
+                .source_files
+                .iter()
+                .any(|file| root.join(file) == reference.file);
+            if !compiled {
+                inactive.get_or_insert_with(|| condition.clone());
+                continue;
+            }
+            let Some(active) = unit_cfgs(unit, capture) else {
+                undecided.get_or_insert_with(|| condition.clone());
+                continue;
+            };
+            let decided = |name: &str| !UNDECIDED_CFG_NAMES.contains(&name);
+            let value = reference
+                .conditions
+                .iter()
+                .fold(ConditionValue::True, |value, condition| {
+                    value.and(evaluate_in_compilation(condition, &active, &decided))
+                });
+            match value {
+                ConditionValue::True => return SourceActivity::Exercised,
+                ConditionValue::False => {
+                    inactive.get_or_insert_with(|| condition.clone());
+                }
+                ConditionValue::Unknown => {
+                    undecided.get_or_insert_with(|| condition.clone());
+                }
+            }
+        }
+    }
+    match (undecided, inactive) {
+        (Some(condition), _) => SourceActivity::Undecided(condition),
+        (None, Some(condition)) => SourceActivity::Inactive(condition),
+        (None, None) => SourceActivity::Exercised,
     }
 }
 

@@ -81,6 +81,8 @@ fn failed_profile_inventory_blocks_absence_but_preserves_positive_usage() {
         }],
         commands: Vec::new(),
         blockers: Vec::new(),
+        target_cfgs: std::collections::BTreeMap::new(),
+        host_target: None,
         diagnostics: vec!["unavailable: metadata failed".into()],
         complete: false,
     };
@@ -97,4 +99,157 @@ fn failed_profile_inventory_blocks_absence_but_preserves_positive_usage() {
     capture.invocation_variants[0].externs[0].used = true;
     let positive = reconcile(report, capture);
     assert_eq!(positive.dependencies[0].status, DependencyStatus::Used);
+}
+
+/// Analyze a one-dependency crate and reconcile it with one compiled library unit
+/// whose compiler reported `dep` unused under the given `--cfg` arguments.
+fn reconcile_gated(
+    source: &str,
+    arguments: &[&str],
+    target_cfgs: Option<&[&str]>,
+    compiled: &[&str],
+) -> crate::machete::MacheteDependency {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("src")).unwrap();
+    fs::write(root.path().join("src/lib.rs"), source).unwrap();
+    fs::write(
+        root.path().join("src/extra.rs"),
+        "pub fn extra() { dep::call(); }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("Cargo.toml"),
+        "[package]\nname='consumer'\nversion='0.1.0'\n[features]\nnative=[]\nother=[]\n[dependencies]\ndep='1.0.0'\n",
+    )
+    .unwrap();
+    let report = super::super::analyze_machete(&MacheteOptions {
+        manifest_path: Some(root.path().join("Cargo.toml")),
+        ..Default::default()
+    })
+    .unwrap();
+    let scope = WorkspaceRequiredUnit {
+        package_id: "consumer-id".into(),
+        package: "consumer".into(),
+        owner_manifest: "Cargo.toml".into(),
+        source_path: "src/lib.rs".into(),
+        target_name: "consumer".into(),
+        target_kinds: BTreeSet::from(["lib".into()]),
+        profile: "default".into(),
+        test: false,
+    };
+    let unit = WorkspaceCompilerUnit {
+        scope: scope.clone(),
+        invocation: CompilerInvocation {
+            identity: "fixture".into(),
+            cwd: root.path().to_owned(),
+            arguments: arguments
+                .iter()
+                .map(|argument| (*argument).into())
+                .collect(),
+            arguments_truncated: false,
+        },
+        features: BTreeSet::new(),
+        source_files: compiled.iter().map(Into::into).collect(),
+        sysroot_externs: Vec::new(),
+        externs: vec![CompilerExternUsage {
+            alias: "dep".into(),
+            package_id: "dep-id".into(),
+            artifact: "dep.rmeta".into(),
+            artifact_identity: "fixture-artifact".into(),
+            used: false,
+        }],
+    };
+    let sources = report.source_availability.clone();
+    let capture = WorkspaceCompilerReport {
+        requested_profiles: BTreeSet::from(["default".into()]),
+        enumerated_profiles: BTreeSet::from(["default".into()]),
+        cargo_identity: String::new(),
+        rustc_identity: String::new(),
+        source_changed: false,
+        inputs_valid: true,
+        inputs: Vec::new(),
+        generated_inputs: Vec::new(),
+        source_availability: sources.clone(),
+        copied_source_availability: sources,
+        excluded_directories: Vec::new(),
+        file_links: BTreeMap::new(),
+        required_units: vec![scope],
+        units: vec![unit.clone()],
+        invocation_variants: vec![unit],
+        rejected_invocations: Vec::new(),
+        declarations: vec![WorkspaceDependencyDeclaration {
+            owner_package_id: "consumer-id".into(),
+            package: "dep".into(),
+            alias: "dep".into(),
+            kind: "normal".into(),
+            target: None,
+            optional: false,
+            resolved_edges: vec![
+                serde_json::json!({"name":"dep", "pkg":"dep-id", "dep_kinds":[{"kind":null,"target":null}]}),
+            ],
+            profile: "default".into(),
+        }],
+        commands: Vec::new(),
+        blockers: Vec::new(),
+        target_cfgs: target_cfgs
+            .map(|cfgs| {
+                BTreeMap::from([(
+                    "host-triple".to_owned(),
+                    cfgs.iter().map(|cfg| (*cfg).to_owned()).collect(),
+                )])
+            })
+            .unwrap_or_default(),
+        host_target: Some("host-triple".into()),
+        diagnostics: Vec::new(),
+        complete: true,
+    };
+    reconcile(report, capture)
+        .dependencies
+        .into_iter()
+        .find(|dependency| dependency.dependency == "dep")
+        .unwrap()
+}
+
+#[test]
+fn compiler_unused_respects_cfg_gated_source_references() {
+    const LINUX: &[&str] = &["unix", "target_os=\"linux\"", "debug_assertions"];
+    let lib = &["src/lib.rs"];
+    let feature = "#[cfg(feature = \"native\")]\npub fn f() { dep::call(); }\n";
+    // Feature off: the reference is compiled out, so the verdict is configuration-scoped.
+    let off = reconcile_gated(feature, &["--cfg", "feature=\"other\""], Some(LINUX), lib);
+    assert_eq!(off.status, DependencyStatus::Inactive, "{}", off.reason);
+    assert!(off.reason.contains("native"), "{}", off.reason);
+    // Feature on: the compiler saw the reference and still found it unused.
+    let on = reconcile_gated(feature, &["--cfg", "feature=\"native\""], Some(LINUX), lib);
+    assert_eq!(on.status, DependencyStatus::Unused, "{}", on.reason);
+    // Unconditional references keep the compiler verdict.
+    let plain = reconcile_gated("pub fn f() { dep::call(); }\n", &[], Some(LINUX), lib);
+    assert_eq!(plain.status, DependencyStatus::Unused, "{}", plain.reason);
+    // Target cfgs come from rustc's built-ins for the unit's target.
+    let windows = "#[cfg(windows)]\npub fn f() { dep::call(); }\n";
+    let unix = "#[cfg(unix)]\npub fn f() { dep::call(); }\n";
+    assert_eq!(
+        reconcile_gated(windows, &[], Some(LINUX), lib).status,
+        DependencyStatus::Inactive
+    );
+    assert_eq!(
+        reconcile_gated(unix, &[], Some(LINUX), lib).status,
+        DependencyStatus::Unused
+    );
+    // Without built-ins, or for codegen-dependent cfgs, the verdict stays open.
+    assert_eq!(
+        reconcile_gated(unix, &[], None, lib).status,
+        DependencyStatus::Incomplete
+    );
+    let assertions = "#[cfg(debug_assertions)]\npub fn f() { dep::call(); }\n";
+    assert_eq!(
+        reconcile_gated(assertions, &[], Some(LINUX), lib).status,
+        DependencyStatus::Incomplete
+    );
+    // A module file the unit never compiled is inactive, whatever its gate.
+    let module = "#[cfg(feature = \"native\")]\nmod extra;\n";
+    assert_eq!(
+        reconcile_gated(module, &["--cfg", "feature=\"other\""], Some(LINUX), lib).status,
+        DependencyStatus::Inactive
+    );
 }

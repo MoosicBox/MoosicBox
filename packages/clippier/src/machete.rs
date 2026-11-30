@@ -23,7 +23,9 @@ mod source;
 pub mod source_availability;
 #[cfg(feature = "machete-verify")]
 pub mod verify;
-pub use conditions::{AnalysisProfile, ConditionValue, evaluate_condition};
+pub use conditions::{
+    AnalysisProfile, ConditionValue, evaluate_condition, evaluate_in_compilation,
+};
 pub use evidence::{AnalysisCoverage, DependencyEvidence, EvidenceKind};
 pub use metadata::MacheteMetadata;
 #[cfg(test)]

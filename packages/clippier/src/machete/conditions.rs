@@ -259,6 +259,42 @@ pub fn evaluate_condition(expression: &str, profile: &AnalysisProfile) -> Condit
     })
 }
 
+/// Evaluate cfg against one actual compilation's active cfg set.
+///
+/// `active` holds entries such as `unix`, `target_os="linux"` or `feature="std"`.
+/// Rustc treats unset cfgs as false, so absent names are false unless `decided`
+/// reports that the set cannot settle that name, in which case they stay unknown.
+#[must_use]
+pub fn evaluate_in_compilation(
+    expression: &str,
+    active: &BTreeSet<String>,
+    decided: &dyn Fn(&str) -> bool,
+) -> ConditionValue {
+    let mut graph = Graph::default();
+    let mut facts = BTreeSet::new();
+    for fact in active {
+        let Some(id) = graph.parse(fact) else {
+            return ConditionValue::Unknown;
+        };
+        let Node::Atom(atom) = &graph.nodes[id] else {
+            return ConditionValue::Unknown;
+        };
+        facts.insert(atom.clone());
+    }
+    let Some(root) = graph.parse(expression.trim()) else {
+        return ConditionValue::Unknown;
+    };
+    graph.evaluate(root, &|atom| {
+        if facts.contains(atom) {
+            ConditionValue::True
+        } else if decided(&atom.key) {
+            ConditionValue::False
+        } else {
+            ConditionValue::Unknown
+        }
+    })
+}
+
 /// Result of bounded symbolic reachability, including explicit incomplete analysis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Satisfiability {
