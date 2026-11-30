@@ -421,8 +421,8 @@ impl PipelineBuilder {
 
         // Sinks, by the segment they end.
         let mut sinks: BTreeMap<usize, (NodeId, Box<dyn Sink>, NodeDescriptor)> = BTreeMap::new();
-        // The device clock, if a sink plays to a device (the first one that does).
-        let mut clock: Option<(NodeId, SinkClock)> = None;
+        // The device clocks of the sinks playing to devices (the first is the primary).
+        let mut clocks: Vec<(NodeId, SinkClock)> = vec![];
         match tail {
             Tail::Sink(sink) => {
                 if self.tee.is_some() {
@@ -432,7 +432,7 @@ impl PipelineBuilder {
                 }
                 let id = self.allocate();
                 let descriptor = sink.descriptor();
-                clock = sink.clock().map(|clock| (id, clock));
+                clocks.extend(sink.clock().map(|clock| (id, clock)));
                 sinks.insert(trunk_last, (id, sink, descriptor));
             }
             Tail::Branches(list) => {
@@ -445,9 +445,7 @@ impl PipelineBuilder {
                     }
                     let id = self.allocate();
                     let descriptor = sink.descriptor();
-                    if clock.is_none() {
-                        clock = sink.clock().map(|clock| (id, clock));
-                    }
+                    clocks.extend(sink.clock().map(|clock| (id, clock)));
                     if sinks
                         .insert(trunk_len + branch.0, (id, sink, descriptor))
                         .is_some()
@@ -807,12 +805,12 @@ impl PipelineBuilder {
             segments: descriptions,
             options: self.options,
             threads: Mutex::new(vec![]),
-            clock,
+            clocks,
         });
-        if let Some((_, clock)) = &shared.clock
-            && self.options.start_paused
-        {
-            clock.pause();
+        if self.options.start_paused {
+            for (_, clock) in &shared.clocks {
+                clock.pause();
+            }
         }
         for (index, queue, link) in readers {
             link.bind(Arc::downgrade(&shared), index - 1, queue);
@@ -852,7 +850,7 @@ impl PipelineBuilder {
             }
         }
 
-        if shared.clock.is_some() {
+        if !shared.clocks.is_empty() {
             let monitor = Arc::clone(&shared);
             threads.push(
                 switchy_thread::thread::Builder::new()
@@ -878,7 +876,8 @@ impl PipelineBuilder {
 /// and `Underrun` when the device ran dry. The only way playback position leaves the
 /// device (K14, K15).
 fn monitor_clock(shared: &Shared) {
-    let Some((node, clock)) = &shared.clock else {
+    // Progress comes from the primary output.
+    let Some((node, clock)) = shared.clocks.first() else {
         return;
     };
     let mut track = None;
@@ -1090,8 +1089,8 @@ struct Shared {
     options: PipelineOptions,
     /// Dedicated segment threads, joined by blocking waiters so none outlives the wait.
     threads: Mutex<Vec<switchy_thread::thread::JoinHandle<()>>>,
-    /// The device sink and its clock, if the pipeline plays to a device.
-    clock: Option<(NodeId, SinkClock)>,
+    /// The device sinks and their clocks (the first is the primary, which progress follows).
+    clocks: Vec<(NodeId, SinkClock)>,
 }
 
 impl Shared {
@@ -1198,7 +1197,7 @@ impl Shared {
         });
         self.set_state(PipelineState::Failed);
         self.outcome.replace(Some(Err(error.clone())));
-        if let Some((_, clock)) = &self.clock {
+        for (_, clock) in &self.clocks {
             clock.close();
         }
         for queue in &self.queues {
@@ -1211,7 +1210,7 @@ impl Shared {
         if self.stopping.swap(true, Ordering::AcqRel) {
             return;
         }
-        if let Some((_, clock)) = &self.clock {
+        for (_, clock) in &self.clocks {
             clock.close();
         }
         if !matches!(self.state(), PipelineState::Failed) {
@@ -1496,7 +1495,7 @@ impl PipelineHandle {
         let epoch = Epoch(shared.epoch.fetch_add(1, Ordering::AcqRel) + 1);
         // The device drops what it holds now: a seek is heard at once (as silence until the
         // new position arrives), not after the buffered audio plays out.
-        if let Some((_, clock)) = &shared.clock {
+        for (_, clock) in &shared.clocks {
             clock.flush(epoch);
         }
         // Flush what is downstream of the seeking segment (upstream queues carry bytes in
@@ -1633,7 +1632,7 @@ impl PipelineHandle {
     /// Pauses at the sink: upstream fills its queues and waits, losing nothing.
     pub fn pause(&self) {
         let shared = self.shared();
-        if let Some((_, clock)) = &shared.clock {
+        for (_, clock) in &shared.clocks {
             clock.pause();
         }
         if !shared.paused.swap(true, Ordering::AcqRel)
@@ -1646,7 +1645,7 @@ impl PipelineHandle {
     /// Resumes after [`PipelineHandle::pause`].
     pub fn resume(&self) {
         let shared = self.shared();
-        if let Some((_, clock)) = &shared.clock {
+        for (_, clock) in &shared.clocks {
             clock.resume();
         }
         if shared.paused.swap(false, Ordering::AcqRel) {
@@ -1721,7 +1720,7 @@ impl PipelineHandle {
                 .iter()
                 .map(|queue| (queue.id(), queue.stats()))
                 .collect(),
-            clock: shared.clock.as_ref().map(|(_, clock)| clock.stats()),
+            clock: shared.clocks.first().map(|(_, clock)| clock.stats()),
         }
     }
 
