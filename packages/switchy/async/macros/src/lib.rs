@@ -15,8 +15,8 @@
 //!
 //! * [`inject_yields`] - Attribute macro for injecting yields into async functions
 //! * [`inject_yields_mod`] - Procedural macro for transforming entire modules
-//! * [`test`] - Test attribute for `switchy_async` tests (simulator feature only)
-//! * [`unsync_test`] - Test attribute for `switchy::unsync` tests (simulator feature only)
+//! * [`test`] - Test attribute for `switchy_async` tests
+//! * [`unsync_test`] - Test attribute for `switchy::unsync` tests
 //! * [`tokio_test_wrapper`] - Tokio-compatible test wrapper (always available)
 //!
 //! # Examples
@@ -51,7 +51,6 @@ use syn::{Item, ItemMod, parse_macro_input};
 mod simulator;
 mod yields;
 
-#[cfg(feature = "simulator")]
 fn parse_path_tokens(input: syn::parse::ParseStream) -> syn::Result<TokenStream2> {
     let mut tokens = TokenStream2::new();
     while !input.peek(syn::Token![;]) {
@@ -66,7 +65,6 @@ fn parse_path_tokens(input: syn::parse::ParseStream) -> syn::Result<TokenStream2
 /// This struct captures the complete configuration for a simulator test,
 /// including the runtime path and optional flags for real-time, real-fs,
 /// and simulator disabling.
-#[cfg(feature = "simulator")]
 struct TestWithPathInput {
     crate_path: TokenStream2,
     use_real_time: bool,
@@ -75,7 +73,6 @@ struct TestWithPathInput {
     function: syn::ItemFn,
 }
 
-#[cfg(feature = "simulator")]
 impl syn::parse::Parse for TestWithPathInput {
     fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
         use syn::Token;
@@ -125,14 +122,12 @@ impl syn::parse::Parse for TestWithPathInput {
 ///
 /// These arguments control the runtime behavior of simulator tests,
 /// allowing tests to opt into real resources or disable simulation.
-#[cfg(feature = "simulator")]
 struct TestArgs {
     real_time: bool,
     real_fs: bool,
     no_simulator: bool,
 }
 
-#[cfg(feature = "simulator")]
 impl syn::parse::Parse for TestArgs {
     fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
         let mut real_time = false;
@@ -261,7 +256,6 @@ impl Facade {
 ///
 /// Constructs the token stream that will be passed to `test_internal`,
 /// combining the crate path, test arguments, and function tokens.
-#[cfg(feature = "simulator")]
 #[must_use]
 fn build_test_tokens(
     crate_path: &TokenStream2,
@@ -456,13 +450,16 @@ pub fn inject_yields(_attr: TokenStream, item: TokenStream) -> TokenStream {
 /// * Generated test wrappers call `Builder::build().unwrap()` and panic if runtime
 ///   construction fails.
 #[allow(clippy::too_many_lines)]
-#[cfg(feature = "simulator")]
 #[proc_macro]
 pub fn test_internal(input: TokenStream) -> TokenStream {
+    // Whether the expansion is for the simulator, fixed when this crate is compiled.
+    const SIMULATOR_ENABLED: bool = cfg!(feature = "simulator");
+
     let input = parse_macro_input!(input as TestWithPathInput);
     let crate_path = input.crate_path;
-    let use_real_time = input.use_real_time;
-    let use_real_fs = input.use_real_fs;
+    // Without the simulator, time and the file system are already real.
+    let use_real_time = input.use_real_time && SIMULATOR_ENABLED;
+    let use_real_fs = input.use_real_fs && SIMULATOR_ENABLED;
     let no_simulator = input.no_simulator;
     let input_fn = input.function;
 
@@ -482,9 +479,6 @@ pub fn test_internal(input: TokenStream) -> TokenStream {
     // If no_simulator is set and the macro was compiled with simulator enabled,
     // generate a function without the test attribute to skip it
     if no_simulator {
-        // This cfg! check happens when the MACRO is compiled, not when it's used
-        const SIMULATOR_ENABLED: bool = cfg!(feature = "simulator");
-
         if SIMULATOR_ENABLED {
             // Skip the test by generating a non-test function - preserve async if present.
             // Filter out test-related attributes like #[serial] and #[parallel] from serial_test
@@ -648,7 +642,6 @@ pub fn test_internal(input: TokenStream) -> TokenStream {
 ///
 /// * Generated test wrappers call `Builder::build().unwrap()` and panic if runtime
 ///   construction fails.
-#[cfg(feature = "simulator")]
 #[proc_macro_attribute]
 pub fn internal_test(args: TokenStream, item: TokenStream) -> TokenStream {
     let test_args = if args.is_empty() {
@@ -670,11 +663,11 @@ pub fn internal_test(args: TokenStream, item: TokenStream) -> TokenStream {
     test_internal(input_tokens.into())
 }
 
-/// Test attribute macro for `switchy_async` runtime tests (simulator feature only).
+/// Test attribute macro for `switchy_async` runtime tests.
 ///
-/// This macro sets up a simulator runtime and runs the test function within it. It's designed
-/// for testing code that uses the `switchy_async` runtime. Only available when the `simulator`
-/// feature is enabled.
+/// This macro builds a `switchy_async` runtime and runs the test function within it. Without
+/// the `simulator` feature, `real_time` and `real_fs` change nothing (time and the file system
+/// are already real).
 ///
 /// Supports optional parameters:
 /// * `real_time` - Use real time instead of simulated time
@@ -707,7 +700,6 @@ pub fn internal_test(args: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// * Generated test wrappers call `Builder::build().unwrap()` and panic if runtime
 ///   construction fails.
-#[cfg(feature = "simulator")]
 #[proc_macro_attribute]
 pub fn test(args: TokenStream, item: TokenStream) -> TokenStream {
     let test_args = if args.is_empty() {
@@ -729,11 +721,10 @@ pub fn test(args: TokenStream, item: TokenStream) -> TokenStream {
     test_internal(input_tokens.into())
 }
 
-/// Test attribute macro for `switchy::unsync` runtime tests (simulator feature only).
+/// Test attribute macro for `switchy::unsync` runtime tests.
 ///
 /// This macro sets up a `switchy::unsync` runtime and runs the test function within it. It's
-/// designed for testing code that uses the `switchy::unsync` runtime. Only available when the
-/// `simulator` feature is enabled.
+/// designed for testing code that uses the `switchy::unsync` runtime.
 ///
 /// Supports optional parameters:
 /// * `real_time` - Use real time instead of simulated time
@@ -766,7 +757,6 @@ pub fn test(args: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// * Generated test wrappers call `Builder::build().unwrap()` and panic if runtime
 ///   construction fails.
-#[cfg(feature = "simulator")]
 #[proc_macro_attribute]
 pub fn unsync_test(args: TokenStream, item: TokenStream) -> TokenStream {
     let test_args = if args.is_empty() {
@@ -882,13 +872,11 @@ pub fn tokio_test_wrapper(args: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// This struct captures the complete configuration for a runtime main function,
 /// including the runtime path and optional configuration parameters.
-#[cfg(feature = "simulator")]
 struct MainWithPathInput {
     crate_path: TokenStream2,
     function: syn::ItemFn,
 }
 
-#[cfg(feature = "simulator")]
 impl syn::parse::Parse for MainWithPathInput {
     fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
         use syn::Token;
@@ -913,10 +901,8 @@ impl syn::parse::Parse for MainWithPathInput {
 ///
 /// Currently empty as we don't support any configuration parameters,
 /// but this structure allows for future extensibility.
-#[cfg(feature = "simulator")]
 struct MainArgs;
 
-#[cfg(feature = "simulator")]
 impl syn::parse::Parse for MainArgs {
     fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
         // Currently we don't support any parameters for main
@@ -932,7 +918,6 @@ impl syn::parse::Parse for MainArgs {
 ///
 /// Constructs the token stream that will be passed to `main_internal`,
 /// combining the crate path and function tokens.
-#[cfg(feature = "simulator")]
 #[must_use]
 fn build_main_tokens(crate_path: &TokenStream2, item_tokens: &TokenStream2) -> TokenStream2 {
     let mut result = quote! { @path = #crate_path; };
@@ -971,7 +956,6 @@ fn build_main_tokens(crate_path: &TokenStream2, item_tokens: &TokenStream2) -> T
 ///   construction fails.
 /// * Generated runtime wrappers call `rt.wait().expect(...)` and panic if waiting for
 ///   runtime shutdown fails.
-#[cfg(feature = "simulator")]
 #[proc_macro]
 pub fn main_internal(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as MainWithPathInput);
@@ -1029,7 +1013,6 @@ pub fn main_internal(input: TokenStream) -> TokenStream {
 ///   construction fails.
 /// * Generated runtime wrappers call `rt.wait().expect(...)` and panic if waiting for
 ///   runtime shutdown fails.
-#[cfg(feature = "simulator")]
 #[proc_macro_attribute]
 pub fn internal_main(args: TokenStream, item: TokenStream) -> TokenStream {
     // Parse and ignore args for forward compatibility
@@ -1043,11 +1026,9 @@ pub fn internal_main(args: TokenStream, item: TokenStream) -> TokenStream {
     main_internal(input_tokens.into())
 }
 
-/// Main attribute macro for `switchy_async` runtime (simulator feature only).
+/// Main attribute macro for `switchy_async` runtime.
 ///
-/// This macro sets up a simulator runtime and runs the main function within it. It's designed
-/// for async main functions that use the `switchy_async` runtime. Only available when the
-/// `simulator` feature is enabled.
+/// This macro builds a `switchy_async` runtime and runs the main function within it.
 ///
 /// # Examples
 ///
@@ -1077,7 +1058,6 @@ pub fn internal_main(args: TokenStream, item: TokenStream) -> TokenStream {
 ///   construction fails.
 /// * Generated runtime wrappers call `rt.wait().expect(...)` and panic if waiting for
 ///   runtime shutdown fails.
-#[cfg(feature = "simulator")]
 #[proc_macro_attribute]
 pub fn main(args: TokenStream, item: TokenStream) -> TokenStream {
     // Parse and ignore args for forward compatibility
@@ -1091,11 +1071,10 @@ pub fn main(args: TokenStream, item: TokenStream) -> TokenStream {
     main_internal(input_tokens.into())
 }
 
-/// Main attribute macro for `switchy::unsync` runtime (simulator feature only).
+/// Main attribute macro for `switchy::unsync` runtime.
 ///
 /// This macro sets up a `switchy::unsync` runtime and runs the main function within it. It's
-/// designed for async main functions that use the `switchy::unsync` runtime. Only available
-/// when the `simulator` feature is enabled.
+/// designed for async main functions that use the `switchy::unsync` runtime.
 ///
 /// # Examples
 ///
@@ -1125,7 +1104,6 @@ pub fn main(args: TokenStream, item: TokenStream) -> TokenStream {
 ///   construction fails.
 /// * Generated runtime wrappers call `rt.wait().expect(...)` and panic if waiting for
 ///   runtime shutdown fails.
-#[cfg(feature = "simulator")]
 #[proc_macro_attribute]
 pub fn unsync_main(args: TokenStream, item: TokenStream) -> TokenStream {
     // Parse and ignore args for forward compatibility
@@ -1268,7 +1246,7 @@ pub fn inject_yields_mod(input: TokenStream) -> TokenStream {
     }
 }
 
-#[cfg(all(test, feature = "simulator"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use quote::quote;

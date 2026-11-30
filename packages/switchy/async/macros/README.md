@@ -34,13 +34,13 @@ The MoosicBox Async Macros package provides:
 
 #### Test Macros
 
-- **`#[test]`**: External test macro for `switchy_async` tests with optional `real_time`, `real_fs`, `no_simulator` parameters (simulator feature only)
-- **`#[unsync_test]`**: Test macro for `switchy::unsync` with optional `real_time`, `real_fs`, `no_simulator` parameters (simulator feature only)
+- **`#[test]`**: External test macro for `switchy_async` tests with optional `real_time`, `real_fs`, `no_simulator` parameters
+- **`#[unsync_test]`**: Test macro for `switchy::unsync` with optional `real_time`, `real_fs`, `no_simulator` parameters
 - **`#[tokio_test_wrapper]`**: Tokio-compatible test wrapper (always available)
 
 #### Main Macros
 
-- **`#[main]`**: Main function macro for `switchy_async` runtime (simulator feature only)
+- **`#[main]`**: Main function macro for `switchy_async` runtime
 
 ### AST Transformation
 
@@ -241,7 +241,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Feature Flags
 
-- **`simulator`**: Enable yield injection transformation and test macros (included in default features for IDE support; disable for production)
+- **`simulator`**: Expand for the simulator: inject yields, skip `no_simulator` tests and honour
+  `real_time`/`real_fs` (included in default features for IDE support; disable for production)
+- **`select`**: The owned `select!`, `join!` and `try_join!` (for the native and simulator backends)
 - **`fail-on-warnings`**: Deny all warnings during compilation
 
 ## Dependencies

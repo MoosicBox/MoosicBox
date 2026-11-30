@@ -140,11 +140,13 @@ async-util  = ["async", "switchy_async?/util"]
 
 all-async-macros = ["async-macros"]
 
+# The macros expand for the simulator only with `simulator`; here they bring the owned
+# `select!`/`join!` for a backend that is not Tokio.
 async-macros = [
     "async",
     "dep:switchy_async_macros",
     "switchy_async?/macros",
-    "switchy_async_macros?/simulator",
+    "switchy_async_macros?/select",
 ]
 
 all-database = [
