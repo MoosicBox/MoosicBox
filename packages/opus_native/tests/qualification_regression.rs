@@ -81,50 +81,58 @@ fn deterministic_malformed_corpus_has_common_expected_outcomes() {
 
 #[test]
 fn celt_all_rates_and_channels_match_common_packet_and_pcm_baselines() {
+    // Reviewed 2026-11-29: CELT bandwidth now follows libopus's input-rate cap
+    // (narrowband at 8 kHz, wideband at 12/16 kHz, super-wideband at 24 kHz)
+    // instead of fullband-coding the empty upsampled spectrum. Only the 8-24 kHz
+    // streams changed; 48 kHz is byte-identical. Every changed stream decodes
+    // bit-exactly (0 LSB) with the pinned C decoder, and its probe-input SNR
+    // rose: 8k mono 26.30->39.39, stereo 25.83->35.69; 12k 27.21->33.70,
+    // 26.10->29.40; 16k 25.90->32.93, 24.36->28.08; 24k 25.83->28.72,
+    // 23.67->24.66 dB.
     let cases = [
-        (8000, 1, 32320, 0xa91a_81e0_97b3_72d0, 0x116c_465b_d306_2160),
-        (8000, 2, 64640, 0xeaee_de88_5aa1_7a5c, 0x6c2e_1424_abe5_cd17),
+        (8000, 1, 32320, 0x6c4a_7921_7590_812e, 0x5172_5122_745d_5569),
+        (8000, 2, 64640, 0xdf78_adb8_8673_3ba9, 0x18f4_ea55_1709_67e8),
         (
             12000,
             1,
             48480,
-            0x4e30_62aa_a8dd_e8be,
-            0x487d_ad24_4fb7_358e,
+            0x2486_e41e_c44c_8f03,
+            0xdfd3_46c0_60f9_66e3,
         ),
         (
             12000,
             2,
             96960,
-            0xe092_6062_856c_be08,
-            0x64e5_6419_d7e2_d62d,
+            0xb7f5_d49e_41b6_bdb0,
+            0x2ce7_a0b9_eb24_6812,
         ),
         (
             16000,
             1,
             64640,
-            0x7535_e87d_a8cd_3802,
-            0x5c6e_0566_6abd_1dbf,
+            0x34bf_e7a9_87b9_6fd1,
+            0x2b36_e6ec_9424_5e27,
         ),
         (
             16000,
             2,
             129_280,
-            0x773d_1e5d_87a1_1149,
-            0x8ee1_4ede_b9eb_1701,
+            0x82f2_ca49_9ae6_aff8,
+            0xcf6e_00ae_1eb6_e802,
         ),
         (
             24000,
             1,
             96960,
-            0x2271_6f7d_5ad7_a1d6,
-            0xc5cd_88ee_6f14_62ec,
+            0x59e7_9cef_7f03_90ad,
+            0xc41a_c048_2b61_eaef,
         ),
         (
             24000,
             2,
             193_920,
-            0x8e0a_c871_1789_a28a,
-            0x2cba_816a_d063_daf4,
+            0x91bf_b1e2_4d32_3e28,
+            0x13ba_e481_4dfd_6392,
         ),
         (
             48000,

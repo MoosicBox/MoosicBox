@@ -54,4 +54,9 @@ pub enum Error {
     /// Invalid Opus mode
     #[error("Invalid mode: {0}")]
     InvalidMode(String),
+
+    /// Argument that libopus also rejects (`OPUS_BAD_ARG`), such as an
+    /// illegal frame duration or a zero bitrate
+    #[error("Invalid argument: {0}")]
+    InvalidArgument(String),
 }

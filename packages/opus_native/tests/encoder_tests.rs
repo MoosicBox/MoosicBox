@@ -833,93 +833,103 @@ fn public_libopus_hybrid_bitrate_boundaries() {
 }
 
 #[test]
-fn unsupported_bitrate_ranges_reject_at_construction() {
-    for (frame_size, minimum) in [(120, 128_000), (240, 64_000), (480, 32_000), (960, 32_000)] {
-        assert!(
-            Encoder::new(EncoderConfig {
+fn bitrate_requests_clamp_like_libopus_instead_of_rejecting() {
+    use moosicbox_opus_native::Error;
+
+    // libopus rejects only non-positive bitrates (OPUS_BAD_ARG).
+    let zero = EncoderConfig {
+        bitrate: 0,
+        ..EncoderConfig::default()
+    };
+    assert!(matches!(Encoder::new(zero), Err(Error::InvalidArgument(_))));
+    // Former per-duration CELT minima are accepted at the requested rate.
+    for (frame_size, former_minimum) in
+        [(120, 128_000), (240, 64_000), (480, 32_000), (960, 32_000)]
+    {
+        for bitrate in [500, former_minimum - 1, 16_000, 256_000] {
+            let encoder = Encoder::new(EncoderConfig {
                 frame_size,
-                bitrate: minimum - 1,
+                bitrate,
                 ..EncoderConfig::default()
             })
-            .is_err()
-        );
-        assert!(
-            Encoder::new(EncoderConfig {
-                frame_size,
-                bitrate: minimum,
-                ..EncoderConfig::default()
-            })
-            .is_ok()
-        );
+            .unwrap();
+            assert_eq!(encoder.bitrate(), bitrate);
+        }
+        // Above the native CELT maximum the request is clamped.
+        let encoder = Encoder::new(EncoderConfig {
+            frame_size,
+            bitrate: 1_000_000,
+            ..EncoderConfig::default()
+        })
+        .unwrap();
+        assert_eq!(encoder.bitrate(), 256_000);
     }
     #[cfg(feature = "silk")]
-    for channels in [Channels::Mono, Channels::Stereo] {
-        let minimum = 16_000;
+    for (channels, minimum) in [(Channels::Mono, 8_000), (Channels::Stereo, 16_000)] {
         let config = EncoderConfig {
             sample_rate: moosicbox_opus_native::SampleRate::Hz8000,
             channels,
             frame_size: 80,
-            bitrate: minimum,
+            bitrate: 16_000,
         };
-        assert!(
-            Encoder::new_silk(EncoderConfig {
-                bitrate: minimum - 1,
+        assert_eq!(Encoder::new_silk(config).unwrap().bitrate(), 16_000);
+        for (requested, effective) in [(1, minimum), (128_001, 128_000), (256_000, 128_000)] {
+            let encoder = Encoder::new_silk(EncoderConfig {
+                bitrate: requested,
                 ..config
             })
-            .is_err()
-        );
-        assert!(Encoder::new_silk(config).is_ok());
-        assert!(
-            Encoder::new_silk(EncoderConfig {
-                bitrate: 128_001,
-                ..config
-            })
-            .is_err()
-        );
+            .unwrap();
+            assert_eq!(encoder.bitrate(), effective, "{channels:?} {requested}");
+            assert_eq!(
+                encoder.active_mode(),
+                moosicbox_opus_native::encoder::EncoderMode::Silk
+            );
+        }
     }
     #[cfg(feature = "hybrid")]
     {
         use moosicbox_opus_native::SampleRate;
+        use moosicbox_opus_native::encoder::EncoderMode;
 
-        for (sample_rate, channels, minimum) in [
-            (SampleRate::Hz48000, Channels::Stereo, 32_000),
-            (SampleRate::Hz48000, Channels::Mono, 32_000),
-            (SampleRate::Hz24000, Channels::Stereo, 32_000),
-            (SampleRate::Hz24000, Channels::Mono, 32_000),
+        for (sample_rate, channels) in [
+            (SampleRate::Hz48000, Channels::Stereo),
+            (SampleRate::Hz48000, Channels::Mono),
+            (SampleRate::Hz24000, Channels::Stereo),
+            (SampleRate::Hz24000, Channels::Mono),
         ] {
             for milliseconds in [10, 20] {
                 let config = EncoderConfig {
                     sample_rate,
                     channels,
-                    frame_size: if sample_rate == SampleRate::Hz48000 {
-                        48 * milliseconds
-                    } else {
-                        24 * milliseconds
-                    },
-                    bitrate: minimum,
+                    frame_size: sample_rate as usize / 1000 * milliseconds,
+                    bitrate: 16_000,
                 };
-                assert!(
-                    Encoder::new_hybrid(EncoderConfig {
-                        bitrate: minimum - 1,
-                        ..config
-                    })
-                    .is_err()
-                );
-                assert!(Encoder::new_hybrid(config).is_ok());
-                assert!(
-                    Encoder::new_hybrid(EncoderConfig {
-                        bitrate: 256_000,
-                        ..config
-                    })
-                    .is_ok()
-                );
-                assert!(
-                    Encoder::new_hybrid(EncoderConfig {
-                        bitrate: 256_001,
-                        ..config
-                    })
-                    .is_err()
-                );
+                let hybrid_minimum = if channels == Channels::Stereo && milliseconds == 10 {
+                    24_000
+                } else {
+                    16_000
+                };
+                for (bitrate, effective) in [
+                    (1, hybrid_minimum),
+                    (hybrid_minimum - 1, hybrid_minimum),
+                    (hybrid_minimum, hybrid_minimum),
+                    (32_000, 32_000),
+                    (256_000, 256_000),
+                    (256_001, 256_000),
+                ] {
+                    let mut encoder =
+                        Encoder::new_hybrid(EncoderConfig { bitrate, ..config }).unwrap();
+                    assert_eq!(encoder.bitrate(), effective, "{config:?} {bitrate}");
+                    let count = if channels == Channels::Mono { 1 } else { 2 };
+                    encoder
+                        .encode(&vec![0.0; config.frame_size * count])
+                        .unwrap();
+                    assert_eq!(
+                        encoder.active_mode(),
+                        EncoderMode::Hybrid,
+                        "{config:?} {bitrate}"
+                    );
+                }
             }
         }
         assert!(Encoder::new_hybrid(EncoderConfig::default()).is_ok());

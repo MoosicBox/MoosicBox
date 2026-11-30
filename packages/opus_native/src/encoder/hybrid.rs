@@ -123,6 +123,9 @@ pub(super) fn packet_lowband_bitrate(
     channels: Channels,
     frame_size_48k: usize,
 ) -> u32 {
+    if bitrate < 32_000 {
+        return low_rate_lowband_bitrate(bitrate, channels);
+    }
     let established = lowband_bitrate(bitrate, channels);
     if channels == Channels::Mono || bitrate >= 64_000 {
         return established;
@@ -147,6 +150,37 @@ pub(super) fn encode_lowband_prefix(
     } else {
         silk.encode_prefix(pcm, encoder)
     }
+}
+
+/// SILK share of a fullband CBR hybrid packet below 32 kbit/s, following
+/// libopus `compute_silk_rate_for_hybrid` (no FEC; its 10 and 20 ms columns
+/// are identical). At these rates SILK carries most of the signal energy, so
+/// it receives most of the packet; CELT codes only the bands above 8 kHz.
+/// Never below the native SILK encoder's 8 kbit/s minimum.
+const fn low_rate_lowband_bitrate(bitrate: u32, channels: Channels) -> u32 {
+    const TABLE: [(u32, u32); 6] = [
+        (0, 0),
+        (12_000, 10_000),
+        (16_000, 13_500),
+        (20_000, 16_000),
+        (24_000, 18_000),
+        (32_000, 22_000),
+    ];
+    let count = match channels {
+        Channels::Mono => 1,
+        Channels::Stereo => 2,
+    };
+    let rate = bitrate / count;
+    let mut index = 1;
+    while index < TABLE.len() - 1 && TABLE[index].0 <= rate {
+        index += 1;
+    }
+    let (x0, lo) = TABLE[index - 1];
+    let (x1, hi) = TABLE[index];
+    // CBR receives libopus's small SILK boost.
+    let silk = (lo * (x1 - rate) + hi * (rate - x0)) / (x1 - x0) + 100;
+    let total = silk * count;
+    if total < 8_000 { 8_000 } else { total }
 }
 
 pub(super) const fn lowband_bitrate(bitrate: u32, channels: Channels) -> u32 {

@@ -390,14 +390,28 @@ fn public_silk_bitrate_range() {
                     frame_size: rate as usize * milliseconds / 1000,
                     bitrate: 16_000,
                 };
-                for bitrate in [12_000, 15_999, 128_001] {
-                    assert!(matches!(
-                        super::super::Encoder::new_silk(EncoderConfig { bitrate, ..config }),
-                        Err(crate::Error::Unsupported(_))
-                    ));
-                }
-                for bitrate in [16_000, 128_000] {
-                    super::super::Encoder::new_silk(EncoderConfig { bitrate, ..config }).unwrap();
+                // Like libopus, requests are clamped to SILK's useful range
+                // rather than rejected; only a zero bitrate is invalid.
+                assert!(matches!(
+                    super::super::Encoder::new_silk(EncoderConfig {
+                        bitrate: 0,
+                        ..config
+                    }),
+                    Err(crate::Error::InvalidArgument(_))
+                ));
+                let floor = super::super::silk_minimum_bitrate(channels);
+                for (bitrate, effective) in [
+                    (1, floor),
+                    (12_000, floor.max(12_000)),
+                    (15_999, floor.max(15_999)),
+                    (16_000, 16_000),
+                    (128_000, 128_000),
+                    (128_001, 128_000),
+                ] {
+                    let encoder =
+                        super::super::Encoder::new_silk(EncoderConfig { bitrate, ..config })
+                            .unwrap();
+                    assert_eq!(encoder.bitrate(), effective);
                 }
             }
         }
@@ -792,19 +806,24 @@ fn public_native_silk_floor_boundaries_and_packet_modes() {
                     frame_size: sample_rate as usize * milliseconds / 1000,
                     bitrate: minimum,
                 };
-                assert!(
+                // Out-of-range requests clamp, as in libopus.
+                assert_eq!(
                     super::super::Encoder::new_silk(EncoderConfig {
                         bitrate: minimum - 1,
                         ..config
                     })
-                    .is_err()
+                    .unwrap()
+                    .bitrate(),
+                    (minimum - 1).max(super::super::silk_minimum_bitrate(channels))
                 );
-                assert!(
+                assert_eq!(
                     super::super::Encoder::new_silk(EncoderConfig {
                         bitrate: 128_001,
                         ..config
                     })
-                    .is_err()
+                    .unwrap()
+                    .bitrate(),
+                    128_000
                 );
                 let mut encoder = super::super::Encoder::new_silk(config).unwrap();
                 let mut packets = vec![
