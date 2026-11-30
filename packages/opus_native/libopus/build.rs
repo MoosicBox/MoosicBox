@@ -20,7 +20,15 @@ fn main() {
         .success();
     assert_eq!(revision.trim(), qualification::REVISION);
     assert!(clean, "reference source contains tracked modifications");
-    let dst = cmake::Config::new(&source)
+    let mut config = cmake::Config::new(&source);
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        // libopus picks the debug MSVC runtime for a Debug configuration, which
+        // unoptimized build-dependency builds request, but Rust always links the
+        // release runtime (unresolved `_CrtDbgReportW`). Fixed-point output does
+        // not depend on the C optimization level.
+        config.profile("Release");
+    }
+    let dst = config
         .define("CMAKE_EXPORT_COMPILE_COMMANDS", "ON")
         .define("OPUS_BUILD_PROGRAMS", "OFF")
         .define("OPUS_BUILD_TESTING", "OFF")
