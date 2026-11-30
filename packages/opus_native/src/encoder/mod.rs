@@ -1887,7 +1887,11 @@ impl Encoder {
         state.control = control;
         state.next_celt = false;
         state.end = hybrid::coding_layout(
-            control.bandwidth,
+            if target == EncoderMode::Celt {
+                input_bandwidth(control.bandwidth, self.config.sample_rate)
+            } else {
+                control.bandwidth
+            },
             self.config.channels,
             self.config.frame_size * rate_factor(self.config.sample_rate),
         )?
@@ -1966,8 +1970,13 @@ impl Encoder {
         let end = if packet_mode == EncoderMode::Silk {
             17
         } else {
+            let bandwidth = self.adaptive.as_ref().unwrap().control.bandwidth;
             hybrid::coding_layout(
-                self.adaptive.as_ref().unwrap().control.bandwidth,
+                if packet_mode == EncoderMode::Celt {
+                    input_bandwidth(bandwidth, self.config.sample_rate)
+                } else {
+                    bandwidth
+                },
                 self.config.channels,
                 self.config.frame_size * rate_factor(self.config.sample_rate),
             )?
@@ -2941,6 +2950,16 @@ fn libopus_bandwidth(config: EncoderConfig, frame_size_48k: usize) -> crate::Ban
         input
     } else {
         bandwidth
+    }
+}
+
+/// Adaptive streams code at most the bandwidth their input rate can carry,
+/// as libopus caps it: 24 kHz input is coded as super-wideband at most.
+#[cfg(feature = "hybrid")]
+const fn input_bandwidth(bandwidth: crate::Bandwidth, rate: SampleRate) -> crate::Bandwidth {
+    match (bandwidth, rate) {
+        (crate::Bandwidth::Fullband, SampleRate::Hz24000) => crate::Bandwidth::SuperWideband,
+        _ => bandwidth,
     }
 }
 
