@@ -222,12 +222,12 @@ pub(crate) mod shared;
 #[cfg(switchy_native_built)]
 pub mod native;
 
-/// The branch a non-biased `select!` polls first, among `branches`: under the simulator, drawn
-/// from the run's seeded generator (so which ready branch wins replays by seed); otherwise from a
-/// per-thread generator, as Tokio's.
+// The owned `select!` codegen calls these on every backend: `switchy::unsync::select!` always
+// uses it, the Tokio backend included.
+
 /// `select!`'s pattern check for a branch: gives the closure a signature for any borrow of the
 /// branch future's output (a closure passed here, not bound first, gets one).
-#[cfg(all(feature = "macros", switchy_owned))]
+#[cfg(feature = "macros")]
 #[doc(hidden)]
 pub const fn __private_select_check<F, C>(_future: &std::pin::Pin<&mut F>, check: C) -> C
 where
@@ -237,7 +237,10 @@ where
     check
 }
 
-#[cfg(all(feature = "macros", switchy_owned))]
+/// The branch a non-biased `select!` polls first, among `branches`: under the simulator, drawn
+/// from the run's seeded generator (so which ready branch wins replays by seed); otherwise from a
+/// per-thread generator, as Tokio's.
+#[cfg(feature = "macros")]
 #[doc(hidden)]
 #[must_use]
 pub fn __private_select_start(branches: usize) -> usize {
