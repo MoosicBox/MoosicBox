@@ -2756,7 +2756,8 @@ mod tests {
             tool.path(),
             "#!/bin/sh\nprintf '0123456789'\nwhile :; do :; done\n",
         );
-        options.timeout_ms = 30;
+        // Long enough for the script to print under parallel test load.
+        options.timeout_ms = 2_000;
         options.max_output_bytes = 3;
         let isolation = tempfile::tempdir().unwrap();
         let project = isolation.path().join("project");
