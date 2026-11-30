@@ -95,6 +95,7 @@ fn reconcile(mut report: MacheteReport, capture: WorkspaceCompilerReport) -> Mac
         .map(|unit| unit.profile.clone())
         .collect::<BTreeSet<_>>();
     reconcile_declarations(&mut report, &capture);
+    protect_unique_feature_requests(&mut report, &capture);
     let mut covered_sources = BTreeSet::new();
     for unit in &capture.units {
         if capture
@@ -302,6 +303,96 @@ fn reconcile_declarations(report: &mut MacheteReport, capture: &WorkspaceCompile
             dependency.status = DependencyStatus::Incomplete;
             dependency.reason = "declaration has no applicable compiler extern observation in the selected configurations".into();
         }
+    }
+}
+
+/// Keep compiler-unused declarations that are the only request for some feature
+/// (or default features) of their resolved package: under Cargo's feature
+/// unification, removing them would change the resolved build.
+fn protect_unique_feature_requests(report: &mut MacheteReport, capture: &WorkspaceCompilerReport) {
+    use super::verify::WorkspaceDependencyDeclaration;
+    use std::collections::BTreeMap;
+    let manifests = capture
+        .required_units
+        .iter()
+        .map(|unit| {
+            (
+                unit.package_id.as_str(),
+                report.root.join(&unit.owner_manifest),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let owns = |dependency: &super::MacheteDependency,
+                declaration: &WorkspaceDependencyDeclaration| {
+        let kind = match dependency.kind {
+            DependencyKind::Normal => "normal",
+            DependencyKind::Dev => "dev",
+            DependencyKind::Build => "build",
+        };
+        manifests.get(declaration.owner_package_id.as_str()) == Some(&dependency.manifest_path)
+            && declaration.alias == dependency.dependency
+            && declaration.kind == kind
+            && declaration.target == dependency.target
+    };
+    let unused = |declaration: &WorkspaceDependencyDeclaration| {
+        report.dependencies.iter().any(|dependency| {
+            dependency.status == DependencyStatus::Unused && owns(dependency, declaration)
+        })
+    };
+    // Feature requests per (profile, resolved package) from declarations that stay.
+    let mut requested: BTreeMap<(&str, &str), (BTreeSet<&str>, bool)> = BTreeMap::new();
+    for declaration in capture.declarations.iter().filter(|d| !unused(d)) {
+        for edge in &declaration.resolved_edges {
+            if let Some(package) = edge["pkg"].as_str() {
+                let entry = requested
+                    .entry((declaration.profile.as_str(), package))
+                    .or_default();
+                entry
+                    .0
+                    .extend(declaration.features.iter().map(String::as_str));
+                entry.1 |= declaration.enables_default_features;
+            }
+        }
+    }
+    let mut protected = Vec::new();
+    for (index, dependency) in report.dependencies.iter().enumerate() {
+        if dependency.status != DependencyStatus::Unused {
+            continue;
+        }
+        let mut unique = BTreeSet::new();
+        for declaration in capture.declarations.iter().filter(|d| owns(dependency, d)) {
+            for edge in &declaration.resolved_edges {
+                let Some(package) = edge["pkg"].as_str() else {
+                    continue;
+                };
+                let empty = (BTreeSet::new(), false);
+                let (features, default) = requested
+                    .get(&(declaration.profile.as_str(), package))
+                    .unwrap_or(&empty);
+                unique.extend(
+                    declaration
+                        .features
+                        .iter()
+                        .filter(|feature| !features.contains(feature.as_str()))
+                        .cloned(),
+                );
+                if declaration.enables_default_features && !default {
+                    unique.insert("default".to_owned());
+                }
+            }
+        }
+        if !unique.is_empty() {
+            protected.push((index, unique));
+        }
+    }
+    for (index, unique) in protected {
+        let dependency = &mut report.dependencies[index];
+        dependency.status = DependencyStatus::Used;
+        dependency.reason = format!(
+            "only declaration requesting features {} of {}; removing it would change the resolved build even though no source uses it",
+            unique.into_iter().collect::<Vec<_>>().join(", "),
+            dependency.dependency_package
+        );
     }
 }
 

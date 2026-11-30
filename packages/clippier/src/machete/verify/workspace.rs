@@ -77,6 +77,11 @@ pub struct WorkspaceDependencyDeclaration {
     pub resolved_edges: Vec<serde_json::Value>,
     /// Finite metadata configuration.
     pub profile: String,
+    /// Features this declaration requests on the dependency (inheritance resolved).
+    pub features: Vec<String>,
+    /// The declaration requests default features and the resolved package
+    /// defines a non-empty `default` feature.
+    pub enables_default_features: bool,
 }
 
 /// One successful actual rustc invocation with an exhaustive extern protocol.
@@ -938,6 +943,16 @@ fn metadata_units(
             if edges.len() > 1 {
                 return Err(format!("ambiguous resolved package identity for {name} dependency {alias} ({declaration_kind})").into());
             }
+            let enables_default_features = dependency["uses_default_features"]
+                .as_bool()
+                .unwrap_or(true)
+                && edges.iter().any(|edge| {
+                    packages
+                        .iter()
+                        .find(|package| package["id"] == edge["pkg"])
+                        .and_then(|package| package["features"]["default"].as_array())
+                        .is_some_and(|default| !default.is_empty())
+                });
             declarations.push(WorkspaceDependencyDeclaration {
                 owner_package_id: id.into(),
                 package: dependency_name.into(),
@@ -947,6 +962,17 @@ fn metadata_units(
                 optional: dependency["optional"].as_bool().unwrap_or(false),
                 resolved_edges: edges,
                 profile: profile.name.clone(),
+                features: dependency["features"]
+                    .as_array()
+                    .map(|features| {
+                        features
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                enables_default_features,
             });
         }
     }

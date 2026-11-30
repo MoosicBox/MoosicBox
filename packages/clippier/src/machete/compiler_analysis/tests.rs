@@ -78,6 +78,8 @@ fn failed_profile_inventory_blocks_absence_but_preserves_positive_usage() {
                 serde_json::json!({"name":"dep", "pkg":"dep-id", "dep_kinds":[{"kind":null,"target":null}]}),
             ],
             profile: "working".into(),
+            features: Vec::new(),
+            enables_default_features: false,
         }],
         commands: Vec::new(),
         blockers: Vec::new(),
@@ -212,6 +214,8 @@ fn gated_fixture(
                 serde_json::json!({"name":"dep", "pkg":"dep-id", "dep_kinds":[{"kind":null,"target":null}]}),
             ],
             profile: "default".into(),
+            features: Vec::new(),
+            enables_default_features: false,
         }],
         commands: Vec::new(),
         blockers: Vec::new(),
@@ -381,4 +385,24 @@ fn units_behind_a_failed_dependency_are_dependency_blocked() {
     let reconciled = reconcile(report, capture);
     let coverage = &reconciled.compiler.unwrap().unit_coverage[0];
     assert_eq!(coverage.state, UnitCoverageState::DependencyBlocked);
+}
+
+#[test]
+fn unused_declarations_that_alone_request_dependency_features_stay_used() {
+    let (_root, report, mut capture) =
+        gated_fixture("pub fn f() {}\n", "", &[], None, &["src/lib.rs"]);
+    capture.declarations[0].features = vec!["extra".into()];
+    let alone = dependency_after(report.clone(), capture.clone());
+    assert_eq!(alone.status, DependencyStatus::Used, "{}", alone.reason);
+    assert!(alone.reason.contains("extra"), "{}", alone.reason);
+    // Another remaining declaration of the same package requests it too.
+    let mut other = capture.declarations[0].clone();
+    other.owner_package_id = "other-id".into();
+    capture.declarations.push(other);
+    let shared = dependency_after(report.clone(), capture.clone());
+    assert_eq!(shared.status, DependencyStatus::Unused, "{}", shared.reason);
+    // Default features count only when this declaration alone enables them.
+    capture.declarations[0].enables_default_features = true;
+    let default = dependency_after(report, capture);
+    assert_eq!(default.status, DependencyStatus::Used, "{}", default.reason);
 }
