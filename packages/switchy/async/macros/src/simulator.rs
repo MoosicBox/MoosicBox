@@ -109,15 +109,23 @@ fn expand_select(crate_path: &TokenStream2, select_input: SelectInput) -> TokenS
     let checks: Vec<syn::Ident> = (0..count)
         .map(|i| quote::format_ident!("__switchy_select_check_{i}"))
         .collect();
-    // Whether branch `i`'s output matches its pattern (a fn pointer built where the output
-    // type is concrete).
+    let check_generics: Vec<syn::Ident> =
+        (0..count).map(|i| quote::format_ident!("C{i}")).collect();
+    // Whether branch `i`'s output matches its pattern. A closure (its own type parameter of
+    // the select's future), not a fn pointer: a `for<'a> fn(&'a Output)` type would put the
+    // output's type (perhaps holding async blocks) under a binder, which the compiler cannot
+    // always prove `Send` for.
     let check_fns = (0..count).map(|i| {
         let check_field = &checks[i];
+        let fut = &futs[i];
         let mut check = branches[i].pattern.clone();
         CleanPattern.visit_pat_mut(&mut check);
         quote! {
             #[allow(unused_variables, clippy::redundant_pattern_matching)]
-            let #check_field = |__switchy_out: &_| ::core::matches!(__switchy_out, #check);
+            let #check_field = #crate_path::__private_select_check(
+                &#fut,
+                |__switchy_out| ::core::matches!(__switchy_out, #check),
+            );
         }
     });
 
@@ -203,14 +211,18 @@ fn expand_select(crate_path: &TokenStream2, select_input: SelectInput) -> TokenS
             let __switchy_select_output = match {
                 // A named future (not a closure), so `Send` is checked on plain fields.
                 #[allow(non_camel_case_types)]
-                struct __SwitchySelect<'__switchy, #(#generics: ::core::future::Future),*> {
+                struct __SwitchySelect<'__switchy, #(#generics: ::core::future::Future,)* #(#check_generics),*> {
                     start: usize,
                     #(#futs: ::core::pin::Pin<&'__switchy mut #generics>,)*
                     #(#enabled: bool,)*
-                    #(#checks: fn(&<#generics as ::core::future::Future>::Output) -> bool,)*
+                    #(#checks: #check_generics,)*
                 }
-                impl<'__switchy, #(#generics: ::core::future::Future),*> ::core::future::Future
-                    for __SwitchySelect<'__switchy, #(#generics),*>
+                impl<
+                    '__switchy,
+                    #(#generics: ::core::future::Future,)*
+                    #(#check_generics: ::core::ops::FnMut(&<#generics as ::core::future::Future>::Output) -> bool + ::core::marker::Unpin),*
+                > ::core::future::Future
+                    for __SwitchySelect<'__switchy, #(#generics,)* #(#check_generics),*>
                 {
                     type Output = __SwitchySelectOut<#(<#generics as ::core::future::Future>::Output),*>;
 
