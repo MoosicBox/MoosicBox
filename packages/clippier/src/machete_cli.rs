@@ -533,8 +533,19 @@ fn render_compiler_scope(out: &mut impl Write, report: &MacheteReport) -> Result
         writeln!(
             out,
             "Compiler coverage: {} / {} units; profiles: {} (configuration-scoped, not global removal authority)",
-            compiler.capture.units.len(),
-            compiler.capture.required_units.len(),
+            // Count required units, not invocations: one target can compile
+            // several times (feature sets, test harness variants).
+            compiler
+                .unit_coverage
+                .iter()
+                .filter(|unit| {
+                    matches!(
+                        unit.state,
+                        clippier::machete::UnitCoverageState::Captured
+                    )
+                })
+                .count(),
+            compiler.unit_coverage.len(),
             compiler
                 .profiles
                 .iter()
