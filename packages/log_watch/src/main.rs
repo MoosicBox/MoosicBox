@@ -84,3 +84,57 @@ fn main() -> anyhow::Result<()> {
         state_file,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fmt;
+
+    /// An error with an optional cause, to build chains of any depth.
+    #[derive(Debug)]
+    struct Link(&'static str, Option<Box<Self>>);
+
+    impl fmt::Display for Link {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+
+    impl std::error::Error for Link {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.1.as_deref().map(|link| link as _)
+        }
+    }
+
+    fn chain(links: &[&'static str]) -> Link {
+        links
+            .iter()
+            .rev()
+            .fold(None, |cause, message| {
+                Some(Link(message, cause.map(Box::new)))
+            })
+            .unwrap()
+    }
+
+    /// What `main` prints after `Error: ` when it fails, pinned before the error type changed.
+    fn report(links: &[&'static str]) -> String {
+        format!("{:?}", anyhow::Error::new(chain(links)))
+    }
+
+    #[test]
+    fn failures_report_the_message_then_each_cause() {
+        assert_eq!(report(&["alone"]), "alone");
+        assert_eq!(report(&["outer", "root"]), "outer\n\nCaused by:\n    root");
+        assert_eq!(
+            report(&["outer", "middle", "root"]),
+            "outer\n\nCaused by:\n    0: middle\n    1: root"
+        );
+        assert_eq!(
+            report(&["outer\nline", "cause\nline"]),
+            "outer\nline\n\nCaused by:\n    cause\n    line"
+        );
+        assert_eq!(
+            report(&["outer", "middle\nline", "root"]),
+            "outer\n\nCaused by:\n    0: middle\n       line\n    1: root"
+        );
+    }
+}

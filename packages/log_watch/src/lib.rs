@@ -2180,6 +2180,196 @@ mod tui {
                 LogFilterCaseMode::Insensitive
             );
         }
+
+        fn watch_config(scratch: &Path) -> WatchRunConfig {
+            WatchRunConfig {
+                title: "errors".to_string(),
+                source: None,
+                input_format: WatchInputFormat::PlainText,
+                log_dir: scratch.to_path_buf(),
+                log_file_prefix: "missing.log".to_string(),
+                lines: None,
+                since: None,
+                profile: None,
+                include: Vec::new(),
+                include_i: Vec::new(),
+                exclude: Vec::new(),
+                exclude_i: Vec::new(),
+                state_file: None,
+            }
+        }
+
+        fn sized_file(path: &Path, len: u64) {
+            File::create(path).unwrap().set_len(len).unwrap();
+        }
+
+        #[test]
+        fn log_reading_errors_render_their_message_context_and_cause() {
+            use crate::error_tests::{Scratch, alone, caused, rendered};
+
+            let scratch = Scratch::new("log-reading");
+            let preload = |path: &Path| {
+                preload_entries(
+                    path,
+                    &mut VecDeque::new(),
+                    10,
+                    None,
+                    10,
+                    &WatchInputFormat::PlainText,
+                )
+                .unwrap_err()
+            };
+
+            let missing = scratch.0.join("missing.log");
+            let open_error = File::open(&missing).unwrap_err().to_string();
+            assert_eq!(
+                rendered(&preload(&missing)),
+                (open_error.clone(), open_error.clone(), vec![open_error])
+            );
+
+            let invalid = Fixture::new(b"ok\n\xff\n");
+            assert_eq!(
+                rendered(&preload(&invalid.0)),
+                caused(
+                    "invalid UTF-8 in log record",
+                    "invalid utf-8 sequence of 1 bytes from index 0"
+                )
+            );
+            let unfinished = Fixture::new(b"ok\n\xff");
+            assert_eq!(
+                rendered(&preload(&unfinished.0)),
+                caused(
+                    "invalid UTF-8 in log record",
+                    "invalid utf-8 sequence of 1 bytes from index 0"
+                )
+            );
+
+            let mut record = vec![b'x'; WATCH_LINE_LIMIT + 1];
+            let endless = Fixture::new(&record);
+            assert_eq!(
+                rendered(&preload(&endless.0)),
+                alone("unfinished log record exceeds 64 KiB watch limit")
+            );
+            record.push(b'\n');
+            let long = Fixture::new(&record);
+            assert_eq!(
+                rendered(&preload(&long.0)),
+                alone("log record exceeds 64 KiB watch limit")
+            );
+
+            let huge = scratch.0.join("huge.log");
+            sized_file(&huge, WATCH_RETAINED_BYTES as u64 + 1);
+            assert_eq!(
+                rendered(&preload(&huge)),
+                alone(&format!(
+                    "initial log exceeds 16 MiB watch preload budget: {}",
+                    huge.display()
+                ))
+            );
+
+            assert_eq!(
+                rendered(&checked_terminal_area(1_001, 1_000).unwrap_err()),
+                alone("terminal exceeds watch frame budget (1,000,000 cells)")
+            );
+        }
+
+        #[test]
+        fn watch_setup_errors_render_their_message_alone() {
+            use crate::error_tests::{Scratch, alone, caused, rendered};
+
+            let scratch = Scratch::new("watch-setup");
+            let config = || watch_config(&scratch.0);
+            let error = |config| rendered(&run_watch(config).unwrap_err());
+
+            assert_eq!(
+                error(WatchRunConfig {
+                    title: "t".repeat(4_097),
+                    ..config()
+                }),
+                alone("watch title exceeds 4096 bytes")
+            );
+            assert_eq!(
+                error(WatchRunConfig {
+                    profile: Some("bad name".to_string()),
+                    ..config()
+                }),
+                alone("--profile may contain only ASCII letters, numbers, '-', and '_'")
+            );
+            assert_eq!(
+                error(WatchRunConfig {
+                    since: Some("99999999999999999999s".to_string()),
+                    ..config()
+                }),
+                caused(
+                    "invalid --since value '99999999999999999999s'",
+                    "number too large to fit in target type"
+                )
+            );
+            assert_eq!(
+                error(WatchRunConfig {
+                    include: vec!["x".to_string(); 257],
+                    ..config()
+                }),
+                alone("watch filter budget exceeded (256 rules, 4096 bytes per pattern)")
+            );
+        }
+
+        #[cfg(feature = "persistence-json")]
+        #[test]
+        fn watch_state_errors_render_their_message_context_and_cause() {
+            use crate::error_tests::{Scratch, alone, caused, rendered};
+
+            let scratch = Scratch::new("watch-state");
+            let config = |state_file: PathBuf| WatchRunConfig {
+                state_file: Some(state_file),
+                ..watch_config(&scratch.0)
+            };
+            let error = |state_file| rendered(&run_watch(config(state_file)).unwrap_err());
+
+            let oversized = scratch.0.join("oversized.json");
+            sized_file(&oversized, 1024 * 1024 + 1);
+            assert_eq!(error(oversized), alone("watch profile state exceeds 1 MiB"));
+
+            let file = scratch.0.join("file");
+            std::fs::write(&file, b"").unwrap();
+            let beneath_file = file.join("state.json");
+            let metadata_error = std::fs::metadata(&beneath_file).unwrap_err().to_string();
+            assert_eq!(
+                error(beneath_file),
+                (
+                    metadata_error.clone(),
+                    metadata_error.clone(),
+                    vec![metadata_error]
+                )
+            );
+
+            let malformed = scratch.0.join("malformed.json");
+            std::fs::write(&malformed, "not json").unwrap();
+            assert_eq!(
+                error(malformed.clone()),
+                caused(
+                    &format!("failed parsing watch state file {}", malformed.display()),
+                    "expected ident at line 1 column 2"
+                )
+            );
+
+            let nested = file.join("nested").join("state.json");
+            let create_error = std::fs::create_dir_all(file.join("nested"))
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                rendered(
+                    &save_profile_state(&nested, "default", &[], None, None, 1, 0).unwrap_err()
+                ),
+                caused(
+                    &format!(
+                        "failed creating state directory {}",
+                        file.join("nested").display()
+                    ),
+                    &create_error
+                )
+            );
+        }
     }
 }
 
@@ -2297,5 +2487,173 @@ mod since_tests {
         );
         let far = parse_since_cutoff("9223372036854775807s").unwrap();
         assert!(line_matches_since("0000-01-01T00:00:00Z x", Some(far)));
+    }
+}
+
+/// What callers see of each error: its message, the `{:#}` rendering and the
+/// `source()` chain, pinned before the crate's error type changed hands.
+#[cfg(test)]
+mod error_tests {
+    use super::{normalize_profile_name, parse_since_duration};
+    use std::error::Error as StdError;
+
+    /// The error's message, its `{:#}` rendering and every message in its source chain.
+    pub(crate) fn rendered(error: &anyhow::Error) -> (String, String, Vec<String>) {
+        let mut chain = Vec::new();
+        let mut next: Option<&(dyn StdError + 'static)> = Some(error.as_ref());
+        while let Some(cause) = next {
+            chain.push(cause.to_string());
+            next = cause.source();
+        }
+        (error.to_string(), format!("{error:#}"), chain)
+    }
+
+    /// A rendering whose chain is only the message itself.
+    pub(crate) fn alone(message: &str) -> (String, String, Vec<String>) {
+        (
+            message.to_string(),
+            message.to_string(),
+            vec![message.to_string()],
+        )
+    }
+
+    /// A rendering of `context` caused by `cause`.
+    pub(crate) fn caused(context: &str, cause: &str) -> (String, String, Vec<String>) {
+        (
+            context.to_string(),
+            format!("{context}: {cause}"),
+            vec![context.to_string(), cause.to_string()],
+        )
+    }
+
+    /// A fresh, empty directory owned by one test.
+    #[cfg(any(feature = "persistence-json", feature = "tui"))]
+    pub(crate) struct Scratch(pub(crate) std::path::PathBuf);
+
+    #[cfg(any(feature = "persistence-json", feature = "tui"))]
+    impl Scratch {
+        pub(crate) fn new(name: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("log-watch-errors-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    #[cfg(any(feature = "persistence-json", feature = "tui"))]
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn since_errors_render_their_message_and_parse_cause() {
+        let error = |raw: &str| rendered(&parse_since_duration(raw).unwrap_err());
+        assert_eq!(
+            error(""),
+            alone("--since must be a non-empty duration like 30s, 10m, 2h, or 1d")
+        );
+        assert_eq!(error("abc"), alone("--since must start with a number"));
+        assert_eq!(
+            error("5w"),
+            alone("invalid --since unit 'w' (use s, m, h, d; example: 30s, 10m, 2h, 1d)")
+        );
+        assert_eq!(
+            error("9223372036854775807d"),
+            alone("--since value '9223372036854775807d' is too large")
+        );
+        assert_eq!(
+            error("99999999999999999999s"),
+            caused(
+                "invalid --since value '99999999999999999999s'",
+                "number too large to fit in target type"
+            )
+        );
+        assert_eq!(
+            rendered(&super::parse_since_cutoff("abc").unwrap_err()),
+            alone("--since must start with a number")
+        );
+    }
+
+    #[test]
+    fn profile_name_errors_render_their_message_alone() {
+        let error = |raw: &str| rendered(&normalize_profile_name(Some(raw)).unwrap_err());
+        assert_eq!(error("  "), alone("--profile cannot be empty"));
+        assert_eq!(
+            error(&"a".repeat(65)),
+            alone("--profile must be 64 characters or fewer")
+        );
+        assert_eq!(
+            error("bad name"),
+            alone("--profile may contain only ASCII letters, numbers, '-', and '_'")
+        );
+    }
+
+    #[cfg(feature = "persistence-json")]
+    #[test]
+    fn profile_operation_errors_render_their_message_alone() {
+        use super::{profile_delete, profile_rename, profile_show};
+
+        let scratch = Scratch::new("profile-operations");
+        let state = scratch.0.join("state.json");
+        std::fs::write(
+            &state,
+            r#"{"version":1,"active_profile":"one","profiles":{"one":{},"two":{}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            rendered(&profile_show(&state, Some("bad name")).unwrap_err()),
+            alone("--profile may contain only ASCII letters, numbers, '-', and '_'")
+        );
+        assert_eq!(
+            rendered(&profile_delete(&state, "default").unwrap_err()),
+            alone("cannot delete reserved profile 'default'")
+        );
+        assert_eq!(
+            rendered(&profile_delete(&state, "three").unwrap_err()),
+            alone("profile 'three' not found")
+        );
+        assert_eq!(
+            rendered(&profile_rename(&state, "one", " one ").unwrap_err()),
+            alone("source and destination profile names are the same")
+        );
+        assert_eq!(
+            rendered(&profile_rename(&state, "one", "two").unwrap_err()),
+            alone("profile 'two' already exists")
+        );
+        assert_eq!(
+            rendered(&profile_rename(&state, "three", "four").unwrap_err()),
+            alone("profile 'three' not found")
+        );
+    }
+
+    #[cfg(feature = "persistence-json")]
+    #[test]
+    fn state_file_errors_render_their_context_then_the_cause() {
+        use super::profiles_list;
+
+        let scratch = Scratch::new("state-file");
+        let malformed = scratch.0.join("malformed.json");
+        std::fs::write(&malformed, r#"{"version": "one"}"#).unwrap();
+        assert_eq!(
+            rendered(&profiles_list(&malformed).unwrap_err()),
+            caused(
+                &format!("failed parsing watch state file {}", malformed.display()),
+                r#"invalid type: string "one", expected u32 at line 1 column 17"#
+            )
+        );
+
+        let directory = scratch.0.join("directory.json");
+        std::fs::create_dir(&directory).unwrap();
+        let read_error = std::fs::read_to_string(&directory).unwrap_err().to_string();
+        assert_eq!(
+            rendered(&profiles_list(&directory).unwrap_err()),
+            caused(
+                &format!("failed reading watch state file {}", directory.display()),
+                &read_error
+            )
+        );
     }
 }
