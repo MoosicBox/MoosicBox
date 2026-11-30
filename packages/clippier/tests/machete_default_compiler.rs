@@ -786,31 +786,41 @@ fn harness_free_integration_test_and_benchmark_are_captured_without_running() {
     }
 }
 
+/// Two members: `app` declares `helper` without using it, and its build script
+/// watches a directory and a file it writes into its own package directory.
+fn replay_fixture(root: &Path) {
+    write(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers=['app','helper']\nresolver='2'\n",
+    );
+    write(
+        root,
+        "app/Cargo.toml",
+        "[package]\nname='app'\nversion='0.1.0'\nedition='2021'\n[dependencies]\nhelper={path='../helper'}\n",
+    );
+    write(root, "app/src/lib.rs", "pub fn app() {}\n");
+    write(
+        root,
+        "app/build.rs",
+        "fn main() {\n    let generated = std::path::Path::new(&std::env::var(\"CARGO_MANIFEST_DIR\").unwrap()).join(\"generated\");\n    std::fs::create_dir_all(&generated).unwrap();\n    let stamp = generated.join(\"stamp\");\n    if !stamp.exists() { std::fs::write(&stamp, \"built\").unwrap(); }\n    println!(\"cargo:rerun-if-changed=assets\");\n    println!(\"cargo:rerun-if-changed={}\", stamp.display());\n}\n",
+    );
+    write(root, "app/assets/data.txt", "data\n");
+    write(
+        root,
+        "helper/Cargo.toml",
+        "[package]\nname='helper'\nversion='0.1.0'\nedition='2021'\n",
+    );
+    write(root, "helper/src/lib.rs", "pub fn helper() {}\n");
+}
+
 /// The persistent isolation directory reuses Cargo's builds across runs: an
 /// unchanged member stays fresh and its recorded compiler evidence is replayed,
 /// while an edited member recompiles and yields new evidence.
 #[test]
 fn persistent_cache_replays_unchanged_members_and_recompiles_changed_ones() {
     let root = tempfile::tempdir().unwrap();
-    write(
-        root.path(),
-        "Cargo.toml",
-        "[workspace]\nmembers=['app','helper']\nresolver='2'\n",
-    );
-    write(
-        root.path(),
-        "app/Cargo.toml",
-        "[package]\nname='app'\nversion='0.1.0'\nedition='2021'\n[dependencies]\nhelper={path='../helper'}\n",
-    );
-    write(root.path(), "app/src/lib.rs", "pub fn app() {}\n");
-    // Build scripts are reported under a hardlinked name; cover their replay too.
-    write(root.path(), "app/build.rs", "fn main() {}\n");
-    write(
-        root.path(),
-        "helper/Cargo.toml",
-        "[package]\nname='helper'\nversion='0.1.0'\nedition='2021'\n",
-    );
-    write(root.path(), "helper/src/lib.rs", "pub fn helper() {}\n");
+    replay_fixture(root.path());
     // Whether Cargo itself reported app's artifacts as fresh (not recompiled).
     let app_fresh = |capture: &serde_json::Value| {
         capture["commands"]
@@ -825,7 +835,7 @@ fn persistent_cache_replays_unchanged_members_and_recompiles_changed_ones() {
             })
             .all(|event| event["fresh"] == true)
     };
-    let run = |expected: &str, fresh: bool| {
+    let run = |expected: &str, fresh: Option<bool>| {
         let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
             .env("CLIPPIER_MACHETE_CACHE", "persistent")
             .current_dir(root.path())
@@ -861,15 +871,21 @@ fn persistent_cache_replays_unchanged_members_and_recompiles_changed_ones() {
             helper["reason"].as_str().unwrap().contains("compiler"),
             "{helper}"
         );
-        assert_eq!(app_fresh(capture), fresh, "Cargo freshness of app");
+        if let Some(fresh) = fresh {
+            assert_eq!(app_fresh(capture), fresh, "Cargo freshness of app");
+        }
         Path::new(capture["cache_directory"].as_str().unwrap()).to_owned()
     };
-    let cache = run("UNUSED", false);
+    let cache = run("UNUSED", Some(false));
     assert!(cache.join("target").is_dir());
     fs::write(cache.join("target/persisted-marker"), "kept").unwrap();
     fs::write(cache.join("project/per-run-marker"), "reset").unwrap();
+    // The build script's own output is newer than its first invocation, so
+    // Cargo reruns it once (as in a checkout); the carried output keeps it
+    // settled after that.
+    assert_eq!(run("UNUSED", None), cache);
     // Unchanged: app is fresh in Cargo's eyes and its evidence is replayed.
-    assert_eq!(run("UNUSED", true), cache);
+    assert_eq!(run("UNUSED", Some(true)), cache);
     assert!(cache.join("target/persisted-marker").is_file());
     assert!(!cache.join("project/per-run-marker").exists());
     assert!(
@@ -884,14 +900,15 @@ fn persistent_cache_replays_unchanged_members_and_recompiles_changed_ones() {
         "app/src/lib.rs",
         "pub fn app() { helper::helper(); }\n",
     );
-    run("USED", false);
+    run("USED", Some(false));
     write(root.path(), "app/src/lib.rs", "pub fn app() {}\n");
-    run("UNUSED", false);
+    run("UNUSED", Some(false));
     // A removed store is rebuilt by recompiling instead of losing evidence.
     fs::remove_dir_all(cache.join("records-v1")).unwrap();
-    run("UNUSED", false);
+    run("UNUSED", Some(false));
     // The checkout is untouched and the cache is outside it.
     assert!(!root.path().join("target").exists());
+    assert!(!root.path().join("app/generated").exists());
     assert!(!cache.starts_with(root.path()));
     fs::remove_dir_all(cache).unwrap();
 }

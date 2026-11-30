@@ -1,5 +1,6 @@
 //! Single-copy, finite-configuration workspace compiler capture.
 mod blockers;
+mod carry;
 mod isolation;
 mod scope;
 pub use blockers::CompilerBlocker;
@@ -243,6 +244,10 @@ pub fn capture_workspace_dependencies_with_progress(
     let mut scratch_inputs = inputs.clone();
     if !scope_reductions.is_empty() {
         refresh_digest(&project, &mut scratch_inputs, Path::new("Cargo.toml"))?;
+    }
+    // Build-script outputs from the previous run stay generated, not inputs.
+    if isolation.persistent().is_some() {
+        carry::restore(isolation.path(), &project, &root)?;
     }
     if let Some(cache) = &options.cargo_cache_root {
         if !cache.is_absolute() || cache.canonicalize()? != *cache || !cache.is_dir() {
@@ -574,6 +579,9 @@ pub fn capture_workspace_dependencies_with_progress(
     }
     match generated_workspace_inputs(&project, &scratch_inputs, &policy.expansion_limits) {
         Ok((generated, changed)) => {
+            if isolation.persistent().is_some() {
+                carry::save(isolation.path(), &project, &generated)?;
+            }
             report.generated_inputs = generated;
             if !changed.is_empty() {
                 invalidate_changed_packages(&mut report, &changed);
@@ -2473,6 +2481,9 @@ fn copy_workspace(
             return Err("workspace copy rejects non-regular file".into());
         }
     }
+    // Build scripts may watch directories (`rerun-if-changed=<dir>`); keep the
+    // directory's own timestamp once its entries are in place.
+    fs::File::open(destination)?.set_modified(fs::metadata(source)?.modified()?)?;
     Ok(())
 }
 
