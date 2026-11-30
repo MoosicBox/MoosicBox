@@ -571,7 +571,11 @@ impl Encoder {
             ));
         }
         let mut encoder = Self::new_celt_frame(config)?;
-        encoder.adaptive = Some(adaptive::Adaptive::new(config.bitrate));
+        encoder.adaptive = Some(adaptive::Adaptive::new(
+            config.bitrate,
+            channel_count(config.channels) as u32,
+            config.sample_rate as u32 / config.frame_size as u32,
+        ));
         {
             // Start synthesis with the first packet, including CELT warm-up,
             // so later practical controls never enter with a cold shadow.
@@ -762,6 +766,20 @@ impl Encoder {
                 .is_some_and(|state| state.active == EncoderMode::Hybrid && !state.next_celt)
     }
 
+    /// The mode a practical (adaptive) encoder codes for its current request:
+    /// Auto above libopus's CELT threshold (from 128 kbit/s) is CELT.
+    #[cfg(feature = "hybrid")]
+    fn practical_mode(&self) -> EncoderMode {
+        self.adaptive.as_ref().map_or(EncoderMode::Celt, |state| {
+            let control = state.control;
+            if control.mode == EncoderMode::Auto && state.auto_celt() {
+                EncoderMode::Celt
+            } else {
+                control.mode
+            }
+        })
+    }
+
     /// Requested runtime controls. Explicit constructors report their fixed mode.
     #[must_use]
     pub fn control(&self) -> EncoderControl {
@@ -904,7 +922,7 @@ impl Encoder {
         // not coded, so near-silent frames reproduce their rounded samples.
         let cleaned;
         #[cfg(feature = "hybrid")]
-        let pcm = if self.practical.is_some() && self.control().mode == EncoderMode::Celt {
+        let pcm = if self.practical.is_some() && self.practical_mode() == EncoderMode::Celt {
             cleaned = pcm
                 .iter()
                 .map(|&v| (v * 32768.0).round().clamp(-32768.0, 32767.0) / 32768.0)
@@ -1024,11 +1042,17 @@ impl Encoder {
             .take()
             .ok_or_else(|| adaptive::unavailable("missing practical synthesis"))?;
         let target = shadow.target(pcm);
-        let control = self
+        let requested = self
             .adaptive
             .as_ref()
             .ok_or_else(|| adaptive::unavailable("practical synthesis requires adaptive state"))?
             .control;
+        // Code what the request resolves to (Auto above libopus's threshold
+        // is CELT); the stored control stays the caller's request.
+        let control = EncoderControl {
+            mode: self.practical_mode(),
+            ..requested
+        };
         let internal_size = self.config.frame_size * rate_factor(self.config.sample_rate);
         let eligible = matches!(
             self.config.sample_rate,
@@ -1610,7 +1634,7 @@ impl Encoder {
             .adaptive
             .as_mut()
             .ok_or_else(|| adaptive::unavailable("RD winner missing adaptive state"))?;
-        state.control = control;
+        state.control = requested;
         winner.practical = Some(shadow);
         *self = winner;
         Ok(packet)

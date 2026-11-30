@@ -35,11 +35,14 @@ pub(super) struct Adaptive {
     #[cfg(feature = "hybrid")]
     pub tail: Vec<f32>,
     pub end: usize,
+    /// Coded channels and packets per second, for libopus's Auto threshold.
+    pub channels: u32,
+    pub frame_rate: u32,
 }
 
 #[cfg(feature = "hybrid")]
 impl Adaptive {
-    pub(super) const fn new(bitrate: u32) -> Self {
+    pub(super) const fn new(bitrate: u32, channels: u32, frame_rate: u32) -> Self {
         Self {
             control: EncoderControl {
                 bitrate,
@@ -51,12 +54,50 @@ impl Adaptive {
             next_celt: false,
             tail: Vec::new(),
             end: 21,
+            channels,
+            frame_rate,
         }
+    }
+
+    /// libopus Auto CELT/SILK decision without signal analysis (audio
+    /// application, `voice_est = 48`, CBR, complexity 10, no loss), at zero
+    /// stereo width, which gives the highest CELT threshold: CELT when the
+    /// equivalent rate reaches 17,592 bit/s, with libopus's 4,000 bit/s
+    /// hysteresis towards the active mode.
+    /// Auto at a practical rate codes CELT where libopus does, from
+    /// 128 kbit/s: below it native hybrid measured better than native CELT on
+    /// the public hybrid matrix (32 regressions at 32/64 kbit/s), although
+    /// libopus's threshold is lower. Higher rates keep their existing policy.
+    pub(super) const fn auto_celt(&self) -> bool {
+        self.control.bitrate >= 128_000
+            && self.control.bitrate < 160_000
+            && !matches!(self.control.bandwidth, Bandwidth::Wideband)
+            && self.libopus_auto_celt()
+    }
+
+    pub(super) const fn libopus_auto_celt(&self) -> bool {
+        let (channels, frame_rate) = (self.channels as i64, self.frame_rate as i64);
+        let mut equiv = self.control.bitrate as i64;
+        if frame_rate > 50 {
+            equiv -= (40 * channels + 20) * (frame_rate - 50);
+        }
+        equiv -= equiv / 12;
+        // MULT16_32_Q15(Q15ONE, threshold) for mono-width voice/music points.
+        let voice = (32767 * 64_000) >> 15;
+        let music = (32767 * 10_000) >> 15;
+        let mut threshold = music + ((48 * 48 * (voice - music)) >> 14);
+        threshold += match self.active {
+            EncoderMode::Celt => -4000,
+            _ => 4000,
+        };
+        equiv >= threshold
     }
 
     pub(super) fn target(&self) -> EncoderMode {
         match self.control.mode {
             EncoderMode::Auto if self.control.bandwidth == Bandwidth::Wideband => EncoderMode::Silk,
+            // As libopus without analysis: above its threshold Auto codes CELT.
+            EncoderMode::Auto if self.auto_celt() => EncoderMode::Celt,
             EncoderMode::Auto
                 if self.control.bandwidth == Bandwidth::SuperWideband
                     && self.control.bitrate <= 128_000 =>
