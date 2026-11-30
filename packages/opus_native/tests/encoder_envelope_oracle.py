@@ -9,8 +9,10 @@ packets. The C decoder decodes the native packets; the C encoder, configured
 like the native one (CBR, audio application), encodes the same input plus the
 frames needed to cover libopus's lookahead, and the C decoder decodes those.
 
-stdout: three LE u32-length-prefixed sections: C-decoded native PCM (i16),
-C-encoded/C-decoded PCM (i16), and the TOC byte of each C packet.
+stdout: five LE u32-length-prefixed sections: C-decoded native PCM (i16),
+C-encoded/C-decoded PCM (i16), the TOC byte of each C packet, the length of
+each C packet (u32), and each C packet's frame count (u8, from the TOC code
+and, for code 3, the frame-count byte).
 """
 import os
 import pathlib
@@ -53,6 +55,8 @@ with Oracle(executable) as decoder:
 
 c_pcm = []
 c_tocs = []
+c_lengths = []
+c_counts = []
 with Oracle(executable) as reference:
     reference.request("encoder", rate=rate, channels=channels)
     reference.request(
@@ -67,11 +71,20 @@ with Oracle(executable) as reference:
         block += [0] * (size * channels - len(block))
         packet = reference.request("encode", frame_size=size, pcm=block)["packet"]
         c_tocs.append(packet[0])
+        c_lengths.append(len(packet))
+        code = packet[0] & 3
+        c_counts.append(packet[1] & 63 if code == 3 else (1 if code == 0 else 2))
         c_pcm.extend(
             reference.request("decode", frame_size=size, packet=packet)["pcm"]
         )
 
 out = sys.stdout.buffer
-for section, fmt in ((native_pcm, "h"), (c_pcm, "h"), (c_tocs, "B")):
+for section, fmt in (
+    (native_pcm, "h"),
+    (c_pcm, "h"),
+    (c_tocs, "B"),
+    (c_lengths, "I"),
+    (c_counts, "B"),
+):
     out.write(struct.pack("<I", len(section)))
     out.write(struct.pack("<" + fmt * len(section), *section))

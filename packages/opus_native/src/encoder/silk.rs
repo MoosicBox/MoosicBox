@@ -537,6 +537,9 @@ struct Model {
     lpc: Vec<i16>,
 }
 
+/// Lowest SILK coding rate (the public floor; hybrid low bands stay higher).
+const MIN_BITRATE: u32 = 6_000;
+
 impl SilkEncoder {
     pub(super) const fn set_compact_prefix(&mut self, compact: bool) {
         self.spectral_policy = if compact {
@@ -552,11 +555,13 @@ impl SilkEncoder {
 
     pub(super) fn new(config: EncoderConfig) -> Result<Self> {
         let rate = sample_rate(config.sample_rate)?;
-        if ![rate / 100, rate / 50, rate / 25, rate * 3 / 50].contains(&config.frame_size)
-            || !(8_000..=128_000).contains(&config.bitrate)
+        // 40..=120 ms packets carry 20 ms SILK frames (see `encode`).
+        if !(config.frame_size == rate / 100
+            || (config.frame_size.is_multiple_of(rate / 50) && config.frame_size <= rate * 3 / 25))
+            || !(MIN_BITRATE..=128_000).contains(&config.bitrate)
         {
             return Err(Error::Unsupported(
-                "SILK encoding requires 8/12/16 kHz, 10/20/40/60 ms and 8..=128 kbit/s".into(),
+                "SILK encoding requires 8/12/16 kHz, 10..=120 ms and 6..=128 kbit/s".into(),
             ));
         }
         Ok(Self {
@@ -607,9 +612,9 @@ impl SilkEncoder {
 
     /// Change the excitation budget without discarding LPC/pitch history.
     pub(super) fn set_bitrate(&mut self, bitrate: u32) -> Result<()> {
-        if !(8_000..=128_000).contains(&bitrate) {
+        if !(MIN_BITRATE..=128_000).contains(&bitrate) {
             return Err(Error::Unsupported(
-                "SILK bitrate must be 8..=128 kbit/s".into(),
+                "SILK bitrate must be 6..=128 kbit/s".into(),
             ));
         }
         self.config.bitrate = bitrate;
@@ -659,7 +664,7 @@ impl SilkEncoder {
         self.encode_long(pcm, rate).map(|(packet, _)| packet)
     }
 
-    /// Codes a 40/60 ms packet; for stereo input also returns the summed
+    /// Codes a 40..=120 ms packet; for stereo input also returns the summed
     /// [`Self::left_right_errors`] of its constituent frames.
     fn encode_long(&mut self, pcm: &[f32], rate: usize) -> Result<(Vec<u8>, [i128; 4])> {
         // Use ordinary Opus VBR framing of independently coded 20 ms SILK

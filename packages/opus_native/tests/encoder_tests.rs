@@ -842,29 +842,40 @@ fn bitrate_requests_clamp_like_libopus_instead_of_rejecting() {
         ..EncoderConfig::default()
     };
     assert!(matches!(Encoder::new(zero), Err(Error::InvalidArgument(_))));
-    // Former per-duration CELT minima are accepted at the requested rate.
+    // Former per-duration CELT minima are accepted; the effective rate is
+    // libopus's CBR packet size, the nearest byte (at least one byte).
     for (frame_size, former_minimum) in
         [(120, 128_000), (240, 64_000), (480, 32_000), (960, 32_000)]
     {
-        for bitrate in [500, former_minimum - 1, 16_000, 256_000] {
+        let per_byte = 384_000 / frame_size as u32;
+        for bitrate in [500, former_minimum - 1, 16_000, 256_000, 300_000] {
             let encoder = Encoder::new(EncoderConfig {
                 frame_size,
                 bitrate,
                 ..EncoderConfig::default()
             })
             .unwrap();
-            assert_eq!(encoder.bitrate(), bitrate);
+            let bytes = ((bitrate + per_byte / 2) / per_byte).max(1);
+            assert_eq!(
+                encoder.bitrate(),
+                bytes * per_byte,
+                "{frame_size} {bitrate}"
+            );
         }
-        // Above the native CELT maximum the request is clamped.
+        // libopus clamps requests to 300 kbit/s per channel, then rounds.
         let encoder = Encoder::new(EncoderConfig {
             frame_size,
             bitrate: 1_000_000,
             ..EncoderConfig::default()
         })
         .unwrap();
-        assert_eq!(encoder.bitrate(), 256_000);
+        assert_eq!(
+            encoder.bitrate(),
+            (600_000 + per_byte / 2) / per_byte * per_byte
+        );
     }
     #[cfg(feature = "silk")]
+    // 10 ms frames keep the 8/16 kbit/s native SILK floor.
     for (channels, minimum) in [(Channels::Mono, 8_000), (Channels::Stereo, 16_000)] {
         let config = EncoderConfig {
             sample_rate: moosicbox_opus_native::SampleRate::Hz8000,
@@ -904,18 +915,23 @@ fn bitrate_requests_clamp_like_libopus_instead_of_rejecting() {
                     frame_size: sample_rate as usize / 1000 * milliseconds,
                     bitrate: 16_000,
                 };
+                // libopus codes forced hybrid as SILK below a 15 kbit/s
+                // packet rate: 19 bytes per 10 ms, 38 per 20 ms. Native
+                // 10 ms stereo keeps 24 kbit/s.
                 let hybrid_minimum = if channels == Channels::Stereo && milliseconds == 10 {
                     24_000
                 } else {
-                    16_000
+                    15_200
                 };
+                let cap = 300_000 * if channels == Channels::Mono { 1 } else { 2 };
                 for (bitrate, effective) in [
                     (1, hybrid_minimum),
-                    (hybrid_minimum - 1, hybrid_minimum),
-                    (hybrid_minimum, hybrid_minimum),
+                    (14_000, hybrid_minimum),
+                    (15_000, hybrid_minimum),
+                    (16_000, hybrid_minimum.max(16_000)),
                     (32_000, 32_000),
-                    (256_000, 256_000),
                     (256_001, 256_000),
+                    (1_000_000, cap),
                 ] {
                     let mut encoder =
                         Encoder::new_hybrid(EncoderConfig { bitrate, ..config }).unwrap();

@@ -2612,6 +2612,8 @@ mod tests {
         })
         .unwrap();
         encoder.config.bitrate = bitrate;
+        // Internal rate override: keep the unpadded packets under test.
+        encoder.packet_bytes = 0;
         let low = match split {
             0 => super::super::hybrid::lowband_bitrate(bitrate, Channels::Stereo),
             1 => super::super::hybrid::candidate_lowband_bitrate(
@@ -2761,6 +2763,8 @@ mod tests {
             })
             .unwrap();
             encoder.config.bitrate = bitrate;
+            // Internal rate override: keep the unpadded packets under test.
+            encoder.packet_bytes = 0;
             let mut random = 12345_u32;
             for frame in 0..80 {
                 let pcm: Vec<_> = (0..frame_size)
@@ -2920,6 +2924,8 @@ mod tests {
         })
         .unwrap();
         encoder.config.bitrate = bitrate;
+        // Internal rate override: keep the unpadded packets under test.
+        encoder.packet_bytes = 0;
         let mut source = Vec::new();
         let mut packets = Vec::new();
         for frame in 0..160 {

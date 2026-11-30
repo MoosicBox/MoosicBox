@@ -383,7 +383,7 @@ fn public_floor_real_speech_matrix() {
 fn public_silk_bitrate_range() {
     for rate in [8000, 12000, 16000, 24000, 48000] {
         for channels in [crate::Channels::Mono, crate::Channels::Stereo] {
-            for milliseconds in [10, 20, 40, 60] {
+            for milliseconds in [10, 20, 40, 60, 80, 100, 120] {
                 let config = EncoderConfig {
                     sample_rate: SampleRate::from_hz(rate).unwrap(),
                     channels,
@@ -391,7 +391,8 @@ fn public_silk_bitrate_range() {
                     bitrate: 16_000,
                 };
                 // Like libopus, requests are clamped to SILK's useful range
-                // rather than rejected; only a zero bitrate is invalid.
+                // rather than rejected, and rounded to the nearest CBR byte;
+                // only a zero bitrate is invalid.
                 assert!(matches!(
                     super::super::Encoder::new_silk(EncoderConfig {
                         bitrate: 0,
@@ -399,11 +400,11 @@ fn public_silk_bitrate_range() {
                     }),
                     Err(crate::Error::InvalidArgument(_))
                 ));
-                let floor = super::super::silk_minimum_bitrate(channels);
+                let floor = super::super::silk_minimum_bitrate(channels, milliseconds * 48);
                 for (bitrate, effective) in [
                     (1, floor),
                     (12_000, floor.max(12_000)),
-                    (15_999, floor.max(15_999)),
+                    (15_999, floor.max(16_000)),
                     (16_000, 16_000),
                     (128_000, 128_000),
                     (128_001, 128_000),
@@ -808,7 +809,11 @@ fn public_native_silk_floor_boundaries_and_packet_modes() {
                     })
                     .unwrap()
                     .bitrate(),
-                    (minimum - 1).max(super::super::silk_minimum_bitrate(channels))
+                    // 15,999 bit/s rounds to the 16,000 bit/s CBR packet size.
+                    minimum.max(super::super::silk_minimum_bitrate(
+                        channels,
+                        milliseconds * 48
+                    ))
                 );
                 assert_eq!(
                     super::super::Encoder::new_silk(EncoderConfig {

@@ -73,33 +73,46 @@ Passing unit tests do not establish end-to-end waveform correctness.
 * Native audio encoding is available through `Encoder::new` (CELT), `new_silk`,
   `new_hybrid`, and additive `new_auto` / frame-boundary `set_control` APIs.
   Existing constructors and configuration literals retain their meaning.
-  * Like libopus, constructors accept any positive bitrate and clamp it to what
-    the selected mode can use (`Encoder::bitrate()` reports the effective value);
-    a zero bitrate or a duration libopus rejects returns `Error::InvalidArgument`.
-    Legal durations a native mode cannot code (CELT/hybrid above 20 ms, SILK
-    above 60 ms) return `Error::Unsupported`.
-  * CELT: 8/12/16/24/48 kHz, mono/stereo, 2.5/5/10/20 ms, up to 256 kbit/s.
-    Encoded bandwidth follows libopus: capped by the input rate (narrowband at
-    8 kHz, wideband at 12/16 kHz, super-wideband at 24 kHz) and, at low rates,
-    by libopus's bitrate thresholds. Packets that cannot hold three bytes are
-    TOC-only, as in libopus. Low-rate (especially 2.5/5 ms) waveform quality is
-    below the C encoder's.
-  * SILK: 8/12/16/24/48 kHz, mono/stereo, 10/20/40/60 ms. Bitrate is clamped to
-    8–128 kbit/s mono or 16–128 kbit/s stereo; packets omit unused bytes rather
-    than padding.
-  * Hybrid: 24/48 kHz, mono/stereo, 10/20 ms; bitrate is clamped to 16–256
-    kbit/s (24 kbit/s minimum for 10 ms stereo). Explicit modes never change
-    mode: where libopus silently codes forced SILK/hybrid as CELT or SILK
-    (2.5/5 ms, hybrid at 8/12/16 kHz or below ~15 kbit/s), the native
-    constructors return `Error::Unsupported` or clamp. Practical 32/64 kbit/s
-    endpoints and 40/48/96 kbit/s intermediate rates have independent C
-    waveform and synthetic/real-media quality coverage.
+  * Like libopus, constructors accept any positive bitrate, clamp it to 300
+    kbit/s per channel and to what the selected mode can use, and round it to
+    libopus's CBR packet size, the nearest byte (`Encoder::bitrate()` reports
+    the effective rate). A zero bitrate or a duration libopus rejects returns
+    `Error::InvalidArgument`. Every legal duration (2.5–120 ms) is accepted
+    where the mode can code it. As in libopus, CELT and hybrid packets above
+    20 ms carry 20 ms frames with libopus's per-frame CBR budget and code 1/3
+    framing; frames hold at most 1,275 bytes after the TOC and CBR packets
+    are padded (code 3) to exactly their size. Packets too small to code are
+    libopus's TOC-only PLC packets, padded likewise.
+  * CELT: 8/12/16/24/48 kHz, mono/stereo, 2.5–120 ms, up to 300 kbit/s per
+    channel. Encoded bandwidth follows libopus: capped by the input rate
+    (narrowband at 8 kHz, wideband at 12/16 kHz, super-wideband at 24 kHz)
+    and, at low rates, by libopus's bitrate thresholds. Low-rate (especially
+    2.5/5 ms) waveform quality is below the C encoder's.
+  * SILK: 8/12/16/24/48 kHz, mono/stereo, 10–120 ms. Bitrate is clamped to
+    6–128 kbit/s mono or 12–128 kbit/s stereo (8 and 16 kbit/s for 10 ms
+    frames, where smaller packets cannot always hold a native SILK frame);
+    libopus targets at least 5 kbit/s per SILK channel and codes almost
+    nothing below it. Packets are at most the CBR size and omit unused bytes
+    rather than padding. Packets above 20 ms carry 20 ms SILK frames (code 3);
+    libopus uses one 40/60 ms SILK frame, or two for 80/120 ms, so only 100
+    ms packets have libopus's frame count.
+  * Hybrid: 24/48 kHz, mono/stereo, 10–120 ms, up to 300 kbit/s per channel.
+    libopus codes forced hybrid as SILK below a 15 kbit/s packet rate; lower
+    requests are raised to that floor (24 kbit/s for 10 ms stereo, the
+    smallest packet that always fits two native SILK channels and the CELT
+    suffix). Single low-rate hybrid frames may leave a byte unused; the CBR
+    padding is then code 3 where libopus fills a code 0 frame. Explicit modes never change mode:
+    where libopus silently codes forced SILK/hybrid as CELT or SILK (2.5/5
+    ms, hybrid at 8/12/16 kHz), the native constructors return
+    `Error::Unsupported`. Practical 32/64 kbit/s endpoints and 40/48/96
+    kbit/s intermediate rates have independent C waveform and
+    synthetic/real-media quality coverage.
   * Auto: within 24/48 kHz, 10/20 ms and at least 32 kbit/s, a fixed 384-sample
     lookahead adaptive encoder supports Fullband CELT/hybrid and Wideband SILK
     controls with qualified transition scheduling. Already-active stereo Hybrid
     supports steady 32–128 kbit/s controls; low-budget mode entry/departure
     remains rejected. Initial low-rate Auto selects CELT. Elsewhere (8/12/16 kHz
-    input, 2.5/5 ms, or below 32 kbit/s) Auto picks a fixed mode with libopus's
+    input, 2.5/5 ms, 40–120 ms, or below 32 kbit/s) Auto picks a fixed mode with libopus's
     SILK/CELT threshold: SILK at low rates (wideband SILK at 24/48 kHz, where
     libopus would code hybrid, because native SILK measures better than native
     hybrid there), band-limited CELT above them and below SILK's floor;

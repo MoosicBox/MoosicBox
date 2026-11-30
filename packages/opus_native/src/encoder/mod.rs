@@ -29,6 +29,7 @@ std::thread_local! {
 mod analysis;
 #[cfg(feature = "hybrid")]
 mod hybrid;
+mod packet;
 mod quantize;
 mod resample;
 #[cfg(feature = "silk")]
@@ -45,10 +46,14 @@ pub struct EncoderConfig {
     pub sample_rate: SampleRate,
     /// Number of interleaved input channels.
     pub channels: Channels,
-    /// Target maximum packet bitrate, including the Opus TOC byte, in bits/s.
-    /// CELT uses constant-sized packets; SILK packets omit unused payload bytes.
+    /// Target packet bitrate, including the Opus TOC byte, in bits/s.
+    /// CELT and hybrid packets have libopus's constant (CBR) size: the
+    /// nearest byte, padded where a frame cannot hold more. SILK packets are
+    /// at most that size and omit unused payload bytes.
     pub bitrate: u32,
-    /// Input samples per channel: 2.5, 5, 10 or 20 ms at the input rate.
+    /// Input samples per channel: 2.5, 5, 10, 20, 40, 60, 80, 100 or 120 ms
+    /// at the input rate. Like libopus, packets longer than a coded frame
+    /// carry several frames (20 ms CELT/hybrid frames, 20 ms SILK frames).
     pub frame_size: usize,
 }
 
@@ -111,6 +116,16 @@ pub struct Encoder {
     auto_fixed: bool,
     finished: bool,
     started: bool,
+    /// libopus CBR packet size (TOC included) CELT and hybrid packets are
+    /// padded to; zero for unpadded packets (SILK, constituent frames).
+    packet_bytes: usize,
+    /// libopus's effective CBR bitrate for the packet size, reported by
+    /// [`Self::bitrate`]. `config.bitrate` is the per-frame coding rate.
+    effective_bitrate: u32,
+    /// Constituent-frame encoder of a multi-frame packet.
+    multiframe: Option<Box<Self>>,
+    /// Multi-frame packets too small to code: libopus emits TOC-only frames.
+    plc: bool,
 }
 
 #[cfg(feature = "hybrid")]
@@ -148,29 +163,65 @@ impl Encoder {
     /// Construct a constant-rate CELT encoder.
     ///
     /// Like libopus, the bitrate is a request rather than a validated range:
-    /// it is clamped to 500..=300,000 bits/s per channel and then to the
-    /// native CELT maximum of 256,000 bits/s. [`Self::bitrate`] reports the
-    /// effective value. Packets with fewer than three bytes cannot carry CELT
-    /// data; at such rates, as in libopus, each packet is a TOC-only packet
-    /// which decoders conceal.
+    /// it is clamped to 500..=300,000 bits/s per channel, and packets have
+    /// libopus's CBR size, the nearest byte. A frame holds at most 1,275
+    /// bytes after its TOC; as in libopus, larger packets are padded.
+    /// [`Self::bitrate`] reports the effective value. Packets with fewer than
+    /// three bytes cannot carry CELT data; at such rates, as in libopus, each
+    /// packet is a TOC-only packet which decoders conceal.
+    ///
+    /// Packets of 40..=120 ms carry two to six 20 ms CELT frames with
+    /// libopus's per-frame budget and code 1/3 framing.
     ///
     /// # Errors
     /// * Returns `InvalidArgument` for a zero bitrate or a frame duration
     ///   libopus rejects (anything but 2.5/5/10/20/40/60/80/100/120 ms).
-    /// * Returns `Unsupported` for legal durations above 20 ms.
-    pub fn new(mut config: EncoderConfig) -> Result<Self> {
-        let factor = rate_factor(config.sample_rate);
-        if !matches!(frame_size_48k(config)?, 120 | 240 | 480 | 960) {
-            return Err(Error::Unsupported(
-                "native CELT encoder requires 2.5/5/10/20 ms frames".into(),
-            ));
+    pub fn new(config: EncoderConfig) -> Result<Self> {
+        let size = frame_size_48k(config)?;
+        let config = EncoderConfig {
+            bitrate: requested_bitrate(config)?,
+            ..config
+        };
+        if size <= 960 {
+            return Self::new_celt_frame(config);
         }
-        config.bitrate = requested_bitrate(config)?.min(CELT_MAX_BITRATE);
+        let bytes = packet::cbr_bytes(config.bitrate, size);
+        let celt_end = celt_end_band(libopus_bandwidth(
+            EncoderConfig {
+                bitrate: packet::cbr_bitrate(bytes, size),
+                ..config
+            },
+            size,
+        ));
+        let mut encoder = Self::new_multiframe(config, bytes, 960, Self::new_celt_frame)?;
+        encoder.celt_end = celt_end;
+        if let Some(inner) = &mut encoder.multiframe {
+            inner.celt_end = celt_end;
+        }
+        Ok(encoder)
+    }
+
+    /// CELT encoder for one coded frame (at most 20 ms) at a clamped request.
+    fn new_celt_frame(mut config: EncoderConfig) -> Result<Self> {
+        let factor = rate_factor(config.sample_rate);
+        let size = frame_size_48k(config)?;
+        if size > 960 {
+            return Err(Error::Unsupported("a CELT frame is at most 20 ms".into()));
+        }
+        let bytes = packet::cbr_bytes(config.bitrate, size);
+        let effective_bitrate = packet::cbr_bitrate(bytes.max(1), size);
         // Follow libopus's input- and rate-dependent CELT bandwidth so bits
         // are not spent on bands the input cannot contain (above its Nyquist
         // rate) or that a low budget cannot carry. At 48 kHz and the formerly
         // supported rates this is fullband, so those packets are unchanged.
-        let celt_end = celt_end_band(libopus_bandwidth(config, frame_size_48k(config)?));
+        let celt_end = celt_end_band(libopus_bandwidth(
+            EncoderConfig {
+                bitrate: effective_bitrate,
+                ..config
+            },
+            size,
+        ));
+        config.bitrate = packet::frame_bitrate(bytes.min(packet::MAX_FRAME_BYTES), size);
         Ok(Self {
             config,
             adaptive: None,
@@ -206,43 +257,93 @@ impl Encoder {
             auto_fixed: false,
             finished: false,
             started: false,
+            packet_bytes: bytes.max(1),
+            effective_bitrate,
+            multiframe: None,
+            plc: false,
         })
+    }
+
+    /// Packet of several coded frames, as libopus's `encode_multiframe_packet`
+    /// forms it for durations longer than one frame: each constituent frame
+    /// gets libopus's CBR frame budget and the joined packet is padded to
+    /// exactly `bytes`.
+    fn new_multiframe(
+        config: EncoderConfig,
+        bytes: usize,
+        frame_size_48k: usize,
+        build: impl FnOnce(EncoderConfig) -> Result<Self>,
+    ) -> Result<Self> {
+        let size = self::frame_size_48k(config)?;
+        let frames = size / frame_size_48k;
+        let frame_bytes = packet::multiframe_frame_bytes(bytes, frames, frame_size_48k).max(3);
+        let mut inner = build(EncoderConfig {
+            frame_size: config.frame_size / frames,
+            bitrate: packet::frame_bitrate(frame_bytes, frame_size_48k),
+            ..config
+        })?;
+        inner.packet_bytes = 0;
+        let mut encoder = Self::new_celt_frame(EncoderConfig {
+            frame_size: config.frame_size / frames,
+            ..config
+        })?;
+        encoder.config = EncoderConfig {
+            bitrate: packet::cbr_bitrate(bytes, size),
+            ..config
+        };
+        encoder.celt_end = inner.celt_end;
+        encoder.effective_bitrate = encoder.config.bitrate;
+        encoder.packet_bytes = bytes.max(1);
+        encoder.plc = packet::libopus_plc(bytes, size);
+        encoder.multiframe = Some(Box::new(inner));
+        Ok(encoder)
     }
 
     /// Construct an explicit mono/stereo SILK encoder.
     ///
     /// Like libopus, the bitrate is a request rather than a validated range:
-    /// it is clamped to SILK's useful range, 8,000..=128,000 bits/s mono or
-    /// 16,000..=128,000 bits/s stereo ([`Self::bitrate`] reports the
-    /// effective value). SILK packets omit unused payload bytes rather than
-    /// padding to the target.
+    /// it is clamped to the native SILK range (see [`Self::bitrate`] for the
+    /// effective value), rounded to libopus's CBR packet size. The upper
+    /// bound is 128,000 bits/s; the lower bound is the lowest rate at which
+    /// native SILK fits every frame and meets the waveform gate:
+    /// 6,000 bits/s mono (8,000 for 10 ms) and 12,000 bits/s stereo (16,000
+    /// for 10 ms). SILK packets omit unused payload bytes rather than padding
+    /// to the target. Packets above 20 ms carry 20 ms SILK frames (libopus
+    /// uses one 40/60 ms SILK frame, or two for 80/120 ms).
     ///
     /// # Errors
     /// * Returns `InvalidArgument` for a zero bitrate or an illegal duration.
-    /// * Returns `Unsupported` for legal durations SILK cannot code (2.5, 5
-    ///   and 80..=120 ms). libopus silently codes forced-SILK 2.5/5 ms frames
-    ///   as CELT; an explicit native mode never changes its coding mode.
+    /// * Returns `Unsupported` for 2.5 and 5 ms frames, which SILK cannot
+    ///   code. libopus silently codes such forced-SILK frames as CELT; an
+    ///   explicit native mode never changes its coding mode.
     #[cfg(feature = "silk")]
     pub fn new_silk(mut config: EncoderConfig) -> Result<Self> {
         let size = frame_size_48k(config)?;
         config.bitrate = requested_bitrate(config)?;
-        if !(480..=2880).contains(&size) {
+        if size < 480 {
             return Err(Error::Unsupported(
-                "native SILK encoder requires 10/20/40/60 ms frames".into(),
+                "native SILK encoder requires 10..=120 ms frames".into(),
             ));
         }
-        config.bitrate = config
-            .bitrate
-            .clamp(silk_minimum_bitrate(config.channels), SILK_MAX_BITRATE);
+        config.bitrate = packet::cbr_bitrate(
+            packet::cbr_bytes(
+                config.bitrate.clamp(
+                    silk_minimum_bitrate(config.channels, size),
+                    SILK_MAX_BITRATE,
+                ),
+                size,
+            ),
+            size,
+        );
         let converted = matches!(
             config.sample_rate,
             SampleRate::Hz24000 | SampleRate::Hz48000
         );
         let internal = if converted {
             let rate = config.sample_rate as usize;
-            if ![rate / 100, rate / 50, rate / 25, rate * 3 / 50].contains(&config.frame_size) {
+            if !config.frame_size.is_multiple_of(rate / 100) {
                 return Err(adaptive::unavailable(
-                    "resampled SILK input requires 10/20/40/60 ms",
+                    "resampled SILK input requires whole 10 ms frames",
                 ));
             }
             EncoderConfig {
@@ -254,8 +355,10 @@ impl Encoder {
             config
         };
         let silk = silk::SilkEncoder::new(internal)?;
-        let mut encoder = Self::new(EncoderConfig::default())?;
+        let mut encoder = Self::new_celt_frame(EncoderConfig::default())?;
         encoder.config = config;
+        encoder.effective_bitrate = config.bitrate;
+        encoder.packet_bytes = 0;
         encoder.silk = Some(silk);
         if converted {
             let input = resample::SilkInput::new(
@@ -283,33 +386,52 @@ impl Encoder {
     /// Construct a fullband hybrid encoder with shared SILK/CELT entropy state.
     ///
     /// Like libopus, the bitrate is a request rather than a validated range:
-    /// it is clamped to the native hybrid range, 16,000..=256,000 bits/s
-    /// (24,000 minimum for 10 ms stereo, which must fit two SILK channels and
-    /// a CELT suffix); [`Self::bitrate`] reports the effective value.
+    /// it is clamped to 500..=300,000 bits/s per channel and packets have
+    /// libopus's CBR size (the nearest byte; frames hold at most 1,275 bytes
+    /// and larger packets are padded). libopus codes forced hybrid as SILK
+    /// when the packet rate is below 15,000 bits/s; requests below that floor
+    /// are raised to it, since an explicit native mode never changes its
+    /// coding mode. Ten-millisecond stereo packets keep the native 24,000
+    /// bits/s floor, the smallest that always fits two SILK channels and the
+    /// CELT suffix. [`Self::bitrate`] reports the effective value. Packets of
+    /// 40..=120 ms carry two to six 20 ms hybrid frames, as in libopus.
     ///
     /// # Errors
     /// * Returns `InvalidArgument` for a zero bitrate or an illegal duration.
-    /// * Returns `Unsupported` unless input is 24/48 kHz and frames are 10 or
-    ///   20 ms. libopus silently codes such forced-hybrid requests (and those
-    ///   below about 15 kbit/s) as SILK or CELT; an explicit native mode never
-    ///   changes its coding mode.
+    /// * Returns `Unsupported` for 8/12/16 kHz input or 2.5/5 ms frames.
+    ///   libopus silently codes such forced-hybrid requests as SILK or CELT;
+    ///   an explicit native mode never changes its coding mode.
     #[cfg(feature = "hybrid")]
     pub fn new_hybrid(mut config: EncoderConfig) -> Result<Self> {
-        let factor = rate_factor(config.sample_rate);
         let size = frame_size_48k(config)?;
         config.bitrate = requested_bitrate(config)?;
         if !matches!(
             config.sample_rate,
             SampleRate::Hz24000 | SampleRate::Hz48000
-        ) || !matches!(size, 480 | 960)
+        ) || size < 480
         {
             return Err(Error::Unsupported(
-                "native hybrid encoder requires 24/48 kHz and 10/20 ms frames".into(),
+                "native hybrid encoder requires 24/48 kHz and 10..=120 ms frames".into(),
             ));
         }
-        config.bitrate = config
-            .bitrate
-            .clamp(hybrid_minimum(config), CELT_MAX_BITRATE);
+        let bytes = packet::cbr_bytes(config.bitrate, size)
+            .max(hybrid_minimum_bytes(config.channels, size));
+        if size > 960 {
+            return Self::new_multiframe(config, bytes, 960, Self::new_hybrid_frame);
+        }
+        let mut encoder = Self::new_hybrid_frame(EncoderConfig {
+            bitrate: packet::frame_bitrate(bytes.min(packet::MAX_FRAME_BYTES), size),
+            ..config
+        })?;
+        encoder.packet_bytes = bytes;
+        encoder.effective_bitrate = packet::cbr_bitrate(bytes, size);
+        Ok(encoder)
+    }
+
+    /// Hybrid encoder for one 10/20 ms frame coded at exactly `config.bitrate`.
+    #[cfg(feature = "hybrid")]
+    fn new_hybrid_frame(config: EncoderConfig) -> Result<Self> {
+        let factor = rate_factor(config.sample_rate);
         // Practical rates share the transactional native-scored cold-entry path.
         // Higher rates retain their established packet construction.
         if config.bitrate <= 128_000 {
@@ -326,7 +448,7 @@ impl Encoder {
             state.fixed_controls = true;
             return Ok(encoder);
         }
-        let mut encoder = Self::new(config)?;
+        let mut encoder = Self::new_celt_frame(config)?;
         // The established high-rate hybrid layout is fullband at 24 kHz too.
         encoder.celt_end = 21;
         encoder.silk = Some(silk::SilkEncoder::new(EncoderConfig {
@@ -357,11 +479,11 @@ impl Encoder {
     /// analysis and overlap state, and [`Self::set_control`] may change mode,
     /// bandwidth and bitrate.
     ///
-    /// Elsewhere the mode is chosen once, at construction, with libopus's
-    /// SILK/CELT decision for a CBR audio stream: CELT for 2.5/5 ms frames
-    /// and at rates whose 20 ms-equivalent reaches libopus's threshold,
-    /// otherwise SILK (below SILK's 8/16 kbit/s mono/stereo floor, CELT keeps
-    /// the requested rate). Input at 8/12/16 kHz thus uses narrowband,
+    /// Elsewhere (including 40..=120 ms packets) the mode is chosen once, at
+    /// construction, with libopus's SILK/CELT decision for a CBR audio
+    /// stream: CELT for 2.5/5 ms frames and at rates whose 20 ms-equivalent
+    /// reaches libopus's threshold, otherwise SILK (below the native SILK
+    /// floor, CELT keeps the requested rate). Input at 8/12/16 kHz thus uses narrowband,
     /// mediumband or wideband SILK at low rates and band-limited CELT above
     /// them. At 24/48 kHz libopus would widen such SILK streams to hybrid;
     /// at these rates native wideband SILK measures better than native
@@ -374,9 +496,7 @@ impl Encoder {
     ///
     /// # Errors
     /// * Returns `InvalidArgument` for a zero bitrate or an illegal duration.
-    /// * Returns `Unsupported` without the `hybrid` feature, or for a legal
-    ///   duration the selected mode cannot code natively (above 20 ms for
-    ///   CELT/hybrid, above 60 ms for SILK).
+    /// * Returns `Unsupported` without the `hybrid` feature.
     pub fn new_auto(config: EncoderConfig) -> Result<Self> {
         #[cfg(not(feature = "hybrid"))]
         {
@@ -393,21 +513,31 @@ impl Encoder {
     fn new_auto_hybrid(mut config: EncoderConfig) -> Result<Self> {
         let size = frame_size_48k(config)?;
         config.bitrate = requested_bitrate(config)?;
+        let bytes = packet::cbr_bytes(config.bitrate, size);
         if matches!(
             config.sample_rate,
             SampleRate::Hz24000 | SampleRate::Hz48000
         ) && matches!(size, 480 | 960)
             && config.bitrate >= 32_000
         {
-            config.bitrate = config.bitrate.min(CELT_MAX_BITRATE);
-            return Self::new_auto_layout(config, false);
+            let mut encoder = Self::new_auto_layout(
+                EncoderConfig {
+                    bitrate: packet::frame_bitrate(bytes.min(packet::MAX_FRAME_BYTES), size),
+                    ..config
+                },
+                false,
+            )?;
+            encoder.packet_bytes = bytes;
+            encoder.effective_bitrate = packet::cbr_bitrate(bytes, size);
+            return Ok(encoder);
         }
+        config.bitrate = packet::cbr_bitrate(bytes, size);
         // Where libopus would code hybrid above wideband at these rates, the
         // native wideband SILK coder measures better than native hybrid and
         // is faster, so Auto codes SILK. Below SILK's floor, CELT honours the
         // requested rate instead of raising it.
         let mut encoder = if libopus_selects_celt(config, size)
-            || config.bitrate < silk_minimum_bitrate(config.channels)
+            || config.bitrate < silk_minimum_bitrate(config.channels, size)
         {
             Self::new(config)?
         } else {
@@ -431,7 +561,7 @@ impl Encoder {
                 "practical layout requires 24/48 kHz, 10/20 ms",
             ));
         }
-        let mut encoder = Self::new(config)?;
+        let mut encoder = Self::new_celt_frame(config)?;
         encoder.adaptive = Some(adaptive::Adaptive::new(config.bitrate));
         {
             // Start synthesis with the first packet, including CELT warm-up,
@@ -503,7 +633,7 @@ impl Encoder {
                 EncoderMode::Auto | EncoderMode::Hybrid | EncoderMode::Celt
             )
         {
-            self.config.bitrate = control.bitrate;
+            let control = self.apply_control_bitrate(control);
             let state = self.adaptive.as_mut().ok_or_else(|| {
                 adaptive::unavailable("practical control requires adaptive state")
             })?;
@@ -567,11 +697,25 @@ impl Encoder {
                 "10 ms adaptive hybrid requires at least 192 kbit/s",
             ));
         }
-        self.config.bitrate = control.bitrate;
+        let control = self.apply_control_bitrate(control);
         if let Some(state) = &mut self.adaptive {
             state.control = control;
         }
         Ok(())
+    }
+
+    /// Round a validated control bitrate to libopus's CBR packet size and
+    /// adopt it, returning the control with the effective rate.
+    fn apply_control_bitrate(&mut self, control: EncoderControl) -> EncoderControl {
+        let size = self.config.frame_size * rate_factor(self.config.sample_rate);
+        let bytes = packet::cbr_bytes(control.bitrate, size);
+        self.config.bitrate = packet::frame_bitrate(bytes.min(packet::MAX_FRAME_BYTES), size);
+        self.effective_bitrate = packet::cbr_bitrate(bytes, size);
+        self.packet_bytes = bytes.max(1);
+        EncoderControl {
+            bitrate: self.config.bitrate,
+            ..control
+        }
     }
 
     fn ensure_controllable(&self) -> Result<()> {
@@ -581,6 +725,11 @@ impl Encoder {
         if self.auto_fixed {
             return Err(adaptive::unavailable(
                 "Auto outside the adaptive envelope keeps its constructor mode",
+            ));
+        }
+        if self.multiframe.is_some() {
+            return Err(adaptive::unavailable(
+                "multi-frame packets keep their constructor controls",
             ));
         }
         Ok(())
@@ -607,18 +756,12 @@ impl Encoder {
     /// Requested runtime controls. Explicit constructors report their fixed mode.
     #[must_use]
     pub fn control(&self) -> EncoderControl {
-        let control = self.adaptive.as_ref().map_or_else(
-            || EncoderControl {
-                bitrate: self.config.bitrate,
-                bandwidth: match (self.active_mode(), self.config.sample_rate) {
-                    (EncoderMode::Silk, SampleRate::Hz8000) => crate::Bandwidth::Narrowband,
-                    (EncoderMode::Silk, SampleRate::Hz12000) => crate::Bandwidth::Mediumband,
-                    (EncoderMode::Silk, _) => crate::Bandwidth::Wideband,
-                    _ => crate::Bandwidth::Fullband,
-                },
-                mode: self.active_mode(),
+        let control = self.multiframe.as_ref().map_or_else(
+            || self.single_frame_control(),
+            |inner| EncoderControl {
+                bitrate: self.effective_bitrate,
+                ..inner.control()
             },
-            |state| state.control,
         );
         if self.auto_fixed {
             EncoderControl {
@@ -630,9 +773,28 @@ impl Encoder {
         }
     }
 
+    fn single_frame_control(&self) -> EncoderControl {
+        self.adaptive.as_ref().map_or_else(
+            || EncoderControl {
+                bitrate: self.effective_bitrate,
+                bandwidth: match (self.active_mode(), self.config.sample_rate) {
+                    (EncoderMode::Silk, SampleRate::Hz8000) => crate::Bandwidth::Narrowband,
+                    (EncoderMode::Silk, SampleRate::Hz12000) => crate::Bandwidth::Mediumband,
+                    (EncoderMode::Silk, _) => crate::Bandwidth::Wideband,
+                    _ => crate::Bandwidth::Fullband,
+                },
+                mode: self.active_mode(),
+            },
+            |state| state.control,
+        )
+    }
+
     /// Actual coding mode of the most recently encoded frame (or initial mode).
     #[must_use]
     pub const fn active_mode(&self) -> EncoderMode {
+        if let Some(inner) = &self.multiframe {
+            return inner.active_mode();
+        }
         if let Some(state) = &self.adaptive {
             return state.active;
         }
@@ -647,19 +809,25 @@ impl Encoder {
         EncoderMode::Celt
     }
 
-    /// Encoder configuration.
+    /// Encoder configuration, with the effective bitrate.
     #[must_use]
     pub const fn config(&self) -> EncoderConfig {
-        self.config
+        EncoderConfig {
+            bitrate: self.effective_bitrate,
+            ..self.config
+        }
     }
 
     /// Effective target bitrate in bits/s, after the constructor's clamping.
     ///
-    /// Constructors accept any positive bitrate, as libopus does, and clamp it
-    /// to what the selected coding mode can use; this reports the result.
+    /// Constructors accept any positive bitrate, as libopus does, clamp it to
+    /// what the selected coding mode can use, and round it to libopus's CBR
+    /// packet size (the nearest byte). This reports libopus's effective CBR
+    /// rate for that packet size; CELT and hybrid packets have exactly that
+    /// size, padded where a 1,275-byte frame cannot hold more.
     #[must_use]
     pub const fn bitrate(&self) -> u32 {
-        self.config.bitrate
+        self.effective_bitrate
     }
 
     /// Algorithmic delay in input samples per channel.
@@ -669,6 +837,9 @@ impl Encoder {
     /// branches to 384 samples at 48 kHz. Auto retains this delay across modes.
     #[must_use]
     pub const fn lookahead(&self) -> usize {
+        if let Some(inner) = &self.multiframe {
+            return inner.lookahead();
+        }
         if self.adaptive.is_some() {
             let factor = rate_factor(self.config.sample_rate);
             return 384 / factor + if factor > 1 { 12 } else { 0 };
@@ -711,6 +882,13 @@ impl Encoder {
             ));
         }
         let mut next = self.clone();
+        let packet = next.encode_prepared(pcm)?;
+        *self = next;
+        Ok(packet)
+    }
+
+    /// Encode one validated frame (or packet of frames), without rollback.
+    fn encode_prepared(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
         #[cfg(feature = "hybrid")]
         // At the native CELT clock, analyse the same signed PCM grid as practical synthesis.
         // Lower-rate inputs retain their precision through interpolation.
@@ -728,9 +906,8 @@ impl Encoder {
         } else {
             pcm
         };
-        let packet = next.encode_frame(pcm, false)?;
-        next.started = true;
-        *self = next;
+        let packet = self.encode_frame(pcm, false)?;
+        self.started = true;
         Ok(packet)
     }
 
@@ -762,8 +939,58 @@ impl Encoder {
         Ok(packets)
     }
 
+    fn encode_frame(&mut self, pcm: &[f32], flush: bool) -> Result<Vec<u8>> {
+        if self.multiframe.is_some() {
+            return self.encode_multiframe(pcm, flush);
+        }
+        let packet = self.encode_single_frame(pcm, flush)?;
+        // CBR: like libopus, pad short CELT/hybrid packets to their size.
+        if packet.len() < self.packet_bytes && matches!(packet[0] & 3, 0) && packet[0] >> 3 >= 12 {
+            return packet::repacketize(&[packet], self.packet_bytes, true);
+        }
+        Ok(packet)
+    }
+
+    /// Split a multi-frame packet into its coded frames and join them with
+    /// libopus's CBR framing.
+    fn encode_multiframe(&mut self, pcm: &[f32], flush: bool) -> Result<Vec<u8>> {
+        let inner = self
+            .multiframe
+            .as_deref_mut()
+            .ok_or_else(|| adaptive::unavailable("missing constituent-frame encoder"))?;
+        let frame = inner.config.frame_size * channel_count(inner.config.channels);
+        let count = pcm.len() / frame;
+        if self.plc {
+            // libopus's TOC-only packet: two 20 ms frames for 40 ms (code
+            // 1), otherwise code 3 with 50/frame_rate frames, then CBR padding.
+            let size = self.config.frame_size * rate_factor(self.config.sample_rate);
+            let frames = if size == 1920 {
+                2
+            } else {
+                50 / (48_000 / size)
+            };
+            let toc = celt_toc(inner.celt_end, 3, inner.config.channels);
+            let minimum = if frames == 2 { 1 } else { 2 };
+            return packet::repacketize(
+                &vec![vec![toc]; frames],
+                self.packet_bytes.max(minimum),
+                true,
+            );
+        }
+        let mut frames = Vec::with_capacity(count);
+        for part in pcm.chunks_exact(frame) {
+            frames.push(if flush {
+                inner.encode_frame(part, true)?
+            } else {
+                inner.encode_prepared(part)?
+            });
+            inner.started = true;
+        }
+        packet::repacketize(&frames, self.packet_bytes, true)
+    }
+
     #[allow(clippy::too_many_lines)] // Ordered CELT packet entropy stages.
-    fn encode_frame(
+    fn encode_single_frame(
         &mut self,
         pcm: &[f32],
         #[cfg_attr(not(feature = "hybrid"), allow(unused_variables))] flush: bool,
@@ -1416,19 +1643,8 @@ impl Encoder {
         if self.config.bitrate as usize * internal_size / 384_000 < 3 {
             // libopus emits a TOC-only packet ("PLC frame") when a packet
             // cannot hold three bytes, leaving encoder state untouched.
-            let stereo = if self.config.channels == Channels::Stereo {
-                4
-            } else {
-                0
-            };
             let lm = (internal_size / 120).ilog2() as u8;
-            let base = match self.celt_end {
-                13 => 0x80,
-                17 => 0xa0,
-                19 => 0xc0,
-                _ => 0xe0,
-            };
-            return Ok(vec![base | (lm << 3) | stereo]);
+            return Ok(vec![celt_toc(self.celt_end, lm, self.config.channels)]);
         }
         self.encode_coding_frame(pcm, None)
     }
@@ -2285,6 +2501,21 @@ impl Encoder {
     }
 }
 
+/// CELT TOC byte (code 0) for an end band, frame size (LM) and layout.
+const fn celt_toc(end: usize, lm: u8, channels: Channels) -> u8 {
+    let stereo = match channels {
+        Channels::Mono => 0,
+        Channels::Stereo => 4,
+    };
+    let base = match end {
+        13 => 0x80,
+        17 => 0xa0,
+        19 => 0xc0,
+        _ => 0xe0,
+    };
+    base | (lm << 3) | stereo
+}
+
 const fn channel_count(channels: Channels) -> usize {
     match channels {
         Channels::Mono => 1,
@@ -2296,26 +2527,31 @@ const fn channel_count(channels: Channels) -> usize {
 /// coding hybrid near here: below 15 kbit/s it limits SILK/hybrid streams to
 /// wideband, which is SILK-only.
 #[cfg(feature = "hybrid")]
-const PRACTICAL_MIN_BITRATE: u32 = 16_000;
+const PRACTICAL_MIN_BITRATE: u32 = 14_000;
 
 /// Largest useful native SILK bitrate; higher requests are clamped. libopus
 /// likewise caps each SILK channel's target rate (at 80 kbit/s) and pads.
 #[cfg(feature = "silk")]
 const SILK_MAX_BITRATE: u32 = 128_000;
 
-/// Lowest bitrate at which native SILK fits its excitation in every legal
-/// duration (8 kbit/s per channel; stereo also needs its 10 ms side
-/// information). Lower requests are clamped up to it.
+/// Lowest native SILK bitrate; lower requests are clamped up to it.
+///
+/// libopus never targets less than 5 kbit/s per SILK channel
+/// (`MIN_TARGET_RATE_BPS` in `enc_API.c`), so its forced-SILK streams below
+/// that carry almost nothing. The native floor is the lowest rate at which
+/// native SILK fits its excitation in every frame and meets the waveform
+/// gate: 6 kbit/s per channel from 20 ms, which the 10 ms stereo side
+/// information raises. Ten-millisecond frames keep their former floor, where
+/// smaller packets cannot always hold a native SILK frame.
 #[cfg(feature = "silk")]
-const fn silk_minimum_bitrate(channels: Channels) -> u32 {
-    match channels {
-        Channels::Mono => 8_000,
-        Channels::Stereo => 16_000,
+const fn silk_minimum_bitrate(channels: Channels, frame_size_48k: usize) -> u32 {
+    match (channels, frame_size_48k) {
+        (Channels::Mono, 480) => 8_000,
+        (Channels::Stereo, 480) => 16_000,
+        (Channels::Mono, _) => 6_000,
+        (Channels::Stereo, _) => 12_000,
     }
 }
-
-/// Largest bitrate the native CELT path encodes; higher requests are clamped.
-const CELT_MAX_BITRATE: u32 = 256_000;
 
 /// Frame duration in 48 kHz samples.
 ///
@@ -2361,22 +2597,28 @@ fn libopus_equivalent_rate(config: EncoderConfig, frame_size_48k: usize) -> i64 
 fn libopus_selects_celt(config: EncoderConfig, frame_size_48k: usize) -> bool {
     let floor = if frame_size_48k < 960 { 9_000 } else { 6_000 };
     frame_size_48k < 480
-        || (config.bitrate as usize * frame_size_48k) / 384_000 < floor * frame_size_48k / 384_000
+        || packet::cbr_bytes(config.bitrate, frame_size_48k) < floor * frame_size_48k / 384_000
         || libopus_equivalent_rate(config, frame_size_48k) >= 17_593
 }
 
-/// Lowest bitrate at which the native coder forms hybrid packets; lower
-/// explicit requests are clamped up to it. Ten-millisecond stereo packets
-/// need more room for both SILK channels and the CELT suffix.
+/// Smallest hybrid packet in bytes; lower explicit requests are raised to it.
+///
+/// libopus limits SILK/hybrid streams to wideband (coding forced hybrid as
+/// SILK) when the CBR packet rate, `frame_rate * bytes * 8` with the integer
+/// frame rate, is below 15,000 bits/s; this is the smallest packet at or
+/// above that rate. Ten-millisecond stereo packets keep the native 24 kbit/s
+/// (30-byte) floor: smaller ones cannot always hold two native SILK channels
+/// and a CELT suffix (measured on reviewed speech up to 20.8 kbit/s).
 #[cfg(feature = "hybrid")]
-fn hybrid_minimum(config: EncoderConfig) -> u32 {
-    if config.channels == Channels::Stereo
-        && config.frame_size * rate_factor(config.sample_rate) == 480
-    {
-        24_000
-    } else {
-        PRACTICAL_MIN_BITRATE
+const fn hybrid_minimum_bytes(channels: Channels, frame_size_48k: usize) -> usize {
+    if matches!(channels, Channels::Stereo) && frame_size_48k == 480 {
+        return 30;
     }
+    let mut bytes = 1;
+    while packet::libopus_max_rate(bytes, frame_size_48k) < 15_000 {
+        bytes += 1;
+    }
+    bytes
 }
 
 /// libopus's automatic bandwidth for a CBR, complexity-10, audio-application

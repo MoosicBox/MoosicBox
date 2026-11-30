@@ -184,13 +184,14 @@ const fn low_rate_lowband_bitrate(bitrate: u32, channels: Channels) -> u32 {
 }
 
 pub(super) const fn lowband_bitrate(bitrate: u32, channels: Channels) -> u32 {
-    match channels {
+    // The SILK low band is capped at the native SILK maximum; above 256
+    // kbit/s mono (reachable since the libopus 300 kbit/s per-channel cap)
+    // CELT receives the rest.
+    let value = match channels {
         Channels::Mono => bitrate / 2,
-        Channels::Stereo => {
-            let value = bitrate * 3 / 4;
-            if value > 128_000 { 128_000 } else { value }
-        }
-    }
+        Channels::Stereo => bitrate * 3 / 4,
+    };
+    if value > 128_000 { 128_000 } else { value }
 }
 use crate::celt::fixed_point::celt_cos_norm;
 use crate::silk::resampler::SilkResampler;
