@@ -19,7 +19,6 @@ group = "hyperchad"
 [dependencies]
 hyperchad_router              = { workspace = true }
 hyperchad_shared_state_models = { workspace = true }
-moosicbox_assert              = { workspace = true }
 
 thiserror = { workspace = true }
 
@@ -29,5 +28,4 @@ default = []
 fail-on-warnings = [
     "hyperchad_router/fail-on-warnings",
     "hyperchad_shared_state_models/fail-on-warnings",
-    "moosicbox_assert/fail-on-warnings",
 ]

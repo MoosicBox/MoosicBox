@@ -17,7 +17,6 @@ examples = false
 group = "switchy"
 
 [dependencies]
-moosicbox_assert        = { workspace = true }
 switchy_http_models     = { workspace = true, features = ["actix"] }
 switchy_web_server      = { workspace = true }
 switchy_web_server_core = { workspace = true }
@@ -37,7 +36,6 @@ log   = { workspace = true }
 default = ["cors", "htmx", "static-files"]
 
 fail-on-warnings = [
-    "moosicbox_assert/fail-on-warnings",
     "switchy_http_models/fail-on-warnings",
     "switchy_web_server/fail-on-warnings",
     "switchy_web_server_core/fail-on-warnings",

@@ -20,7 +20,6 @@ path              = "src/main.rs"
 required-features = []
 
 [dependencies]
-moosicbox_assert = { workspace = true }
 moosicbox_files = { workspace = true, features = ["files"] }
 moosicbox_log_runtime = { workspace = true, features = [
     "env-filter",
@@ -42,7 +41,6 @@ thiserror           = { workspace = true }
 default = ["aac", "flac", "mp3", "opus"]
 
 fail-on-warnings = [
-    "moosicbox_assert/fail-on-warnings",
     "moosicbox_files/fail-on-warnings",
     "moosicbox_log_runtime/fail-on-warnings",
     "moosicbox_music_api/fail-on-warnings",

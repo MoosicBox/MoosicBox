@@ -65,7 +65,6 @@ moosicbox_assert = { workspace = true }
 moosicbox_audio_zone_models = { workspace = true }
 moosicbox_config = { workspace = true }
 moosicbox_downloader = { workspace = true, features = ["api"] }
-moosicbox_env_utils = { workspace = true }
 moosicbox_log_runtime = { workspace = true, features = [
     "env-filter",
     "file",
@@ -141,7 +140,6 @@ fail-on-warnings = [
     "moosicbox_audio_zone_models/fail-on-warnings",
     "moosicbox_config/fail-on-warnings",
     "moosicbox_downloader/fail-on-warnings",
-    "moosicbox_env_utils/fail-on-warnings",
     "moosicbox_log_runtime/fail-on-warnings",
     "moosicbox_logging/fail-on-warnings",
     "moosicbox_music_api/fail-on-warnings",

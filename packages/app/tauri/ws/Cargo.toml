@@ -14,9 +14,7 @@ version     = "0.5.0"
 examples = false
 
 [dependencies]
-moosicbox_assert    = { workspace = true }
-moosicbox_env_utils = { workspace = true }
-moosicbox_logging   = { workspace = true, features = ["macros"] }
+moosicbox_logging = { workspace = true, features = ["macros"] }
 
 switchy_async = { workspace = true, features = [
     "macros",
@@ -43,8 +41,6 @@ test-log = { workspace = true }
 default = []
 
 fail-on-warnings = [
-    "moosicbox_assert/fail-on-warnings",
-    "moosicbox_env_utils/fail-on-warnings",
     "moosicbox_logging/fail-on-warnings",
     "switchy_async/fail-on-warnings",
 ]

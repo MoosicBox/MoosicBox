@@ -17,7 +17,6 @@ examples = true
 group = "hyperchad"
 
 [dependencies]
-log         = { workspace = true }
 switchy_env = { workspace = true, features = ["std"] }
 
 anyhow                         = { workspace = true, optional = true }

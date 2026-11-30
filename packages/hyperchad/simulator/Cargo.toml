@@ -18,7 +18,6 @@ group = "hyperchad"
 
 [dependencies]
 hyperchad_test_utils         = { workspace = true, optional = true }
-moosicbox_assert             = { workspace = true }
 simvar                       = { workspace = true }
 switchy_web_server_simulator = { workspace = true }
 
@@ -37,7 +36,6 @@ default = []
 
 fail-on-warnings = [
     "hyperchad_test_utils?/fail-on-warnings",
-    "moosicbox_assert/fail-on-warnings",
     "simvar/fail-on-warnings",
     "switchy_web_server_simulator/fail-on-warnings",
 ]

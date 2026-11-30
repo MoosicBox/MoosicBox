@@ -30,7 +30,6 @@ moosicbox_audio_output = { workspace = true }
 moosicbox_audio_zone = { workspace = true, features = ["api", "events"] }
 moosicbox_auth = { workspace = true, optional = true }
 moosicbox_config = { workspace = true, features = ["api", "db"] }
-moosicbox_env_utils = { workspace = true }
 moosicbox_files = { workspace = true, features = [
     "files",
     "image",
@@ -154,7 +153,6 @@ fail-on-warnings = [
     "moosicbox_auth?/fail-on-warnings",
     "moosicbox_config/fail-on-warnings",
     "moosicbox_downloader?/fail-on-warnings",
-    "moosicbox_env_utils/fail-on-warnings",
     "moosicbox_files/fail-on-warnings",
     "moosicbox_json_utils/fail-on-warnings",
     "moosicbox_library?/fail-on-warnings",

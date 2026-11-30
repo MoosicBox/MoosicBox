@@ -17,9 +17,7 @@ examples = false
 group = "hyperchad"
 
 [dependencies]
-hyperchad_renderer  = { workspace = true, features = ["canvas"] }
-moosicbox_assert    = { workspace = true }
-moosicbox_env_utils = { workspace = true }
+hyperchad_renderer = { workspace = true, features = ["canvas"] }
 
 async-trait    = { workspace = true }
 bytes          = { workspace = true }
@@ -35,11 +33,7 @@ test-log = { workspace = true }
 [features]
 default = ["assets", "debug", "json"]
 
-fail-on-warnings = [
-    "hyperchad_renderer/fail-on-warnings",
-    "moosicbox_assert/fail-on-warnings",
-    "moosicbox_env_utils/fail-on-warnings",
-]
+fail-on-warnings = ["hyperchad_renderer/fail-on-warnings"]
 
 debug = []
 

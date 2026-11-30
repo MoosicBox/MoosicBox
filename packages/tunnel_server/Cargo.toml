@@ -21,9 +21,7 @@ name = "moosicbox_tunnel_server"
 path = "src/main.rs"
 
 [dependencies]
-moosicbox_assert = { workspace = true }
 moosicbox_async_service = { workspace = true }
-moosicbox_env_utils = { workspace = true }
 moosicbox_json_utils = { workspace = true, features = ["database"] }
 moosicbox_log_runtime = { workspace = true, features = [
     "env-filter",
@@ -80,9 +78,7 @@ default = [
 ]
 
 fail-on-warnings = [
-    "moosicbox_assert/fail-on-warnings",
     "moosicbox_async_service/fail-on-warnings",
-    "moosicbox_env_utils/fail-on-warnings",
     "moosicbox_json_utils/fail-on-warnings",
     "moosicbox_log_runtime/fail-on-warnings",
     "moosicbox_middleware/fail-on-warnings",

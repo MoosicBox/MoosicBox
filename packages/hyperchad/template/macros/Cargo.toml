@@ -20,17 +20,13 @@ group = "hyperchad"
 proc-macro = true
 
 [dependencies]
-hyperchad_color                = { workspace = true }
-hyperchad_template_actions_dsl = { workspace = true }
-hyperchad_transformer          = { workspace = true }
-hyperchad_transformer_models   = { workspace = true }
-proc-macro-crate               = { workspace = true }
-proc-macro2                    = { workspace = true }
-proc-macro2-diagnostics        = { workspace = true }
-quote                          = { workspace = true }
-syn                            = { workspace = true, features = ["extra-traits", "full"] }
-
-log = { workspace = true }
+hyperchad_transformer        = { workspace = true }
+hyperchad_transformer_models = { workspace = true }
+proc-macro-crate             = { workspace = true }
+proc-macro2                  = { workspace = true }
+proc-macro2-diagnostics      = { workspace = true }
+quote                        = { workspace = true }
+syn                          = { workspace = true, features = ["extra-traits", "full"] }
 
 [dev-dependencies]
 hyperchad_template = { workspace = true }
@@ -40,8 +36,6 @@ test-log           = { workspace = true }
 default = []
 
 fail-on-warnings = [
-    "hyperchad_color/fail-on-warnings",
-    "hyperchad_template_actions_dsl/fail-on-warnings",
     "hyperchad_transformer/fail-on-warnings",
     "hyperchad_transformer_models/fail-on-warnings",
 ]

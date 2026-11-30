@@ -23,7 +23,6 @@ switchy_database            = { workspace = true }
 # API Dependencies
 utoipa = { workspace = true, optional = true }
 
-log          = { workspace = true }
 serde        = { workspace = true, features = ["derive"] }
 strum        = { workspace = true }
 strum_macros = { workspace = true }

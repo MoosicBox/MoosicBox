@@ -43,7 +43,6 @@ image = { workspace = true, features = ["gif", "jpeg", "png", "webp"] }
 log = { workspace = true }
 resvg = { workspace = true }
 serde_json = { workspace = true }
-switchy_async = { workspace = true, features = ["tokio"] }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = [
     "macros",
@@ -64,7 +63,6 @@ fail-on-warnings = [
     "hyperchad_renderer/fail-on-warnings",
     "hyperchad_transformer/fail-on-warnings",
     "hyperchad_transformer_models/fail-on-warnings",
-    "switchy_async/fail-on-warnings",
 ]
 image-iterm2 = ["bmux_image/iterm2", "bmux_tui_runtime/image-iterm2", "images"]
 image-kitty = ["bmux_image/kitty", "bmux_tui_runtime/image-kitty", "images"]

@@ -29,7 +29,6 @@ moosicbox_log_runtime = { workspace = true, features = [
 switchy_fs = { workspace = true, features = ["std"] }
 
 clap       = { workspace = true }
-log        = { workspace = true }
 serde      = { workspace = true }
 serde_json = { workspace = true }
 

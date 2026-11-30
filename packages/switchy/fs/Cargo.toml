@@ -25,7 +25,6 @@ switchy_async = { workspace = true, optional = true, features = [
 switchy_simulation = { workspace = true, optional = true }
 switchy_time       = { workspace = true, optional = true }
 
-log        = { workspace = true }
 scoped-tls = { workspace = true, optional = true }
 tokio      = { workspace = true, optional = true }
 

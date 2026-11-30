@@ -32,7 +32,6 @@ moosicbox_app_state = { workspace = true, features = ["upnp"] }
 
 moosicbox_assert = { workspace = true }
 moosicbox_config = { workspace = true }
-moosicbox_env_utils = { workspace = true }
 moosicbox_log_runtime = { workspace = true, features = [
     "env-filter",
     "file",
@@ -109,7 +108,6 @@ fail-on-warnings = [
     "moosicbox_app_tauri_bundled?/fail-on-warnings",
     "moosicbox_assert/fail-on-warnings",
     "moosicbox_config/fail-on-warnings",
-    "moosicbox_env_utils/fail-on-warnings",
     "moosicbox_log_runtime/fail-on-warnings",
     "moosicbox_logging/fail-on-warnings",
     "moosicbox_mdns/fail-on-warnings",

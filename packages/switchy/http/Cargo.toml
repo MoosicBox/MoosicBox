@@ -38,7 +38,6 @@ futures-util = { workspace = true }
 
 async-trait = { workspace = true }
 bytes       = { workspace = true }
-log         = { workspace = true }
 paste       = { workspace = true }
 serde       = { workspace = true, optional = true }
 serde_json  = { workspace = true, optional = true }

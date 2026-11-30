@@ -22,7 +22,6 @@ moosicbox_paging       = { workspace = true }
 moosicbox_profiles     = { workspace = true, features = ["api"] }
 utoipa                 = { workspace = true, optional = true }
 
-log   = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 
 [features]

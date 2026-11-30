@@ -14,7 +14,6 @@ version     = "0.5.0"
 examples = false
 
 [dependencies]
-moosicbox_assert = { workspace = true }
 moosicbox_json_utils = { workspace = true, features = [
     "database",
     "serde_json",
@@ -52,7 +51,6 @@ test-log      = { workspace = true }
 default = ["all-encoders", "api", "openapi"]
 
 fail-on-warnings = [
-    "moosicbox_assert/fail-on-warnings",
     "moosicbox_json_utils/fail-on-warnings",
     "moosicbox_library_models/fail-on-warnings",
     "moosicbox_menu_models/fail-on-warnings",

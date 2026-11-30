@@ -14,11 +14,9 @@ version     = "0.5.0"
 examples = false
 
 [dependencies]
-moosicbox_assert        = { workspace = true }
 moosicbox_async_service = { workspace = true }
 moosicbox_config        = { workspace = true }
 moosicbox_server        = { workspace = true, features = ["app-apis", "sqlite-sqlx"] }
-
 
 log           = { workspace = true }
 strum         = { workspace = true }
@@ -31,7 +29,6 @@ thiserror     = { workspace = true }
 default = ["all-decoders", "all-sources"]
 
 fail-on-warnings = [
-    "moosicbox_assert/fail-on-warnings",
     "moosicbox_async_service/fail-on-warnings",
     "moosicbox_config/fail-on-warnings",
     "moosicbox_server/fail-on-warnings",

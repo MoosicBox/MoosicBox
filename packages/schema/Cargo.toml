@@ -14,7 +14,6 @@ version     = "0.5.0"
 examples = false
 
 [dependencies]
-moosicbox_assert = { workspace = true }
 switchy_database = { workspace = true, features = ["schema"] }
 switchy_env      = { workspace = true, features = ["simulator", "std"] }
 switchy_schema   = { workspace = true, features = ["code"] }
@@ -41,7 +40,6 @@ tokio = { workspace = true, features = ["macros", "rt"] }
 default = ["postgres", "sqlite"]
 
 fail-on-warnings = [
-    "moosicbox_assert/fail-on-warnings",
     "moosicbox_schema_migrations?/fail-on-warnings",
     "switchy_database/fail-on-warnings",
     "switchy_env/fail-on-warnings",

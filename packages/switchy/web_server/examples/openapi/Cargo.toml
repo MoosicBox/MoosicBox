@@ -28,8 +28,6 @@ switchy_web_server = { workspace = true, features = [
     "openapi-all",
 ] }
 
-log = { workspace = true }
-
 [features]
 default = []
 

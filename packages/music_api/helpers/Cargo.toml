@@ -18,8 +18,6 @@ moosicbox_music_api = { workspace = true }
 moosicbox_scan      = { workspace = true, optional = true }
 switchy             = { workspace = true, features = ["database"] }
 
-log = { workspace = true }
-
 [features]
 default = ["scan"]
 

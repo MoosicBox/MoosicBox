@@ -25,7 +25,6 @@ hyperchad_renderer = { workspace = true, features = [
 hyperchad_transformer = { workspace = true, features = ["html", "layout"] }
 moosicbox_app_native_image = { workspace = true }
 moosicbox_assert = { workspace = true }
-moosicbox_logging = { workspace = true }
 
 switchy_async = { workspace = true, features = ["sync", "tokio"] }
 switchy_env   = { workspace = true, features = ["std"] }
@@ -51,7 +50,6 @@ fail-on-warnings = [
     "hyperchad_transformer/fail-on-warnings",
     "moosicbox_app_native_image/fail-on-warnings",
     "moosicbox_assert/fail-on-warnings",
-    "moosicbox_logging/fail-on-warnings",
     "switchy_async/fail-on-warnings",
     "switchy_env/fail-on-warnings",
     "switchy_http/fail-on-warnings",

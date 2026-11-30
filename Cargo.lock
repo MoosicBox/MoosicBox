@@ -2437,7 +2437,6 @@ dependencies = [
  "bytesize",
  "cargo_metadata 0.23.1",
  "clap",
- "log 0.4.34",
  "pretty_env_logger",
  "serde",
  "serde_json",
@@ -7951,7 +7950,6 @@ dependencies = [
  "hyperchad_transformer_models",
  "log 0.4.34",
  "moosicbox_arb",
- "moosicbox_assert",
  "proptest",
  "serde",
  "serde_json",
@@ -7980,7 +7978,6 @@ dependencies = [
  "libc",
  "log 0.4.34",
  "moosicbox_assert",
- "moosicbox_env_utils",
  "open",
  "pretty_assertions",
  "serde_json",
@@ -8059,7 +8056,6 @@ name = "hyperchad_js_bundler"
 version = "0.5.0"
 dependencies = [
  "anyhow",
- "log 0.4.34",
  "swc_bundler",
  "swc_common",
  "swc_ecma_ast",
@@ -8084,7 +8080,6 @@ dependencies = [
  "hyperchad_transformer",
  "hyperchad_transformer_models",
  "log 0.4.34",
- "moosicbox_assert",
  "pulldown-cmark",
  "syntect",
  "test-log",
@@ -8141,7 +8136,6 @@ dependencies = [
  "log 0.4.34",
  "resvg 0.49.0",
  "serde_json",
- "switchy_async",
  "thiserror 2.0.21",
  "tokio",
  "unicode-segmentation",
@@ -8190,7 +8184,6 @@ dependencies = [
  "log 0.4.34",
  "moosicbox_app_native_image",
  "moosicbox_assert",
- "moosicbox_logging",
  "switchy_async",
  "switchy_env",
  "switchy_http",
@@ -8214,8 +8207,6 @@ dependencies = [
  "hyperchad_transformer",
  "log 0.4.34",
  "maud",
- "moosicbox_assert",
- "moosicbox_env_utils",
  "moosicbox_logging",
  "qstring",
  "serde_json",
@@ -8248,7 +8239,6 @@ dependencies = [
  "hyperchad_shared_state_models",
  "hyperchad_shared_state_transport",
  "log 0.4.34",
- "moosicbox_assert",
  "moosicbox_env_utils",
  "moosicbox_logging",
  "moosicbox_middleware",
@@ -8286,8 +8276,6 @@ dependencies = [
  "hyperchad_router",
  "log 0.4.34",
  "mime_guess",
- "moosicbox_assert",
- "moosicbox_env_utils",
  "serde",
  "serde_json",
  "switchy",
@@ -8308,8 +8296,6 @@ dependencies = [
  "lambda_http",
  "lambda_runtime",
  "log 0.4.34",
- "moosicbox_assert",
- "moosicbox_env_utils",
  "serde_json",
  "test-log",
 ]
@@ -8323,9 +8309,7 @@ dependencies = [
  "flume",
  "hyperchad_renderer",
  "log 0.4.34",
- "moosicbox_assert",
  "moosicbox_env_utils",
- "moosicbox_logging",
  "switchy_env",
  "switchy_web_server",
 ]
@@ -8374,7 +8358,6 @@ dependencies = [
  "log 0.4.34",
  "mime 0.2.6",
  "mime_multipart",
- "moosicbox_assert",
  "os_info",
  "qstring",
  "serde",
@@ -8406,7 +8389,6 @@ dependencies = [
  "hyperchad_shared_state_models",
  "hyperchad_shared_state_transport",
  "log 0.4.34",
- "moosicbox_assert",
  "switchy_async",
  "switchy_database",
  "switchy_database_connection",
@@ -8421,7 +8403,6 @@ version = "0.5.0"
 dependencies = [
  "hyperchad_router",
  "hyperchad_shared_state_models",
- "moosicbox_assert",
  "thiserror 2.0.21",
 ]
 
@@ -8471,7 +8452,6 @@ dependencies = [
  "env_logger 0.11.11",
  "hyperchad_test_utils",
  "log 0.4.34",
- "moosicbox_assert",
  "serde",
  "serde_json",
  "simvar",
@@ -8486,7 +8466,6 @@ name = "hyperchad_state"
 version = "0.5.0"
 dependencies = [
  "async-trait",
- "log 0.4.34",
  "serde",
  "serde_json",
  "switchy",
@@ -8523,7 +8502,6 @@ name = "hyperchad_template_actions_dsl"
 version = "0.5.0"
 dependencies = [
  "hyperchad_actions",
- "log 0.4.34",
  "proc-macro-crate 3.5.0",
  "proc-macro2",
  "quote",
@@ -8535,12 +8513,9 @@ dependencies = [
 name = "hyperchad_template_macros"
 version = "0.5.0"
 dependencies = [
- "hyperchad_color",
  "hyperchad_template",
- "hyperchad_template_actions_dsl",
  "hyperchad_transformer",
  "hyperchad_transformer_models",
- "log 0.4.34",
  "proc-macro-crate 3.5.0",
  "proc-macro2",
  "proc-macro2-diagnostics 0.11.0",
@@ -8573,7 +8548,6 @@ dependencies = [
  "maud",
  "moosicbox_arb",
  "moosicbox_assert",
- "moosicbox_logging",
  "paste",
  "pretty_assertions",
  "profiling",
@@ -8595,8 +8569,6 @@ dependencies = [
 name = "hyperchad_transformer_models"
 version = "0.5.0"
 dependencies = [
- "log 0.4.34",
- "moosicbox_assert",
  "proptest",
  "serde",
  "test-strategy",
@@ -10634,7 +10606,6 @@ dependencies = [
  "clap",
  "futures",
  "log 0.4.34",
- "moosicbox_assert",
  "moosicbox_audiotags",
  "moosicbox_files",
  "moosicbox_log_runtime",
@@ -10651,9 +10622,7 @@ dependencies = [
  "actix-htmx",
  "actix-web",
  "base64 0.23.1",
- "log 0.4.34",
  "maud",
- "moosicbox_assert",
  "moosicbox_config",
  "moosicbox_json_utils",
  "moosicbox_music_api",
@@ -10689,7 +10658,6 @@ dependencies = [
  "moosicbox_app_tauri_bundled",
  "moosicbox_assert",
  "moosicbox_config",
- "moosicbox_env_utils",
  "moosicbox_log_runtime",
  "moosicbox_logging",
  "moosicbox_mdns",
@@ -10724,7 +10692,6 @@ name = "moosicbox_app_create_config"
 version = "0.5.0"
 dependencies = [
  "clap",
- "log 0.4.34",
  "moosicbox_log_runtime",
  "serde",
  "serde_json",
@@ -10735,7 +10702,6 @@ dependencies = [
 name = "moosicbox_app_models"
 version = "0.5.0"
 dependencies = [
- "log 0.4.34",
  "moosicbox_music_api_api",
  "serde",
 ]
@@ -10758,7 +10724,6 @@ dependencies = [
  "moosicbox_audio_zone_models",
  "moosicbox_config",
  "moosicbox_downloader",
- "moosicbox_env_utils",
  "moosicbox_log_runtime",
  "moosicbox_logging",
  "moosicbox_music_api",
@@ -10786,7 +10751,6 @@ name = "moosicbox_app_native_bundled"
 version = "0.5.0"
 dependencies = [
  "log 0.4.34",
- "moosicbox_assert",
  "moosicbox_async_service",
  "moosicbox_config",
  "moosicbox_server",
@@ -10826,7 +10790,6 @@ dependencies = [
  "serde",
  "serde_json",
  "strum 0.28.0",
- "switchy_env",
  "test-log",
 ]
 
@@ -10841,7 +10804,6 @@ dependencies = [
  "moosicbox_assert",
  "moosicbox_audio_output",
  "moosicbox_audio_zone",
- "moosicbox_env_utils",
  "moosicbox_logging",
  "moosicbox_music_api",
  "moosicbox_music_models",
@@ -10867,7 +10829,6 @@ name = "moosicbox_app_tauri_bundled"
 version = "0.5.0"
 dependencies = [
  "log 0.4.34",
- "moosicbox_assert",
  "moosicbox_async_service",
  "moosicbox_config",
  "moosicbox_downloader",
@@ -10891,8 +10852,6 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "log 0.4.34",
- "moosicbox_assert",
- "moosicbox_env_utils",
  "moosicbox_logging",
  "switchy_async",
  "test-log",
@@ -10905,8 +10864,6 @@ dependencies = [
 name = "moosicbox_arb"
 version = "0.5.0"
 dependencies = [
- "log 0.4.34",
- "moosicbox_assert",
  "proptest",
  "serde_json",
  "test-log",
@@ -11000,7 +10957,6 @@ dependencies = [
  "moosicbox_audio_decoder",
  "moosicbox_audio_encoder",
  "moosicbox_audio_pipeline",
- "moosicbox_env_utils",
  "moosicbox_opus",
  "moosicbox_paging",
  "moosicbox_resampler",
@@ -11064,8 +11020,6 @@ dependencies = [
 name = "moosicbox_audio_zone_models"
 version = "0.5.0"
 dependencies = [
- "log 0.4.34",
- "moosicbox_assert",
  "moosicbox_json_utils",
  "serde",
  "switchy_database",
@@ -11164,7 +11118,6 @@ dependencies = [
  "hyper 1.6.0",
  "id3",
  "log 0.4.34",
- "moosicbox_assert",
  "moosicbox_audiotags",
  "moosicbox_auth",
  "moosicbox_config",
@@ -11288,7 +11241,6 @@ dependencies = [
  "enum-as-inner",
  "futures",
  "log 0.4.34",
- "moosicbox_assert",
  "moosicbox_json_utils",
  "moosicbox_library_models",
  "moosicbox_menu_models",
@@ -11315,7 +11267,6 @@ version = "0.5.0"
 dependencies = [
  "async-trait",
  "log 0.4.34",
- "moosicbox_assert",
  "moosicbox_date_utils",
  "moosicbox_json_utils",
  "moosicbox_music_models",
@@ -11335,7 +11286,6 @@ dependencies = [
  "async-trait",
  "futures",
  "log 0.4.34",
- "moosicbox_assert",
  "moosicbox_files",
  "moosicbox_library",
  "moosicbox_menu_models",
@@ -11442,8 +11392,6 @@ dependencies = [
  "console-subscriber",
  "hyperchad",
  "log 0.4.34",
- "moosicbox_assert",
- "moosicbox_env_utils",
  "moosicbox_log_runtime",
  "moosicbox_marketing_site_ui",
  "regex",
@@ -11461,7 +11409,6 @@ dependencies = [
  "bytesize",
  "chrono",
  "hyperchad",
- "log 0.4.34",
  "regex",
  "test-log",
 ]
@@ -11487,7 +11434,6 @@ version = "0.5.0"
 dependencies = [
  "actix-web",
  "log 0.4.34",
- "moosicbox_assert",
  "moosicbox_date_utils",
  "moosicbox_json_utils",
  "moosicbox_library",
@@ -11513,8 +11459,6 @@ dependencies = [
 name = "moosicbox_menu_models"
 version = "0.5.0"
 dependencies = [
- "log 0.4.34",
- "moosicbox_assert",
  "moosicbox_music_models",
  "serde",
  "utoipa",
@@ -11552,7 +11496,6 @@ dependencies = [
  "actix-web",
  "async-trait",
  "futures",
- "log 0.4.34",
  "moosicbox_menu_models",
  "moosicbox_music_api_models",
  "moosicbox_music_models",
@@ -11570,7 +11513,6 @@ version = "0.5.0"
 dependencies = [
  "actix-web",
  "futures",
- "log 0.4.34",
  "moosicbox_music_api",
  "moosicbox_music_models",
  "moosicbox_paging",
@@ -11585,7 +11527,6 @@ dependencies = [
 name = "moosicbox_music_api_helpers"
 version = "0.5.0"
 dependencies = [
- "log 0.4.34",
  "moosicbox_music_api",
  "moosicbox_scan",
  "switchy",
@@ -11595,7 +11536,6 @@ dependencies = [
 name = "moosicbox_music_api_models"
 version = "0.5.0"
 dependencies = [
- "log 0.4.34",
  "moosicbox_json_utils",
  "moosicbox_music_models",
  "moosicbox_paging",
@@ -11612,7 +11552,6 @@ dependencies = [
 name = "moosicbox_music_models"
 version = "0.5.0"
 dependencies = [
- "log 0.4.34",
  "moosicbox_date_utils",
  "moosicbox_json_utils",
  "moosicbox_parsing_utils",
@@ -11827,7 +11766,6 @@ name = "moosicbox_resampler"
 version = "0.5.0"
 dependencies = [
  "arrayvec",
- "log 0.4.34",
  "profiling",
  "rubato",
  "symphonia",
@@ -11891,7 +11829,6 @@ name = "moosicbox_schema"
 version = "0.5.0"
 dependencies = [
  "log 0.4.34",
- "moosicbox_assert",
  "moosicbox_json_utils",
  "moosicbox_music_models",
  "moosicbox_schema_migrations",
@@ -11962,7 +11899,6 @@ dependencies = [
  "moosicbox_auth",
  "moosicbox_config",
  "moosicbox_downloader",
- "moosicbox_env_utils",
  "moosicbox_files",
  "moosicbox_json_utils",
  "moosicbox_library",
@@ -12028,8 +11964,6 @@ dependencies = [
  "log 0.4.34",
  "moosicbox_assert",
  "moosicbox_config",
- "moosicbox_env_utils",
- "moosicbox_logging",
  "moosicbox_server",
  "net2",
  "openport",
@@ -12071,7 +12005,6 @@ dependencies = [
 name = "moosicbox_session_models"
 version = "0.5.0"
 dependencies = [
- "log 0.4.34",
  "moosicbox_audio_zone_models",
  "moosicbox_json_utils",
  "moosicbox_music_models",
@@ -12205,9 +12138,7 @@ dependencies = [
  "futures-util",
  "hex",
  "log 0.4.34",
- "moosicbox_assert",
  "moosicbox_async_service",
- "moosicbox_env_utils",
  "moosicbox_json_utils",
  "moosicbox_log_runtime",
  "moosicbox_middleware",
@@ -18664,7 +18595,6 @@ name = "switchy_fs"
 version = "0.5.0"
 dependencies = [
  "libc",
- "log 0.4.34",
  "pretty_assertions",
  "rustix 1.1.5",
  "scoped-tls",
@@ -18685,7 +18615,6 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-util",
- "log 0.4.34",
  "paste",
  "reqwest 0.13.5",
  "rustls 0.23.46",
@@ -18886,7 +18815,6 @@ dependencies = [
  "actix-web",
  "actix-web-opentelemetry",
  "futures-util",
- "log 0.4.34",
  "moosicbox_log_runtime",
  "opentelemetry 0.33.1",
  "opentelemetry-otlp",
@@ -19000,7 +18928,6 @@ dependencies = [
  "actix-web",
  "bytes",
  "log 0.4.34",
- "moosicbox_assert",
  "switchy_http_models",
  "switchy_web_server",
  "switchy_web_server_core",
@@ -19081,7 +19008,6 @@ dependencies = [
 name = "switchy_web_server_example_openapi"
 version = "0.5.0"
 dependencies = [
- "log 0.4.34",
  "moosicbox_log_runtime",
  "switchy_async",
  "switchy_web_server",
@@ -19110,7 +19036,6 @@ version = "0.5.0"
 dependencies = [
  "bytes",
  "log 0.4.34",
- "moosicbox_assert",
  "serde",
  "serde_json",
  "switchy",

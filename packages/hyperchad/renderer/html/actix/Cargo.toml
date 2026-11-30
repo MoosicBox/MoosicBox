@@ -24,7 +24,6 @@ hyperchad_shared_state           = { workspace = true, optional = true }
 hyperchad_shared_state_bridge    = { workspace = true, optional = true }
 hyperchad_shared_state_models    = { workspace = true, optional = true }
 hyperchad_shared_state_transport = { workspace = true, optional = true }
-moosicbox_assert                 = { workspace = true }
 moosicbox_env_utils              = { workspace = true }
 moosicbox_logging                = { workspace = true }
 moosicbox_middleware             = { workspace = true }
@@ -58,7 +57,6 @@ fail-on-warnings = [
     "hyperchad_shared_state_bridge?/fail-on-warnings",
     "hyperchad_shared_state_models?/fail-on-warnings",
     "hyperchad_shared_state_transport?/fail-on-warnings",
-    "moosicbox_assert/fail-on-warnings",
     "moosicbox_env_utils/fail-on-warnings",
     "moosicbox_logging/fail-on-warnings",
     "moosicbox_middleware/fail-on-warnings",

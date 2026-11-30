@@ -14,7 +14,6 @@ version     = "0.5.0"
 examples = false
 
 [dependencies]
-moosicbox_assert       = { workspace = true }
 moosicbox_files        = { workspace = true, features = ["files"] }
 moosicbox_library      = { workspace = true }
 moosicbox_menu_models  = { workspace = true }
@@ -43,7 +42,6 @@ default = ["all-encoders", "api"]
 simulator = ["switchy_async/simulator", "switchy_database/simulator"]
 
 fail-on-warnings = [
-    "moosicbox_assert/fail-on-warnings",
     "moosicbox_files/fail-on-warnings",
     "moosicbox_library/fail-on-warnings",
     "moosicbox_menu_models/fail-on-warnings",

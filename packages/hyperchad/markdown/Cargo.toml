@@ -20,7 +20,6 @@ group = "hyperchad"
 hyperchad_color              = { workspace = true }
 hyperchad_transformer        = { workspace = true, default-features = false }
 hyperchad_transformer_models = { workspace = true, default-features = false }
-moosicbox_assert             = { workspace = true }
 
 log       = { workspace = true }
 thiserror = { workspace = true }
@@ -39,7 +38,6 @@ fail-on-warnings = [
     "hyperchad_color/fail-on-warnings",
     "hyperchad_transformer/fail-on-warnings",
     "hyperchad_transformer_models/fail-on-warnings",
-    "moosicbox_assert/fail-on-warnings",
 ]
 
 emoji               = ["dep:gh-emoji"]

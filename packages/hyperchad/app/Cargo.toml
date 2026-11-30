@@ -31,7 +31,6 @@ hyperchad_router = { workspace = true }
 hyperchad_shared_state_bridge = { workspace = true, optional = true }
 hyperchad_shared_state_models = { workspace = true, optional = true }
 moosicbox_assert = { workspace = true }
-moosicbox_env_utils = { workspace = true }
 switchy = { workspace = true, features = [
     "async-net",
     "async-rt-multi-thread",
@@ -83,7 +82,6 @@ fail-on-warnings = [
     "hyperchad_shared_state_bridge?/fail-on-warnings",
     "hyperchad_shared_state_models?/fail-on-warnings",
     "moosicbox_assert/fail-on-warnings",
-    "moosicbox_env_utils/fail-on-warnings",
     "switchy/fail-on-warnings",
     "switchy_env/fail-on-warnings",
 ]

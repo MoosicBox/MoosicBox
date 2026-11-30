@@ -21,7 +21,6 @@ hyperchad_actions            = { workspace = true, features = ["serde"] }
 hyperchad_color              = { workspace = true, features = ["serde"] }
 hyperchad_transformer_models = { workspace = true, default-features = false }
 moosicbox_assert             = { workspace = true }
-moosicbox_logging            = { workspace = true, features = ["macros"] }
 switchy_env                  = { workspace = true, features = ["std"] }
 switchy_time                 = { workspace = true, features = ["std"] }
 
@@ -67,7 +66,6 @@ fail-on-warnings = [
     "hyperchad_color/fail-on-warnings",
     "hyperchad_transformer_models/fail-on-warnings",
     "moosicbox_assert/fail-on-warnings",
-    "moosicbox_logging/fail-on-warnings",
     "switchy_env/fail-on-warnings",
     "switchy_time/fail-on-warnings",
 ]

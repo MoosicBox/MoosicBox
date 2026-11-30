@@ -23,7 +23,6 @@ switchy_env           = { workspace = true, features = ["std"] }
 actix-web               = { workspace = true, optional = true }
 actix-web-opentelemetry = { workspace = true, optional = true }
 futures-util            = { workspace = true, optional = true }
-log                     = { workspace = true }
 opentelemetry           = { workspace = true }
 opentelemetry-otlp      = { workspace = true, features = ["grpc-tonic"] }
 opentelemetry_sdk       = { workspace = true }

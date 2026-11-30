@@ -14,13 +14,11 @@ version     = "0.5.0"
 examples = false
 
 [dependencies]
-moosicbox_assert    = { workspace = true }
-moosicbox_config    = { workspace = true }
-moosicbox_env_utils = { workspace = true }
-moosicbox_logging   = { workspace = true }
-moosicbox_server    = { workspace = true, features = ["simulator"] }
-switchy_async       = { workspace = true, features = ["io", "tokio"] }
-switchy_env         = { workspace = true, features = ["std"] }
+moosicbox_assert = { workspace = true }
+moosicbox_config = { workspace = true }
+moosicbox_server = { workspace = true, features = ["simulator"] }
+switchy_async    = { workspace = true, features = ["io", "tokio"] }
+switchy_env      = { workspace = true, features = ["std"] }
 
 openport = { workspace = true }
 simvar = { workspace = true, features = [
@@ -55,8 +53,6 @@ default = ["player", "sqlite", "telemetry", "upnp"]
 fail-on-warnings = [
     "moosicbox_assert/fail-on-warnings",
     "moosicbox_config/fail-on-warnings",
-    "moosicbox_env_utils/fail-on-warnings",
-    "moosicbox_logging/fail-on-warnings",
     "moosicbox_server/fail-on-warnings",
     "openport/fail-on-warnings",
     "simvar/fail-on-warnings",

@@ -21,8 +21,6 @@ hyperchad_color         = { workspace = true }
 hyperchad_renderer      = { workspace = true, features = ["canvas"] }
 hyperchad_renderer_html = { workspace = true }
 hyperchad_router        = { workspace = true }
-moosicbox_assert        = { workspace = true }
-moosicbox_env_utils     = { workspace = true }
 switchy_async           = { workspace = true, optional = true, features = ["tokio"] }
 switchy_fs              = { workspace = true, optional = true, features = ["tokio"] }
 
@@ -49,8 +47,6 @@ fail-on-warnings = [
     "hyperchad_renderer/fail-on-warnings",
     "hyperchad_renderer_html/fail-on-warnings",
     "hyperchad_router/fail-on-warnings",
-    "moosicbox_assert/fail-on-warnings",
-    "moosicbox_env_utils/fail-on-warnings",
     "switchy_async?/fail-on-warnings",
     "switchy_fs?/fail-on-warnings",
 ]

@@ -18,9 +18,7 @@ group = "hyperchad"
 
 [dependencies]
 hyperchad_renderer  = { workspace = true, features = ["canvas"] }
-moosicbox_assert    = { workspace = true }
 moosicbox_env_utils = { workspace = true }
-moosicbox_logging   = { workspace = true }
 switchy_env         = { workspace = true }
 switchy_web_server  = { workspace = true, features = ["cors"] }
 
@@ -34,9 +32,7 @@ default = ["assets", "debug"]
 
 fail-on-warnings = [
     "hyperchad_renderer/fail-on-warnings",
-    "moosicbox_assert/fail-on-warnings",
     "moosicbox_env_utils/fail-on-warnings",
-    "moosicbox_logging/fail-on-warnings",
     "switchy_env/fail-on-warnings",
     "switchy_web_server/fail-on-warnings",
 ]

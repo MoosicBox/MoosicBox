@@ -19,7 +19,6 @@ group = "hyperchad"
 [dependencies]
 hyperchad_renderer    = { workspace = true }
 hyperchad_transformer = { workspace = true, features = ["html"] }
-moosicbox_assert      = { workspace = true }
 
 switchy = { workspace = true, features = ["http-models"] }
 switchy_async = { workspace = true, features = [
@@ -50,7 +49,6 @@ default = ["form", "format", "json", "serde", "static-routes"]
 fail-on-warnings = [
     "hyperchad_renderer/fail-on-warnings",
     "hyperchad_transformer/fail-on-warnings",
-    "moosicbox_assert/fail-on-warnings",
     "switchy/fail-on-warnings",
     "switchy_async/fail-on-warnings",
 ]

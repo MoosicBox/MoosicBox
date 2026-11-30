@@ -15,7 +15,6 @@ examples = false
 tests    = false
 
 [dependencies]
-moosicbox_assert       = { workspace = true }
 moosicbox_date_utils   = { workspace = true, features = ["chrono"] }
 moosicbox_json_utils   = { workspace = true, features = ["serde_json"] }
 moosicbox_music_models = { workspace = true }
@@ -35,7 +34,6 @@ strum_macros = { workspace = true }
 default = ["all-formats", "api", "db", "openapi"]
 
 fail-on-warnings = [
-    "moosicbox_assert/fail-on-warnings",
     "moosicbox_date_utils/fail-on-warnings",
     "moosicbox_json_utils/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",

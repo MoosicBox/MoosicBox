@@ -14,7 +14,6 @@ version     = "0.5.0"
 examples = true
 
 [dependencies]
-moosicbox_assert         = { workspace = true }
 moosicbox_config         = { workspace = true }
 moosicbox_files          = { workspace = true, features = ["files"] }
 moosicbox_json_utils     = { workspace = true, features = ["serde_json"] }
@@ -63,7 +62,6 @@ default = ["all-formats", "api", "openapi"]
 raw-sql = ["switchy_database/raw-sql"]
 
 fail-on-warnings = [
-    "moosicbox_assert/fail-on-warnings",
     "moosicbox_auth?/fail-on-warnings",
     "moosicbox_config/fail-on-warnings",
     "moosicbox_files/fail-on-warnings",

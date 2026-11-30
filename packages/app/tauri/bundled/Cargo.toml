@@ -14,7 +14,6 @@ version     = "0.5.0"
 examples = false
 
 [dependencies]
-moosicbox_assert        = { workspace = true }
 moosicbox_async_service = { workspace = true }
 moosicbox_config        = { workspace = true }
 moosicbox_downloader    = { workspace = true }
@@ -35,7 +34,6 @@ thiserror    = { workspace = true }
 default = []
 
 fail-on-warnings = [
-    "moosicbox_assert/fail-on-warnings",
     "moosicbox_async_service/fail-on-warnings",
     "moosicbox_config/fail-on-warnings",
     "moosicbox_downloader/fail-on-warnings",

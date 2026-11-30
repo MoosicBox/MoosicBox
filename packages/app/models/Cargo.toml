@@ -15,7 +15,6 @@ examples = false
 tests    = false
 
 [dependencies]
-log   = { workspace = true }
 serde = { workspace = true }
 
 moosicbox_music_api_api = { workspace = true, optional = true }

@@ -23,8 +23,6 @@ hyperchad_renderer_html_lambda     = { workspace = true, optional = true }
 hyperchad_renderer_html_web_server = { workspace = true, optional = true }
 hyperchad_router                   = { workspace = true }
 hyperchad_transformer              = { workspace = true, features = ["html"] }
-moosicbox_assert                   = { workspace = true }
-moosicbox_env_utils                = { workspace = true }
 moosicbox_logging                  = { workspace = true, features = ["macros"] }
 switchy                            = { workspace = true, features = ["http-models"] }
 switchy_http_models                = { workspace = true }
@@ -50,8 +48,6 @@ fail-on-warnings = [
     "hyperchad_renderer_html_web_server?/fail-on-warnings",
     "hyperchad_router/fail-on-warnings",
     "hyperchad_transformer/fail-on-warnings",
-    "moosicbox_assert/fail-on-warnings",
-    "moosicbox_env_utils/fail-on-warnings",
     "moosicbox_logging/fail-on-warnings",
     "switchy/fail-on-warnings",
     "switchy_http_models/fail-on-warnings",

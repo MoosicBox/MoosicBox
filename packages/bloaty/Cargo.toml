@@ -29,7 +29,6 @@ anyhow            = { workspace = true, features = ["backtrace"] }
 bytesize          = { workspace = true }
 cargo_metadata    = { workspace = true }
 clap              = { workspace = true, features = ["derive"] }
-log               = { workspace = true }
 pretty_env_logger = { workspace = true }
 serde             = { workspace = true, features = ["derive"] }
 serde_json        = { workspace = true }

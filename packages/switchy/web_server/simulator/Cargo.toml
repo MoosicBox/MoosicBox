@@ -17,7 +17,6 @@ examples = false
 group = "switchy"
 
 [dependencies]
-moosicbox_assert        = { workspace = true }
 switchy                 = { workspace = true, features = ["async-sync", "async-tokio"] }
 switchy_http_models     = { workspace = true }
 switchy_web_server_core = { workspace = true }
@@ -37,7 +36,6 @@ tokio         = { workspace = true, features = ["macros"] }
 default = []
 
 fail-on-warnings = [
-    "moosicbox_assert/fail-on-warnings",
     "switchy/fail-on-warnings",
     "switchy_http_models/fail-on-warnings",
     "switchy_web_server_core/fail-on-warnings",
