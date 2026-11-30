@@ -22,6 +22,22 @@ With optional features enabled:
 - **REST API Endpoints**: Actix-web endpoints for serving files, tracks, and artwork (requires `api` feature)
 - **Audio Codec Support**: Decode/encode various audio formats including AAC, FLAC, MP3, and Opus (requires decoder/encoder features)
 
+### Serving tracks
+
+`/track` responses are built by `track_http::serve_track_request` (transport neutral; the
+actix endpoint and the tunnel use it), in one of four tiers:
+
+- **Passthrough**: the file's own bytes with exact byte ranges
+- **Time seek**: any transcode started at a time (`seek` query, or DLNA `TimeSeekRange`),
+  streamed as it encodes (`files::track_stream::transcode`)
+- **Range addressable**: profiles with a fixed byte layout (WAV, and MP3 at 48 kHz CBR
+  without the bit reservoir) serve exact ranges by encoding only the requested part
+- **Shared run**: other transcodes are encoded once and shared; ranges are exact once the
+  run has completed
+
+Responses carry `x-moosicbox-transcode-tier` and DLNA headers (`dlna` module) describing what they
+are.
+
 ## Installation
 
 Add this to your `Cargo.toml`:

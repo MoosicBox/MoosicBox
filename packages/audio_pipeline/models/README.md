@@ -3,6 +3,10 @@
 Shared vocabulary of the MoosicBox audio pipeline: stream specs, codecs and output
 formats, positions in source time, graph descriptions, statistics snapshots, and events.
 
+It also holds what the live pipeline API serves: `LivePipeline`,
+`LivePipelineDetail`, and the monitor stream's `MonitorMessage` (events, `MonitorFrame`
+levels and spectrum, snapshots).
+
 The crate has no runtime or codec dependencies, so API and UI crates can depend on it
 without pulling in the pipeline. See `spec/audio-pipeline/` for the architecture.
 

@@ -15,6 +15,11 @@ This crate provides the MoosicBox integration layer on top of `switchy_upnp`, in
 - `player` - `UPnP` player implementation
 - `simulator` - Simulated `UPnP` devices for testing
 
+Renderers are told exactly what they will be served: the DIDL-Lite resource names the
+MIME type of the passthrough file or of the transcode (ADTS AAC, Ogg Opus, MP3), DLNA
+features matching the server's seek support (time seek always, byte seek when the response
+is byte addressable), and the size whenever the server states it exactly.
+
 ## Installation
 
 Add to your `Cargo.toml`:

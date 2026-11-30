@@ -21,6 +21,7 @@ The MoosicBox Admin HTMX package provides:
 - **Info**: Server identity and system information display
 - **Qobuz**: Qobuz service authentication and settings (optional, enabled with `qobuz` feature)
 - **Tidal**: Tidal service authentication and settings (optional, enabled with `tidal` feature)
+- **Audio pipelines**: Live audio pipelines at `/admin/audio-pipeline` (graph with automatic converters and formats, queue fill, per node load, underruns, live level and spectrum meters) (optional, enabled with `audio-pipeline` feature)
 
 ### Features
 

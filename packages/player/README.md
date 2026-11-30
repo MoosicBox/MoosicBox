@@ -77,6 +77,17 @@ The MoosicBox Player is the core audio playback component that provides:
 - **Local & Remote Playback**: Play files directly or stream from remote sources
 - **HTTP API Integration**: Control playback via REST endpoints
 
+### Playback sessions
+
+`LocalPlayer` plays through a persistent `session::PlaybackSession`: one long-lived audio
+pipeline per player (or audio zone) ending in its device sinks. Seek, pause, resume, stop,
+and volume act on the running pipeline (nothing is rebuilt or reopened), playlists play
+gaplessly with optional crossfades (`LocalPlayer::set_crossfade`), and progress comes from
+what the device actually played. A zone plays to all its outputs at once
+(`LocalPlayer::with_outputs`), each converted for its device and trimmed separately; a
+failing device is detached while the others keep playing. Playing a local file at another
+quality (for example MP3) encodes and decodes it in process and stays seekable.
+
 ## Features
 
 ### Audio Format Support
