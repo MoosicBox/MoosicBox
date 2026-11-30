@@ -1216,6 +1216,8 @@ fn workspace_capture_partial(
     errors: &mut Vec<String>,
     rejected: &mut Vec<super::RejectedCompilerInvocation>,
 ) -> Result<Vec<WorkspaceCompilerUnit>, String> {
+    use rayon::prelude::*;
+    const BUDGET: u64 = 256 * 1024 * 1024;
     if command.output_truncated {
         return Err("truncated Cargo protocol".into());
     }
@@ -1239,9 +1241,7 @@ fn workspace_capture_partial(
             }
         }
     }
-    let mut units = Vec::new();
-    let mut total = 0_u64;
-    let mut identities = BTreeMap::new();
+    let mut paths = Vec::new();
     for (index, entry) in fs::read_dir(directory)
         .map_err(|e| e.to_string())?
         .enumerate()
@@ -1250,26 +1250,49 @@ fn workspace_capture_partial(
             return Err("compiler capture record count bound exceeded".into());
         }
         let path = entry.map_err(|e| e.to_string())?.path();
-        if path.extension().is_none_or(|ext| ext != "args") {
-            continue;
+        if path.extension().is_some_and(|ext| ext == "args") {
+            paths.push(path);
         }
-        let record = capture_record(
-            &path,
-            project,
-            required,
-            rustc,
-            &artifacts,
-            &mut total,
-            &mut identities,
-        );
+    }
+    // Records are independent; process them in parallel, keeping their order.
+    let total = std::sync::atomic::AtomicU64::new(0);
+    let identities = std::sync::Mutex::new(BTreeMap::new());
+    let results = paths
+        .par_iter()
+        .map(|path| {
+            let mut used = 0_u64;
+            let record = capture_record(
+                path,
+                project,
+                required,
+                rustc,
+                &artifacts,
+                &mut used,
+                &identities,
+            );
+            let spent = total.fetch_add(used, std::sync::atomic::Ordering::Relaxed) + used;
+            let record = if spent > BUDGET {
+                Err("wrapper capture exceeds bounded protocol budget".to_owned())
+            } else {
+                record
+            };
+            let fields = if record.is_err() {
+                bounded_record(path, &mut 0)
+                    .ok()
+                    .and_then(|bytes| nul_fields(&bytes).ok())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            (record, fields)
+        })
+        .collect::<Vec<_>>();
+    let mut units = Vec::new();
+    for (path, (record, fields)) in paths.into_iter().zip(results) {
         match record {
             Ok(Some(unit)) => units.push(unit),
             Ok(None) => (),
             Err(error) => {
-                let fields = bounded_record(&path, &mut total)
-                    .ok()
-                    .and_then(|bytes| nul_fields(&bytes).ok())
-                    .unwrap_or_default();
                 let affected_scopes = rejected_scopes(&fields, project, required);
                 let (fields, fields_truncated) = super::invocations::bounded_fields(&fields);
                 rejected.push(super::RejectedCompilerInvocation {
@@ -1377,15 +1400,21 @@ fn capture_record(
     rustc: &Path,
     artifacts: &BTreeMap<PathBuf, BTreeSet<String>>,
     total: &mut u64,
-    identities: &mut BTreeMap<PathBuf, String>,
+    identities: &std::sync::Mutex<BTreeMap<PathBuf, String>>,
 ) -> Result<Option<WorkspaceCompilerUnit>, String> {
-    // Artifacts are complete and unchanging once Cargo has finished; hash each once.
-    let mut identity = |artifact: &Path| -> Result<String, String> {
-        if let Some(known) = identities.get(artifact) {
+    // Artifacts are complete and unchanging once Cargo has finished; hash each
+    // once (records are processed in parallel, so the memo is shared).
+    let identity = |artifact: &Path| -> Result<String, String> {
+        let lock = || {
+            identities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        if let Some(known) = lock().get(artifact) {
             return Ok(known.clone());
         }
         let digest = bounded_identity(artifact).map_err(|e| e.to_string())?;
-        identities.insert(artifact.to_owned(), digest.clone());
+        lock().insert(artifact.to_owned(), digest.clone());
         Ok(digest)
     };
     let bytes = bounded_record(path, total)?;
@@ -2055,6 +2084,28 @@ fn workspace_fingerprint(
     result: &mut Vec<InputDigest>,
     limits: &MacroExpansionLimits,
 ) -> Result<(), BoxError> {
+    use rayon::prelude::*;
+    let mut files = Vec::new();
+    workspace_files(root, directory, &mut files, limits)?;
+    if result.len() + files.len() > limits.max_input_files {
+        return Err("workspace provenance file limit exceeded".into());
+    }
+    // Hash in parallel; the walk fixed the (sorted) order.
+    let digests = files
+        .par_iter()
+        .map(|path| InputDigest::capture(root, path).map_err(|error| error.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    result.extend(digests);
+    Ok(())
+}
+
+/// Provenance input files under `directory`, in sorted walk order.
+fn workspace_files(
+    root: &Path,
+    directory: &Path,
+    files: &mut Vec<PathBuf>,
+    limits: &MacroExpansionLimits,
+) -> Result<(), BoxError> {
     if directory.strip_prefix(root)?.components().count() > limits.max_directory_depth {
         return Err("workspace provenance depth exceeded".into());
     }
@@ -2086,12 +2137,12 @@ fn workspace_fingerprint(
             metadata = fs::metadata(&path)?;
         }
         if metadata.is_dir() {
-            workspace_fingerprint(root, &path, result, limits)?;
+            workspace_files(root, &path, files, limits)?;
         } else if metadata.is_file() {
-            if result.len() >= limits.max_input_files {
+            if files.len() >= limits.max_input_files {
                 return Err("workspace provenance file limit exceeded".into());
             }
-            result.push(InputDigest::capture(root, &path)?);
+            files.push(path);
         } else {
             return Err("workspace provenance nonregular input".into());
         }
@@ -2385,13 +2436,23 @@ fn copy_cache(
             )?;
         }
     } else if metadata.is_file() {
-        if fs::metadata(destination).is_ok_and(|existing| existing.len() == metadata.len())
-            && fs::read(destination)? == fs::read(source)?
+        if let Ok(existing) = fs::metadata(destination)
+            && existing.len() == metadata.len()
         {
-            return Ok(());
+            // Copies keep the source timestamp: equal size and time is unchanged;
+            // otherwise (e.g. copies from older versions) compare the bytes.
+            if existing.modified().ok().is_some()
+                && existing.modified().ok() == metadata.modified().ok()
+            {
+                return Ok(());
+            }
+            if fs::read(destination)? == fs::read(source)? {
+                fs::File::open(destination)?.set_modified(metadata.modified()?)?;
+                return Ok(());
+            }
         }
         add_cache_bytes(bytes, metadata.len())?;
-        fs::copy(source, destination)?;
+        copy_preserving_mtime(source, destination, &metadata)?;
     } else {
         return Err("offline cache contains non-regular input".into());
     }
@@ -2406,10 +2467,8 @@ fn copy_preserving_mtime(
     metadata: &fs::Metadata,
 ) -> Result<(), BoxError> {
     fs::copy(source, destination)?;
-    fs::File::options()
-        .write(true)
-        .open(destination)?
-        .set_modified(metadata.modified()?)?;
+    // Setting times needs ownership, not write access (copies may be read-only).
+    fs::File::open(destination)?.set_modified(metadata.modified()?)?;
     Ok(())
 }
 
@@ -2726,7 +2785,7 @@ mod tests {
                     compiler,
                     &BTreeMap::new(),
                     &mut 0,
-                    &mut BTreeMap::new(),
+                    &std::sync::Mutex::new(BTreeMap::new()),
                 )
                 .unwrap()
                 .unwrap();
@@ -2741,7 +2800,7 @@ mod tests {
                         compiler,
                         &BTreeMap::new(),
                         &mut 0,
-                        &mut BTreeMap::new()
+                        &std::sync::Mutex::new(BTreeMap::new())
                     )
                     .is_err()
                 );
