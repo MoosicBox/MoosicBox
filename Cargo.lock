@@ -18579,6 +18579,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchy_digest"
+version = "0.5.0"
+
+[[package]]
 name = "switchy_env"
 version = "0.5.0"
 dependencies = [

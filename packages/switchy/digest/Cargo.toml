@@ -1,0 +1,21 @@
+[package]
+authors     = { workspace = true }
+categories  = ["algorithms", "cryptography"]
+description = "Switchy message digests: SHA-256 with hardware acceleration and a portable fallback"
+edition     = { workspace = true }
+keywords    = ["digest", "hash", "sha2", "sha256"]
+license     = { workspace = true }
+name        = "switchy_digest"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.5.0"
+
+[package.metadata.workspaces]
+group = "switchy"
+
+[dependencies]
+
+[features]
+default = []
+
+fail-on-warnings = []

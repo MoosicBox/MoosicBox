@@ -150,6 +150,7 @@ Selected package and example directories. This is a navigation aid, not a count 
 - **[switchy_time](switchy/time)** - Time abstraction utilities
 - **[switchy_random](switchy/random)** - Random number generation utilities
 - **[switchy_uuid](switchy/uuid)** - UUID generation and handling utilities
+- **[switchy_digest](switchy/digest)** - SHA-256 digests with hardware acceleration
 
 ### Data Processing & Parsing
 
