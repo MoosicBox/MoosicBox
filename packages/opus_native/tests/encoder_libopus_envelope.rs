@@ -667,12 +667,30 @@ fn multiframe_packets_have_libopus_frame_counts_and_cbr_sizes() {
         let (packets, _) = encode(case, &input);
         for packet in &packets {
             assert_eq!(toc_mode(packet), case.toc, "{case:?}");
-            // Every constituent frame is 20 ms.
-            assert_eq!(frame_count(packet), case.tenths / 200, "{case:?}");
-            assert_eq!(frame_tenths(packet[0]), 200, "{case:?} constituent frames");
-            // libopus pads CBR packets of every mode with code 3.
+            // Native SILK at its own rate frames packets as libopus does: one
+            // SILK packet up to 60 ms, 80 ms as 2 x 40, 100 ms as 5 x 20 and
+            // 120 ms as 2 x 60. Every other constituent frame is 20 ms.
+            let constituent = if case.toc == SILK && case.rate <= 16000 {
+                match case.tenths {
+                    400 | 800 => 400,
+                    600 | 1200 => 600,
+                    _ => 200,
+                }
+            } else {
+                200
+            };
+            assert_eq!(frame_count(packet), case.tenths / constituent, "{case:?}");
+            assert_eq!(
+                frame_tenths(packet[0]),
+                constituent,
+                "{case:?} constituent frames"
+            );
+            // libopus pads CBR packets of every mode with code 3; a single
+            // SILK frame that fills the packet exactly needs no padding.
             assert_eq!(packet.len(), expected, "{case:?}");
-            assert_eq!(packet[0] & 3, 3, "{case:?}");
+            if case.tenths / constituent > 1 || packet[0] & 3 != 0 {
+                assert_eq!(packet[0] & 3, 3, "{case:?}");
+            }
         }
         decoded_duration(case, &packets, true);
     }

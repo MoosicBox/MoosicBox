@@ -1,5 +1,4 @@
 //! SILK encoder with integer LPC/pitch analysis and noise-shaped excitation.
-#[allow(dead_code)] // Wired into `new_silk` by the next change.
 #[path = "silk/fix/mod.rs"]
 mod fix;
 #[path = "silk/gains.rs"]
@@ -128,6 +127,8 @@ pub(super) struct SilkEncoder {
     stereo_weights: Option<stereo::StereoWeights>,
     /// Whether this frame ranks stereo layouts or is one ranked candidate.
     layout: LayoutRanking,
+    /// libopus SILK core for standalone frames, when enabled.
+    core: Option<Box<CoreStream>>,
     #[cfg(test)]
     transmitted_voiced: usize,
     #[cfg(test)]
@@ -137,6 +138,50 @@ pub(super) struct SilkEncoder {
     /// Actual quantizations and exact-key hits, including every ranked mask.
     #[cfg(test)]
     quantizer_cache_counts: (usize, usize),
+}
+
+/// The libopus SILK core and the packet-level decisions libopus makes
+/// around it.
+#[derive(Clone)]
+struct CoreStream {
+    encoder: fix::CoreEncoder,
+    /// Duration of one core (SILK) packet.
+    payload_ms: usize,
+    /// libopus `prev_channels` and `silk_mode.toMono`.
+    prev_channels: usize,
+    to_mono: bool,
+    /// Decoder following the stream, and the input it has yet to reconstruct
+    /// (libopus's lookahead), for ranking stereo layouts.
+    decoder: Option<crate::Decoder>,
+    history: Vec<i16>,
+    /// Coded channels and the stereo choice every frame of a long packet
+    /// keeps (one TOC layout).
+    packet_stream: Option<(usize, bool)>,
+    /// Whether the last packet was the ranked full-width stereo stream.
+    force_stereo: bool,
+    /// libopus's packet bitrate and byte budget for the next constituent of
+    /// a long packet (`encode_multiframe_packet`); `None` codes a packet of
+    /// its own.
+    budget: Option<(usize, usize)>,
+}
+
+/// libopus's byte budget (TOC included) of the next constituent frame of a
+/// long CBR packet (`encode_multiframe_packet`): `bitrate` is the packet's
+/// effective CBR bitrate, `frame_size` its duration, `unit` the constituent
+/// duration and `used` the bytes earlier constituents took.
+fn constituent_budget(
+    bitrate: u32,
+    rate: usize,
+    frame_size: usize,
+    unit: usize,
+    used: usize,
+) -> usize {
+    let count = frame_size / unit;
+    let bytes = super::packet::cbr_bytes(bitrate, frame_size * 48_000 / rate);
+    let max_header = if count == 2 { 3 } else { 2 + (count - 1) * 2 };
+    let max_len_sum = (count + bytes).saturating_sub(max_header);
+    super::packet::multiframe_frame_bytes(bytes, count, unit * 48_000 / rate)
+        .min(max_len_sum.saturating_sub(used))
 }
 
 type QuantizedFrame = (Vec<i16>, [i32; 16], Vec<i16>);
@@ -595,6 +640,7 @@ impl SilkEncoder {
             stereo: stereo::StereoState::default(),
             stereo_weights: None,
             layout: LayoutRanking::Ranked,
+            core: None,
             #[cfg(test)]
             transmitted_voiced: 0,
             #[cfg(test)]
@@ -618,10 +664,295 @@ impl SilkEncoder {
         self.stereo = stereo::StereoState::default();
         self.stereo_weights = None;
         self.layout = LayoutRanking::Ranked;
+        if self.core.is_some() {
+            self.core = None;
+            // A freshly constructed encoder is always valid here.
+            let _ = self.enable_core();
+        }
         #[cfg(test)]
         {
             self.transmitted_voiced = 0;
         }
+    }
+
+    /// Code standalone frames with the libopus SILK encoder core
+    /// ([`fix::CoreEncoder`]) instead of the search. Packets up to 60 ms are
+    /// one SILK packet each; longer ones are split as libopus splits them
+    /// (80 ms into 2 x 40, 100 ms into 5 x 20, 120 ms into 2 x 60).
+    ///
+    /// Returns whether the core was enabled. The search path keeps:
+    /// * packets too small for libopus's frame at the full internal
+    ///   bandwidth (libopus narrows the bandwidth there; its frames at this
+    ///   bandwidth exceed the packets), and
+    /// * 10 ms 12/16 kHz stereo below libopus's stereo threshold, where
+    ///   libopus codes a downmix that loses both channels of input whose
+    ///   channels differ and its full-width stereo stream does not fit.
+    pub(super) fn enable_core(&mut self) -> Result<bool> {
+        let rate = sample_rate(self.config.sample_rate)?;
+        let payload_ms = match self.config.frame_size * 1000 / rate {
+            80 => 40,
+            100 => 20,
+            120 => 60,
+            ms => ms,
+        };
+        // Smallest payloads (bytes after the TOC) at which libopus's SILK
+        // frames fit speech and noise at the full internal bandwidth, with a
+        // margin.
+        let minimum_payload = match (payload_ms, rate) {
+            (10, 8000) => 12,
+            (10, 12000) => 13,
+            (10, _) => 16,
+            (20, 16000) => 20,
+            (20, _) => 15,
+            (40, 16000) => 40,
+            (40, _) => 28,
+            (_, 16000) => 58,
+            _ => 42,
+        };
+        let unit = rate * payload_ms / 1000;
+        let budget = if unit == self.config.frame_size {
+            super::packet::cbr_bytes(self.config.bitrate, unit * 48_000 / rate)
+        } else {
+            constituent_budget(self.config.bitrate, rate, self.config.frame_size, unit, 0)
+        };
+        if budget.saturating_sub(1) < minimum_payload
+            || (self.config.channels == crate::Channels::Stereo
+                && payload_ms == 10
+                && rate >= 12_000
+                && libopus_mono_stream(self.config.bitrate, 100, false))
+        {
+            return Ok(false);
+        }
+        let channels = super::channel_count(self.config.channels);
+        self.core = Some(Box::new(CoreStream {
+            encoder: fix::CoreEncoder::new(rate / 1000, payload_ms, 10),
+            payload_ms,
+            prev_channels: 0,
+            to_mono: false,
+            decoder: if channels == 2 {
+                Some(crate::Decoder::new(
+                    self.config.sample_rate,
+                    self.config.channels,
+                )?)
+            } else {
+                None
+            },
+            history: vec![0; (rate / 400 + rate / 250) * channels],
+            packet_stream: None,
+            force_stereo: false,
+            budget: None,
+        }));
+        Ok(true)
+    }
+
+    /// One packet from the libopus core, sized as libopus sizes CBR SILK
+    /// packets (`opus_encode_native`, `opus_encode_frame_native`).
+    ///
+    /// Native deviation: where libopus's rate rule codes stereo input as a
+    /// mono stream, a full-width stereo stream is coded too and kept where
+    /// the downmix misses 3 dB on a channel and stereo is no worse on either
+    /// (input whose channels differ, such as offset speech, otherwise loses
+    /// both channels to the downmix).
+    fn encode_core(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
+        let channels = super::channel_count(self.config.channels);
+        #[allow(clippy::cast_possible_truncation)]
+        let samples: Vec<i16> = pcm
+            .iter()
+            .map(|&x| (f64::from(x) * 32768.0).round().clamp(-32768.0, 32767.0) as i16)
+            .collect();
+        let core = self.core.as_mut().expect("core enabled");
+        if let Some((stream, force_stereo)) = core.packet_stream {
+            // Later frames of a long packet keep its first frame's layout.
+            let packet = Self::encode_core_stream(
+                &self.config,
+                core,
+                &samples,
+                stream,
+                false,
+                force_stereo,
+                true,
+            )?;
+            Self::advance_core_reference(core, &samples, &packet)?;
+            return Ok(packet);
+        }
+        let wants_mono = channels == 2 && self.rate_mono;
+        // libopus's stream channels, delaying a stereo-to-mono switch by one
+        // stereo frame coded with zero width.
+        let libopus_stream = |core: &CoreStream| {
+            let stream = if channels == 2 && !wants_mono { 2 } else { 1 };
+            if stream == 1 && core.prev_channels == 2 && !core.to_mono {
+                (2, true)
+            } else {
+                (stream, false)
+            }
+        };
+        let (stream, to_mono) = libopus_stream(core);
+        if !wants_mono || channels == 1 {
+            let packet = Self::encode_core_libopus(&self.config, core, &samples, stream, to_mono)?;
+            Self::advance_core_reference(core, &samples, &packet)?;
+            return Ok(packet);
+        }
+        let mut stereo = core.clone();
+        // A full-width stream may not fit a small packet: then it is no
+        // candidate.
+        let candidate =
+            Self::encode_core_stream(&self.config, &mut stereo, &samples, 2, false, true, false)
+                .and_then(|packet| {
+                    let errors = Self::advance_core_reference(&mut stereo, &samples, &packet)?;
+                    Ok((packet, errors))
+                });
+        let mono_packet = Self::encode_core_libopus(&self.config, core, &samples, stream, to_mono)?;
+        let mono_errors = Self::advance_core_reference(core, &samples, &mono_packet)?;
+        // Keep libopus's mono stream unless it misses 3 dB on a channel and
+        // stereo is no worse on either channel.
+        let mono_misses =
+            (0..2).any(|channel| mono_errors[channel] * 2 >= mono_errors[channel + 2]);
+        if let Ok((stereo_packet, stereo_errors)) = candidate
+            && mono_misses
+            && (0..2).all(|channel| stereo_errors[channel] <= mono_errors[channel])
+        {
+            *core = stereo;
+            return Ok(stereo_packet);
+        }
+        Ok(mono_packet)
+    }
+
+    /// libopus's stream decision, falling back to a mono stream where two
+    /// coded channels do not fit the packet (after the ranking chose stereo
+    /// for packets libopus would not code as stereo). A mono frame that still
+    /// overflows is replaced by libopus's PLC frame (see
+    /// [`Self::encode_core_stream`]).
+    fn encode_core_libopus(
+        config: &EncoderConfig,
+        core: &mut CoreStream,
+        samples: &[i16],
+        stream: usize,
+        to_mono: bool,
+    ) -> Result<Vec<u8>> {
+        if stream == 1 {
+            return Self::encode_core_stream(config, core, samples, 1, to_mono, false, true);
+        }
+        let backup = core.clone();
+        match Self::encode_core_stream(config, core, samples, stream, to_mono, false, false) {
+            Err(_) => {
+                *core = backup;
+                Self::encode_core_stream(config, core, samples, 1, false, false, true)
+            }
+            result => result,
+        }
+    }
+
+    /// Code `samples` as one core packet with `stream` coded channels.
+    ///
+    /// A frame that busts its budget fails unless `plc_on_overflow`; then it
+    /// is replaced, as libopus replaces it, by a TOC and one zero byte that
+    /// tell the decoder to conceal the frame (the encoder state keeps the
+    /// coded frame).
+    fn encode_core_stream(
+        config: &EncoderConfig,
+        core: &mut CoreStream,
+        samples: &[i16],
+        stream: usize,
+        to_mono: bool,
+        force_stereo: bool,
+        plc_on_overflow: bool,
+    ) -> Result<Vec<u8>> {
+        let rate = sample_rate(config.sample_rate)?;
+        let channels = super::channel_count(config.channels);
+        let frame_size = config.frame_size;
+        // libopus's CBR packet bytes (`opus_encode_native`), or the budget
+        // `encode_long` gives a constituent of a long packet.
+        let (bitrate_bps, max_data_bytes) = core.budget.unwrap_or_else(|| {
+            let size_48k = frame_size * 48_000 / rate;
+            let bytes = super::packet::cbr_bytes(config.bitrate, size_48k).clamp(1, 1276);
+            (super::packet::cbr_bitrate(bytes, size_48k) as usize, bytes)
+        });
+        let bytes_target = max_data_bytes.min(bitrate_bps * frame_size / (rate * 8)) as i32 - 1;
+        let frame_rate = (rate / frame_size) as i32;
+        core.to_mono = to_mono;
+        let control = fix::PacketControl {
+            channels_api: channels,
+            channels_internal: stream,
+            bit_rate: 8 * bytes_target * frame_rate,
+            max_bits: (max_data_bytes as i32 - 1) * 8,
+            use_cbr: true,
+            to_mono,
+            opus_vad_active: true,
+            force_stereo,
+        };
+        let mut enc =
+            RangeEncoder::new(max_data_bytes.saturating_sub(1).max(1)).map_err(entropy)?;
+        core.encoder.encode(samples, &mut enc, control);
+        core.prev_channels = stream;
+        core.force_stereo = force_stereo;
+        let mut length = (enc.tell() as usize).div_ceil(8);
+        let payload = if length > enc.storage() {
+            if !plc_on_overflow {
+                return Err(Error::Unsupported(
+                    "SILK core packet exceeds its budget".into(),
+                ));
+            }
+            // opus_encode_frame_native: "In the unlikely case that the SILK
+            // encoder busted its target, tell the decoder to call the PLC".
+            vec![0]
+        } else {
+            let mut payload = enc.finish().map_err(entropy)?;
+            // libopus strips trailing zero bytes of LPC-only packets; the
+            // decoder fills them in.
+            while length > 2 && payload[length - 1] == 0 {
+                length -= 1;
+            }
+            payload.truncate(length);
+            payload
+        };
+        let config_number = match bandwidth(config.sample_rate) {
+            Bandwidth::Narrowband => 0,
+            Bandwidth::Mediumband => 4,
+            _ => 8,
+        } + match core.payload_ms {
+            10 => 0,
+            20 => 1,
+            40 => 2,
+            _ => 3,
+        };
+        let mut packet = vec![(config_number << 3) | if stream == 2 { 4 } else { 0 }];
+        packet.extend(payload);
+        Ok(packet)
+    }
+
+    /// Decode `packet` with the stream's reference decoder (stereo input
+    /// only) and return the left/right errors against the input it
+    /// reconstructs, which lags by libopus's lookahead.
+    fn advance_core_reference(
+        core: &mut CoreStream,
+        samples: &[i16],
+        packet: &[u8],
+    ) -> Result<[i128; 4]> {
+        let Some(decoder) = core.decoder.as_mut() else {
+            return Ok([0; 4]);
+        };
+        let mut output = vec![0_i16; samples.len()];
+        decoder.decode(Some(packet), &mut output, false)?;
+        let mut reference = core.history.clone();
+        reference.extend_from_slice(samples);
+        let delay = core.history.len();
+        core.history
+            .copy_from_slice(&reference[reference.len() - delay..]);
+        let mut result = [0, 0, 1, 1];
+        for (frame, decoded) in reference
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(output.as_chunks::<2>().0)
+        {
+            for channel in 0..2 {
+                let x = i128::from(frame[channel]);
+                let error = x - i128::from(decoded[channel]);
+                result[channel] += error * error;
+                result[channel + 2] += x * x;
+            }
+        }
+        Ok(result)
     }
 
     pub(super) const fn bitrate(&self) -> u32 {
@@ -648,11 +979,19 @@ impl SilkEncoder {
                 self.rate_mono,
             );
         }
+        if self
+            .core
+            .as_ref()
+            .is_some_and(|core| core.payload_ms * rate / 1000 == self.config.frame_size)
+        {
+            return self.encode_core(pcm);
+        }
         if self.config.frame_size <= rate / 50 {
             return self.encode_internal(pcm, None, false);
         }
         if self.config.channels == crate::Channels::Stereo
             && self.stream == StreamPolicy::Ranked
+            && self.core.is_none()
             && self.rate_mono
         {
             // Every frame of one Opus packet shares the TOC channel layout:
@@ -690,30 +1029,62 @@ impl SilkEncoder {
         // unlike SILK internal 40/60 ms framing this needs no conditional
         // gain/pitch syntax and is equally valid on the wire.
         let original = self.config;
-        let count = original.frame_size / (rate / 50);
+        let unit = self
+            .core
+            .as_ref()
+            .map_or(rate / 50, |core| core.payload_ms * rate / 1000);
+        let count = original.frame_size / unit;
         let mut next = self.clone();
-        next.config.frame_size = rate / 50;
+        next.config.frame_size = unit;
         // With one-byte frame lengths the aggregate overhead versus N
         // standalone packets is one byte; with two-byte lengths it is N.
         // Reserve that exact worst-case overhead over the packet duration.
         let two_byte_lengths = original.bitrate as usize / 400 >= 252;
         let overhead = if two_byte_lengths { count } else { 1 };
         let reserve = (overhead * 8 * rate).div_ceil(original.frame_size) as u32;
-        next.config.bitrate = original.bitrate.saturating_sub(reserve);
-        let mut frames = Vec::new();
+        if next.core.is_none() {
+            next.config.bitrate = original.bitrate.saturating_sub(reserve);
+        }
+        let mut frames: Vec<Vec<u8>> = Vec::new();
         let mut errors = [0_i128; 4];
         for frame in
             pcm.chunks_exact(next.config.frame_size * super::channel_count(original.channels))
         {
+            let used = frames.iter().map(Vec::len).sum();
+            if let Some(core) = next.core.as_mut() {
+                core.budget = Some((
+                    original.bitrate as usize,
+                    constituent_budget(original.bitrate, rate, original.frame_size, unit, used),
+                ));
+            }
             frames.push(next.encode_internal(frame, None, false)?);
-            if original.channels == crate::Channels::Stereo {
+            if let Some(core) = next.core.as_mut()
+                && core.packet_stream.is_none()
+            {
+                core.packet_stream =
+                    Some((1 + usize::from(frames[0][0] & 4 != 0), core.force_stereo));
+            }
+            if original.channels == crate::Channels::Stereo && next.core.is_none() {
                 for (total, value) in errors.iter_mut().zip(next.left_right_errors(frame)) {
                     *total += value;
                 }
             }
         }
+        if let Some(core) = next.core.as_mut() {
+            core.packet_stream = None;
+            core.budget = None;
+        }
         if frames.len() != count {
             return Err(Error::Unsupported("invalid long SILK input length".into()));
+        }
+        if next.core.is_some() {
+            // libopus's repacketizer framing; `Encoder` pads it to the CBR size.
+            let bytes =
+                super::packet::cbr_bytes(original.bitrate, original.frame_size * 48_000 / rate);
+            let packet = super::packet::repacketize(&frames, bytes, false)?;
+            next.config = original;
+            *self = next;
+            return Ok((packet, errors));
         }
         let mut packet = vec![frames[0][0] | 3, 0x80 | count as u8];
         for frame in frames.iter().take(count - 1) {
@@ -1148,6 +1519,9 @@ impl SilkEncoder {
         shared: Option<&mut RangeEncoder>,
         rank_prefix: bool,
     ) -> Result<Vec<u8>> {
+        if shared.is_none() && self.core.is_some() {
+            return self.encode_core(pcm);
+        }
         if shared.is_none() {
             if self.config.bitrate / super::channel_count(self.config.channels) as u32 > 32_000 {
                 let mut legacy = self.clone();

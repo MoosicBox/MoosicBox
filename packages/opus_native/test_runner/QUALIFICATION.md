@@ -285,6 +285,39 @@ The historical 50-frame r3 report completed 28 measurements but its minimum
 encode multiple was about 0.1223x: it is not real-time acceptance. A current-source
 coherent release receipt and fresh run remain necessary after any codec changes.
 
+## SILK encoder core and its native deviations
+
+`Encoder::new_silk` codes 8/12/16 kHz input with a port of pinned libopus's
+fixed-point SILK encoder (`src/encoder/silk/fix`: `silk_Encode` with the copy
+resampler, mid/side prediction, VAD, bit reservoir, 10..60 ms SILK packets with
+conditional coding, and `silk_encode_frame_FIX` with pitch, noise shaping, LPC/NLSF,
+LTP, gain processing, CBR rate control and `NSQ_del_dec` at complexity 10), plus
+libopus's 3 Hz `dc_reject`, CBR packet sizing, trailing-zero stripping and its
+concealment frame (TOC and one zero byte) for a SILK frame that busts its budget.
+80/100/120 ms packets are split and framed as libopus does (2 x 40, 5 x 20, 2 x 60,
+with `encode_multiframe_packet`'s per-frame budgets). `public_silk_core_packets_match_c`,
+`public_silk_core_media_packets_match_c` (two seconds of reviewed speech and music
+with flush packets at 20..120 ms, 21 kbit/s 60/120 ms, stereo below libopus's
+mono-stream threshold and rates near the full-bandwidth floor) and
+`public_silk_core_stereo_tone_into_silence_matches_c` check that its Opus packets
+equal pinned C's byte for byte wherever no deviation below applies. Approved native
+deviations:
+
+* **Digital silence.** A frame whose coded window is digital silence (its input and
+  the previous frame's input are all zero; the coded frame lags the input by the
+  5 ms shaping lookahead) may drop its first gain as
+  far as the decoder allows (16 steps; libopus: 4) and codes stereo as mid-only at
+  once, so encoded silence decodes within one LSB (libopus reaches two).
+* **Stereo layout ranking.** Where libopus's rate rule codes stereo input as a mono
+  stream, a full-width stereo stream is coded too and kept when the downmix misses
+  3 dB on a channel and stereo is no worse on either channel. A stereo stream that
+  does not fit falls back to mono; a mono frame that still overflows becomes
+  libopus's concealment frame.
+* **Search path kept.** Packets too small for libopus's frames at the full internal
+  bandwidth (libopus narrows the bandwidth there), 10 ms 12/16 kHz stereo below
+  libopus's stereo threshold, and 24/48 kHz input (which libopus codes as hybrid)
+  stay on the native search encoder.
+
 ## Exact 192-case SILK command and serial shards
 
 The case product is speech/music x 8/12/16 kHz x mono/stereo x 10/20/40/60 ms x

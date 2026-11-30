@@ -200,13 +200,19 @@ fn silk_stream_matches_common_native_regression_baseline() {
         // packets of 160 bytes; pinned C decodes them to the identical 32,320
         // samples; waveform SNR against the input, each aligned at its own
         // lookahead, 34.160 dB before and 34.220 dB after.
-        (16_564, 0xda8e_5d00_92ed_edf1),
+        // Approved update for the libopus SILK encoder core (packets were
+        // 0xda8e_5d00_92ed_edf1, PCM 0xcc22_a02b_ab88_137b): still 101 packets
+        // of 160 bytes; pinned C decodes them to the identical 32,320 samples
+        // (largest difference 0); waveform SNR at the 104-sample lookahead
+        // 24.244 dB (34.220 dB before; libopus's noise shaping trades waveform
+        // SNR for perceptual quality).
+        (16_564, 0x0f14_1155_b866_8365),
     );
     check(
         &directory.0,
         "silk-16000-1-100",
         "pcm",
-        (64_640, 0xcc22_a02b_ab88_137b),
+        (64_640, 0xc027_dc5d_f7ef_5725),
     );
 }
 

@@ -85,13 +85,21 @@ pub struct Encoder {
     adaptive_low: Vec<f32>,
     #[cfg(feature = "silk")]
     silk: Option<silk::SilkEncoder>,
+    /// Native 24/48 kHz input conversion for the search-coded SILK path.
     #[cfg(feature = "silk")]
     silk_input: Option<resample::SilkInput>,
     #[cfg(feature = "silk")]
     silk_input_delay: usize,
-    /// Input held back so standalone SILK has libopus's encoder delay.
+    /// Input held back so search-coded SILK has libopus's encoder delay.
     #[cfg(feature = "silk")]
     silk_delay_line: Vec<f32>,
+    /// libopus's SILK path delay at the input rate (its lookahead) when the
+    /// libopus SILK core codes the stream; zero otherwise.
+    #[cfg(feature = "silk")]
+    silk_core_delay: usize,
+    /// `dc_reject` filter state per channel.
+    #[cfg(feature = "silk")]
+    silk_dc_memory: [i32; 2],
     #[cfg(feature = "hybrid")]
     hybrid: Option<hybrid::LowBand>,
     #[cfg(feature = "hybrid")]
@@ -280,6 +288,10 @@ impl Encoder {
             silk_input_delay: 0,
             #[cfg(feature = "silk")]
             silk_delay_line: Vec::new(),
+            #[cfg(feature = "silk")]
+            silk_core_delay: 0,
+            #[cfg(feature = "silk")]
+            silk_dc_memory: [0; 2],
             #[cfg(feature = "hybrid")]
             hybrid: None,
             #[cfg(feature = "hybrid")]
@@ -427,14 +439,23 @@ impl Encoder {
         } else {
             config
         };
-        let silk = silk::SilkEncoder::new(internal)?;
+        let mut silk = silk::SilkEncoder::new(internal)?;
+        let libopus = config.sample_rate as usize / 400 + config.sample_rate as usize / 250;
         let mut encoder = Self::new_celt_frame(EncoderConfig::default())?;
+        // Same-rate input is coded by the libopus SILK core (see
+        // `SilkEncoder::enable_core`), whose whole path (resampler, encoder and
+        // decoder) has libopus's delay.
+        if !converted && silk.enable_core()? {
+            encoder.silk_core_delay = libopus;
+        }
         encoder.config = config;
         encoder.effective_bitrate = config.bitrate;
         // libopus pads CBR SILK packets to their size too.
         encoder.packet_bytes = packet::cbr_bytes(config.bitrate, size);
         encoder.silk = Some(silk);
         if converted {
+            // libopus codes these rates as hybrid; the search path keeps its
+            // native conversion.
             let input = resample::SilkInput::new(
                 channel_count(config.channels),
                 config.sample_rate as u32,
@@ -453,29 +474,25 @@ impl Encoder {
                 .map_or(0, |(index, _)| index);
             encoder.silk_input_delay = input.lookahead() + peak;
             encoder.silk_input = Some(input);
+        } else if encoder.silk_core_delay == 0 {
+            // The search path's own delay: the decoder's SILK output delay.
+            encoder.silk_input_delay = match config.sample_rate {
+                SampleRate::Hz8000 => 5,
+                SampleRate::Hz12000 => 10,
+                _ => 13,
+            };
         }
-        // libopus delays its input by its lookahead (Fs/400 + Fs/250 for the
-        // audio application) before SILK; native SILK alone delays less.
-        // Hold back the difference so packets and their alignment match.
-        let libopus = config.sample_rate as usize / 400 + config.sample_rate as usize / 250;
-        let native = encoder.silk_native_delay();
-        encoder.silk_delay_line =
-            vec![0.0; libopus.saturating_sub(native) * channel_count(config.channels)];
+        if encoder.silk_core_delay == 0 {
+            // libopus delays its input by its lookahead before SILK; native
+            // SILK alone delays less. Hold back the difference so packets and
+            // their alignment match.
+            encoder.silk_delay_line = vec![
+                0.0;
+                libopus.saturating_sub(encoder.silk_input_delay)
+                    * channel_count(config.channels)
+            ];
+        }
         Ok(encoder)
-    }
-
-    /// Delay of the standalone SILK path itself: input conversion plus the
-    /// decoder's SILK output delay.
-    #[cfg(feature = "silk")]
-    const fn silk_native_delay(&self) -> usize {
-        if self.silk_input.is_some() {
-            return self.silk_input_delay;
-        }
-        match self.config.sample_rate {
-            SampleRate::Hz8000 => 5,
-            SampleRate::Hz12000 => 10,
-            _ => 13,
-        }
     }
 
     /// Construct a fullband hybrid encoder with shared SILK/CELT entropy state.
@@ -989,7 +1006,10 @@ impl Encoder {
         }
         #[cfg(feature = "silk")]
         if self.silk.is_some() {
-            return self.silk_native_delay()
+            if self.silk_core_delay > 0 {
+                return self.silk_core_delay;
+            }
+            return self.silk_input_delay
                 + self.silk_delay_line.len() / channel_count(self.config.channels);
         }
         let factor = rate_factor(self.config.sample_rate);
@@ -1810,12 +1830,47 @@ impl Encoder {
         Ok(packet)
     }
 
+    /// libopus's fixed-point `dc_reject` (3 Hz), applied by the audio
+    /// application ahead of SILK, on the 16-bit input grid.
+    #[cfg(feature = "silk")]
+    fn silk_dc_reject(&mut self, pcm: &[f32]) -> Vec<f32> {
+        let channels = channel_count(self.config.channels);
+        let rate = self.config.sample_rate as i32;
+        let shift = 31 - (rate / 12).leading_zeros() as i32;
+        let mut out = Vec::with_capacity(pcm.len());
+        for frame in pcm.chunks_exact(channels) {
+            for (channel, &sample) in frame.iter().enumerate() {
+                #[allow(clippy::cast_possible_truncation)]
+                let x = ((f64::from(sample) * 32768.0)
+                    .round()
+                    .clamp(-32768.0, 32767.0) as i32)
+                    << 14;
+                let memory = &mut self.silk_dc_memory[channel];
+                let y = x - *memory;
+                *memory += (x - *memory + (1 << (shift - 1))) >> shift;
+                let value = ((y + (1 << 13)) >> 14).clamp(-32767, 32767);
+                #[allow(clippy::cast_precision_loss)]
+                out.push(value as f32 / 32768.0);
+            }
+        }
+        out
+    }
+
     #[allow(clippy::too_many_lines)] // Ordered CELT packet entropy stages.
     fn encode_frame_inner(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
         #[cfg(feature = "hybrid")]
         if self.adaptive.is_some() {
             return self.encode_adaptive_frame(pcm);
         }
+        #[cfg(feature = "silk")]
+        let filtered;
+        #[cfg(feature = "silk")]
+        let pcm = if self.silk_core_delay > 0 {
+            filtered = self.silk_dc_reject(pcm);
+            filtered.as_slice()
+        } else {
+            pcm
+        };
         #[cfg(feature = "silk")]
         let delayed;
         #[cfg(feature = "silk")]

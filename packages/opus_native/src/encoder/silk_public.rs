@@ -532,6 +532,233 @@ fn qualify_public_case(config: EncoderConfig, kind: &str, speech: Option<&[i16]>
     qualify_stream(config, kind, &input, &mut encoder, speech.is_none());
 }
 
+#[test]
+#[ignore = "requires explicit pinned C oracle; same-rate SILK must match libopus packets"]
+fn public_silk_core_packets_match_c() {
+    // The native SILK core reproduces pinned libopus's SILK encoder (forced
+    // SILK, CBR, audio application) bit for bit wherever no native deviation
+    // applies: same-rate mono input that is not digital silence, and stereo
+    // above libopus's mono-stream threshold, at rates where libopus keeps the
+    // full internal bandwidth (it narrows 12/16 kHz input below about 10
+    // kbit/s). Flush packets and media are covered by
+    // `public_silk_core_media_packets_match_c`.
+    let mut failures = Vec::new();
+    for (rate, sample_rate) in [
+        (8000_usize, SampleRate::Hz8000),
+        (12000, SampleRate::Hz12000),
+        (16000, SampleRate::Hz16000),
+    ] {
+        for (channels, bitrates) in [
+            (crate::Channels::Mono, &[16_000_u32, 32_000][..]),
+            (crate::Channels::Stereo, &[48_000][..]),
+        ] {
+            let count = super::super::channel_count(channels);
+            for milliseconds in [10, 20, 40, 60] {
+                for &bitrate in bitrates {
+                    for kind in ["noise", "quiet", "loud_quiet"] {
+                        let config = EncoderConfig {
+                            sample_rate,
+                            channels,
+                            frame_size: rate * milliseconds / 1000,
+                            bitrate,
+                        };
+                        let length = config.frame_size * 4;
+                        let mut random = 1_u32;
+                        let mut input = Vec::with_capacity(length * count);
+                        for i in 0..length {
+                            let tone =
+                                (std::f32::consts::TAU * 143.0 * i as f32 / rate as f32).sin();
+                            for channel in 0..count {
+                                input.push(match kind {
+                                    "noise" => {
+                                        random = random
+                                            .wrapping_mul(1_664_525)
+                                            .wrapping_add(1_013_904_223);
+                                        random as i32 as f32 / 2_147_483_648.0 * 0.18
+                                    }
+                                    "quiet" => tone * 0.001,
+                                    _ => {
+                                        tone * if i < length / 2 { 0.2 } else { 0.001 }
+                                            * [1.0, 0.7][channel]
+                                    }
+                                });
+                            }
+                        }
+                        let reference = qualification::reference_packets(config, &input);
+                        let mut encoder = super::super::Encoder::new_silk(config).unwrap();
+                        let packets: Vec<Vec<u8>> = input
+                            .chunks(config.frame_size * count)
+                            .map(|chunk| encoder.encode(chunk).unwrap())
+                            .collect();
+                        for (index, packet) in packets.iter().enumerate() {
+                            if reference.get(index) != Some(packet) {
+                                failures.push(format!(
+                                    "{kind}/{rate}/{count}/{milliseconds}/{bitrate} packet {index}"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "packets differing from pinned C: {failures:?}"
+    );
+}
+
+/// Packets of `input` from the native SILK encoder and pinned C, including
+/// the flush packets that carry libopus's lookahead out (both encoders get
+/// the same zero padding).
+fn core_and_reference_packets(
+    config: EncoderConfig,
+    input: &[f32],
+) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let count = super::super::channel_count(config.channels);
+    let rate = config.sample_rate as usize;
+    let length = input.len() / count;
+    let frames = (length + rate / 400 + rate / 250).div_ceil(config.frame_size);
+    let reference = qualification::reference_packets(config, input);
+    let mut padded = input.to_vec();
+    padded.resize(frames * config.frame_size * count, 0.0);
+    let mut encoder = super::super::Encoder::new_silk(config).unwrap();
+    let packets = padded
+        .chunks(config.frame_size * count)
+        .map(|chunk| encoder.encode(chunk).unwrap())
+        .collect();
+    (packets, reference)
+}
+
+#[test]
+#[ignore = "requires explicit pinned C oracle and reviewed media; same-rate SILK must match libopus packets"]
+fn public_silk_core_media_packets_match_c() {
+    // Two seconds of reviewed speech and music, flush packets included, at
+    // 20/40/60 ms; a 60 ms rate that is not a whole number of 3-byte steps
+    // (21 kbit/s, also at 120 ms); 80/100/120 ms packets; stereo below libopus's mono-stream threshold; and rates
+    // near the lowest at which libopus keeps the full internal bandwidth.
+    // Below the stereo threshold the native ranking may code a full-width
+    // stereo stream where libopus codes mono (an approved deviation): such
+    // a stream is compared up to its first ranked stereo packet, and speech,
+    // whose channels are equal, must never rank stereo.
+    let directory = std::env::var("MOOSICBOX_OPUS_QUALIFICATION_MEDIA").unwrap();
+    let mut failures = Vec::new();
+    let mut compared = 0;
+    let mut ranked = Vec::new();
+    for kind in ["speech", "music"] {
+        let source = reviewed_media(&directory, kind);
+        for rate in [8000_usize, 12000, 16000] {
+            for channels in [crate::Channels::Mono, crate::Channels::Stereo] {
+                let count = super::super::channel_count(channels);
+                let converted = candidate_media(
+                    &source,
+                    if kind == "speech" { 8000 } else { 48000 },
+                    if kind == "speech" { 1 } else { 2 },
+                    rate as u32,
+                    count,
+                );
+                let input: Vec<f32> = converted[..2 * rate * count]
+                    .iter()
+                    .map(|&x| f32::from(x) / 32768.0)
+                    .collect();
+                let mut cases: Vec<(usize, u32)> = Vec::new();
+                for milliseconds in [20, 40, 60] {
+                    let bitrates: &[u32] = match (count, rate) {
+                        (1, 8000) => &[7_000, 16_000, 32_000],
+                        (1, 12000) => &[11_000, 16_000, 32_000],
+                        (1, _) => &[13_000, 16_000, 32_000],
+                        (_, _) => &[16_000, 18_000, 48_000],
+                    };
+                    cases.extend(bitrates.iter().map(|&bitrate| (milliseconds, bitrate)));
+                }
+                if count == 1 {
+                    cases.push((60, 21_000));
+                    cases.push((120, 21_000));
+                }
+                // Long packets: libopus splits 80/100/120 ms into 2 x 40,
+                // 5 x 20 and 2 x 60 ms frames.
+                for milliseconds in [80, 100, 120] {
+                    cases.push((milliseconds, 24_000 * count as u32));
+                }
+                for (milliseconds, bitrate) in cases {
+                    let config = EncoderConfig {
+                        sample_rate: SampleRate::from_hz(rate as u32).unwrap(),
+                        channels,
+                        frame_size: rate * milliseconds / 1000,
+                        bitrate,
+                    };
+                    let case = format!("{kind}/{rate}/{count}/{milliseconds}/{bitrate}");
+                    let (packets, reference) = core_and_reference_packets(config, &input);
+                    compared += 1;
+                    if packets.len() != reference.len() {
+                        failures.push(format!(
+                            "{case}: {} packets, C {}",
+                            packets.len(),
+                            reference.len()
+                        ));
+                        continue;
+                    }
+                    for (index, (packet, expected)) in packets.iter().zip(&reference).enumerate() {
+                        if packet == expected {
+                            continue;
+                        }
+                        if count == 2
+                            && kind != "speech"
+                            && packet[0] & 4 != 0
+                            && expected[0] & 4 == 0
+                        {
+                            ranked.push(format!("{case} from packet {index}"));
+                        } else {
+                            failures.push(format!("{case} packet {index}"));
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("SILK core media: {compared} streams, ranked stereo {ranked:?}");
+    assert!(
+        failures.is_empty(),
+        "packets differing from pinned C: {failures:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires explicit pinned C oracle; same-rate SILK must match libopus packets"]
+fn public_silk_core_stereo_tone_into_silence_matches_c() {
+    // An L = -R tone that ends on a frame boundary, then digital silence: the
+    // first silent input frame still codes the tone's last 5 ms, so it gets
+    // libopus's coding (no silence deviation), and its packet equals C's.
+    // Later, wholly silent frames take the digital-silence deviation.
+    for (rate, sample_rate) in [
+        (8000_usize, SampleRate::Hz8000),
+        (16000, SampleRate::Hz16000),
+    ] {
+        for milliseconds in [10, 20, 60] {
+            let config = EncoderConfig {
+                sample_rate,
+                channels: crate::Channels::Stereo,
+                frame_size: rate * milliseconds / 1000,
+                bitrate: 48_000,
+            };
+            let tone_frames = 600 / milliseconds;
+            let mut input = Vec::new();
+            for i in 0..config.frame_size * tone_frames {
+                let tone = 0.3 * (std::f32::consts::TAU * 440.0 * i as f32 / rate as f32).sin();
+                input.extend([tone, -tone]);
+            }
+            input.resize(input.len() * 2, 0.0);
+            let (packets, reference) = core_and_reference_packets(config, &input);
+            assert_eq!(
+                packets[..=tone_frames],
+                reference[..=tone_frames],
+                "{rate}/{milliseconds}: tone and first silent frame"
+            );
+        }
+    }
+}
+
 fn qualify_stream(
     config: EncoderConfig,
     kind: &str,
@@ -1227,4 +1454,35 @@ fn stereo_low_budget_first_infeasible_model() {
     }
     assert!(repaired, "must exercise original infeasible model family");
     qualification::compare_reference(config, &packets, &reconstruction);
+}
+
+#[test]
+fn silk_core_frame_that_busts_its_budget_becomes_libopus_plc_frame() {
+    // opus_encode_frame_native replaces a SILK frame that overflows its
+    // budget with a TOC and one zero byte (decoder concealment) and keeps
+    // the encoder state; it does not truncate the frame.
+    let config = EncoderConfig {
+        sample_rate: SampleRate::Hz16000,
+        channels: crate::Channels::Mono,
+        frame_size: 320,
+        bitrate: 32_000,
+    };
+    let mut encoder = SilkEncoder::new(config).unwrap();
+    assert!(encoder.enable_core().unwrap());
+    let mut random = 7_u32;
+    let mut noise = || {
+        (0..320)
+            .map(|_| {
+                random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                random as i32 as f32 / 2_147_483_648.0 * 0.9
+            })
+            .collect::<Vec<f32>>()
+    };
+    let first = encoder.encode(&noise()).unwrap();
+    assert!(first.len() > 2);
+    encoder.core.as_mut().unwrap().budget = Some((32_000, 4));
+    let busted = encoder.encode(&noise()).unwrap();
+    assert_eq!(busted, [first[0], 0]);
+    encoder.core.as_mut().unwrap().budget = None;
+    assert!(encoder.encode(&noise()).unwrap().len() > 2);
 }

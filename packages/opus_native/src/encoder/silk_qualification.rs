@@ -262,6 +262,58 @@ pub(super) fn reference_reconstruction(config: EncoderConfig, input: &[f32]) -> 
     output[delay * channels..(delay + length) * channels].to_vec()
 }
 
+/// Pinned C packets for the same input and configuration as
+/// [`reference_reconstruction`] (forced SILK, CBR), including the lookahead
+/// flush.
+pub(super) fn reference_packets(config: EncoderConfig, input: &[f32]) -> Vec<Vec<u8>> {
+    let executable = std::env::var("MOOSICBOX_OPUS_REFERENCE_ORACLE")
+        .expect("explicit pinned C oracle required");
+    let channels = super::super::channel_count(config.channels);
+    let rate = config.sample_rate as u32;
+    let delay = (rate / 400 + rate / 250) as usize;
+    let length = input.len() / channels;
+    let mut request = format!(
+        "{{\"op\":\"encoder\",\"rate\":{rate},\"channels\":{channels}}}\n\
+         {{\"op\":\"configure\",\"controls\":[[11002,1000],[4002,{}],[4006,0]]}}\n\
+         {{\"op\":\"decoder\",\"rate\":{rate},\"channels\":{channels}}}\n",
+        config.bitrate
+    );
+    let frames = (length + delay).div_ceil(config.frame_size);
+    for frame in 0..frames {
+        let pcm: Vec<i16> = (0..config.frame_size * channels)
+            .map(|index| {
+                input
+                    .get(frame * config.frame_size * channels + index)
+                    .map_or(0, |&x| {
+                        #[allow(clippy::cast_possible_truncation)]
+                        let sample =
+                            (f64::from(x) * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
+                        sample
+                    })
+            })
+            .collect();
+        writeln!(
+            request,
+            "{{\"op\":\"encode\",\"frame_size\":{},\"pcm\":{pcm:?}}}",
+            config.frame_size
+        )
+        .unwrap();
+    }
+    let encoded = run_oracle(&executable, request);
+    encoded
+        .lines()
+        .skip(3)
+        .map(|line| {
+            let begin = line.find("\"packet\":[").unwrap() + 10;
+            let end = line[begin..].find(']').unwrap() + begin;
+            line[begin..end]
+                .split(',')
+                .map(|v| v.trim().parse().unwrap())
+                .collect()
+        })
+        .collect()
+}
+
 fn run_oracle(executable: &str, request: String) -> String {
     let mut child = Command::new(executable)
         .stdin(Stdio::piped())
