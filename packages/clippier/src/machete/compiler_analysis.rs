@@ -243,6 +243,10 @@ fn reconcile_declarations(report: &mut MacheteReport, capture: &WorkspaceCompile
         let mut checked_units = Vec::new();
         let mut identity_missing = declarations.is_empty();
         let mut all_inactive = !declarations.is_empty();
+        let gated = !declarations.is_empty()
+            && declarations
+                .iter()
+                .all(|declaration| declaration.optional || declaration.target.is_some());
         for declaration in declarations {
             all_inactive &= declaration.resolved_edges.is_empty()
                 && (declaration.optional || declaration.target.is_some());
@@ -285,9 +289,16 @@ fn reconcile_declarations(report: &mut MacheteReport, capture: &WorkspaceCompile
         } else if observed {
             let activity = source_activity(dependency, &root, evidence, &checked_units, capture);
             classify_compiler_unused(dependency, activity);
+        } else if gated && !checked_units.is_empty() {
+            // Cargo passes `--extern` for exactly the dependencies it activated in
+            // a compilation. `cargo metadata` unifies features workspace-wide, so
+            // its resolve graph can list an optional/target dependency that the
+            // actual (resolver 2) compilations never activated.
+            dependency.status = DependencyStatus::Inactive;
+            dependency.reason = "Cargo did not pass this optional/target dependency to any checked compilation; it is not activated in the selected configurations".into();
         } else {
-            // No extern observation is never absence proof. Optional/target gates
-            // require exact activation evidence before they can be called inactive.
+            // An unconditional declaration absent from every compilation is an
+            // unexplained gap, never absence proof.
             dependency.status = DependencyStatus::Incomplete;
             dependency.reason = "declaration has no applicable compiler extern observation in the selected configurations".into();
         }
@@ -324,6 +335,10 @@ fn classify_compiler_unused(dependency: &mut super::MacheteDependency, activity:
             dependency.status = DependencyStatus::Unused;
             dependency.reason = "compiler explicitly reported this extern unused in every covered applicable unit; finite configurations only".into();
         }
+        SourceActivity::ForwardsFeatures => {
+            dependency.status = DependencyStatus::Used;
+            dependency.reason = "manifest forwards Cargo features into this dependency; removing it would change the resolved build even though no source uses it".into();
+        }
         SourceActivity::Inactive(condition) => {
             dependency.status = DependencyStatus::Inactive;
             dependency.reason = format!(
@@ -343,6 +358,8 @@ fn classify_compiler_unused(dependency: &mut super::MacheteDependency, activity:
 enum SourceActivity {
     /// Some reference was compiled with its cfg active (or no reference exists).
     Exercised,
+    /// An active owner feature forwards features into the dependency (`name/feature`).
+    ForwardsFeatures,
     /// Every reference was compiled out: its file or its cfg was inactive.
     Inactive(String),
     /// Some reference's cfg could not be decided for a compilation that included it.
@@ -362,37 +379,45 @@ const UNDECIDED_CFG_NAMES: &[&str] = &[
     "contract_checks",
 ];
 
-/// Exact cfg set of one compilation: rustc built-ins for its target plus the
-/// `--cfg` arguments and test harness flag Cargo actually passed.
-fn unit_cfgs(
+/// The `--cfg` arguments (including `test` for harness builds) and `--target`
+/// Cargo actually passed to one compilation.
+fn cfg_arguments(
     unit: &super::verify::WorkspaceCompilerUnit,
-    capture: &WorkspaceCompilerReport,
-) -> Option<BTreeSet<String>> {
-    let arguments = &unit.invocation.arguments;
+) -> Option<(BTreeSet<String>, Option<String>)> {
     if unit.invocation.arguments_truncated {
         return None;
     }
     let mut active = BTreeSet::new();
     let mut target = None;
-    let mut pairs = arguments.iter();
-    while let Some(argument) = pairs.next() {
+    let mut arguments = unit.invocation.arguments.iter();
+    while let Some(argument) = arguments.next() {
         match argument.as_str() {
-            "--cfg" => active.insert(pairs.next()?.clone()),
-            "--target" => {
-                target = Some(pairs.next()?.clone());
-                true
+            "--cfg" => {
+                active.insert(arguments.next()?.clone());
             }
-            "--test" => active.insert("test".into()),
+            "--target" => target = Some(arguments.next()?.clone()),
+            "--test" => {
+                active.insert("test".into());
+            }
             other => {
                 if let Some(value) = other.strip_prefix("--cfg=") {
                     active.insert(value.into());
                 } else if let Some(value) = other.strip_prefix("--target=") {
                     target = Some(value.into());
                 }
-                true
             }
-        };
+        }
     }
+    Some((active, target))
+}
+
+/// Exact cfg set of one compilation: rustc built-ins for its target plus the
+/// `--cfg` arguments and test harness flag Cargo actually passed.
+fn unit_cfgs(
+    unit: &super::verify::WorkspaceCompilerUnit,
+    capture: &WorkspaceCompilerReport,
+) -> Option<BTreeSet<String>> {
+    let (mut active, target) = cfg_arguments(unit)?;
     let target = target.or_else(|| capture.host_target.clone())?;
     // `--print cfg` reports default codegen settings, not this unit's.
     active.extend(
@@ -418,14 +443,43 @@ fn source_activity(
 ) -> SourceActivity {
     use super::{ConditionValue, EvidenceKind, evaluate_in_compilation};
     let alias = &dependency.dependency;
+    let owned = |item: &&super::DependencyEvidence| {
+        item.manifest_path == dependency.manifest_path
+            && item.alias == *alias
+            && item.dependency_kind == dependency.kind
+            && item.target == dependency.target
+    };
+    // Forwarding into the dependency's features changes the checked build
+    // only when a forwarding owner feature is active in a checked compilation.
+    let decided = |name: &str| !UNDECIDED_CFG_NAMES.contains(&name);
+    let forwarding_active = evidence
+        .iter()
+        .filter(owned)
+        .filter(|item| item.kind == EvidenceKind::FeatureForwarding)
+        .any(|item| {
+            units.iter().any(|unit| {
+                // Owner features are decided by Cargo's `--cfg` arguments alone.
+                let active = unit_cfgs(unit, capture)
+                    .or_else(|| cfg_arguments(unit).map(|(active, _)| active));
+                active.is_some_and(|active| {
+                    item.conditions.iter().all(|condition| {
+                        evaluate_in_compilation(condition, &active, &decided)
+                            == ConditionValue::True
+                    })
+                })
+            })
+        });
+    if forwarding_active {
+        return SourceActivity::ForwardsFeatures;
+    }
     let references = evidence
         .iter()
+        .filter(owned)
         .filter(|item| {
-            item.manifest_path == dependency.manifest_path
-                && item.alias == *alias
-                && item.dependency_kind == dependency.kind
-                && item.target == dependency.target
-                && !matches!(item.kind, EvidenceKind::Feature | EvidenceKind::Implicit)
+            !matches!(
+                item.kind,
+                EvidenceKind::Feature | EvidenceKind::FeatureForwarding | EvidenceKind::Implicit
+            )
         })
         .collect::<Vec<_>>();
     if references.is_empty() || units.is_empty() {
@@ -452,7 +506,6 @@ fn source_activity(
                 undecided.get_or_insert_with(|| condition.clone());
                 continue;
             };
-            let decided = |name: &str| !UNDECIDED_CFG_NAMES.contains(&name);
             let value = reference
                 .conditions
                 .iter()

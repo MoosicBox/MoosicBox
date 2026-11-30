@@ -17,6 +17,11 @@ pub enum EvidenceKind {
     Macro,
     /// Cargo feature forwarding or optional dependency activation.
     Feature,
+    /// Cargo feature forwarding into this dependency's own features
+    /// (`name/feature` or `name?/feature`). It changes the resolved build even
+    /// without any source use, so a compiler unused-extern report alone cannot
+    /// justify removing the declaration.
+    FeatureForwarding,
     /// An implicit Cargo tool convention.
     Implicit,
     /// Explicitly captured generated Rust.

@@ -105,10 +105,34 @@ fn failed_profile_inventory_blocks_absence_but_preserves_positive_usage() {
 /// whose compiler reported `dep` unused under the given `--cfg` arguments.
 fn reconcile_gated(
     source: &str,
+    features: &str,
     arguments: &[&str],
     target_cfgs: Option<&[&str]>,
     compiled: &[&str],
 ) -> crate::machete::MacheteDependency {
+    let (_root, report, capture) =
+        gated_fixture(source, features, arguments, target_cfgs, compiled);
+    dependency_after(report, capture)
+}
+
+fn dependency_after(
+    report: MacheteReport,
+    capture: WorkspaceCompilerReport,
+) -> crate::machete::MacheteDependency {
+    reconcile(report, capture)
+        .dependencies
+        .into_iter()
+        .find(|dependency| dependency.dependency == "dep")
+        .unwrap()
+}
+
+fn gated_fixture(
+    source: &str,
+    features: &str,
+    arguments: &[&str],
+    target_cfgs: Option<&[&str]>,
+    compiled: &[&str],
+) -> (tempfile::TempDir, MacheteReport, WorkspaceCompilerReport) {
     let root = tempfile::tempdir().unwrap();
     fs::create_dir(root.path().join("src")).unwrap();
     fs::write(root.path().join("src/lib.rs"), source).unwrap();
@@ -119,7 +143,7 @@ fn reconcile_gated(
     .unwrap();
     fs::write(
         root.path().join("Cargo.toml"),
-        "[package]\nname='consumer'\nversion='0.1.0'\n[features]\nnative=[]\nother=[]\n[dependencies]\ndep='1.0.0'\n",
+        format!("[package]\nname='consumer'\nversion='0.1.0'\n[features]\nnative=[]\nother=[]\n{features}[dependencies]\ndep={{ version = '1.0.0', optional = true }}\n"),
     )
     .unwrap();
     let report = super::super::analyze_machete(&MacheteOptions {
@@ -203,11 +227,25 @@ fn reconcile_gated(
         diagnostics: Vec::new(),
         complete: true,
     };
-    reconcile(report, capture)
-        .dependencies
-        .into_iter()
-        .find(|dependency| dependency.dependency == "dep")
-        .unwrap()
+    (root, report, capture)
+}
+
+#[test]
+fn dependencies_cargo_never_passed_are_inactive_only_when_gated() {
+    let (_root, report, mut capture) =
+        gated_fixture("pub fn f() {}\n", "", &[], None, &["src/lib.rs"]);
+    capture.units[0].externs.clear();
+    capture.invocation_variants[0].externs.clear();
+    let unconditional = dependency_after(report.clone(), capture.clone());
+    assert_eq!(unconditional.status, DependencyStatus::Incomplete);
+    capture.declarations[0].optional = true;
+    let optional = dependency_after(report, capture);
+    assert_eq!(
+        optional.status,
+        DependencyStatus::Inactive,
+        "{}",
+        optional.reason
+    );
 }
 
 #[test]
@@ -216,40 +254,95 @@ fn compiler_unused_respects_cfg_gated_source_references() {
     let lib = &["src/lib.rs"];
     let feature = "#[cfg(feature = \"native\")]\npub fn f() { dep::call(); }\n";
     // Feature off: the reference is compiled out, so the verdict is configuration-scoped.
-    let off = reconcile_gated(feature, &["--cfg", "feature=\"other\""], Some(LINUX), lib);
+    let off = reconcile_gated(
+        feature,
+        "",
+        &["--cfg", "feature=\"other\""],
+        Some(LINUX),
+        lib,
+    );
     assert_eq!(off.status, DependencyStatus::Inactive, "{}", off.reason);
     assert!(off.reason.contains("native"), "{}", off.reason);
     // Feature on: the compiler saw the reference and still found it unused.
-    let on = reconcile_gated(feature, &["--cfg", "feature=\"native\""], Some(LINUX), lib);
+    let on = reconcile_gated(
+        feature,
+        "",
+        &["--cfg", "feature=\"native\""],
+        Some(LINUX),
+        lib,
+    );
     assert_eq!(on.status, DependencyStatus::Unused, "{}", on.reason);
     // Unconditional references keep the compiler verdict.
-    let plain = reconcile_gated("pub fn f() { dep::call(); }\n", &[], Some(LINUX), lib);
+    let plain = reconcile_gated("pub fn f() { dep::call(); }\n", "", &[], Some(LINUX), lib);
     assert_eq!(plain.status, DependencyStatus::Unused, "{}", plain.reason);
     // Target cfgs come from rustc's built-ins for the unit's target.
     let windows = "#[cfg(windows)]\npub fn f() { dep::call(); }\n";
     let unix = "#[cfg(unix)]\npub fn f() { dep::call(); }\n";
     assert_eq!(
-        reconcile_gated(windows, &[], Some(LINUX), lib).status,
+        reconcile_gated(windows, "", &[], Some(LINUX), lib).status,
         DependencyStatus::Inactive
     );
     assert_eq!(
-        reconcile_gated(unix, &[], Some(LINUX), lib).status,
+        reconcile_gated(unix, "", &[], Some(LINUX), lib).status,
         DependencyStatus::Unused
     );
     // Without built-ins, or for codegen-dependent cfgs, the verdict stays open.
     assert_eq!(
-        reconcile_gated(unix, &[], None, lib).status,
+        reconcile_gated(unix, "", &[], None, lib).status,
         DependencyStatus::Incomplete
     );
     let assertions = "#[cfg(debug_assertions)]\npub fn f() { dep::call(); }\n";
     assert_eq!(
-        reconcile_gated(assertions, &[], Some(LINUX), lib).status,
+        reconcile_gated(assertions, "", &[], Some(LINUX), lib).status,
         DependencyStatus::Incomplete
     );
     // A module file the unit never compiled is inactive, whatever its gate.
     let module = "#[cfg(feature = \"native\")]\nmod extra;\n";
     assert_eq!(
-        reconcile_gated(module, &["--cfg", "feature=\"other\""], Some(LINUX), lib).status,
+        reconcile_gated(
+            module,
+            "",
+            &["--cfg", "feature=\"other\""],
+            Some(LINUX),
+            lib
+        )
+        .status,
         DependencyStatus::Inactive
+    );
+
+    // Forwarding features into the dependency is a manifest-level use, but only
+    // when the forwarding owner feature is active in a checked compilation.
+    let plain = "pub fn f() {}\n";
+    let fwd = "fwd=['dep/extra']\n";
+    let on = &["--cfg", "feature=\"fwd\""];
+    let forwarded = reconcile_gated(plain, fwd, on, Some(LINUX), lib);
+    assert_eq!(
+        forwarded.status,
+        DependencyStatus::Used,
+        "{}",
+        forwarded.reason
+    );
+    // Owner features need no target built-ins.
+    let forwarded = reconcile_gated(plain, fwd, on, None, lib);
+    assert_eq!(
+        forwarded.status,
+        DependencyStatus::Used,
+        "{}",
+        forwarded.reason
+    );
+    let dormant = reconcile_gated(plain, fwd, &[], Some(LINUX), lib);
+    assert_eq!(
+        dormant.status,
+        DependencyStatus::Unused,
+        "{}",
+        dormant.reason
+    );
+    // Plain optional activation is not.
+    let activated = reconcile_gated(plain, "act=['dep:dep']\n", &[], Some(LINUX), lib);
+    assert_eq!(
+        activated.status,
+        DependencyStatus::Unused,
+        "{}",
+        activated.reason
     );
 }

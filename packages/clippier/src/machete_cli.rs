@@ -539,10 +539,7 @@ fn render_compiler_scope(out: &mut impl Write, report: &MacheteReport) -> Result
                 .unit_coverage
                 .iter()
                 .filter(|unit| {
-                    matches!(
-                        unit.state,
-                        clippier::machete::UnitCoverageState::Captured
-                    )
+                    matches!(unit.state, clippier::machete::UnitCoverageState::Captured)
                 })
                 .count(),
             compiler.unit_coverage.len(),

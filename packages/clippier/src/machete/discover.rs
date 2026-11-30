@@ -1272,6 +1272,27 @@ fn feature_reference(doc: &DocumentMut, key: &str) -> bool {
             })
         })
 }
+/// Owner features that forward into this dependency's own features (`key/feature`).
+fn feature_forwarding(doc: &DocumentMut, key: &str) -> BTreeSet<String> {
+    doc.get("features")
+        .and_then(Item::as_table_like)
+        .map(|features| {
+            features
+                .iter()
+                .filter(|(_, item)| {
+                    item.as_array().is_some_and(|values| {
+                        values
+                            .iter()
+                            .filter_map(toml_edit::Value::as_str)
+                            .filter_map(|value| value.split_once('/'))
+                            .any(|(head, _)| head.trim_end_matches('?') == key)
+                    })
+                })
+                .map(|(name, _)| name.to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
 fn implicit_reference(key: &str, doc: &DocumentMut) -> bool {
     key == "proc-macro"
         || (key == "std" || key == "core" || key == "alloc")
@@ -1765,12 +1786,34 @@ fn capture(
                         });
                     }
                 }
-                for (present, origin) in [
+                // Forwarding takes effect only when a forwarding owner feature is on.
+                let forwarding = feature_forwarding(doc, key);
+                let forwarding_condition = (!forwarding.is_empty()).then(|| {
+                    format!(
+                        "any({})",
+                        forwarding
+                            .iter()
+                            .map(|feature| format!("feature = {feature:?}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                });
+                for (present, origin, conditions) in [
                     (
                         feature_used || dev_contribution,
                         super::EvidenceKind::Feature,
+                        Vec::new(),
                     ),
-                    (implicit_reference(key, doc), super::EvidenceKind::Implicit),
+                    (
+                        forwarding_condition.is_some(),
+                        super::EvidenceKind::FeatureForwarding,
+                        forwarding_condition.into_iter().collect(),
+                    ),
+                    (
+                        implicit_reference(key, doc),
+                        super::EvidenceKind::Implicit,
+                        Vec::new(),
+                    ),
                 ] {
                     if present {
                         structured.push(super::DependencyEvidence {
@@ -1786,7 +1829,7 @@ fn capture(
                             target: target.clone(),
                             alias: key.to_owned(),
                             resolved_package: actual.to_owned(),
-                            conditions: Vec::new(),
+                            conditions,
                             uncertainty: Vec::new(),
                         });
                     }
