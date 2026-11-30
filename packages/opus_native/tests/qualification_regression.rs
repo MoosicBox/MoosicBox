@@ -194,13 +194,19 @@ fn silk_stream_matches_common_native_regression_baseline() {
         // 0x8a06_e315_1837_b9c8): all 101 packets are now libopus's 160-byte
         // CBR size (codes 0 and 3), the PCM fingerprint below is unchanged and
         // pinned C decodes the padded stream to the identical 32,320 samples.
-        (16_564, 0x0713_1fb1_1321_cd57),
+        // Approved update for libopus's encoder delay (Fs/400 + Fs/250, 104
+        // samples here, instead of SILK's 13-sample decoder delay): packets
+        // were 0x0713_1fb1_1321_cd57 and PCM 0xb14d_6f89_9afa_3b68. Still 101
+        // packets of 160 bytes; pinned C decodes them to the identical 32,320
+        // samples; waveform SNR against the input, each aligned at its own
+        // lookahead, 34.160 dB before and 34.220 dB after.
+        (16_564, 0xda8e_5d00_92ed_edf1),
     );
     check(
         &directory.0,
         "silk-16000-1-100",
         "pcm",
-        (64_640, 0xb14d_6f89_9afa_3b68),
+        (64_640, 0xcc22_a02b_ab88_137b),
     );
 }
 
