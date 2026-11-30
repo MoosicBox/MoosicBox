@@ -1311,7 +1311,7 @@ fn capture_record(
         .trim()
         != "0"
     {
-        return Err("selected compiler invocation failed; no absence observation available".into());
+        return Err(super::FAILED_INVOCATION_REASON.into());
     }
     let stderr = bounded_record(&path.with_extension("stderr"), total)?;
     let unused = explicit_unused(&stderr)?;

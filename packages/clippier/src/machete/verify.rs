@@ -6,7 +6,7 @@
 
 mod externs;
 mod invocations;
-pub use invocations::{CompilerInvocation, RejectedCompilerInvocation};
+pub use invocations::{CompilerInvocation, FAILED_INVOCATION_REASON, RejectedCompilerInvocation};
 mod workspace;
 use super::{
     BoxError, MacheteOptions, MachetePlan,

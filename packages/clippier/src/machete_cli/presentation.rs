@@ -317,12 +317,27 @@ fn render_source_availability(out: &mut Document, report: &MacheteReport) -> Res
         for (state, count) in counts {
             writeln!(out, "  Compiler units {state}: {count}")?;
         }
-        if !compiler.capture.rejected_invocations.is_empty() {
+        // Failed compilations are already reported as build blockers.
+        let (failed, uninterpreted): (Vec<_>, Vec<_>) = compiler
+            .capture
+            .rejected_invocations
+            .iter()
+            .partition(|rejected| {
+                rejected.reason == clippier::machete::verify::FAILED_INVOCATION_REASON
+            });
+        if !uninterpreted.is_empty() {
             out.role(Role::Warning);
             writeln!(
                 out,
                 "WARNING: {} compiler captures could not be interpreted; exact affected units and bounded invocation evidence are in the saved report.",
-                compiler.capture.rejected_invocations.len()
+                uninterpreted.len()
+            )?;
+        }
+        if !failed.is_empty() {
+            writeln!(
+                out,
+                "  {} compiler invocations failed; see the build blockers below.",
+                failed.len()
             )?;
         }
     }

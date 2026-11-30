@@ -45,6 +45,10 @@ impl CompilerInvocation {
         }
     }
 }
+/// Rejection reason for a compiler invocation that ran and failed; the failure
+/// itself is reported as a build blocker.
+pub const FAILED_INVOCATION_REASON: &str =
+    "selected compiler invocation failed; no absence observation available";
 
 /// A rejected record is not proof that its scope or externs are absent.
 #[derive(Debug, Clone, Serialize)]
