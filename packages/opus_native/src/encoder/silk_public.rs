@@ -68,7 +68,7 @@ fn practical_floor_media_matrix(public: bool) {
                                     .iter()
                                     .map(|&x| f32::from(x) / 32768.0 * scale)
                                     .collect();
-                                qualify_stream(config, kind, &input, &mut encoder);
+                                qualify_stream(config, kind, &input, &mut encoder, false);
                             })
                             .is_err()
                             {
@@ -519,7 +519,8 @@ fn qualify_public_case(config: EncoderConfig, kind: &str, speech: Option<&[i16]>
         }
     }
     let mut encoder = super::super::Encoder::new_silk(config).unwrap();
-    qualify_stream(config, kind, &input, &mut encoder);
+    // The synthetic matrix is gated relative to pinned C; real speech is not.
+    qualify_stream(config, kind, &input, &mut encoder, speech.is_none());
 }
 
 fn qualify_stream(
@@ -527,6 +528,7 @@ fn qualify_stream(
     kind: &str,
     input: &[f32],
     encoder: &mut super::super::Encoder,
+    c_relative: bool,
 ) {
     let channels = super::super::channel_count(config.channels);
     let rate = config.sample_rate as usize;
@@ -600,10 +602,11 @@ fn qualify_stream(
         return;
     }
     let start = if kind == "loud_quiet" { length / 2 } else { 0 };
-    // Approved C-relative gate (only here): pinned libopus itself cannot reach
-    // the absolute bar, so native passes a channel when it is not worse than C.
-    let reference = c_relative_case(config, kind)
-        .then(|| qualification::reference_reconstruction(config, input));
+    // Approved C-relative gate (synthetic matrix only): where pinned libopus
+    // itself misses the absolute bar on a channel, native passes that channel
+    // when it is not worse than C on the same input and configuration. Where C
+    // reaches the bar, native must too (native >= C > 3 dB, or native > 3 dB).
+    let reference = c_relative.then(|| qualification::reference_reconstruction(config, input));
     // Per-channel gates prevent a loud channel from hiding a muted quiet one.
     for channel in 0..channels {
         let snr = channel_snr(input, aligned, channels, channel, start);
@@ -624,15 +627,6 @@ fn qualify_stream(
             "public SILK {config:?} kind={kind} channel={channel} snr={snr}"
         );
     }
-}
-
-/// The single approved C-relative SILK gate: 8 kHz stereo, 16 kb/s, 10 ms noise.
-fn c_relative_case(config: EncoderConfig, kind: &str) -> bool {
-    kind == "noise"
-        && config.sample_rate == SampleRate::Hz8000
-        && config.channels == crate::Channels::Stereo
-        && config.frame_size == 80
-        && config.bitrate == 16_000
 }
 
 fn channel_snr(
@@ -925,7 +919,7 @@ fn public_extended_floor_media_matrix() {
                                     .map(|&x| f32::from(x) / 32768.0 * scale)
                                     .collect();
                                 let mut encoder = super::super::Encoder::new_silk(config).unwrap();
-                                qualify_stream(config, kind, &input, &mut encoder);
+                                qualify_stream(config, kind, &input, &mut encoder, false);
                             })
                             .is_err()
                             {

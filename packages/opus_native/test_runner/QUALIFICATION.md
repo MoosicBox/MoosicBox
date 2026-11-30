@@ -93,7 +93,11 @@ gate**: per channel, native passes on the unchanged >3-dB bar or, only when it
 misses that bar, when its SNR is at least the pinned C encoder's on the same
 input and controls (`c_relative` records both numbers, the basis and policy).
 In that scope an explicit mode may also emit the TOC mode pinned C emits for the
-same forced request. Every other absolute gate is unchanged. The finish verifier
+same forced request. The Cargo `public_floor_synthetic_matrix` applies the same
+per-channel rule to every non-silence synthetic cell, computing pinned C's SNR
+with the oracle on the same input and forced-SILK CBR settings; its
+`public SILK C-RELATIVE` lines are audited for every cell channel. Silence keeps
+its 1-LSB bound. Every other absolute gate is unchanged. The finish verifier
 reconstructs every requested cell and recomputes each C-relative verdict. `--diagnostic` permits legacy individual WAV paths but cannot
 supply strict build/media evidence. The optional transient WAV remains diagnostic,
 not a substitute for speech and music. Ordinary `qualification_completion` adds

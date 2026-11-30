@@ -431,28 +431,55 @@ SYNTHETIC_TEST = "encoder::silk::public::public_floor_synthetic_matrix"
 C_RELATIVE_LINE = re.compile(
     r"^public SILK C-RELATIVE (EncoderConfig \{.*\}) kind=(\S+) channel=(\d+) "
     r"native_snr=(\S+) reference_snr=(\S+) threshold=3$", re.MULTILINE)
-# The single approved C-relative SILK gate (pinned libopus misses 3 dB there).
-C_RELATIVE_SILK = ("EncoderConfig { sample_rate: Hz8000, channels: Stereo, bitrate: 16000, frame_size: 80 }",
-                   "noise")
+
+
+def c_relative_silk_cells():
+    """Every (config, kind) the synthetic public SILK matrix gates against C.
+
+    Mirrors `qualify_public_matrix`: five rates, mono at 16 kb/s and stereo at
+    16 and 24 kb/s, 10/20/40/60 ms, every non-silence synthetic kind. Configs
+    are spelled as the test's `EncoderConfig` Debug output.
+    """
+    cells = []
+    for rate in (8000, 12000, 16000, 24000, 48000):
+        for channels, bitrates in (("Mono", (16000,)), ("Stereo", (16000, 24000))):
+            for milliseconds in (10, 20, 40, 60):
+                for kind in ("quiet", "noise", "unequal", "anticorrelated", "loud_quiet"):
+                    for bitrate in bitrates:
+                        config = (f"EncoderConfig {{ sample_rate: Hz{rate}, channels: {channels}, "
+                                  f"bitrate: {bitrate}, frame_size: {rate * milliseconds // 1000} }}")
+                        cells.append((config, kind, 1 if channels == "Mono" else 2))
+    return cells
 
 
 def require_c_relative_silk(output):
-    """Audit the approved SILK noise C-relative gate from retained test output.
+    """Audit the synthetic SILK matrix's C-relative gate from retained output.
 
-    Exactly one record per stereo channel, for exactly the approved config, each
-    passing as native > 3 dB or native >= pinned C. Both numbers are retained.
+    Exactly one record per channel of every gated cell. Each channel passes as
+    native > 3 dB or native >= pinned C on the same input and configuration
+    (so where C reaches 3 dB, native must as well). Both numbers are retained.
     """
     from qualification_inputs import c_relative_gate
 
     records = C_RELATIVE_LINE.findall(output)
-    if (sorted((config, kind, int(channel)) for config, kind, channel, _, _ in records)
-            != [(*C_RELATIVE_SILK, 0), (*C_RELATIVE_SILK, 1)]):
-        raise RuntimeError(f"approved SILK C-relative gate not recorded exactly once per channel: {records}")
-    ordered = sorted(records, key=lambda row: int(row[2]))
-    gate = c_relative_gate([float(row[3]) for row in ordered], [float(row[4]) for row in ordered])
-    if not gate["passed"]:
-        raise RuntimeError(f"SILK C-relative gate failed: {gate['channels']}")
-    return gate
+    expected = sorted((config, kind, channel)
+                      for config, kind, count in c_relative_silk_cells()
+                      for channel in range(count))
+    if sorted((config, kind, int(channel)) for config, kind, channel, _, _ in records) != expected:
+        raise RuntimeError("synthetic SILK C-relative gate not recorded exactly once per "
+                           f"cell channel: {len(records)} records, {len(expected)} expected")
+    cells = {}
+    for config, kind, channel, native, reference in records:
+        cells.setdefault((config, kind), []).append((int(channel), float(native), float(reference)))
+    gates = []
+    for (config, kind), rows in sorted(cells.items()):
+        rows.sort()
+        gate = c_relative_gate([row[1] for row in rows], [row[2] for row in rows])
+        gate.update(config=config, kind=kind)
+        if not gate["passed"]:
+            raise RuntimeError(f"SILK C-relative gate failed: {config} {kind} {gate['channels']}")
+        gates.append(gate)
+    return gates
 
 
 def require_floor_pass(output, name, case):

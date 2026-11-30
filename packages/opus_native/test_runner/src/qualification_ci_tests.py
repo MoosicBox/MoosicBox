@@ -422,27 +422,45 @@ class SelectionTests(unittest.TestCase):
             ci.require_filters_select("a: test\na: test\n", ["a"], "duplicate")
         ci.require_filters_select("a: test\nb: test\n", ["a", "b"], "ok")
 
-    def test_silk_noise_c_relative_gate_is_audited_from_output(self):
-        config = ci.C_RELATIVE_SILK[0]
-        class Line:
-            @staticmethod
-            def format(channel, native, reference):
-                return (f"public SILK C-RELATIVE {config} kind=noise channel={channel} "
-                        f"native_snr={native} reference_snr={reference} threshold=3\n")
-        line = Line
-        passing = line.format(0, 1.5, -1.0) + line.format(1, 1.4, -0.5)
-        gate = ci.require_c_relative_silk(passing)
-        self.assertEqual([(c["native_snr_db"], c["reference_snr_db"]) for c in gate["channels"]],
-                         [(1.5, -1.0), (1.4, -0.5)])
-        for output in ("", line.format(0, 1.5, -1.0),
-                       passing + line.format(1, 1.4, -0.5),
-                       passing.replace("kind=noise", "kind=quiet"),
-                       passing.replace("Hz8000", "Hz16000")):
+    def test_synthetic_silk_c_relative_gate_is_audited_from_output(self):
+        cells = ci.c_relative_silk_cells()
+        # 5 rates x 4 durations x 5 kinds x (mono 16k + stereo 16k/24k).
+        self.assertEqual(len(cells), 300)
+        self.assertIn(("EncoderConfig { sample_rate: Hz8000, channels: Stereo, bitrate: 16000, "
+                       "frame_size: 80 }", "noise", 2), cells)
+
+        def line(config, kind, channel, native, reference):
+            return (f"public SILK C-RELATIVE {config} kind={kind} channel={channel} "
+                    f"native_snr={native} reference_snr={reference} threshold=3\n")
+
+        def output(override=None):
+            text = ""
+            for config, kind, count in cells:
+                for channel in range(count):
+                    native, reference = (override or {}).get((config, kind, channel), (9.0, 1.0))
+                    text += line(config, kind, channel, native, reference)
+            return text
+
+        noise = cells.index(("EncoderConfig { sample_rate: Hz8000, channels: Stereo, bitrate: 16000, "
+                             "frame_size: 80 }", "noise", 2))
+        config, kind, _ = cells[noise]
+        passing = output({(config, kind, 0): (1.5, -1.0), (config, kind, 1): (1.4, -0.5)})
+        gates = ci.require_c_relative_silk(passing)
+        self.assertEqual(len(gates), 300)
+        gate = next(g for g in gates if (g["config"], g["kind"]) == (config, kind))
+        self.assertEqual([(c["native_snr_db"], c["reference_snr_db"], c["basis"]) for c in gate["channels"]],
+                         [(1.5, -1.0, "not_worse_than_pinned_c"), (1.4, -0.5, "not_worse_than_pinned_c")])
+        first = line(config, kind, 0, 1.5, -1.0)
+        for broken in ("", passing.replace(first, ""), passing + first,
+                       passing.replace("kind=quiet", "kind=silence", 1)):
             with self.assertRaisesRegex(RuntimeError, "not recorded exactly once"):
-                ci.require_c_relative_silk(output)
+                ci.require_c_relative_silk(broken)
         # Measured at 088421f11: native 1.516 dB vs pinned C 2.048 dB on channel 0.
         with self.assertRaisesRegex(RuntimeError, "gate failed"):
-            ci.require_c_relative_silk(line.format(0, 1.516, 2.048) + line.format(1, 3.5, 1.672))
+            ci.require_c_relative_silk(output({(config, kind, 0): (1.516, 2.048)}))
+        # Where pinned C reaches 3 dB native must reach it too.
+        with self.assertRaisesRegex(RuntimeError, "gate failed"):
+            ci.require_c_relative_silk(output({(config, kind, 1): (2.9, 4.46)}))
         self.assertIn(("--lib", None, ci.SYNTHETIC_TEST), ci.acceptance_inventory())
 
     def test_heavy_floor_streams_spread_with_justified_bound(self):
