@@ -14,7 +14,7 @@ pub struct CompilerSysrootExtern {
 }
 
 use super::{
-    BoxError, CompilerExternUsage, MacroExpansionLimits, VerificationCommandReport,
+    BoxError, CompilerExternUsage, InputDigest, MacroExpansionLimits, VerificationCommandReport,
     VerificationOptions, VerificationProfile, VerificationStatus, arguments, bounded_identity,
     execute, execute_wrapped_observed, nul_fields, validate_manifest, validate_options,
 };
@@ -22,7 +22,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -117,10 +116,10 @@ pub struct WorkspaceCompilerReport {
     /// Affected units are removed; independently valid units may remain.
     pub inputs_valid: bool,
     /// Copied project input provenance, including sanitized configuration.
-    pub inputs: Vec<super::super::generated::InputFingerprint>,
+    pub inputs: Vec<InputDigest>,
     /// Files created inside the disposable project by build scripts. These are
     /// captured as run provenance, never copied back to the checkout.
-    pub generated_inputs: Vec<super::super::generated::InputFingerprint>,
+    pub generated_inputs: Vec<InputDigest>,
     /// Original local source observations, independent of Cargo metadata success.
     pub source_availability: super::super::source_availability::SourceAvailabilityReport,
     /// Availability observed in the isolated copy; Git metadata may be omitted.
@@ -205,13 +204,7 @@ pub fn capture_workspace_dependencies_with_progress(
         super::super::source_availability::discover_with_reference(&project, &source_availability);
     validate_manifest(&project.join("Cargo.toml"), &project)?;
     let mut inputs = Vec::new();
-    workspace_fingerprint(
-        &project,
-        &project,
-        &mut inputs,
-        &mut 0,
-        &policy.expansion_limits,
-    )?;
+    workspace_fingerprint(&project, &project, &mut inputs, &policy.expansion_limits)?;
     let file_links = workspace_file_links(&root, &inputs)?;
     if workspace_file_links(&project, &inputs)? != file_links {
         return Err("copied file-link mapping changed".into());
@@ -1468,27 +1461,18 @@ fn explicit_unused(stderr: &[u8]) -> Result<BTreeSet<String>, String> {
 /// invalidation rather than mistaken for additive build outputs.
 fn generated_workspace_inputs(
     root: &Path,
-    expected: &[super::super::generated::InputFingerprint],
+    expected: &[InputDigest],
     limits: &MacroExpansionLimits,
-) -> Result<
-    (
-        Vec<super::super::generated::InputFingerprint>,
-        BTreeSet<PathBuf>,
-    ),
-    BoxError,
-> {
+) -> Result<(Vec<InputDigest>, BTreeSet<PathBuf>), BoxError> {
     let mut actual = Vec::new();
-    workspace_fingerprint(root, root, &mut actual, &mut 0, limits)?;
-    let actual_by_path: BTreeMap<_, _> = actual
-        .iter()
-        .map(|input| (&input.path, &input.bytes))
-        .collect();
+    workspace_fingerprint(root, root, &mut actual, limits)?;
+    let actual_by_path: BTreeMap<_, _> = actual.iter().map(|input| (&input.path, input)).collect();
     let mut changed: BTreeSet<PathBuf> = expected
         .iter()
         .filter(|input| {
             actual_by_path
                 .get(&input.path)
-                .is_none_or(|bytes| **bytes != input.bytes)
+                .is_none_or(|actual| *actual != *input)
         })
         .map(|input| input.path.clone())
         .collect();
@@ -1605,20 +1589,14 @@ fn invalidate_inputs(
 
 fn validate_workspace_inputs(
     root: &Path,
-    expected: &[super::super::generated::InputFingerprint],
+    expected: &[InputDigest],
     limits: &MacroExpansionLimits,
 ) -> Result<(), BoxError> {
     let mut actual = Vec::new();
-    workspace_fingerprint(root, root, &mut actual, &mut 0, limits)?;
+    workspace_fingerprint(root, root, &mut actual, limits)?;
     // Compare file identities rather than relying on caller enumeration order.
-    let actual: BTreeMap<_, _> = actual
-        .iter()
-        .map(|input| (&input.path, &input.bytes))
-        .collect();
-    let expected: BTreeMap<_, _> = expected
-        .iter()
-        .map(|input| (&input.path, &input.bytes))
-        .collect();
+    let actual: BTreeMap<_, _> = actual.iter().map(|input| (&input.path, input)).collect();
+    let expected: BTreeMap<_, _> = expected.iter().map(|input| (&input.path, input)).collect();
     let mut changes = Vec::new();
     let mut count = 0;
     let paths = actual
@@ -1657,8 +1635,7 @@ fn validate_workspace_inputs(
 fn workspace_fingerprint(
     root: &Path,
     directory: &Path,
-    result: &mut Vec<super::super::generated::InputFingerprint>,
-    total: &mut usize,
+    result: &mut Vec<InputDigest>,
     limits: &MacroExpansionLimits,
 ) -> Result<(), BoxError> {
     if directory.strip_prefix(root)?.components().count() > limits.max_directory_depth {
@@ -1692,29 +1669,12 @@ fn workspace_fingerprint(
             metadata = fs::metadata(&path)?;
         }
         if metadata.is_dir() {
-            workspace_fingerprint(root, &path, result, total, limits)?;
+            workspace_fingerprint(root, &path, result, limits)?;
         } else if metadata.is_file() {
-            let size = usize::try_from(metadata.len())?;
-            if result.len() >= limits.max_input_files
-                || size > limits.max_input_file_bytes
-                || total.saturating_add(size) > limits.max_input_bytes
-            {
-                return Err("workspace provenance byte/file limit exceeded".into());
+            if result.len() >= limits.max_input_files {
+                return Err("workspace provenance file limit exceeded".into());
             }
-            let mut bytes = Vec::new();
-            fs::File::open(&path)?
-                .take(u64::try_from(limits.max_input_file_bytes)?.saturating_add(1))
-                .read_to_end(&mut bytes)?;
-            if bytes.len() > limits.max_input_file_bytes
-                || total.saturating_add(bytes.len()) > limits.max_input_bytes
-            {
-                return Err("workspace provenance grew beyond byte limit".into());
-            }
-            *total += bytes.len();
-            result.push(super::super::generated::InputFingerprint {
-                path: path.strip_prefix(root)?.to_owned(),
-                bytes,
-            });
+            result.push(InputDigest::capture(root, &path)?);
         } else {
             return Err("workspace provenance nonregular input".into());
         }
@@ -1956,7 +1916,7 @@ fn safe_file_link(path: &Path, root: &Path) -> Result<PathBuf, BoxError> {
 
 fn workspace_file_links(
     root: &Path,
-    inputs: &[super::super::generated::InputFingerprint],
+    inputs: &[InputDigest],
 ) -> Result<BTreeMap<PathBuf, PathBuf>, BoxError> {
     let mut links = BTreeMap::new();
     for input in inputs {
@@ -2355,7 +2315,7 @@ mod tests {
         fs::write(root.join("a.txt"), "sibling").unwrap();
         let limits = MacroExpansionLimits::default();
         let mut inputs = Vec::new();
-        workspace_fingerprint(root, root, &mut inputs, &mut 0, &limits).unwrap();
+        workspace_fingerprint(root, root, &mut inputs, &limits).unwrap();
         // Inventory equality must not depend on caller enumeration order.
         inputs.reverse();
         validate_workspace_inputs(root, &inputs, &limits).unwrap();
@@ -2483,7 +2443,6 @@ mod tests {
             &destination,
             &destination,
             &mut inputs,
-            &mut 0,
             &MacroExpansionLimits::default(),
         )
         .unwrap();
@@ -2492,12 +2451,8 @@ mod tests {
             workspace_file_links(&root, &inputs).unwrap(),
             workspace_file_links(&destination, &inputs).unwrap()
         );
-        assert!(
-            inputs
-                .iter()
-                .any(|input| input.path == Path::new("spec/native/input.txt")
-                    && input.bytes == b"compiler input")
-        );
+        assert!(inputs.iter().any(|input| *input
+            == InputDigest::capture(&root, &root.join("spec/native/input.txt")).unwrap()));
         symlink(temporary.path(), root.join("directory-link")).unwrap();
         assert!(safe_file_link(&root.join("directory-link"), &root).is_err());
         symlink(
@@ -2623,13 +2578,12 @@ mod tests {
             &destination,
             &destination,
             &mut inputs,
-            &mut 0,
             &MacroExpansionLimits::default(),
         )
         .unwrap();
-        assert!(inputs.iter().any(|input| input.path
-            == Path::new("tests/fixtures/.cargo/config.toml")
-            && input.bytes == nested_config.as_bytes()));
+        let expected =
+            InputDigest::capture(&root, &root.join("tests/fixtures/.cargo/config.toml")).unwrap();
+        assert!(inputs.contains(&expected));
         fs::create_dir(root.join(".cargo")).unwrap();
         fs::write(root.join(".cargo/config.toml"), nested_config).unwrap();
         let error = copy_workspace(
@@ -2666,7 +2620,6 @@ mod tests {
             &copied,
             &copied,
             &mut inputs,
-            &mut 0,
             &MacroExpansionLimits::default(),
         )
         .unwrap();

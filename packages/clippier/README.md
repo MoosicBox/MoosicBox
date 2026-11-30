@@ -171,9 +171,9 @@ max_memory_bytes = 8589934592
 # Optional nightly recursion-limit injection; conflicting source attributes fail:
 macro_recursion_limit = 128
 
+# Copied-input provenance records each file's length and SHA-256; contents are
+# streamed, not retained, so only enumeration is bounded:
 [machete.verification.expansion_limits]
-max_input_file_bytes = 16777216
-max_input_bytes = 67108864
 max_input_files = 100000
 max_directory_depth = 128
 ```

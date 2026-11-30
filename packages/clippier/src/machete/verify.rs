@@ -618,15 +618,11 @@ fn validate_options(options: &VerificationOptions) -> Result<(), BoxError> {
     Ok(())
 }
 
-/// Limits for general compiler expansion transport and copied-file provenance.
-/// These bound capture I/O, not arbitrary compiler/proc-macro memory allocation.
+/// Limits for copied-file provenance enumeration. Input contents are streamed
+/// into digests rather than retained, so no byte budget applies.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MacroExpansionLimits {
-    /// Maximum bytes in any copied input file.
-    pub max_input_file_bytes: usize,
-    /// Maximum bytes across copied input files.
-    pub max_input_bytes: usize,
     /// Maximum copied files and maximum total enumerated directory entries.
     pub max_input_files: usize,
     /// Maximum directory nesting below the selected root.
@@ -636,26 +632,63 @@ pub struct MacroExpansionLimits {
 impl Default for MacroExpansionLimits {
     fn default() -> Self {
         Self {
-            max_input_file_bytes: 16 * 1024 * 1024,
-            max_input_bytes: 64 * 1024 * 1024,
             max_input_files: 100_000,
             max_directory_depth: 128,
         }
     }
 }
 
+/// Root-relative copied input identity: exact length plus SHA-256 of its bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InputDigest {
+    /// Root-relative path.
+    pub path: PathBuf,
+    /// Exact byte length.
+    pub len: u64,
+    /// Lowercase SHA-256 of the exact bytes.
+    pub sha256: String,
+}
+
+impl InputDigest {
+    /// Stream one regular file into its identity without retaining its contents.
+    ///
+    /// # Errors
+    /// * Paths outside `root` and filesystem read failures.
+    pub fn capture(root: &Path, path: &Path) -> Result<Self, BoxError> {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write as _;
+        let mut reader = fs::File::open(path)?;
+        let mut digest = Sha256::new();
+        let mut len = 0_u64;
+        let mut buffer = vec![0_u8; 64 * 1024];
+        loop {
+            let count = reader.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            len += count as u64;
+            digest.update(&buffer[..count]);
+        }
+        let mut sha256 = String::with_capacity(64);
+        for byte in digest.finalize() {
+            write!(sha256, "{byte:02x}")?;
+        }
+        Ok(Self {
+            path: path.strip_prefix(root)?.to_owned(),
+            len,
+            sha256,
+        })
+    }
+}
+
 impl MacroExpansionLimits {
     fn validate(&self) -> Result<(), BoxError> {
-        if self.max_input_file_bytes == 0
-            || self.max_input_bytes == 0
-            || self.max_input_files == 0
+        if self.max_input_files == 0
             || self.max_directory_depth == 0
-            || self.max_input_file_bytes > self.max_input_bytes
-            || self.max_input_bytes > 1024 * 1024 * 1024
             || self.max_input_files > 1_000_000
             || self.max_directory_depth > 256
         {
-            return Err("invalid expansion limits: positive file/total/count/depth values required (total <= 1 GiB, files <= 1000000, depth <= 256)".into());
+            return Err("invalid expansion limits: positive file count/depth values required (files <= 1000000, depth <= 256)".into());
         }
         Ok(())
     }
@@ -745,7 +778,7 @@ pub struct ExpansionReport {
     /// Lowercase SHA-256 of the selected rustc binary (streamed, at most 128 MiB).
     pub rustc_identity: String,
     /// Root-relative project inputs snapshotted before execution.
-    pub inputs: Vec<super::generated::InputFingerprint>,
+    pub inputs: Vec<InputDigest>,
     /// Command status and bounded output. Stable rejection is an explicit failure.
     pub command: VerificationCommandReport,
     /// Expanded Rust only on successful, untruncated output; no global absence proof.
@@ -819,7 +852,7 @@ fn execute_expansion(
     let root = root.canonicalize()?;
     // Validate bounded inventory before copying or running a producer.
     let mut inputs = Vec::new();
-    fingerprint_with_limits(&root, &root, &mut inputs, &mut 0, limits)?;
+    fingerprint_with_limits(&root, &root, &mut inputs, limits)?;
     let isolation = tempfile::tempdir()?;
     let project = isolation.path().join("project");
     copy_project(&root, &project, &root)?;
@@ -905,7 +938,7 @@ pub struct CompilerDependencyReport {
     /// Selected compiler executable SHA-256.
     pub rustc_identity: String,
     /// Declared copied-file inventory; arbitrary external input closure is not proven.
-    pub inputs: Vec<super::generated::InputFingerprint>,
+    pub inputs: Vec<InputDigest>,
     /// Bounded command transport, including failures.
     pub command: VerificationCommandReport,
     /// Present only after successful, untruncated, recognized compiler protocol.
@@ -939,7 +972,7 @@ pub struct CompilerResolvedReport {
     /// Selected compiler executable identity.
     pub rustc_identity: String,
     /// Copied project inputs; external input closure is not asserted.
-    pub inputs: Vec<super::generated::InputFingerprint>,
+    pub inputs: Vec<InputDigest>,
     /// Actual bounded execution result.
     pub command: VerificationCommandReport,
     /// Present only when the complete selected-unit protocol was accepted.
@@ -979,7 +1012,7 @@ pub fn capture_resolved_dependencies(
     let project = isolation.path().join("project");
     copy_project(&root, &project, &root)?;
     let mut inputs = Vec::new();
-    fingerprint_copy(&project, &project, &mut inputs, &mut 0)?;
+    fingerprint_copy(&project, &project, &mut inputs)?;
     validate_capture_inputs(&root, &inputs)?;
     let invocations = isolation.path().join("invocations");
     fs::create_dir(&invocations)?;
@@ -1320,7 +1353,7 @@ pub fn capture_unused_crate_dependencies(
         return Err("compiler dependency owner manifest is missing".into());
     }
     let mut inputs = Vec::new();
-    fingerprint_copy(&project, &project, &mut inputs, &mut 0)?;
+    fingerprint_copy(&project, &project, &mut inputs)?;
     validate_capture_inputs(&root, &inputs)?;
     let cargo_identity = bounded_identity(&policy.cargo_path)?;
     let rustc_identity = bounded_identity(&policy.rustc_path)?;
@@ -1604,26 +1637,24 @@ pub fn validate_expansion_report(
     validate_capture_inputs(&root.canonicalize()?, &report.inputs)
 }
 
-fn validate_capture_inputs(
-    root: &Path,
-    expected: &[super::generated::InputFingerprint],
-) -> Result<(), BoxError> {
+fn validate_capture_inputs(root: &Path, expected: &[InputDigest]) -> Result<(), BoxError> {
     validate_capture_inputs_with_limits(root, expected, &MacroExpansionLimits::default())
 }
 
 fn validate_capture_inputs_with_limits(
     root: &Path,
-    expected: &[super::generated::InputFingerprint],
+    expected: &[InputDigest],
     limits: &MacroExpansionLimits,
 ) -> Result<(), BoxError> {
     // Reapply the copy policy without copying bytes or executing producers.
     // Additions/deletions matter; pruned artifact trees deliberately do not.
     let mut actual = Vec::new();
-    fingerprint_with_limits(root, root, &mut actual, &mut 0, limits)?;
+    fingerprint_with_limits(root, root, &mut actual, limits)?;
     if actual.len() != expected.len()
-        || actual.iter().zip(expected).any(|(actual, expected)| {
-            actual.path != expected.path || actual.bytes != expected.bytes
-        })
+        || actual
+            .iter()
+            .zip(expected)
+            .any(|(actual, expected)| actual != expected)
     {
         return Err("expansion capture copied input inventory changed".into());
     }
@@ -1659,33 +1690,24 @@ fn bounded_identity(path: &Path) -> Result<String, BoxError> {
 fn fingerprint_copy(
     root: &Path,
     directory: &Path,
-    result: &mut Vec<super::generated::InputFingerprint>,
-    total: &mut usize,
+    result: &mut Vec<InputDigest>,
 ) -> Result<(), BoxError> {
-    fingerprint_with_limits(
-        root,
-        directory,
-        result,
-        total,
-        &MacroExpansionLimits::default(),
-    )
+    fingerprint_with_limits(root, directory, result, &MacroExpansionLimits::default())
 }
 
 fn fingerprint_with_limits(
     root: &Path,
     directory: &Path,
-    result: &mut Vec<super::generated::InputFingerprint>,
-    total: &mut usize,
+    result: &mut Vec<InputDigest>,
     limits: &MacroExpansionLimits,
 ) -> Result<(), BoxError> {
-    fingerprint_directory(root, directory, result, total, limits, &mut 0)
+    fingerprint_directory(root, directory, result, limits, &mut 0)
 }
 
 fn fingerprint_directory(
     root: &Path,
     directory: &Path,
-    result: &mut Vec<super::generated::InputFingerprint>,
-    total: &mut usize,
+    result: &mut Vec<InputDigest>,
     limits: &MacroExpansionLimits,
     entries_seen: &mut usize,
 ) -> Result<(), BoxError> {
@@ -1716,7 +1738,7 @@ fn fingerprint_directory(
             );
         }
         if metadata.is_dir() {
-            fingerprint_directory(root, &path, result, total, limits, entries_seen)?;
+            fingerprint_directory(root, &path, result, limits, entries_seen)?;
         } else {
             if name == "Cargo.toml" {
                 validate_manifest(&path, root)?;
@@ -1724,26 +1746,7 @@ fn fingerprint_directory(
             if result.len() >= limits.max_input_files {
                 return Err("expansion provenance input count limit exceeded".into());
             }
-            let size = usize::try_from(metadata.len())?;
-            if size > limits.max_input_file_bytes
-                || total.saturating_add(size) > limits.max_input_bytes
-            {
-                return Err("expansion provenance input byte limit exceeded".into());
-            }
-            let mut bytes = Vec::new();
-            fs::File::open(&path)?
-                .take(u64::try_from(limits.max_input_file_bytes)?.saturating_add(1))
-                .read_to_end(&mut bytes)?;
-            if bytes.len() > limits.max_input_file_bytes
-                || total.saturating_add(bytes.len()) > limits.max_input_bytes
-            {
-                return Err("expansion provenance grew beyond capture size limits".into());
-            }
-            *total += bytes.len();
-            result.push(super::generated::InputFingerprint {
-                path: path.strip_prefix(root)?.to_owned(),
-                bytes,
-            });
+            result.push(InputDigest::capture(root, &path)?);
         }
     }
     Ok(())
@@ -2530,40 +2533,26 @@ mod tests {
     }
 
     #[test]
-    fn expansion_input_limits_cover_file_total_count_and_depth() {
+    fn expansion_input_limits_cover_count_and_depth() {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir(root.path().join("nested")).unwrap();
         fs::write(root.path().join("nested/a"), "1234").unwrap();
         fs::write(root.path().join("b"), "5678").unwrap();
-        for limits in [
-            MacroExpansionLimits {
-                max_input_file_bytes: 3,
-                ..Default::default()
-            },
-            MacroExpansionLimits {
-                max_input_file_bytes: 4,
-                max_input_bytes: 7,
-                ..Default::default()
-            },
-            MacroExpansionLimits {
-                max_input_files: 1,
-                ..Default::default()
-            },
-        ] {
-            limits.validate().unwrap();
-            assert!(
-                fingerprint_with_limits(root.path(), root.path(), &mut Vec::new(), &mut 0, &limits)
-                    .is_err()
-            );
-        }
+        let limits = MacroExpansionLimits {
+            max_input_files: 1,
+            ..Default::default()
+        };
+        limits.validate().unwrap();
+        assert!(
+            fingerprint_with_limits(root.path(), root.path(), &mut Vec::new(), &limits).is_err()
+        );
         fs::create_dir(root.path().join("nested/deeper")).unwrap();
         let limits = MacroExpansionLimits {
             max_directory_depth: 1,
             ..Default::default()
         };
         assert!(
-            fingerprint_with_limits(root.path(), root.path(), &mut Vec::new(), &mut 0, &limits)
-                .is_err()
+            fingerprint_with_limits(root.path(), root.path(), &mut Vec::new(), &limits).is_err()
         );
         assert!(
             MacroExpansionLimits {
@@ -2610,8 +2599,9 @@ mod tests {
             assert_eq!(report.target, options.target);
             assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), expected);
         }
+        fs::write(root.path().join("extra"), "").unwrap();
         let limits = MacroExpansionLimits {
-            max_input_file_bytes: 1,
+            max_input_files: 1,
             ..Default::default()
         };
         assert!(expand_machete_unit(root.path(), &options, &limits).is_err());
@@ -3210,7 +3200,7 @@ mod tests {
         fs::write(&cargo, "cargo artifact").unwrap();
         fs::write(&rustc, "rustc artifact").unwrap();
         let mut inputs = Vec::new();
-        fingerprint_copy(root.path(), root.path(), &mut inputs, &mut 0).unwrap();
+        fingerprint_copy(root.path(), root.path(), &mut inputs).unwrap();
         let profile = VerificationProfile {
             name: "captured".into(),
             ..Default::default()
@@ -3284,7 +3274,7 @@ mod tests {
         .unwrap();
         fs::write(root.path().join("src/lib.rs"), "pub fn item() {}\n").unwrap();
         let mut inputs = Vec::new();
-        fingerprint_copy(root.path(), root.path(), &mut inputs, &mut 0).unwrap();
+        fingerprint_copy(root.path(), root.path(), &mut inputs).unwrap();
         validate_capture_inputs(root.path(), &inputs).unwrap();
         // Build artifacts are deliberately outside the copied source inventory.
         fs::create_dir(root.path().join("target")).unwrap();
@@ -3293,9 +3283,10 @@ mod tests {
         fs::write(root.path().join("src/added.rs"), "pub fn added() {}\n").unwrap();
         assert!(validate_capture_inputs(root.path(), &inputs).is_err());
         let mut added = inputs.clone();
-        added.push(super::super::generated::InputFingerprint {
+        added.push(InputDigest {
             path: "missing.rs".into(),
-            bytes: Vec::new(),
+            len: 0,
+            sha256: String::new(),
         });
         assert!(validate_capture_inputs(root.path(), &added).is_err());
         fs::write(root.path().join("src/lib.rs"), "pub fn changed() {}\n").unwrap();
