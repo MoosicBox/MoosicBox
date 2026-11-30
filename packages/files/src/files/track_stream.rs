@@ -171,16 +171,27 @@ pub(crate) fn track_bytes(
     source: &TrackSource,
     format: AudioFormat,
 ) -> TrackBytes {
+    let filename = match source {
+        TrackSource::LocalFilePath { path, .. } => filename_from_path_str(path),
+        TrackSource::RemoteUrl { .. } => None,
+    };
+    pipeline_bytes(stream, handle, format, filename)
+}
+
+/// Wraps a pipeline's byte stream as [`TrackBytes`] of unknown size.
+pub(crate) fn pipeline_bytes(
+    stream: ByteStream,
+    handle: PipelineHandle,
+    format: AudioFormat,
+    filename: Option<String>,
+) -> TrackBytes {
     TrackBytes {
         id: moosicbox_stream_utils::new_byte_writer_id(),
         stream: StalledReadMonitor::new(body(stream.with_handle(handle)).boxed()),
         size: None,
         original_size: None,
         format,
-        filename: match source {
-            TrackSource::LocalFilePath { path, .. } => filename_from_path_str(path),
-            TrackSource::RemoteUrl { .. } => None,
-        },
+        filename,
     }
 }
 

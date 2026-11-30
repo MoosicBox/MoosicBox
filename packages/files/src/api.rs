@@ -37,8 +37,8 @@ use crate::files::{
     artist::{ArtistCoverError, get_artist_cover},
     track::{
         GetSilenceBytesError, GetTrackBytesError, TrackInfo, TrackInfoError, TrackSourceError,
-        audio_format_to_content_type, get_or_init_track_visualization, get_silence_bytes,
-        get_track_id_source, get_track_info, get_tracks_info, track_source_to_content_type,
+        get_or_init_track_visualization, get_silence_bytes, get_track_id_source, get_track_info,
+        get_tracks_info, track_source_to_content_type,
     },
 };
 
@@ -177,7 +177,7 @@ pub async fn track_visualization_endpoint(
 impl From<GetSilenceBytesError> for actix_web::Error {
     fn from(err: GetSilenceBytesError) -> Self {
         match err {
-            GetSilenceBytesError::AudioOutput(_) => ErrorInternalServerError(err),
+            GetSilenceBytesError::Pipeline(_) => ErrorInternalServerError(err),
             GetSilenceBytesError::InvalidSource | GetSilenceBytesError::DurationTooLarge => {
                 ErrorBadRequest(err)
             }
@@ -232,41 +232,17 @@ pub async fn get_silence_endpoint(query: web::Query<GetSilenceQuery>) -> Result<
     #[cfg(not(feature = "format-aac"))]
     let default = AudioFormat::Source;
     let format = query.format.unwrap_or(default);
-    let content_type = audio_format_to_content_type(&format).unwrap();
+    let content_type = crate::files::track_stream::output_format(format)
+        .ok_or_else(|| ErrorBadRequest(format!("Cannot encode silence as {format:?}")))?
+        .mime_type();
 
+    let bytes = get_silence_bytes(format, query.duration.unwrap_or(5))?;
     let mut response = HttpResponse::Ok();
     response.insert_header((actix_web::http::header::CONTENT_ENCODING, "identity"));
     response.insert_header((actix_web::http::header::CONTENT_TYPE, content_type));
-
-    let bytes = get_silence_bytes(format, query.duration.unwrap_or(5))?;
-
-    response.insert_header((
-        actix_web::http::header::CONTENT_DISPOSITION,
-        "inline".to_string(),
-    ));
-
-    log::debug!(
-        "Got silent bytes with size={:?} original_size={:?}",
-        bytes.size,
-        bytes.original_size
-    );
-
-    let stream = bytes.stream.filter_map(|x| async { x.ok() });
-
-    if let Some(original_size) = bytes.original_size {
-        let size = original_size;
-
-        response.insert_header((
-            actix_web::http::header::CONTENT_RANGE,
-            format!("bytes -{end}/{original_size}", end = original_size - 1),
-        ));
-
-        log::debug!("Returning stream body with size={size:?}");
-        Ok(response.body(actix_web::body::SizedStream::new(size, stream)))
-    } else {
-        log::debug!("No size was found for stream");
-        Ok(response.streaming(stream))
-    }
+    response.insert_header((actix_web::http::header::CONTENT_DISPOSITION, "inline"));
+    // An encode failure ends the body with its error (K19).
+    Ok(response.streaming(body_stream(bytes)))
 }
 
 fn range_not_satisfiable(

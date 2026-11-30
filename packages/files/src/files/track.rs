@@ -17,7 +17,6 @@ use moosicbox_audio_decoder::{
     decode_media_source_async_with_options,
     media_sources::remote_bytestream::RemoteByteStreamMediaSource,
 };
-use moosicbox_audio_output::{AudioOutputError, AudioSpec, AudioWrite};
 use moosicbox_music_api::{
     MusicApi, MusicApis, SourceToMusicApi as _,
     models::{TrackAudioQuality, TrackSource},
@@ -338,15 +337,15 @@ pub async fn get_track_bytes(
 /// Errors that can occur when generating silent audio bytes.
 #[derive(Debug, Error)]
 pub enum GetSilenceBytesError {
-    /// The requested silence cannot fit in an audio buffer on this platform.
+    /// The requested silence is too long to count in frames.
     #[error("Silence duration exceeds buffer capacity")]
     DurationTooLarge,
     /// Invalid or unsupported audio source
     #[error("Invalid source")]
     InvalidSource,
-    /// Audio output encoding error
+    /// The audio pipeline could not start the encode
     #[error(transparent)]
-    AudioOutput(#[from] AudioOutputError),
+    Pipeline(#[from] moosicbox_audio_pipeline::PipelineError),
 }
 
 /// Generates silent audio bytes for a specified duration.
@@ -368,121 +367,26 @@ pub fn get_silence_bytes(
     format: AudioFormat,
     duration: u64,
 ) -> Result<TrackBytes, GetSilenceBytesError> {
+    use moosicbox_audio_pipeline::{
+        PipelineBuilder,
+        models::{ChannelLayout, SampleFormat, StreamSpec},
+        nodes::{Signal, ToneSource, byte_stream},
+    };
+
     log::debug!("get_silence_bytes: format={format:?} duration={duration:?}");
-    let writer = ByteWriter::default();
-    let writer_id = writer.id;
-    #[allow(unused)]
-    let stream = writer.stream();
-
-    #[allow(unused)]
-    let spec = AudioSpec::new(
-        44_100,
-        symphonia::core::audio::layouts::CHANNEL_LAYOUT_STEREO,
-    );
-    #[allow(unused)]
-    let duration: u64 = u64::from(spec.rate()) * duration;
-
-    #[allow(unreachable_code)]
-    switchy_async::runtime::Handle::current().spawn_blocking_with_name(
-        "get_silence_bytes: encode",
-        move || {
-            #[allow(unused)]
-            let mut encoder: Box<dyn AudioWrite> = match format {
-                #[cfg(feature = "format-aac")]
-                AudioFormat::Aac => {
-                    #[cfg(feature = "encoder-aac")]
-                    {
-                        Box::new(
-                            moosicbox_audio_output::encoder::aac::AacEncoder::with_writer(writer)
-                                .open(spec.clone(), duration.into()),
-                        )
-                    }
-                    #[cfg(not(feature = "encoder-aac"))]
-                    panic!("No encoder-aac feature");
-                }
-                #[cfg(feature = "format-flac")]
-                AudioFormat::Flac => {
-                    #[cfg(feature = "encoder-flac")]
-                    {
-                        Box::new(
-                            moosicbox_audio_output::encoder::flac::FlacEncoder::with_writer(writer)
-                                .open(spec.clone(), duration.into()),
-                        )
-                    }
-                    #[cfg(not(feature = "encoder-flac"))]
-                    panic!("No encoder-aac feature");
-                }
-                #[cfg(feature = "format-mp3")]
-                AudioFormat::Mp3 => {
-                    #[cfg(feature = "encoder-mp3")]
-                    {
-                        Box::new(
-                            moosicbox_audio_output::encoder::mp3::Mp3Encoder::with_writer(writer)
-                                .open(spec.clone(), duration.into()),
-                        )
-                    }
-                    #[cfg(not(feature = "encoder-mp3"))]
-                    panic!("No encoder-mp3 feature");
-                }
-                #[cfg(feature = "format-opus")]
-                AudioFormat::Opus => {
-                    #[cfg(feature = "encoder-opus")]
-                    {
-                        Box::new(
-                            moosicbox_audio_output::encoder::opus::OpusEncoder::with_writer(writer)
-                                .open(spec.clone(), duration.into()),
-                        )
-                    }
-                    #[cfg(all(not(feature = "encoder-opus"), feature = "encoder-opus-native"))]
-                    {
-                        use moosicbox_audio_output::encoder::opus::{
-                            OpusEncodeBackend, OpusEncodeConfig, SelectedOpusEncoder,
-                        };
-                        Box::new(SelectedOpusEncoder::with_writer(
-                            writer,
-                            OpusEncodeConfig {
-                                backend: OpusEncodeBackend::Native,
-                                channels: u8::try_from(spec.channels().count())
-                                    .map_err(|_| GetSilenceBytesError::InvalidSource)?,
-                                ..OpusEncodeConfig::default()
-                            },
-                        )?)
-                    }
-                    #[cfg(not(any(feature = "encoder-opus", feature = "encoder-opus-native")))]
-                    panic!("No Opus encoder feature");
-                }
-                AudioFormat::Source => return Err::<(), _>(GetSilenceBytesError::InvalidSource),
-            };
-
-            #[cfg(any(
-                feature = "format-aac",
-                feature = "format-flac",
-                feature = "format-mp3",
-                feature = "format-opus"
-            ))]
-            {
-                let mut buffer = AudioBuffer::<f32>::new(
-                    spec,
-                    usize::try_from(duration)
-                        .map_err(|_| GetSilenceBytesError::DurationTooLarge)?,
-                );
-                buffer.render_silence(None);
-                encoder.write(buffer)?;
-                encoder.flush()?;
-
-                Ok(())
-            }
-        },
-    );
-
-    Ok(TrackBytes {
-        id: writer_id,
-        stream: StalledReadMonitor::new(stream.boxed()),
-        size: None,
-        original_size: None,
-        format,
-        filename: None,
-    })
+    let output =
+        super::track_stream::output_format(format).ok_or(GetSilenceBytesError::InvalidSource)?;
+    let spec = StreamSpec::new(44_100, ChannelLayout::Stereo, SampleFormat::S16);
+    let frames = duration
+        .checked_mul(u64::from(spec.sample_rate))
+        .ok_or(GetSilenceBytesError::DurationTooLarge)?;
+    let mut builder = PipelineBuilder::new(ToneSource::new(spec, Signal::Silence, frames)?);
+    builder.push_boxed(moosicbox_audio_encoder::pipeline::encoder(&output)?);
+    let (sink, stream) = byte_stream(super::track_stream::DEFAULT_BUFFER);
+    let handle = builder.start(sink)?;
+    Ok(super::track_stream::pipeline_bytes(
+        stream, handle, format, None,
+    ))
 }
 
 /// Retrieves audio bytes from a track source with optional format conversion.
