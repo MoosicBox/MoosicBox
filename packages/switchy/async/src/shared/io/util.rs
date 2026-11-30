@@ -273,7 +273,7 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for BufWriter<W> {
     }
 }
 
-/// Seeking writes out the buffered data first, then seeks `W` (as Tokio's `BufWriter`).
+/// Seeking writes out (and flushes) the buffered data first, then seeks `W`.
 impl<W: AsyncWrite + AsyncSeek + Unpin> AsyncSeek for BufWriter<W> {
     fn start_seek(self: Pin<&mut Self>, position: SeekFrom) -> io::Result<()> {
         let this = self.get_mut();
@@ -288,6 +288,9 @@ impl<W: AsyncWrite + AsyncSeek + Unpin> AsyncSeek for BufWriter<W> {
         let this = self.get_mut();
         if let Some(position) = this.seek {
             ready!(this.flush_buf(cx))?;
+            // And wait for `W` to finish those writes: a writer with operations in flight
+            // (Tokio's files) refuses to start a seek.
+            ready!(Pin::new(&mut this.inner).poll_flush(cx))?;
             this.seek = None;
             Pin::new(&mut this.inner).start_seek(position)?;
         }
