@@ -32,6 +32,28 @@ struct Inventory {
     macro_expansion: super::MacroExpansionLimits,
     observations: Vec<(PathBuf, DependencyKind, super::resolution::Observation)>,
     observation_targets: BTreeMap<usize, (String, Option<String>)>,
+    /// Read-only file snapshot shared with parallel package workers; `files`
+    /// then holds only what the worker read itself.
+    shared_files: Option<std::sync::Arc<BTreeMap<PathBuf, Option<Vec<u8>>>>>,
+}
+
+impl Inventory {
+    /// A recorded file, looking in this inventory before the shared snapshot.
+    fn file(&self, path: &Path) -> Option<&Option<Vec<u8>>> {
+        self.files
+            .get(path)
+            .or_else(|| self.shared_files.as_ref()?.get(path))
+    }
+
+    /// Every recorded file path, own and shared.
+    fn file_paths(&self) -> impl Iterator<Item = &PathBuf> {
+        let shared = self
+            .shared_files
+            .iter()
+            .flat_map(|shared| shared.keys())
+            .filter(|path| !self.files.contains_key(*path));
+        self.files.keys().chain(shared)
+    }
 }
 
 pub(super) fn optional(path: &Path) -> Result<Option<Vec<u8>>, BoxError> {
@@ -228,8 +250,7 @@ fn walk(directory: &Path, inventory: &mut Inventory) -> Result<(), BoxError> {
 }
 fn text<'a>(inventory: &'a Inventory, path: &Path) -> Result<&'a str, BoxError> {
     let bytes = inventory
-        .files
-        .get(path)
+        .file(path)
         .and_then(Option::as_deref)
         .ok_or_else(|| format!("file not inventoried: {}", path.display()))?;
     Ok(std::str::from_utf8(bytes)
@@ -499,6 +520,167 @@ struct PackageEvidence {
     dev: BTreeSet<String>,
     build: BTreeSet<String>,
     diagnostics: BTreeSet<String>,
+}
+
+/// One package's source analysis from a worker thread, merged in manifest order.
+struct PackageEvidenceRun {
+    evidence: PackageEvidence,
+    files: BTreeMap<PathBuf, Option<Vec<u8>>>,
+    diagnostics: BTreeSet<String>,
+    macro_coverage: BTreeSet<super::MacroExpansionCoverage>,
+    observations: Vec<(PathBuf, DependencyKind, super::resolution::Observation)>,
+    observation_targets: BTreeMap<usize, (String, Option<String>)>,
+}
+
+/// Per-package settings, computed exactly as the sequential analysis loop does.
+struct PackageEvidenceJob<'a> {
+    path: &'a PathBuf,
+    doc: &'a DocumentMut,
+    profile: Option<super::AnalysisProfile>,
+    macro_expansion: super::MacroExpansionLimits,
+}
+
+/// The package's effective analysis profile: the requested named profile with
+/// Cargo feature activation applied, keeping requested features.
+///
+/// # Errors
+/// * The requested profile is not configured.
+fn package_profile(
+    options: &MacheteOptions,
+    config: &MacheteConfig,
+    doc: &DocumentMut,
+) -> Result<Option<super::AnalysisProfile>, BoxError> {
+    let requested = options
+        .profile
+        .as_ref()
+        .map(|name| {
+            config
+                .profiles
+                .get(name)
+                .cloned()
+                .ok_or_else(|| format!("unknown machete analysis profile: {name}"))
+        })
+        .transpose()?;
+    let activated = requested
+        .as_ref()
+        .map(|profile| super::conditions::activate(profile, doc));
+    Ok(match activated {
+        Some((mut profile, _)) => {
+            if let Some(requested) = &requested {
+                profile.features.extend(requested.features.iter().cloned());
+                profile.features.sort();
+                profile.features.dedup();
+            }
+            Some(profile)
+        }
+        None => requested,
+    })
+}
+
+/// Analyze every selected package's sources in parallel.
+///
+/// Workers share a read-only snapshot of the file inventory and keep their own
+/// per-package state; the analysis loop merges each result in manifest order,
+/// so output is identical to sequential analysis. Packages whose settings fail
+/// here are left to the loop, which reports the same error at that package.
+fn parallel_package_evidence(
+    manifests: &BTreeMap<PathBuf, DocumentMut>,
+    root: &Path,
+    selection: (&Path, &Path),
+    options: &MacheteOptions,
+    audit_mode: bool,
+    inventory: &mut Inventory,
+) -> BTreeMap<PathBuf, Result<PackageEvidenceRun, String>> {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let (requested, root_path) = selection;
+    let mut jobs = Vec::new();
+    for (path, doc) in manifests {
+        let Some(package) = doc
+            .get("package")
+            .and_then(|package| package.get("name"))
+            .and_then(Item::as_str)
+        else {
+            continue;
+        };
+        let config = effective(&layers(path, inventory), options);
+        let selected_package = (|| -> Result<bool, BoxError> {
+            Ok(
+                (requested == root_path || !options.packages.is_empty() || path == requested)
+                    && selected(&config.packages, package)?
+                    && !matches(&config.exclude, package)?,
+            )
+        })();
+        if !matches!(selected_package, Ok(true)) && !audit_mode {
+            continue;
+        }
+        let Ok(profile) = package_profile(options, &config, doc) else {
+            continue;
+        };
+        jobs.push(PackageEvidenceJob {
+            path,
+            doc,
+            profile,
+            macro_expansion: config.macro_expansion.clone().unwrap_or_default(),
+        });
+    }
+    let shared = Arc::new(std::mem::take(&mut inventory.files));
+    let configs = &inventory.configs;
+    let explicit = &inventory.explicit;
+    let ignore_matchers = &inventory.ignore_matchers;
+    let (no_ignore, omitted_directories) = (inventory.no_ignore, inventory.omitted_directories);
+    let next = AtomicUsize::new(0);
+    let results = Mutex::new(BTreeMap::new());
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(jobs.len().max(1));
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                let mut worker = Inventory {
+                    configs: configs.clone(),
+                    explicit: explicit.clone(),
+                    ignore_matchers: ignore_matchers.clone(),
+                    no_ignore,
+                    omitted_directories,
+                    precision: options.precision,
+                    shared_files: Some(Arc::clone(&shared)),
+                    ..Inventory::default()
+                };
+                while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    worker.profile.clone_from(&job.profile);
+                    worker.macro_expansion = job.macro_expansion.clone();
+                    worker.source_kind = None;
+                    worker.files.clear();
+                    worker.diagnostics.clear();
+                    worker.macro_coverage.clear();
+                    worker.observations.clear();
+                    worker.observation_targets.clear();
+                    worker.source_evidence.clear();
+                    let result = package_evidence(job.path, job.doc, manifests, root, &mut worker)
+                        .map(|evidence| PackageEvidenceRun {
+                            evidence,
+                            files: std::mem::take(&mut worker.files),
+                            diagnostics: std::mem::take(&mut worker.diagnostics),
+                            macro_coverage: std::mem::take(&mut worker.macro_coverage),
+                            observations: std::mem::take(&mut worker.observations),
+                            observation_targets: std::mem::take(&mut worker.observation_targets),
+                        })
+                        .map_err(|error| error.to_string());
+                    results
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(job.path.clone(), result);
+                }
+            });
+        }
+    });
+    inventory.files = Arc::try_unwrap(shared).unwrap_or_else(|shared| (*shared).clone());
+    results
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 type ReferencePosition = (usize, usize, String);
 
@@ -967,7 +1149,7 @@ fn add_source(
         ));
         return Ok(());
     }
-    let bytes = if let Some(bytes) = inventory.files.get(&path) {
+    let bytes = if let Some(bytes) = inventory.file(&path) {
         bytes.clone()
     } else {
         let bytes = optional(&path)?;
@@ -1065,7 +1247,7 @@ fn source_graph(
             ));
             return Ok(None);
         }
-        let bytes = if let Some(bytes) = inventory.files.get(&candidate) {
+        let bytes = if let Some(bytes) = inventory.file(&candidate) {
             bytes.clone()
         } else {
             let bytes = optional(&candidate)?;
@@ -1093,8 +1275,7 @@ fn validate_orphan_sources(
 ) -> Result<(), BoxError> {
     let directory = manifest.parent().ok_or("manifest has no parent")?;
     let candidates = inventory
-        .files
-        .keys()
+        .file_paths()
         .filter(|file| {
             file.extension().is_some_and(|extension| extension == "rs")
                 && file.starts_with(directory)
@@ -1121,7 +1302,7 @@ fn validate_orphan_sources(
         {
             continue;
         }
-        if let Some(bytes) = inventory.files.get(&file).and_then(Option::as_ref) {
+        if let Some(bytes) = inventory.file(&file).and_then(Option::as_ref) {
             let text = std::str::from_utf8(bytes)
                 .map_err(|error| format!("invalid UTF-8 source {}: {error}", file.display()))?;
             if let Err(error) = syn::parse_file(text) {
@@ -1449,6 +1630,14 @@ fn capture(
     progress(super::MacheteProgress::Discovered {
         packages: manifests.len(),
     });
+    let mut parallel = parallel_package_evidence(
+        &manifests,
+        &root,
+        (&requested, &root_path),
+        options,
+        audit_mode,
+        &mut inventory,
+    );
     let mut dependencies = Vec::new();
     let mut structured = Vec::new();
     let mut audit = super::audit::AuditInput {
@@ -1537,7 +1726,19 @@ fn capture(
         inventory.observation_targets.clear();
         inventory.source_evidence.clear();
         let mut evidence = if package_selected || audit_mode {
-            package_evidence(path, doc, &manifests, &root, &mut inventory)?
+            if let Some(run) = parallel.remove(path) {
+                let run = run?;
+                inventory.observations = run.observations;
+                inventory.observation_targets = run.observation_targets;
+                inventory.diagnostics.extend(run.diagnostics);
+                inventory.macro_coverage.extend(run.macro_coverage);
+                for (file, bytes) in run.files {
+                    inventory.files.entry(file).or_insert(bytes);
+                }
+                run.evidence
+            } else {
+                package_evidence(path, doc, &manifests, &root, &mut inventory)?
+            }
         } else {
             PackageEvidence::default()
         };
@@ -2305,11 +2506,12 @@ fn package_sources(
         None => None,
     };
     let mut sources = BTreeMap::new();
-    for file in inventory
-        .files
-        .keys()
+    let files = inventory
+        .file_paths()
         .filter(|p| p.extension().is_some_and(|s| s == "rs") && p.starts_with(directory))
-    {
+        .cloned()
+        .collect::<Vec<_>>();
+    for file in &files {
         if manifests.keys().any(|other| {
             other != path
                 && other
