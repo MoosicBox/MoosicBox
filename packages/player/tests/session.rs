@@ -232,3 +232,66 @@ async fn seek_pause_resume_and_volume_act_on_the_playing_session() {
         session.close().await;
     }
 }
+
+/// The best normalized correlation of `a` against `b` shifted by up to `max_lag` samples.
+fn best_correlation(a: &[f32], b: &[f32], max_lag: usize) -> f64 {
+    let mut best = 0.0f64;
+    for lag in 0..max_lag {
+        let len = a.len().min(b.len().saturating_sub(lag));
+        if len < 1_000 {
+            break;
+        }
+        let (mut dot, mut na, mut nb) = (0.0f64, 0.0f64, 0.0f64);
+        for i in 0..len {
+            let (x, y) = (f64::from(a[i]), f64::from(b[i + lag]));
+            dot += x * y;
+            na += x * x;
+            nb += y * y;
+        }
+        if na > 0.0 && nb > 0.0 {
+            best = best.max(dot / (na.sqrt() * nb.sqrt()));
+        }
+    }
+    best
+}
+
+#[cfg(feature = "encoder-mp3")]
+#[test_log::test(switchy_async::test(real_fs, real_time))]
+async fn a_lossless_file_plays_at_a_compressed_quality_and_seeks() {
+    let mut rig = rig(vec![track(1, "sine_s16_44100_stereo.flac", 2.0)]).await;
+    rig.player
+        .playback
+        .write()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .quality = PlaybackQuality {
+        format: AudioFormat::Mp3,
+    };
+    rig.handler.play_playback(None, None).await.unwrap();
+    rig.wait_until("playback started", |rig| rig.state().1 > 0.2)
+        .await;
+    // Seekable although the audio is encoded and decoded again on the way.
+    rig.handler.seek(1.0, None).await.unwrap();
+    rig.wait_until("progress past the seek", |rig| rig.state().1 >= 1.0)
+        .await;
+    rig.wait_until("the track finished", |rig| !rig.playing())
+        .await;
+
+    // It is the source's audio, through MP3: it correlates with the decoded source.
+    let (capture, _) = rig.device();
+    let played: Vec<f32> = capture
+        .samples()
+        .into_iter()
+        .step_by(2)
+        .skip_while(|sample| *sample == 0.0)
+        // Before the seek (at 0.2 s or later): one continuous run of the source.
+        .take(6_000)
+        .collect();
+    let source = decoded("sine_s16_44100_stereo.flac");
+    let correlation = best_correlation(&played, &source, 4_000);
+    assert!(correlation > 0.9, "correlation {correlation}");
+    if let Some(session) = rig.player.current_session() {
+        session.close().await;
+    }
+}
