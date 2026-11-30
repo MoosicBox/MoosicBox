@@ -786,11 +786,11 @@ fn harness_free_integration_test_and_benchmark_are_captured_without_running() {
     }
 }
 
-/// The persistent isolation directory keeps its Cargo home and target directory
-/// across runs, resets per-run state, and still recompiles every workspace
-/// member, so compiler evidence is never reused.
+/// The persistent isolation directory reuses Cargo's builds across runs: an
+/// unchanged member stays fresh and its recorded compiler evidence is replayed,
+/// while an edited member recompiles and yields new evidence.
 #[test]
-fn persistent_cache_is_reused_while_members_always_recompile() {
+fn persistent_cache_replays_unchanged_members_and_recompiles_changed_ones() {
     let root = tempfile::tempdir().unwrap();
     write(
         root.path(),
@@ -809,7 +809,21 @@ fn persistent_cache_is_reused_while_members_always_recompile() {
         "[package]\nname='helper'\nversion='0.1.0'\nedition='2021'\n",
     );
     write(root.path(), "helper/src/lib.rs", "pub fn helper() {}\n");
-    let run = || {
+    // Whether Cargo itself reported app's artifacts as fresh (not recompiled).
+    let app_fresh = |capture: &serde_json::Value| {
+        capture["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|command| command["stdout"].as_str())
+            .flat_map(str::lines)
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|event| {
+                event["reason"] == "compiler-artifact" && event["target"]["name"] == "app"
+            })
+            .all(|event| event["fresh"] == true)
+    };
+    let run = |expected: &str, fresh: bool| {
         let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
             .env("CLIPPIER_MACHETE_CACHE", "persistent")
             .current_dir(root.path())
@@ -825,7 +839,7 @@ fn persistent_cache_is_reused_while_members_always_recompile() {
                 .unwrap()
                 .iter()
                 .any(|unit| unit["scope"]["package"] == "app"),
-            "members must recompile on every run: {json}"
+            "every run must yield evidence for app: {json}"
         );
         let helper = json["report"]["dependencies"]
             .as_array()
@@ -834,20 +848,40 @@ fn persistent_cache_is_reused_while_members_always_recompile() {
             .find(|dependency| dependency["dependency"] == "helper")
             .unwrap()
             .clone();
-        assert_eq!(helper["status"], "UNUSED", "{helper}");
+        assert_eq!(helper["status"], expected, "{helper}");
         assert!(
             helper["reason"].as_str().unwrap().contains("compiler"),
             "{helper}"
         );
+        assert_eq!(app_fresh(capture), fresh, "Cargo freshness of app");
         Path::new(capture["cache_directory"].as_str().unwrap()).to_owned()
     };
-    let cache = run();
+    let cache = run("UNUSED", false);
     assert!(cache.join("target").is_dir());
     fs::write(cache.join("target/persisted-marker"), "kept").unwrap();
     fs::write(cache.join("project/per-run-marker"), "reset").unwrap();
-    assert_eq!(run(), cache);
+    // Unchanged: app is fresh in Cargo's eyes and its evidence is replayed.
+    assert_eq!(run("UNUSED", true), cache);
     assert!(cache.join("target/persisted-marker").is_file());
     assert!(!cache.join("project/per-run-marker").exists());
+    assert!(
+        fs::read_dir(cache.join("records-v1"))
+            .unwrap()
+            .next()
+            .is_some()
+    );
+    // Edited: app recompiles and the new evidence wins over the stored record.
+    write(
+        root.path(),
+        "app/src/lib.rs",
+        "pub fn app() { helper::helper(); }\n",
+    );
+    run("USED", false);
+    write(root.path(), "app/src/lib.rs", "pub fn app() {}\n");
+    run("UNUSED", false);
+    // A removed store is rebuilt by recompiling instead of losing evidence.
+    fs::remove_dir_all(cache.join("records-v1")).unwrap();
+    run("UNUSED", false);
     // The checkout is untouched and the cache is outside it.
     assert!(!root.path().join("target").exists());
     assert!(!cache.starts_with(root.path()));

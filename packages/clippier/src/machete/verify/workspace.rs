@@ -356,18 +356,44 @@ pub fn capture_workspace_dependencies_with_progress(
         // Without built-ins, target-gated references stay undecided in reconciliation.
     }
     let wrapper_script = workspace_wrapper_script()?;
-    // A wrapper path unique to this run and profile changes Cargo's fingerprint
-    // for every workspace member, so members always recompile (fresh evidence)
-    // while dependency builds in a persistent target directory are reused.
-    let run_id = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_nanos();
+    // The wrapper path is part of Cargo's fingerprint for workspace members. It
+    // is stable per profile and script version, so unchanged members stay fresh
+    // in a persistent target directory and their recorded evidence is replayed;
+    // a new script version recompiles everything.
+    let script_id = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(wrapper_script.as_bytes())
+            .iter()
+            .take(8)
+            .fold(String::new(), |mut id, byte| {
+                use std::fmt::Write as _;
+                let _ = write!(id, "{byte:02x}");
+                id
+            })
+    };
+    let wrappers = (0..policy.profiles.len())
+        .map(|index| format!("capture-rustc-{script_id}-{index}"))
+        .collect::<BTreeSet<_>>();
+    for entry in fs::read_dir(isolation.path())? {
+        let name = entry?.file_name();
+        if let Some(name) = name.to_str()
+            && name.starts_with("capture-rustc-")
+            && !wrappers.contains(name)
+        {
+            fs::remove_file(isolation.path().join(name))?;
+        }
+    }
+    let store = isolation.path().join(super::RECORD_STORE);
+    let mut replay_keys = BTreeSet::new();
     for (profile_index, profile) in policy.profiles.iter().enumerate() {
         let wrapper = isolation
             .path()
-            .join(format!("capture-rustc-{run_id}-{profile_index}"));
-        fs::write(&wrapper, &wrapper_script)?;
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700))?;
+            .join(format!("capture-rustc-{script_id}-{profile_index}"));
+        // Rewriting an identical wrapper would change its timestamp; keep it.
+        if fs::read(&wrapper).ok().as_deref() != Some(wrapper_script.as_bytes()) {
+            fs::write(&wrapper, &wrapper_script)?;
+            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700))?;
+        }
         // A finite profile owns its actual package selection. All targets include
         // build scripts, integration tests and harness variants; never all-features.
         let mut profile = profile.clone();
@@ -465,14 +491,38 @@ pub fn capture_workspace_dependencies_with_progress(
         }
         let mut compiler_policy = policy.clone();
         compiler_policy.max_output_bytes = policy.max_metadata_bytes;
-        let command = execute_wrapped_observed(
-            &project,
-            isolation.path(),
-            &args,
-            &compiler_policy,
-            Some(&wrapper),
-            progress,
-        )?;
+        let members = required
+            .iter()
+            .map(|unit| unit.package_id.as_str())
+            .collect::<BTreeSet<_>>();
+        let mut attempt = wrapper.clone();
+        let command = loop {
+            let command = execute_wrapped_observed(
+                &project,
+                isolation.path(),
+                &args,
+                &compiler_policy,
+                Some(&attempt),
+                progress,
+            )?;
+            let (replayed, missing) =
+                replay_fresh_records(&command, &invocations, &store, &members)?;
+            replay_keys.extend(replayed);
+            if missing.is_empty() || attempt != wrapper {
+                break command;
+            }
+            // A fresh member without a stored record (e.g. the store was
+            // removed): recompile this profile's members once under a different
+            // wrapper path instead of losing their evidence.
+            for entry in fs::read_dir(&invocations)? {
+                fs::remove_file(entry?.path())?;
+            }
+            attempt = wrapper
+                .with_file_name(format!("capture-rustc-{script_id}-{profile_index}-refresh"));
+            fs::write(&attempt, &wrapper_script)?;
+            fs::set_permissions(&attempt, fs::Permissions::from_mode(0o700))?;
+        };
+        replay_keys.extend(record_keys(&invocations)?);
         report
             .blockers
             .extend(blockers::collect(&command, &profile.name, &required));
@@ -508,6 +558,7 @@ pub fn capture_workspace_dependencies_with_progress(
         );
         report.commands.push(command);
     }
+    prune_record_store(&store, &replay_keys)?;
     report.invocation_variants.clone_from(&report.units);
     for (label, directory) in [("checkout", &root), ("scratch workspace", &project)] {
         let validation = workspace_file_links(directory, &report.inputs).and_then(|links| {
@@ -670,6 +721,8 @@ for arg in "$@"; do
   esac
   previous=$arg
 done
+# The unit's Cargo output identity, used to replay evidence for fresh units.
+if [ -n "$crate_name" ]; then printf '%s' "$crate_name$extra" > "$record.key"; fi
 # Keep only the small structured exhaustiveness event in the capture. Cargo
 # still receives every diagnostic through the bounded supervised stderr pipe.
 @MKFIFO@ "$record.pipe"
@@ -697,6 +750,19 @@ if [ "$status" -eq 0 ] && [ -n "$output_dir" ] && [ -n "$crate_name" ]; then
 fi
 printf '%s\n' "$status" > "$record.status"
 @RM@ -f "$record.pipe"
+# Keep this unit's evidence before Cargo can record the unit as fresh, so a
+# later run that finds it fresh can replay exactly this record.
+if [ "$status" -eq 0 ] && [ -n "$crate_name" ] && [ -n "${CLIPPIER_RECORD_STORE-}" ]; then
+  stored="$CLIPPIER_RECORD_STORE/$crate_name$extra"
+  staging="$stored.staging.$$"
+  @RM@ -rf "$staging"
+  @MKDIR@ -p "$staging"
+  for part in args cwd stderr status dep-info key; do
+    if [ -f "$record.$part" ]; then @CP@ "$record.$part" "$staging/$part"; fi
+  done
+  @RM@ -rf "$stored"
+  @MV@ "$staging" "$stored"
+fi
 exit "$status"
 "#;
 
@@ -713,6 +779,9 @@ fn workspace_wrapper_script() -> Result<String, BoxError> {
         ("awk", "@AWK@"),
         ("head", "@HEAD@"),
         ("rm", "@RM@"),
+        ("mkdir", "@MKDIR@"),
+        ("cp", "@CP@"),
+        ("mv", "@MV@"),
     ] {
         let mut selected = None;
         for directory in std::env::split_paths(&path).filter(|directory| directory.is_absolute()) {
@@ -1664,6 +1733,107 @@ fn generated_workspace_inputs(
     Ok((generated, changed))
 }
 
+/// Record parts the wrapper keeps per unit, by file extension.
+const RECORD_PARTS: [&str; 6] = ["args", "cwd", "stderr", "status", "dep-info", "key"];
+
+fn valid_record_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+/// Unit keys of the records captured in `directory`.
+fn record_keys(directory: &Path) -> Result<BTreeSet<String>, BoxError> {
+    let mut keys = BTreeSet::new();
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|extension| extension == "key") {
+            let key = fs::read_to_string(&path)?;
+            if valid_record_key(&key) {
+                keys.insert(key);
+            }
+        }
+    }
+    Ok(keys)
+}
+
+/// Copy the stored evidence of every workspace unit Cargo reported fresh (not
+/// recompiled) into the capture directory, as if the wrapper had just run.
+///
+/// Only Cargo's own `fresh: true` artifact events select records; a unit is
+/// matched by its output identity (crate name plus `extra-filename`). Returns
+/// the replayed keys and the fresh member artifacts lacking a stored record.
+fn replay_fresh_records(
+    command: &VerificationCommandReport,
+    invocations: &Path,
+    store: &Path,
+    members: &BTreeSet<&str>,
+) -> Result<(BTreeSet<String>, BTreeSet<String>), BoxError> {
+    let current = record_keys(invocations)?;
+    let mut replayed = BTreeSet::new();
+    let mut missing = BTreeSet::new();
+    for line in command.stdout.lines() {
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if event["reason"] != "compiler-artifact"
+            || event["fresh"] != true
+            || !event["package_id"]
+                .as_str()
+                .is_some_and(|id| members.contains(id))
+        {
+            continue;
+        }
+        let candidates = event["filenames"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .filter_map(|file| Path::new(file).file_stem()?.to_str())
+            .flat_map(|stem| [Some(stem), stem.strip_prefix("lib")])
+            .flatten()
+            .filter(|key| valid_record_key(key))
+            .collect::<Vec<_>>();
+        if candidates.iter().any(|key| current.contains(*key)) {
+            continue;
+        }
+        let Some(key) = candidates
+            .iter()
+            .find(|key| store.join(key).join("args").is_file())
+        else {
+            missing.extend(candidates.first().map(|key| (*key).to_owned()));
+            continue;
+        };
+        if !replayed.insert((*key).to_owned()) {
+            continue;
+        }
+        for part in RECORD_PARTS {
+            let stored = store.join(key).join(part);
+            if stored.is_file() {
+                fs::copy(&stored, invocations.join(format!("replay-{key}.{part}")))?;
+            }
+        }
+    }
+    Ok((replayed, missing))
+}
+
+/// Remove stored records (and interrupted staging directories) for units not
+/// compiled or replayed in this run.
+fn prune_record_store(store: &Path, keep: &BTreeSet<String>) -> Result<(), BoxError> {
+    let Ok(entries) = fs::read_dir(store) else {
+        return Ok(());
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        if !name.to_str().is_some_and(|name| keep.contains(name)) {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// Replace (or add) the scratch-side digest of a file clippier itself rewrote.
 fn refresh_digest(
     project: &Path,
@@ -2160,6 +2330,21 @@ fn copy_cache(
     Ok(())
 }
 
+/// Copy a file keeping its modification time, so Cargo's mtime-based freshness
+/// in a persistent target directory sees unchanged sources as unchanged.
+fn copy_preserving_mtime(
+    source: &Path,
+    destination: &Path,
+    metadata: &fs::Metadata,
+) -> Result<(), BoxError> {
+    fs::copy(source, destination)?;
+    fs::File::options()
+        .write(true)
+        .open(destination)?
+        .set_modified(metadata.modified()?)?;
+    Ok(())
+}
+
 fn copy_workspace(
     source: &Path,
     destination: &Path,
@@ -2212,14 +2397,18 @@ fn copy_workspace(
                             format!("active Cargo configuration {}: {error}", config.display())
                         })?;
                     }
-                    fs::copy(config, output.join(config_name))?;
+                    copy_preserving_mtime(
+                        &config,
+                        &output.join(config_name),
+                        &fs::metadata(&config)?,
+                    )?;
                 }
             }
         } else if metadata.is_dir() {
             copy_workspace(&path, &output, root, exclusions)?;
         } else if metadata.is_file() {
             // Unrelated manifests may intentionally be invalid test fixtures.
-            fs::copy(&path, output)?;
+            copy_preserving_mtime(&path, &output, &metadata)?;
         } else {
             return Err("workspace copy rejects non-regular file".into());
         }

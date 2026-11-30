@@ -29,6 +29,10 @@ pub use workspace::{
     capture_workspace_dependencies_with_progress,
 };
 
+/// Directory, inside the isolation directory, of per-unit evidence records kept
+/// for replay when Cargo reports a workspace unit fresh.
+pub(super) const RECORD_STORE: &str = "records-v1";
+
 /// Declared Cargo operations; no shell or caller-supplied command-line fragments.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -2094,7 +2098,8 @@ fn execute_wrapped_observed(
     if let Some(wrapper) = wrapper {
         command
             .env("RUSTC_WORKSPACE_WRAPPER", wrapper)
-            .env("CLIPPIER_CAPTURE_DIR", isolation.join("invocations"));
+            .env("CLIPPIER_CAPTURE_DIR", isolation.join("invocations"))
+            .env("CLIPPIER_RECORD_STORE", isolation.join(RECORD_STORE));
     }
     let deadline = Instant::now()
         .checked_add(Duration::from_millis(options.timeout_ms))

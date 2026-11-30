@@ -1,12 +1,11 @@
 //! Isolation directory for workspace capture: temporary, or persistent across runs.
 //!
 //! A persistent directory keeps the isolated Cargo home and target directory at
-//! stable paths so Cargo's own freshness tracking can reuse dependency builds.
+//! stable paths so Cargo's own freshness tracking can reuse dependency builds
+//! and unchanged workspace members (whose recorded evidence is then replayed).
 //! It lives in the system temporary directory, keyed by checkout, because the
 //! scratch project must have no ancestor Cargo manifest or configuration.
-//! Workspace members still recompile on every run (the capture wrapper path is
-//! unique per run), so compiler evidence is never reused. An exclusive lock
-//! serializes concurrent runs sharing the directory.
+//! An exclusive lock serializes concurrent runs sharing the directory.
 use super::super::BoxError;
 use std::{
     fs,
@@ -111,16 +110,6 @@ impl Isolation {
             let entry = path.join(name);
             if entry.exists() {
                 fs::remove_dir_all(&entry)?;
-            }
-        }
-        for entry in fs::read_dir(&path)? {
-            let entry = entry?;
-            if entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.starts_with("capture-rustc-"))
-            {
-                fs::remove_file(entry.path())?;
             }
         }
         Ok(Self::Persistent { path, _lock: lock })
