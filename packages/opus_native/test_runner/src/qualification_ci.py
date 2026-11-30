@@ -435,7 +435,14 @@ def heavy_floor_case(name, case):
     return kind == "music" and channels == "2" and milliseconds == "10" and int(bitrate) <= 24000
 
 
+# Whole-matrix integration tests that compare every framing/cap/rounding cell
+# against pinned C exceed the default bound on hosted runners.
+HEAVY_LIVE_TESTS = frozenset({"framing_caps_floors_and_rounding_against_pinned_c"})
+
+
 def floor_timeout(name, case):
+    if name in HEAVY_LIVE_TESTS:
+        return HEAVY_FLOOR_CASE_TIMEOUT
     return HEAVY_FLOOR_CASE_TIMEOUT if case and heavy_floor_case(name, case) else FLOOR_CASE_TIMEOUT
 
 
