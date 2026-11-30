@@ -329,6 +329,46 @@ fn render_source_availability(out: &mut Document, report: &MacheteReport) -> Res
     Ok(())
 }
 
+/// A blocker attributed (explicitly or by location) to unavailable local source.
+#[cfg(feature = "machete-verify")]
+fn source_related(blocker: &clippier::machete::verify::CompilerBlocker) -> bool {
+    blocker.code == "SOURCE_UNAVAILABLE" || !blocker.possibly_related_sources.is_empty()
+}
+
+/// Packages whose units could not compile, and declarations owned by them.
+#[cfg(feature = "machete-verify")]
+fn blocked_packages(report: &MacheteReport) -> (BTreeSet<String>, usize) {
+    use clippier::machete::UnitCoverageState;
+    let Some(compiler) = &report.compiler else {
+        return (BTreeSet::new(), 0);
+    };
+    let packages = compiler
+        .unit_coverage
+        .iter()
+        .filter(|unit| {
+            matches!(
+                unit.state,
+                UnitCoverageState::BuildFailed
+                    | UnitCoverageState::DependencyBlocked
+                    | UnitCoverageState::SourceUnavailable
+            )
+        })
+        .map(|unit| unit.scope.package.clone())
+        .collect::<BTreeSet<_>>();
+    let declarations = report
+        .dependencies
+        .iter()
+        .filter(|dependency| {
+            packages.contains(&dependency.package)
+                && !matches!(
+                    dependency.status,
+                    DependencyStatus::Ignored | DependencyStatus::Skipped
+                )
+        })
+        .count();
+    (packages, declarations)
+}
+
 #[cfg(feature = "machete-verify")]
 fn render_blockers(out: &mut Document, report: &MacheteReport) -> Result<(), BoxError> {
     #[cfg(feature = "machete-verify")]
@@ -337,7 +377,7 @@ fn render_blockers(out: &mut Document, report: &MacheteReport) -> Result<(), Box
             .capture
             .blockers
             .iter()
-            .any(|blocker| blocker.code != "SOURCE_UNAVAILABLE");
+            .any(|blocker| !source_related(blocker));
         out.role(if has_errors {
             Role::Error
         } else {
@@ -350,7 +390,7 @@ fn render_blockers(out: &mut Document, report: &MacheteReport) -> Result<(), Box
                 if has_errors { "ERROR" } else { "WARNING" }
             )?;
             for blocker in compiler.capture.blockers.iter().take(5) {
-                out.role(if blocker.code == "SOURCE_UNAVAILABLE" {
+                out.role(if source_related(blocker) {
                     Role::Warning
                 } else {
                     Role::Error
@@ -365,6 +405,18 @@ fn render_blockers(out: &mut Document, report: &MacheteReport) -> Result<(), Box
                 if let Some(location) = &blocker.location {
                     writeln!(out, "    {location}")?;
                 }
+                if !blocker.possibly_related_sources.is_empty() {
+                    writeln!(
+                        out,
+                        "    Likely cause: unavailable local source {} inside this package (inferred from location; raw error below)",
+                        blocker
+                            .possibly_related_sources
+                            .iter()
+                            .map(|path| path.display().to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )?;
+                }
                 for line in blocker.message.lines().take(9) {
                     writeln!(out, "    {line}")?;
                 }
@@ -374,6 +426,33 @@ fn render_blockers(out: &mut Document, report: &MacheteReport) -> Result<(), Box
                     out,
                     "  {} additional blockers in the saved report.",
                     compiler.capture.blockers.len() - 5
+                )?;
+            }
+            let (packages, declarations) = blocked_packages(report);
+            if !packages.is_empty() {
+                out.role(Role::Context);
+                let blocked = compiler
+                    .unit_coverage
+                    .iter()
+                    .flat_map(|unit| unit.blocked_by.iter())
+                    .collect::<BTreeSet<_>>();
+                writeln!(
+                    out,
+                    "  Not compiled: {} ({} declarations keep source-only verdicts){}",
+                    packages.iter().cloned().collect::<Vec<_>>().join(", "),
+                    declarations,
+                    if blocked.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "; dependents blocked by {}",
+                            blocked
+                                .iter()
+                                .map(|name| name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    }
                 )?;
             }
         }
@@ -399,7 +478,7 @@ fn render_status(out: &mut Document, report: &MacheteReport) -> Result<(), BoxEr
                     .capture
                     .blockers
                     .iter()
-                    .any(|blocker| blocker.code != "SOURCE_UNAVAILABLE")
+                    .any(|blocker| !source_related(blocker))
             })
         }
         #[cfg(not(feature = "machete-verify"))]
@@ -420,6 +499,23 @@ fn render_status(out: &mut Document, report: &MacheteReport) -> Result<(), BoxEr
     } else {
         Role::Success
     });
+    let source_blocked = {
+        #[cfg(feature = "machete-verify")]
+        {
+            blocked_packages(report).0.len()
+        }
+        #[cfg(not(feature = "machete-verify"))]
+        {
+            0
+        }
+    };
+    let incomplete = if source_blocked > 0 {
+        format!(
+            "INCOMPLETE — {source_blocked} package(s) could not compile without unavailable local source; all other findings are compiler-checked"
+        )
+    } else {
+        "WARNING — findings with incomplete coverage".to_owned()
+    };
     writeln!(
         out,
         "Machete — {}",
@@ -430,7 +526,7 @@ fn render_status(out: &mut Document, report: &MacheteReport) -> Result<(), BoxEr
         } else if report.complete {
             "analysis complete"
         } else {
-            "WARNING — findings with incomplete coverage"
+            incomplete.as_str()
         }
     )?;
     Ok(())

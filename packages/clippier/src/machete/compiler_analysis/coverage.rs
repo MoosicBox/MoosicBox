@@ -1,6 +1,7 @@
 //! Explicit finite-unit coverage, separate from dependency-usage conclusions.
 use super::super::verify::{VerificationStatus, WorkspaceCompilerReport, WorkspaceRequiredUnit};
 use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Why a selected compilation requirement does or does not have accepted evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -14,6 +15,9 @@ pub enum UnitCoverageState {
     CaptureUnsupported,
     /// Cargo reported an error for this package in this configuration.
     BuildFailed,
+    /// A package this unit's package depends on (directly or transitively, per
+    /// the resolve graph) failed to build in this configuration.
+    DependencyBlocked,
     /// Relevant input provenance was invalidated.
     EvidenceInvalidated,
     /// Capture exceeded a configured resource limit.
@@ -36,6 +40,66 @@ pub struct UnitCoverage {
     pub blocker_indices: Vec<usize>,
     /// Indices into `capture.rejected_invocations` with an explicit affected scope.
     pub rejected_invocation_indices: Vec<usize>,
+    /// Failed packages this unit's package depends on, for `DependencyBlocked`.
+    pub blocked_by: BTreeSet<String>,
+}
+
+/// Failed packages reachable from `package_id` through resolved dependency edges.
+fn failed_dependencies(
+    capture: &WorkspaceCompilerReport,
+    profile: &str,
+    package_id: &str,
+) -> BTreeSet<String> {
+    // Build-script failures may name only the package; resolve it by name.
+    let failed = capture
+        .blockers
+        .iter()
+        .filter(|blocker| blocker.profile == profile)
+        .flat_map(|blocker| {
+            let name = blocker.package.clone().unwrap_or_default();
+            let ids = blocker.package_id.as_ref().map_or_else(
+                || {
+                    capture
+                        .required_units
+                        .iter()
+                        .filter(|unit| Some(&unit.package) == blocker.package.as_ref())
+                        .map(|unit| unit.package_id.clone())
+                        .collect::<Vec<_>>()
+                },
+                |id| vec![id.clone()],
+            );
+            ids.into_iter().map(move |id| (id, name.clone()))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut edges: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for declaration in capture.declarations.iter().filter(|d| d.profile == profile) {
+        for edge in &declaration.resolved_edges {
+            if let Some(target) = edge["pkg"].as_str() {
+                edges
+                    .entry(declaration.owner_package_id.as_str())
+                    .or_default()
+                    .insert(target);
+            }
+        }
+    }
+    let mut seen = BTreeSet::from([package_id]);
+    let mut pending = vec![package_id];
+    let mut blocked = BTreeSet::new();
+    while let Some(current) = pending.pop() {
+        for next in edges.get(current).into_iter().flatten() {
+            if seen.insert(next) {
+                if let Some(name) = failed.get(*next) {
+                    blocked.insert(if name.is_empty() {
+                        (*next).to_owned()
+                    } else {
+                        name.clone()
+                    });
+                }
+                pending.push(next);
+            }
+        }
+    }
+    blocked
 }
 
 pub(super) fn inventory(
@@ -65,9 +129,15 @@ pub(super) fn inventory(
                 .filter(|(_, rejected)| rejected.affected_scopes.contains(scope))
                 .map(|(index, _)| index)
                 .collect();
+            let captured = capture.units.iter().any(|unit| unit.scope == *scope);
+            let mut blocked_by = if captured {
+                BTreeSet::new()
+            } else {
+                failed_dependencies(capture, &scope.profile, &scope.package_id)
+            };
             let state = if !capture.inputs_valid {
                 UnitCoverageState::EvidenceInvalidated
-            } else if capture.units.iter().any(|unit| unit.scope == *scope) {
+            } else if captured {
                 UnitCoverageState::Captured
             } else if super::super::source_availability::match_missing_path(
                 sources,
@@ -81,6 +151,8 @@ pub(super) fn inventory(
                 UnitCoverageState::SourceUnavailable
             } else if !blocker_indices.is_empty() {
                 UnitCoverageState::BuildFailed
+            } else if !blocked_by.is_empty() {
+                UnitCoverageState::DependencyBlocked
             } else if !rejected_invocation_indices.is_empty() {
                 UnitCoverageState::CaptureUnsupported
             } else if capture
@@ -96,11 +168,15 @@ pub(super) fn inventory(
             } else {
                 UnitCoverageState::NotReached
             };
+            if state != UnitCoverageState::DependencyBlocked {
+                blocked_by.clear();
+            }
             UnitCoverage {
                 scope: scope.clone(),
                 state,
                 blocker_indices,
                 rejected_invocation_indices,
+                blocked_by,
             }
         })
         .collect()

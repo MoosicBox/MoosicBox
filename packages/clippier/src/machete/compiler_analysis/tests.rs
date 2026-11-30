@@ -346,3 +346,39 @@ fn compiler_unused_respects_cfg_gated_source_references() {
         activated.reason
     );
 }
+
+#[test]
+fn units_behind_a_failed_dependency_are_dependency_blocked() {
+    let (_root, report, mut capture) =
+        gated_fixture("pub fn f() {}\n", "", &[], None, &["src/lib.rs"]);
+    capture.units.clear();
+    capture.invocation_variants.clear();
+    capture
+        .blockers
+        .push(crate::machete::verify::CompilerBlocker {
+            code: "CARGO_ERROR",
+            profile: "default".into(),
+            package_id: Some("dep-id".into()),
+            package: Some("dep".into()),
+            target: None,
+            message: "build script failed".into(),
+            location: None,
+            unavailable_inputs: Vec::new(),
+            possibly_related_sources: Vec::new(),
+            affected_packages: BTreeSet::from(["dep".into()]),
+        });
+    let reconciled = reconcile(report.clone(), capture.clone());
+    let coverage = &reconciled.compiler.unwrap().unit_coverage[0];
+    assert_eq!(coverage.state, UnitCoverageState::DependencyBlocked);
+    assert_eq!(coverage.blocked_by, BTreeSet::from(["dep".to_owned()]));
+    // Build-script failures may name only the package; resolve it by name.
+    let mut dependency_unit = capture.required_units[0].clone();
+    dependency_unit.package_id = "dep-id".into();
+    dependency_unit.package = "dep".into();
+    dependency_unit.owner_manifest = "dep/Cargo.toml".into();
+    capture.required_units.push(dependency_unit);
+    capture.blockers[0].package_id = None;
+    let reconciled = reconcile(report, capture);
+    let coverage = &reconciled.compiler.unwrap().unit_coverage[0];
+    assert_eq!(coverage.state, UnitCoverageState::DependencyBlocked);
+}

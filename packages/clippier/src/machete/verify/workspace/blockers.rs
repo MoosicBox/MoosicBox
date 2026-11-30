@@ -25,9 +25,52 @@ pub struct CompilerBlocker {
     /// Direct unavailable input paths named by this failing command. Path matches
     /// do not imply dependency chains for other packages or targets.
     pub unavailable_inputs: Vec<super::super::super::source_availability::SourcePathMatch>,
+    /// Absent or empty local sources inside the failing package's directory when
+    /// the error names no input. Location alone is not proof: these are a likely
+    /// cause shown beside the unchanged raw error, never a reclassification.
+    pub possibly_related_sources: Vec<std::path::PathBuf>,
     /// Root package and dependency consumers potentially affected by this error.
     /// Actual uncovered units are listed separately; these are not extra errors.
     pub affected_packages: BTreeSet<String>,
+}
+
+/// Note unavailable sources located inside an unexplained failing package.
+///
+/// Applies only to blockers the explicit-input annotation could not attribute.
+/// A package rooted at the workspace root is skipped: every source is inside it.
+pub(super) fn relate_unavailable_sources(
+    blockers: &mut [CompilerBlocker],
+    required: &[WorkspaceRequiredUnit],
+    report: &SourceAvailabilityReport,
+) {
+    use super::super::super::source_availability::SourceContentState;
+    for blocker in blockers {
+        if blocker.code == "SOURCE_UNAVAILABLE" {
+            continue;
+        }
+        // Build-script failures may name only the package.
+        let directories = required
+            .iter()
+            .filter(|unit| match &blocker.package_id {
+                Some(package_id) => &unit.package_id == package_id,
+                None => blocker.package.as_ref() == Some(&unit.package),
+            })
+            .filter_map(|unit| unit.owner_manifest.parent())
+            .filter(|directory| !directory.as_os_str().is_empty())
+            .collect::<BTreeSet<_>>();
+        for entry in &report.entries {
+            if matches!(
+                entry.content,
+                SourceContentState::Absent | SourceContentState::Empty
+            ) && directories
+                .iter()
+                .any(|directory| entry.path.starts_with(directory))
+                && !blocker.possibly_related_sources.contains(&entry.path)
+            {
+                blocker.possibly_related_sources.push(entry.path.clone());
+            }
+        }
+    }
 }
 
 /// Attribute only explicit required-input failures to observed absent/empty sources.
@@ -196,6 +239,7 @@ pub(super) fn collect(
         result.push(CompilerBlocker {
             code: "COMPILER_ERROR",
             unavailable_inputs: Vec::new(),
+            possibly_related_sources: Vec::new(),
             profile: profile.into(),
             package_id: id.map(str::to_owned),
             affected_packages: package.iter().cloned().collect(),
@@ -224,6 +268,7 @@ pub(super) fn collect(
         result.push(CompilerBlocker {
             code: "CARGO_ERROR",
             unavailable_inputs: Vec::new(),
+            possibly_related_sources: Vec::new(),
             profile: profile.into(),
             package_id: None,
             affected_packages: package.iter().cloned().collect(),
@@ -239,12 +284,14 @@ pub(super) fn collect(
             profile: profile.into(), package_id: None, package: None, target: None,
             message: format!("Cargo {:?} (exit {:?}); no root error was captured. Inspect the retained build log.", command.status, command.exit_code),
             location: None, affected_packages: BTreeSet::new(), unavailable_inputs: Vec::new(),
+            possibly_related_sources: Vec::new(),
         });
     }
     if command.output_truncated {
         result.push(CompilerBlocker {
             code: "OUTPUT_LIMIT",
             unavailable_inputs: Vec::new(),
+            possibly_related_sources: Vec::new(),
             profile: profile.into(),
             package_id: None,
             package: None,
@@ -333,8 +380,61 @@ mod tests {
             message: message.into(),
             location: Some("unrelated/build.rs:1:1".into()),
             unavailable_inputs: Vec::new(),
+            possibly_related_sources: Vec::new(),
             affected_packages: BTreeSet::from(["fixture".into()]),
         }
+    }
+
+    #[test]
+    fn unexplained_failures_note_unavailable_sources_inside_their_package() {
+        let root = Path::new("/checkout");
+        let mut report = source_report(root, SourceContentState::Empty);
+        report.entries[0].path = "packages/native/vendor".into();
+        let unit = |package_id: &str, manifest: &str| WorkspaceRequiredUnit {
+            package_id: package_id.into(),
+            package: package_id.into(),
+            owner_manifest: manifest.into(),
+            source_path: "src/lib.rs".into(),
+            target_name: "lib".into(),
+            target_kinds: BTreeSet::from(["lib".into()]),
+            profile: "default".into(),
+            test: false,
+        };
+        let required = [
+            unit("fixture-id", "packages/native/Cargo.toml"),
+            unit("root-id", "Cargo.toml"),
+        ];
+        let mut blockers = vec![blocker("assertion failed: revision.status.success()")];
+        relate_unavailable_sources(&mut blockers, &required, &report);
+        assert_eq!(blockers[0].code, "CARGO_ERROR");
+        assert_eq!(
+            blockers[0].possibly_related_sources,
+            [std::path::PathBuf::from("packages/native/vendor")]
+        );
+        // Build-script failures may carry only the package name.
+        let mut named = blocker("assertion failed");
+        named.package_id = None;
+        named.package = Some("fixture-id".into());
+        let mut blockers = vec![named];
+        relate_unavailable_sources(&mut blockers, &required, &report);
+        assert_eq!(blockers[0].possibly_related_sources.len(), 1);
+        // A root-level package contains every path; location says nothing there.
+        let mut root_blocker = blocker("error");
+        root_blocker.package_id = Some("root-id".into());
+        let mut blockers = vec![root_blocker];
+        relate_unavailable_sources(&mut blockers, &required, &report);
+        assert_eq!(
+            blockers[0].possibly_related_sources,
+            Vec::<std::path::PathBuf>::new()
+        );
+        // Populated sources are not candidates.
+        report.entries[0].content = SourceContentState::Populated;
+        let mut blockers = vec![blocker("error")];
+        relate_unavailable_sources(&mut blockers, &required, &report);
+        assert_eq!(
+            blockers[0].possibly_related_sources,
+            Vec::<std::path::PathBuf>::new()
+        );
     }
 
     #[test]

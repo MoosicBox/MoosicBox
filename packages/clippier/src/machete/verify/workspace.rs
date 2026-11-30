@@ -483,6 +483,11 @@ pub fn capture_workspace_dependencies_with_progress(
         &report.copied_source_availability,
         &project,
     );
+    blockers::relate_unavailable_sources(
+        &mut report.blockers,
+        &report.required_units,
+        &report.source_availability,
+    );
     let final_sources = super::super::source_availability::discover(&root);
     if !super::super::source_availability::compare(&report.source_availability, &final_sources)
         .is_empty()
