@@ -210,6 +210,17 @@ impl SharedRuns {
         self.started.load(Ordering::Relaxed)
     }
 
+    /// The exact length of `source` in `format` if a completed run of it is cached.
+    #[must_use]
+    pub fn complete_len(&self, source: &TrackSource, format: AudioFormat) -> Option<u64> {
+        let key = super::track_pool::track_key(source, format);
+        self.runs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            .and_then(|entry| entry.run.progress().complete_len())
+    }
+
     /// The run for `source` in `format`: the existing one, or a new one started now.
     #[must_use]
     pub fn get_or_start(
@@ -424,6 +435,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "format-mp3")]
     #[test_log::test(switchy_async::test(real_fs, real_time))]
     async fn a_failed_run_is_forgotten_and_its_readers_see_the_error() {
         let runs = Arc::new(SharedRuns::new(DEFAULT_BUDGET));
@@ -435,13 +447,7 @@ mod tests {
                 moosicbox_music_models::ApiSource::library(),
             ),
         };
-        #[allow(unreachable_patterns)]
-        let format = match () {
-            #[cfg(feature = "format-mp3")]
-            () => AudioFormat::Mp3,
-            #[cfg(not(feature = "format-mp3"))]
-            () => return,
-        };
+        let format = AudioFormat::Mp3;
         let run = runs.get_or_start(&source, format);
         assert!(collect(run.read(0, None)).await.is_err());
         let progress = run.wait_for(0, Duration::from_secs(10)).await;

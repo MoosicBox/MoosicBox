@@ -11335,7 +11335,6 @@ dependencies = [
  "futures",
  "log 0.4.34",
  "moosicbox_assert",
- "moosicbox_audio_output",
  "moosicbox_files",
  "moosicbox_library",
  "moosicbox_menu_models",
@@ -11344,10 +11343,10 @@ dependencies = [
  "moosicbox_paging",
  "moosicbox_profiles",
  "moosicbox_scan",
- "moosicbox_stream_utils",
  "regex",
  "switchy_async",
  "switchy_database",
+ "switchy_fs",
  "test-log",
 ]
 

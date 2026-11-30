@@ -351,6 +351,11 @@ async fn a_transcode_without_a_fixed_layout_is_shared_and_exact_once_complete() 
     // The whole body was read, so the run is complete: exact lengths and ranges.
     let run = SharedRuns::global().get_or_start(&local(name), AudioFormat::Aac);
     assert_eq!(run.progress().complete_len(), Some(len));
+    // The size a transcode reports once its run is complete (K4: without encoding it).
+    assert_eq!(
+        SharedRuns::global().complete_len(&local(name), AudioFormat::Aac),
+        Some(len)
+    );
     for (header, start, end) in [
         ("bytes=100-199", 100, 200),
         ("bytes=-10", len - 10, len),

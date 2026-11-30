@@ -24,10 +24,7 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-use std::{
-    fs::File,
-    sync::{Arc, LazyLock},
-};
+use std::sync::{Arc, LazyLock};
 
 use async_trait::async_trait;
 use moosicbox_files::get_content_length;
@@ -653,19 +650,18 @@ impl MusicApi for LibraryMusicApi {
         }))
     }
 
-    /// Calculates or retrieves the size of a track in bytes at the specified quality.
+    /// The exact size of a track in bytes at the specified quality, if known.
+    ///
+    /// The source's own size is read (and cached) from the file or the remote server. A
+    /// transcode's size is known exactly only for a fixed byte layout or a completed shared
+    /// run; otherwise it is `None`, and nothing is encoded to measure it.
     ///
     /// # Errors
     ///
     /// * If database query fails
     /// * If track ID conversion fails
-    /// * If encoding operation fails (when calculating size for encoded formats)
+    /// * If the file's metadata cannot be read
     /// * If failed to get content length from remote URL
-    ///
-    /// # Panics
-    ///
-    /// * Will panic if the audio file cannot be opened or if metadata cannot be read when using
-    ///   `AudioFormat::Source`
     async fn track_size(
         &self,
         track: TrackOrId,
@@ -677,6 +673,24 @@ impl MusicApi for LibraryMusicApi {
             track.id()
         );
 
+        let passthrough =
+            quality.format == AudioFormat::Source || quality.format == source.format();
+        if !passthrough {
+            // A transcode's size is exact only when its byte layout is fixed or a completed
+            // run of it is cached; nothing is encoded just to measure it (K4). Sizes cached
+            // by the legacy encoders are not used: the bytes served now differ.
+            if let Some(len) = moosicbox_files::files::shared_run::SharedRuns::global()
+                .complete_len(source, quality.format)
+            {
+                return Ok(Some(len));
+            }
+            return Ok(
+                moosicbox_files::files::track_stream::range_profile(source, quality.format)
+                    .await
+                    .map(|profile| profile.len()),
+            );
+        }
+
         if let Some(size) = db::get_track_size(&self.db, track.id(), &quality)
             .await
             .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))?
@@ -685,43 +699,10 @@ impl MusicApi for LibraryMusicApi {
         }
 
         let bytes = match source {
-            TrackSource::LocalFilePath { path, .. } => match &quality.format {
-                #[cfg(feature = "encoder-aac")]
-                AudioFormat::Aac => {
-                    let writer = moosicbox_stream_utils::ByteWriter::default();
-                    moosicbox_audio_output::encoder::aac::encode_aac_spawn(path, writer.clone())
-                        .await
-                        .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))?;
-                    writer.bytes_written()
-                }
-                #[cfg(feature = "encoder-flac")]
-                AudioFormat::Flac => {
-                    return Err(moosicbox_music_api::Error::Other(Box::new(
-                        moosicbox_library::TrackSizeError::UnsupportedFormat(quality.format),
-                    )));
-                }
-                #[cfg(feature = "encoder-mp3")]
-                AudioFormat::Mp3 => {
-                    let writer = moosicbox_stream_utils::ByteWriter::default();
-                    moosicbox_audio_output::encoder::mp3::encode_mp3_spawn(path, writer.clone())
-                        .await
-                        .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))?;
-                    writer.bytes_written()
-                }
-                #[cfg(feature = "encoder-opus")]
-                AudioFormat::Opus => {
-                    let writer = moosicbox_stream_utils::ByteWriter::default();
-                    moosicbox_audio_output::encoder::opus::encode_opus_spawn(path, writer.clone())
-                        .await
-                        .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))?;
-                    writer.bytes_written()
-                }
-                AudioFormat::Source => File::open(path).unwrap().metadata().unwrap().len(),
-                #[allow(unreachable_patterns)]
-                _ => {
-                    moosicbox_assert::die_or_panic!("Invalid library state");
-                }
-            },
+            TrackSource::LocalFilePath { path, .. } => switchy_fs::unsync::metadata(path)
+                .await
+                .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))?
+                .len(),
             TrackSource::RemoteUrl { url, .. } => {
                 if let Some(bytes) = get_content_length(url, None, None)
                     .await
