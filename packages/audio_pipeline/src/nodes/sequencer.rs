@@ -81,6 +81,8 @@ impl Drop for PcmFeedSink {
 pub struct TrackFeed {
     handle: Option<PipelineHandle>,
     queue: StdArc<BoundedQueue>,
+    /// Added to every block's position (a stream that starts mid-track at 0).
+    offset: Duration,
 }
 
 impl TrackFeed {
@@ -103,7 +105,16 @@ impl TrackFeed {
         Ok(Self {
             handle: Some(handle),
             queue,
+            offset: Duration::ZERO,
         })
+    }
+
+    /// Shifts every block's position by `offset`: for a stream that starts mid-track (a
+    /// server time seek) with positions from 0.
+    #[must_use]
+    pub const fn with_offset(mut self, offset: Duration) -> Self {
+        self.offset = offset;
+        self
     }
 
     /// A feed of `items` already decoded (tests, generated audio).
@@ -121,6 +132,7 @@ impl TrackFeed {
         Self {
             handle: None,
             queue,
+            offset: Duration::ZERO,
         }
     }
 
@@ -317,6 +329,11 @@ impl Source for Sequencer {
                 }
                 Some(Item::Data(Data::Pcm(mut block))) => {
                     block.set_track(tag);
+                    if !current.feed.offset.is_zero() {
+                        let pts = block.pts();
+                        let shift = MediaPos::from_duration(current.feed.offset, pts.rate());
+                        block.set_pts(pts.advance(shift.frames()));
+                    }
                     self.feed_frames += block.frames() as u64;
                     out.emit(Data::Pcm(block))?;
                     return Ok(Pull::More);
