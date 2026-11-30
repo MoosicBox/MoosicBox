@@ -144,8 +144,9 @@ jobs:
                   ninja --version
             - name: Explicit locked dependency provisioning (network only here)
               run: cargo fetch --locked
-            - name: Provision core player test decoder
-              if: matrix.shard == 'core'
+            # The core player tests and the floor shards' resampling both need ffmpeg.
+            - name: Provision core player and floor resampling decoder
+              if: matrix.shard == 'core' || startsWith(matrix.shard, 'floor-')
               shell: bash
               run: *provision-player-decoder
             - name: Explicit fixed-point oracle, frozen expectations and strict media qualification
@@ -214,6 +215,10 @@ jobs:
                   ninja --version
             - name: Explicit locked dependency provisioning (network only here)
               run: cargo fetch --locked
+            - name: Provision floor resampling decoder
+              if: startsWith(matrix.shard, 'floor-')
+              shell: bash
+              run: *provision-player-decoder
             - name: Explicit fixed-point oracle, frozen expectations and strict media qualification
               env:
                   MUSIC_WAV_URL: ${{ inputs.music_wav_url || vars.OPUS_REVIEWED_MUSIC_WAV_URL || format('https://raw.githubusercontent.com/{0}/{1}/packages/opus_native/test_runner/fixtures/music-carefree-30s.wav', github.repository, github.sha) }}
@@ -280,6 +285,10 @@ jobs:
                   ninja --version
             - name: Explicit locked dependency provisioning (network only here)
               run: cargo fetch --locked
+            - name: Provision floor resampling decoder
+              if: startsWith(matrix.shard, 'floor-')
+              shell: bash
+              run: *provision-player-decoder
             - name: Explicit fixed-point oracle, frozen expectations and strict media qualification
               env:
                   MUSIC_WAV_URL: ${{ inputs.music_wav_url || vars.OPUS_REVIEWED_MUSIC_WAV_URL || format('https://raw.githubusercontent.com/{0}/{1}/packages/opus_native/test_runner/fixtures/music-carefree-30s.wav', github.repository, github.sha) }}
