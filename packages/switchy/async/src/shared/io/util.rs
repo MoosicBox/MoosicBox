@@ -3,13 +3,13 @@
 use std::{
     collections::VecDeque,
     fmt,
-    io::{self, IoSlice},
+    io::{self, IoSlice, SeekFrom},
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     task::{Context, Poll, Waker, ready},
 };
 
-use super::{AsyncBufRead, AsyncRead, AsyncWrite, ReadBuf};
+use super::{AsyncBufRead, AsyncRead, AsyncSeek, AsyncWrite, ReadBuf};
 
 const DEFAULT_BUF_SIZE: usize = 8 * 1024;
 
@@ -145,12 +145,40 @@ impl<R: AsyncWrite + Unpin> AsyncWrite for BufReader<R> {
     }
 }
 
+/// Seeking discards the buffer; a seek from the current position counts from the position
+/// of the data read so far, not of what was buffered ahead (as Tokio's `BufReader`).
+impl<R: AsyncRead + AsyncSeek + Unpin> AsyncSeek for BufReader<R> {
+    fn start_seek(self: Pin<&mut Self>, position: SeekFrom) -> io::Result<()> {
+        let this = self.get_mut();
+        let position = match position {
+            SeekFrom::Current(offset) => {
+                let ahead = i64::try_from(this.cap - this.pos)
+                    .map_err(|_| io::Error::other("buffer larger than a seek offset"))?;
+                SeekFrom::Current(offset.checked_sub(ahead).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "seek offset overflows")
+                })?)
+            }
+            other => other,
+        };
+        Pin::new(&mut this.inner).start_seek(position)?;
+        this.pos = 0;
+        this.cap = 0;
+        Ok(())
+    }
+
+    fn poll_complete(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
+        Pin::new(&mut self.get_mut().inner).poll_complete(cx)
+    }
+}
+
 /// Buffers the writes of `W`; data reaches `W` on flush, shutdown or when the buffer fills.
 pub struct BufWriter<W> {
     inner: W,
     buf: Vec<u8>,
     written: usize,
     capacity: usize,
+    /// A seek started but not passed on yet (the buffer is flushed first).
+    seek: Option<SeekFrom>,
 }
 
 impl<W> BufWriter<W> {
@@ -166,6 +194,7 @@ impl<W> BufWriter<W> {
             buf: Vec::with_capacity(capacity),
             written: 0,
             capacity,
+            seek: None,
         }
     }
 
@@ -241,6 +270,28 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for BufWriter<W> {
         let this = self.get_mut();
         ready!(this.flush_buf(cx))?;
         Pin::new(&mut this.inner).poll_shutdown(cx)
+    }
+}
+
+/// Seeking writes out the buffered data first, then seeks `W` (as Tokio's `BufWriter`).
+impl<W: AsyncWrite + AsyncSeek + Unpin> AsyncSeek for BufWriter<W> {
+    fn start_seek(self: Pin<&mut Self>, position: SeekFrom) -> io::Result<()> {
+        let this = self.get_mut();
+        if this.seek.is_some() {
+            return Err(io::Error::other("a seek is already in progress"));
+        }
+        this.seek = Some(position);
+        Ok(())
+    }
+
+    fn poll_complete(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
+        let this = self.get_mut();
+        if let Some(position) = this.seek {
+            ready!(this.flush_buf(cx))?;
+            this.seek = None;
+            Pin::new(&mut this.inner).start_seek(position)?;
+        }
+        Pin::new(&mut this.inner).poll_complete(cx)
     }
 }
 
@@ -666,6 +717,37 @@ mod tests {
                 return value;
             }
         }
+    }
+
+    #[test]
+    fn buf_writer_seeks_after_writing_out_its_buffer() {
+        use crate::io::AsyncSeekExt as _;
+        let mut writer = BufWriter::new(std::io::Cursor::new(vec![0_u8; 8]));
+        block_on(async {
+            writer.write_all(b"ab").await.unwrap();
+            assert_eq!(writer.seek(SeekFrom::Start(5)).await.unwrap(), 5);
+            writer.write_all(b"cd").await.unwrap();
+            writer.flush().await.unwrap();
+        });
+        assert_eq!(writer.into_inner().into_inner(), b"ab\0\0\0cd\0");
+    }
+
+    #[test]
+    fn buf_reader_seeks_from_what_was_read_not_what_was_buffered() {
+        use crate::io::AsyncSeekExt as _;
+        let mut reader = BufReader::new(std::io::Cursor::new(b"0123456789".to_vec()));
+        block_on(async {
+            let mut two = [0; 2];
+            reader.read_exact(&mut two).await.unwrap();
+            assert_eq!(&two, b"01");
+            // The whole input is buffered; the position is still 2.
+            assert_eq!(reader.seek(SeekFrom::Current(3)).await.unwrap(), 5);
+            reader.read_exact(&mut two).await.unwrap();
+            assert_eq!(&two, b"56");
+            assert_eq!(reader.seek(SeekFrom::Start(1)).await.unwrap(), 1);
+            reader.read_exact(&mut two).await.unwrap();
+            assert_eq!(&two, b"12");
+        });
     }
 
     #[test]
