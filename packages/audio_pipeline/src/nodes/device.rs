@@ -141,7 +141,9 @@ impl Sink for RtRingSink {
             }
             Item::Event(StreamEvent::EndOfStream) => {
                 self.clock.set_draining(true);
-                self.drain()
+                self.drain()?;
+                self.clock.set_ended();
+                Ok(())
             }
             _ => Ok(()),
         }

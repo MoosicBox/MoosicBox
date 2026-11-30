@@ -884,30 +884,45 @@ fn monitor_clock(shared: &Shared) {
     let mut track = None;
     let mut played = None;
     let mut underruns = 0;
+    let mut ended = false;
     loop {
         let done = shared.exited.get().is_some();
         let stats = clock.stats();
-        if stats.track != track {
-            if let Some(ended) = track {
+        // In order: a new track starting (ending the one before), the position played,
+        // then the end of the stream.
+        if !stats.ended
+            && let Some(current) = stats.track
+            && track != Some(current)
+        {
+            if let Some(previous) = track {
                 shared
                     .bus
-                    .publish(PipelineEvent::TrackEnded { track: ended });
+                    .publish(PipelineEvent::TrackEnded { track: previous });
             }
-            if let Some(started) = stats.track {
-                shared
-                    .bus
-                    .publish(PipelineEvent::TrackStarted { track: started });
-            }
-            track = stats.track;
+            shared
+                .bus
+                .publish(PipelineEvent::TrackStarted { track: current });
+            track = Some(current);
         }
         if stats.played != played {
-            if let (Some(track), Some(position)) = (stats.track, stats.played) {
-                shared
-                    .bus
-                    .publish(PipelineEvent::Progress { track, position });
+            if let (Some(current), Some(position)) = (track, stats.played) {
+                shared.bus.publish(PipelineEvent::Progress {
+                    track: current,
+                    position,
+                });
             }
             played = stats.played;
         }
+        if stats.ended && !ended {
+            // Played to the end of the stream (a lingering session stays alive): the last
+            // track ended, and the next play of any track starts afresh.
+            if let Some(last) = track.take() {
+                shared
+                    .bus
+                    .publish(PipelineEvent::TrackEnded { track: last });
+            }
+        }
+        ended = stats.ended;
         if stats.underruns > underruns {
             underruns = stats.underruns;
             shared.bus.publish(PipelineEvent::Underrun {

@@ -95,6 +95,8 @@ pub struct SinkClockStats {
     pub underruns: u64,
     /// Frames between the sink's write position and what is audible.
     pub latency_frames: u64,
+    /// The device played everything up to the end of the stream.
+    pub ended: bool,
 }
 
 /// A pipeline's lifecycle state.

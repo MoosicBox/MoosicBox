@@ -138,6 +138,7 @@ mod serde_tests {
                 played: Some(MediaPos::new(10, NonZeroU32::new(44_100).unwrap())),
                 underruns: 0,
                 latency_frames: 512,
+                ended: false,
             }),
         };
         snapshot.nodes.insert(

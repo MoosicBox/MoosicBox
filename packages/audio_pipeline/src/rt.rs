@@ -59,6 +59,7 @@ struct ClockInner {
     flush_epoch: AtomicU64,
     closed: AtomicBool,
     draining: AtomicBool,
+    ended: AtomicBool,
     // Published by the device, behind a seqlock (single writer: the callback).
     seq: AtomicU64,
     epoch: AtomicU64,
@@ -139,6 +140,14 @@ impl SinkClock {
     /// Marks the end of the stream: running dry is then the end, not an underrun.
     pub fn set_draining(&self, draining: bool) {
         self.inner.draining.store(draining, Ordering::Release);
+        if !draining {
+            self.inner.ended.store(false, Ordering::Release);
+        }
+    }
+
+    /// Marks that the device played everything up to the end of the stream.
+    pub fn set_ended(&self) {
+        self.inner.ended.store(true, Ordering::Release);
     }
 
     fn is_draining(&self) -> bool {
@@ -171,6 +180,7 @@ impl SinkClock {
                 played,
                 underruns: inner.underruns.load(Ordering::Relaxed),
                 latency_frames: latency,
+                ended: inner.ended.load(Ordering::Acquire),
             };
         }
     }

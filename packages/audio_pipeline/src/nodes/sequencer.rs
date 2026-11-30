@@ -1,0 +1,410 @@
+//! Track sequencing for playback sessions (spec/audio-pipeline Phase 9, architecture §9.2).
+//!
+//! A [`Sequencer`] is the source of a long-lived playback pipeline: it plays a queue of
+//! tracks back to back, gaplessly. Each track runs as its own small pipeline (a local file,
+//! HTTP ranges, or an in-process transcode for quality playback) ending in a
+//! [`PcmFeedSink`]; the sequencer pulls its decoded audio, tags every block with the
+//! track, and announces a new [`StreamEvent::Format`] when a track's format differs from
+//! the last (the pipeline re-converts for the device). The next track is opened as soon as
+//! the current one starts, so its first block is ready the moment the current one ends:
+//! no silence is inserted at the boundary.
+//!
+//! The queue is controlled through a [`SequencerHandle`]. Playing something else, or
+//! seeking, is a pipeline seek: the pipeline flushes every queue and the device, and the
+//! sequencer reopens the (new) head of the queue at the target time. Reopening is how
+//! every seek works, which keeps it uniform across local files, remote tracks (a server
+//! time seek), and transcodes that cannot be byte-seeked.
+
+use std::{collections::VecDeque, num::NonZeroU32, sync::Arc as StdArc, time::Duration};
+
+use moosicbox_audio_pipeline_models::{
+    CostUnit, Epoch, Format, MediaPos, NodeDescriptor, PortKind, QueueId, StreamSpec, TrackTag,
+};
+use switchy_thread::sync::{Arc, Mutex, PoisonError};
+
+use crate::{
+    Data, Emitter, ErrorKind, FormatInfo, Item, Negotiated, PipelineBuilder, PipelineError,
+    PipelineHandle, Pull, Result, SeekTarget, Sink, Source, SourceCaps, StreamEvent, TrackInfo,
+    node::pcm_spec,
+    queue::BoundedQueue,
+    segment::{sink_descriptor, source_descriptor},
+};
+
+/// The end of a track's pipeline: queues its decoded audio (and format changes) for the
+/// sequencer, costed in frames.
+pub struct PcmFeedSink {
+    queue: StdArc<BoundedQueue>,
+    ended: bool,
+}
+
+impl Sink for PcmFeedSink {
+    fn descriptor(&self) -> NodeDescriptor {
+        sink_descriptor("pcm_feed_sink", PortKind::Pcm)
+    }
+
+    fn negotiate(&mut self, input: &FormatInfo) -> Result<Negotiated> {
+        pcm_spec(input)?;
+        self.queue.push_blocking(
+            Epoch::INITIAL,
+            Item::Event(StreamEvent::Format(input.clone())),
+        )?;
+        Ok(Negotiated::accept(input))
+    }
+
+    fn consume(&mut self, item: Item) -> Result<()> {
+        match item {
+            Item::Data(Data::Pcm(_)) => self.queue.push_blocking(Epoch::INITIAL, item),
+            Item::Event(StreamEvent::EndOfStream) => {
+                self.ended = true;
+                self.queue
+                    .push_blocking(Epoch::INITIAL, Item::Event(StreamEvent::EndOfStream))?;
+                self.queue.close();
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Drop for PcmFeedSink {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.queue.fail(PipelineError::new(
+                ErrorKind::Cancelled,
+                "the track's pipeline stopped before the end of the track",
+            ));
+        }
+    }
+}
+
+/// A running track: its pipeline and the queue of its decoded audio.
+pub struct TrackFeed {
+    handle: Option<PipelineHandle>,
+    queue: StdArc<BoundedQueue>,
+}
+
+impl TrackFeed {
+    /// Starts `builder` (a decode pipeline producing PCM), buffering up to `frames` frames
+    /// of its output.
+    ///
+    /// # Errors
+    ///
+    /// * If the pipeline cannot start
+    pub fn start(builder: PipelineBuilder, frames: u64) -> Result<Self> {
+        let queue = StdArc::new(BoundedQueue::new(
+            QueueId(u32::MAX - 1),
+            CostUnit::Frames,
+            frames.max(1),
+        ));
+        let handle = builder.start(PcmFeedSink {
+            queue: StdArc::clone(&queue),
+            ended: false,
+        })?;
+        Ok(Self {
+            handle: Some(handle),
+            queue,
+        })
+    }
+
+    /// A feed of `items` already decoded (tests, generated audio).
+    #[must_use]
+    pub fn from_items(items: Vec<Item>) -> Self {
+        let queue = StdArc::new(BoundedQueue::new(
+            QueueId(u32::MAX - 1),
+            CostUnit::Frames,
+            u64::MAX,
+        ));
+        for item in items {
+            let _ = queue.push_now(Epoch::INITIAL, item);
+        }
+        queue.close();
+        Self {
+            handle: None,
+            queue,
+        }
+    }
+
+    fn next(&self) -> Result<Option<Item>> {
+        Ok(self.queue.pop_blocking()?.map(|(_, item)| item))
+    }
+}
+
+impl Drop for TrackFeed {
+    fn drop(&mut self) {
+        // Stops the track's pipeline (a blocked sink wakes on the closed queue).
+        self.queue.close();
+        if let Some(handle) = self.handle.take() {
+            handle.blocking().stop();
+        }
+    }
+}
+
+/// Opens a track from a position: the track's decode pipeline, started there.
+pub type TrackOpener = StdArc<dyn Fn(Duration) -> Result<TrackFeed> + Send + Sync>;
+
+/// A track in a sequencer's queue.
+#[derive(Clone)]
+pub struct SequencedTrack {
+    /// The tag every block of the track carries (and the device reports).
+    pub tag: TrackTag,
+    /// Where the track starts playing.
+    pub start: Duration,
+    /// How to open it.
+    pub open: TrackOpener,
+}
+
+impl std::fmt::Debug for SequencedTrack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SequencedTrack")
+            .field("tag", &self.tag)
+            .field("start", &self.start)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Default)]
+struct Control {
+    queue: VecDeque<SequencedTrack>,
+    /// The queue was replaced: the next seek plays its head instead of seeking the
+    /// current track.
+    replaced: bool,
+}
+
+/// Controls a [`Sequencer`]'s queue from outside the pipeline.
+#[derive(Clone, Default)]
+pub struct SequencerHandle {
+    control: Arc<Mutex<Control>>,
+}
+
+impl SequencerHandle {
+    /// Replaces everything queued (including the track playing) with `tracks`. The change
+    /// is heard at the next pipeline seek (which a session issues right after).
+    pub fn replace(&self, tracks: impl IntoIterator<Item = SequencedTrack>) {
+        let mut control = self.lock();
+        control.queue = tracks.into_iter().collect();
+        control.replaced = true;
+    }
+
+    /// Queues `tracks` after the ones already queued (heard without a seek).
+    pub fn append(&self, tracks: impl IntoIterator<Item = SequencedTrack>) {
+        self.lock().queue.extend(tracks);
+    }
+
+    /// Tags of the tracks queued after the one playing, in order.
+    #[must_use]
+    pub fn queued(&self) -> Vec<TrackTag> {
+        self.lock().queue.iter().map(|track| track.tag).collect()
+    }
+
+    fn lock(&self) -> switchy_thread::sync::MutexGuard<'_, Control> {
+        self.control.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+struct Active {
+    track: SequencedTrack,
+    feed: TrackFeed,
+    /// The format the track's audio is in, once announced by its feed.
+    format: Option<FormatInfo>,
+}
+
+/// Plays a queue of tracks back to back; see the module docs.
+pub struct Sequencer {
+    handle: SequencerHandle,
+    /// The format announced downstream, initially the device's.
+    announced: FormatInfo,
+    current: Option<Active>,
+    next: Option<Active>,
+    feed_frames: u64,
+}
+
+impl Sequencer {
+    /// A sequencer announcing `idle` (normally the device's format) until it has a track,
+    /// and its handle.
+    #[must_use]
+    pub fn new(idle: StreamSpec) -> (Self, SequencerHandle) {
+        let handle = SequencerHandle::default();
+        (
+            Self {
+                handle: handle.clone(),
+                announced: FormatInfo::new(Format::Pcm(idle)),
+                current: None,
+                next: None,
+                feed_frames: 0,
+            },
+            handle,
+        )
+    }
+
+    fn open(track: SequencedTrack, from: Duration) -> Result<Active> {
+        let feed = (track.open)(from)?;
+        Ok(Active {
+            track,
+            feed,
+            format: None,
+        })
+    }
+
+    /// Makes the head of the queue current (from `from`, or its own start).
+    fn advance(&mut self, from: Option<Duration>) -> Result<bool> {
+        // Taking from the queue puts a replacement into effect (and makes a track opened
+        // ahead from the old queue stale).
+        let replaced = std::mem::take(&mut self.handle.lock().replaced);
+        if let (Some(next), None, false) = (self.next.take(), from, replaced) {
+            self.current = Some(next);
+        } else {
+            self.next = None;
+            let Some(track) = self.handle.lock().queue.pop_front() else {
+                self.current = None;
+                return Ok(false);
+            };
+            let start = from.unwrap_or(track.start);
+            self.current = Some(Self::open(track, start)?);
+        }
+        // Open the following track now, so it is ready when this one ends (gapless).
+        let following = self.handle.lock().queue.pop_front();
+        if let Some(track) = following {
+            let start = track.start;
+            match Self::open(track.clone(), start) {
+                Ok(active) => self.next = Some(active),
+                Err(_) => {
+                    // Try again when it is due, and fail then if it still cannot open.
+                    self.handle.lock().queue.push_front(track);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn announce(&mut self, format: &FormatInfo, out: &mut Emitter<'_>) -> Result<()> {
+        if format.format != self.announced.format {
+            self.announced = format.clone();
+            out.emit_event(StreamEvent::Format(format.clone()))?;
+        }
+        Ok(())
+    }
+}
+
+impl Source for Sequencer {
+    fn descriptor(&self) -> NodeDescriptor {
+        source_descriptor("sequencer", PortKind::Pcm)
+    }
+
+    fn start(&mut self) -> Result<FormatInfo> {
+        Ok(self.announced.clone())
+    }
+
+    fn pull(&mut self, out: &mut Emitter<'_>) -> Result<Pull> {
+        loop {
+            if self.current.is_none() && !self.advance(None)? {
+                return Ok(Pull::End);
+            }
+            let Some(current) = &mut self.current else {
+                return Ok(Pull::End);
+            };
+            let tag = current.track.tag;
+            match current.feed.next()? {
+                Some(Item::Event(StreamEvent::Format(format))) => {
+                    if current.format.is_none() {
+                        // A new track starts with the next data.
+                        out.emit_event(StreamEvent::Track(TrackInfo {
+                            tag,
+                            duration: None,
+                        }))?;
+                    }
+                    current.format = Some(format.clone());
+                    self.announce(&format, out)?;
+                }
+                Some(Item::Data(Data::Pcm(mut block))) => {
+                    block.set_track(tag);
+                    self.feed_frames += block.frames() as u64;
+                    out.emit(Data::Pcm(block))?;
+                    return Ok(Pull::More);
+                }
+                Some(Item::Event(StreamEvent::EndOfStream)) | None => {
+                    // The track ended: on to the next, in the same stream (gapless).
+                    self.current = None;
+                }
+                Some(_) => {}
+            }
+        }
+    }
+
+    fn seek(&mut self, to: SeekTarget) -> Result<MediaPos> {
+        let SeekTarget::Time(time) = to else {
+            return Err(PipelineError::new(
+                ErrorKind::Unsupported,
+                "a sequencer seeks by time",
+            ));
+        };
+        let replaced = self.handle.lock().replaced;
+        if replaced {
+            // Play the new queue's head from `time`.
+            self.current = None;
+            self.next = None;
+            self.advance(Some(time))?;
+        } else if let Some(current) = self.current.take() {
+            // Reopen the current track at `time` (the following one stays ready).
+            let track = current.track.clone();
+            drop(current);
+            self.current = Some(Self::open(track, time)?);
+        } else {
+            self.advance(Some(time))?;
+        }
+        let rate = match &self.announced.format {
+            Format::Pcm(spec) => NonZeroU32::new(spec.sample_rate).unwrap_or(NonZeroU32::MIN),
+            _ => NonZeroU32::MIN,
+        };
+        Ok(MediaPos::from_duration(time, rate))
+    }
+
+    fn capabilities(&self) -> SourceCaps {
+        SourceCaps {
+            seekable: true,
+            duration: None,
+            byte_len: None,
+            live: true,
+        }
+    }
+}
+
+/// A source that starts at a time: it seeks right after starting, before anything is
+/// decoded (a track opened mid-way, or reopened for a seek).
+pub struct StartAt<S: Source> {
+    inner: S,
+    at: Duration,
+}
+
+impl<S: Source> StartAt<S> {
+    /// `inner`, starting at `at`.
+    #[must_use]
+    pub const fn new(inner: S, at: Duration) -> Self {
+        Self { inner, at }
+    }
+}
+
+impl<S: Source> Source for StartAt<S> {
+    fn descriptor(&self) -> NodeDescriptor {
+        self.inner.descriptor()
+    }
+
+    fn start(&mut self) -> Result<FormatInfo> {
+        let format = self.inner.start()?;
+        if !self.at.is_zero() {
+            self.inner.seek(SeekTarget::Time(self.at))?;
+        }
+        Ok(format)
+    }
+
+    fn pull(&mut self, out: &mut Emitter<'_>) -> Result<Pull> {
+        self.inner.pull(out)
+    }
+
+    fn seek(&mut self, to: SeekTarget) -> Result<MediaPos> {
+        self.inner.seek(to)
+    }
+
+    fn capabilities(&self) -> SourceCaps {
+        self.inner.capabilities()
+    }
+}
