@@ -62,6 +62,9 @@ jobs:
             - name: Provision locked dependencies and pinned range-test oracle (network only here)
               shell: bash
               run: |
+                  # Fetch the pinned commit from xiph's GitHub mirror (gitlab.xiph.org returns
+                  # 502s under load); the exact revision is still verified below.
+                  git config submodule.packages/opus_native/libopus/opus.url https://github.com/xiph/opus.git
                   git submodule update --init --depth 1 -- packages/opus_native/libopus/opus
                   test "$(git -C packages/opus_native/libopus/opus rev-parse HEAD)" = 34bba701ae97c913de719b1f7c10686f62cddb15
                   cargo fetch --locked
@@ -138,6 +141,9 @@ jobs:
             - name: Initialize only pinned test-only C reference source
               shell: bash
               run: |
+                  # Fetch the pinned commit from xiph's GitHub mirror (gitlab.xiph.org returns
+                  # 502s under load); the exact revision is still verified below.
+                  git config submodule.packages/opus_native/libopus/opus.url https://github.com/xiph/opus.git
                   git submodule update --init --depth 1 -- packages/opus_native/libopus/opus
                   test "$(git -C packages/opus_native/libopus/opus rev-parse HEAD)" = 34bba701ae97c913de719b1f7c10686f62cddb15
                   cmake --version
@@ -209,6 +215,9 @@ jobs:
             - name: Initialize only pinned test-only C reference source
               shell: bash
               run: |
+                  # Fetch the pinned commit from xiph's GitHub mirror (gitlab.xiph.org returns
+                  # 502s under load); the exact revision is still verified below.
+                  git config submodule.packages/opus_native/libopus/opus.url https://github.com/xiph/opus.git
                   git submodule update --init --depth 1 -- packages/opus_native/libopus/opus
                   test "$(git -C packages/opus_native/libopus/opus rev-parse HEAD)" = 34bba701ae97c913de719b1f7c10686f62cddb15
                   cmake --version
@@ -279,6 +288,9 @@ jobs:
             - name: Initialize only pinned test-only C reference source
               shell: bash
               run: |
+                  # Fetch the pinned commit from xiph's GitHub mirror (gitlab.xiph.org returns
+                  # 502s under load); the exact revision is still verified below.
+                  git config submodule.packages/opus_native/libopus/opus.url https://github.com/xiph/opus.git
                   git submodule update --init --depth 1 -- packages/opus_native/libopus/opus
                   test "$(git -C packages/opus_native/libopus/opus rev-parse HEAD)" = 34bba701ae97c913de719b1f7c10686f62cddb15
                   cmake --version
