@@ -18506,8 +18506,8 @@ version = "0.5.0"
 dependencies = [
  "age",
  "flate2",
- "getrandom 0.4.3",
  "sha2 0.11.1",
+ "switchy_random",
  "thiserror 2.0.21",
 ]
 

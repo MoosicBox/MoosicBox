@@ -17,7 +17,7 @@ use crate::shared::task::{
     AbortHandle as FutureAbortHandle, Abortable, SlotReceiver, SlotSender, scoped_thread_local,
     slot,
 };
-use switchy_random::{rand::rand::seq::IteratorRandom, rng};
+use switchy_random::{rng, seq::IteratorRandom};
 
 pub use crate::Builder;
 

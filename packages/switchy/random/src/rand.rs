@@ -14,21 +14,6 @@
 
 use crate::{Locked, Xoshiro256PlusPlus};
 
-/// Paths kept for code written against the former `rand` 0.8 re-export
-/// (`switchy_random::rand::rand::seq::IteratorRandom` and friends).
-///
-/// They name this crate's own implementations, which draw exactly as `rand` 0.8 did. New code
-/// uses [`crate::seq`] and [`crate::RngExt`] directly.
-#[allow(clippy::module_inception)] // the former re-export's path, kept for its users
-pub mod rand {
-    pub use crate::{RandomSource as RngCore, RngExt as Rng};
-
-    /// Random choices from slices and iterators, and shuffling.
-    pub mod seq {
-        pub use crate::seq::{IteratorRandom, SliceRandom};
-    }
-}
-
 /// The global random number generator instance.
 ///
 /// This static provides a shared RNG that can be used across the application.
