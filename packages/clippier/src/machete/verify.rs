@@ -23,9 +23,10 @@ use std::{
     time::{Duration, Instant},
 };
 pub use workspace::{
-    CompilerBlocker, CompilerSysrootExtern, WorkspaceCompilerOptions, WorkspaceCompilerReport,
-    WorkspaceCompilerUnit, WorkspaceDependencyDeclaration, WorkspaceRequiredUnit,
-    capture_workspace_dependencies, capture_workspace_dependencies_with_progress,
+    CompilerBlocker, CompilerSysrootExtern, ScopeReduction, WorkspaceCompilerOptions,
+    WorkspaceCompilerReport, WorkspaceCompilerUnit, WorkspaceDependencyDeclaration,
+    WorkspaceRequiredUnit, capture_workspace_dependencies,
+    capture_workspace_dependencies_with_progress,
 };
 
 /// Declared Cargo operations; no shell or caller-supplied command-line fragments.

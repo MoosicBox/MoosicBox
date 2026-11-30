@@ -308,6 +308,24 @@ fn render_source_availability(out: &mut Document, report: &MacheteReport) -> Res
         )?;
     }
     #[cfg(feature = "machete-verify")]
+    if let Some(compiler) = &report.compiler
+        && !compiler.capture.scope_reductions.is_empty()
+    {
+        out.role(Role::Warning);
+        writeln!(
+            out,
+            "  Excluded from compiler capture (sources unavailable; scratch workspace only):"
+        )?;
+        for reduction in &compiler.capture.scope_reductions {
+            writeln!(
+                out,
+                "    {} — {}",
+                reduction.path.display(),
+                reduction.reason
+            )?;
+        }
+    }
+    #[cfg(feature = "machete-verify")]
     if let Some(compiler) = &report.compiler {
         let mut counts = BTreeMap::new();
         for unit in &compiler.unit_coverage {
@@ -518,6 +536,10 @@ fn render_status(out: &mut Document, report: &MacheteReport) -> Result<(), BoxEr
         #[cfg(feature = "machete-verify")]
         {
             blocked_packages(report).0.len()
+                + report
+                    .compiler
+                    .as_ref()
+                    .map_or(0, |compiler| compiler.capture.scope_reductions.len())
         }
         #[cfg(not(feature = "machete-verify"))]
         {

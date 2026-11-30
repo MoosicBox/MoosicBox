@@ -1,6 +1,8 @@
 //! Single-copy, finite-configuration workspace compiler capture.
 mod blockers;
+mod scope;
 pub use blockers::CompilerBlocker;
+pub use scope::ScopeReduction;
 
 /// Resolved name-only extern from the selected toolchain, not a Cargo package.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -153,6 +155,9 @@ pub struct WorkspaceCompilerReport {
     pub target_cfgs: BTreeMap<String, Vec<String>>,
     /// Compiler host triple; units compiled without `--target` use its cfgs.
     pub host_target: Option<String>,
+    /// Members removed from the scratch workspace because they (or a path
+    /// dependency) live in unavailable local sources; never compiled.
+    pub scope_reductions: Vec<ScopeReduction>,
     /// Explicit failures and missing-coverage explanations.
     pub diagnostics: Vec<String>,
     /// All requested finite targets captured successfully, not all possible cfgs.
@@ -220,6 +225,16 @@ pub fn capture_workspace_dependencies_with_progress(
         return Err("copied file-link mapping changed".into());
     }
     validate_workspace_inputs(&root, &inputs, &policy.expansion_limits)?;
+    // Edit only the scratch copy, after checkout provenance is recorded. The
+    // scratch side is compared against digests of what clippier itself wrote.
+    let scope_reductions = scope::reduce(
+        &project,
+        &super::super::source_availability::discover(&root),
+    )?;
+    let mut scratch_inputs = inputs.clone();
+    if !scope_reductions.is_empty() {
+        refresh_digest(&project, &mut scratch_inputs, Path::new("Cargo.toml"))?;
+    }
     if let Some(cache) = &options.cargo_cache_root {
         if !cache.is_absolute() || cache.canonicalize()? != *cache || !cache.is_dir() {
             return Err("offline Cargo cache root must be a canonical absolute directory".into());
@@ -256,7 +271,17 @@ pub fn capture_workspace_dependencies_with_progress(
         blockers: Vec::new(),
         target_cfgs: BTreeMap::new(),
         host_target: None,
-        diagnostics: Vec::new(),
+        diagnostics: scope_reductions
+            .iter()
+            .map(|reduction| {
+                format!(
+                    "Source unavailable: {} excluded from compiler capture ({})",
+                    reduction.path.display(),
+                    reduction.reason
+                )
+            })
+            .collect(),
+        scope_reductions,
         complete: false,
     };
     let mut compiler_policy = policy.clone();
@@ -335,6 +360,22 @@ pub fn capture_workspace_dependencies_with_progress(
         if !options.packages.is_empty() {
             profile.packages.clone_from(&options.packages);
         }
+        // Packages removed from the scratch workspace cannot be selected.
+        if !profile.packages.is_empty() && !report.scope_reductions.is_empty() {
+            profile.packages.retain(|name| {
+                !report
+                    .scope_reductions
+                    .iter()
+                    .any(|reduction| reduction.package.as_ref() == Some(name))
+            });
+            if profile.packages.is_empty() {
+                report.diagnostics.push(format!(
+                    "{}: every selected package needs unavailable local sources; nothing compiled",
+                    profile.name
+                ));
+                continue;
+            }
+        }
         profile.all_targets = true;
         let mut metadata_profile = profile.clone();
         if metadata_profile.target.is_none() {
@@ -343,7 +384,8 @@ pub fn capture_workspace_dependencies_with_progress(
         let mut metadata_args = metadata_arguments(&metadata_profile);
         // With no input lockfile, Cargo may resolve only inside the disposable
         // project. Never generate or update the caller's lockfile.
-        if !project.join("Cargo.lock").exists() {
+        // A reduced scope must prune the scratch lockfile (offline, versions kept).
+        if !project.join("Cargo.lock").exists() || !report.scope_reductions.is_empty() {
             metadata_args.retain(|arg| arg != "--locked");
         }
         let mut metadata_policy = policy.clone();
@@ -364,6 +406,9 @@ pub fn capture_workspace_dependencies_with_progress(
             None
         };
         report.commands.push(metadata_command);
+        if !report.scope_reductions.is_empty() && project.join("Cargo.lock").is_file() {
+            refresh_digest(&project, &mut scratch_inputs, Path::new("Cargo.lock"))?;
+        }
         let Some(metadata) = metadata else {
             if let Some(command) = report.commands.last() {
                 report
@@ -464,7 +509,7 @@ pub fn capture_workspace_dependencies_with_progress(
     if let Err(error) = validate_workspace_inputs(&root, &report.inputs, &policy.expansion_limits) {
         invalidate_inputs(&mut report, "checkout", true, &*error);
     }
-    match generated_workspace_inputs(&project, &report.inputs, &policy.expansion_limits) {
+    match generated_workspace_inputs(&project, &scratch_inputs, &policy.expansion_limits) {
         Ok((generated, changed)) => {
             report.generated_inputs = generated;
             if !changed.is_empty() {
@@ -1584,6 +1629,18 @@ fn generated_workspace_inputs(
         }
     }
     Ok((generated, changed))
+}
+
+/// Replace (or add) the scratch-side digest of a file clippier itself rewrote.
+fn refresh_digest(
+    project: &Path,
+    inputs: &mut Vec<InputDigest>,
+    relative: &Path,
+) -> Result<(), BoxError> {
+    let digest = InputDigest::capture(project, &project.join(relative))?;
+    inputs.retain(|input| input.path != relative);
+    inputs.push(digest);
+    Ok(())
 }
 
 fn invalidate_changed_packages(report: &mut WorkspaceCompilerReport, changed: &BTreeSet<PathBuf>) {

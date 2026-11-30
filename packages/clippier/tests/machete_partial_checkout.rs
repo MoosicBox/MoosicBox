@@ -141,3 +141,102 @@ fn missing_native_source_does_not_erase_independent_units_or_require_consumer_ch
         "POPULATED"
     );
 }
+
+/// Regression: a workspace member (and a member path-depending on it) whose
+/// manifest lives in a submodule that is not checked out must not cost the rest
+/// of the workspace its compiler evidence. The lockfile predates the partial
+/// checkout, as in a clone made without `--recurse-submodules`.
+#[test]
+fn unavailable_member_manifests_leave_the_rest_of_the_workspace_compiler_checked() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = "[workspace]\nmembers=['healthy','helper','crates/*','vendor/missing crate']\nresolver='2'\n\
+                    [workspace.dependencies]\nhelper={path='helper'}\nmissing={path='vendor/missing crate'}\n";
+    write(root.path(), "Cargo.toml", manifest);
+    write(
+        root.path(),
+        ".gitmodules",
+        "[submodule \"arbitrary name\"]\npath = vendor/missing crate\nurl = https://invalid.example/never-fetch\n",
+    );
+    let package = |directory: &str, name: &str, dependencies: &str, source: &str| {
+        write(
+            root.path(),
+            &format!("{directory}/Cargo.toml"),
+            &format!(
+                "[package]\nname='{name}'\nversion='0.1.0'\nedition='2021'\n[dependencies]\n{dependencies}"
+            ),
+        );
+        write(root.path(), &format!("{directory}/src/lib.rs"), source);
+    };
+    package(
+        "healthy",
+        "healthy",
+        "helper={workspace=true}\n",
+        "pub fn healthy() {}\n",
+    );
+    package("helper", "helper", "", "pub fn helper() {}\n");
+    package(
+        "crates/consumer",
+        "consumer",
+        "missing={workspace=true}\n",
+        "pub fn consume() { missing::value(); }\n",
+    );
+    package("vendor/missing crate", "missing", "", "pub fn value() {}\n");
+    let generated = Command::new("cargo")
+        .current_dir(root.path())
+        .args(["generate-lockfile", "--offline"])
+        .output()
+        .unwrap();
+    assert!(generated.status.success(), "{generated:?}");
+    fs::remove_dir_all(root.path().join("vendor/missing crate")).unwrap();
+    let lockfile = fs::read_to_string(root.path().join("Cargo.lock")).unwrap();
+
+    let (output, value) = run(root.path(), false);
+    assert_eq!(output.status.code(), Some(2), "{value}");
+    let report = &value["report"];
+    let capture = &report["compiler"]["capture"];
+    let reductions = capture["scope_reductions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|reduction| reduction["path"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        reductions,
+        ["crates/consumer", "vendor/missing crate"],
+        "{value}"
+    );
+    // `healthy` declares dependencies, so the reduced workspace compiles it.
+    assert!(
+        capture["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|unit| unit["scope"]["package"] == "healthy"),
+        "healthy was not compiled: {value}"
+    );
+    let helper = report["dependencies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|dependency| {
+            dependency["package"] == "healthy" && dependency["dependency"] == "helper"
+        })
+        .unwrap();
+    assert_eq!(helper["status"], "UNUSED", "{helper}");
+    assert!(
+        helper["reason"].as_str().unwrap().contains("compiler"),
+        "{helper}"
+    );
+    assert_eq!(report["complete"], false);
+
+    // Only the scratch copy was reduced.
+    assert_eq!(
+        fs::read_to_string(root.path().join("Cargo.toml")).unwrap(),
+        manifest
+    );
+    assert_eq!(
+        fs::read_to_string(root.path().join("Cargo.lock")).unwrap(),
+        lockfile
+    );
+    assert!(!root.path().join("vendor/missing crate").exists());
+}

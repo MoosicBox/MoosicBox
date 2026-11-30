@@ -1616,31 +1616,47 @@ fn capture(
                         path.parent().ok_or("manifest has no parent")?
                     };
                     let local_manifest = normalize(&base.join(relative).join("Cargo.toml"));
-                    let bytes = optional(&local_manifest)?.ok_or_else(|| {
-                        format!(
-                            "local dependency manifest missing: {}",
-                            local_manifest.display()
+                    if let Some(bytes) = optional(&local_manifest)? {
+                        let local: DocumentMut = std::str::from_utf8(&bytes)
+                            .map_err(|error| {
+                                format!("invalid UTF-8 in {}: {error}", local_manifest.display())
+                            })?
+                            .parse()
+                            .map_err(|error| {
+                                format!(
+                                    "invalid dependency manifest {}: {error}",
+                                    local_manifest.display()
+                                )
+                            })?;
+                        if let Some(lib_name) = local
+                            .get("lib")
+                            .and_then(|lib| lib.get("name"))
+                            .and_then(Item::as_str)
+                        {
+                            name = lib_name.replace('-', "_");
+                        }
+                        inventory.files.insert(local_manifest, Some(bytes));
+                    } else {
+                        // A path dependency inside an unavailable local source: keep
+                        // the declaration (its library name defaults to the key),
+                        // protect the absence, and record the gap.
+                        let source = super::source_availability::match_missing_path(
+                            &source_availability,
+                            &local_manifest,
                         )
-                    })?;
-                    let local: DocumentMut = std::str::from_utf8(&bytes)
-                        .map_err(|error| {
-                            format!("invalid UTF-8 in {}: {error}", local_manifest.display())
-                        })?
-                        .parse()
-                        .map_err(|error| {
+                        .ok_or_else(|| {
                             format!(
-                                "invalid dependency manifest {}: {error}",
+                                "local dependency manifest missing: {}",
                                 local_manifest.display()
                             )
                         })?;
-                    if let Some(lib_name) = local
-                        .get("lib")
-                        .and_then(|lib| lib.get("name"))
-                        .and_then(Item::as_str)
-                    {
-                        name = lib_name.replace('-', "_");
+                        inventory.diagnostics.insert(format!(
+                            "Source unavailable: {package} dependency {key} requires {} (submodule {})",
+                            local_manifest.display(),
+                            source.source_path.display()
+                        ));
+                        inventory.files.insert(local_manifest, None);
                     }
-                    inventory.files.insert(local_manifest, Some(bytes));
                 }
                 let is_selected = package_selected
                     && (config.dependencies.is_empty()
