@@ -254,8 +254,10 @@ async fn explicit_auto_transcode_keeps_clock_and_does_not_reuse_mode_cache() {
         collect(auto).await,
         "cancellation must not retain Auto state"
     );
+    // Auto accepts every duration libopus does (2.5 ms codes CELT), so use
+    // one libopus also rejects.
     let invalid = OpusEncodeConfig {
-        frame_size: 120,
+        frame_size: 100,
         ..auto
     };
     let result = get_audio_bytes_with_opus_encoder(source(), options(), invalid)
