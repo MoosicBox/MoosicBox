@@ -2012,10 +2012,33 @@ impl<'a> ToolRunner<'a> {
         working_dir: &Path,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<cargo_metadata::Metadata, String> {
-        let mut command = cargo_metadata::MetadataCommand::new()
-            .current_dir(working_dir)
-            .no_deps()
-            .cargo_command();
+        Self::cargo_metadata_with(
+            cargo_metadata::MetadataCommand::new().current_dir(working_dir),
+            cancelled,
+        )
+    }
+
+    /// Cargo metadata for the workspace `manifest` belongs to, which may be one the working
+    /// directory's workspace excludes (a separate workspace nested below it).
+    #[cfg(feature = "format")]
+    fn cargo_metadata_for_manifest(
+        manifest: &Path,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<cargo_metadata::Metadata, String> {
+        let mut command = cargo_metadata::MetadataCommand::new();
+        command.manifest_path(manifest);
+        if let Some(dir) = manifest.parent() {
+            command.current_dir(dir);
+        }
+        Self::cargo_metadata_with(&mut command, cancelled)
+    }
+
+    #[cfg(feature = "format")]
+    fn cargo_metadata_with(
+        command: &mut cargo_metadata::MetadataCommand,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<cargo_metadata::Metadata, String> {
+        let mut command = command.no_deps().cargo_command();
         let output =
             Self::capture_process(&mut command, cancelled).map_err(|error| error.to_string())?;
         if !output.status.success() {
@@ -2027,6 +2050,42 @@ impl<'a> ToolRunner<'a> {
             .find(|line| line.starts_with('{'))
             .ok_or_else(|| "Cargo metadata returned no JSON".to_owned())?;
         cargo_metadata::MetadataCommand::parse(json).map_err(|error| error.to_string())
+    }
+
+    /// The edition of the innermost package in `metadata` whose directory holds `file`.
+    #[cfg(feature = "format")]
+    fn owning_package_edition(metadata: &cargo_metadata::Metadata, file: &Path) -> Option<String> {
+        metadata
+            .packages
+            .iter()
+            .filter(|package| {
+                package
+                    .manifest_path
+                    .parent()
+                    .is_some_and(|root| file.starts_with(root.as_std_path()))
+            })
+            .max_by_key(|package| package.manifest_path.as_str().len())
+            .map(|package| package.edition.to_string())
+    }
+
+    /// The edition of the package owning `file` in the workspace of its nearest `Cargo.toml`,
+    /// for a file the working directory's workspace does not cover (one it excludes, such as a
+    /// separate workspace nested below it). Each workspace's metadata is read once, through
+    /// `cache`; a manifest whose metadata cannot be read owns nothing.
+    #[cfg(feature = "format")]
+    fn nested_workspace_edition(
+        file: &Path,
+        cache: &mut BTreeMap<PathBuf, Option<cargo_metadata::Metadata>>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<String> {
+        let manifest = Self::find_file_in_ancestors(file.parent()?, &["Cargo.toml"])?;
+        cache
+            .entry(manifest)
+            .or_insert_with_key(|manifest| {
+                Self::cargo_metadata_for_manifest(manifest, cancelled).ok()
+            })
+            .as_ref()
+            .and_then(|metadata| Self::owning_package_edition(metadata, file))
     }
 
     #[cfg(feature = "format")]
@@ -2115,6 +2174,8 @@ impl<'a> ToolRunner<'a> {
         };
         let mut mismatched = Vec::new();
         let mut errors = Vec::new();
+        // Metadata of workspaces the working directory's excludes, by the manifest asked.
+        let mut nested_workspaces = BTreeMap::new();
 
         for relative in files {
             if cancelled() {
@@ -2130,24 +2191,17 @@ impl<'a> ToolRunner<'a> {
                 }
             };
             let absolute = path.canonicalize().unwrap_or_else(|_| path.clone());
-            let edition = metadata
-                .packages
-                .iter()
-                .filter(|package| {
-                    package
-                        .manifest_path
-                        .parent()
-                        .is_some_and(|root| absolute.starts_with(root.as_std_path()))
-                })
-                .max_by_key(|package| package.manifest_path.as_str().len())
-                .map_or_else(|| "2015".to_string(), |package| package.edition.to_string());
+            let edition = Self::owning_package_edition(&metadata, &absolute).or_else(|| {
+                Self::nested_workspace_edition(&absolute, &mut nested_workspaces, cancelled)
+            });
 
             let mut command = Command::new(&rustfmt);
-            command
-                .arg("--emit")
-                .arg("stdout")
-                .arg("--edition")
-                .arg(&edition);
+            command.arg("--emit").arg("stdout");
+            // A file no package owns keeps rustfmt's own edition (its configuration's, or the
+            // default): a command-line edition would override the configuration's.
+            if let Some(edition) = &edition {
+                command.arg("--edition").arg(edition);
+            }
             if let Some(config_path) = Self::find_file_in_ancestors(
                 path.parent().unwrap_or(&working_dir),
                 &["rustfmt.toml", ".rustfmt.toml"],
@@ -3841,6 +3895,102 @@ mod tests {
                 "descendant retained pipes: {script}"
             );
         }
+    }
+
+    /// A root workspace (edition 2021) that excludes `sim`, a separate edition-2024 workspace
+    /// whose member inherits its edition; `scripts/loose.rs` belongs to no package, beside a
+    /// `rustfmt.toml` choosing 2024. `async fn` fails to parse as edition 2015.
+    #[cfg(feature = "format")]
+    fn nested_workspace_fixture(prefix: &str) -> PathBuf {
+        let dir = temp_dir(prefix);
+        let write = |path: &str, contents: &str| {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        };
+        write(
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"app\"]\nexclude = [\"sim\"]\nresolver = \"2\"\n",
+        );
+        write(
+            "app/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        );
+        write("app/src/lib.rs", "pub fn app() {}\n");
+        write(
+            "sim/Cargo.toml",
+            "[workspace]\nmembers = [\"inner\"]\nresolver = \"3\"\n[workspace.package]\nedition = \"2024\"\n",
+        );
+        write(
+            "sim/inner/Cargo.toml",
+            "[package]\nname = \"inner\"\nversion = \"0.1.0\"\nedition = { workspace = true }\n",
+        );
+        write("sim/inner/src/lib.rs", "pub async fn inner() {}\n");
+        write("rustfmt.toml", "edition = \"2024\"\n");
+        write("scripts/loose.rs", "pub async fn loose() {}\n");
+        dir.canonicalize().unwrap()
+    }
+
+    #[test]
+    #[cfg(feature = "format")]
+    fn files_outside_the_root_workspace_take_their_own_workspace_edition() {
+        let dir = nested_workspace_fixture("clippier-nested-edition");
+        let root = ToolRunner::cargo_metadata(&dir, &|| false).unwrap();
+        let mut cache = BTreeMap::new();
+        let edition = |path: &str, cache: &mut _| {
+            let file = dir.join(path);
+            ToolRunner::owning_package_edition(&root, &file)
+                .or_else(|| ToolRunner::nested_workspace_edition(&file, cache, &|| false))
+        };
+
+        assert_eq!(
+            edition("app/src/lib.rs", &mut cache).as_deref(),
+            Some("2021")
+        );
+        assert_eq!(
+            edition("sim/inner/src/lib.rs", &mut cache).as_deref(),
+            Some("2024")
+        );
+        assert_eq!(edition("scripts/loose.rs", &mut cache), None);
+        // One read per workspace asked: the nested one, and the root's for the loose file.
+        assert_eq!(cache.len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "format")]
+    fn selected_rustfmt_formats_nested_workspaces_and_packageless_files() {
+        let dir = nested_workspace_fixture("clippier-nested-rustfmt");
+        let files = ["app/src/lib.rs", "sim/inner/src/lib.rs", "scripts/loose.rs"];
+        let registry = ToolRegistry::new(ToolsConfig::default(), Some(&dir)).unwrap();
+        let plan = ToolPlan {
+            tools: vec![crate::tools::PlannedTool {
+                name: "rustfmt".to_string(),
+                evidence: crate::tools::SelectionEvidence {
+                    kind: crate::tools::SelectionEvidenceKind::Manifest,
+                    path: PathBuf::from("Cargo.toml"),
+                },
+                files: files.iter().map(PathBuf::from).collect(),
+                format_extensions: BTreeSet::from(["rs".to_string()]),
+                format_order: Some(10),
+            }],
+            ..ToolPlan::default()
+        };
+        let runner = ToolRunner::new(&registry)
+            .with_working_dir(&dir)
+            .with_tool_plan(&plan)
+            .with_format_selection(FormatSelection::Files(
+                files.iter().map(PathBuf::from).collect(),
+            ));
+
+        let results = runner.run_specific(&["rustfmt"], &[], true).unwrap();
+        let rustfmt = &results.results[0];
+        assert!(
+            rustfmt.success,
+            "rustfmt failed: {}{}",
+            rustfmt.stdout, rustfmt.stderr
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
