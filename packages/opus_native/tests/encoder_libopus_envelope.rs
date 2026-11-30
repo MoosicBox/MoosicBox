@@ -970,22 +970,9 @@ fn framing_against_c(framed: Framed, kind: &str, input: &[i16]) -> Result<(), St
         case.tenths as f64 / 10.0,
         packets[1].len(),
     );
-    // The repository waveform gate, or at least pinned C's SNR, on the
-    // reviewed media (the synthetic signal is gated only without them).
-    // Multi-frame CELT codes 20 ms frames exactly as 20 ms CELT does at the
-    // same frame budget; below 16-byte frames (6.4 kbit/s) that already
-    // accepted 20 ms quality is below C's, which is reported, not hidden.
-    let reviewed =
-        kind != "synthetic" || std::env::var_os("MOOSICBOX_OPUS_QUALIFICATION_MEDIA").is_none();
-    let inherited = case.toc == CELT
-        && case.tenths > 200
-        && cbr_bytes(case.bitrate, case.tenths) * 200 / case.tenths < 16;
+    // The repository waveform gate on every input: above 3 dB, or at least
+    // pinned C's SNR on the same input and request.
     if native_snr > 3.0 || native_snr >= c_snr {
-        Ok(())
-    } else if !reviewed || inherited {
-        println!(
-            "BELOW_C input={kind} {case:?} native={native_snr:.2} c={c_snr:.2} inherited_20ms_celt={inherited}"
-        );
         Ok(())
     } else {
         Err(format!(
