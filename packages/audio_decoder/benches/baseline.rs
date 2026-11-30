@@ -8,7 +8,9 @@
 //! * `planar_slice`: one reused contiguous `Vec<f32>` split into planes with
 //!   `copy_to_slice_planar` (the candidate for pooled `AudioBlock`s);
 //! * `legacy_full`: the whole legacy `decode_media_source_with_options` path with a no-op
-//!   output (probe, handler, filters, per-packet allocation).
+//!   output (probe, handler, filters, per-packet allocation);
+//! * `pipeline`: the replacement end to end, `SymphoniaDemuxer -> SymphoniaDecoder ->
+//!   NullSink` on one pipeline segment (probe, pooled blocks, stats).
 //!
 //! Before benchmarking, it prints heap allocations per packet for each copy strategy
 //! (counted by a global allocator in this binary).
@@ -239,6 +241,22 @@ fn legacy_full(name: &str, bytes: &[u8]) {
     .unwrap();
 }
 
+fn pipeline(name: &str, bytes: &[u8]) -> u64 {
+    use moosicbox_audio_pipeline::{Chain, models::PortKind, nodes::NullSink};
+    let demuxer = moosicbox_audio_decoder::pipeline::SymphoniaDemuxer::new(
+        Box::new(Cursor::new(bytes.to_vec())),
+        hint(name),
+    );
+    let mut chain = Chain::new(demuxer);
+    let decoder = chain.push(moosicbox_audio_decoder::pipeline::SymphoniaDecoder::default());
+    let summary = chain
+        .into_segment(NullSink::new(PortKind::Pcm))
+        .unwrap()
+        .run_to_end()
+        .unwrap();
+    summary.nodes[&decoder].stats.items_out
+}
+
 fn report_allocations() {
     eprintln!("allocations per decoded packet (copy strategy only, decode_only subtracted):");
     for name in FIXTURES {
@@ -259,7 +277,18 @@ fn report_allocations() {
             .map(|s| format!("{}={:.2}", s.name(), measure(*s) - floor))
             .collect::<Vec<_>>()
             .join(" ");
-        eprintln!("  {name}: decode_only={floor:.2} {line}");
+        // The pipeline end to end, per decoded block, with the decoder's own allocations
+        // (decode_only) subtracted.
+        pipeline(name, &bytes);
+        let before = ALLOCATIONS.load(Ordering::Relaxed);
+        let blocks = pipeline(name, &bytes);
+        let allocations = ALLOCATIONS.load(Ordering::Relaxed) - before;
+        #[allow(clippy::cast_precision_loss)]
+        let per_block = allocations as f64 / blocks as f64;
+        eprintln!(
+            "  {name}: decode_only={floor:.2} {line} pipeline={:.2} (total {per_block:.2} per block)",
+            per_block - floor
+        );
     }
 }
 
@@ -279,6 +308,9 @@ fn bench(c: &mut Criterion) {
         }
         group.bench_function(BenchmarkId::from_parameter("legacy_full"), |b| {
             b.iter(|| legacy_full(name, &bytes));
+        });
+        group.bench_function(BenchmarkId::from_parameter("pipeline"), |b| {
+            b.iter(|| pipeline(name, &bytes));
         });
         group.finish();
     }

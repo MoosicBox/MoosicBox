@@ -296,11 +296,12 @@ impl Source for SymphoniaDemuxer {
                 duration: self.duration(),
             }))?;
         }
-        let (reader, track) = match (&mut self.reader, &self.track) {
-            (Some(reader), Some(track)) => (reader, track.clone()),
-            _ => return Err(PipelineError::new(ErrorKind::Internal, "not started")),
-        };
+        // The track is borrowed, not cloned, per packet: it carries codec parameters and
+        // metadata, and cloning them allocated on every packet.
         loop {
+            let (Some(reader), Some(track)) = (&mut self.reader, &self.track) else {
+                return Err(PipelineError::new(ErrorKind::Internal, "not started"));
+            };
             match reader.next_packet() {
                 Ok(None) => return Ok(Pull::End),
                 Ok(Some(packet)) => {
@@ -309,7 +310,7 @@ impl Source for SymphoniaDemuxer {
                     }
                     let encoded = EncodedPacket {
                         pts: MediaPos::new(
-                            ts_to_frames(packet.pts.get(), &track, self.rate),
+                            ts_to_frames(packet.pts.get(), track, self.rate),
                             self.rate,
                         ),
                         duration: u32::try_from(packet.dur.get()).unwrap_or(u32::MAX),
@@ -323,11 +324,7 @@ impl Source for SymphoniaDemuxer {
                     out.emit(Data::Packet(encoded))?;
                     return Ok(Pull::More);
                 }
-                Err(SymphoniaError::ResetRequired) => {
-                    let format = self.select_track()?;
-                    out.emit_event(StreamEvent::Format(format))?;
-                    return Ok(Pull::More);
-                }
+                Err(SymphoniaError::ResetRequired) => break,
                 Err(SymphoniaError::IoError(error))
                     if error.kind() == std::io::ErrorKind::UnexpectedEof =>
                 {
@@ -340,6 +337,10 @@ impl Source for SymphoniaDemuxer {
                 Err(error) => return Err(symphonia_error(ErrorKind::Decode, error)),
             }
         }
+        // The reader needs its track selected again.
+        let format = self.select_track()?;
+        out.emit_event(StreamEvent::Format(format))?;
+        Ok(Pull::More)
     }
 
     fn seek(&mut self, to: SeekTarget) -> Result<MediaPos> {
