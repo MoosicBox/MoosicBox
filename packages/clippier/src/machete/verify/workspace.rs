@@ -495,32 +495,30 @@ pub fn capture_workspace_dependencies_with_progress(
             .iter()
             .map(|unit| unit.package_id.as_str())
             .collect::<BTreeSet<_>>();
-        let mut attempt = wrapper.clone();
+        let mut retried = false;
         let command = loop {
             let command = execute_wrapped_observed(
                 &project,
                 isolation.path(),
                 &args,
                 &compiler_policy,
-                Some(&attempt),
+                Some(&wrapper),
                 progress,
             )?;
             let (replayed, missing) =
                 replay_fresh_records(&command, &invocations, &store, &members)?;
             replay_keys.extend(replayed);
-            if missing.is_empty() || attempt != wrapper {
+            if missing.is_empty() || retried {
                 break command;
             }
             // A fresh member without a stored record (e.g. the store was
-            // removed): recompile this profile's members once under a different
-            // wrapper path instead of losing their evidence.
+            // removed): drop exactly those units' Cargo fingerprints and rerun,
+            // so Cargo recompiles them and the wrapper records their evidence.
+            retried = true;
+            invalidate_fingerprints(&isolation.path().join("target"), &missing)?;
             for entry in fs::read_dir(&invocations)? {
                 fs::remove_file(entry?.path())?;
             }
-            attempt = wrapper
-                .with_file_name(format!("capture-rustc-{script_id}-{profile_index}-refresh"));
-            fs::write(&attempt, &wrapper_script)?;
-            fs::set_permissions(&attempt, fs::Permissions::from_mode(0o700))?;
         };
         replay_keys.extend(record_keys(&invocations)?);
         report
@@ -1790,22 +1788,20 @@ fn replay_fresh_records(
             .into_iter()
             .flatten()
             .filter_map(serde_json::Value::as_str)
-            .filter_map(|file| Path::new(file).file_stem()?.to_str())
-            .flat_map(|stem| [Some(stem), stem.strip_prefix("lib")])
-            .flatten()
+            .flat_map(|file| artifact_keys(Path::new(file)))
             .filter(|key| valid_record_key(key))
             .collect::<Vec<_>>();
-        if candidates.iter().any(|key| current.contains(*key)) {
+        if candidates.iter().any(|key| current.contains(key)) {
             continue;
         }
         let Some(key) = candidates
             .iter()
             .find(|key| store.join(key).join("args").is_file())
         else {
-            missing.extend(candidates.first().map(|key| (*key).to_owned()));
+            missing.extend(candidates.first().cloned());
             continue;
         };
-        if !replayed.insert((*key).to_owned()) {
+        if !replayed.insert(key.clone()) {
             continue;
         }
         for part in RECORD_PARTS {
@@ -1816,6 +1812,70 @@ fn replay_fresh_records(
         }
     }
     Ok((replayed, missing))
+}
+
+/// Record keys an artifact path may correspond to: the file stem (crate name
+/// plus `extra-filename`), without a `lib` prefix, or for a compiled build
+/// script (hardlinked as `build/<package>-<hash>/build-script-build`) the
+/// `build_script_build-<hash>` binary it was linked from.
+fn artifact_keys(file: &Path) -> Vec<String> {
+    let mut keys = Vec::new();
+    if file
+        .file_name()
+        .is_some_and(|name| name == "build-script-build")
+    {
+        if let Some((_, hash)) = file
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.rsplit_once('-'))
+        {
+            keys.push(format!("build_script_build-{hash}"));
+        }
+        return keys;
+    }
+    if let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) {
+        keys.push(stem.to_owned());
+        keys.extend(stem.strip_prefix("lib").map(str::to_owned));
+    }
+    keys
+}
+
+/// Delete Cargo fingerprints of the units whose record keys end in their
+/// metadata hash, so the next build recompiles exactly those units.
+fn invalidate_fingerprints(target: &Path, keys: &BTreeSet<String>) -> Result<(), BoxError> {
+    let hashes = keys
+        .iter()
+        .filter_map(|key| key.rsplit_once('-').map(|(_, hash)| format!("-{hash}")))
+        .collect::<BTreeSet<_>>();
+    let mut pending = vec![(target.to_owned(), 0_usize)];
+    while let Some((directory, depth)) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let path = entry.path();
+            if entry.file_name() == ".fingerprint" {
+                for unit in fs::read_dir(&path)? {
+                    let unit = unit?;
+                    if unit
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| hashes.iter().any(|hash| name.ends_with(hash.as_str())))
+                    {
+                        fs::remove_dir_all(unit.path())?;
+                    }
+                }
+            } else if depth < 2 {
+                pending.push((path, depth + 1));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Remove stored records (and interrupted staging directories) for units not
@@ -2886,6 +2946,25 @@ mod tests {
         prepare_cache(&source, &destination, &lockfile).unwrap();
         assert!(!lockfile.exists());
         assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn artifact_paths_map_to_their_unit_record_keys() {
+        assert_eq!(
+            artifact_keys(Path::new("/t/debug/deps/libapp-0123abcd.rmeta")),
+            ["libapp-0123abcd", "app-0123abcd"]
+        );
+        assert_eq!(
+            artifact_keys(Path::new("/t/debug/build/app-0123abcd/build-script-build")),
+            ["build_script_build-0123abcd"]
+        );
+        assert_eq!(
+            artifact_keys(Path::new("/t/debug/deps/tool-0123abcd")),
+            ["tool-0123abcd"]
+        );
+        assert!(valid_record_key("app-0123abcd"));
+        assert!(!valid_record_key("../escape"));
+        assert!(!valid_record_key(""));
     }
 
     #[test]

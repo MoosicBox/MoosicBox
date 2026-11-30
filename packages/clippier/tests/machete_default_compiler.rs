@@ -803,6 +803,8 @@ fn persistent_cache_replays_unchanged_members_and_recompiles_changed_ones() {
         "[package]\nname='app'\nversion='0.1.0'\nedition='2021'\n[dependencies]\nhelper={path='../helper'}\n",
     );
     write(root.path(), "app/src/lib.rs", "pub fn app() {}\n");
+    // Build scripts are reported under a hardlinked name; cover their replay too.
+    write(root.path(), "app/build.rs", "fn main() {}\n");
     write(
         root.path(),
         "helper/Cargo.toml",
@@ -833,6 +835,12 @@ fn persistent_cache_replays_unchanged_members_and_recompiles_changed_ones() {
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         let capture = &json["report"]["compiler"]["capture"];
         assert_eq!(capture["complete"], true, "{json}");
+        for unit in json["report"]["compiler"]["unit_coverage"]
+            .as_array()
+            .unwrap()
+        {
+            assert_eq!(unit["state"], "CAPTURED", "{unit}");
+        }
         assert!(
             capture["units"]
                 .as_array()
