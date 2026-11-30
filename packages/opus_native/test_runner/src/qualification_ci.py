@@ -429,10 +429,13 @@ def floor_cases(shard=None):
 
 
 def heavy_floor_case(name, case):
-    if name != EXTENDED_TEST:
+    if name not in (EXTENDED_TEST, PUBLIC_MEDIA_TEST):
         return False
     kind, _, channels, milliseconds, bitrate, _ = case.split("/")
-    return kind == "music" and channels == "2" and milliseconds == "10" and int(bitrate) <= 24000
+    if kind != "music" or channels != "2" or milliseconds != "10":
+        return False
+    # Practical-media music, stereo, 10 ms exceeded 600 s on hosted macOS x64.
+    return name == PUBLIC_MEDIA_TEST or int(bitrate) <= 24000
 
 
 # Whole-matrix integration tests that compare every framing/cap/rounding cell

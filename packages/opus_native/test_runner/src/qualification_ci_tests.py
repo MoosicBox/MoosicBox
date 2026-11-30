@@ -600,6 +600,8 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(ci.floor_timeout(ci.SPEECH_TEST, "speech/8000/2/10/16000"), 600)
         self.assertEqual(ci.floor_timeout(ci.LAYOUT_TEST, None), 600)
         self.assertEqual(ci.floor_timeout("framing_caps_floors_and_rounding_against_pinned_c", None), 1800)
+        self.assertEqual(ci.floor_timeout(ci.PUBLIC_MEDIA_TEST, "music/16000/2/10/32000/1"), 1800)
+        self.assertEqual(ci.floor_timeout(ci.PUBLIC_MEDIA_TEST, "speech/16000/2/10/32000/1"), 600)
         name, case = ci.floor_cases("floor-0")[0]
         self.assertTrue(ci.heavy_floor_case(name, case))
         with tempfile.TemporaryDirectory() as directory:
