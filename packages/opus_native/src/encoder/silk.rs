@@ -1,4 +1,7 @@
 //! SILK encoder with integer LPC/pitch analysis and noise-shaped excitation.
+#[allow(dead_code)] // Wired into `new_silk` by the next change.
+#[path = "silk/fix/mod.rs"]
+mod fix;
 #[path = "silk/gains.rs"]
 mod gains;
 #[path = "silk_prediction.rs"]
