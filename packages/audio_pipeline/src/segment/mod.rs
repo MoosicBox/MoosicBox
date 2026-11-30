@@ -137,6 +137,9 @@ pub(crate) enum SinkNode {
     Queue {
         queue: Arc<BoundedQueue>,
         blocking: bool,
+        /// Output produced while a command interrupted a wait for room (at most one
+        /// pull's worth), sent before the segment pulls again.
+        overflow: std::collections::VecDeque<(Epoch, Item)>,
     },
 }
 
@@ -423,9 +426,21 @@ impl Emitter<'_> {
         let call_start = switchy_time::instant_now();
         let result = match &mut sink.node {
             SinkNode::Tee(outputs) => tee(outputs, item, self.pool, self.epoch),
-            SinkNode::Queue { queue, blocking } => {
+            SinkNode::Queue {
+                queue,
+                blocking,
+                overflow,
+            } => {
                 if *blocking {
-                    queue.push_blocking(self.epoch, item)
+                    // Once interrupted, the rest of this pull's output waits behind it.
+                    if overflow.is_empty() {
+                        queue
+                            .push_interruptible(self.epoch, item)
+                            .map(|rest| overflow.extend(rest.map(|item| (self.epoch, item))))
+                    } else {
+                        overflow.push_back((self.epoch, item));
+                        Ok(())
+                    }
                 } else {
                     queue.push_now(self.epoch, item)
                 }
@@ -966,8 +981,13 @@ impl Segment {
 
     /// Whether the segment has delivered its end of stream.
     #[must_use]
-    pub const fn is_finished(&self) -> bool {
-        self.finished
+    pub fn is_finished(&self) -> bool {
+        self.finished && !self.holds_output()
+    }
+
+    /// Whether output held back by an interrupted wait for room is still to be sent.
+    fn holds_output(&self) -> bool {
+        matches!(&self.sink.node, SinkNode::Queue { overflow, .. } if !overflow.is_empty())
     }
 
     /// The epoch the segment is producing.
@@ -1101,6 +1121,24 @@ impl Segment {
         })
     }
 
+    /// Sends output held back by an interrupted wait for room; `false` when interrupted
+    /// again before all of it went out.
+    fn flush_overflow(&mut self) -> Result<bool> {
+        let SinkNode::Queue {
+            queue, overflow, ..
+        } = &mut self.sink.node
+        else {
+            return Ok(true);
+        };
+        while let Some((epoch, item)) = overflow.pop_front() {
+            if let Some(item) = queue.push_interruptible(epoch, item)? {
+                overflow.push_front((epoch, item));
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Pulls once from the source (or pops one item from the inbound queue), pushing it
     /// through the segment. Delivers the end of stream when a node source ends.
     ///
@@ -1109,6 +1147,10 @@ impl Segment {
     /// * If any node fails or panics, or the inbound queue was failed
     /// * If called on an async source (use [`Segment::poll_step`])
     pub fn step(&mut self) -> Result<Pull> {
+        if !self.flush_overflow()? {
+            // Interrupted again: the runner handles its commands first.
+            return Ok(Pull::More);
+        }
         if self.finished {
             return Ok(Pull::End);
         }
@@ -1157,6 +1199,9 @@ impl Segment {
     ///
     /// * If any node fails or panics, or the outbound queue was failed
     pub fn poll_step(&mut self, cx: &mut Context<'_>) -> Poll<Result<Pull>> {
+        if self.holds_output() {
+            return Poll::Ready(self.flush_overflow().map(|_| Pull::More));
+        }
         if self.finished {
             return Poll::Ready(Ok(Pull::End));
         }

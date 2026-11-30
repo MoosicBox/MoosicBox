@@ -45,6 +45,8 @@ struct State {
     closed: Option<Closed>,
     /// A blocked consumer should return so its runner can handle a command.
     interrupted: bool,
+    /// A blocked producer should return so its runner can handle a command.
+    producer_interrupted: bool,
     consumer_wakers: Vec<Waker>,
     producer_wakers: Vec<Waker>,
 }
@@ -125,6 +127,7 @@ impl BoundedQueue {
                 min_epoch: Epoch::INITIAL,
                 closed: None,
                 interrupted: false,
+                producer_interrupted: false,
                 consumer_wakers: vec![],
                 producer_wakers: vec![],
             }),
@@ -207,6 +210,52 @@ impl BoundedQueue {
         }
         self.enqueue(state, epoch, item);
         Ok(())
+    }
+
+    /// [`BoundedQueue::push_blocking`], except that [`BoundedQueue::interrupt_producer`]
+    /// while waiting for room hands `item` back (`Ok(Some(item))`, not pushed), so the
+    /// producer's runner can handle a command first.
+    ///
+    /// # Errors
+    ///
+    /// * If the queue was closed (the error it was closed with, or `Closed`)
+    #[allow(clippy::significant_drop_tightening)]
+    pub fn push_interruptible(&self, epoch: Epoch, item: Item) -> Result<Option<Item>> {
+        let mut state = self.lock();
+        let mut waited = false;
+        loop {
+            if let Some(closed) = &state.closed {
+                let error = Self::closed_error(closed);
+                drop(state);
+                return Err(error);
+            }
+            if epoch < state.min_epoch || self.has_room(&state) {
+                break;
+            }
+            if state.producer_interrupted {
+                state.producer_interrupted = false;
+                return Ok(Some(item));
+            }
+            if !waited {
+                waited = true;
+                self.counters.producer_waits.fetch_add(1, Ordering::Relaxed);
+            }
+            state = self
+                .not_full
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        self.enqueue(state, epoch, item);
+        Ok(None)
+    }
+
+    /// Makes a producer blocked in [`BoundedQueue::push_interruptible`] return its item
+    /// (once), so its runner can handle a command.
+    pub fn interrupt_producer(&self) {
+        let mut state = self.lock();
+        state.producer_interrupted = true;
+        drop(state);
+        self.not_full.notify_all();
     }
 
     /// Polls until the queue has room for another item (async producers reserve, then

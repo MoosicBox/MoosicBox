@@ -720,6 +720,7 @@ impl PipelineBuilder {
                     node: SinkNode::Queue {
                         queue: Arc::clone(&queues[*queue]),
                         blocking: executor != ExecutorKind::Async,
+                        overflow: std::collections::VecDeque::new(),
                     },
                     descriptor: None,
                     stats: Arc::default(),
@@ -1558,9 +1559,17 @@ impl PipelineHandle {
             options,
             reply: Arc::clone(&reply),
         });
-        // A segment waiting for input handles the edit now instead of after its next item.
+        // A segment waiting for input, or for room downstream (its consumer paused),
+        // handles the edit now instead of after its next item.
         if let Some(queue) = shared.inbound_queues.get(index).and_then(Option::as_ref) {
             queue.interrupt_consumer();
+        }
+        if let Some(queue) = shared
+            .inbound_queues
+            .get(index + 1)
+            .and_then(Option::as_ref)
+        {
+            queue.interrupt_producer();
         }
         reply
     }

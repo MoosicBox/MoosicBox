@@ -409,7 +409,10 @@ fn pipeline_edits_reach_the_segment_running_the_node() {
         "out of range"
     );
     assert!(left[24_000..].iter().all(|s| (*s - 0.25).abs() < 1e-6));
-    assert!(max_step(&left) <= 0.75 / FADE as f32 + 1e-6, "clicked");
+    // Both inserts may land on the same block (the segment is interrupted for each while
+    // waiting on its paused consumer), overlapping their fades: (1 - t/2)^2 is steepest at
+    // its start, one full step per fade length, and still continuous.
+    assert!(max_step(&left) <= 1.0 / FADE as f32 + 1e-6, "clicked");
     let description = summary.description;
     assert_connected(&description);
     let segment_of = |node: NodeId| {
@@ -432,4 +435,52 @@ fn pipeline_edits_reach_the_segment_running_the_node() {
     );
     assert!(summary.nodes[&c].bypassed);
     assert!(!description.nodes.contains_key(&last));
+}
+
+/// A segment blocked on a full queue (its consumer paused) still takes edits: the wait for
+/// room is interrupted, the block it holds is kept, and the edit applies at once.
+#[cfg(not(feature = "simulator"))]
+#[test]
+fn a_segment_waiting_for_room_downstream_takes_edits() {
+    let mut builder = PipelineBuilder::new(ones(48_000, 480)).with_options(
+        moosicbox_audio_pipeline::PipelineOptions {
+            start_paused: true,
+            ..Default::default()
+        },
+    );
+    builder.queue(1_920);
+    let gain = builder.push(Gain::new());
+    builder.queue(1_920);
+    let (sink, captured) = CaptureSink::new(PortKind::Pcm);
+    let handle = builder.start(sink).unwrap();
+
+    // Wait until the middle segment is blocked pushing into the full queue before the
+    // paused sink.
+    let blocked = || {
+        let snapshot = handle.snapshot();
+        let queue = snapshot.queues.values().last().unwrap();
+        queue.producer_waits > 0 && queue.len >= queue.capacity
+    };
+    for _ in 0..500 {
+        if blocked() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(blocked(), "the middle segment never filled its queue");
+
+    let (scale, _) = Scale::new(0.5);
+    let blocking = handle.blocking();
+    blocking
+        .insert_after(gain, scale)
+        .expect("the edit applied while the segment waited for room");
+    handle.resume();
+    blocking.finished().unwrap();
+    let left = left(&captured);
+    assert_eq!(
+        left.len(),
+        48_000,
+        "the held block was neither lost nor duplicated"
+    );
+    assert!(left[24_000..].iter().all(|s| (*s - 0.5).abs() < 1e-6));
 }
