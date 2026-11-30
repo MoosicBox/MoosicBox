@@ -252,7 +252,10 @@ impl Encoder {
             #[cfg(feature = "hybrid")]
             native_prefix_score: None,
             analysis: analysis::Analysis::new(channel_count(config.channels)),
-            interpolator: resample::Interpolator::new(channel_count(config.channels), factor),
+            interpolator: resample::Interpolator::new_zero_stuffed(
+                channel_count(config.channels),
+                factor,
+            ),
             celt_end,
             auto_fixed: false,
             finished: false,
@@ -2016,6 +2019,16 @@ impl Encoder {
         {
             return silk.encode(pcm);
         }
+        // Zero-stuffed low-rate CELT input has no content above its Nyquist
+        // rate except images: as libopus does, clear those MDCT bins. Adaptive
+        // (Auto/Hybrid) streams keep their interpolated input and bandwidth:
+        // capping their CELT packets alone breaks fullband hybrid<->CELT
+        // transitions, and capping hybrid too regressed 24 kHz attack tails.
+        let upsample = if hybrid || self.adaptive.is_some() {
+            1
+        } else {
+            self.interpolator.factor()
+        };
         let end = self
             .adaptive
             .as_ref()
@@ -2071,6 +2084,13 @@ impl Encoder {
             self.analysis
                 .transform_celt(&resampled, !hybrid && bytes >= 24 * channels)
         };
+        let mut spectrum = spectrum;
+        if upsample > 1 {
+            for channel in &mut spectrum {
+                let bound = channel.len() / upsample;
+                channel[bound..].fill(0);
+            }
+        }
         let lm = (internal_size / 120).ilog2() as usize;
         #[cfg_attr(not(feature = "hybrid"), allow(unused_mut))]
         let (mut target_energy, energy) = quantize::energies(&spectrum, lm);

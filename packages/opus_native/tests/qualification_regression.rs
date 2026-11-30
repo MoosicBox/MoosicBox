@@ -89,50 +89,58 @@ fn celt_all_rates_and_channels_match_common_packet_and_pcm_baselines() {
     // rose: 8k mono 26.30->39.39, stereo 25.83->35.69; 12k 27.21->33.70,
     // 26.10->29.40; 16k 25.90->32.93, 24.36->28.08; 24k 25.83->28.72,
     // 23.67->24.66 dB.
+    // Reviewed again 2026-11-29: the plain CELT constructor now zero-stuffs
+    // 8-24 kHz input and clears MDCT bins above the input Nyquist rate, as
+    // libopus does, instead of coding a 25-tap interpolator's passband droop
+    // and images. Again only the 8-24 kHz streams changed (48 kHz, SILK and
+    // hybrid fingerprints are byte-identical); every changed stream decodes
+    // bit-exactly (0 LSB) with pinned C. Probe-input SNR: 8k 39.39->39.58,
+    // 35.69->35.64; 12k 33.70->34.43, 29.40->29.93; 16k 32.93->33.77,
+    // 28.08->28.11; 24k 28.72->29.06, 24.66->24.65 dB.
     let cases = [
-        (8000, 1, 32320, 0x6c4a_7921_7590_812e, 0x5172_5122_745d_5569),
-        (8000, 2, 64640, 0xdf78_adb8_8673_3ba9, 0x18f4_ea55_1709_67e8),
+        (8000, 1, 32320, 0xb952_cfa6_04b9_02f3, 0x7258_affd_6a49_7979),
+        (8000, 2, 64640, 0x98a5_74ec_5fa4_2edc, 0x8943_43f3_20c8_2d2b),
         (
             12000,
             1,
             48480,
-            0x2486_e41e_c44c_8f03,
-            0xdfd3_46c0_60f9_66e3,
+            0xb389_9102_01b1_1bbc,
+            0x0b74_b4f3_4b34_a37c,
         ),
         (
             12000,
             2,
             96960,
-            0xb7f5_d49e_41b6_bdb0,
-            0x2ce7_a0b9_eb24_6812,
+            0xe8fe_3f68_71cf_3f4f,
+            0x2ae3_4185_14e0_e9ae,
         ),
         (
             16000,
             1,
             64640,
-            0x34bf_e7a9_87b9_6fd1,
-            0x2b36_e6ec_9424_5e27,
+            0xf9fd_a893_378f_be55,
+            0x5a85_ce0d_aed5_5e3b,
         ),
         (
             16000,
             2,
             129_280,
-            0x82f2_ca49_9ae6_aff8,
-            0xcf6e_00ae_1eb6_e802,
+            0xf276_3e99_88e7_2b49,
+            0x6d26_c557_0f9e_8676,
         ),
         (
             24000,
             1,
             96960,
-            0x59e7_9cef_7f03_90ad,
-            0xc41a_c048_2b61_eaef,
+            0x8efa_61ee_90ca_f2dc,
+            0x92a8_0586_335d_ea9b,
         ),
         (
             24000,
             2,
             193_920,
-            0x91bf_b1e2_4d32_3e28,
-            0x13ba_e481_4dfd_6392,
+            0x2e8f_a3fd_ba63_b281,
+            0xd56e_4afd_35e5_b9dc,
         ),
         (
             48000,

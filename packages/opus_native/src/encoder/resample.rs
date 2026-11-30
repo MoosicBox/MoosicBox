@@ -116,6 +116,27 @@ pub(super) struct Interpolator {
 }
 
 impl Interpolator {
+    /// CELT-analysis input conversion as libopus performs it: zero-stuff with
+    /// gain `factor`, leaving band-limiting to the MDCT (the CELT analysis
+    /// clears bins at or above `N / factor`). Phase 0 of tap 12 keeps the same
+    /// 12-input-sample delay as the interpolating filter.
+    pub(super) fn new_zero_stuffed(channels: usize, factor: usize) -> Self {
+        if factor == 1 {
+            return Self::new(channels, factor);
+        }
+        let mut coefficients = vec![[0; 25]; factor];
+        coefficients[0][12] = 32768 * factor as i32;
+        Self {
+            factor,
+            history: vec![[0; 25]; channels],
+            coefficients,
+        }
+    }
+
+    pub(super) const fn factor(&self) -> usize {
+        self.factor
+    }
+
     pub(super) fn new(channels: usize, factor: usize) -> Self {
         let coefficients = (0..factor)
             .map(|phase| {
