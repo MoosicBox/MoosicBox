@@ -265,6 +265,7 @@ mod quantizer_tests {
                                 rate_pressure,
                                 optimize_pulse_cost,
                                 unshaped: gain_index % 2 == 0,
+                                high_offset: false,
                             };
                             pulse::REFERENCE.set(true);
                             let expected = quantize(context);

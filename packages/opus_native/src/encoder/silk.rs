@@ -1,4 +1,6 @@
 //! SILK encoder with integer LPC/pitch analysis and noise-shaped excitation.
+#[path = "silk/gains.rs"]
+mod gains;
 #[path = "silk_prediction.rs"]
 mod prediction;
 #[path = "silk_pulse.rs"]
@@ -78,6 +80,21 @@ enum StreamPolicy {
     Mono,
 }
 
+/// Whether a standalone frame codes one gain or per-subframe gains.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum GainPlanning {
+    Flat,
+    Subframe,
+}
+
+/// Whether a standalone frame may use libopus's high quantization offset
+/// for stationary unvoiced channels (`quantOffsetType` 1).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum QuantOffset {
+    Low,
+    Sparseness,
+}
+
 /// A standalone stereo frame ranks its layouts; each candidate codes one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum LayoutRanking {
@@ -112,6 +129,10 @@ pub(super) struct SilkEncoder {
     stereo_weights: Option<stereo::StereoWeights>,
     /// Whether this frame ranks stereo layouts or is one ranked candidate.
     layout: LayoutRanking,
+    /// Gain structure of the standalone search in progress.
+    gain_planning: GainPlanning,
+    /// Quantization offset policy of the standalone search in progress.
+    quant_offset: QuantOffset,
     #[cfg(test)]
     transmitted_voiced: usize,
     #[cfg(test)]
@@ -578,6 +599,8 @@ impl SilkEncoder {
             stereo: stereo::StereoState::default(),
             stereo_weights: None,
             layout: LayoutRanking::Ranked,
+            gain_planning: GainPlanning::Flat,
+            quant_offset: QuantOffset::Low,
             #[cfg(test)]
             transmitted_voiced: 0,
             #[cfg(test)]
@@ -775,6 +798,7 @@ impl SilkEncoder {
                     rate_pressure: 0,
                     optimize_pulse_cost: false,
                     unshaped: true,
+                    high_offset: false,
                 },
                 false,
                 Some(g2),
@@ -1109,6 +1133,7 @@ impl SilkEncoder {
                 rate_pressure: 0,
                 optimize_pulse_cost: false,
                 unshaped: false,
+                high_offset: false,
             });
             let error = pcm.iter().map(|&x| i128::from(x).pow(2)).sum();
             if error < best_error {
@@ -1207,6 +1232,7 @@ impl SilkEncoder {
     // Rate-only open-loop model choice can make all budget fits ring, especially
     // after quiet input. Compare transmitted reconstructions, including the
     // historical spectral/pitch policy, before committing predictive state.
+    #[allow(clippy::too_many_lines)] // Ordered model, gain-structure and offset passes.
     fn encode_standalone_ranked(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
         let channels = super::channel_count(self.config.channels);
         if channels == 2 && self.layout == LayoutRanking::Ranked {
@@ -1217,21 +1243,59 @@ impl SilkEncoder {
         let masks = if channels == 1 {
             vec![0, 1, 4, 5, 16, 17, 20, 21]
         } else {
-            vec![0, 1, 2, 3, 16, 17, 18, 19]
+            vec![0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19]
         };
-        let mut cache = QuantizerCache::default();
-        for mask in masks {
-            if mask == 16 && best.is_some() {
-                break;
+        // Every model is also tried with per-subframe gains (libopus's gain
+        // structure) where subframe energies differ; the coarse fallback
+        // models keep one gain. Each structure has its own quantizer cache.
+        // Stationary unvoiced channels also try libopus's high quantization
+        // offset.
+        let passes: Vec<_> = masks
+            .iter()
+            .map(|&mask| (mask, GainPlanning::Flat, QuantOffset::Low))
+            .chain(
+                masks
+                    .iter()
+                    .filter(|&&mask| mask < 16)
+                    .map(|&mask| (mask, GainPlanning::Subframe, QuantOffset::Low)),
+            )
+            .chain(
+                masks
+                    .iter()
+                    .filter(|&&mask| mask < 16)
+                    .map(|&mask| (mask, GainPlanning::Flat, QuantOffset::Sparseness)),
+            )
+            .collect();
+        let mut caches = [
+            QuantizerCache::default(),
+            QuantizerCache::default(),
+            QuantizerCache::default(),
+        ];
+        // The coarse fallback models run only when no ordinary model fitted.
+        let mut fallback = None;
+        for (mask, planning, offset) in passes {
+            if mask >= 16 && !*fallback.get_or_insert_with(|| best.is_none()) {
+                continue;
             }
             let mut candidate = self.clone();
+            candidate.gain_planning = planning;
+            candidate.quant_offset = offset;
             // Exact pitch and LPC identity are included in the frame-local
             // cache; entropy/model signaling remains separately evaluated.
-            let result = candidate.encode_search(pcm, None, false, mask, &mut cache, None);
+            let cache = &mut caches[if offset == QuantOffset::Sparseness {
+                2
+            } else {
+                usize::from(planning == GainPlanning::Subframe)
+            }];
+            let result = candidate.encode_search(pcm, None, false, mask, cache, None);
+            candidate.gain_planning = GainPlanning::Flat;
+            candidate.quant_offset = QuantOffset::Low;
             let packet = match result {
                 Ok(packet) => packet,
                 Err(error) => {
-                    failure = Some(error);
+                    if planning == GainPlanning::Flat && offset == QuantOffset::Low {
+                        failure = Some(error);
+                    }
                     continue;
                 }
             };
@@ -1271,7 +1335,7 @@ impl SilkEncoder {
             eprintln!(
                 "SILK_CONTEXTS masks={} unique={}",
                 if channels == 1 { 4 } else { 8 },
-                cache.models.len()
+                caches[0].models.len()
             );
         }
         if let Some((_, candidate, packet)) = best {
@@ -1585,6 +1649,19 @@ impl SilkEncoder {
                 .residual(&inputs[0], &inputs[1], weights, rate / 1000);
         }
         let channel_weights = stereo_weights.map_or([1, 1], |weights| weights.weights);
+        // Per-subframe gains follow each subframe's energy (standalone only).
+        let subframes = self.config.frame_size / (rate / 200);
+        let mut plans: Vec<Option<Vec<i32>>> = inputs
+            .iter()
+            .map(|input| {
+                (self.gain_planning == GainPlanning::Subframe && shared.is_none())
+                    .then(|| gains::plan(input, subframes))
+                    .flatten()
+            })
+            .collect();
+        if self.gain_planning == GainPlanning::Subframe && plans.iter().all(Option::is_none) {
+            return Err(Error::Unsupported("flat subframe energies".into()));
+        }
         #[cfg(test)]
         let model_started = std::time::Instant::now();
         let mut models: Vec<_> = inputs
@@ -1638,19 +1715,56 @@ impl SilkEncoder {
                 model.lpc = SilkDecoder::limit_lpc_coefficients(&lsf, bandwidth)?;
             }
         }
+        // Like libopus, a ranked standalone stereo layout may code its mid
+        // channel voiced (mask bit 4 clear) or unvoiced (bit 4 set). The side
+        // channel, hybrid prefixes and the unranked high-rate path keep the
+        // established unvoiced coding.
+        let stereo_mid_pitch =
+            channels == 2 && shared.is_none() && self.layout == LayoutRanking::Candidate;
         let pitches: Vec<_> = inputs
             .iter()
             .enumerate()
             .map(|(c, input)| {
-                // Keep hybrid and stereo on the established unvoiced path until
-                // their predictor/delay adaptation is qualified independently.
-                if channels == 1 && shared.is_none() && model_mask & 4 == 0 {
+                if (channels == 1 || (stereo_mid_pitch && c == 0))
+                    && shared.is_none()
+                    && model_mask & 4 == 0
+                {
                     prediction::analyze(input, &self.pcm_history[c], &models[c].lpc, rate)
                 } else {
                     None
                 }
             })
             .collect();
+        // The unvoiced alternative is redundant when the mid is unvoiced anyway.
+        if stereo_mid_pitch
+            && model_mask & 4 != 0
+            && prediction::analyze(&inputs[0], &self.pcm_history[0], &models[0].lpc, rate).is_none()
+        {
+            return Err(Error::Unsupported("stereo mid is unvoiced".into()));
+        }
+        // The long-term predictor state stays in one gain domain: voiced
+        // frames keep one gain.
+        for (plan, pitch) in plans.iter_mut().zip(&pitches) {
+            if pitch.is_some() {
+                *plan = None;
+            }
+        }
+        if self.gain_planning == GainPlanning::Subframe && plans.iter().all(Option::is_none) {
+            return Err(Error::Unsupported("voiced frame keeps one gain".into()));
+        }
+        let high_offsets: Vec<bool> = inputs
+            .iter()
+            .zip(&pitches)
+            .map(|(input, pitch)| {
+                self.quant_offset == QuantOffset::Sparseness
+                    && shared.is_none()
+                    && pitch.is_none()
+                    && gains::stationary(input, rate / 1000, subframes)
+            })
+            .collect();
+        if self.quant_offset == QuantOffset::Sparseness && !high_offsets.contains(&true) {
+            return Err(Error::Unsupported("no stationary unvoiced channel".into()));
+        }
         let bytes =
             (self.config.bitrate as usize * self.config.frame_size / (rate * 8)).saturating_sub(1);
         #[cfg(not(test))]
@@ -1805,6 +1919,8 @@ impl SilkEncoder {
             0
         };
         let mut coordinate_anchor = [0_i32; 2];
+        // Pulse pressure and shaping of each channel of the standalone winner.
+        let mut best_settings = [(0_u32, false); 2];
         // The cache is scoped to this frame's fixed input/committed state.
         // Exact LPC identity also allows reuse across the ranked model masks.
         // Keep entropy trials and first-fit updates in their original order.
@@ -1928,6 +2044,14 @@ impl SilkEncoder {
                 .iter()
                 .map(|&index| SilkDecoder::dequantize_gain(index))
                 .collect();
+            let schedules: Vec<Option<(Vec<i32>, Vec<usize>)>> = plans
+                .iter()
+                .enumerate()
+                .map(|(c, plan)| {
+                    plan.as_ref()
+                        .map(|offsets| gains::code(indices[c], offsets, self.previous_index[c]))
+                })
+                .collect();
             let mut channel_distortions = [0_i128; 2];
             let quantized: Vec<_> = (0..channels)
                 .map(|c| {
@@ -1962,21 +2086,41 @@ impl SilkEncoder {
                     }
                     #[cfg(test)]
                     let quantizer_started = std::time::Instant::now();
-                    let quantized = Arc::new(quantize(QuantizerInput {
-                        input: &inputs[c],
-                        lpc: &models[c].lpc,
-                        history: &self.history[c],
-                        old_gain: self.gain[c],
-                        gain: gains[c],
-                        pitch: pitches[c].as_ref(),
-                        previous_pcm: &self.pcm_history[c],
-                        rate,
-                        bitrate: (self.config.bitrate / channels as u32).min(64000),
-                        rate_pressure,
-                        optimize_pulse_cost: rank_prefix
-                            || (shared.is_none() && per_channel_bitrate <= 24_000),
-                        unshaped,
-                    }));
+                    let switches: Vec<(usize, i32)> = schedules[c]
+                        .as_ref()
+                        .map(|(decoded, _)| {
+                            decoded
+                                .iter()
+                                .enumerate()
+                                .skip(1)
+                                .map(|(k, &index)| {
+                                    (k * rate / 200, SilkDecoder::dequantize_gain(index))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let quantized = Arc::new(quantize_scheduled(
+                        QuantizerInput {
+                            input: &inputs[c],
+                            lpc: &models[c].lpc,
+                            history: &self.history[c],
+                            old_gain: self.gain[c],
+                            gain: schedules[c].as_ref().map_or(gains[c], |(decoded, _)| {
+                                SilkDecoder::dequantize_gain(decoded[0])
+                            }),
+                            pitch: pitches[c].as_ref(),
+                            previous_pcm: &self.pcm_history[c],
+                            rate,
+                            bitrate: (self.config.bitrate / channels as u32).min(64000),
+                            rate_pressure,
+                            optimize_pulse_cost: rank_prefix
+                                || (shared.is_none() && per_channel_bitrate <= 24_000),
+                            unshaped,
+                            high_offset: high_offsets[c],
+                        },
+                        false,
+                        &switches,
+                    ));
                     #[cfg(test)]
                     {
                         quantizer_elapsed += quantizer_started.elapsed();
@@ -2028,19 +2172,31 @@ impl SilkEncoder {
                         .map_or(&stereo::ZERO_INDICES, |weights| &weights.indices),
                 )?;
                 for c in 0..channels {
-                    encode_parameters(
+                    let (gain, deltas) = schedules[c]
+                        .as_ref()
+                        .map_or((indices[c], &[4; 3][..]), |(decoded, symbols)| {
+                            (decoded[0], symbols.as_slice())
+                        });
+                    encode_parameters_gains(
                         encoder,
                         FrameParameters {
                             model: &models[c],
-                            gain: indices[c],
+                            gain,
                             previous_gain: self.previous_index[c],
                             long: self.config.frame_size == rate / 50,
                             bandwidth,
                             pitch: pitches[c].as_ref(),
                             rate,
                         },
+                        deltas,
+                        high_offsets[c],
                     )?;
-                    encode_pulses(encoder, &quantized[c].0, pitches[c].is_some())?;
+                    encode_pulses_offset(
+                        encoder,
+                        &quantized[c].0,
+                        pitches[c].is_some(),
+                        high_offsets[c],
+                    )?;
                 }
                 Ok(())
             };
@@ -2199,6 +2355,12 @@ impl SilkEncoder {
                     .as_ref()
                     .is_none_or(|candidate| distortion < candidate.distortion)
                 {
+                    let unshaped = coordinate && trial >= 2 * 2 * 17 * 13;
+                    for (c, settings) in best_settings.iter_mut().enumerate().take(channels) {
+                        if !coordinate || c == coordinate_channel {
+                            *settings = (rate_pressure, unshaped);
+                        }
+                    }
                     best = Some(PacketCandidate {
                         distortion,
                         payload,
@@ -2212,6 +2374,28 @@ impl SilkEncoder {
                     break;
                 }
             }
+        }
+        if shared.is_none()
+            && optimize_distortion
+            && self.config.bitrate / channels as u32 <= 24_000
+            && let Some(candidate) = best.as_mut()
+        {
+            self.refine_delayed(
+                &DelayedRefinement {
+                    inputs: &inputs,
+                    models: &models,
+                    pitches: &pitches,
+                    plans: &plans,
+                    high_offsets: &high_offsets,
+                    settings: best_settings,
+                    weights: channel_weights,
+                    stereo: stereo_weights.as_ref(),
+                    bytes,
+                    rate,
+                    bandwidth,
+                },
+                candidate,
+            );
         }
         #[cfg(test)]
         if feasibility_fallback {
@@ -2283,12 +2467,21 @@ impl SilkEncoder {
             {
                 self.transmitted_voiced += pitches.iter().filter(|pitch| pitch.is_some()).count();
             }
-            self.commit_quantized(
-                &candidate.quantized,
-                &candidate.gains,
-                &candidate.indices,
-                rate,
-            );
+            // The decoder continues from each channel's last subframe gain.
+            let (gains, indices): (Vec<i32>, Vec<i32>) = (0..channels)
+                .map(|c| {
+                    plans[c].as_ref().map_or(
+                        (candidate.gains[c], candidate.indices[c]),
+                        |offsets| {
+                            let (decoded, _) =
+                                gains::code(candidate.indices[c], offsets, self.previous_index[c]);
+                            let last = decoded[decoded.len() - 1];
+                            (SilkDecoder::dequantize_gain(last), last)
+                        },
+                    )
+                })
+                .unzip();
+            self.commit_quantized(&candidate.quantized, &gains, &indices, rate);
             let config = match bandwidth {
                 Bandwidth::Narrowband => 0,
                 Bandwidth::Mediumband => 4,
@@ -2510,6 +2703,8 @@ struct QuantizerInput<'a> {
     rate_pressure: u32,
     optimize_pulse_cost: bool,
     unshaped: bool,
+    /// libopus's high quantization offset (`quantOffsetType` 1).
+    high_offset: bool,
 }
 
 const fn shaping_coefficient(bitrate: u32, unshaped: bool) -> i64 {
@@ -2546,6 +2741,19 @@ fn quantize_decay(
     zero_pulses: bool,
     next: Option<i32>,
 ) -> (Vec<i16>, [i32; 16], Vec<i16>) {
+    let half = next.map(|gain| (context.input.len() / 2, gain));
+    quantize_scheduled(context, zero_pulses, half.as_slice())
+}
+
+/// Quantizes with the gain switching to `gain` at each `(sample, gain)` of
+/// `switches` (ascending), as per-subframe SILK gains do. Unvoiced only when
+/// switching: the long-term predictor state is kept in one gain domain.
+#[allow(clippy::too_many_lines)] // One sample loop: prediction, shaping, pulse and state.
+fn quantize_scheduled(
+    context: QuantizerInput<'_>,
+    zero_pulses: bool,
+    switches: &[(usize, i32)],
+) -> (Vec<i16>, [i32; 16], Vec<i16>) {
     let QuantizerInput {
         input,
         lpc,
@@ -2559,6 +2767,7 @@ fn quantize_decay(
         rate_pressure,
         optimize_pulse_cost,
         unshaped,
+        high_offset,
     } = context;
     let mut current_gain = gain;
     let mut history = *history;
@@ -2573,7 +2782,12 @@ fn quantize_decay(
     // First-order error feedback shapes quantization noise toward high
     // frequencies. Keep the decoder state separate from the shaping state.
     let shaping = shaping_coefficient(bitrate, unshaped);
-    let offset = if pitch.is_some() { 512 } else { 1600 };
+    // silk_Quantization_Offsets_Q10 [[100, 240], [32, 100]], in Q14.
+    let offset = match (pitch.is_some(), high_offset) {
+        (true, false) => 512,
+        (true, true) | (false, false) => 1600,
+        (false, true) => 3840,
+    };
     let lambda = (if bitrate < 24000 { 1800_i128 } else { 300_i128 }) << rate_pressure;
     let pulse_cost = pulse::PulseCost {
         lambda,
@@ -2582,10 +2796,9 @@ fn quantize_decay(
     };
     #[cfg(test)]
     let reference_pulses = pulse::REFERENCE.get();
+    let mut switches = switches.iter().peekable();
     for (i, &sample) in input.iter().enumerate() {
-        if i == input.len() / 2
-            && let Some(g) = next
-        {
+        if let Some(&(_, g)) = switches.next_if(|&&(at, _)| at == i) {
             rescale_history(&mut history, current_gain, g);
             current_gain = g;
         }
@@ -2648,6 +2861,335 @@ fn quantize_decay(
     (pulses, history, pcm)
 }
 
+/// What [`SilkEncoder::refine_delayed`] needs of a finished standalone search.
+struct DelayedRefinement<'a> {
+    inputs: &'a [Vec<i32>],
+    models: &'a [Model],
+    pitches: &'a [Option<Pitch>],
+    plans: &'a [Option<Vec<i32>>],
+    high_offsets: &'a [bool],
+    settings: [(u32, bool); 2],
+    weights: [i128; 2],
+    stereo: Option<&'a stereo::StereoWeights>,
+    bytes: usize,
+    rate: usize,
+    bandwidth: Bandwidth,
+}
+
+impl SilkEncoder {
+    /// Requantizes the standalone winner's unvoiced channels with delayed
+    /// decision at the same gains, pulse pressure and shaping, keeping the
+    /// result only when it fits the packet and lowers the weighted error.
+    #[allow(clippy::too_many_lines)] // Requantization, packet fit and coordinate passes.
+    fn refine_delayed(&self, context: &DelayedRefinement<'_>, candidate: &mut PacketCandidate) {
+        let &DelayedRefinement {
+            inputs,
+            models,
+            pitches,
+            plans,
+            high_offsets,
+            settings,
+            weights,
+            stereo,
+            bytes,
+            rate,
+            bandwidth,
+        } = context;
+        let channels = inputs.len();
+        if pitches.iter().all(Option::is_some) {
+            return;
+        }
+        let schedule = |c: usize, index: i32| {
+            plans[c]
+                .as_ref()
+                .map(|offsets| gains::code(index, offsets, self.previous_index[c]))
+        };
+        let requantize = |c: usize, index: i32, (pressure, unshaped): (u32, bool)| {
+            let (first, switches): (i32, Vec<(usize, i32)>) = schedule(c, index).map_or_else(
+                || (SilkDecoder::dequantize_gain(index), Vec::new()),
+                |(decoded, _)| {
+                    (
+                        SilkDecoder::dequantize_gain(decoded[0]),
+                        decoded
+                            .iter()
+                            .enumerate()
+                            .skip(1)
+                            .map(|(k, &index)| {
+                                (k * rate / 200, SilkDecoder::dequantize_gain(index))
+                            })
+                            .collect(),
+                    )
+                },
+            );
+            Arc::new(quantize_delayed(
+                QuantizerInput {
+                    input: &inputs[c],
+                    lpc: &models[c].lpc,
+                    history: &self.history[c],
+                    old_gain: self.gain[c],
+                    gain: first,
+                    pitch: None,
+                    previous_pcm: &self.pcm_history[c],
+                    rate,
+                    bitrate: (self.config.bitrate / channels as u32).min(64000),
+                    rate_pressure: pressure,
+                    optimize_pulse_cost: true,
+                    unshaped,
+                    high_offset: high_offsets[c],
+                },
+                &switches,
+            ))
+        };
+        let channel_error = |c: usize, frame: &SharedQuantizedFrame| {
+            weights[c]
+                * inputs[c]
+                    .iter()
+                    .zip(&frame.2)
+                    .map(|(&target, &sample)| (i128::from(target) - i128::from(sample)).pow(2))
+                    .sum::<i128>()
+        };
+        // Encodes at the packet budget, then at the exact measured size.
+        let payload = |indices: &[i32], quantized: &[SharedQuantizedFrame]| -> Option<Vec<u8>> {
+            let encode = |encoder: &mut RangeEncoder| -> Result<()> {
+                encode_header_predicted(
+                    encoder,
+                    channels,
+                    stereo.map_or(&stereo::ZERO_INDICES, |weights| &weights.indices),
+                )?;
+                for c in 0..channels {
+                    let coded = schedule(c, indices[c]);
+                    let (gain, deltas) = coded
+                        .as_ref()
+                        .map_or((indices[c], &[4; 3][..]), |(decoded, symbols)| {
+                            (decoded[0], symbols.as_slice())
+                        });
+                    encode_parameters_gains(
+                        encoder,
+                        FrameParameters {
+                            model: &models[c],
+                            gain,
+                            previous_gain: self.previous_index[c],
+                            long: self.config.frame_size == rate / 50,
+                            bandwidth,
+                            pitch: pitches[c].as_ref(),
+                            rate,
+                        },
+                        deltas,
+                        high_offsets[c],
+                    )?;
+                    encode_pulses_offset(
+                        encoder,
+                        &quantized[c].0,
+                        pitches[c].is_some(),
+                        high_offsets[c],
+                    )?;
+                }
+                Ok(())
+            };
+            let mut measure = RangeEncoder::new(bytes).ok()?;
+            if encode(&mut measure).is_err() || measure.tell() as usize > bytes * 8 {
+                return None;
+            }
+            let mut exact = RangeEncoder::new((measure.tell() as usize).div_ceil(8)).ok()?;
+            encode(&mut exact).ok()?;
+            exact.finish().ok()
+        };
+        // Coordinate refinement: each unvoiced channel tries delayed decision
+        // at its winning gain and pulse pressure and their neighbours, keeping
+        // the other channel fixed. Only fitting, strictly better frames win.
+        let mut indices = candidate.indices.clone();
+        let mut quantized = candidate.quantized.clone();
+        let mut errors: Vec<i128> = (0..channels)
+            .map(|c| channel_error(c, &quantized[c]))
+            .collect();
+        let mut improved = None;
+        for c in (0..channels).filter(|&c| pitches[c].is_none()) {
+            for gain_step in [0, -1, 1] {
+                for pressure_step in [0_i32, -1, 1] {
+                    let index = (candidate.indices[c] + gain_step)
+                        .max(self.previous_index[c] - 16)
+                        .clamp(0, 63);
+                    let pressure = (settings[c].0 as i32 + pressure_step).clamp(0, 12) as u32;
+                    let trial = requantize(c, index, (pressure, settings[c].1));
+                    let error = channel_error(c, &trial);
+                    let total: i128 = errors
+                        .iter()
+                        .enumerate()
+                        .map(|(k, &e)| if k == c { error } else { e })
+                        .sum();
+                    if total >= improved.as_ref().map_or(candidate.distortion, |(d, _)| *d) {
+                        continue;
+                    }
+                    let mut trial_indices = indices.clone();
+                    trial_indices[c] = index;
+                    let mut trial_frames = quantized.clone();
+                    trial_frames[c] = trial;
+                    if let Some(bytes) = payload(&trial_indices, &trial_frames) {
+                        indices = trial_indices;
+                        quantized = trial_frames;
+                        errors[c] = error;
+                        improved = Some((total, bytes));
+                    }
+                }
+            }
+        }
+        if let Some((distortion, payload)) = improved {
+            candidate.distortion = distortion;
+            candidate.payload = payload;
+            candidate.gains = indices
+                .iter()
+                .map(|&index| SilkDecoder::dequantize_gain(index))
+                .collect();
+            candidate.indices = indices;
+            candidate.quantized = quantized;
+        }
+    }
+}
+
+/// Survivors of the delayed-decision quantizer (libopus complexity 10 uses
+/// `MAX_DEL_DEC_STATES`).
+const DELAYED_DECISION_STATES: usize = 4;
+
+#[derive(Clone, Copy)]
+struct DelayedState {
+    history: [i32; 16],
+    error: i32,
+    seed: u32,
+    cost: i128,
+}
+
+/// Delayed-decision quantization of an unvoiced frame (the search structure
+/// of libopus `silk_NSQ_del_dec`): every survivor tries its rate-distortion
+/// pulse and the neighbouring level, and the lowest accumulated costs survive.
+/// Decisions are made at the end of the frame, a decision delay of the whole
+/// frame. The filters, offsets and rate-distortion weight are those of
+/// [`quantize_scheduled`], which is the single-survivor case.
+#[allow(clippy::too_many_lines)] // One trellis step: survivors, candidates and pruning.
+fn quantize_delayed(
+    context: QuantizerInput<'_>,
+    switches: &[(usize, i32)],
+) -> (Vec<i16>, [i32; 16], Vec<i16>) {
+    let QuantizerInput {
+        input,
+        lpc,
+        history,
+        old_gain,
+        gain,
+        pitch,
+        bitrate,
+        rate_pressure,
+        optimize_pulse_cost,
+        unshaped,
+        high_offset,
+        ..
+    } = context;
+    debug_assert!(pitch.is_none(), "delayed decision codes unvoiced frames");
+    let mut current_gain = gain;
+    let mut initial = *history;
+    rescale_history(&mut initial, old_gain, current_gain);
+    let shaping = shaping_coefficient(bitrate, unshaped);
+    let offset: i32 = if high_offset { 3840 } else { 1600 };
+    let lambda = (if bitrate < 24000 { 1800_i128 } else { 300_i128 }) << rate_pressure;
+    let pulse_cost = pulse::PulseCost {
+        lambda,
+        shrinkage: (lambda / 2) as i64,
+        optimize: optimize_pulse_cost,
+    };
+    let cost = |residual: i64, pulse: i16| {
+        let level = i64::from(pulse) * 16384 - i64::from(pulse.signum()) * 1280;
+        let difference = i128::from(residual - level);
+        difference * difference + lambda * 16384 * i128::from(pulse.unsigned_abs())
+    };
+    let mut states = vec![DelayedState {
+        history: initial,
+        error: 0,
+        seed: 0,
+        cost: 0,
+    }];
+    // Per sample and survivor: (parent survivor, pulse, output sample).
+    let mut trace: Vec<Vec<(usize, i16, i16)>> = Vec::with_capacity(input.len());
+    let mut switches = switches.iter().peekable();
+    let mut candidates = Vec::with_capacity(2 * DELAYED_DECISION_STATES);
+    for (i, &sample) in input.iter().enumerate() {
+        if let Some(&(_, g)) = switches.next_if(|&&(at, _)| at == i) {
+            for state in &mut states {
+                rescale_history(&mut state.history, current_gain, g);
+            }
+            current_gain = g;
+        }
+        let target = (i64::from(sample) * (1_i64 << 30) / i64::from(current_gain))
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+        candidates.clear();
+        for (parent, state) in states.iter().enumerate() {
+            let prediction = ((lpc.len() / 2) as i32
+                + lpc
+                    .iter()
+                    .enumerate()
+                    .map(|(j, &a)| ((i64::from(state.history[15 - j]) * i64::from(a)) >> 16) as i32)
+                    .sum::<i32>())
+            .saturating_mul(16);
+            let seed = state
+                .seed
+                .wrapping_mul(196_314_165)
+                .wrapping_add(907_633_515);
+            let sign = if seed & 0x8000_0000 == 0 {
+                1_i64
+            } else {
+                -1_i64
+            };
+            let shaped = i64::from(target) - i64::from(prediction)
+                + ((i64::from(state.error) * shaping) >> 16);
+            let residual = shaped * sign - i64::from(offset);
+            let best = pulse_cost.select(residual);
+            let neighbour = [best - 1, best + 1]
+                .into_iter()
+                .min_by_key(|&pulse| cost(residual, pulse))
+                .unwrap_or(best);
+            for pulse in [best, neighbour] {
+                let level = i32::from(pulse) * 16384 - i32::from(pulse.signum()) * 1280 + offset;
+                let reconstructed = prediction.saturating_add((i64::from(level) * sign) as i32);
+                let mut history = state.history;
+                history.copy_within(1.., 0);
+                history[15] = reconstructed;
+                let product =
+                    ((i64::from(reconstructed) * i64::from(current_gain >> 6)) >> 16) as i32;
+                candidates.push((
+                    DelayedState {
+                        history,
+                        error: target.saturating_sub(reconstructed).clamp(-32768, 32768),
+                        seed: seed.wrapping_add(pulse as u32),
+                        cost: state.cost + cost(residual, pulse),
+                    },
+                    parent,
+                    pulse,
+                    (((product >> 7) + 1) >> 1).clamp(-32768, 32767) as i16,
+                ));
+            }
+        }
+        // Stable: on equal cost the single-survivor decision stays first.
+        candidates.sort_by_key(|candidate| candidate.0.cost);
+        candidates.truncate(DELAYED_DECISION_STATES);
+        trace.push(
+            candidates
+                .iter()
+                .map(|&(_, parent, pulse, output)| (parent, pulse, output))
+                .collect(),
+        );
+        states = candidates.iter().map(|candidate| candidate.0).collect();
+    }
+    let mut survivor = 0;
+    let mut pulses = vec![0_i16; input.len()];
+    let mut pcm = vec![0_i16; input.len()];
+    for (i, step) in trace.iter().enumerate().rev() {
+        let (parent, pulse, output) = step[survivor];
+        pulses[i] = pulse;
+        pcm[i] = output;
+        survivor = parent;
+    }
+    pulses.resize(input.len().next_multiple_of(16), 0);
+    (pulses, states[0].history, pcm)
+}
+
 #[derive(Clone, Copy)]
 struct FrameParameters<'a> {
     model: &'a Model,
@@ -2703,6 +3245,17 @@ fn encode_parameters_delta(
     parameters: FrameParameters<'_>,
     delta: usize,
 ) -> Result<()> {
+    encode_parameters_gains(enc, parameters, &[delta; 3], false)
+}
+
+/// Codes a frame's parameters with `deltas[k - 1]` as subframe k's delta-gain
+/// symbol (`silk_gains_quant` conditional coding; 4 keeps the gain).
+fn encode_parameters_gains(
+    enc: &mut impl SilkEntropy,
+    parameters: FrameParameters<'_>,
+    deltas: &[usize],
+    high_offset: bool,
+) -> Result<()> {
     use silk::constants::{
         FRAME_TYPE_PDF_ACTIVE, GAIN_PDF_DELTA, GAIN_PDF_LSB, GAIN_PDF_UNVOICED, GAIN_PDF_VOICED,
     };
@@ -2718,8 +3271,9 @@ fn encode_parameters_delta(
         pitch,
         rate,
     } = parameters;
+    // Active frame type: 2 * signal type + quantization offset type - 2.
     enc.ec_enc_icdf(
-        if pitch.is_some() { 2 } else { 0 },
+        if pitch.is_some() { 2 } else { 0 } + usize::from(high_offset),
         FRAME_TYPE_PDF_ACTIVE,
         8,
     )
@@ -2737,7 +3291,7 @@ fn encode_parameters_delta(
     .map_err(entropy)?;
     enc.ec_enc_icdf((coded & 7) as usize, GAIN_PDF_LSB, 8)
         .map_err(entropy)?;
-    for _ in 1..if long { 4 } else { 2 } {
+    for &delta in &deltas[..if long { 3 } else { 1 }] {
         enc.ec_enc_icdf(delta, GAIN_PDF_DELTA, 8).map_err(entropy)?;
     }
     enc.ec_enc_icdf(
@@ -2848,8 +3402,18 @@ fn pulse_rate_level(pulses: &[i16], voiced: bool) -> usize {
         .unwrap_or(8)
 }
 
-#[allow(clippy::too_many_lines)] // Ordered shell, LSB and sign entropy syntax plus test semantic hook.
 fn encode_pulses(enc: &mut impl SilkEntropy, pulses: &[i16], voiced: bool) -> Result<()> {
+    encode_pulses_offset(enc, pulses, voiced, false)
+}
+
+/// Codes pulses; the sign models depend on the quantization offset type.
+#[allow(clippy::too_many_lines)] // Ordered shell, LSB and sign entropy syntax plus test semantic hook.
+fn encode_pulses_offset(
+    enc: &mut impl SilkEntropy,
+    pulses: &[i16],
+    voiced: bool,
+    high_offset: bool,
+) -> Result<()> {
     #[cfg(test)]
     enc.semantic_pulses(pulses);
     let level = pulse_rate_level(pulses, voiced);
@@ -2917,7 +3481,27 @@ fn encode_pulses(enc: &mut impl SilkEntropy, pulses: &[i16], voiced: bool) -> Re
             }
         }
     }
-    let pdfs = if voiced {
+    let pdfs = if voiced && high_offset {
+        [
+            silk::SIGN_PDF_VOICED_HIGH_0,
+            silk::SIGN_PDF_VOICED_HIGH_1,
+            silk::SIGN_PDF_VOICED_HIGH_2,
+            silk::SIGN_PDF_VOICED_HIGH_3,
+            silk::SIGN_PDF_VOICED_HIGH_4,
+            silk::SIGN_PDF_VOICED_HIGH_5,
+            silk::SIGN_PDF_VOICED_HIGH_6PLUS,
+        ]
+    } else if high_offset {
+        [
+            silk::SIGN_PDF_UNVOICED_HIGH_0,
+            silk::SIGN_PDF_UNVOICED_HIGH_1,
+            silk::SIGN_PDF_UNVOICED_HIGH_2,
+            silk::SIGN_PDF_UNVOICED_HIGH_3,
+            silk::SIGN_PDF_UNVOICED_HIGH_4,
+            silk::SIGN_PDF_UNVOICED_HIGH_5,
+            silk::SIGN_PDF_UNVOICED_HIGH_6PLUS,
+        ]
+    } else if voiced {
         [
             silk::SIGN_PDF_VOICED_LOW_0,
             silk::SIGN_PDF_VOICED_LOW_1,
@@ -3142,6 +3726,7 @@ pub(super) fn component_semantic_fixture(
                 rate_pressure: choice as u32 * 3,
                 optimize_pulse_cost: true,
                 unshaped: choice != 0,
+                high_offset: false,
             });
             let mut program = SilkProgram::default();
             encode_parameters(

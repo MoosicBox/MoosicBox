@@ -601,6 +601,7 @@ fn diagnostic_model_cost(
         rate_pressure: pressure,
         optimize_pulse_cost: true,
         unshaped: false,
+        high_offset: false,
     });
     let distortion = samples
         .iter()

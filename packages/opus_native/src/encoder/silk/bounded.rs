@@ -334,6 +334,7 @@ impl Search<'_> {
                         rate_pressure: pressure.min(12),
                         optimize_pulse_cost: true,
                         unshaped,
+                        high_offset: false,
                     },
                     pressure == 13,
                 ));
