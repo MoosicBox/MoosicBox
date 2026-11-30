@@ -149,6 +149,7 @@ struct CeltSynthesis {
 struct PracticalCandidate {
     #[cfg(test)]
     bias: i32,
+    /// Ranking distortion: plain or release-weighted SSE, or segmental SSE.
     error: i128,
     encoder: Encoder,
     synthesis: crate::Decoder,
@@ -1250,6 +1251,10 @@ impl Encoder {
         #[cfg(test)]
         let mut phases = [0_u128; 4];
         let mut best: Option<PracticalCandidate> = None;
+        // Least plain (or release-weighted) error of any candidate so far.
+        // The early exits compare it with the signal power whatever ranks
+        // the candidates, so the search expands exactly as with plain SSE.
+        let mut least: Option<i128> = None;
         // One immutable synthesis origin/target for this input frame. Budget
         // changes affect parameter selection, never prefix decoding semantics.
         let mut prefix_origin = shadow.decoder.clone();
@@ -1279,6 +1284,26 @@ impl Encoder {
         // Try the nominal allocation first. Stop expanding the search when the actual
         // decoded packet has zero error or consumes less than a third of signal power in error.
         let energy: i128 = target.iter().map(|&v| i128::from(v).pow(2)).sum();
+        // At low 48 kHz stereo rates rank the candidates of a frame that
+        // decays inside itself by block-energy-weighted error, so noise in
+        // the quiet tail counts as the next region hears it instead of
+        // vanishing under the attack's energy.
+        let segmental = eligible
+            && internal_size == 480
+            && control.bitrate < 64_000
+            && self.config.sample_rate == SampleRate::Hz48000
+            && self.config.channels == Channels::Stereo
+            && split == target.len()
+            && hybrid::decays_within(&target);
+        // (ranking error, error for the early-exit thresholds)
+        let measure = |decoded: &[i16]| {
+            let error = hybrid::release_error(decoded, &target, split);
+            if segmental {
+                (hybrid::segmental_error(decoded, &target), error)
+            } else {
+                (error, error)
+            }
+        };
         let shortlist = eligible
             && internal_size == 480
             && control.bitrate == 32_000
@@ -1323,9 +1348,9 @@ impl Encoder {
                 if release && amp == 0.0 && budget != nominal {
                     continue;
                 }
-                if best.as_ref().is_some_and(|b| {
-                    (quiet_fast && (b.error == 0 || b.error * 3 < energy))
-                        || ((shortlist || edge) && b.error * 2 < energy)
+                if least.is_some_and(|least| {
+                    (quiet_fast && (least == 0 || least * 3 < energy))
+                        || ((shortlist || edge) && least * 2 < energy)
                 }) {
                     break;
                 }
@@ -1417,7 +1442,8 @@ impl Encoder {
                                 {
                                     continue;
                                 }
-                                let error = hybrid::release_error(&out, &target, split);
+                                let (error, sse) = measure(&out);
+                                least = Some(least.map_or(sse, |least| least.min(sse)));
                                 if best.as_ref().is_none_or(|old| error < old.error) {
                                     let mut trial = state.clone();
                                     trial.silk = Some(silk.clone());
@@ -1506,11 +1532,17 @@ impl Encoder {
                                     {
                                         continue;
                                     }
-                                    let e = y
+                                    let sse = y
                                         .iter()
                                         .zip(&target)
                                         .map(|(&a, &b)| (i128::from(a) - i128::from(b)).pow(2))
                                         .sum();
+                                    least = Some(least.map_or(sse, |least| least.min(sse)));
+                                    let e = if segmental {
+                                        hybrid::segmental_error(&y, &target)
+                                    } else {
+                                        sse
+                                    };
                                     if best.as_ref().is_none_or(|old| e < old.error) {
                                         best = Some(PracticalCandidate {
                                             #[cfg(test)]
@@ -1668,7 +1700,8 @@ impl Encoder {
                     if samples * channel_count(self.config.channels) != target.len() {
                         continue;
                     }
-                    let error = hybrid::release_error(&output, &target, split);
+                    let (error, sse) = measure(&output);
+                    least = Some(least.map_or(sse, |least| least.min(sse)));
                     #[cfg(test)]
                     {
                         phases[3] += phase.elapsed().as_nanos();

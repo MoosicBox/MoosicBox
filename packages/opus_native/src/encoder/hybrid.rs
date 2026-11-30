@@ -420,6 +420,54 @@ pub(super) fn release_error(pcm: &[i16], target: &[i16], split: usize) -> i128 {
     i128::from(sse(&pcm[..split], &target[..split]) + 1024 * sse(&pcm[split..], &target[split..]))
 }
 
+/// Block-energy-weighted squared error of a decoded frame.
+///
+/// Plain SSE over a frame with an attack and its decay is dominated by the
+/// loud attack, so the RD ranking ignores noise in the quiet tail that a
+/// following region then hears on its own. Weight each eighth of the frame
+/// by the frame's mean block energy over its own (floored at 1/64 of the
+/// mean), never below one and at most 64. Frames of even energy keep their
+/// plain SSE.
+pub(super) fn segmental_error(pcm: &[i16], target: &[i16]) -> i128 {
+    const BLOCKS: usize = 8;
+    const CAP: i128 = 64;
+    let size = target.len() / BLOCKS;
+    if size == 0 {
+        return release_error(pcm, target, target.len());
+    }
+    let mut sse = [0_i128; BLOCKS];
+    let mut energy = [0_i128; BLOCKS];
+    for (index, (decoded, wanted)) in pcm.chunks(size).zip(target.chunks(size)).enumerate() {
+        let block = index.min(BLOCKS - 1);
+        for (&x, &y) in decoded.iter().zip(wanted) {
+            let difference = i128::from(x) - i128::from(y);
+            sse[block] += difference * difference;
+            energy[block] += i128::from(y) * i128::from(y);
+        }
+    }
+    let mean = energy.iter().sum::<i128>() / BLOCKS as i128;
+    sse.iter()
+        .zip(&energy)
+        .map(|(&error, &energy)| {
+            let weight = (mean * 16 / (energy + mean / CAP).max(1)).clamp(16, CAP * 16);
+            error * weight / 16
+        })
+        .sum()
+}
+
+/// Whether the frame's second half carries at most a quarter of its first
+/// half's energy (a decay of 6 dB or more inside the frame).
+pub(super) fn decays_within(target: &[i16]) -> bool {
+    let half = target.len() / 2;
+    let energy = |x: &[i16]| {
+        x.iter()
+            .map(|&v| i128::from(v) * i128::from(v))
+            .sum::<i128>()
+    };
+    let first = energy(&target[..half]);
+    first > 0 && first >= 4 * energy(&target[half..])
+}
+
 impl NativePrefixScore {
     #[cfg(test)]
     pub(super) fn uncached(incoming: &crate::Decoder, target: &[i16]) -> Box<Self> {
