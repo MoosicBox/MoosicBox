@@ -80,21 +80,6 @@ enum StreamPolicy {
     Mono,
 }
 
-/// Whether a standalone frame codes one gain or per-subframe gains.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum GainPlanning {
-    Flat,
-    Subframe,
-}
-
-/// Whether a standalone frame may use libopus's high quantization offset
-/// for stationary unvoiced channels (`quantOffsetType` 1).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum QuantOffset {
-    Low,
-    Sparseness,
-}
-
 /// A standalone stereo frame ranks its layouts; each candidate codes one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum LayoutRanking {
@@ -129,10 +114,6 @@ pub(super) struct SilkEncoder {
     stereo_weights: Option<stereo::StereoWeights>,
     /// Whether this frame ranks stereo layouts or is one ranked candidate.
     layout: LayoutRanking,
-    /// Gain structure of the standalone search in progress.
-    gain_planning: GainPlanning,
-    /// Quantization offset policy of the standalone search in progress.
-    quant_offset: QuantOffset,
     #[cfg(test)]
     transmitted_voiced: usize,
     #[cfg(test)]
@@ -599,8 +580,6 @@ impl SilkEncoder {
             stereo: stereo::StereoState::default(),
             stereo_weights: None,
             layout: LayoutRanking::Ranked,
-            gain_planning: GainPlanning::Flat,
-            quant_offset: QuantOffset::Low,
             #[cfg(test)]
             transmitted_voiced: 0,
             #[cfg(test)]
@@ -1232,7 +1211,6 @@ impl SilkEncoder {
     // Rate-only open-loop model choice can make all budget fits ring, especially
     // after quiet input. Compare transmitted reconstructions, including the
     // historical spectral/pitch policy, before committing predictive state.
-    #[allow(clippy::too_many_lines)] // Ordered model, gain-structure and offset passes.
     fn encode_standalone_ranked(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
         let channels = super::channel_count(self.config.channels);
         if channels == 2 && self.layout == LayoutRanking::Ranked {
@@ -1243,89 +1221,25 @@ impl SilkEncoder {
         let masks = if channels == 1 {
             vec![0, 1, 4, 5, 16, 17, 20, 21]
         } else {
-            vec![0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19]
+            vec![0, 1, 2, 3, 16, 17, 18, 19]
         };
-        // Every model is also tried with per-subframe gains (libopus's gain
-        // structure) where subframe energies differ; the coarse fallback
-        // models keep one gain. Each structure has its own quantizer cache.
-        // Stationary unvoiced channels also try libopus's high quantization
-        // offset.
-        let passes: Vec<_> = masks
-            .iter()
-            .map(|&mask| (mask, GainPlanning::Flat, QuantOffset::Low))
-            .chain(
-                masks
-                    .iter()
-                    .filter(|&&mask| mask < 16)
-                    .map(|&mask| (mask, GainPlanning::Subframe, QuantOffset::Low)),
-            )
-            .chain(
-                masks
-                    .iter()
-                    .filter(|&&mask| mask < 16)
-                    .map(|&mask| (mask, GainPlanning::Flat, QuantOffset::Sparseness)),
-            )
-            .collect();
-        let mut caches = [
-            QuantizerCache::default(),
-            QuantizerCache::default(),
-            QuantizerCache::default(),
-        ];
-        // The coarse fallback models run only when no ordinary model fitted.
-        let mut fallback = None;
-        for (mask, planning, offset) in passes {
-            if mask >= 16 && !*fallback.get_or_insert_with(|| best.is_none()) {
-                continue;
+        let mut cache = QuantizerCache::default();
+        for mask in masks {
+            if mask == 16 && best.is_some() {
+                break;
             }
             let mut candidate = self.clone();
-            candidate.gain_planning = planning;
-            candidate.quant_offset = offset;
             // Exact pitch and LPC identity are included in the frame-local
             // cache; entropy/model signaling remains separately evaluated.
-            let cache = &mut caches[if offset == QuantOffset::Sparseness {
-                2
-            } else {
-                usize::from(planning == GainPlanning::Subframe)
-            }];
-            let result = candidate.encode_search(pcm, None, false, mask, cache, None);
-            candidate.gain_planning = GainPlanning::Flat;
-            candidate.quant_offset = QuantOffset::Low;
+            let result = candidate.encode_search(pcm, None, false, mask, &mut cache, None);
             let packet = match result {
                 Ok(packet) => packet,
                 Err(error) => {
-                    if planning == GainPlanning::Flat && offset == QuantOffset::Low {
-                        failure = Some(error);
-                    }
+                    failure = Some(error);
                     continue;
                 }
             };
-            if self.stereo_weights.is_some() {
-                let distortion = layout_score(candidate.left_right_errors(pcm));
-                if best.as_ref().is_none_or(|previous| distortion < previous.0) {
-                    best = Some((distortion, candidate, packet));
-                }
-                continue;
-            }
-            let mut distortion = 0_i128;
-            for (i, frame) in pcm.chunks_exact(channels).enumerate() {
-                let left = (f64::from(frame[0]) * 32768.0).round() as i32;
-                let right = if channels == 2 {
-                    (f64::from(frame[1]) * 32768.0).round() as i32
-                } else {
-                    left
-                };
-                let targets = if channels == 1 {
-                    [left, 0]
-                } else {
-                    [left.midpoint(right), (left - right) / 2]
-                };
-                for (channel, target) in targets.into_iter().take(channels).enumerate() {
-                    let history = &candidate.pcm_history[channel];
-                    distortion += (i128::from(target)
-                        - i128::from(history[history.len() - self.config.frame_size + i]))
-                    .pow(2);
-                }
-            }
+            let distortion = self.standalone_score(&candidate, pcm);
             if best.as_ref().is_none_or(|previous| distortion < previous.0) {
                 best = Some((distortion, candidate, packet));
             }
@@ -1335,7 +1249,7 @@ impl SilkEncoder {
             eprintln!(
                 "SILK_CONTEXTS masks={} unique={}",
                 if channels == 1 { 4 } else { 8 },
-                caches[0].models.len()
+                cache.models.len()
             );
         }
         if let Some((_, candidate, packet)) = best {
@@ -1344,6 +1258,37 @@ impl SilkEncoder {
         } else {
             Err(failure.expect("all standalone spectral candidates failed"))
         }
+    }
+
+    /// The ranking score of a standalone candidate that coded `pcm`: the
+    /// per-channel relative left/right error when predicting stereo, else the
+    /// squared mid/side (or mono) reconstruction error.
+    fn standalone_score(&self, candidate: &Self, pcm: &[f32]) -> i128 {
+        if self.stereo_weights.is_some() {
+            return layout_score(candidate.left_right_errors(pcm));
+        }
+        let channels = super::channel_count(self.config.channels);
+        let mut distortion = 0_i128;
+        for (i, frame) in pcm.chunks_exact(channels).enumerate() {
+            let left = (f64::from(frame[0]) * 32768.0).round() as i32;
+            let right = if channels == 2 {
+                (f64::from(frame[1]) * 32768.0).round() as i32
+            } else {
+                left
+            };
+            let targets = if channels == 1 {
+                [left, 0]
+            } else {
+                [left.midpoint(right), (left - right) / 2]
+            };
+            for (channel, target) in targets.into_iter().take(channels).enumerate() {
+                let history = &candidate.pcm_history[channel];
+                distortion += (i128::from(target)
+                    - i128::from(history[history.len() - self.config.frame_size + i]))
+                .pow(2);
+            }
+        }
+        distortion
     }
 
     /// Left/right squared errors and input energies (at least one) of the
@@ -1649,19 +1594,18 @@ impl SilkEncoder {
                 .residual(&inputs[0], &inputs[1], weights, rate / 1000);
         }
         let channel_weights = stereo_weights.map_or([1, 1], |weights| weights.weights);
-        // Per-subframe gains follow each subframe's energy (standalone only).
+        // libopus sets each 5 ms subframe's gain from its energy
+        // (process_gains_FIX.c); standalone frames do too.
         let subframes = self.config.frame_size / (rate / 200);
         let mut plans: Vec<Option<Vec<i32>>> = inputs
             .iter()
             .map(|input| {
-                (self.gain_planning == GainPlanning::Subframe && shared.is_none())
+                shared
+                    .is_none()
                     .then(|| gains::plan(input, subframes))
                     .flatten()
             })
             .collect();
-        if self.gain_planning == GainPlanning::Subframe && plans.iter().all(Option::is_none) {
-            return Err(Error::Unsupported("flat subframe energies".into()));
-        }
         #[cfg(test)]
         let model_started = std::time::Instant::now();
         let mut models: Vec<_> = inputs
@@ -1715,10 +1659,9 @@ impl SilkEncoder {
                 model.lpc = SilkDecoder::limit_lpc_coefficients(&lsf, bandwidth)?;
             }
         }
-        // Like libopus, a ranked standalone stereo layout may code its mid
-        // channel voiced (mask bit 4 clear) or unvoiced (bit 4 set). The side
-        // channel, hybrid prefixes and the unranked high-rate path keep the
-        // established unvoiced coding.
+        // Like libopus, a ranked standalone stereo layout codes its mid channel
+        // voiced when pitch analysis finds it periodic. The side channel,
+        // hybrid prefixes and the unranked high-rate path stay unvoiced.
         let stereo_mid_pitch =
             channels == 2 && shared.is_none() && self.layout == LayoutRanking::Candidate;
         let pitches: Vec<_> = inputs
@@ -1735,36 +1678,41 @@ impl SilkEncoder {
                 }
             })
             .collect();
-        // The unvoiced alternative is redundant when the mid is unvoiced anyway.
-        if stereo_mid_pitch
-            && model_mask & 4 != 0
-            && prediction::analyze(&inputs[0], &self.pcm_history[0], &models[0].lpc, rate).is_none()
-        {
-            return Err(Error::Unsupported("stereo mid is unvoiced".into()));
-        }
-        // The long-term predictor state stays in one gain domain: voiced
-        // frames keep one gain.
-        for (plan, pitch) in plans.iter_mut().zip(&pitches) {
-            if pitch.is_some() {
+        // libopus classifies each channel voiced or unvoiced by its pitch
+        // analysis, whether or not this model codes the long-term predictor.
+        let periodic: Vec<bool> = (0..channels)
+            .map(|c| {
+                pitches[c].is_some()
+                    || (shared.is_none()
+                        && prediction::analyze(
+                            &inputs[c],
+                            &self.pcm_history[c],
+                            &models[c].lpc,
+                            rate,
+                        )
+                        .is_some())
+            })
+            .collect();
+        // Per-subframe gains and the high offset are libopus's unvoiced
+        // tools here; the long-term predictor state stays in one gain domain.
+        for (plan, &periodic) in plans.iter_mut().zip(&periodic) {
+            if periodic {
                 *plan = None;
             }
         }
-        if self.gain_planning == GainPlanning::Subframe && plans.iter().all(Option::is_none) {
-            return Err(Error::Unsupported("voiced frame keeps one gain".into()));
-        }
         let high_offsets: Vec<bool> = inputs
             .iter()
-            .zip(&pitches)
-            .map(|(input, pitch)| {
-                self.quant_offset == QuantOffset::Sparseness
-                    && shared.is_none()
-                    && pitch.is_none()
+            .zip(&periodic)
+            .map(|(input, &periodic)| {
+                // libopus's sparseness test (noise_shape_analysis_FIX.c).
+                // Digital silence keeps the low offset: libopus codes it as
+                // inactive, and a high offset would dither it.
+                shared.is_none()
+                    && !periodic
+                    && input.iter().any(|&x| x != 0)
                     && gains::stationary(input, rate / 1000, subframes)
             })
             .collect();
-        if self.quant_offset == QuantOffset::Sparseness && !high_offsets.contains(&true) {
-            return Err(Error::Unsupported("no stationary unvoiced channel".into()));
-        }
         let bytes =
             (self.config.bitrate as usize * self.config.frame_size / (rate * 8)).saturating_sub(1);
         #[cfg(not(test))]
@@ -2994,53 +2942,38 @@ impl SilkEncoder {
             encode(&mut exact).ok()?;
             exact.finish().ok()
         };
-        // Coordinate refinement: each unvoiced channel tries delayed decision
-        // at its winning gain and pulse pressure and their neighbours, keeping
-        // the other channel fixed. Only fitting, strictly better frames win.
-        let mut indices = candidate.indices.clone();
+        // Each unvoiced channel is requantized with delayed decision at its
+        // winning gain and pulse pressure, keeping the other channel fixed.
+        // Only fitting, strictly better frames win.
+        let indices = candidate.indices.clone();
         let mut quantized = candidate.quantized.clone();
         let mut errors: Vec<i128> = (0..channels)
             .map(|c| channel_error(c, &quantized[c]))
             .collect();
         let mut improved = None;
         for c in (0..channels).filter(|&c| pitches[c].is_none()) {
-            for gain_step in [0, -1, 1] {
-                for pressure_step in [0_i32, -1, 1] {
-                    let index = (candidate.indices[c] + gain_step)
-                        .max(self.previous_index[c] - 16)
-                        .clamp(0, 63);
-                    let pressure = (settings[c].0 as i32 + pressure_step).clamp(0, 12) as u32;
-                    let trial = requantize(c, index, (pressure, settings[c].1));
-                    let error = channel_error(c, &trial);
-                    let total: i128 = errors
-                        .iter()
-                        .enumerate()
-                        .map(|(k, &e)| if k == c { error } else { e })
-                        .sum();
-                    if total >= improved.as_ref().map_or(candidate.distortion, |(d, _)| *d) {
-                        continue;
-                    }
-                    let mut trial_indices = indices.clone();
-                    trial_indices[c] = index;
-                    let mut trial_frames = quantized.clone();
-                    trial_frames[c] = trial;
-                    if let Some(bytes) = payload(&trial_indices, &trial_frames) {
-                        indices = trial_indices;
-                        quantized = trial_frames;
-                        errors[c] = error;
-                        improved = Some((total, bytes));
-                    }
-                }
+            let index = candidate.indices[c];
+            let trial = requantize(c, index, settings[c]);
+            let error = channel_error(c, &trial);
+            let total: i128 = errors
+                .iter()
+                .enumerate()
+                .map(|(k, &e)| if k == c { error } else { e })
+                .sum();
+            if total >= improved.as_ref().map_or(candidate.distortion, |(d, _)| *d) {
+                continue;
+            }
+            let mut trial_frames = quantized.clone();
+            trial_frames[c] = trial;
+            if let Some(bytes) = payload(&indices, &trial_frames) {
+                quantized = trial_frames;
+                errors[c] = error;
+                improved = Some((total, bytes));
             }
         }
         if let Some((distortion, payload)) = improved {
             candidate.distortion = distortion;
             candidate.payload = payload;
-            candidate.gains = indices
-                .iter()
-                .map(|&index| SilkDecoder::dequantize_gain(index))
-                .collect();
-            candidate.indices = indices;
             candidate.quantized = quantized;
         }
     }
