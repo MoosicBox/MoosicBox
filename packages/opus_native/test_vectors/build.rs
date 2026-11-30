@@ -255,6 +255,19 @@ fn generate_impulse(num_samples: usize) -> Vec<i16> {
     signal
 }
 
+/// Single-precision sine, identical on every platform.
+///
+/// `f32::sin` calls the platform's math library, whose last bits differ
+/// between systems (glibc, MSVC's CRT, macOS): a 1-ULP difference flips
+/// truncated samples such as `8000 * sin(pi/2)` from 8000 to 7999, changing
+/// the generated input, packets and PCM. `libm`'s portable Rust `sinf`
+/// gives the same bits everywhere and the same samples as the glibc build
+/// that generated the frozen corpus (verified for every generated frequency,
+/// rate, sample and amplitude).
+fn sin(x: f32) -> f32 {
+    libm::sinf(x)
+}
+
 fn generate_sine_wave(
     freq_hz: f32,
     sample_rate: i32,
@@ -266,7 +279,7 @@ fn generate_sine_wave(
 
     for i in 0..num_samples {
         let t = i as f32 / sample_rate as f32;
-        let sample_value = (amplitude * (2.0 * std::f32::consts::PI * freq_hz * t).sin()) as i16;
+        let sample_value = (amplitude * sin(2.0 * std::f32::consts::PI * freq_hz * t)) as i16;
 
         for _ in 0..channels {
             signal.push(sample_value);
@@ -308,7 +321,7 @@ fn generate_quiet_sine(sample_rate: i32, num_samples: usize, channels: i32) -> V
 
     for i in 0..num_samples {
         let t = i as f32 / sample_rate as f32;
-        let sample_value = (amplitude * (2.0 * std::f32::consts::PI * freq_hz * t).sin()) as i16;
+        let sample_value = (amplitude * sin(2.0 * std::f32::consts::PI * freq_hz * t)) as i16;
 
         for _ in 0..channels {
             signal.push(sample_value);
