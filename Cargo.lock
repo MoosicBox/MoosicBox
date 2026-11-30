@@ -10999,6 +10999,7 @@ dependencies = [
  "moosicbox_assert",
  "moosicbox_audio_decoder",
  "moosicbox_audio_encoder",
+ "moosicbox_audio_pipeline",
  "moosicbox_env_utils",
  "moosicbox_opus",
  "moosicbox_paging",

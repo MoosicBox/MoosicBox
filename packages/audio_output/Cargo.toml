@@ -17,6 +17,7 @@ examples = true
 atomic_float            = { workspace = true }
 moosicbox_assert        = { workspace = true }
 moosicbox_audio_decoder = { workspace = true }
+moosicbox_audio_pipeline = { workspace = true }
 moosicbox_env_utils     = { workspace = true }
 moosicbox_resampler     = { workspace = true }
 moosicbox_stream_utils  = { workspace = true }
@@ -62,6 +63,7 @@ default-windows = ["aac", "cpal", "flac", "mp3", "opus"]
 fail-on-warnings = [
     "moosicbox_assert/fail-on-warnings",
     "moosicbox_audio_decoder/fail-on-warnings",
+    "moosicbox_audio_pipeline/fail-on-warnings",
     "moosicbox_audio_encoder?/fail-on-warnings",
     "moosicbox_env_utils/fail-on-warnings",
     "moosicbox_paging?/fail-on-warnings",

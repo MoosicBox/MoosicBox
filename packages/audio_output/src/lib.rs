@@ -38,6 +38,8 @@
 /// Resource daemon pattern for managing !Send resources in dedicated threads.
 pub mod resource_daemon;
 
+pub mod device;
+
 #[cfg(feature = "cpal")]
 /// CPAL stream daemon for managing !Send CPAL streams in dedicated threads.
 pub mod cpal_daemon;
