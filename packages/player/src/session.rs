@@ -129,6 +129,12 @@ impl PlaybackSession {
         self.clock.is_paused()
     }
 
+    /// Overlaps consecutive tracks by `duration` (zero for gapless), from the next track
+    /// boundary on. Consecutive tracks of one album are never crossfaded.
+    pub fn set_crossfade(&self, duration: Duration) {
+        self.sequencer.set_crossfade(duration);
+    }
+
     /// Sets the volume (1.0 = unchanged), heard within one device callback.
     pub fn set_volume(&self, volume: f64) {
         #[allow(clippy::cast_possible_truncation)]
@@ -311,12 +317,15 @@ pub fn sequenced(
     track: &Track,
     tag: moosicbox_audio_pipeline::models::TrackTag,
     start: Duration,
+    previous: Option<&Track>,
     context: &TrackContext,
 ) -> SequencedTrack {
     SequencedTrack {
         tag,
         start,
         open: track_opener(track.clone(), context.clone()),
+        // A continuous album stays gapless: no crossfade between its consecutive tracks.
+        crossfade_into: previous.is_none_or(|previous| previous.album_id != track.album_id),
     }
 }
 

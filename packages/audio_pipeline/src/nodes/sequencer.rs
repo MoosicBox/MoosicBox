@@ -163,6 +163,9 @@ pub struct SequencedTrack {
     pub start: Duration,
     /// How to open it.
     pub open: TrackOpener,
+    /// Whether the track before it may crossfade into it (`false` keeps the boundary
+    /// gapless, as on a continuous album).
+    pub crossfade_into: bool,
 }
 
 impl std::fmt::Debug for SequencedTrack {
@@ -180,6 +183,8 @@ struct Control {
     /// The queue was replaced: the next seek plays its head instead of seeking the
     /// current track.
     replaced: bool,
+    /// How long consecutive tracks overlap (zero: gapless).
+    crossfade: Duration,
 }
 
 /// Controls a [`Sequencer`]'s queue from outside the pipeline.
@@ -202,6 +207,18 @@ impl SequencerHandle {
         self.lock().queue.extend(tracks);
     }
 
+    /// Overlaps consecutive tracks by `duration` with an equal-power crossfade (zero for
+    /// gapless). Takes effect from the next track boundary.
+    pub fn set_crossfade(&self, duration: Duration) {
+        self.lock().crossfade = duration;
+    }
+
+    /// How long consecutive tracks overlap.
+    #[must_use]
+    pub fn crossfade(&self) -> Duration {
+        self.lock().crossfade
+    }
+
     /// Tags of the tracks queued after the one playing, in order.
     #[must_use]
     pub fn queued(&self) -> Vec<TrackTag> {
@@ -218,6 +235,28 @@ struct Active {
     feed: TrackFeed,
     /// The format the track's audio is in, once announced by its feed.
     format: Option<FormatInfo>,
+    /// Items taken from the feed but not processed yet.
+    pending: VecDeque<Item>,
+}
+
+impl Active {
+    fn next_item(&mut self) -> Result<Option<Item>> {
+        match self.pending.pop_front() {
+            Some(item) => Ok(Some(item)),
+            None => self.feed.next(),
+        }
+    }
+
+    /// A block of this track as the sequencer emits it: tagged, in track time.
+    fn prepare(&self, mut block: crate::AudioBlock) -> crate::AudioBlock {
+        block.set_track(self.track.tag);
+        if !self.feed.offset.is_zero() {
+            let pts = block.pts();
+            let shift = MediaPos::from_duration(self.feed.offset, pts.rate());
+            block.set_pts(pts.advance(shift.frames()));
+        }
+        block
+    }
 }
 
 /// Plays a queue of tracks back to back; see the module docs.
@@ -228,6 +267,12 @@ pub struct Sequencer {
     current: Option<Active>,
     next: Option<Active>,
     feed_frames: u64,
+    /// Output in order (data and the events between it).
+    ready: VecDeque<Item>,
+    /// The current track's last blocks, held back by the crossfade duration so the end
+    /// can be mixed into the next track.
+    held: VecDeque<crate::AudioBlock>,
+    held_frames: usize,
 }
 
 impl Sequencer {
@@ -243,6 +288,9 @@ impl Sequencer {
                 current: None,
                 next: None,
                 feed_frames: 0,
+                ready: VecDeque::new(),
+                held: VecDeque::new(),
+                held_frames: 0,
             },
             handle,
         )
@@ -254,6 +302,7 @@ impl Sequencer {
             track,
             feed,
             format: None,
+            pending: VecDeque::new(),
         })
     }
 
@@ -301,12 +350,196 @@ impl Sequencer {
         Ok(true)
     }
 
-    fn announce(&mut self, format: &FormatInfo, out: &mut Emitter<'_>) -> Result<()> {
+    /// Queues `format` for output if it differs from the last announced.
+    fn announce(&mut self, format: &FormatInfo) {
         if format.format != self.announced.format {
             self.announced = format.clone();
-            out.emit_event(StreamEvent::Format(format.clone()))?;
+            self.ready
+                .push_back(Item::Event(StreamEvent::Format(format.clone())));
+        }
+    }
+
+    /// The crossfade length in frames at `rate`.
+    fn crossfade_frames(&self, rate: u32) -> usize {
+        let duration = self.handle.crossfade();
+        usize::try_from(duration.as_micros() * u128::from(rate) / 1_000_000).unwrap_or(0)
+    }
+
+    /// Queues `block` for output, holding back the last crossfade length of the track.
+    fn hold(&mut self, block: crate::AudioBlock) {
+        let keep = self.crossfade_frames(block.spec().sample_rate);
+        if keep == 0 && self.held.is_empty() {
+            self.ready.push_back(Item::Data(Data::Pcm(block)));
+            return;
+        }
+        self.held_frames += block.frames();
+        self.held.push_back(block);
+        while let Some(front) = self.held.front()
+            && self.held_frames - front.frames() >= keep
+        {
+            self.held_frames -= front.frames();
+            if let Some(block) = self.held.pop_front() {
+                self.ready.push_back(Item::Data(Data::Pcm(block)));
+            }
+        }
+    }
+
+    /// Queues every held block for output.
+    fn release(&mut self) {
+        self.held_frames = 0;
+        while let Some(block) = self.held.pop_front() {
+            self.ready.push_back(Item::Data(Data::Pcm(block)));
+        }
+    }
+
+    /// Mixes the held tail into `opening` (the incoming track's first blocks, `collected`
+    /// frames) with an equal-power crossfade, and queues the result as the incoming track.
+    fn mix_into(
+        &mut self,
+        pool: &crate::BlockPool,
+        tag: TrackTag,
+        opening: Vec<crate::AudioBlock>,
+        collected: usize,
+    ) {
+        // The outgoing tail, flattened: its first part plays alone if the incoming track is
+        // shorter than the overlap.
+        let channels = self.held.front().map_or(1, crate::AudioBlock::channels);
+        let total = self.held_frames;
+        let mut tail = vec![Vec::with_capacity(total); channels];
+        for block in &self.held {
+            for (channel, plane) in block.planes().enumerate() {
+                tail[channel].extend_from_slice(plane);
+            }
+        }
+        let overlap = total.min(collected);
+        let alone = total - overlap;
+        if alone > 0
+            && let Some(first) = self.held.front()
+        {
+            let mut block = pool.block(*first.spec(), alone, first.pts());
+            block.set_track(first.track());
+            for (channel, plane) in block.planes_mut().enumerate() {
+                plane.copy_from_slice(&tail[channel][..alone]);
+            }
+            self.ready.push_back(Item::Data(Data::Pcm(block)));
+        }
+        self.held.clear();
+        self.held_frames = 0;
+
+        // The overlap, an equal-power mix, belongs to the incoming track.
+        self.ready
+            .push_back(Item::Event(StreamEvent::Track(TrackInfo {
+                tag,
+                duration: None,
+            })));
+        let mut index = 0;
+        #[allow(clippy::cast_precision_loss)]
+        let span = overlap as f32;
+        for mut block in opening {
+            for frame in 0..block.frames() {
+                if index >= overlap {
+                    break;
+                }
+                #[allow(clippy::cast_precision_loss)]
+                let angle = (index as f32 + 0.5) / span * std::f32::consts::FRAC_PI_2;
+                let (fade_out, fade_in) = (angle.cos(), angle.sin());
+                for (channel, outgoing) in tail.iter().enumerate() {
+                    let sample = &mut block.plane_mut(channel)[frame];
+                    *sample = outgoing[alone + index].mul_add(fade_out, *sample * fade_in);
+                }
+                index += 1;
+            }
+            self.hold(block);
+        }
+    }
+
+    /// The current track ended: continue with the next, mixing the held tail into its
+    /// start when they crossfade.
+    fn end_of_track(&mut self, pool: &crate::BlockPool) -> Result<()> {
+        let crossfades = self.held_frames > 0
+            && self
+                .next
+                .as_ref()
+                .is_some_and(|next| next.track.crossfade_into);
+        if !crossfades {
+            self.release();
+            return Ok(());
+        }
+        if !self.advance(None)? {
+            self.release();
+            return Ok(());
+        }
+        let Some(incoming) = &mut self.current else {
+            self.release();
+            return Ok(());
+        };
+        // The incoming track's opening, up to the length of the held tail.
+        let mut format = None;
+        let mut opening = vec![];
+        let mut collected = 0;
+        let mut ended = false;
+        while collected < self.held_frames {
+            match incoming.next_item()? {
+                Some(Item::Event(StreamEvent::Format(info))) => format = Some(info),
+                Some(Item::Data(Data::Pcm(block))) => {
+                    // Raw: prepared only if mixed (otherwise processed again as usual).
+                    collected += block.frames();
+                    opening.push(block);
+                }
+                Some(Item::Event(StreamEvent::EndOfStream)) | None => {
+                    ended = true;
+                    break;
+                }
+                Some(_) => {}
+            }
+        }
+        let same_format = format
+            .as_ref()
+            .is_some_and(|format| format.format == self.announced.format)
+            && opening.iter().all(|block| {
+                self.held
+                    .front()
+                    .is_some_and(|held| block.spec() == held.spec())
+            });
+        if !same_format || opening.is_empty() {
+            // Different formats do not mix: play the boundary gaplessly instead (the
+            // incoming track's opening is processed as usual after the tail).
+            incoming
+                .pending
+                .extend(format.map(|f| Item::Event(StreamEvent::Format(f))));
+            incoming.pending.extend(
+                opening
+                    .into_iter()
+                    .map(|block| Item::Data(Data::Pcm(block))),
+            );
+            if ended {
+                incoming
+                    .pending
+                    .push_back(Item::Event(StreamEvent::EndOfStream));
+            }
+            self.release();
+            return Ok(());
+        }
+        incoming.format = format;
+        let tag = incoming.track.tag;
+        let opening: Vec<_> = opening
+            .into_iter()
+            .map(|block| incoming.prepare(block))
+            .collect();
+
+        self.mix_into(pool, tag, opening, collected);
+        if ended {
+            // The incoming track was shorter than the overlap; it has ended too.
+            self.current = None;
         }
         Ok(())
+    }
+}
+
+const fn data_frames(data: &Data) -> u64 {
+    match data {
+        Data::Pcm(block) => block.frames() as u64,
+        _ => 0,
     }
 }
 
@@ -321,39 +554,52 @@ impl Source for Sequencer {
 
     fn pull(&mut self, out: &mut Emitter<'_>) -> Result<Pull> {
         loop {
+            if let Some(item) = self.ready.pop_front() {
+                match item {
+                    Item::Data(data) => {
+                        self.feed_frames += data_frames(&data);
+                        out.emit(data)?;
+                    }
+                    Item::Event(event) => out.emit_event(event)?,
+                }
+                return Ok(Pull::More);
+            }
             if self.current.is_none() && !self.advance(None)? {
-                return Ok(Pull::End);
+                if self.held.is_empty() {
+                    return Ok(Pull::End);
+                }
+                self.release();
+                continue;
             }
             let Some(current) = &mut self.current else {
                 return Ok(Pull::End);
             };
-            let tag = current.track.tag;
-            match current.feed.next()? {
+            match current.next_item()? {
                 Some(Item::Event(StreamEvent::Format(format))) => {
-                    if current.format.is_none() {
-                        // A new track starts with the next data.
-                        out.emit_event(StreamEvent::Track(TrackInfo {
-                            tag,
-                            duration: None,
-                        }))?;
-                    }
+                    let starts = current.format.is_none();
                     current.format = Some(format.clone());
-                    self.announce(&format, out)?;
-                }
-                Some(Item::Data(Data::Pcm(mut block))) => {
-                    block.set_track(tag);
-                    if !current.feed.offset.is_zero() {
-                        let pts = block.pts();
-                        let shift = MediaPos::from_duration(current.feed.offset, pts.rate());
-                        block.set_pts(pts.advance(shift.frames()));
+                    let tag = current.track.tag;
+                    // Audio before a format change (or a new track) goes first.
+                    self.release();
+                    if starts {
+                        // A new track starts with the next data.
+                        self.ready
+                            .push_back(Item::Event(StreamEvent::Track(TrackInfo {
+                                tag,
+                                duration: None,
+                            })));
                     }
-                    self.feed_frames += block.frames() as u64;
-                    out.emit(Data::Pcm(block))?;
-                    return Ok(Pull::More);
+                    self.announce(&format);
+                }
+                Some(Item::Data(Data::Pcm(block))) => {
+                    let block = current.prepare(block);
+                    self.hold(block);
                 }
                 Some(Item::Event(StreamEvent::EndOfStream)) | None => {
-                    // The track ended: on to the next, in the same stream (gapless).
+                    // The track ended: on to the next, in the same stream (gapless, or
+                    // crossfaded).
                     self.current = None;
+                    self.end_of_track(out.pool())?;
                 }
                 Some(_) => {}
             }
@@ -367,6 +613,12 @@ impl Source for Sequencer {
                 "a sequencer seeks by time",
             ));
         };
+        // What was buffered for output is from before the seek (format changes stay, so
+        // downstream always knows the format announced).
+        self.held.clear();
+        self.held_frames = 0;
+        self.ready
+            .retain(|item| matches!(item, Item::Event(StreamEvent::Format(_))));
         let replaced = self.handle.lock().replaced;
         if replaced {
             // Play the new queue's head from `time`.

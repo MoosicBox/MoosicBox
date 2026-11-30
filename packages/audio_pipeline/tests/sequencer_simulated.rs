@@ -51,6 +51,7 @@ fn track(tag: u64, rate: u32, frames: usize, value: fn(usize) -> f32) -> Sequenc
                 MemorySource::new(stereo(rate), vec![plane.clone(), plane])?.with_block_frames(480);
             TrackFeed::start(PipelineBuilder::new(StartAt::new(source, start)), 24_000)
         }),
+        crossfade_into: true,
     }
 }
 
@@ -309,6 +310,7 @@ fn marked(tag: u64) -> SequencedTrack {
                 .with_block_frames(480);
             TrackFeed::start(PipelineBuilder::new(StartAt::new(source, start)), 24_000)
         }),
+        crossfade_into: true,
     }
 }
 
@@ -383,6 +385,114 @@ fn rapid_skips_seeks_and_pauses_end_in_the_last_requested_state() {
                 "seed {seed}"
             );
             handle.stop();
+        });
+    }
+}
+
+fn constant(tag: u64, frames: usize, value: f32, crossfade_into: bool) -> SequencedTrack {
+    SequencedTrack {
+        crossfade_into,
+        ..track(
+            tag,
+            DEVICE_RATE,
+            frames,
+            match value {
+                v if (v - 0.4).abs() < 1e-6 => |_| 0.4,
+                _ => |_| 0.8,
+            },
+        )
+    }
+}
+
+#[test]
+fn a_crossfade_mixes_the_overlap_with_equal_power() {
+    for seed in 0..SEEDS {
+        simulate(seed, || {
+            let session = session(vec![
+                constant(1, 24_000, 0.4, true),
+                constant(2, 24_000, 0.8, true),
+            ]);
+            session.sequencer.set_crossfade(Duration::from_millis(100));
+            wait_until_ended(&session);
+            let played = audible(&session.capture);
+            let overlap = 4_800;
+            assert_eq!(
+                played.len(),
+                48_000 - overlap,
+                "seed {seed}: the overlap shortens the pair"
+            );
+            let start = 24_000 - overlap;
+            for (index, sample) in played.iter().enumerate() {
+                let expected = if index < start {
+                    0.4
+                } else if index < 24_000 {
+                    let angle = ((index - start) as f32 + 0.5) / overlap as f32
+                        * std::f32::consts::FRAC_PI_2;
+                    0.4f32.mul_add(angle.cos(), 0.8 * angle.sin())
+                } else {
+                    0.8
+                };
+                assert!(
+                    (sample - expected).abs() < 1e-5,
+                    "seed {seed}: frame {index} is {sample}, expected {expected}"
+                );
+            }
+            session.handle.blocking().stop();
+        });
+    }
+}
+
+#[test]
+fn tracks_of_a_continuous_album_stay_gapless_with_crossfade_on() {
+    for seed in 0..SEEDS {
+        simulate(seed, || {
+            let session = session(vec![
+                constant(1, 24_000, 0.4, true),
+                constant(2, 24_000, 0.8, false),
+            ]);
+            session.sequencer.set_crossfade(Duration::from_millis(100));
+            wait_until_ended(&session);
+            let played = audible(&session.capture);
+            assert_eq!(played.len(), 48_000, "seed {seed}");
+            assert!(played[..24_000].iter().all(|s| (*s - 0.4).abs() < 1e-6));
+            assert!(played[24_000..].iter().all(|s| (*s - 0.8).abs() < 1e-6));
+            session.handle.blocking().stop();
+        });
+    }
+}
+
+#[test]
+fn a_seek_during_a_crossfade_cancels_it_cleanly() {
+    for seed in 0..SEEDS {
+        simulate(seed, || {
+            let session = session(vec![
+                constant(1, 48_000, 0.4, true),
+                constant(2, 48_000, 0.8, true),
+            ]);
+            session.sequencer.set_crossfade(Duration::from_millis(300));
+            // The overlap runs from 0.7 s to 1.0 s of playback.
+            thread::sleep(Duration::from_millis(820));
+            let at = session.capture.samples().len();
+            session
+                .handle
+                .blocking()
+                .seek(Duration::from_millis(100))
+                .unwrap();
+            thread::sleep(Duration::from_millis(100));
+            let after: Vec<f32> = session.capture.samples()[at..]
+                .iter()
+                .step_by(2)
+                .copied()
+                .filter(|s| *s != 0.0)
+                .collect();
+            // After the period in flight, only the new track: no mix left over.
+            let clean = &after[after.len().min(2 * 480)..];
+            assert!(!clean.is_empty(), "seed {seed}");
+            assert!(
+                clean.iter().all(|s| (*s - 0.8).abs() < 1e-6),
+                "seed {seed}: mixed audio after the seek"
+            );
+            session.handle.blocking().stop();
         });
     }
 }

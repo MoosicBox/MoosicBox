@@ -60,6 +60,7 @@ struct Queued {
 
 struct Shared {
     session: Mutex<Option<Arc<PlaybackSession>>>,
+    crossfade: Mutex<Duration>,
     generation: AtomicU64,
     queued: Mutex<Option<Queued>>,
     status: watch::Sender<Status>,
@@ -281,6 +282,7 @@ impl LocalPlayer {
             playback_handler: Arc::new(RwLock::new(None)),
             shared: Arc::new(Shared {
                 session: Mutex::new(None),
+                crossfade: Mutex::new(Duration::ZERO),
                 generation: AtomicU64::new(0),
                 queued: Mutex::new(None),
                 status: watch::Sender::new(Status::default()),
@@ -307,6 +309,16 @@ impl LocalPlayer {
     pub fn with_sink_factory(mut self, sinks: SinkFactory) -> Self {
         self.sinks = Some(sinks);
         self
+    }
+
+    /// Overlaps consecutive tracks by `duration` with an equal-power crossfade (zero, the
+    /// default, plays them gaplessly). Changeable while playing; consecutive tracks of one
+    /// album stay gapless.
+    pub fn set_crossfade(&self, duration: Duration) {
+        *lock(&self.shared.crossfade) = duration;
+        if let Some(session) = self.current_session() {
+            session.set_crossfade(duration);
+        }
     }
 
     /// The session, if playback has started.
@@ -363,6 +375,7 @@ impl LocalPlayer {
         let session =
             Arc::new(PlaybackSession::start(&self.sink_factory()?).map_err(playback_error)?);
         session.set_volume(self.volume());
+        session.set_crossfade(*lock(&self.shared.crossfade));
         self.listen(&session);
         slot.replace(Arc::clone(&session));
         drop(slot);
@@ -392,7 +405,8 @@ impl LocalPlayer {
             .map(|(offset, track)| {
                 let position = first + u16::try_from(offset).unwrap_or(u16::MAX);
                 let from = if offset == 0 { start } else { Duration::ZERO };
-                sequenced(track, tag(generation, position), from, &context)
+                let previous = offset.checked_sub(1).map(|offset| &upcoming[offset]);
+                sequenced(track, tag(generation, position), from, previous, &context)
             })
             .collect();
         lock(&self.shared.queued).replace(Queued {
