@@ -45,11 +45,11 @@ pub fn qualify(revision: &str, clean: bool, config: &str, cache: &str) -> Result
 pub fn qualify_command(config: &str, cache: &str, command: &str) -> Result<String, String> {
     let mut effective = config.to_owned();
     for word in command.split_whitespace() {
-        if word.starts_with("-U") || word.starts_with("/U") {
+        let word = word.trim_matches(['\'', '"']);
+        if matches!(word, "-U" | "/U") || macro_flag(word, 'U').is_some() {
             return Err("compiler undefines are not qualified".into());
         }
-        if let Some(definition) = word.strip_prefix("-D").or_else(|| word.strip_prefix("/D")) {
-            let definition = definition.trim_matches(['\'', '"']);
+        if let Some(definition) = macro_flag(word, 'D') {
             let (name, value) = definition.split_once('=').unwrap_or((definition, "1"));
             if (name == "FIXED_POINT" && value != "1")
                 || name.starts_with("OPUS_X86_")
@@ -62,6 +62,23 @@ pub fn qualify_command(config: &str, cache: &str, command: &str) -> Result<Strin
     }
     qualify(REVISION, true, &effective, cache)?;
     Ok(effective)
+}
+
+/// Returns the macro operand of a `-<flag>NAME[=VALUE]` or `/<flag>NAME[=VALUE]`
+/// word, so absolute paths such as `/Users/...` or `/Data/...` are not flags.
+fn macro_flag(word: &str, flag: char) -> Option<&str> {
+    let operand = word
+        .strip_prefix('-')
+        .or_else(|| word.strip_prefix('/'))?
+        .strip_prefix(flag)?
+        .trim_matches(['\'', '"']);
+    let name = operand.split_once('=').map_or(operand, |(name, _)| name);
+    let mut chars = name.chars();
+    let valid = chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    valid.then_some(operand)
 }
 
 #[cfg(test)]
@@ -100,10 +117,23 @@ mod tests {
             "-DFIXED_POINT=1 -DDISABLE_FLOAT_API -DENABLE_QEXT",
             "-DFIXED_POINT=1 -DDISABLE_FLOAT_API -UENABLE_RES24",
             "-DFIXED_POINT=1 -DDISABLE_FLOAT_API -DOPUS_X86_MAY_HAVE_SSE",
+            "/DFIXED_POINT=1 /DDISABLE_FLOAT_API /UENABLE_RES24",
+            "/DFIXED_POINT=1 /DDISABLE_FLOAT_API /U ENABLE_RES24",
+            "-DFIXED_POINT=1 -DDISABLE_FLOAT_API '-UENABLE_RES24'",
         ] {
             assert!(qualify_command("", CACHE, command).is_err());
         }
         assert!(qualify_command("", CACHE, "cc -DFIXED_POINT=1 -DDISABLE_FLOAT_API").is_ok());
+        // macOS runner paths start with /U and /D; they are not compiler flags.
+        assert!(
+            qualify_command(
+                "",
+                CACHE,
+                "/usr/bin/cc -DFIXED_POINT=1 -DDISABLE_FLOAT_API -I/Users/runner/work/opus/include \
+                 -o /Users/runner/out/bands.c.o -c /Data/opus/celt/bands.c"
+            )
+            .is_ok()
+        );
         assert!(qualify(REVISION, true, "", CACHE).is_err());
     }
 }
