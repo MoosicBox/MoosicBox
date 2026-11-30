@@ -448,3 +448,84 @@ fn spawn_blocking_runs_with_its_runtime_current() {
     });
     assert_eq!(seen, id);
 }
+
+/// Parks once, handing its waker to `slot`; ready when polled again.
+fn park_once(
+    slot: Arc<std::sync::Mutex<Option<std::task::Waker>>>,
+    parked: std::sync::mpsc::Sender<()>,
+) -> impl std::future::Future<Output = std::thread::ThreadId> {
+    let mut first = true;
+    std::future::poll_fn(move |cx| {
+        if first {
+            first = false;
+            *slot.lock().unwrap() = Some(cx.waker().clone());
+            parked.send(()).unwrap();
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(std::thread::current().id())
+        }
+    })
+}
+
+#[test]
+fn a_task_woken_by_a_worker_runs_on_that_worker_next() {
+    let runtime = multi_thread(4);
+    let slot = Arc::new(std::sync::Mutex::new(None));
+    let (parked, wait_parked) = std::sync::mpsc::channel();
+    let woken = runtime.spawn(park_once(Arc::clone(&slot), parked));
+    wait_parked.recv().unwrap();
+    let waker_thread = runtime.block_on(async move {
+        task::spawn(async move {
+            slot.lock().unwrap().take().unwrap().wake();
+            std::thread::current().id()
+        })
+        .await
+        .unwrap()
+    });
+    assert_eq!(runtime.block_on(woken).unwrap(), waker_thread);
+}
+
+#[test]
+fn tasks_waking_each_other_do_not_starve_the_queue() {
+    // One worker: a pair of tasks that wake each other forever runs from the worker's next
+    // slot; a task queued behind them must still run.
+    let runtime = multi_thread(1);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ping_pong = |stop: Arc<std::sync::atomic::AtomicBool>| {
+        let (a_tx, mut a_rx) = mpsc::unbounded_channel::<()>();
+        let (b_tx, mut b_rx) = mpsc::unbounded_channel::<()>();
+        let b_stop = Arc::clone(&stop);
+        let a = task::spawn(async move {
+            b_tx.send(()).unwrap();
+            while a_rx.recv().await.is_some() {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                b_tx.send(()).unwrap();
+            }
+        });
+        let b = task::spawn(async move {
+            while b_rx.recv().await.is_some() {
+                if b_stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                if a_tx.send(()).is_err() {
+                    break;
+                }
+            }
+        });
+        (a, b)
+    };
+    let behind = runtime.block_on({
+        let stop = Arc::clone(&stop);
+        async move {
+            let (a, b) = ping_pong(Arc::clone(&stop));
+            let behind = task::spawn(async { 7 }).await.unwrap();
+            stop.store(true, Ordering::SeqCst);
+            a.await.unwrap();
+            b.abort();
+            behind
+        }
+    });
+    assert_eq!(behind, 7);
+}

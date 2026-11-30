@@ -7,6 +7,13 @@
 //! a sleeping worker if there is one, else unparks the driver: a wakeup is never lost, and an
 //! idle runtime blocks instead of spinning.
 //!
+//! Two things keep tasks from hopping between threads (each hop is a wakeup and a context
+//! switch): a task woken by a worker (by the task it is running, or by I/O it polled) goes to
+//! that worker's "next" slot and runs there next (as Tokio's LIFO slot: at most a few in a row,
+//! so a pair of tasks waking each other cannot starve the queue), and at most one sleeping
+//! worker is woken at a time: while a woken worker is still looking for work, queuing more
+//! wakes no one else (it wakes the next when it finds work and more is queued).
+//!
 //! A task is polled by one thread at a time. A wake while it is being polled marks it notified,
 //! and it is queued again when that poll returns; a wake while queued does nothing.
 
@@ -38,6 +45,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// How many tasks a thread runs between non-blocking turns of the driver, so I/O and timers keep
 /// being serviced while there is always work.
 const DRIVER_INTERVAL: u32 = 61;
+
+/// Tasks a worker runs from its next slot in a row before taking one from the queue.
+const MAX_NEXT_IN_A_ROW: u32 = 3;
 
 /// Blocks a thread until unparked (a token, so an unpark before the park is not lost).
 #[derive(Debug, Default)]
@@ -340,7 +350,16 @@ impl Task {
         }
         if state == IDLE {
             if let Some(shared) = self.shared.upgrade() {
-                shared.push(Arc::clone(self));
+                if WORKER_OF.get() == shared.id {
+                    // Woken on one of its runtime's workers: run it there next.
+                    if let Some(displaced) =
+                        NEXT.with_borrow_mut(|next| next.replace(Arc::clone(self)))
+                    {
+                        shared.push(displaced);
+                    }
+                } else {
+                    shared.push(Arc::clone(self));
+                }
             } else {
                 self.cancel_now();
             }
@@ -452,6 +471,8 @@ thread_local! {
     static DRIVING: Cell<bool> = const { Cell::new(false) };
     /// Whether this thread is a worker of a multi-thread runtime (and of which).
     static WORKER_OF: Cell<usize> = const { Cell::new(0) };
+    /// The task this worker runs next (woken here; see the module docs).
+    static NEXT: RefCell<Option<Arc<Task>>> = const { RefCell::new(None) };
 }
 
 /// Makes `shared` current on this thread until dropped.
@@ -514,6 +535,10 @@ struct Queue {
     idle: Vec<Arc<Parker>>,
     /// A thread is blocked in the driver.
     driver_parked: bool,
+    /// Threads woken to look for work that have not looked yet (see the module docs).
+    searching: usize,
+    /// The driver's thread was unparked to look for work (it counts in `searching`).
+    driver_searching: bool,
     /// A thread holds the driver (turning it, or about to).
     driver_taken: bool,
     shutdown: bool,
@@ -625,8 +650,26 @@ impl Shared {
         WORKER_OF.set(shared.id);
         let parker = Arc::new(Parker::default());
         let mut ticks = 0_u32;
+        let mut searching = false;
+        let mut next_in_a_row = 0_u32;
         loop {
-            if let Some(task) = shared.pop() {
+            let next = NEXT.with_borrow_mut(Option::take);
+            let task = match next {
+                Some(task) if next_in_a_row < MAX_NEXT_IN_A_ROW => {
+                    next_in_a_row += 1;
+                    shared.found_work(&mut searching);
+                    Some(task)
+                }
+                next => {
+                    next_in_a_row = 0;
+                    // Its turn is over: behind what is queued.
+                    if let Some(task) = next {
+                        shared.push(task);
+                    }
+                    shared.pop_searching(&mut searching)
+                }
+            };
+            if let Some(task) = task {
                 task.run();
                 ticks = ticks.wrapping_add(1);
                 if ticks.is_multiple_of(DRIVER_INTERVAL) {
@@ -641,9 +684,12 @@ impl Shared {
             if shared.retire_surplus_worker() {
                 break;
             }
-            shared.park(&parker, None);
+            searching = shared.park(&parker, None);
         }
         WORKER_OF.set(0);
+        if let Some(task) = NEXT.with_borrow_mut(Option::take) {
+            shared.push(task);
+        }
     }
 
     /// With more workers alive than configured (one that blocked in place came back), counts
@@ -684,13 +730,52 @@ impl Shared {
         self.notify_one(queue);
     }
 
-    /// Wakes one thread to run queued work: a sleeping worker, else the driver.
+    /// Takes the next queued task; a worker that was woken to look for work (`searching`) is
+    /// done looking.
+    fn pop_searching(&self, searching: &mut bool) -> Option<Arc<Task>> {
+        let mut queue = lock(&self.queue);
+        let task = queue.tasks.pop_front();
+        if std::mem::take(searching) {
+            queue.searching = queue.searching.saturating_sub(1);
+            if task.is_some() && !queue.tasks.is_empty() {
+                // More than this worker can take: wake the next.
+                self.notify_one(queue);
+            }
+        }
+        task
+    }
+
+    /// A thread woken to look for work looked (and found none it takes from the queue).
+    fn done_searching(&self) {
+        let mut queue = lock(&self.queue);
+        queue.searching = queue.searching.saturating_sub(1);
+    }
+
+    /// A woken worker found work in its next slot: it is done looking.
+    fn found_work(&self, searching: &mut bool) {
+        if std::mem::take(searching) {
+            let mut queue = lock(&self.queue);
+            queue.searching = queue.searching.saturating_sub(1);
+            if !queue.tasks.is_empty() {
+                self.notify_one(queue);
+            }
+        }
+    }
+
+    /// Wakes one thread to run queued work: a sleeping worker, else the driver; no one while a
+    /// woken thread has not looked yet (it will find this work).
     fn notify_one(&self, mut queue: MutexGuard<'_, Queue>) {
+        if queue.searching > 0 {
+            return;
+        }
         if let Some(parker) = queue.idle.pop() {
+            queue.searching += 1;
             drop(queue);
             parker.unpark();
         } else if queue.driver_parked {
             queue.driver_parked = false;
+            queue.driver_searching = true;
+            queue.searching += 1;
             drop(queue);
             self.driver.unpark();
         }
@@ -721,23 +806,25 @@ impl Shared {
         drop(queue);
     }
 
-    /// Parks the calling thread until there is work: turns the driver if free (for at most
-    /// `max_wait`), else sleeps on `parker`. `ready` is checked under the queue lock first: when
-    /// it holds (a root future was woken), this returns at once.
-    pub fn park(&self, parker: &Arc<Parker>, ready: Option<&AtomicBool>) {
+    /// Parks the calling thread until there is work: turns the driver if free, else sleeps on
+    /// `parker`. `ready` is checked under the queue lock first: when it holds (a root future was
+    /// woken), this returns at once. Returns whether the thread was woken to look for work (it
+    /// counts in `searching` until it looks: [`Self::pop_searching`]).
+    pub fn park(&self, parker: &Arc<Parker>, ready: Option<&AtomicBool>) -> bool {
         let mut queue = lock(&self.queue);
         if !queue.tasks.is_empty()
             || queue.shutdown
             || ready.is_some_and(|r| r.load(Ordering::SeqCst))
         {
-            return;
+            return false;
         }
         self.parks.fetch_add(1, Ordering::Relaxed);
         if queue.driver_taken {
             queue.idle.push(Arc::clone(parker));
             drop(queue);
             parker.park();
-            return;
+            // Only `notify_one` (counting it) and shutdown take a parker off the idle list.
+            return true;
         }
         queue.driver_taken = true;
         queue.driver_parked = true;
@@ -748,11 +835,17 @@ impl Shared {
         let mut queue = lock(&self.queue);
         queue.driver_parked = false;
         queue.driver_taken = false;
-        // Hand the driver to a sleeping worker, so timers keep firing while we run tasks.
-        if let Some(parker) = queue.idle.pop() {
-            drop(queue);
-            parker.unpark();
+        // This thread looks for work right away: it is not left counted as looking.
+        if std::mem::take(&mut queue.driver_searching) {
+            queue.searching = queue.searching.saturating_sub(1);
         }
+        // Queued work this thread will not take first goes to a sleeping worker (which turns the
+        // driver once it runs out), unless one is already looking.
+        let takes_next = NEXT.with_borrow(Option::is_some);
+        if queue.tasks.len() > usize::from(!takes_next) {
+            self.notify_one(queue);
+        }
+        false
     }
 
     /// Wakes every parked thread (shutdown).
@@ -866,7 +959,9 @@ impl Shared {
         if root.woken.load(Ordering::SeqCst) || ran == DRIVER_INTERVAL {
             return;
         }
-        self.park(parker, Some(&root.woken));
+        if self.park(parker, Some(&root.woken)) {
+            self.done_searching();
+        }
     }
 
     fn try_take_core(&self) -> bool {
@@ -1010,6 +1105,10 @@ pub fn block_in_place<F: FnOnce() -> R, R>(f: F) -> R {
     // Count this worker out before its replacement starts, so the replacement is not taken
     // for a surplus worker and retired before it runs anything.
     shared.in_place.fetch_add(1, Ordering::SeqCst);
+    // The task this worker would run next must not wait for it.
+    if let Some(task) = NEXT.with_borrow_mut(Option::take) {
+        shared.push(task);
+    }
     let _ = Shared::start_worker(&shared);
     let previous_worker = WORKER_OF.replace(0);
     DRIVING.set(false);
