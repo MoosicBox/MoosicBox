@@ -282,3 +282,107 @@ fn replacing_the_queue_plays_the_new_track_from_the_seek_target() {
         });
     }
 }
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self, bound: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % bound
+    }
+}
+
+/// A track whose value encodes its tag and position: tag / 10 + seconds / 100.
+fn marked(tag: u64) -> SequencedTrack {
+    SequencedTrack {
+        tag: TrackTag(tag),
+        start: Duration::ZERO,
+        open: Arc::new(move |start| {
+            let frames = 2 * DEVICE_RATE as usize;
+            let plane: Vec<f32> = (0..frames)
+                .map(|i| tag as f32 / 10.0 + i as f32 / DEVICE_RATE as f32 / 100.0)
+                .collect();
+            let source = MemorySource::new(stereo(DEVICE_RATE), vec![plane.clone(), plane])?
+                .with_block_frames(480);
+            TrackFeed::start(PipelineBuilder::new(StartAt::new(source, start)), 24_000)
+        }),
+    }
+}
+
+#[test]
+fn rapid_skips_seeks_and_pauses_end_in_the_last_requested_state() {
+    // `SEQ_SEED=<n>` replays one seed.
+    let seeds: Vec<u64> = std::env::var("SEQ_SEED")
+        .map_or_else(|_| (0..500).collect(), |seed| vec![seed.parse().unwrap()]);
+    for seed in seeds {
+        simulate(seed, || {
+            let mut rng = Lcg(seed);
+            let session = session(vec![marked(1), marked(2)]);
+            let handle = session.handle.blocking();
+            let mut last = (1, 0);
+            // Simulated time since the last request (an upper bound on what played since).
+            let mut since = 0;
+            for _ in 0..12 {
+                match rng.next(4) {
+                    0 => {
+                        let tag = 1 + rng.next(5);
+                        session.sequencer.replace([marked(tag), marked(tag + 1)]);
+                        let at = rng.next(150) * 10;
+                        handle.seek(Duration::from_millis(at)).unwrap();
+                        last = (tag, at);
+                        since = 0;
+                    }
+                    1 => {
+                        let at = rng.next(150) * 10;
+                        handle.seek(Duration::from_millis(at)).unwrap();
+                        last.1 = at;
+                        since = 0;
+                    }
+                    2 => session.handle.pause(),
+                    _ => session.handle.resume(),
+                }
+                if rng.next(3) == 0 {
+                    let pause = rng.next(30);
+                    thread::sleep(Duration::from_millis(pause));
+                    since += pause;
+                }
+            }
+            session.handle.resume();
+            thread::sleep(Duration::from_millis(100));
+            since += 100;
+
+            // The device plays the last requested track, from the last requested position.
+            let (tag, from) = last;
+            let clock = session.handle.snapshot().clock.unwrap();
+            assert_eq!(clock.track, Some(TrackTag(tag)), "seed {seed}");
+            let played = clock.played.unwrap().as_duration().as_millis() as u64;
+            assert!(
+                played + 1 >= from && played <= from + since + 20,
+                "seed {seed}: at {played} ms after a request for {from} ms ({since} ms since)"
+            );
+            // And what it played there is that track at that position.
+            let last_sample = session
+                .capture
+                .samples()
+                .iter()
+                .rev()
+                .copied()
+                .find(|s| *s != 0.0)
+                .unwrap();
+            let expected = tag as f32 / 10.0 + played as f32 / 1_000.0 / 100.0;
+            assert!(
+                (last_sample - expected).abs() < 0.002,
+                "seed {seed}: heard {last_sample}, expected {expected}"
+            );
+            assert_eq!(
+                session.handle.snapshot().state,
+                moosicbox_audio_pipeline::models::PipelineState::Running,
+                "seed {seed}"
+            );
+            handle.stop();
+        });
+    }
+}

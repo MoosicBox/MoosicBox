@@ -259,22 +259,35 @@ impl Sequencer {
 
     /// Makes the head of the queue current (from `from`, or its own start).
     fn advance(&mut self, from: Option<Duration>) -> Result<bool> {
-        // Taking from the queue puts a replacement into effect (and makes a track opened
-        // ahead from the old queue stale).
-        let replaced = std::mem::take(&mut self.handle.lock().replaced);
-        if let (Some(next), None, false) = (self.next.take(), from, replaced) {
-            self.current = Some(next);
-        } else {
-            self.next = None;
-            let Some(track) = self.handle.lock().queue.pop_front() else {
+        // One look at the queue, so a replacement made meanwhile cannot split it: the
+        // current track and the one opened ahead always come from the same queue.
+        let (head, following) = {
+            let mut control = self.handle.lock();
+            // Taking from the queue puts a replacement into effect (and makes a track
+            // opened ahead from the old queue stale).
+            let replaced = std::mem::take(&mut control.replaced);
+            let reuse_next = self.next.is_some() && from.is_none() && !replaced;
+            let head = if reuse_next {
+                None
+            } else if let Some(track) = control.queue.pop_front() {
+                Some(track)
+            } else {
+                drop(control);
                 self.current = None;
+                self.next = None;
                 return Ok(false);
             };
-            let start = from.unwrap_or(track.start);
-            self.current = Some(Self::open(track, start)?);
+            (head, control.queue.pop_front())
+        };
+        match head {
+            None => self.current = self.next.take(),
+            Some(track) => {
+                self.next = None;
+                let start = from.unwrap_or(track.start);
+                self.current = Some(Self::open(track, start)?);
+            }
         }
         // Open the following track now, so it is ready when this one ends (gapless).
-        let following = self.handle.lock().queue.pop_front();
         if let Some(track) = following {
             let start = track.start;
             match Self::open(track.clone(), start) {
