@@ -33,8 +33,9 @@ use crate::{
         filename_from_path_str,
         shared_run::{DEFAULT_WAIT, SharedRuns},
         track::{
-            GetTrackBytesError, TrackBytes, TrackInfoError, TrackSourceError, get_audio_bytes,
-            get_or_init_track_size, get_track_id_source, track_source_to_content_type,
+            GetTrackBytesError, TrackBytes, TrackInfoError, TrackSourceError,
+            get_or_init_track_size, get_track_id_source, passthrough_bytes,
+            track_source_to_content_type,
         },
         track_stream::{self, TranscodeOptions},
     },
@@ -372,7 +373,7 @@ async fn passthrough(
         },
         _ => None,
     };
-    let bytes = get_audio_bytes(
+    let bytes = passthrough_bytes(
         source.clone(),
         format,
         size,

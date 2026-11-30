@@ -331,7 +331,48 @@ pub async fn get_track_bytes(
         _ => format,
     };
 
-    get_audio_bytes(source, format, size, start, end).await
+    if format == AudioFormat::Source || source.format() == format {
+        return passthrough_bytes(source, format, size, start, end).await;
+    }
+    if start.is_some() || end.is_some() {
+        // A transcode has no byte layout to select from up front.
+        return Err(GetTrackBytesError::RangeNotSatisfiable(
+            "byte ranges of a transcode".to_string(),
+        ));
+    }
+    Ok(super::track_stream::transcode(
+        &source,
+        format,
+        &super::track_stream::TranscodeOptions {
+            source_size: size,
+            ..super::track_stream::TranscodeOptions::default()
+        },
+    )
+    .await?)
+}
+
+/// The source file's own bytes (`start..end`, end exclusive), read directly from the file
+/// or fetched from the remote URL with the source's headers: no decoding, no cache.
+///
+/// # Errors
+///
+/// * If the file cannot be opened or read, or the remote request fails
+/// * If the range is outside the source
+pub async fn passthrough_bytes(
+    source: TrackSource,
+    format: AudioFormat,
+    size: Option<u64>,
+    start: Option<u64>,
+    end: Option<u64>,
+) -> Result<TrackBytes, GetTrackBytesError> {
+    match source {
+        TrackSource::LocalFilePath { path, .. } => {
+            Ok(request_audio_bytes_from_file(path, format, size, start, end).await?)
+        }
+        TrackSource::RemoteUrl { url, headers, .. } => {
+            request_track_bytes_from_url(&url, headers.as_deref(), start, end, format, size).await
+        }
+    }
 }
 
 /// Errors that can occur when generating silent audio bytes.
