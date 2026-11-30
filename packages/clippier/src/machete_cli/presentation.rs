@@ -1,0 +1,300 @@
+//! Findings-first terminal presentation and stable coverage categories.
+use super::{BoxError, DependencyStatus, MacheteReport};
+use serde::Serialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Write,
+};
+
+#[derive(Serialize)]
+pub(super) struct CoverageGroup {
+    pub code: &'static str,
+    pub description: &'static str,
+    pub occurrences: usize,
+    pub packages: BTreeSet<String>,
+}
+
+pub(super) fn coverage_groups(report: &MacheteReport) -> Vec<CoverageGroup> {
+    let mut groups = BTreeMap::new();
+    for diagnostic in &report.diagnostics {
+        let (code, description) = if diagnostic.starts_with("advisory:") {
+            ("ADVISORY", "Additional source-analysis context")
+        } else if diagnostic.contains("glob import")
+            || diagnostic.contains("namespace")
+            || diagnostic.contains("imported alias")
+        {
+            (
+                "SOURCE_RESOLUTION",
+                "Source names could not be resolved without compiler coverage",
+            )
+        } else if diagnostic.contains("macro") || diagnostic.contains("attribute") {
+            (
+                "MACRO_COVERAGE",
+                "Macro-generated references remain unresolved",
+            )
+        } else if diagnostic.contains("inventory") || diagnostic.contains("invalidated") {
+            (
+                "INPUT_PROVENANCE",
+                "Input provenance changed or could not be verified",
+            )
+        } else if diagnostic.contains("compiler")
+            || diagnostic.contains("Compiler")
+            || diagnostic.contains("wrapper")
+            || diagnostic.contains("metadata")
+        {
+            (
+                "COMPILER_COVERAGE",
+                "Compiler capture was unsuccessful or incomplete",
+            )
+        } else {
+            (
+                "OTHER_LIMITATION",
+                "Other analysis limitations; inspect the original diagnostics",
+            )
+        };
+        let group = groups.entry(code).or_insert_with(|| CoverageGroup {
+            code,
+            description,
+            occurrences: 0,
+            packages: BTreeSet::new(),
+        });
+        group.occurrences += 1;
+        for dependency in &report.dependencies {
+            if dependency
+                .manifest_path
+                .parent()
+                .is_some_and(|parent| diagnostic.contains(&format!("{}/", parent.display())))
+            {
+                group.packages.insert(dependency.package.clone());
+            }
+        }
+    }
+    groups.into_values().collect()
+}
+
+pub(super) fn render(out: &mut impl Write, report: &MacheteReport) -> Result<(), BoxError> {
+    let candidates: Vec<_> = report
+        .dependencies
+        .iter()
+        .filter(|d| d.status == DependencyStatus::Unused)
+        .collect();
+    let packages = candidates
+        .iter()
+        .map(|d| &d.package)
+        .collect::<BTreeSet<_>>()
+        .len();
+    let unresolved = report
+        .dependencies
+        .iter()
+        .filter(|d| d.status == DependencyStatus::Incomplete)
+        .count();
+    writeln!(
+        out,
+        "Machete — {}",
+        if report.applied {
+            "changes applied"
+        } else if report.complete {
+            "analysis complete"
+        } else {
+            "findings with incomplete coverage"
+        }
+    )?;
+    writeln!(
+        out,
+        "{} dependency candidates across {packages} packages · {unresolved} declarations unresolved",
+        candidates.len()
+    )?;
+    #[cfg(feature = "machete-verify")]
+    super::render_compiler_scope(out, report)?;
+    if !report.applied {
+        writeln!(
+            out,
+            "No files changed. Candidates are not validated removal edits."
+        )?;
+    }
+    render_candidates(out, report)?;
+    #[cfg(feature = "machete-verify")]
+    render_blockers(out, report)?;
+    if unresolved > 0 {
+        writeln!(out, "\nUnverified dependencies (not removable):")?;
+        for dependency in report
+            .dependencies
+            .iter()
+            .filter(|d| d.status == DependencyStatus::Incomplete)
+        {
+            writeln!(
+                out,
+                "  {} / {} — {}",
+                dependency.package, dependency.dependency, dependency.reason
+            )?;
+        }
+    }
+    if !report.diagnostics.is_empty() {
+        writeln!(
+            out,
+            "\nCoverage: {} recorded limitations/context entries (not additional unused dependencies).",
+            report.diagnostics.len()
+        )?;
+        for group in coverage_groups(report) {
+            writeln!(
+                out,
+                "  {}: {} — {}{}",
+                group.code,
+                group.occurrences,
+                group.description,
+                if group.packages.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({} packages)", group.packages.len())
+                }
+            )?;
+        }
+        writeln!(
+            out,
+            "  These gaps constrain absence conclusions; original diagnostics are retained."
+        )?;
+    }
+    writeln!(
+        out,
+        "\nNext: inspect a candidate's evidence and uncovered targets in the saved report."
+    )?;
+    if !report.complete {
+        writeln!(
+            out,
+            "Incomplete coverage blocks apply. Exit 2 reports incomplete analysis, not a clean workspace."
+        )?;
+    }
+    writeln!(
+        out,
+        "Compiler findings cover selected configurations only; they do not authorize global removal."
+    )?;
+    Ok(())
+}
+
+fn render_candidates(out: &mut impl Write, report: &MacheteReport) -> Result<(), BoxError> {
+    let candidates: Vec<_> = report
+        .dependencies
+        .iter()
+        .filter(|d| d.status == DependencyStatus::Unused)
+        .collect();
+    if candidates.is_empty() {
+        writeln!(
+            out,
+            "\nNo unused dependencies identified{}",
+            if report.complete {
+                "."
+            } else {
+                " (analysis incomplete)."
+            }
+        )?;
+    } else {
+        let compiler = {
+            #[cfg(feature = "machete-verify")]
+            {
+                report.compiler.is_some()
+            }
+            #[cfg(not(feature = "machete-verify"))]
+            {
+                false
+            }
+        };
+        if compiler {
+            writeln!(
+                out,
+                "\nUnused in checked configuration (review before removal):"
+            )?;
+        } else {
+            writeln!(out, "\nSource-analysis candidates (review before removal):")?;
+        }
+        let mut manifests: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for dependency in candidates {
+            manifests
+                .entry(&dependency.manifest_path)
+                .or_default()
+                .push(dependency);
+        }
+        for (manifest, dependencies) in manifests {
+            writeln!(
+                out,
+                "  {} — {}",
+                manifest
+                    .strip_prefix(&report.root)
+                    .unwrap_or(manifest)
+                    .display(),
+                dependencies[0].package
+            )?;
+            let mut row = String::from("    ");
+            for dependency in dependencies {
+                let kind = match dependency.kind {
+                    super::DependencyKind::Normal => "dependencies",
+                    super::DependencyKind::Dev => "dev",
+                    super::DependencyKind::Build => "build",
+                };
+                let label = format!(
+                    "{} [{kind}]{}",
+                    dependency.dependency,
+                    dependency
+                        .target
+                        .as_ref()
+                        .map_or(String::new(), |target| format!(" ({target})"))
+                );
+                if row.len() > 4 && row.len() + label.len() + 2 > 96 {
+                    writeln!(out, "{row}")?;
+                    row = String::from("    ");
+                }
+                if row.len() > 4 {
+                    row.push_str(", ");
+                }
+                row.push_str(&label);
+            }
+            if row.len() > 4 {
+                writeln!(out, "{row}")?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "machete-verify")]
+fn render_blockers(out: &mut impl Write, report: &MacheteReport) -> Result<(), BoxError> {
+    #[cfg(feature = "machete-verify")]
+    if let Some(compiler) = &report.compiler {
+        if !compiler.capture.blockers.is_empty() {
+            writeln!(
+                out,
+                "\nBuild blockers (independent completed units retained):"
+            )?;
+            for blocker in compiler.capture.blockers.iter().take(5) {
+                writeln!(
+                    out,
+                    "  {} · {} · {}",
+                    blocker.code,
+                    blocker.package.as_deref().unwrap_or("Cargo/build script"),
+                    blocker.profile
+                )?;
+                if let Some(location) = &blocker.location {
+                    writeln!(out, "    {location}")?;
+                }
+                for line in blocker.message.lines().take(9) {
+                    writeln!(out, "    {line}")?;
+                }
+            }
+            if compiler.capture.blockers.len() > 5 {
+                writeln!(
+                    out,
+                    "  {} additional blockers in the saved report.",
+                    compiler.capture.blockers.len() - 5
+                )?;
+            }
+        }
+        for diagnostic in compiler
+            .capture
+            .diagnostics
+            .iter()
+            .filter(|d| d.starts_with("Compiler evidence invalidated"))
+        {
+            writeln!(out, "  {diagnostic}")?;
+        }
+    }
+    Ok(())
+}

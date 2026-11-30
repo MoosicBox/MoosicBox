@@ -1,4 +1,7 @@
 //! Single-copy, finite-configuration workspace compiler capture.
+mod blockers;
+pub use blockers::CompilerBlocker;
+
 use super::{
     BoxError, CompilerExternUsage, MacroExpansionLimits, VerificationCommandReport,
     VerificationOptions, VerificationProfile, VerificationStatus, arguments, bounded_identity,
@@ -112,6 +115,8 @@ pub struct WorkspaceCompilerReport {
     pub declarations: Vec<WorkspaceDependencyDeclaration>,
     /// Bounded metadata and compiler process results.
     pub commands: Vec<VerificationCommandReport>,
+    /// Root build failures, independent of routine progress and coverage gaps.
+    pub blockers: Vec<CompilerBlocker>,
     /// Explicit failures and missing-coverage explanations.
     pub diagnostics: Vec<String>,
     /// All requested finite targets captured successfully, not all possible cfgs.
@@ -205,6 +210,7 @@ pub fn capture_workspace_dependencies_with_progress(
         units: Vec::new(),
         declarations: Vec::new(),
         commands: Vec::new(),
+        blockers: Vec::new(),
         diagnostics: Vec::new(),
         complete: false,
     };
@@ -279,6 +285,11 @@ pub fn capture_workspace_dependencies_with_progress(
         };
         report.commands.push(metadata_command);
         let Some(metadata) = metadata else {
+            if let Some(command) = report.commands.last() {
+                report
+                    .blockers
+                    .extend(blockers::collect(command, &profile.name, &[]));
+            }
             report.diagnostics.push(format!(
                 "{}: offline metadata unavailable or truncated; {:?}: {}",
                 profile.name,
@@ -294,6 +305,9 @@ pub fn capture_workspace_dependencies_with_progress(
         let (required, declarations) = metadata_units(&metadata, &project, &profile)?;
         report.required_units.extend(required.clone());
         report.declarations.extend(declarations);
+        if super::compiler_cancellation_requested() {
+            break;
+        }
         let mut args = arguments(&profile);
         args[0] = "check".into();
         if profile.packages.is_empty() {
@@ -315,6 +329,9 @@ pub fn capture_workspace_dependencies_with_progress(
             Some(&wrapper),
             progress,
         )?;
+        report
+            .blockers
+            .extend(blockers::collect(&command, &profile.name, &required));
         if !matches!(command.status, VerificationStatus::Passed) || command.output_truncated {
             report.diagnostics.push(format!(
                 "{}: compiler {:?} (exit {:?}, truncated={}); {}",
@@ -414,6 +431,47 @@ pub fn capture_workspace_dependencies_with_progress(
         .count();
     if missing > 0 {
         report.diagnostics.push(format!("Compiler coverage incomplete: {missing}/{} required units were not captured; exact identities are in compiler.capture.required_units (compare compiler.capture.units). No absence conclusion is available for those units.", report.required_units.len()));
+    }
+    // Attribute downstream impact without turning blocked consumers into extra
+    // root failures. Completed units remain independently available.
+    for blocker in &mut report.blockers {
+        let mut affected: BTreeSet<_> = report
+            .required_units
+            .iter()
+            .filter(|unit| {
+                blocker
+                    .package_id
+                    .as_ref()
+                    .is_some_and(|id| id == &unit.package_id)
+                    || blocker
+                        .package
+                        .as_ref()
+                        .is_some_and(|name| name == &unit.package)
+            })
+            .map(|unit| unit.package_id.clone())
+            .collect();
+        loop {
+            let before = affected.len();
+            for declaration in &report.declarations {
+                if declaration.resolved_edges.iter().any(|edge| {
+                    edge.get("pkg")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|id| affected.contains(id))
+                }) {
+                    affected.insert(declaration.owner_package_id.clone());
+                }
+            }
+            if affected.len() == before {
+                break;
+            }
+        }
+        blocker.affected_packages.extend(
+            report
+                .required_units
+                .iter()
+                .filter(|unit| affected.contains(&unit.package_id))
+                .map(|unit| unit.package.clone()),
+        );
     }
     report.complete = report.diagnostics.is_empty() && !report.required_units.is_empty();
     Ok(report)

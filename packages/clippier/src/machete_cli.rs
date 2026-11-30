@@ -1,4 +1,7 @@
 //! Native dependency analysis CLI; mutation is explicit and confirmation stays here.
+mod presentation;
+mod retained;
+
 use std::fmt::Write as _;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -26,6 +29,17 @@ pub struct MacheteCli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect a saved run without invoking Cargo or analyzing source again
+    Inspect {
+        /// Path printed by the original run
+        report: PathBuf,
+        #[arg(long, value_enum, default_value = "summary")]
+        view: retained::View,
+        #[arg(long)]
+        package: Option<String>,
+        #[arg(long)]
+        dependency: Option<String>,
+    },
     /// Analyze dependencies in an isolated offline compiler capture (use --static-only to avoid execution)
     Analyze,
     /// Fail when unused dependency candidates are found (read-only)
@@ -98,7 +112,7 @@ impl From<Kind> for DependencyKind {
     }
 }
 
-#[derive(Args)]
+#[derive(Args, Clone)]
 #[allow(clippy::struct_excessive_bools)] // Independent CLI switches, not mutually exclusive state.
 struct Flags {
     /// For check only: allow incomplete analysis, without treating unknowns as unused
@@ -357,6 +371,9 @@ fn render_analysis(
     outcome: &str,
     report: &MacheteReport,
 ) -> Result<(), BoxError> {
+    if !flags.verbose && !flags.explain && !matches!(outcome, "PLANNED" | "APPLIED" | "CANCELLED") {
+        return presentation::render(out, report);
+    }
     let count = |status| {
         report
             .dependencies
@@ -394,6 +411,7 @@ fn render_analysis(
         "{} inactive in selected configurations",
         count(DependencyStatus::Inactive)
     )?;
+    #[cfg(feature = "machete-verify")]
     render_compiler_scope(out, report)?;
     writeln!(out)?;
     if unused == 0 {
@@ -483,6 +501,7 @@ fn render_analysis(
     Ok(())
 }
 
+#[cfg(feature = "machete-verify")]
 fn render_compiler_scope(out: &mut impl Write, report: &MacheteReport) -> Result<(), BoxError> {
     #[cfg(feature = "machete-verify")]
     if let Some(compiler) = &report.compiler {
@@ -929,6 +948,8 @@ struct PackageProgress {
     discovered: Option<usize>,
     error: Option<io::Error>,
     rows: usize,
+    logging: bool,
+    last_log: Option<std::time::Instant>,
 }
 
 impl PackageProgress {
@@ -945,10 +966,35 @@ impl PackageProgress {
             discovered: None,
             error: None,
             rows: 0,
+            logging: matches!(flags.output, Output::Text) && !flags.no_progress,
+            last_log: None,
         }
     }
 
     fn observe(&mut self, event: &clippier::machete::MacheteProgress) {
+        if !self.enabled && self.logging {
+            let now = std::time::Instant::now();
+            let milestone = match event {
+                clippier::machete::MacheteProgress::Discovering => {
+                    Some("Discovering workspace".to_owned())
+                }
+                clippier::machete::MacheteProgress::Discovered { packages } => {
+                    Some(format!("Source analysis: {packages} packages discovered"))
+                }
+                clippier::machete::MacheteProgress::Compiler { phase }
+                    if self
+                        .last_log
+                        .is_none_or(|last| now.duration_since(last).as_secs() >= 30) =>
+                {
+                    Some(format!("Compiler: {phase}"))
+                }
+                _ => None,
+            };
+            if let Some(message) = milestone {
+                eprintln!("{message}");
+                self.last_log = Some(now);
+            }
+        }
         if self.enabled
             && self.error.is_none()
             && let Err(error) = self.update(event)
@@ -983,6 +1029,11 @@ impl PackageProgress {
         }
         let size =
             bmux_tui::terminal_io::terminal_size().unwrap_or(bmux_tui::geometry::Size::new(80, 24));
+        let size = if size.width < 10 || size.height < 2 {
+            bmux_tui::geometry::Size::new(80, 24)
+        } else {
+            size
+        };
         let lines = self.lines(size);
         let mut out = io::stderr().lock();
         self.clear(&mut out)?;
@@ -1007,12 +1058,35 @@ impl PackageProgress {
         // Leave one column to avoid terminal auto-wrap and one row for the cursor.
         let width = usize::from(size.width.saturating_sub(1).max(1));
         let max_rows = usize::from(size.height.saturating_sub(2).max(1));
-        let header = self.discovered.map_or_else(|| "Discovering Cargo packages...".into(),
-            |packages| format!("Analyzing: {} done ({packages} discovered) | . complete  ! unused  ? uncertain", self.marks.len()));
-        let header = self.phase.as_ref().map_or(header, |phase| {
-            format!("Compiler: {phase} | {} source-analyzed", self.marks.len())
-        });
+        let header = self.discovered.map_or_else(
+            || "Discovering Cargo packages...".into(),
+            |packages| {
+                format!(
+                    "Source analysis: {}/{} packages",
+                    self.marks.len(),
+                    packages
+                )
+            },
+        );
         let mut lines = vec![Line::raw(header.chars().take(width).collect::<String>())];
+        if let Some(phase) = &self.phase {
+            let phase = phase.split_once(" · latest: ").map_or_else(
+                || phase.clone(),
+                |(status, target)| format!("{target} · {status}"),
+            );
+            lines.push(Line::raw(
+                format!("Compiler: {phase}")
+                    .chars()
+                    .take(width)
+                    .collect::<String>(),
+            ));
+            if max_rows == 1 {
+                lines.remove(0);
+            } else {
+                lines.truncate(max_rows);
+            }
+            return lines;
+        }
         // On short terminals show the latest marks, rather than scrolling progress
         // into history that cannot be removed when the final report arrives.
         let capacity = width.saturating_mul(max_rows.saturating_sub(1));
@@ -1217,11 +1291,48 @@ fn prepare(cli: &MacheteCli, planning: bool) -> Result<AnalysisResult, BoxError>
     })()
 }
 
+fn retain_report(flags: &Flags, report: &MacheteReport) {
+    // Retention failures must not turn useful findings into a fatal error.
+    let saved = match retained::save(flags, report) {
+        Ok(path) => Some(path),
+        Err(error) => {
+            eprintln!("Warning: could not retain inspection report: {error}");
+            None
+        }
+    };
+    if let Some(path) = &saved {
+        eprintln!("Saved report: {}", path.display());
+        eprintln!(
+            "Inspect: clippier machete inspect '{}' --view findings",
+            path.display()
+        );
+        eprintln!(
+            "Details: clippier machete inspect '{}' --view details",
+            path.display()
+        );
+    }
+}
+
 pub fn run(cli: &MacheteCli) -> Result<u8, BoxError> {
+    if let Some(Command::Inspect {
+        report,
+        view,
+        package,
+        dependency,
+    }) = &cli.command
+    {
+        retained::inspect(report, *view, package.as_deref(), dependency.as_deref())?;
+        return Ok(0);
+    }
+    #[cfg(feature = "machete-verify")]
+    ctrlc::set_handler(clippier::machete::verify::cancel_compiler_commands)?;
+    run_analysis_or_inspection(cli)
+}
+
+fn run_analysis_or_inspection(cli: &MacheteCli) -> Result<u8, BoxError> {
     let flags = &cli.flags;
     let (applying, planning) = validate_flags(cli)?;
-    let result = prepare(cli, planning);
-    let (report, plan) = match result {
+    let (report, plan) = match prepare(cli, planning) {
         Ok(Ok(value)) => value,
         Ok(Err(code)) => return Ok(code),
         Err(error) => {
@@ -1258,6 +1369,7 @@ pub fn run(cli: &MacheteCli) -> Result<u8, BoxError> {
                     error: None,
                 },
             )?;
+            retain_report(flags, &report);
             return Ok(1);
         }
         match apply_machete_plan(plan) {
@@ -1273,6 +1385,7 @@ pub fn run(cli: &MacheteCli) -> Result<u8, BoxError> {
                         error: None,
                     },
                 )?;
+                retain_report(flags, &applied);
                 return Ok(0);
             }
             Err(error) => {
@@ -1303,6 +1416,12 @@ pub fn run(cli: &MacheteCli) -> Result<u8, BoxError> {
             error: None,
         },
     )?;
+    retain_report(flags, &report);
+    #[cfg(feature = "machete-verify")]
+    if clippier::machete::verify::compiler_cancellation_requested() {
+        eprintln!("Cancelled: completed evidence retained in the saved report.");
+        return Ok(130);
+    }
     Ok(if report.complete || flags.allow_incomplete {
         u8::from(matches!(cli.command, Some(Command::Check)) && has_unused(&report))
     } else {
@@ -1324,11 +1443,13 @@ mod progress_tests {
             phase: None,
             error: None,
             rows: 0,
+            logging: false,
+            last_log: None,
         }
     }
 
     #[test]
-    fn compiler_phase_keeps_existing_colored_package_marks() {
+    fn compiler_phase_hides_source_marks_and_keeps_phase_separate() {
         let mut p = progress(0);
         p.update(&clippier::machete::MacheteProgress::PackageAnalyzed {
             package: "fixture".into(),
@@ -1341,9 +1462,20 @@ mod progress_tests {
         })
         .unwrap();
         let lines = p.lines(Size::new(120, 24));
-        assert!(lines[0].plain_text().contains("Compiler: check: running"));
-        assert_eq!(lines[1].plain_text(), ".");
+        assert!(lines[0].plain_text().contains("Source analysis"));
+        assert!(lines[1].plain_text().contains("Compiler: check: running"));
         assert_ne!(p.marks[0], Span::raw("."));
+    }
+
+    #[test]
+    fn compiler_phase_keeps_target_visible_on_short_narrow_terminals() {
+        let mut progress = progress(179);
+        progress.phase = Some("check · 1m 20s elapsed · latest: fixture_target".into());
+        let lines = progress.lines(Size::new(35, 3));
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].plain_text().contains("fixture_target"));
+        let zero = progress.lines(Size::new(0, 0));
+        assert_eq!(zero.len(), 1);
     }
 
     #[test]

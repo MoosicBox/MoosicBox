@@ -232,6 +232,41 @@ configuration and shows candidate-check outcomes separately. A build failure
 is never attributed to a dependency without corroborating evidence. No flag
 upgrades scoped observations to global removal approval.
 
+## Saved dependency reports and compiler progress
+
+Ordinary analysis prints findings first, grouped by manifest, followed by root
+build blockers, unresolved declarations and coverage causes. Compiler candidates
+are explicitly limited to the checked configurations; none are automatic removal
+authority. Original diagnostics remain available, including limitations not yet
+classified into a more specific coverage group.
+
+Each analysis retains a private temporary directory and prints its `report.json`
+path. The report omits captured input/generated file bytes and does not snapshot
+the environment. Build logs are bounded, mark truncation, and may contain anything
+project build scripts print (including secrets); keep them private. Temporary
+reports survive command exit but may be removed by OS temporary-file cleanup.
+Remove a retained report directory manually when it is no longer needed.
+
+```bash
+clippier machete inspect /tmp/clippier-machete-report-EXAMPLE/report.json
+clippier machete inspect /tmp/clippier-machete-report-EXAMPLE/report.json --view findings --package my_package
+clippier machete inspect /tmp/clippier-machete-report-EXAMPLE/report.json --view evidence --package my_package --dependency my_dependency
+clippier machete inspect /tmp/clippier-machete-report-EXAMPLE/report.json --view blockers
+clippier machete inspect /tmp/clippier-machete-report-EXAMPLE/report.json --view coverage
+clippier machete inspect /tmp/clippier-machete-report-EXAMPLE/report.json --view details
+clippier machete inspect /tmp/clippier-machete-report-EXAMPLE/report.json --view logs
+```
+
+Inspection is data-only: it neither invokes Cargo nor authorizes applying a saved
+result. `--view json` exposes the retained snapshot. Package/dependency selectors
+filter findings/evidence; package selectors also filter uncovered units. Summary,
+details and log listings show the whole run. Live terminal progress separates
+source analysis from compiler activity. Observed artifacts are not accepted
+coverage or an ETA. Non-TTY text emits sparse milestones to stderr; JSON stdout
+stays machine-readable. `--no-progress` suppresses milestones. Ctrl-C requests
+compiler cancellation, kills the active process group, retains completed results
+and exits 130. Incomplete analysis exits 2; findings/check semantics are unchanged.
+
 ## Dependency evidence, profiles, and hygiene
 
 ```bash

@@ -44,6 +44,67 @@ fn compiler_environment_is_inherited_by_rustc_and_build_scripts() {
 }
 
 #[test]
+#[cfg(unix)]
+fn cancellation_retains_a_report_and_stops_compiler_work() {
+    use std::time::{Duration, Instant};
+    let root = tempfile::tempdir().unwrap();
+    let marker = tempfile::tempdir().unwrap();
+    let marker = marker.path().join("started");
+    write(
+        root.path(),
+        "Cargo.toml",
+        "[package]\nname='cancel_fixture'\nversion='0.1.0'\nedition='2021'\n[workspace]\n",
+    );
+    write(root.path(), "src/lib.rs", "pub fn value(){}\n");
+    write(
+        root.path(),
+        "build.rs",
+        &format!(
+            "fn main(){{ std::fs::write({:?}, \"started\").unwrap(); std::thread::sleep(std::time::Duration::from_secs(60)); }}",
+            marker.to_str().unwrap()
+        ),
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .current_dir(root.path())
+        .args(["machete", "--no-progress"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !marker.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if !marker.exists() {
+        child.kill().unwrap();
+        panic!("fixture never entered its build script");
+    }
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if child.try_wait().unwrap().is_none() {
+        child.kill().unwrap();
+        panic!("cancellation failed to stop compilation promptly");
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(130),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Saved report:"));
+}
+
+#[test]
 fn scratch_generated_outputs_retain_compiler_evidence() {
     let root = tempfile::tempdir().unwrap();
     write(
@@ -467,7 +528,7 @@ fn failed_test_unit_preserves_source_usage_and_reports_real_failure() {
     assert_eq!(text.status.code(), Some(2));
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(text.contains("deliberate test target failure"), "{text}");
-    assert!(text.contains("Compiler coverage incomplete:"), "{text}");
+    assert!(text.contains("Compiler coverage: 1 / 2"), "{text}");
     assert!(
         report["compiler"]["capture"]["commands"]
             .as_array()

@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub use workspace::{
-    WorkspaceCompilerOptions, WorkspaceCompilerReport, WorkspaceCompilerUnit,
+    CompilerBlocker, WorkspaceCompilerOptions, WorkspaceCompilerReport, WorkspaceCompilerUnit,
     WorkspaceDependencyDeclaration, WorkspaceRequiredUnit, capture_workspace_dependencies,
     capture_workspace_dependencies_with_progress,
 };
@@ -129,12 +129,28 @@ pub enum VerificationStatus {
     Passed,
     /// Cargo returned a nonzero exit code.
     Failed,
+    /// Caller cancelled execution; the child process group was killed.
+    Cancelled,
     /// A deadline expired; the process group was killed.
     TimedOut,
     /// Spawning, waiting or capturing failed.
     EnvironmentFailure,
     /// Candidate deliberately not executed because its baseline failed.
     NotRun,
+}
+
+static CANCEL_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Request cooperative cancellation of supervised compiler commands. Completed
+/// evidence is retained, and the active child process group is terminated.
+pub fn cancel_compiler_commands() {
+    CANCEL_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether this process has received a compiler cancellation request.
+#[must_use]
+pub fn compiler_cancellation_requested() -> bool {
+    CANCEL_REQUESTED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Bounded execution record.
@@ -2033,20 +2049,32 @@ fn execute_wrapped_observed(
     let started = Instant::now();
     let mut next_heartbeat = started;
     let mut latest = String::new();
+    let mut last_activity = started;
+    let mut observed = 0_usize;
     loop {
+        if compiler_cancellation_requested() {
+            report.status = VerificationStatus::Cancelled;
+            break;
+        }
         for message in live.try_iter() {
             latest = message;
+            observed += 1;
+            last_activity = Instant::now();
         }
         if Instant::now() >= next_heartbeat {
             progress(super::MacheteProgress::Compiler {
                 phase: format!(
-                    "{}: running ({}s) {}",
+                    "{} · {}m {:02}s elapsed · {} artifacts observed (not accepted coverage) · {}s since artifact · {}s remaining · latest: {}",
                     args.first().map_or("Cargo", String::as_str),
-                    started.elapsed().as_secs(),
+                    started.elapsed().as_secs() / 60,
+                    started.elapsed().as_secs() % 60,
+                    observed,
+                    last_activity.elapsed().as_secs(),
+                    deadline.saturating_duration_since(Instant::now()).as_secs(),
                     latest
                 ),
             });
-            next_heartbeat = Instant::now() + Duration::from_millis(250);
+            next_heartbeat = Instant::now() + Duration::from_secs(1);
         }
         match child.try_wait() {
             Ok(Some(status)) => {

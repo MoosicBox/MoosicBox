@@ -7,6 +7,75 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[test]
+fn saved_reports_are_inspectable_offline_without_cargo_or_input_bytes() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&[]);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let path = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("Saved report: "))
+        .unwrap();
+    let report: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert!(report.get("inputs").is_none());
+    assert!(
+        report["summary"]
+            .as_str()
+            .unwrap()
+            .contains("dependency candidates")
+    );
+    for view in [
+        "summary", "findings", "evidence", "coverage", "blockers", "details", "logs", "json",
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+            .current_dir(fixture.dir.path())
+            .env("PATH", "/no-executables-available")
+            .args(["machete", "inspect", path, "--view", view])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{view}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!output.stdout.contains(&0x1b));
+    }
+    let evidence = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .args([
+            "machete",
+            "inspect",
+            path,
+            "--view",
+            "evidence",
+            "--package",
+            "fixture",
+            "--dependency",
+            "used",
+        ])
+        .output()
+        .unwrap();
+    let evidence: Value = serde_json::from_slice(&evidence.stdout).unwrap();
+    assert_eq!(evidence["declarations"].as_array().unwrap().len(), 1);
+    assert_ne!(evidence["source_evidence"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn saved_report_rejects_unknown_schema_without_execution() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("report.json");
+    fs::write(
+        &path,
+        r#"{"schema_version":99,"dependencies":[],"command":"touch sentinel"}"#,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .args(["machete", "inspect", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(!root.path().join("sentinel").exists());
+}
+
 struct Fixture {
     dir: TempDir,
 }
@@ -192,9 +261,9 @@ fn text_output_prioritizes_findings_and_keeps_suppressed_rows_in_verbose_only() 
     let output = f.run(&[]);
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.starts_with("Machete | FINDINGS\n"));
-    assert!(text.contains("1 unused, 0 unverified, 0 used, 1 ignored"));
-    assert!(text.contains("Unused dependencies:\n  fixture (Cargo.toml)\n    unused [normal]"));
+    assert!(text.starts_with("Machete — analysis complete\n"));
+    assert!(text.contains("1 dependency candidates across 1 packages"));
+    assert!(text.contains("Cargo.toml — fixture\n    unused [dependencies]"));
     assert!(!text.contains("Ignored:"));
     assert!(!text.contains(&f.dir.path().display().to_string()));
     let verbose = String::from_utf8(f.run(&["--verbose"]).stdout).unwrap();
@@ -218,16 +287,15 @@ fn text_output_groups_repeated_diagnostics_without_claiming_incomplete_is_clean(
     let output = f.run(&[]);
     assert_eq!(output.status.code(), Some(2));
     let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.contains("Machete | INCOMPLETE"));
+    assert!(text.contains("findings with incomplete coverage"));
     assert!(text.contains("Unverified dependencies (not removable)"));
     assert!(
-        text.contains("30 limitations, 30 advisories")
-            || text.contains("0 limitations, 30 advisories"),
+        text.contains("MACRO_COVERAGE") || text.contains("ADVISORY"),
         "{text}"
     );
-    assert!(text.contains("Unexpanded macros/attributes"));
-    assert!(text.contains("Apply is blocked"));
-    assert!(text.contains("--verbose"));
+    assert!(text.contains("recorded limitations/context entries"));
+    assert!(text.contains("Incomplete coverage blocks apply"));
+    assert!(text.contains("saved report"));
     assert!(text.lines().count() < 30, "{text}");
     assert!(!text.contains("src/m0.rs"));
     let verbose = f.run(&["--verbose"]);
@@ -252,7 +320,7 @@ fn text_clean_plan_diff_and_explanation_remain_distinct() {
     )
     .unwrap();
     let text = String::from_utf8(f.run(&[]).stdout).unwrap();
-    assert!(text.starts_with("Machete | CLEAN\n"));
+    assert!(text.starts_with("Machete — analysis complete\n"));
     assert!(text.contains("No unused dependencies identified."));
     assert!(!text.contains("Analysis is incomplete"));
     let explained = String::from_utf8(f.run(&["--explain"]).stdout).unwrap();
@@ -286,8 +354,8 @@ fn bmux_report_colors_are_explicit_and_never_leak_into_json_or_plain_output() {
         .map(bmux_tui::text::Line::plain_text)
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(restored.contains("Machete | FINDINGS"));
-    assert!(restored.contains("unused [normal]"));
+    assert!(restored.contains("Machete — analysis complete"));
+    assert!(restored.contains("unused [dependencies]"));
     for args in [vec!["--color", "never"], vec!["--color", "auto"]] {
         let output = f.run(&args);
         assert!(output.status.success());
@@ -310,7 +378,7 @@ fn bmux_report_colors_are_explicit_and_never_leak_into_json_or_plain_output() {
 }
 
 #[test]
-fn progress_is_absent_from_redirected_text_and_json_even_with_forced_colors() {
+fn redirected_output_has_plain_milestones_and_json_remains_clean() {
     let f = Fixture::new();
     for args in [
         vec![],
@@ -320,7 +388,7 @@ fn progress_is_absent_from_redirected_text_and_json_even_with_forced_colors() {
     ] {
         let output = f.run(&args);
         assert!(output.status.success());
-        assert!(output.stderr.is_empty(), "{:?}", output.stderr);
+        assert!(!output.stderr.contains(&0x1b), "{:?}", output.stderr);
         assert!(!String::from_utf8_lossy(&output.stdout).contains("Discovering Cargo"));
     }
 }

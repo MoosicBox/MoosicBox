@@ -69,6 +69,9 @@ pub fn analyze_machete_with_compiler_progress(
     } else {
         report
     };
+    progress(super::MacheteProgress::Compiler {
+        phase: "reconciling captured evidence and uncovered targets".into(),
+    });
     Ok(reconcile(report, capture))
 }
 

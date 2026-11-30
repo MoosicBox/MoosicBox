@@ -134,13 +134,14 @@ native-ci = ["dep:serde_yaml", "dep:sha2"]
 machete = [
     "dep:bmux_tui",
     "dep:ignore",
+    "dep:tempfile",
     "dep:proc-macro2",
     "dep:quote",
     "dep:syn",
     "dep:toml_edit",
 ]
 # Explicit execution-backed verification; ordinary analysis never enables this.
-machete-verify = ["dep:sha2", "dep:tempfile", "machete"]
+machete-verify = ["dep:ctrlc", "dep:sha2", "dep:tempfile", "machete"]
 md             = ["dep:clippier_md"]
 
 fail-on-warnings = [
