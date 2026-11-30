@@ -67,6 +67,15 @@ enum SpectralPolicy {
     CompareCoarse,
 }
 
+/// Standalone coding of stereo input as a stereo or a mono (downmix) stream.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StreamPolicy {
+    /// Rank both layouts when libopus would code a mono stream at this rate.
+    Ranked,
+    Stereo,
+    Mono,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum PrefixSearch {
     Full,
@@ -84,6 +93,10 @@ pub(super) struct SilkEncoder {
     gain: [i32; 2],
     previous_index: [i32; 2],
     pcm_history: [Vec<i16>; 2],
+    /// Previous libopus rate-only stream-channel decision (threshold hysteresis).
+    rate_mono: bool,
+    /// Channel layout for the next standalone frame of stereo input.
+    stream: StreamPolicy,
     #[cfg(test)]
     transmitted_voiced: usize,
     #[cfg(test)]
@@ -539,6 +552,8 @@ impl SilkEncoder {
             gain: [65536; 2],
             previous_index: [10; 2],
             pcm_history: [Vec::new(), Vec::new()],
+            rate_mono: false,
+            stream: StreamPolicy::Ranked,
             #[cfg(test)]
             transmitted_voiced: 0,
             #[cfg(test)]
@@ -557,6 +572,8 @@ impl SilkEncoder {
         self.gain = [65536; 2];
         self.previous_index = [10; 2];
         self.pcm_history = [Vec::new(), Vec::new()];
+        self.rate_mono = false;
+        self.stream = StreamPolicy::Ranked;
         #[cfg(test)]
         {
             self.transmitted_voiced = 0;
@@ -580,9 +597,50 @@ impl SilkEncoder {
 
     pub(super) fn encode(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
         let rate = sample_rate(self.config.sample_rate)?;
+        if self.config.channels == crate::Channels::Stereo {
+            self.rate_mono = libopus_mono_stream(
+                self.config.bitrate,
+                (rate / self.config.frame_size) as u32,
+                self.rate_mono,
+            );
+        }
         if self.config.frame_size <= rate / 50 {
             return self.encode_internal(pcm, None, false);
         }
+        if self.config.channels == crate::Channels::Stereo
+            && self.stream == StreamPolicy::Ranked
+            && self.rate_mono
+        {
+            // Every frame of one Opus packet shares the TOC channel layout:
+            // rank whole stereo and mono packets, keeping stereo on a tie.
+            let mut best: Option<([i128; 4], Self, Vec<u8>)> = None;
+            let mut failure = None;
+            for policy in [StreamPolicy::Stereo, StreamPolicy::Mono] {
+                let mut candidate = self.clone();
+                candidate.stream = policy;
+                match candidate.encode_long(pcm, rate) {
+                    Ok((packet, errors)) => {
+                        if best.as_ref().is_none_or(|(previous, _, _)| {
+                            layout_score(errors) < layout_score(*previous)
+                        }) {
+                            best = Some((errors, candidate, packet));
+                        }
+                    }
+                    Err(error) => failure = Some(error),
+                }
+            }
+            let (_, mut candidate, packet) =
+                best.ok_or_else(|| failure.expect("a stream layout was attempted"))?;
+            candidate.stream = StreamPolicy::Ranked;
+            *self = candidate;
+            return Ok(packet);
+        }
+        self.encode_long(pcm, rate).map(|(packet, _)| packet)
+    }
+
+    /// Codes a 40/60 ms packet; for stereo input also returns the summed
+    /// [`Self::left_right_errors`] of its constituent frames.
+    fn encode_long(&mut self, pcm: &[f32], rate: usize) -> Result<(Vec<u8>, [i128; 4])> {
         // Use ordinary Opus VBR framing of independently coded 20 ms SILK
         // frames. Predictor state persists across the constituent frames;
         // unlike SILK internal 40/60 ms framing this needs no conditional
@@ -599,10 +657,16 @@ impl SilkEncoder {
         let reserve = (overhead * 8 * rate).div_ceil(original.frame_size) as u32;
         next.config.bitrate = original.bitrate.saturating_sub(reserve);
         let mut frames = Vec::new();
+        let mut errors = [0_i128; 4];
         for frame in
             pcm.chunks_exact(next.config.frame_size * super::channel_count(original.channels))
         {
             frames.push(next.encode_internal(frame, None, false)?);
+            if original.channels == crate::Channels::Stereo {
+                for (total, value) in errors.iter_mut().zip(next.left_right_errors(frame)) {
+                    *total += value;
+                }
+            }
         }
         if frames.len() != count {
             return Err(Error::Unsupported("invalid long SILK input length".into()));
@@ -628,7 +692,7 @@ impl SilkEncoder {
         }
         next.config = original;
         *self = next;
-        Ok(packet)
+        Ok((packet, errors))
     }
 
     #[cfg(feature = "hybrid")]
@@ -1105,6 +1169,15 @@ impl SilkEncoder {
     // historical spectral/pitch policy, before committing predictive state.
     fn encode_standalone_ranked(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
         let channels = super::channel_count(self.config.channels);
+        if channels == 2
+            && match self.stream {
+                StreamPolicy::Ranked => self.rate_mono,
+                StreamPolicy::Mono => true,
+                StreamPolicy::Stereo => false,
+            }
+        {
+            return self.encode_stream_ranked(pcm);
+        }
         let mut best: Option<(i128, Self, Vec<u8>)> = None;
         let mut failure = None;
         let masks = if channels == 1 {
@@ -1166,6 +1239,84 @@ impl SilkEncoder {
         } else {
             Err(failure.expect("all standalone spectral candidates failed"))
         }
+    }
+
+    /// Left/right squared errors and input energies (at least one) of the
+    /// last committed stereo frame: `[error_left, error_right, energy_left,
+    /// energy_right]`.
+    fn left_right_errors(&self, pcm: &[f32]) -> [i128; 4] {
+        let mut result = [0, 0, 1, 1];
+        for (i, frame) in pcm.as_chunks::<2>().0.iter().enumerate() {
+            let [mid, side] = [0, 1].map(|channel| {
+                let history = &self.pcm_history[channel];
+                i128::from(history[history.len() - self.config.frame_size + i])
+            });
+            for (channel, reconstructed) in [mid + side, mid - side].into_iter().enumerate() {
+                let target = (f64::from(frame[channel]) * 32768.0).round() as i128;
+                result[channel] += (target - reconstructed).pow(2);
+                result[channel + 2] += target * target;
+            }
+        }
+        result
+    }
+
+    // Below its stereo threshold libopus codes stereo input as a mono stream
+    // of the mid downmix (opus_encoder.c). All bits then go to the mid signal;
+    // the decoder outputs it on both channels. Rank that against stereo coding
+    // by the actual reconstruction. Sum each channel's error relative to its
+    // own energy, so a quiet channel cannot be sacrificed to a loud one: inputs
+    // with a strong side signal (anticorrelated or one-sided) keep stereo.
+    // Equal scores keep stereo. After a mono frame the decoder reinitializes
+    // its side channel (silk_init_decoder) before the next stereo frame;
+    // mirror that state.
+    fn encode_stream_ranked(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
+        let policy = self.stream;
+        let mut best = None;
+        let mut failure = None;
+        if policy == StreamPolicy::Ranked {
+            let mut stereo = self.clone();
+            stereo.stream = StreamPolicy::Stereo;
+            match stereo.encode_standalone_ranked(pcm) {
+                Ok(packet) => best = Some((stereo.left_right_errors(pcm), stereo, packet)),
+                Err(error) => failure = Some(error),
+            }
+        }
+        let downmix: Vec<f32> = pcm
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|frame| {
+                let left = (f64::from(frame[0]) * 32768.0).round() as i32;
+                let right = (f64::from(frame[1]) * 32768.0).round() as i32;
+                // Exact in f32: the mono input re-rounds to this integer.
+                left.midpoint(right) as f32 / 32768.0
+            })
+            .collect();
+        let mut mono = self.clone();
+        mono.config.channels = crate::Channels::Mono;
+        match mono.encode_standalone_ranked(&downmix) {
+            Ok(packet) => {
+                mono.config.channels = crate::Channels::Stereo;
+                mono.history[1] = [0; 16];
+                mono.gain[1] = 65536;
+                mono.previous_index[1] = 10;
+                mono.pcm_history[1].clear();
+                mono.pcm_history[1].resize(self.config.frame_size, 0);
+                let errors = mono.left_right_errors(pcm);
+                if best
+                    .as_ref()
+                    .is_none_or(|(previous, _, _)| layout_score(errors) < layout_score(*previous))
+                {
+                    best = Some((errors, mono, packet));
+                }
+            }
+            Err(error) => failure = Some(error),
+        }
+        let (_, mut candidate, packet) =
+            best.ok_or_else(|| failure.expect("a stream layout was attempted"))?;
+        candidate.stream = policy;
+        *self = candidate;
+        Ok(packet)
     }
 
     /// Fits 16 kHz 10/20 ms prefixes with an observational synthesis score.
@@ -2083,6 +2234,31 @@ impl SilkEncoder {
     }
 }
 
+/// Sum of each channel's squared error relative to its own input energy,
+/// scaled by the product of both energies to stay in exact integers.
+const fn layout_score([left, right, energy_left, energy_right]: [i128; 4]) -> i128 {
+    left * energy_right + right * energy_left
+}
+
+/// libopus's rate-only stream-channel decision for stereo input
+/// (`opus_encoder.c`): `compute_equiv_rate` for two channels, CBR, complexity
+/// 10 and no loss, against the AUDIO-application threshold without signal
+/// analysis (voice estimate 48), with its +-1000 bit/s hysteresis.
+const fn libopus_mono_stream(bitrate: u32, frame_rate: u32, previous_mono: bool) -> bool {
+    let mut equiv = bitrate as i64;
+    if frame_rate > 50 {
+        equiv -= (40 * 2 + 20) * (frame_rate as i64 - 50);
+    }
+    equiv -= equiv / 12;
+    let threshold = 17_000 + ((48 * 48 * (19_000 - 17_000)) >> 14);
+    equiv
+        <= if previous_mono {
+            threshold + 1000
+        } else {
+            threshold - 1000
+        }
+}
+
 fn sample_rate(rate: SampleRate) -> Result<usize> {
     match rate {
         SampleRate::Hz8000 => Ok(8000),
@@ -2666,6 +2842,57 @@ fn encode_pulses(enc: &mut impl SilkEntropy, pulses: &[i16], voiced: bool) -> Re
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn stereo_stream_layout_follows_libopus_rate_and_reconstruction() {
+    // compute_equiv_rate/stereo threshold, including the +-1000 hysteresis.
+    assert!(libopus_mono_stream(16_000, 100, false));
+    assert!(libopus_mono_stream(16_000, 50, false));
+    assert!(!libopus_mono_stream(24_000, 100, false));
+    assert!(libopus_mono_stream(24_000, 100, true));
+    assert!(!libopus_mono_stream(24_000, 50, true));
+    let signal = |kind: usize, i: usize, channel: usize, random: &mut u32| -> f32 {
+        let tone = (std::f32::consts::TAU * 143.0 * i as f32 / 8000.0).sin() * 0.2;
+        match kind {
+            0 => {
+                *random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *random as i32 as f32 / 2_147_483_648.0 * 0.18
+            }
+            1 if channel == 1 => -tone,
+            _ => tone,
+        }
+    };
+    // (kind, milliseconds, expected mono packets): uncorrelated noise favors
+    // the mono downmix, anticorrelated input keeps stereo, and identical
+    // channels code mono for whole 40 ms packets.
+    for (kind, milliseconds, expect_mono) in [(0, 10, true), (1, 10, false), (2, 40, true)] {
+        let config = EncoderConfig {
+            sample_rate: SampleRate::Hz8000,
+            channels: crate::Channels::Stereo,
+            frame_size: 8 * milliseconds,
+            bitrate: 16_000,
+        };
+        let mut encoder = SilkEncoder::new(config).unwrap();
+        let mut decoder = crate::Decoder::new(config.sample_rate, config.channels).unwrap();
+        let mut random = 1_u32;
+        let mut mono = 0;
+        for frame in 0..4 {
+            let pcm: Vec<f32> = (0..config.frame_size * 2)
+                .map(|n| signal(kind, frame * config.frame_size + n / 2, n % 2, &mut random))
+                .collect();
+            let packet = encoder.encode(&pcm).unwrap();
+            assert!(packet.len() * 8000 <= config.bitrate as usize * milliseconds);
+            mono += usize::from(packet[0] & 4 == 0);
+            let mut output = vec![0; config.frame_size * 2];
+            assert_eq!(
+                decoder.decode(Some(&packet), &mut output, false).unwrap(),
+                config.frame_size
+            );
+        }
+        assert_eq!(mono > 0, expect_mono, "kind={kind} mono packets={mono}");
+    }
 }
 
 #[cfg(test)]
