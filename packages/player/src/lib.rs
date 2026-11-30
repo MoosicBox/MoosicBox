@@ -71,23 +71,17 @@
 
 use std::{
     collections::BTreeMap,
-    fs::File,
-    path::Path,
     sync::{Arc, LazyLock, RwLock},
 };
 
 /// Explicit per-playback decoder options and Opus implementation selection.
 pub use moosicbox_audio_decoder::{DecodeOptions, OpusDecodeBackend};
 
-use ::symphonia::core::{formats::probe::Hint, io::MediaSource};
 use async_trait::async_trait;
 use atomic_float::AtomicF64;
 use flume::SendError;
-use futures::{Future, StreamExt as _, TryStreamExt as _};
+use futures::Future;
 use local_ip_address::local_ip;
-use moosicbox_audio_decoder::media_sources::{
-    bytestream_source::ByteStreamSource, remote_bytestream::RemoteByteStreamMediaSource,
-};
 use moosicbox_audio_output::AudioOutputFactory;
 use moosicbox_json_utils::{ParseError, database::DatabaseFetchError};
 use moosicbox_music_api::{MusicApi, models::TrackAudioQuality};
@@ -96,20 +90,13 @@ use moosicbox_session::{
     get_session_playlist,
     models::{ApiSession, PlaybackTarget, Session, UpdateSession, UpdateSessionPlaylist},
 };
-use moosicbox_stream_utils::{
-    remote_bytestream::RemoteByteStream, stalled_monitor::StalledReadMonitor,
-};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use switchy_async::util::CancellationToken;
 use switchy_database::profiles::LibraryDatabase;
 use thiserror::Error;
-use tokio_util::codec::{BytesCodec, FramedRead};
 
-use crate::{
-    signal_chain::{SignalChain, SignalChainError},
-    symphonia::PlaybackError,
-};
+use crate::symphonia::PlaybackError;
 
 #[cfg(feature = "api")]
 /// HTTP API endpoints for playback control.
@@ -218,15 +205,6 @@ pub enum PlayerError {
     MissingProfile,
     #[error("Audio output error: {0}")]
     AudioOutput(#[from] moosicbox_audio_output::AudioError),
-}
-
-impl std::fmt::Debug for PlayableTrack {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PlayableTrack")
-            .field("track_id", &self.track_id)
-            .field("source", &"{{source}}")
-            .finish_non_exhaustive()
-    }
 }
 
 /// Represents an active playback session.
@@ -459,19 +437,6 @@ pub async fn get_session_playlist_id_from_session_id(
     } else {
         None
     })
-}
-
-/// A track ready for playback with its media source.
-///
-/// This struct wraps a track identifier along with the media source for
-/// reading audio data and format hints for the decoder.
-pub struct PlayableTrack {
-    /// ID of the track
-    pub track_id: Id,
-    /// Media source for reading audio data
-    pub source: Box<dyn MediaSource>,
-    /// Format hint for the decoder
-    pub hint: Hint,
 }
 
 /// Specifies the type of playback method to use.
@@ -1624,267 +1589,6 @@ pub fn trigger_playback_event(current: &Playback, previous: &Playback) {
     };
 
     send_playback_event(&update, current);
-}
-
-#[allow(unused, clippy::too_many_lines)]
-async fn track_to_playable_file(
-    track: &Track,
-    format: PlaybackQuality,
-    quality: TrackAudioQuality,
-) -> Result<PlayableTrack, PlayerError> {
-    {
-        log::trace!("track_to_playable_file track={track:?} format={format:?} quality={quality:?}");
-
-        let mut hint = Hint::new();
-
-        let file = track.file.clone().unwrap();
-        let path = Path::new(&file);
-
-        // Provide the file extension as a hint.
-        if let Some(extension) = path.extension()
-            && let Some(extension_str) = extension.to_str()
-        {
-            hint.with_extension(extension_str);
-        }
-
-        #[allow(clippy::match_wildcard_for_single_variants)]
-        let same_source = match format.format {
-            AudioFormat::Source => true,
-            #[allow(unreachable_patterns)]
-            _ => track.format.is_none_or(|x| x == format.format),
-        };
-
-        let source: Box<dyn MediaSource> = if same_source {
-            Box::new(File::open(path)?)
-        } else {
-            #[allow(unused_mut)]
-            let mut signal_chain = SignalChain::new();
-
-            match format.format {
-                #[cfg(feature = "format-aac")]
-                AudioFormat::Aac => {
-                    #[cfg(feature = "encoder-aac")]
-                    {
-                        use moosicbox_audio_output::encoder::aac::AacEncoder;
-                        log::debug!("Encoding playback with AacEncoder");
-                        let mut hint = Hint::new();
-                        hint.with_extension("m4a");
-                        signal_chain = signal_chain
-                            .add_encoder_step(|| Box::new(AacEncoder::new()))
-                            .with_hint(hint);
-                    }
-                    #[cfg(not(feature = "encoder-aac"))]
-                    panic!("No encoder-aac feature");
-                }
-                #[cfg(feature = "format-flac")]
-                AudioFormat::Flac => {
-                    #[cfg(feature = "encoder-flac")]
-                    {
-                        use moosicbox_audio_output::encoder::flac::FlacEncoder;
-                        log::debug!("Encoding playback with FlacEncoder");
-                        let mut hint = Hint::new();
-                        hint.with_extension("flac");
-                        signal_chain = signal_chain
-                            .add_encoder_step(|| Box::new(FlacEncoder::new()))
-                            .with_hint(hint);
-                    }
-                    #[cfg(not(feature = "encoder-flac"))]
-                    panic!("No encoder-flac feature");
-                }
-                #[cfg(feature = "format-mp3")]
-                AudioFormat::Mp3 => {
-                    #[cfg(feature = "encoder-mp3")]
-                    {
-                        use moosicbox_audio_output::encoder::mp3::Mp3Encoder;
-                        log::debug!("Encoding playback with Mp3Encoder");
-                        let mut hint = Hint::new();
-                        hint.with_extension("mp3");
-                        signal_chain = signal_chain
-                            .add_encoder_step(|| Box::new(Mp3Encoder::new()))
-                            .with_hint(hint);
-                    }
-                    #[cfg(not(feature = "encoder-mp3"))]
-                    panic!("No encoder-mp3 feature");
-                }
-                #[cfg(feature = "format-opus")]
-                AudioFormat::Opus => {
-                    #[cfg(feature = "encoder-opus")]
-                    {
-                        use moosicbox_audio_output::encoder::opus::OpusEncoder;
-                        log::debug!("Encoding playback with OpusEncoder");
-                        let mut hint = Hint::new();
-                        hint.with_extension("opus");
-                        signal_chain = signal_chain
-                            .add_encoder_step(|| Box::new(OpusEncoder::new()))
-                            .with_hint(hint);
-                    }
-                    #[cfg(all(not(feature = "encoder-opus"), feature = "encoder-opus-native"))]
-                    {
-                        use moosicbox_audio_output::encoder::opus::{
-                            OpusEncodeBackend, OpusEncodeConfig, SelectedOpusEncoder,
-                        };
-                        let encoder = SelectedOpusEncoder::new(OpusEncodeConfig {
-                            backend: OpusEncodeBackend::Native,
-                            ..OpusEncodeConfig::default()
-                        })
-                        .map_err(std::io::Error::other)?;
-                        let mut hint = Hint::new();
-                        hint.with_extension("opus");
-                        signal_chain = signal_chain
-                            .add_encoder_step(move || Box::new(encoder))
-                            .with_hint(hint);
-                    }
-                    #[cfg(not(any(feature = "encoder-opus", feature = "encoder-opus-native")))]
-                    panic!("No Opus encoder feature");
-                }
-                #[allow(unreachable_patterns)]
-                _ => {
-                    moosicbox_assert::die!("Invalid format {}", format.format);
-                }
-            }
-
-            log::trace!(
-                "track_to_playable_file: getting file at path={}",
-                path.display()
-            );
-            let file = tokio::fs::File::open(path.to_path_buf()).await?;
-
-            log::trace!("track_to_playable_file: Creating ByteStreamSource");
-            let ms = Box::new(ByteStreamSource::new(
-                Box::new(
-                    StalledReadMonitor::new(
-                        FramedRead::new(file, BytesCodec::new())
-                            .map_ok(bytes::BytesMut::freeze)
-                            .boxed(),
-                    )
-                    .map(|x| match x {
-                        Ok(Ok(x)) => Ok(x),
-                        Ok(Err(err)) | Err(err) => Err(err),
-                    }),
-                ),
-                None,
-                true,
-                false,
-                CancellationToken::new(),
-            ));
-
-            match signal_chain.process(ms) {
-                Ok(stream) => stream,
-                Err(SignalChainError::Playback(e)) => {
-                    return Err(PlayerError::PlaybackError(match e {
-                        symphonia_unsync::PlaybackError::Symphonia(e) => {
-                            PlaybackError::Symphonia(e)
-                        }
-                        symphonia_unsync::PlaybackError::Decode(e) => PlaybackError::Decode(e),
-                    }));
-                }
-                Err(SignalChainError::Empty) => unreachable!("Empty signal chain"),
-            }
-        };
-
-        Ok(PlayableTrack {
-            track_id: track.id.clone(),
-            source,
-            hint,
-        })
-    }
-}
-
-#[allow(unused)]
-async fn track_to_playable_stream(
-    track: &Track,
-    format: PlaybackQuality,
-    quality: TrackAudioQuality,
-    player_source: &PlayerSource,
-    abort: CancellationToken,
-) -> Result<PlayableTrack, PlayerError> {
-    track_id_to_playable_stream(
-        &track.id,
-        &track.api_source,
-        format,
-        quality,
-        player_source,
-        abort,
-    )
-    .await
-}
-
-#[allow(unused)]
-async fn track_id_to_playable_stream(
-    track_id: &Id,
-    source: &ApiSource,
-    format: PlaybackQuality,
-    quality: TrackAudioQuality,
-    player_source: &PlayerSource,
-    abort: CancellationToken,
-) -> Result<PlayableTrack, PlayerError> {
-    let (url, headers) =
-        get_track_url(track_id, source, player_source, format, quality, false).await?;
-
-    log::debug!("Fetching track bytes from url: {url}");
-
-    let mut client = CLIENT.head(&url);
-
-    if let Some(headers) = headers {
-        for (key, value) in headers {
-            client = client.header(&key, &value);
-        }
-    }
-
-    let mut res = client.send().await.unwrap();
-    let headers = res.headers();
-    let size = headers
-        .get("content-length")
-        .map(|length| length.parse::<u64>().unwrap());
-
-    let source: RemoteByteStreamMediaSource = RemoteByteStream::new(
-        url,
-        size,
-        true,
-        size.is_some(), // HTTP range requests work for any format when size is known
-        abort,
-    )
-    .into();
-
-    let mut hint = Hint::new();
-
-    if let Some(content_type) = headers.get("content-type") {
-        if let Some(audio_type) = content_type.strip_prefix("audio/") {
-            log::debug!("Setting hint extension to {audio_type}");
-            hint.with_extension(audio_type);
-        } else {
-            log::warn!("Invalid audio content_type: {content_type}");
-        }
-    }
-
-    Ok(PlayableTrack {
-        track_id: track_id.to_owned(),
-        source: Box::new(source),
-        hint,
-    })
-}
-
-#[allow(unused)]
-async fn track_or_id_to_playable(
-    playback_type: PlaybackType,
-    track: &Track,
-    format: PlaybackQuality,
-    quality: TrackAudioQuality,
-    player_source: &PlayerSource,
-    abort: CancellationToken,
-) -> Result<PlayableTrack, PlayerError> {
-    log::trace!(
-        "track_or_id_to_playable playback_type={playback_type:?} track={track:?} quality={format:?}"
-    );
-    Ok(
-        if track.api_source.is_library()
-            && matches!(playback_type, PlaybackType::File | PlaybackType::Default)
-        {
-            track_to_playable_file(track, format, quality).await?
-        } else {
-            track_to_playable_stream(track, format, quality, player_source, abort).await?
-        },
-    )
 }
 
 async fn handle_retry<

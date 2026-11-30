@@ -50,7 +50,6 @@ serde            = { workspace = true, features = ["derive"] }
 symphonia        = { workspace = true }
 thiserror        = { workspace = true }
 tokio            = { workspace = true, features = ["macros", "rt", "time", "tracing"] }
-tokio-util       = { workspace = true }
 url              = { workspace = true }
 
 [dev-dependencies]
