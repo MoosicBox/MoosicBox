@@ -1,5 +1,7 @@
 #![cfg(feature = "opus-native")]
-//! Explicit mode support boundaries must reject before touching the Ogg sink.
+//! Explicit native modes accept libopus's bitrate range, clamping instead of
+//! rejecting; only invalid arguments reject, and they do so before touching
+//! the Ogg sink.
 use moosicbox_audio_encoder::opus_stream::{
     OpusEncodeBackend, OpusEncodeConfig, OpusEncodeMode, OpusStreamEncoder,
 };
@@ -16,8 +18,9 @@ impl Write for Sink {
         Ok(())
     }
 }
+
 #[test]
-fn hybrid_bitrate_limits_apply_to_all_supported_layouts_before_headers() {
+fn hybrid_accepts_libopus_bitrates_for_all_supported_layouts() {
     for sample_rate in [24_000, 48_000] {
         for channels in [1, 2] {
             for divisor in [100, 50] {
@@ -29,16 +32,14 @@ fn hybrid_bitrate_limits_apply_to_all_supported_layouts_before_headers() {
                     frame_size: sample_rate as usize / divisor,
                     ..Default::default()
                 };
-                for bitrate in [31_999, 256_001] {
-                    let mut sink = Sink::default();
-                    assert!(
-                        OpusStreamEncoder::new(&mut sink, OpusEncodeConfig { bitrate, ..base })
-                            .is_err(),
-                        "{base:?} bitrate={bitrate}"
-                    );
-                    assert_eq!(sink.0, 0, "invalid configuration wrote headers");
-                }
-                for bitrate in [32_000, 64_000, 128_000, 256_000] {
+                let mut sink = Sink::default();
+                assert!(
+                    OpusStreamEncoder::new(&mut sink, OpusEncodeConfig { bitrate: 0, ..base })
+                        .is_err(),
+                    "{base:?}"
+                );
+                assert_eq!(sink.0, 0, "invalid configuration wrote headers");
+                for bitrate in [500, 15_999, 31_999, 32_000, 128_000, 256_000, 256_001] {
                     assert!(
                         OpusStreamEncoder::new(
                             Sink::default(),
@@ -54,43 +55,41 @@ fn hybrid_bitrate_limits_apply_to_all_supported_layouts_before_headers() {
 }
 
 #[test]
-fn native_mode_bitrate_boundaries_validate_before_headers() {
-    for (mode, channels, frame_size, minimum, maximum) in [
-        // CELT packet budgets are per channel: mono needs 64/32 kb/s at
-        // 2.5/5 ms, stereo needs 128/64 kb/s. Both floor at 32 kb/s.
-        (OpusEncodeMode::Celt, 1, 120, 64000, 256000),
-        (OpusEncodeMode::Celt, 2, 120, 128000, 256000),
-        (OpusEncodeMode::Celt, 1, 240, 32000, 256000),
-        (OpusEncodeMode::Celt, 2, 240, 64000, 256000),
-        (OpusEncodeMode::Celt, 1, 480, 32000, 256000),
-        (OpusEncodeMode::Celt, 2, 960, 32000, 256000),
-        (OpusEncodeMode::Silk, 1, 160, 16000, 128000),
-        (OpusEncodeMode::Silk, 2, 320, 16000, 128000),
-        (OpusEncodeMode::Hybrid, 1, 480, 32000, 256000),
-        (OpusEncodeMode::Hybrid, 2, 480, 32000, 256000),
-        (OpusEncodeMode::Hybrid, 2, 960, 32000, 256000),
+fn native_modes_clamp_bitrates_and_reject_only_invalid_arguments_before_headers() {
+    for (mode, channels, frame_size) in [
+        (OpusEncodeMode::Celt, 1, 120),
+        (OpusEncodeMode::Celt, 2, 120),
+        (OpusEncodeMode::Celt, 1, 240),
+        (OpusEncodeMode::Celt, 2, 240),
+        (OpusEncodeMode::Celt, 1, 480),
+        (OpusEncodeMode::Celt, 2, 960),
+        (OpusEncodeMode::Silk, 1, 160),
+        (OpusEncodeMode::Silk, 2, 320),
+        (OpusEncodeMode::Hybrid, 1, 480),
+        (OpusEncodeMode::Hybrid, 2, 480),
+        (OpusEncodeMode::Hybrid, 2, 960),
+        (OpusEncodeMode::Auto, 1, 160),
+        (OpusEncodeMode::Auto, 2, 960),
     ] {
         let base = OpusEncodeConfig {
             backend: OpusEncodeBackend::Native,
             mode,
             channels,
             frame_size,
-            sample_rate: if mode == OpusEncodeMode::Silk {
-                16000
-            } else {
-                48000
+            sample_rate: match (mode, frame_size) {
+                (OpusEncodeMode::Silk, _) => 16000,
+                (OpusEncodeMode::Auto, 160) => 8000,
+                _ => 48000,
             },
             ..Default::default()
         };
-        for bitrate in [minimum - 1, maximum + 1] {
-            let mut sink = Sink::default();
-            assert!(
-                OpusStreamEncoder::new(&mut sink, OpusEncodeConfig { bitrate, ..base }).is_err(),
-                "{base:?} bitrate={bitrate}"
-            );
-            assert_eq!(sink.0, 0, "invalid configuration wrote headers");
-        }
-        for bitrate in [minimum, maximum] {
+        let mut sink = Sink::default();
+        assert!(
+            OpusStreamEncoder::new(&mut sink, OpusEncodeConfig { bitrate: 0, ..base }).is_err(),
+            "{base:?}"
+        );
+        assert_eq!(sink.0, 0, "invalid configuration wrote headers");
+        for bitrate in [1, 500, 16_000, 128_001, 256_001, 1_000_000] {
             assert!(
                 OpusStreamEncoder::new(Sink::default(), OpusEncodeConfig { bitrate, ..base })
                     .is_ok(),
