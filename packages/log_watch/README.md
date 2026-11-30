@@ -87,7 +87,7 @@ use moosicbox_log_watch::{line_matches_since, parse_since_cutoff};
 
 let cutoff = parse_since_cutoff("10m")?;
 assert!(line_matches_since("2026-01-01T00:00:00Z some log line", Some(cutoff)) == false);
-# Ok::<(), anyhow::Error>(())
+# Ok::<(), moosicbox_log_watch::Error>(())
 ```
 
 TUI entry point (`tui` feature):
@@ -112,7 +112,7 @@ TUI entry point (`tui` feature):
         state_file: Some(PathBuf::from("./watch-state.json")),
     })?;
 }
-# Ok::<(), anyhow::Error>(())
+# Ok::<(), moosicbox_log_watch::Error>(())
 ```
 
 ## License

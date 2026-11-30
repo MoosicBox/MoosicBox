@@ -2,6 +2,7 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
+use std::fmt;
 use std::path::PathBuf;
 
 use clap::Parser;
@@ -60,7 +61,7 @@ fn default_paths() -> moosicbox_log_runtime::LogRuntimePaths {
     })
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> Result<(), Report> {
     let cli = Cli::parse();
     let paths = default_paths();
     let log_dir = cli.log_dir.unwrap_or(paths.log_dir);
@@ -82,7 +83,40 @@ fn main() -> anyhow::Result<()> {
         exclude: cli.exclude,
         exclude_i: cli.exclude_i,
         state_file,
-    })
+    })?;
+    Ok(())
+}
+
+/// A failure as `main` reports it: `Error: ` (printed by the runtime), the message, then each
+/// cause beneath it, numbered when there are several.
+struct Report(Box<dyn std::error::Error>);
+
+impl<E: std::error::Error + 'static> From<E> for Report {
+    fn from(error: E) -> Self {
+        Self(Box::new(error))
+    }
+}
+
+impl fmt::Debug for Report {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)?;
+        let Some(first) = self.0.source() else {
+            return Ok(());
+        };
+        f.write_str("\n\nCaused by:")?;
+        let numbered = first.source().is_some();
+        let continuation = if numbered { "\n       " } else { "\n    " };
+        let causes = std::iter::successors(Some(first), |cause| cause.source());
+        for (number, cause) in causes.enumerate() {
+            if numbered {
+                write!(f, "\n{number: >5}: ")?;
+            } else {
+                f.write_str("\n    ")?;
+            }
+            f.write_str(&cause.to_string().replace('\n', continuation))?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -117,7 +151,7 @@ mod tests {
 
     /// What `main` prints after `Error: ` when it fails, pinned before the error type changed.
     fn report(links: &[&'static str]) -> String {
-        format!("{:?}", anyhow::Error::new(chain(links)))
+        format!("{:?}", super::Report::from(chain(links)))
     }
 
     #[test]

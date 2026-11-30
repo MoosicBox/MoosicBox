@@ -16,7 +16,6 @@ path              = "src/main.rs"
 required-features = ["cli", "tui"]
 
 [dependencies]
-anyhow       = { workspace = true }
 regex        = { workspace = true }
 switchy_time = { workspace = true }
 

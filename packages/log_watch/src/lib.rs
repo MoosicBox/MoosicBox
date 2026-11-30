@@ -5,7 +5,11 @@
 //! * Relative `--since` parsing
 //! * Optional profile persistence helpers
 
-use anyhow::{Context, Result};
+mod error;
+
+pub use error::{Error, ErrorKind, Result};
+
+use error::Because;
 use regex::{Regex, RegexBuilder};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -287,7 +291,12 @@ pub fn parse_since_cutoff(raw: &str) -> Result<UtcDateTime> {
     let duration = parse_since_duration(raw)?;
     UtcDateTime::from(SystemTime::now())
         .checked_sub(duration)
-        .with_context(|| format!("--since value '{raw}' reaches past the earliest time"))
+        .ok_or_else(|| {
+            Error::new(
+                ErrorKind::Since,
+                format!("--since value '{raw}' reaches past the earliest time"),
+            )
+        })
 }
 
 /// Parses a relative duration like `30s`, `10m`, `2h`, or `1d`.
@@ -311,7 +320,10 @@ pub fn parse_since_cutoff(raw: &str) -> Result<UtcDateTime> {
 pub fn parse_since_duration(raw: &str) -> Result<Duration> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        anyhow::bail!("--since must be a non-empty duration like 30s, 10m, 2h, or 1d");
+        return Err(Error::new(
+            ErrorKind::Since,
+            "--since must be a non-empty duration like 30s, 10m, 2h, or 1d",
+        ));
     }
 
     let split_at = trimmed
@@ -319,14 +331,17 @@ pub fn parse_since_duration(raw: &str) -> Result<Duration> {
         .unwrap_or(trimmed.len());
     let (value_part, unit_part) = trimmed.split_at(split_at);
     if value_part.is_empty() {
-        anyhow::bail!("--since must start with a number");
+        return Err(Error::new(
+            ErrorKind::Since,
+            "--since must start with a number",
+        ));
     }
 
-    let amount = value_part
-        .parse::<i64>()
-        .with_context(|| format!("invalid --since value '{raw}'"))?;
+    let amount = value_part.parse::<i64>().because(ErrorKind::Since, || {
+        format!("invalid --since value '{raw}'")
+    })?;
     if amount < 0 {
-        anyhow::bail!("--since must be non-negative");
+        return Err(Error::new(ErrorKind::Since, "--since must be non-negative"));
     }
 
     let unit_seconds: i64 = match unit_part {
@@ -335,14 +350,20 @@ pub fn parse_since_duration(raw: &str) -> Result<Duration> {
         "h" => 3_600,
         "d" => 86_400,
         _ => {
-            anyhow::bail!(
-                "invalid --since unit '{unit_part}' (use s, m, h, d; example: 30s, 10m, 2h, 1d)"
-            )
+            return Err(Error::new(
+                ErrorKind::Since,
+                format!(
+                    "invalid --since unit '{unit_part}' (use s, m, h, d; example: 30s, 10m, 2h, 1d)"
+                ),
+            ));
         }
     };
-    let seconds = amount
-        .checked_mul(unit_seconds)
-        .with_context(|| format!("--since value '{raw}' is too large"))?;
+    let seconds = amount.checked_mul(unit_seconds).ok_or_else(|| {
+        Error::new(
+            ErrorKind::Since,
+            format!("--since value '{raw}' is too large"),
+        )
+    })?;
     Ok(Duration::from_secs(seconds.unsigned_abs()))
 }
 
@@ -462,16 +483,22 @@ pub fn watch_filter_state_to_rule(state: WatchFilterState) -> LogFilterRule {
 pub fn normalize_profile_name(profile: Option<&str>) -> Result<String> {
     let value = profile.unwrap_or("default").trim();
     if value.is_empty() {
-        anyhow::bail!("--profile cannot be empty");
+        return Err(Error::new(ErrorKind::Profile, "--profile cannot be empty"));
     }
     if value.len() > 64 {
-        anyhow::bail!("--profile must be 64 characters or fewer");
+        return Err(Error::new(
+            ErrorKind::Profile,
+            "--profile must be 64 characters or fewer",
+        ));
     }
     if !value
         .chars()
         .all(|entry| entry.is_ascii_alphanumeric() || entry == '-' || entry == '_')
     {
-        anyhow::bail!("--profile may contain only ASCII letters, numbers, '-', and '_'");
+        return Err(Error::new(
+            ErrorKind::Profile,
+            "--profile may contain only ASCII letters, numbers, '-', and '_'",
+        ));
     }
     Ok(value.to_string())
 }
@@ -504,10 +531,13 @@ fn read_state_file(state_file: &Path) -> Result<WatchStateFile> {
             ..WatchStateFile::default()
         });
     }
-    let content = std::fs::read_to_string(state_file)
-        .with_context(|| format!("failed reading watch state file {}", state_file.display()))?;
+    let content = std::fs::read_to_string(state_file).because(ErrorKind::State, || {
+        format!("failed reading watch state file {}", state_file.display())
+    })?;
     let mut state: WatchStateFile = serde_json::from_str(&content)
-        .with_context(|| format!("failed parsing watch state file {}", state_file.display()))?;
+        .because(ErrorKind::State, || {
+            format!("failed parsing watch state file {}", state_file.display())
+        })?;
     if state.version == 0 {
         state.version = 1;
     }
@@ -517,19 +547,22 @@ fn read_state_file(state_file: &Path) -> Result<WatchStateFile> {
 #[cfg(feature = "persistence-json")]
 fn write_state_file(state_file: &Path, state: &WatchStateFile) -> Result<()> {
     if let Some(parent) = state_file.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed creating state directory {}", parent.display()))?;
+        std::fs::create_dir_all(parent).because(ErrorKind::State, || {
+            format!("failed creating state directory {}", parent.display())
+        })?;
     }
-    let bytes = serde_json::to_vec_pretty(state).context("failed encoding watch state")?;
+    let bytes = serde_json::to_vec_pretty(state)
+        .because(ErrorKind::State, || "failed encoding watch state")?;
     let temp_path = state_file.with_extension(format!("tmp-{}", std::process::id()));
-    std::fs::write(&temp_path, bytes).with_context(|| {
+    std::fs::write(&temp_path, bytes).because(ErrorKind::State, || {
         format!(
             "failed writing temporary state file {}",
             temp_path.display()
         )
     })?;
-    std::fs::rename(&temp_path, state_file)
-        .with_context(|| format!("failed finalizing state file {}", state_file.display()))?;
+    std::fs::rename(&temp_path, state_file).because(ErrorKind::State, || {
+        format!("failed finalizing state file {}", state_file.display())
+    })?;
     Ok(())
 }
 
@@ -604,11 +637,17 @@ pub fn profile_show(state_file: &Path, profile: Option<&str>) -> Result<ProfileD
 pub fn profile_delete(state_file: &Path, profile: &str) -> Result<()> {
     let profile_name = normalize_profile_name(Some(profile))?;
     if profile_name == "default" {
-        anyhow::bail!("cannot delete reserved profile 'default'");
+        return Err(Error::new(
+            ErrorKind::Profile,
+            "cannot delete reserved profile 'default'",
+        ));
     }
     let mut state = read_state_file(state_file)?;
     if state.profiles.remove(&profile_name).is_none() {
-        anyhow::bail!("profile '{profile_name}' not found");
+        return Err(Error::new(
+            ErrorKind::Profile,
+            format!("profile '{profile_name}' not found"),
+        ));
     }
     if state.active_profile.as_deref() == Some(profile_name.as_str()) {
         state.active_profile = Some("default".to_string());
@@ -630,16 +669,24 @@ pub fn profile_rename(state_file: &Path, from: &str, to: &str) -> Result<()> {
     let from_name = normalize_profile_name(Some(from))?;
     let to_name = normalize_profile_name(Some(to))?;
     if from_name == to_name {
-        anyhow::bail!("source and destination profile names are the same");
+        return Err(Error::new(
+            ErrorKind::Profile,
+            "source and destination profile names are the same",
+        ));
     }
     let mut state = read_state_file(state_file)?;
     if state.profiles.contains_key(&to_name) {
-        anyhow::bail!("profile '{to_name}' already exists");
+        return Err(Error::new(
+            ErrorKind::Profile,
+            format!("profile '{to_name}' already exists"),
+        ));
     }
-    let profile = state
-        .profiles
-        .remove(&from_name)
-        .ok_or_else(|| anyhow::anyhow!("profile '{from_name}' not found"))?;
+    let profile = state.profiles.remove(&from_name).ok_or_else(|| {
+        Error::new(
+            ErrorKind::Profile,
+            format!("profile '{from_name}' not found"),
+        )
+    })?;
     state.profiles.insert(to_name.clone(), profile);
     if state.active_profile.as_deref() == Some(from_name.as_str()) {
         state.active_profile = Some(to_name);
@@ -662,7 +709,7 @@ mod tui {
         line_visible_in_watch, normalize_profile_name, parse_since_cutoff,
         watch_filter_state_to_rule,
     };
-    use anyhow::{Context, Result};
+    use crate::error::{Because, Error, ErrorKind, Result};
     use bmux_terminal::cursor::{Hide, Show};
     use bmux_terminal::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
     use bmux_terminal::execute;
@@ -677,6 +724,7 @@ mod tui {
     use bmux_tui::terminal::Terminal;
     use bmux_tui::text::{Line, Span, Text, TextWrap};
     use bmux_tui_components::pane::{Pane, PaneComponent, PaneState};
+    use std::borrow::Cow;
     use std::cell::Cell;
     use std::collections::{BTreeMap, VecDeque};
     use std::io::{BufRead, Read, Seek, Write};
@@ -1004,11 +1052,12 @@ mod tui {
 
     impl UiGuard {
         fn activate() -> Result<Self> {
-            enable_raw_mode().context("failed enabling raw mode for watch")?;
+            enable_raw_mode()
+                .because(ErrorKind::Terminal, || "failed enabling raw mode for watch")?;
             let guard = Self { active: true };
             let mut stdout = std::io::stdout();
             execute!(stdout, EnterAlternateScreen, Hide)
-                .context("failed entering alternate screen")?;
+                .because(ErrorKind::Terminal, || "failed entering alternate screen")?;
             Ok(guard)
         }
 
@@ -1016,8 +1065,14 @@ mod tui {
             let mut stdout = std::io::stdout();
             let screen = execute!(stdout, Show, LeaveAlternateScreen);
             let raw = disable_raw_mode();
-            screen.context("failed restoring watch screen/cursor")?;
-            raw.context("failed restoring watch terminal mode")?;
+            screen.because(
+                ErrorKind::Terminal,
+                || "failed restoring watch screen/cursor",
+            )?;
+            raw.because(
+                ErrorKind::Terminal,
+                || "failed restoring watch terminal mode",
+            )?;
             self.active = false;
             Ok(())
         }
@@ -1047,16 +1102,19 @@ mod tui {
     /// * Returns an error when persistence is enabled and state cannot be read or written.
     #[allow(clippy::too_many_lines, clippy::collapsible_match)]
     pub fn run_watch(config: WatchRunConfig) -> Result<()> {
-        anyhow::ensure!(config.title.len() <= 4096, "watch title exceeds 4096 bytes");
+        within_budget(
+            config.title.len() <= 4096,
+            || "watch title exceeds 4096 bytes",
+        )?;
         #[cfg(feature = "persistence-json")]
         if let Some(path) = config.state_file.as_deref() {
             match std::fs::metadata(path) {
-                Ok(metadata) => anyhow::ensure!(
+                Ok(metadata) => within_budget(
                     metadata.len() <= 1024 * 1024,
-                    "watch profile state exceeds 1 MiB"
-                ),
+                    || "watch profile state exceeds 1 MiB",
+                )?,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(Error::from_cause(ErrorKind::State, error)),
             }
         }
         let profile_name = normalize_profile_name(config.profile.as_deref())?;
@@ -1103,7 +1161,7 @@ mod tui {
             .chain(&config.exclude)
             .chain(&config.exclude_i)
             .collect::<Vec<_>>();
-        anyhow::ensure!(
+        within_budget(
             configured_patterns.len() + persisted_profile.filters.len() <= 256
                 && configured_patterns
                     .iter()
@@ -1112,8 +1170,8 @@ mod tui {
                     .filters
                     .iter()
                     .all(|filter| filter.pattern.len() <= 4096),
-            "watch filter budget exceeded (256 rules, 4096 bytes per pattern)"
-        );
+            || "watch filter budget exceeded (256 rules, 4096 bytes per pattern)",
+        )?;
         let mut filters = persisted_profile
             .filters
             .iter()
@@ -1164,12 +1222,15 @@ mod tui {
         if let Some(file) = log_file.as_mut() {
             read_offset = file
                 .metadata()
-                .with_context(|| format!("failed reading metadata for {}", active_path.display()))?
+                .because(ErrorKind::Log, || {
+                    format!("failed reading metadata for {}", active_path.display())
+                })?
                 .len();
         }
 
         let guard = UiGuard::activate()?;
-        let (cols, rows) = terminal::size().context("failed reading terminal size")?;
+        let (cols, rows) =
+            terminal::size().because(ErrorKind::Terminal, || "failed reading terminal size")?;
         let mut terminal = Terminal::new(std::io::stdout(), checked_terminal_area(cols, rows)?);
 
         let save_state = |filters: &[LogFilterRule],
@@ -1196,12 +1257,12 @@ mod tui {
         };
 
         loop {
-            anyhow::ensure!(
+            within_budget(
                 filters.len() <= 256 && filters.iter().all(|filter| filter.pattern.len() <= 4096),
-                "watch filter budget exceeded (256 rules, 4096 bytes per pattern)"
-            );
+                || "watch filter budget exceeded (256 rules, 4096 bytes per pattern)",
+            )?;
             if let Some(pattern) = quick_filter.as_deref() {
-                anyhow::ensure!(pattern.len() <= 4096, "quick filter exceeds 4096 bytes");
+                within_budget(pattern.len() <= 4096, || "quick filter exceeds 4096 bytes")?;
             }
             let newest_path = source_active_path(&source);
             if newest_path != active_path {
@@ -1264,10 +1325,14 @@ mod tui {
                 log_cursor = log_cursor.min(visible_count.saturating_sub(1));
             }
 
-            if !event::poll(Duration::from_millis(120)).context("failed polling watch input")? {
+            if !event::poll(Duration::from_millis(120))
+                .because(ErrorKind::Terminal, || "failed polling watch input")?
+            {
                 continue;
             }
-            let Event::Key(key) = event::read().context("failed reading watch input")? else {
+            let Event::Key(key) =
+                event::read().because(ErrorKind::Terminal, || "failed reading watch input")?
+            else {
                 continue;
             };
             if key.kind != KeyEventKind::Press {
@@ -1508,6 +1573,19 @@ mod tui {
         write_state_file(state_file, &state)
     }
 
+    /// Fails with an [`ErrorKind::Budget`] error saying `message()` unless the input is `within`
+    /// its budget.
+    fn within_budget<M: Into<Cow<'static, str>>>(
+        within: bool,
+        message: impl FnOnce() -> M,
+    ) -> Result<()> {
+        if within {
+            Ok(())
+        } else {
+            Err(Error::new(ErrorKind::Budget, message()))
+        }
+    }
+
     fn open_log_file(path: &Path) -> Result<Option<std::fs::File>> {
         if !path.exists() {
             return Ok(None);
@@ -1515,7 +1593,9 @@ mod tui {
         let file = std::fs::OpenOptions::new()
             .read(true)
             .open(path)
-            .with_context(|| format!("failed opening log file {}", path.display()))?;
+            .because(ErrorKind::Log, || {
+                format!("failed opening log file {}", path.display())
+            })?;
         Ok(Some(file))
     }
 
@@ -1547,13 +1627,18 @@ mod tui {
         max_entries: usize,
         input_format: &WatchInputFormat,
     ) -> Result<()> {
-        let mut file = std::fs::File::open(path)?;
-        let preload_end = file.metadata()?.len();
-        anyhow::ensure!(
-            preload_end <= WATCH_RETAINED_BYTES as u64,
-            "initial log exceeds 16 MiB watch preload budget: {}",
-            path.display()
-        );
+        let mut file =
+            std::fs::File::open(path).map_err(|error| Error::from_cause(ErrorKind::Log, error))?;
+        let preload_end = file
+            .metadata()
+            .map_err(|error| Error::from_cause(ErrorKind::Log, error))?
+            .len();
+        within_budget(preload_end <= WATCH_RETAINED_BYTES as u64, || {
+            format!(
+                "initial log exceeds 16 MiB watch preload budget: {}",
+                path.display()
+            )
+        })?;
         let mut offset = 0;
         let mut pending = Vec::new();
         while offset < preload_end {
@@ -1571,7 +1656,8 @@ mod tui {
             trim_entries(entries, max_entries.min(lines));
         }
         if !pending.is_empty() {
-            let line = std::str::from_utf8(&pending).context("invalid UTF-8 in log record")?;
+            let line = std::str::from_utf8(&pending)
+                .because(ErrorKind::Log, || "invalid UTF-8 in log record")?;
             if line_matches_since(line, since_cutoff) {
                 entries.push_back(WatchEntry::from_line(line, input_format));
             }
@@ -1607,9 +1693,9 @@ mod tui {
         read_offset: &mut u64,
         pending_fragment: &mut Vec<u8>,
     ) -> Result<Option<Vec<String>>> {
-        let metadata = file
-            .metadata()
-            .with_context(|| format!("failed reading metadata for {}", path.display()))?;
+        let metadata = file.metadata().because(ErrorKind::Log, || {
+            format!("failed reading metadata for {}", path.display())
+        })?;
         let file_len = metadata.len();
         if file_len < *read_offset {
             *read_offset = 0;
@@ -1619,11 +1705,15 @@ mod tui {
             return Ok(None);
         }
         file.seek(std::io::SeekFrom::Start(*read_offset))
-            .with_context(|| format!("failed seeking {}", path.display()))?;
+            .because(ErrorKind::Log, || {
+                format!("failed seeking {}", path.display())
+            })?;
         let mut chunk = Vec::new();
         file.take(WATCH_READ_LIMIT)
             .read_to_end(&mut chunk)
-            .with_context(|| format!("failed reading appended logs from {}", path.display()))?;
+            .because(ErrorKind::Log, || {
+                format!("failed reading appended logs from {}", path.display())
+            })?;
         *read_offset += chunk.len() as u64;
         if chunk.is_empty() {
             return Ok(None);
@@ -1634,31 +1724,31 @@ mod tui {
         for (index, byte) in pending_fragment.iter().enumerate() {
             if *byte == b'\n' {
                 let record = &pending_fragment[start..index];
-                anyhow::ensure!(
+                within_budget(
                     record.len() <= WATCH_LINE_LIMIT,
-                    "log record exceeds 64 KiB watch limit"
-                );
+                    || "log record exceeds 64 KiB watch limit",
+                )?;
                 complete.push(
                     std::str::from_utf8(record)
-                        .context("invalid UTF-8 in log record")?
+                        .because(ErrorKind::Log, || "invalid UTF-8 in log record")?
                         .to_string(),
                 );
                 start = index + 1;
             }
         }
         pending_fragment.drain(..start);
-        anyhow::ensure!(
+        within_budget(
             pending_fragment.len() <= WATCH_LINE_LIMIT,
-            "unfinished log record exceeds 64 KiB watch limit"
-        );
+            || "unfinished log record exceeds 64 KiB watch limit",
+        )?;
         Ok(Some(complete))
     }
 
     fn checked_terminal_area(cols: u16, rows: u16) -> Result<Rect> {
-        anyhow::ensure!(
+        within_budget(
             usize::from(cols) * usize::from(rows) <= 1_000_000,
-            "terminal exceeds watch frame budget (1,000,000 cells)"
-        );
+            || "terminal exceeds watch frame budget (1,000,000 cells)",
+        )?;
         Ok(Rect::new(0, 0, cols, rows))
     }
 
@@ -1742,7 +1832,8 @@ mod tui {
         auto_follow: bool,
         status_message: &str,
     ) -> Result<()> {
-        let (cols, rows) = terminal::size().context("failed reading terminal size")?;
+        let (cols, rows) =
+            terminal::size().because(ErrorKind::Terminal, || "failed reading terminal size")?;
         let area = checked_terminal_area(cols, rows)?;
         if terminal.area() != area {
             terminal.resize(area);
@@ -1835,18 +1926,25 @@ mod tui {
                 status_message.to_string()
             };
             paint_panel(paint, chunks[3], "Info", &[Line::raw(footer_text)]);
-        })?;
+        })
+        .map_err(|error| Error::from_cause(ErrorKind::Terminal, error))?;
 
         Ok(())
     }
 
     fn prompt_line(prompt: &str) -> Result<Option<String>> {
-        disable_raw_mode().context("failed disabling raw mode for prompt")?;
+        disable_raw_mode().because(
+            ErrorKind::Terminal,
+            || "failed disabling raw mode for prompt",
+        )?;
         {
             let mut stdout = std::io::stdout();
-            execute!(stdout, Show).context("failed showing cursor for prompt")?;
+            execute!(stdout, Show)
+                .because(ErrorKind::Terminal, || "failed showing cursor for prompt")?;
             print!("\r\n{prompt}");
-            stdout.flush().context("failed flushing prompt")?;
+            stdout
+                .flush()
+                .because(ErrorKind::Terminal, || "failed flushing prompt")?;
         }
 
         let mut input = Vec::new();
@@ -1857,13 +1955,18 @@ mod tui {
 
         {
             let mut stdout = std::io::stdout();
-            execute!(stdout, Hide).context("failed hiding cursor after prompt")?;
+            execute!(stdout, Hide)
+                .because(ErrorKind::Terminal, || "failed hiding cursor after prompt")?;
         }
-        enable_raw_mode().context("failed re-enabling raw mode after prompt")?;
-        read_result.context("failed reading prompt input")?;
+        enable_raw_mode().because(
+            ErrorKind::Terminal,
+            || "failed re-enabling raw mode after prompt",
+        )?;
+        read_result.because(ErrorKind::Terminal, || "failed reading prompt input")?;
 
-        anyhow::ensure!(input.len() <= 4096, "watch prompt exceeds 4096 bytes");
-        let input = std::str::from_utf8(&input).context("invalid UTF-8 in watch prompt")?;
+        within_budget(input.len() <= 4096, || "watch prompt exceeds 4096 bytes")?;
+        let input = std::str::from_utf8(&input)
+            .because(ErrorKind::Terminal, || "invalid UTF-8 in watch prompt")?;
         let trimmed = input.trim().to_string();
         if trimmed.is_empty() {
             return Ok(None);
@@ -2498,9 +2601,9 @@ mod error_tests {
     use std::error::Error as StdError;
 
     /// The error's message, its `{:#}` rendering and every message in its source chain.
-    pub(crate) fn rendered(error: &anyhow::Error) -> (String, String, Vec<String>) {
+    pub(crate) fn rendered(error: &crate::Error) -> (String, String, Vec<String>) {
         let mut chain = Vec::new();
-        let mut next: Option<&(dyn StdError + 'static)> = Some(error.as_ref());
+        let mut next: Option<&(dyn StdError + 'static)> = Some(error);
         while let Some(cause) = next {
             chain.push(cause.to_string());
             next = cause.source();
@@ -2574,6 +2677,20 @@ mod error_tests {
         assert_eq!(
             rendered(&super::parse_since_cutoff("abc").unwrap_err()),
             alone("--since must start with a number")
+        );
+    }
+
+    /// Callers box these errors and send them across threads.
+    #[test]
+    fn errors_are_thread_safe_std_errors_that_say_what_failed() {
+        fn thread_safe_std_error<E: StdError + Send + Sync + 'static>(_: &E) {}
+
+        let error = parse_since_duration("abc").unwrap_err();
+        thread_safe_std_error(&error);
+        assert_eq!(error.kind(), crate::ErrorKind::Since);
+        assert_eq!(
+            normalize_profile_name(Some("")).unwrap_err().kind(),
+            crate::ErrorKind::Profile
         );
     }
 
