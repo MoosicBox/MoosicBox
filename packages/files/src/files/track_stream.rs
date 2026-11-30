@@ -26,7 +26,8 @@ use moosicbox_audio_pipeline::{
 use moosicbox_music_api::models::TrackSource;
 use moosicbox_music_models::AudioFormat;
 use moosicbox_stream_utils::{
-    http_range_source::HttpRangeSource, stalled_monitor::StalledReadMonitor,
+    http_range_source::{HeaderHttpFetcher, HttpRangeSource},
+    stalled_monitor::StalledReadMonitor,
 };
 use symphonia::core::formats::probe::Hint;
 
@@ -114,9 +115,14 @@ pub fn decode_pipeline(
         TrackSource::LocalFilePath { path, .. } => {
             PipelineBuilder::new(SymphoniaDemuxer::open(path)?)
         }
-        TrackSource::RemoteUrl { url, .. } => {
-            let mut builder =
-                PipelineBuilder::new_async(HttpRangeSource::new(url.clone(), options.source_size));
+        TrackSource::RemoteUrl { url, headers, .. } => {
+            // The source's own request headers (authentication) go with every range.
+            let fetcher = HeaderHttpFetcher::new(headers.clone().unwrap_or_default());
+            let mut builder = PipelineBuilder::new_async(HttpRangeSource::with_fetcher(
+                url.clone(),
+                options.source_size,
+                fetcher,
+            ));
             let hint = hint(source);
             builder.reader(256 * 1024, move |reader| {
                 SymphoniaDemuxer::from_reader(reader, hint)

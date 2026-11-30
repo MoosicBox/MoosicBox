@@ -37,6 +37,58 @@ fn io_error(message: impl std::fmt::Display) -> PipelineError {
     PipelineError::new(ErrorKind::Io, message.to_string())
 }
 
+/// Fetches ranges with the given request headers (authentication, profiles).
+///
+/// It refuses a server that ignores a range: a `200` with the whole body for a request
+/// past byte 0 would otherwise be read as the bytes from that offset.
+#[derive(Debug, Clone, Default)]
+pub struct HeaderHttpFetcher {
+    headers: Vec<(String, String)>,
+}
+
+impl HeaderHttpFetcher {
+    /// A fetcher sending `headers` with every request.
+    #[must_use]
+    pub fn new(headers: impl IntoIterator<Item = (String, String)>) -> Self {
+        Self {
+            headers: headers.into_iter().collect(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl HttpFetcher for HeaderHttpFetcher {
+    async fn fetch_range(
+        &self,
+        url: &str,
+        start: u64,
+        end: Option<u64>,
+    ) -> std::result::Result<Body, BoxError> {
+        let mut request = switchy_http::Client::new().get(url);
+        for (name, value) in &self.headers {
+            request = request.header(name, value);
+        }
+        if start > 0 || end.is_some() {
+            let last = end.map_or_else(String::new, |end| end.saturating_sub(1).to_string());
+            request = request.header("Range", &format!("bytes={start}-{last}"));
+        }
+        let response = request.send().await?;
+        match response.status() {
+            switchy_http::models::StatusCode::PartialContent => {}
+            switchy_http::models::StatusCode::Ok if start == 0 => {}
+            status => {
+                return Err(format!(
+                    "{url} answered a request for bytes from {start} with {status}"
+                )
+                .into());
+            }
+        }
+        Ok(Box::new(Box::pin(response.bytes_stream().map(|item| {
+            item.map_err(|error| Box::new(error) as BoxError)
+        }))))
+    }
+}
+
 /// Streams an HTTP resource by ranged GETs, seekable by byte offset.
 pub struct HttpRangeSource<F: HttpFetcher = DefaultHttpFetcher> {
     url: String,
@@ -58,7 +110,7 @@ impl HttpRangeSource<DefaultHttpFetcher> {
 }
 
 impl<F: HttpFetcher> HttpRangeSource<F> {
-    /// Streams `url` with a custom fetcher (tests, other clients).
+    /// Streams `url` with a custom fetcher (tests, other clients, [`HeaderHttpFetcher`]).
     #[must_use]
     pub fn with_fetcher(url: impl Into<String>, len: Option<u64>, fetcher: F) -> Self {
         Self {
