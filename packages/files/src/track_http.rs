@@ -1,0 +1,584 @@
+//! The `/track` response, independent of the server that sends it (spec/audio-pipeline
+//! Phase 7).
+//!
+//! [`serve_track_request`] turns a track request (its query and headers) into a
+//! [`TrackHttp`]: status, headers, exact length when known, and a body stream. The HTTP
+//! endpoint and the tunnel both send what it returns, so they serve the same bytes the
+//! same way:
+//!
+//! * **Passthrough**: the source's bytes, with exact ranges when the size is known (K3).
+//! * **Tier 1, time seek**: a transcode from a start time (`seek`, or the DLNA
+//!   `TimeSeekRange.dlna.org` header), streamed with no length (K2).
+//! * **Tier 2, range addressable**: a fixed byte layout, so an exact length and real
+//!   ranges by restarting the encode at the right frame.
+//! * **Tier 3, shared run**: one cached run per track and format, exact once complete.
+//!
+//! A failed body ends with its error rather than looking like a complete short file (K23).
+
+use std::{pin::Pin, time::Duration};
+
+use bytes::Bytes;
+use futures::{Stream, StreamExt as _};
+use moosicbox_audio_pipeline::models::TranscodeTier;
+use moosicbox_music_api::{
+    MusicApis, SourceToMusicApi as _,
+    models::{TrackAudioQuality, TrackSource},
+};
+use moosicbox_music_models::{ApiSource, AudioFormat, id::Id};
+use thiserror::Error;
+
+use crate::{
+    dlna,
+    files::{
+        filename_from_path_str,
+        shared_run::{DEFAULT_WAIT, SharedRuns},
+        track::{
+            GetTrackBytesError, TrackBytes, TrackInfoError, TrackSourceError, get_audio_bytes,
+            get_or_init_track_size, get_track_id_source, track_source_to_content_type,
+        },
+        track_stream::{self, TranscodeOptions},
+    },
+    range::{ByteRange, parse_range_header},
+};
+
+/// A response body: the bytes, ending with an error if producing them failed.
+pub type Body = Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>>;
+
+/// A track response, ready for any transport to send.
+pub struct TrackHttp {
+    /// The HTTP status code.
+    pub status: u16,
+    /// Response headers (lowercase names).
+    pub headers: Vec<(String, String)>,
+    /// The exact body length, when known (a `Content-Length`); `None` for chunked.
+    pub length: Option<u64>,
+    /// The body.
+    pub body: Body,
+}
+
+impl std::fmt::Debug for TrackHttp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrackHttp")
+            .field("status", &self.status)
+            .field("headers", &self.headers)
+            .field("length", &self.length)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TrackHttp {
+    fn new(status: u16, length: Option<u64>, body: Body) -> Self {
+        Self {
+            status,
+            headers: vec![],
+            length,
+            body,
+        }
+    }
+
+    /// A response with no body.
+    fn empty(status: u16) -> Self {
+        Self::new(status, Some(0), Box::pin(futures::stream::empty()))
+    }
+
+    fn with_header(mut self, name: &str, value: impl Into<String>) -> Self {
+        self.set_header(name, value);
+        self
+    }
+
+    fn set_header(&mut self, name: &str, value: impl Into<String>) {
+        let name = name.to_ascii_lowercase();
+        self.headers.retain(|(existing, _)| *existing != name);
+        self.headers.push((name, value.into()));
+    }
+
+    /// The value of the header `name`, if set.
+    #[must_use]
+    pub fn header(&self, name: &str) -> Option<&str> {
+        let name = name.to_ascii_lowercase();
+        self.headers
+            .iter()
+            .find(|(existing, _)| *existing == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// The tier that produced this response, from its `X-MoosicBox-Transcode-Tier`.
+    #[must_use]
+    pub fn tier(&self) -> Option<TranscodeTier> {
+        match self.header(TIER_HEADER)? {
+            "passthrough" => Some(TranscodeTier::Passthrough),
+            "time-seek" => Some(TranscodeTier::TimeSeek),
+            "range-addressable" => Some(TranscodeTier::RangeAddressable),
+            "shared-run" => Some(TranscodeTier::SharedRun),
+            _ => None,
+        }
+    }
+}
+
+/// The response header naming how a track response was produced (D8).
+pub const TIER_HEADER: &str = "x-moosicbox-transcode-tier";
+
+const fn tier_name(tier: TranscodeTier) -> &'static str {
+    match tier {
+        TranscodeTier::Passthrough => "passthrough",
+        TranscodeTier::TimeSeek => "time-seek",
+        TranscodeTier::RangeAddressable => "range-addressable",
+        TranscodeTier::SharedRun => "shared-run",
+    }
+}
+
+/// Why a track request could not be served.
+#[derive(Debug, Error)]
+pub enum TrackRequestError {
+    /// The request is malformed.
+    #[error("{0}")]
+    BadRequest(String),
+    /// The track was not found.
+    #[error("Track not found")]
+    NotFound,
+    /// The track's source could not be resolved.
+    #[error(transparent)]
+    Source(#[from] TrackSourceError),
+    /// The track's bytes could not be produced.
+    #[error(transparent)]
+    Bytes(#[from] GetTrackBytesError),
+}
+
+impl TrackRequestError {
+    /// The HTTP status for this error.
+    #[must_use]
+    pub const fn status(&self) -> u16 {
+        match self {
+            Self::BadRequest(_)
+            | Self::Source(TrackSourceError::InvalidSource)
+            | Self::Bytes(GetTrackBytesError::UnsupportedFormat) => 400,
+            Self::NotFound
+            | Self::Source(TrackSourceError::NotFound(_))
+            | Self::Bytes(GetTrackBytesError::NotFound) => 404,
+            Self::Bytes(GetTrackBytesError::RangeNotSatisfiable(_)) => 416,
+            Self::Bytes(GetTrackBytesError::Pipeline(error)) => match error.kind {
+                moosicbox_audio_pipeline::ErrorKind::Unsupported => 400,
+                // A start position past the end of the track.
+                moosicbox_audio_pipeline::ErrorKind::Seek => 416,
+                _ => 500,
+            },
+            Self::Source(TrackSourceError::MusicApi(_)) | Self::Bytes(_) => 500,
+        }
+    }
+}
+
+/// A track request: what was asked for, and its request headers.
+pub struct TrackRequest<'a> {
+    /// The track.
+    pub track_id: u64,
+    /// The API that has it.
+    pub source: ApiSource,
+    /// The quality to fetch the source at.
+    pub quality: Option<TrackAudioQuality>,
+    /// The format to serve (the source's own when `None`).
+    pub format: Option<AudioFormat>,
+    /// Start this many seconds into the track.
+    pub seek: Option<f64>,
+    /// Looks up a request header by (case-insensitive) name.
+    pub header: &'a (dyn Fn(&str) -> Option<String> + Send + Sync),
+}
+
+/// Serves a track request: resolves the track, reads the `Range`, DLNA time seek, and
+/// DLNA feature headers, and produces the response.
+///
+/// # Errors
+///
+/// * If the request is malformed, the track is not found, or its bytes cannot be produced
+pub async fn serve_track_request(
+    music_apis: MusicApis,
+    request: TrackRequest<'_>,
+) -> Result<TrackHttp, TrackRequestError> {
+    let api = music_apis
+        .get(&request.source)
+        .ok_or_else(|| TrackRequestError::BadRequest("Invalid source".to_string()))?;
+    let track_id = Id::Number(request.track_id);
+    let source = get_track_id_source(
+        music_apis.clone(),
+        &track_id,
+        request.source.clone(),
+        request.quality,
+    )
+    .await?;
+    log::debug!(
+        "track track_id={} quality={:?} source={source:?}",
+        request.track_id,
+        request.quality
+    );
+
+    // A DLNA renderer seeks by time with a header; it means the same as `seek`.
+    let dlna_seek = (request.header)(dlna::TIME_SEEK_RANGE)
+        .map(|value| {
+            dlna::parse_time_seek_range(&value)
+                .map_err(|error| TrackRequestError::BadRequest(error.to_string()))
+        })
+        .transpose()?;
+    let seek = match (request.seek, dlna_seek) {
+        (Some(seconds), _) => Some(
+            Duration::try_from_secs_f64(seconds)
+                .map_err(|_| TrackRequestError::BadRequest(format!("Invalid seek: {seconds}")))?,
+        ),
+        (None, Some(range)) => Some(range.start),
+        (None, None) => None,
+    }
+    .filter(|seek| !seek.is_zero());
+
+    // A start time on a passthrough request is a transcode to the source's own format
+    // that starts there.
+    let mut format = request.format.unwrap_or_default();
+    if seek.is_some() && format == AudioFormat::Source {
+        format = source.format();
+    }
+
+    let range = (request.header)("range").and_then(|value| match parse_range_header(&value) {
+        // Several ranges: the first is served (no multipart responses).
+        Ok(ranges) => ranges.first().copied(),
+        Err(error) => {
+            // An invalid Range header is ignored, as RFC 9110 requires.
+            log::debug!("Ignoring invalid range {value:?}: {error:?}");
+            None
+        }
+    });
+
+    let size = if seek.is_none() && is_passthrough(&source, format) {
+        match get_or_init_track_size(
+            &**api,
+            &track_id,
+            &source,
+            moosicbox_music_models::PlaybackQuality { format },
+        )
+        .await
+        {
+            Ok(size) => Some(size),
+            Err(TrackInfoError::NotFound(_)) => return Err(TrackRequestError::NotFound),
+            Err(error) => {
+                log::debug!("track size unknown: {error:?}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let mut response = serve_track(&source, format, seek, range, size).await?;
+
+    // DLNA: the transfer mode, the features of this response, and the served time range.
+    if (200..300).contains(&response.status) {
+        if (request.header)(dlna::TRANSFER_MODE).is_some() {
+            response.set_header(dlna::TRANSFER_MODE, "Streaming");
+        }
+        if (request.header)(dlna::GET_CONTENT_FEATURES).is_some() {
+            #[allow(unreachable_patterns)]
+            let profile = match format {
+                #[cfg(feature = "format-mp3")]
+                AudioFormat::Mp3 => Some("MP3"),
+                _ => None,
+            };
+            let tier = response.tier().unwrap_or(TranscodeTier::TimeSeek);
+            response.set_header(
+                dlna::CONTENT_FEATURES,
+                dlna::content_features(tier, profile),
+            );
+        }
+        if let Some(range) = dlna_seek {
+            let duration = api
+                .track(&track_id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|track| Duration::try_from_secs_f64(track.duration).ok());
+            response.set_header(
+                dlna::TIME_SEEK_RANGE,
+                dlna::time_seek_range_response(range.start, duration),
+            );
+        }
+    }
+    Ok(response)
+}
+
+fn is_passthrough(source: &TrackSource, format: AudioFormat) -> bool {
+    format == AudioFormat::Source || source.format() == format
+}
+
+/// The response for `source` in `format` (D8): the source's bytes with exact ranges when
+/// `size` is known, or a transcode (Tier 1 from `seek`, otherwise Tier 2 or 3).
+///
+/// # Errors
+///
+/// * If the source cannot be read or transcoded, or `seek` is past its end
+pub async fn serve_track(
+    source: &TrackSource,
+    format: AudioFormat,
+    seek: Option<Duration>,
+    range: Option<ByteRange>,
+    size: Option<u64>,
+) -> Result<TrackHttp, GetTrackBytesError> {
+    let filename = match source {
+        TrackSource::LocalFilePath { path, .. } => filename_from_path_str(path),
+        TrackSource::RemoteUrl { .. } => None,
+    };
+    let mut response = if seek.is_none() && is_passthrough(source, format) {
+        let mut response = passthrough(source, format, range, size).await?;
+        if response.status < 300
+            && let Some(content_type) = track_source_to_content_type(source)
+        {
+            response.set_header("content-type", content_type);
+        }
+        response
+    } else {
+        let mut response = if seek.is_some() {
+            time_seek(source, format, seek).await?
+        } else if let Some(profile) = track_stream::range_profile(source, format).await {
+            range_addressable(source, format, &profile, range).await?
+        } else {
+            shared_run(source, format, range).await?
+        };
+        // The type of the bytes produced (an AAC transcode is ADTS, Opus is Ogg).
+        if response.status < 300
+            && let Some(output) = track_stream::output_format(format)
+        {
+            response.set_header("content-type", output.mime_type());
+        }
+        response
+    };
+    if response.status < 300 {
+        response.set_header("content-encoding", "identity");
+        response.set_header(
+            "content-disposition",
+            format!(
+                "inline{}",
+                filename.map_or_else(String::new, |name| format!("; filename=\"{name}\""))
+            ),
+        );
+    }
+    Ok(response)
+}
+
+/// The source's bytes, with exact ranges when the size is known.
+async fn passthrough(
+    source: &TrackSource,
+    format: AudioFormat,
+    range: Option<ByteRange>,
+    size: Option<u64>,
+) -> Result<TrackHttp, GetTrackBytesError> {
+    let selected = match (range, size) {
+        (Some(range), Some(size)) => match range.resolve(size) {
+            Some(selected) => Some(selected),
+            None => return Ok(not_satisfiable(size)),
+        },
+        _ => None,
+    };
+    let bytes = get_audio_bytes(
+        source.clone(),
+        format,
+        size,
+        selected.map(|range| range.start),
+        selected.map(|range| range.end),
+    )
+    .await?;
+    let tier = tier_name(TranscodeTier::Passthrough);
+    let Some(size) = size else {
+        log::debug!("track: passthrough of unknown size");
+        return Ok(TrackHttp::new(200, None, body(bytes)).with_header(TIER_HEADER, tier));
+    };
+    let mut response = TrackHttp::new(
+        if selected.is_some() { 206 } else { 200 },
+        Some(selected.map_or(size, |selected| selected.len())),
+        body(bytes),
+    );
+    if let Some(selected) = selected {
+        response.set_header("content-range", selected.content_range(size));
+    }
+    log::debug!("track: passthrough {selected:?} of {size} bytes");
+    Ok(response
+        .with_header("accept-ranges", "bytes")
+        .with_header(TIER_HEADER, tier))
+}
+
+/// Tier 1: a transcode streamed as it encodes, from `seek`. Its length is unknown, so a
+/// Range header is ignored (a 200 with the whole body is a valid answer to one) and byte
+/// ranges are not advertised.
+async fn time_seek(
+    source: &TrackSource,
+    format: AudioFormat,
+    seek: Option<Duration>,
+) -> Result<TrackHttp, GetTrackBytesError> {
+    let options = TranscodeOptions {
+        seek,
+        ..TranscodeOptions::default()
+    };
+    let bytes = track_stream::transcode(source, format, &options).await?;
+    log::debug!("track: streaming a transcode to {format} from {seek:?}");
+    Ok(TrackHttp::new(200, None, body(bytes))
+        .with_header("accept-ranges", "none")
+        .with_header(TIER_HEADER, tier_name(TranscodeTier::TimeSeek)))
+}
+
+/// Tier 2: the exact length, and `range` (if any) served by restarting the encode at the
+/// frame that holds its first byte.
+async fn range_addressable(
+    source: &TrackSource,
+    format: AudioFormat,
+    profile: &moosicbox_audio_encoder::pipeline::range::RangeProfile,
+    range: Option<ByteRange>,
+) -> Result<TrackHttp, GetTrackBytesError> {
+    let len = profile.len();
+    let selected = match range.map(|range| range.resolve(len)) {
+        Some(Some(selected)) => Some(selected),
+        Some(None) => return Ok(not_satisfiable(len)),
+        None => None,
+    };
+    let bytes = track_stream::range_encode(
+        source,
+        format,
+        profile,
+        selected.map_or(0, |selected| selected.start),
+        &TranscodeOptions::default(),
+    )
+    .await?;
+    let length = selected.map_or(len, |selected| selected.len());
+    log::debug!("track: range-addressable transcode to {format}, {selected:?} of {len} bytes");
+    let mut response = TrackHttp::new(
+        if selected.is_some() { 206 } else { 200 },
+        Some(length),
+        Box::pin(limit(body(bytes), length)),
+    );
+    if let Some(selected) = selected {
+        response.set_header("content-range", selected.content_range(len));
+    }
+    Ok(response
+        .with_header("accept-ranges", "bytes")
+        .with_header(TIER_HEADER, tier_name(TranscodeTier::RangeAddressable)))
+}
+
+/// Tier 3: served from the track's shared run.
+async fn shared_run(
+    source: &TrackSource,
+    format: AudioFormat,
+    range: Option<ByteRange>,
+) -> Result<TrackHttp, GetTrackBytesError> {
+    let run = SharedRuns::global().get_or_start(source, format);
+    let mut progress = run.progress();
+    // A range waits until its first byte exists (a suffix range, until the length does).
+    if let Some(range) = range {
+        let first = match range {
+            ByteRange::FromTo { first, .. } | ByteRange::From { first } => first,
+            ByteRange::Suffix { .. } => u64::MAX,
+        };
+        if progress.outcome.is_none() && progress.produced <= first {
+            progress = run.wait_for(first, DEFAULT_WAIT).await;
+        }
+    }
+    if let Some(Err(error)) = &progress.outcome {
+        return Err(GetTrackBytesError::IO(std::io::Error::other(error.clone())));
+    }
+    let tier = tier_name(TranscodeTier::SharedRun);
+
+    let response = if let Some(len) = progress.complete_len() {
+        // Complete: served like a file.
+        let selected = match range.map(|range| range.resolve(len)) {
+            Some(Some(selected)) => Some(selected),
+            Some(None) => return Ok(not_satisfiable(len)),
+            None => None,
+        };
+        let (start, end) = selected.map_or((0, len), |selected| (selected.start, selected.end));
+        let response = TrackHttp::new(
+            if selected.is_some() { 206 } else { 200 },
+            Some(end - start),
+            Box::pin(run.read(start, Some(end))),
+        );
+        match selected {
+            Some(selected) => response.with_header("content-range", selected.content_range(len)),
+            None => response,
+        }
+    } else if let Some(range) = range {
+        // In progress: the requested bytes that exist, with the total still unknown.
+        let (first, last) = match range {
+            ByteRange::FromTo { first, last } => (first, Some(last)),
+            ByteRange::From { first } => (first, None),
+            ByteRange::Suffix { .. } => (u64::MAX, None),
+        };
+        if first >= progress.produced {
+            return Ok(TrackHttp::empty(503).with_header("retry-after", "5"));
+        }
+        let end = last.map_or(progress.produced, |last| {
+            last.saturating_add(1).min(progress.produced)
+        });
+        log::debug!("track: shared run of {format}, bytes {first}..{end} of an unfinished run");
+        TrackHttp::new(206, Some(end - first), Box::pin(run.read(first, Some(end))))
+            .with_header("content-range", format!("bytes {first}-{}/*", end - 1))
+    } else {
+        // The whole run, following the producer.
+        TrackHttp::new(200, None, Box::pin(run.read(0, None)))
+    };
+    Ok(response
+        .with_header("accept-ranges", "bytes")
+        .with_header(TIER_HEADER, tier))
+}
+
+/// A 416 naming the representation's length.
+fn not_satisfiable(len: u64) -> TrackHttp {
+    TrackHttp::empty(416).with_header("content-range", format!("bytes */{len}"))
+}
+
+/// A track's bytes as a response body. A failure (including a stall) ends the body with
+/// the error, so the client sees a broken transfer rather than a short file (K23).
+pub(crate) fn body(bytes: TrackBytes) -> Body {
+    Box::pin(bytes.stream.map(|item| {
+        let item = item.and_then(|chunk| chunk);
+        if let Err(error) = &item {
+            log::error!("Track body failed: {error}");
+        }
+        item
+    }))
+}
+
+/// Ends `stream` after `len` bytes (dropping the rest, which stops its producer).
+fn limit(
+    stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send,
+    len: u64,
+) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
+    stream.scan(len, |remaining, item| {
+        let item = match item {
+            Ok(_) if *remaining == 0 => None,
+            Ok(mut chunk) => {
+                let take =
+                    usize::try_from(*remaining).map_or(chunk.len(), |left| left.min(chunk.len()));
+                chunk.truncate(take);
+                *remaining -= take as u64;
+                Some(Ok(chunk))
+            }
+            Err(error) => Some(Err(error)),
+        };
+        futures::future::ready(item)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_send<T: Send>(_: &T) {}
+
+    /// The tunnel spawns track requests on a multi-threaded runtime: they must be `Send`.
+    #[allow(dead_code)]
+    fn serving_is_send(music_apis: MusicApis, source: &TrackSource) {
+        let header = |_: &str| None;
+        assert_send(&serve_track(source, AudioFormat::Source, None, None, None));
+        assert_send(&serve_track_request(
+            music_apis,
+            TrackRequest {
+                track_id: 1,
+                source: ApiSource::library(),
+                quality: None,
+                format: None,
+                seek: None,
+                header: &header,
+            },
+        ));
+    }
+}

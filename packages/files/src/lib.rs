@@ -69,6 +69,10 @@ pub mod files;
 #[cfg(feature = "files")]
 pub mod dlna;
 
+/// The `/track` response, independent of the server that sends it (HTTP or the tunnel).
+#[cfg(all(feature = "files", feature = "range"))]
+pub mod track_http;
+
 /// Byte range parsing for HTTP partial content requests.
 ///
 /// Supports parsing RFC 7233 byte range specifications for streaming media.
