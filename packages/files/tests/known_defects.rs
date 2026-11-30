@@ -163,7 +163,6 @@ async fn k1_transcode_streams_before_source_ends() {
 /// K20: the waveform for a buffer must have one value per decoded frame, not per
 /// allocated frame of capacity.
 #[test_log::test]
-#[ignore = "K20: visualize sizes its output by capacity() instead of frames()"]
 fn k20_visualize_uses_frame_count_not_capacity() {
     use symphonia::core::audio::{AudioBuffer, AudioSpec, layouts::CHANNEL_LAYOUT_STEREO};
 

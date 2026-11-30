@@ -13,7 +13,6 @@ pub mod artist;
 /// Track audio streaming, metadata, and visualization.
 pub mod track;
 
-mod track_bytes_media_source;
 /// Track byte stream pooling and caching service.
 pub mod shared_run;
 pub mod track_pool;

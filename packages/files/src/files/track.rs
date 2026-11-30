@@ -6,17 +6,14 @@
 
 #![allow(clippy::module_name_repetitions)]
 
-use std::{
-    pin::Pin,
-    sync::{Arc, RwLock},
-};
+use std::pin::Pin;
 
 use bytes::Bytes;
 use flume::RecvError;
 use futures::prelude::*;
 use futures_core::Stream;
 use moosicbox_audio_decoder::{
-    DecodeError, DecodeOptions, decode_file_path_str_async_with_options, decode_media_source_async,
+    DecodeError, DecodeOptions, decode_file_path_str_async_with_options,
     decode_media_source_async_with_options,
     media_sources::remote_bytestream::RemoteByteStreamMediaSource,
 };
@@ -42,10 +39,7 @@ use symphonia::core::{
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
-use crate::files::{
-    filename_from_path_str, track_bytes_media_source::TrackBytesMediaSource,
-    track_pool::get_or_fetch_track,
-};
+use crate::files::{filename_from_path_str, track_pool::get_or_fetch_track};
 
 use super::track_pool::service::CommanderError;
 
@@ -1087,6 +1081,9 @@ async fn request_track_bytes_from_url(
 /// Errors that can occur when retrieving track metadata information.
 #[derive(Debug, Error)]
 pub enum TrackInfoError {
+    /// Decoding the track on the audio pipeline failed
+    #[error(transparent)]
+    Pipeline(Box<moosicbox_audio_pipeline::PipelineError>),
     /// Audio format is not supported for this operation
     #[error("Format not supported: {0:?}")]
     UnsupportedFormat(AudioFormat),
@@ -1222,27 +1219,32 @@ where
     S: Sample + IntoSample<i16>,
 {
     let channels = input.spec().channels().count();
-
-    let mut values = vec![0; input.capacity()];
-
+    // One value per decoded frame, not per allocated frame of capacity (K20); summed wide
+    // so more than two channels cannot overflow.
+    let mut sums = vec![0u32; input.frames()];
     for c in 0..channels {
-        for (i, x) in input
-            .plane(c)
-            .expect("valid audio channel")
-            .iter()
-            .enumerate()
+        for (sum, x) in sums
+            .iter_mut()
+            .zip(input.plane(c).expect("valid audio channel"))
         {
-            let value = u16::try_from(clamp_i16(i32::from((*x).into_sample()).abs())).unwrap();
-            values[i] += (value / DIV) as u8;
+            *sum += u32::from(level_of(i32::from((*x).into_sample())));
         }
     }
+    sums.into_iter()
+        .map(|sum| average_level(sum, channels))
+        .collect()
+}
 
+/// One sample's level: its magnitude as a 16-bit sample over [`DIV`] (0 to 127).
+fn level_of(sample: i32) -> u8 {
     #[allow(clippy::cast_possible_truncation)]
-    for value in &mut values {
-        *value /= channels as u8;
-    }
+    let level = (clamp_i16(sample.abs()).cast_unsigned() / DIV) as u8;
+    level
+}
 
-    values
+/// The average of `channels` levels summing to `sum`.
+fn average_level(sum: u32, channels: usize) -> u8 {
+    u8::try_from(sum / u32::try_from(channels.max(1)).unwrap_or(u32::MAX)).unwrap_or(u8::MAX)
 }
 
 /// Generates or retrieves visualization data for a track.
@@ -1264,61 +1266,42 @@ pub async fn get_or_init_track_visualization(
     source: &TrackSource,
     max: u16,
 ) -> Result<Vec<u8>, TrackInfoError> {
-    const MAX_DELTA: i16 = 50;
-
     log::debug!(
         "Getting track visualization track_id={:?} max={max}",
         source.track_id()
     );
-
-    let viz = Arc::new(RwLock::new(vec![]));
-    let inner_viz = viz.clone();
-
-    let bytes = get_audio_bytes(source.clone(), source.format(), None, None, None)
+    let levels = super::track_stream::frame_levels(source)
         .await
-        .map_err(Box::new)?;
+        .map_err(|error| TrackInfoError::Pipeline(Box::new(error)))?;
+    Ok(shape_visualization(&levels, max))
+}
 
-    let get_handler = move || {
-        Ok(
-            moosicbox_audio_decoder::AudioDecodeHandler::new().with_filter(Box::new(
-                move |decoded, _packet, _track| {
-                    inner_viz
-                        .write()
-                        .unwrap()
-                        .extend_from_slice(&visualize(decoded));
-                    Ok(())
-                },
-            )),
-        )
-    };
+/// Shapes per-frame levels into at most `max` points: averaged down, stretched to the
+/// full byte range, and smoothed so neighbours differ by at most 50.
+#[must_use]
+pub fn shape_visualization(levels: &[u8], max: u16) -> Vec<u8> {
+    const MAX_DELTA: i16 = 50;
 
-    let hint = Hint::new();
-    let media_source = TrackBytesMediaSource::new(bytes);
-    let mss = MediaSourceStream::new(Box::new(media_source), MediaSourceStreamOptions::default());
-
-    decode_media_source_async(mss, &hint, get_handler, true, true, None, None).await?;
-
-    let viz = viz.read().unwrap();
-    let count = std::cmp::min(max as usize, viz.len());
+    let count = std::cmp::min(max as usize, levels.len());
     let mut ret_viz = Vec::with_capacity(count);
 
-    if viz.len() > max as usize {
+    if levels.len() > max as usize && max > 0 {
         #[allow(clippy::cast_precision_loss)]
-        let offset = (viz.len() as f64) / f64::from(max);
+        let offset = (levels.len() as f64) / f64::from(max);
         log::debug!("Trimming visualization: offset={offset}");
         let mut last_pos = 0_usize;
         let mut pos = offset;
 
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        while (pos as usize) < viz.len() {
+        while (pos as usize) < levels.len() {
             let pos_usize = pos as usize;
-            let mut sum = viz[last_pos] as usize;
+            let mut sum = levels[last_pos] as usize;
             let mut count = 1_usize;
 
             while pos_usize > last_pos {
                 last_pos += 1;
                 count += 1;
-                sum += viz[last_pos] as usize;
+                sum += levels[last_pos] as usize;
             }
 
             ret_viz.push((sum / count) as u8);
@@ -1326,64 +1309,46 @@ pub async fn get_or_init_track_visualization(
         }
 
         if ret_viz.len() < max as usize {
-            ret_viz.push(viz[viz.len() - 1]);
+            ret_viz.push(levels[levels.len() - 1]);
         }
     } else {
-        ret_viz.extend_from_slice(&viz[..count]);
+        ret_viz.extend_from_slice(&levels[..count]);
     }
 
-    drop(viz);
-
-    let mut min_value = u8::MAX;
-    let mut max_value = 0;
-
-    for x in &ret_viz {
-        let x = *x;
-
-        if x < min_value {
-            min_value = x;
-        }
-        if x > max_value {
-            max_value = x;
-        }
-    }
-
+    let (Some(min_value), Some(max_value)) =
+        (ret_viz.iter().copied().min(), ret_viz.iter().copied().max())
+    else {
+        return ret_viz;
+    };
+    // A flat waveform stays flat (the legacy code divided by a zero range, K20).
     let dyn_range = max_value - min_value;
-    let coefficient = f64::from(u8::MAX) / f64::from(dyn_range);
-
-    log::debug!(
-        "dyn_range={dyn_range} coefficient={coefficient} min_value={min_value} max_value={max_value}"
-    );
+    let coefficient = if dyn_range == 0 {
+        0.0
+    } else {
+        f64::from(u8::MAX) / f64::from(dyn_range)
+    };
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     for x in &mut ret_viz {
-        *x -= min_value;
-        let diff = f64::from(*x) * coefficient;
-        *x = diff as u8;
+        *x = (f64::from(*x - min_value) * coefficient) as u8;
     }
 
-    let mut smooth_viz = vec![0; ret_viz.len()];
     let mut last = 0;
-
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    for (i, x) in smooth_viz.iter_mut().enumerate() {
-        let mut current = i16::from(ret_viz[i]);
-
+    for (i, x) in ret_viz.iter_mut().enumerate() {
+        let mut current = i16::from(*x);
         if i > 0 && (current - last).abs() > MAX_DELTA {
-            if current > last {
-                current = last + MAX_DELTA;
+            current = if current > last {
+                last + MAX_DELTA
             } else {
-                current = last - MAX_DELTA;
-            }
+                last - MAX_DELTA
+            };
         }
-
         last = current;
         *x = current as u8;
     }
 
-    let ret_viz = smooth_viz;
-
-    Ok(ret_viz)
+    ret_viz
 }
 
 /// Retrieves the file size of a track at the specified quality.
@@ -1806,6 +1771,7 @@ mod tests {
                 symphonia::core::audio::layouts::CHANNEL_LAYOUT_STEREO,
             );
             let mut buffer = AudioBuffer::<i16>::new(spec, 100);
+            buffer.render_silence(Some(100));
 
             // Fill with some test data
             for ch in 0..buffer.spec().channels().count() {

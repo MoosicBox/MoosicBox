@@ -256,3 +256,80 @@ pub async fn range_encode(
     bytes.original_size = Some(profile.len());
     Ok(bytes)
 }
+
+/// Records each decoded frame's level (the average over channels of its magnitude as a
+/// 16-bit sample, over 257: 0 to 127), the input of the track visualization.
+struct FrameLevels {
+    levels: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+}
+
+impl moosicbox_audio_pipeline::Processor for FrameLevels {
+    fn descriptor(&self) -> moosicbox_audio_pipeline::models::NodeDescriptor {
+        moosicbox_audio_pipeline::segment::processor_descriptor(
+            "frame_levels",
+            moosicbox_audio_pipeline::models::PortKind::Pcm,
+            moosicbox_audio_pipeline::models::PortKind::Pcm,
+        )
+    }
+
+    fn negotiate(
+        &mut self,
+        input: &moosicbox_audio_pipeline::FormatInfo,
+    ) -> Result<moosicbox_audio_pipeline::Negotiated, PipelineError> {
+        Ok(moosicbox_audio_pipeline::Negotiated::accept(input))
+    }
+
+    fn process(
+        &mut self,
+        data: moosicbox_audio_pipeline::Data,
+        out: &mut moosicbox_audio_pipeline::Emitter<'_>,
+    ) -> Result<(), PipelineError> {
+        if let moosicbox_audio_pipeline::Data::Pcm(block) = &data {
+            let channels = u32::try_from(block.channels().max(1)).unwrap_or(u32::MAX);
+            let mut levels = self
+                .levels
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for frame in 0..block.frames() {
+                let sum: u32 = block
+                    .planes()
+                    .map(|plane| {
+                        #[allow(clippy::cast_possible_truncation)]
+                        let sample = (plane[frame].clamp(-1.0, 1.0) * 32_768.0).round() as i32;
+                        sample.unsigned_abs().min(32_767) / 257
+                    })
+                    .sum();
+                levels.push(u8::try_from(sum / channels).unwrap_or(u8::MAX));
+            }
+        }
+        out.emit(data)
+    }
+}
+
+/// Decodes `source` and returns every frame's level (see the track visualization).
+///
+/// # Errors
+///
+/// * If the source cannot be opened or decoded
+pub async fn frame_levels(source: &TrackSource) -> Result<Vec<u8>, PipelineError> {
+    let levels = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let mut builder = decode_pipeline(
+        source,
+        &TranscodeOptions::default(),
+        PipelineOptions::default(),
+    )?;
+    builder.push(FrameLevels {
+        levels: std::sync::Arc::clone(&levels),
+    });
+    let handle = builder.start(moosicbox_audio_pipeline::nodes::NullSink::new(
+        moosicbox_audio_pipeline::models::PortKind::Pcm,
+    ))?;
+    handle.finished().await?;
+    handle.stop().await;
+    let levels = std::mem::take(
+        &mut *levels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    Ok(levels)
+}
