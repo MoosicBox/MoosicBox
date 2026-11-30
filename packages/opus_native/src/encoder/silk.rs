@@ -65,6 +65,15 @@ struct PrefixScoring<'a> {
     winner: i128,
 }
 
+/// Gains of the ranked stereo hybrid prefixes within one frame.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum PrefixGains {
+    /// One gain per channel for the whole frame.
+    Constant,
+    /// Per-subframe gains planned for a real energy step inside the frame.
+    Planned,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum SpectralPolicy {
     Standard,
@@ -108,6 +117,8 @@ pub(super) struct SilkEncoder {
     rate_mono: bool,
     /// Channel layout for the next standalone frame of stereo input.
     stream: StreamPolicy,
+    /// Gains of the ranked stereo hybrid prefixes.
+    pub(super) prefix_gains: PrefixGains,
     /// Stereo predictor analysis and decoder predictor state.
     stereo: stereo::StereoState,
     /// Predictors for the standalone stereo frame being searched, if any.
@@ -577,6 +588,7 @@ impl SilkEncoder {
             pcm_history: [Vec::new(), Vec::new()],
             rate_mono: false,
             stream: StreamPolicy::Ranked,
+            prefix_gains: PrefixGains::Constant,
             stereo: stereo::StereoState::default(),
             stereo_weights: None,
             layout: LayoutRanking::Ranked,
@@ -1731,9 +1743,23 @@ impl SilkEncoder {
         {
             #[cfg(test)]
             let bounded_started = std::time::Instant::now();
+            // Hybrid stereo prefixes plan per-subframe gains for a real
+            // energy step inside the frame, as libopus does, where enabled.
+            let hybrid_plans: Vec<Option<Vec<i32>>> = inputs
+                .iter()
+                .zip(&models)
+                .map(|(input, model)| {
+                    if self.prefix_gains == PrefixGains::Planned {
+                        gains::plan(input, &model.lpc, subframes)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
             let result = self.bounded_stereo_search(
                 &inputs,
                 &models,
+                &hybrid_plans,
                 shared
                     .as_deref()
                     .expect("bounded prefix requires shared range"),

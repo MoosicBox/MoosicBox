@@ -1176,6 +1176,18 @@ impl Encoder {
             mode: self.practical_mode(),
             ..requested
         };
+        // Per-subframe gains in the ranked stereo prefixes lift the 48 kHz
+        // low-rate decay tails. At 24 kHz and from 64 kbit/s the established
+        // split searches are tuned around frame-constant gains, and plans
+        // there cost quality.
+        if let Some(silk) = self.silk.as_mut() {
+            silk.prefix_gains =
+                if self.config.sample_rate == SampleRate::Hz48000 && control.bitrate < 64_000 {
+                    silk::PrefixGains::Planned
+                } else {
+                    silk::PrefixGains::Constant
+                };
+        }
         let internal_size = self.config.frame_size * rate_factor(self.config.sample_rate);
         let eligible = matches!(
             self.config.sample_rate,

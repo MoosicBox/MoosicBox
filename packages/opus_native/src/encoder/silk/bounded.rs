@@ -2,10 +2,11 @@
 use super::{
     BTreeMap, BTreeSet, Bandwidth, FrameParameters, Model, PacketCandidate, PrefixCandidateScorer,
     QuantizerInput, RangeEncoder, Result, SharedQuantizedFrame, SilkDecoder, SilkEncoder,
-    encode_header, encode_parameters, encode_pulses, quantize_levels,
+    encode_header, encode_parameters_gains, encode_pulses, gains, quantize_levels,
+    quantize_scheduled,
 };
 #[cfg(test)]
-use super::{EncoderConfig, Error, SampleRate};
+use super::{EncoderConfig, Error, SampleRate, encode_parameters};
 
 use std::rc::Rc;
 
@@ -18,6 +19,9 @@ struct Search<'a> {
     encoder: &'a SilkEncoder,
     inputs: &'a [Vec<i32>],
     models: &'a [Model],
+    /// Per-subframe gain offsets per channel (libopus `process_gains_FIX.c`),
+    /// planned only for a real energy step inside the frame.
+    plans: &'a [Option<Vec<i32>>],
     incoming: &'a RangeEncoder,
     scorer: &'a mut dyn PrefixCandidateScorer,
     shared_cache: &'a mut super::QuantizerCache,
@@ -307,12 +311,21 @@ impl Search<'_> {
         )
     }
 
+    /// Decoded per-subframe indices and delta symbols of `channel` at base
+    /// gain `index`, when its gains are planned.
+    fn schedule(&self, channel: usize, index: i32) -> Option<(Vec<i32>, Vec<usize>)> {
+        self.plans[channel]
+            .as_ref()
+            .map(|offsets| gains::code(index, offsets, self.encoder.previous_index[channel]))
+    }
+
     fn frames(&mut self, choice: Choice) -> Vec<SharedQuantizedFrame> {
         let config = self.encoder.config;
         let mut frames = Vec::new();
         for (channel, &(index, pressure, unshaped)) in choice.iter().enumerate() {
             let key = (channel, index, pressure, unshaped);
             let shared_key = (self.model_ids[channel], index, pressure, unshaped);
+            let schedule = self.schedule(channel, index);
             let frame = self.quantized.entry(key).or_insert_with(|| {
                 let reuse = true;
                 #[cfg(test)]
@@ -320,24 +333,35 @@ impl Search<'_> {
                 if reuse && let Some(frame) = self.shared_cache.bounded_frames.get(&shared_key) {
                     return frame.clone();
                 }
-                let frame = std::sync::Arc::new(quantize_levels(
-                    QuantizerInput {
-                        input: &self.inputs[channel],
-                        lpc: &self.models[channel].lpc,
-                        history: &self.encoder.history[channel],
-                        old_gain: self.encoder.gain[channel],
-                        gain: SilkDecoder::dequantize_gain(index),
-                        pitch: None,
-                        previous_pcm: &self.encoder.pcm_history[channel],
-                        rate: 16000,
-                        bitrate: config.bitrate / 2,
-                        rate_pressure: pressure.min(12),
-                        optimize_pulse_cost: true,
-                        unshaped,
-                        high_offset: false,
-                    },
-                    pressure == 13,
-                ));
+                let context = QuantizerInput {
+                    input: &self.inputs[channel],
+                    lpc: &self.models[channel].lpc,
+                    history: &self.encoder.history[channel],
+                    old_gain: self.encoder.gain[channel],
+                    gain: SilkDecoder::dequantize_gain(
+                        schedule.as_ref().map_or(index, |(decoded, _)| decoded[0]),
+                    ),
+                    pitch: None,
+                    previous_pcm: &self.encoder.pcm_history[channel],
+                    rate: 16000,
+                    bitrate: config.bitrate / 2,
+                    rate_pressure: pressure.min(12),
+                    optimize_pulse_cost: true,
+                    unshaped,
+                    high_offset: false,
+                };
+                let frame = std::sync::Arc::new(match &schedule {
+                    Some((decoded, _)) => {
+                        let switches: Vec<(usize, i32)> = decoded
+                            .iter()
+                            .enumerate()
+                            .skip(1)
+                            .map(|(k, &index)| (k * 80, SilkDecoder::dequantize_gain(index)))
+                            .collect();
+                        quantize_scheduled(context, pressure == 13, &switches)
+                    }
+                    None => quantize_levels(context, pressure == 13),
+                });
                 self.shared_cache
                     .bounded_frames
                     .insert(shared_key, frame.clone());
@@ -374,6 +398,7 @@ impl Search<'_> {
                 if let Some(program) = self.pulse_programs.get(&key) {
                     return Ok(program.clone());
                 }
+                let schedule = self.schedule(channel, choice[channel].0);
                 let bucket = self.unique_programs.entry((channel, key.1)).or_default();
                 if let Some((_, program)) = bucket
                     .iter()
@@ -383,17 +408,23 @@ impl Search<'_> {
                     return Ok(program.clone());
                 }
                 let mut program = super::SilkProgram::default();
-                encode_parameters(
+                encode_parameters_gains(
                     &mut program,
                     FrameParameters {
                         model: &self.models[channel],
-                        gain: choice[channel].0,
+                        gain: schedule
+                            .as_ref()
+                            .map_or(choice[channel].0, |(decoded, _)| decoded[0]),
                         previous_gain: self.encoder.previous_index[channel],
                         long: config.frame_size == 320,
                         bandwidth: Bandwidth::Wideband,
                         pitch: None,
                         rate: 16000,
                     },
+                    schedule
+                        .as_ref()
+                        .map_or(&[4; 3][..], |(_, symbols)| symbols.as_slice()),
+                    false,
                 )?;
                 encode_pulses(&mut program, &frames[channel].0, false)?;
                 let program = Rc::new(program);
@@ -542,10 +573,20 @@ impl Search<'_> {
                 distortion: score,
                 payload: Vec::new(),
                 prefix: Some(coder),
-                indices: choice.iter().map(|entry| entry.0).collect(),
-                gains: choice
-                    .iter()
-                    .map(|entry| SilkDecoder::dequantize_gain(entry.0))
+                // The decoder continues from each channel's last subframe gain.
+                indices: (0..2)
+                    .map(|c| {
+                        self.schedule(c, choice[c].0)
+                            .map_or(choice[c].0, |(decoded, _)| decoded[decoded.len() - 1])
+                    })
+                    .collect(),
+                gains: (0..2)
+                    .map(|c| {
+                        SilkDecoder::dequantize_gain(
+                            self.schedule(c, choice[c].0)
+                                .map_or(choice[c].0, |(decoded, _)| decoded[decoded.len() - 1]),
+                        )
+                    })
                     .collect(),
                 quantized: frames,
             });
@@ -744,6 +785,7 @@ impl SilkEncoder {
         &self,
         inputs: &[Vec<i32>],
         models: &[Model],
+        plans: &[Option<Vec<i32>>],
         incoming: &RangeEncoder,
         scorer: &mut dyn PrefixCandidateScorer,
         shared_cache: &mut super::QuantizerCache,
@@ -765,6 +807,7 @@ impl SilkEncoder {
             let full = self.bounded_stereo_search(
                 inputs,
                 models,
+                plans,
                 incoming,
                 fork.as_mut(),
                 &mut super::QuantizerCache::default(),
@@ -783,6 +826,7 @@ impl SilkEncoder {
             encoder: self,
             inputs,
             models,
+            plans,
             incoming,
             scorer,
             shared_cache,
