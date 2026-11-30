@@ -8,6 +8,8 @@ mod replay;
 #[cfg(all(test, feature = "hybrid"))]
 #[path = "silk/replay_tests.rs"]
 mod replay_tests;
+#[path = "silk/stereo.rs"]
+mod stereo;
 use super::{EncoderConfig, entropy};
 use crate::range::RangeEncoder;
 use crate::silk::{self, SilkDecoder};
@@ -76,6 +78,13 @@ enum StreamPolicy {
     Mono,
 }
 
+/// A standalone stereo frame ranks its layouts; each candidate codes one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LayoutRanking {
+    Ranked,
+    Candidate,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum PrefixSearch {
     Full,
@@ -97,6 +106,12 @@ pub(super) struct SilkEncoder {
     rate_mono: bool,
     /// Channel layout for the next standalone frame of stereo input.
     stream: StreamPolicy,
+    /// Stereo predictor analysis and decoder predictor state.
+    stereo: stereo::StereoState,
+    /// Predictors for the standalone stereo frame being searched, if any.
+    stereo_weights: Option<stereo::StereoWeights>,
+    /// Whether this frame ranks stereo layouts or is one ranked candidate.
+    layout: LayoutRanking,
     #[cfg(test)]
     transmitted_voiced: usize,
     #[cfg(test)]
@@ -554,6 +569,9 @@ impl SilkEncoder {
             pcm_history: [Vec::new(), Vec::new()],
             rate_mono: false,
             stream: StreamPolicy::Ranked,
+            stereo: stereo::StereoState::default(),
+            stereo_weights: None,
+            layout: LayoutRanking::Ranked,
             #[cfg(test)]
             transmitted_voiced: 0,
             #[cfg(test)]
@@ -574,6 +592,9 @@ impl SilkEncoder {
         self.pcm_history = [Vec::new(), Vec::new()];
         self.rate_mono = false;
         self.stream = StreamPolicy::Ranked;
+        self.stereo = stereo::StereoState::default();
+        self.stereo_weights = None;
+        self.layout = LayoutRanking::Ranked;
         #[cfg(test)]
         {
             self.transmitted_voiced = 0;
@@ -925,6 +946,9 @@ impl SilkEncoder {
         indices: &[i32],
         rate: usize,
     ) {
+        if quantized.len() == 2 {
+            self.commit_stereo_predictors();
+        }
         for (channel, frame) in quantized.iter().enumerate() {
             let (_, history, pcm) = frame.as_ref();
             self.history[channel] = *history;
@@ -934,6 +958,16 @@ impl SilkEncoder {
             let excess = self.pcm_history[channel].len().saturating_sub(rate / 50);
             self.pcm_history[channel].drain(..excess);
         }
+    }
+
+    /// Advances the decoder predictor model past a committed stereo frame.
+    fn commit_stereo_predictors(&mut self) {
+        self.stereo.mid_tail = self.pcm_history[0].last().map_or(0, |&x| i32::from(x));
+        self.stereo.predictors = [
+            self.stereo.predictors[1],
+            self.stereo_weights
+                .map_or([0; 2], |weights| weights.predictors),
+        ];
     }
 
     // Bounded native-objective refinement. Raw search supplies a legal seed;
@@ -1169,13 +1203,7 @@ impl SilkEncoder {
     // historical spectral/pitch policy, before committing predictive state.
     fn encode_standalone_ranked(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
         let channels = super::channel_count(self.config.channels);
-        if channels == 2
-            && match self.stream {
-                StreamPolicy::Ranked => self.rate_mono,
-                StreamPolicy::Mono => true,
-                StreamPolicy::Stereo => false,
-            }
-        {
+        if channels == 2 && self.layout == LayoutRanking::Ranked {
             return self.encode_stream_ranked(pcm);
         }
         let mut best: Option<(i128, Self, Vec<u8>)> = None;
@@ -1201,6 +1229,13 @@ impl SilkEncoder {
                     continue;
                 }
             };
+            if self.stereo_weights.is_some() {
+                let distortion = layout_score(candidate.left_right_errors(pcm));
+                if best.as_ref().is_none_or(|previous| distortion < previous.0) {
+                    best = Some((distortion, candidate, packet));
+                }
+                continue;
+            }
             let mut distortion = 0_i128;
             for (i, frame) in pcm.chunks_exact(channels).enumerate() {
                 let left = (f64::from(frame[0]) * 32768.0).round() as i32;
@@ -1245,12 +1280,15 @@ impl SilkEncoder {
     /// last committed stereo frame: `[error_left, error_right, energy_left,
     /// energy_right]`.
     fn left_right_errors(&self, pcm: &[f32]) -> [i128; 4] {
+        let length = self.config.frame_size;
+        let [mid, residual] = [0, 1]
+            .map(|channel| &self.pcm_history[channel][self.pcm_history[channel].len() - length..]);
+        let side =
+            self.stereo
+                .reconstruct_side(mid, residual, self.config.sample_rate as usize / 1000);
         let mut result = [0, 0, 1, 1];
         for (i, frame) in pcm.as_chunks::<2>().0.iter().enumerate() {
-            let [mid, side] = [0, 1].map(|channel| {
-                let history = &self.pcm_history[channel];
-                i128::from(history[history.len() - self.config.frame_size + i])
-            });
+            let (mid, side) = (i128::from(mid[i]), i128::from(side[i]));
             for (channel, reconstructed) in [mid + side, mid - side].into_iter().enumerate() {
                 let target = (f64::from(frame[channel]) * 32768.0).round() as i128;
                 result[channel] += (target - reconstructed).pow(2);
@@ -1260,61 +1298,93 @@ impl SilkEncoder {
         result
     }
 
-    // Below its stereo threshold libopus codes stereo input as a mono stream
-    // of the mid downmix (opus_encoder.c). All bits then go to the mid signal;
-    // the decoder outputs it on both channels. Rank that against stereo coding
-    // by the actual reconstruction. Sum each channel's error relative to its
-    // own energy, so a quiet channel cannot be sacrificed to a loud one: inputs
-    // with a strong side signal (anticorrelated or one-sided) keep stereo.
-    // Equal scores keep stereo. After a mono frame the decoder reinitializes
-    // its side channel (silk_init_decoder) before the next stereo frame;
-    // mirror that state.
+    // Rank the stereo layouts libopus can use at this rate by the actual
+    // reconstruction. libopus predicts the side signal from the mid signal
+    // (stereo_LR_to_MS.c) and codes only the residual. Below its stereo
+    // threshold it codes a mono stream of the mid downmix (opus_encoder.c):
+    // all bits then go to the mid signal, which the decoder outputs on both
+    // channels. Sum each channel's error relative to its own energy, so a
+    // quiet channel cannot be sacrificed to a loud one: inputs with a strong
+    // side signal (anticorrelated or one-sided) keep stereo. Ties keep the
+    // unpredicted stereo layout. After a mono frame the decoder reinitializes
+    // its side channel and predictors before the next stereo frame; mirror
+    // that state.
     fn encode_stream_ranked(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
         let policy = self.stream;
-        let mut best = None;
+        let mut best: Option<([i128; 4], Self, Vec<u8>)> = None;
         let mut failure = None;
-        if policy == StreamPolicy::Ranked {
-            let mut stereo = self.clone();
-            stereo.stream = StreamPolicy::Stereo;
-            match stereo.encode_standalone_ranked(pcm) {
-                Ok(packet) => best = Some((stereo.left_right_errors(pcm), stereo, packet)),
-                Err(error) => failure = Some(error),
-            }
-        }
-        let downmix: Vec<f32> = pcm
+        let mut consider =
+            |candidate: Self, result: Result<Vec<u8>>, errors: &dyn Fn(&Self) -> [i128; 4]| {
+                match result {
+                    Ok(packet) => {
+                        let errors = errors(&candidate);
+                        if best.as_ref().is_none_or(|(previous, _, _)| {
+                            layout_score(errors) < layout_score(*previous)
+                        }) {
+                            best = Some((errors, candidate, packet));
+                        }
+                    }
+                    Err(error) => failure = Some(error),
+                }
+            };
+        let (mid, side): (Vec<i32>, Vec<i32>) = pcm
             .as_chunks::<2>()
             .0
             .iter()
             .map(|frame| {
                 let left = (f64::from(frame[0]) * 32768.0).round() as i32;
                 let right = (f64::from(frame[1]) * 32768.0).round() as i32;
-                // Exact in f32: the mono input re-rounds to this integer.
-                left.midpoint(right) as f32 / 32768.0
+                (left.midpoint(right), (left - right) / 2)
             })
-            .collect();
-        let mut mono = self.clone();
-        mono.config.channels = crate::Channels::Mono;
-        match mono.encode_standalone_ranked(&downmix) {
-            Ok(packet) => {
-                mono.config.channels = crate::Channels::Stereo;
-                mono.history[1] = [0; 16];
-                mono.gain[1] = 65536;
-                mono.previous_index[1] = 10;
-                mono.pcm_history[1].clear();
-                mono.pcm_history[1].resize(self.config.frame_size, 0);
-                let errors = mono.left_right_errors(pcm);
-                if best
-                    .as_ref()
-                    .is_none_or(|(previous, _, _)| layout_score(errors) < layout_score(*previous))
-                {
-                    best = Some((errors, mono, packet));
-                }
+            .unzip();
+        if policy != StreamPolicy::Mono {
+            let energies = [0, 1].map(|channel| {
+                pcm.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|frame| {
+                        let x = (f64::from(frame[channel]) * 32768.0).round() as i128;
+                        x * x
+                    })
+                    .sum::<i128>()
+            });
+            let weights = self.stereo.analyze(&mid, &side, energies);
+            for weights in [None, weights]
+                .into_iter()
+                .take(1 + usize::from(weights.is_some()))
+            {
+                let mut stereo = self.clone();
+                stereo.layout = LayoutRanking::Candidate;
+                stereo.stereo_weights = weights;
+                let result = stereo.encode_standalone_ranked(pcm);
+                consider(stereo, result, &|candidate: &Self| {
+                    candidate.left_right_errors(pcm)
+                });
             }
-            Err(error) => failure = Some(error),
+        }
+        if policy == StreamPolicy::Mono || (policy == StreamPolicy::Ranked && self.rate_mono) {
+            // Exact in f32: the mono input re-rounds to these integers.
+            let downmix: Vec<f32> = mid.iter().map(|&x| x as f32 / 32768.0).collect();
+            let mut mono = self.clone();
+            mono.config.channels = crate::Channels::Mono;
+            let result = mono.encode_standalone_ranked(&downmix);
+            mono.config.channels = crate::Channels::Stereo;
+            mono.history[1] = [0; 16];
+            mono.gain[1] = 65536;
+            mono.previous_index[1] = 10;
+            mono.pcm_history[1].clear();
+            mono.pcm_history[1].resize(self.config.frame_size, 0);
+            mono.stereo.predictors = [[0; 2]; 2];
+            consider(mono, result, &|candidate: &Self| {
+                candidate.left_right_errors(pcm)
+            });
         }
         let (_, mut candidate, packet) =
             best.ok_or_else(|| failure.expect("a stream layout was attempted"))?;
         candidate.stream = policy;
+        candidate.layout = LayoutRanking::Ranked;
+        candidate.stereo_weights = None;
+        candidate.stereo.push_input(&mid, &side);
         *self = candidate;
         Ok(packet)
     }
@@ -1499,6 +1569,16 @@ impl SilkEncoder {
                 inputs[1].push((left - right) / 2);
             }
         }
+        // Standalone stereo with side prediction codes the side residual.
+        let stereo_weights = self
+            .stereo_weights
+            .filter(|_| shared.is_none() && channels == 2);
+        if let Some(weights) = &stereo_weights {
+            inputs[1] = self
+                .stereo
+                .residual(&inputs[0], &inputs[1], weights, rate / 1000);
+        }
+        let channel_weights = stereo_weights.map_or([1, 1], |weights| weights.weights);
         #[cfg(test)]
         let model_started = std::time::Instant::now();
         let mut models: Vec<_> = inputs
@@ -1907,7 +1987,11 @@ impl SilkEncoder {
                     quantized
                 })
                 .collect();
-            let distortion: i128 = channel_distortions[..channels].iter().sum();
+            let distortion: i128 = channel_distortions[..channels]
+                .iter()
+                .zip(channel_weights)
+                .map(|(&distortion, weight)| distortion * weight)
+                .sum();
             // First-fit affects later gain proposals and resets for each offset.
             // Preserve all entropy work until it is known, then an equal/worse
             // reconstruction cannot replace the strict-distortion winner.
@@ -1930,7 +2014,13 @@ impl SilkEncoder {
                 entropy_trials += 1;
             }
             let encode = |encoder: &mut RangeEncoder| -> Result<()> {
-                encode_header(encoder, channels)?;
+                encode_header_predicted(
+                    encoder,
+                    channels,
+                    stereo_weights
+                        .as_ref()
+                        .map_or(&stereo::ZERO_INDICES, |weights| &weights.indices),
+                )?;
                 for c in 0..channels {
                     encode_parameters(
                         encoder,
@@ -2071,6 +2161,9 @@ impl SilkEncoder {
                 {
                     self.transmitted_voiced +=
                         pitches.iter().filter(|pitch| pitch.is_some()).count();
+                }
+                if channels == 2 {
+                    self.commit_stereo_predictors();
                 }
                 for c in 0..channels {
                     self.history[c] = quantized[c].1;
@@ -2561,6 +2654,14 @@ struct FrameParameters<'a> {
 }
 
 fn encode_header(encoder: &mut RangeEncoder, channels: usize) -> Result<()> {
+    encode_header_predicted(encoder, channels, &stereo::ZERO_INDICES)
+}
+
+fn encode_header_predicted(
+    encoder: &mut RangeEncoder,
+    channels: usize,
+    indices: &[[usize; 3]; 2],
+) -> Result<()> {
     for _ in 0..channels {
         encoder.ec_enc_bit_logp(true, 1).map_err(entropy)?;
         encoder.ec_enc_bit_logp(false, 1).map_err(entropy)?;
@@ -2569,17 +2670,19 @@ fn encode_header(encoder: &mut RangeEncoder, channels: usize) -> Result<()> {
         use silk::constants::{
             STEREO_WEIGHT_PDF_STAGE1, STEREO_WEIGHT_PDF_STAGE2, STEREO_WEIGHT_PDF_STAGE3,
         };
-        // Exact zero stereo predictors: both coarse indices select
-        // the -820..820 interval and its central interpolation.
+        // silk_stereo_encode_pred: the joint coarse index, then each
+        // predictor's fine indices. Zero predictors select both -820..820
+        // intervals and their central interpolation.
+        let [joint, first, first_step, second, second_step] = stereo::symbols(indices);
         encoder
-            .ec_enc_icdf(12, STEREO_WEIGHT_PDF_STAGE1, 8)
+            .ec_enc_icdf(joint, STEREO_WEIGHT_PDF_STAGE1, 8)
             .map_err(entropy)?;
-        for _ in 0..2 {
+        for (index, step) in [(first, first_step), (second, second_step)] {
             encoder
-                .ec_enc_icdf(1, STEREO_WEIGHT_PDF_STAGE2, 8)
+                .ec_enc_icdf(index, STEREO_WEIGHT_PDF_STAGE2, 8)
                 .map_err(entropy)?;
             encoder
-                .ec_enc_icdf(2, STEREO_WEIGHT_PDF_STAGE3, 8)
+                .ec_enc_icdf(step, STEREO_WEIGHT_PDF_STAGE3, 8)
                 .map_err(entropy)?;
         }
     }
@@ -2893,6 +2996,55 @@ fn stereo_stream_layout_follows_libopus_rate_and_reconstruction() {
         }
         assert_eq!(mono > 0, expect_mono, "kind={kind} mono packets={mono}");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn stereo_prediction_matches_decoder_reconstruction() {
+    // A loud left and a 40 dB quieter right tone: the side signal is almost
+    // the mid signal, so libopus-style prediction codes a tiny residual.
+    let config = EncoderConfig {
+        sample_rate: SampleRate::Hz16000,
+        channels: crate::Channels::Stereo,
+        frame_size: 320,
+        bitrate: 24_000,
+    };
+    let mut encoder = SilkEncoder::new(config).unwrap();
+    let mut decoder = crate::Decoder::new(config.sample_rate, config.channels).unwrap();
+    let (mut model, mut output_pcm) = (Vec::new(), Vec::new());
+    let mut predicted = 0;
+    for frame in 0..6 {
+        let pcm: Vec<f32> = (0..640)
+            .map(|n| {
+                let i = frame * 320 + n / 2;
+                let tone = (std::f32::consts::TAU * 143.0 * i as f32 / 16000.0).sin();
+                tone * if n % 2 == 0 { 0.2 } else { 0.002 }
+            })
+            .collect();
+        let packet = encoder.encode(&pcm).unwrap();
+        predicted += usize::from(encoder.stereo.predictors[1] != [0; 2]);
+        let [mid, residual] =
+            [0, 1].map(|c| &encoder.pcm_history[c][encoder.pcm_history[c].len() - 320..]);
+        let side = encoder.stereo.reconstruct_side(mid, residual, 16);
+        for t in 0..320 {
+            model.extend([i32::from(mid[t]) + side[t], i32::from(mid[t]) - side[t]]);
+        }
+        let mut output = vec![0; 640];
+        decoder.decode(Some(&packet), &mut output, false).unwrap();
+        output_pcm.extend(output.into_iter().map(i32::from));
+    }
+    assert!(predicted >= 5, "predicted frames={predicted}");
+    // The encoder's model of the decoder is exact up to the decoder delay,
+    // except where the last sample of a frame awaits the next frame's mid.
+    let mismatch = (0..64)
+        .map(|delay| {
+            (0..model.len() - 2 * delay)
+                .filter(|&n| (model[n] - output_pcm[n + 2 * delay]).abs() > 1)
+                .count()
+        })
+        .min()
+        .unwrap();
+    assert!(mismatch <= 2 * 6, "mismatched samples={mismatch}");
 }
 
 #[cfg(test)]
