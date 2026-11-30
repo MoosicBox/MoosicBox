@@ -899,14 +899,12 @@ impl Encoder {
     /// Encode one validated frame (or packet of frames), without rollback.
     fn encode_prepared(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
         #[cfg(feature = "hybrid")]
-        // At the native CELT clock, analyse the same signed PCM grid as practical synthesis.
-        // Lower-rate inputs retain their precision through interpolation.
+        // CELT packets analyse the same signed 16-bit PCM grid as practical
+        // synthesis and as libopus, whose input is 16-bit: sub-LSB detail is
+        // not coded, so near-silent frames reproduce their rounded samples.
         let cleaned;
         #[cfg(feature = "hybrid")]
-        let pcm = if self.practical.is_some()
-            && self.control().mode == EncoderMode::Celt
-            && self.config.sample_rate == SampleRate::Hz48000
-        {
+        let pcm = if self.practical.is_some() && self.control().mode == EncoderMode::Celt {
             cleaned = pcm
                 .iter()
                 .map(|&v| (v * 32768.0).round().clamp(-32768.0, 32767.0) / 32768.0)
