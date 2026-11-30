@@ -122,6 +122,7 @@ impl From<PlayerError> for actix_web::Error {
                 ErrorBadRequest(format!("Unsupported format: {format:?}"))
             }
             PlayerError::PlaybackError(err) => ErrorInternalServerError(err),
+            PlayerError::Playback(message) => ErrorInternalServerError(message),
             PlayerError::Send(err) => ErrorInternalServerError(err),
             PlayerError::IO(err) => ErrorInternalServerError(err),
             PlayerError::InvalidSession { .. }

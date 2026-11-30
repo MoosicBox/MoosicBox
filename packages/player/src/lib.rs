@@ -126,6 +126,7 @@ pub mod api;
 /// for audio playback. It handles audio output, volume control, seeking, and playback
 /// state management for local audio files and streams.
 pub mod local;
+pub mod session;
 
 /// Audio signal processing chain for encoding and decoding.
 pub mod signal_chain;
@@ -198,6 +199,9 @@ pub enum PlayerError {
     PlaybackAlreadyPlaying(u64),
     #[error("Invalid Playback Type")]
     InvalidPlaybackType,
+    /// Playback on the audio pipeline failed
+    #[error("Playback failed: {0}")]
+    Playback(String),
     #[error("Invalid state")]
     InvalidState,
     #[error("Invalid source")]

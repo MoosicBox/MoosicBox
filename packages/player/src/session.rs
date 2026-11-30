@@ -1,0 +1,364 @@
+//! Playback sessions on the audio pipeline (spec/audio-pipeline Phase 9, architecture
+//! §12.2).
+//!
+//! A [`PlaybackSession`] is one long-lived pipeline per output: a
+//! [`Sequencer`] playing a queue of tracks, the converters the device needs, and the
+//! device sink with its clock. Playing, skipping, seeking, pausing, and volume are calls on
+//! it, heard at once: nothing is torn down, nothing is rebuilt, and the device is never
+//! reopened between tracks (K16). Tracks follow each other gaplessly (K17), and the
+//! device's clock reports exactly what is audible through `TrackStarted`, `Progress`, and
+//! `TrackEnded` events.
+//!
+//! [`track_opener`] turns a [`Track`] into a track pipeline the sequencer can open at any
+//! position: the local file, an in-process transcode for a playback quality other than the
+//! source's (D12, without the legacy byte re-muxing, K18), or the server's stream, where a
+//! position is a server time seek.
+
+use std::{sync::Arc, time::Duration};
+
+use moosicbox_audio_decoder::{
+    DecodeOptions,
+    pipeline::{SymphoniaDecoder, SymphoniaDemuxer},
+};
+use moosicbox_audio_pipeline::{
+    ErrorKind, EventStream, PipelineBuilder, PipelineError, PipelineHandle, PipelineOptions,
+    SinkClock,
+    models::{ChannelLayout, Codec, OutputFormat, SampleFormat, StreamSpec},
+    nodes::{SequencedTrack, Sequencer, SequencerHandle, StartAt, TrackFeed, TrackOpener},
+};
+use moosicbox_music_api::models::TrackAudioQuality;
+use moosicbox_music_models::{AudioFormat, PlaybackQuality, Track};
+use symphonia::core::formats::probe::Hint;
+
+use crate::PlayerSource;
+
+/// Makes the sink a session plays to (a device, or a simulated one in tests).
+pub type SinkFactory =
+    Arc<dyn Fn() -> Result<Box<dyn moosicbox_audio_pipeline::Sink>, PipelineError> + Send + Sync>;
+
+/// Decoded audio buffered per track (the playing one and the one opened ahead).
+const FEED_FRAMES: u64 = 2 * 48_000;
+
+/// One output's long-lived playback pipeline; see the module docs.
+pub struct PlaybackSession {
+    handle: PipelineHandle,
+    sequencer: SequencerHandle,
+    clock: SinkClock,
+}
+
+impl std::fmt::Debug for PlaybackSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlaybackSession")
+            .field("handle", &self.handle)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PlaybackSession {
+    /// Starts a session playing to a sink from `sinks`, silent until [`Self::play`].
+    ///
+    /// # Errors
+    ///
+    /// * If the sink cannot be made, has no clock (it is not a device), or the pipeline
+    ///   cannot start
+    pub fn start(sinks: &SinkFactory) -> Result<Self, PipelineError> {
+        let sink = sinks()?;
+        let clock = sink.clock().ok_or_else(|| {
+            PipelineError::new(
+                ErrorKind::Unsupported,
+                "a playback session needs a device sink",
+            )
+        })?;
+        let (sequencer, control) = Sequencer::new(StreamSpec::new(
+            48_000,
+            ChannelLayout::Stereo,
+            SampleFormat::F32,
+        ));
+        let handle = PipelineBuilder::new(sequencer)
+            .with_options(PipelineOptions {
+                linger: true,
+                ..PipelineOptions::default()
+            })
+            .start_boxed(sink)?;
+        Ok(Self {
+            handle,
+            sequencer: control,
+            clock,
+        })
+    }
+
+    /// Plays `tracks` (the first from `start`), replacing whatever was playing: the device
+    /// drops what it holds and the new audio follows within about a block.
+    ///
+    /// # Errors
+    ///
+    /// * If the first track cannot be opened, or the session stopped
+    pub async fn play(
+        &self,
+        tracks: Vec<SequencedTrack>,
+        start: Duration,
+    ) -> Result<(), PipelineError> {
+        self.sequencer.replace(tracks);
+        self.handle.seek(start).await?;
+        self.handle.resume();
+        Ok(())
+    }
+
+    /// Moves to `to` in the playing track.
+    ///
+    /// # Errors
+    ///
+    /// * If the track cannot be reopened there, or the session stopped
+    pub async fn seek(&self, to: Duration) -> Result<(), PipelineError> {
+        self.handle.seek(to).await.map(drop)
+    }
+
+    /// Pauses: the device fades out within a few milliseconds and holds its place.
+    pub fn pause(&self) {
+        self.handle.pause();
+    }
+
+    /// Resumes from the exact frame it paused at.
+    pub fn resume(&self) {
+        self.handle.resume();
+    }
+
+    /// Whether the session is paused.
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.clock.is_paused()
+    }
+
+    /// Sets the volume (1.0 = unchanged), heard within one device callback.
+    pub fn set_volume(&self, volume: f64) {
+        #[allow(clippy::cast_possible_truncation)]
+        self.clock.set_volume(volume as f32);
+    }
+
+    /// Stops playback: silence at once, nothing queued.
+    ///
+    /// # Errors
+    ///
+    /// * If the session stopped
+    pub async fn stop(&self) -> Result<(), PipelineError> {
+        self.sequencer.replace([]);
+        self.handle.seek(Duration::ZERO).await.map(drop)
+    }
+
+    /// Events from now on (`TrackStarted`, `Progress`, `TrackEnded`, failures).
+    #[must_use]
+    pub fn events(&self) -> EventStream {
+        self.handle.events()
+    }
+
+    /// The device's clock (what it played).
+    #[must_use]
+    pub const fn clock(&self) -> &SinkClock {
+        &self.clock
+    }
+
+    /// The session's pipeline.
+    #[must_use]
+    pub const fn handle(&self) -> &PipelineHandle {
+        &self.handle
+    }
+
+    /// Ends the session and its device.
+    pub async fn close(&self) {
+        self.handle.stop().await;
+    }
+}
+
+/// Where a track's audio comes from.
+#[derive(Debug, Clone)]
+pub enum TrackLocation {
+    /// A local file.
+    File(String),
+    /// A server stream (`seek` appended for positions) with its request headers.
+    Stream {
+        /// The track URL.
+        url: String,
+        /// Request headers (profile, authentication).
+        headers: Vec<(String, String)>,
+    },
+}
+
+/// The pipeline output format for a playback quality other than the source's.
+fn quality_format(format: AudioFormat) -> Option<OutputFormat> {
+    #[allow(unreachable_patterns)]
+    match format {
+        #[cfg(feature = "format-aac")]
+        AudioFormat::Aac => Some(OutputFormat::new(Codec::Aac)),
+        #[cfg(feature = "format-flac")]
+        AudioFormat::Flac => Some(OutputFormat::new(Codec::Flac)),
+        #[cfg(feature = "format-mp3")]
+        AudioFormat::Mp3 => Some(OutputFormat::new(Codec::Mp3)),
+        #[cfg(feature = "format-opus")]
+        AudioFormat::Opus => Some(OutputFormat::new(Codec::Opus)),
+        _ => None,
+    }
+}
+
+/// The extension a demuxer should expect for `format`.
+const fn extension(format: AudioFormat) -> Option<&'static str> {
+    #[allow(unreachable_patterns)]
+    match format {
+        #[cfg(feature = "format-aac")]
+        AudioFormat::Aac => Some("aac"),
+        #[cfg(feature = "format-flac")]
+        AudioFormat::Flac => Some("flac"),
+        #[cfg(feature = "format-mp3")]
+        AudioFormat::Mp3 => Some("mp3"),
+        #[cfg(feature = "format-opus")]
+        AudioFormat::Opus => Some("ogg"),
+        _ => None,
+    }
+}
+
+fn hint_for(extension: Option<&str>) -> Hint {
+    let mut hint = Hint::new();
+    if let Some(extension) = extension {
+        hint.with_extension(extension);
+    }
+    hint
+}
+
+/// Opens `location` from `start` as a track pipeline: decoded at `quality` (the source's
+/// own when its format is `Source` or matches).
+///
+/// # Errors
+///
+/// * If the file cannot be opened, the stream cannot be started, or the quality's encoder
+///   is not in this build
+pub fn open_track(
+    location: &TrackLocation,
+    source_format: Option<AudioFormat>,
+    quality: PlaybackQuality,
+    decode: DecodeOptions,
+    start: Duration,
+) -> Result<TrackFeed, PipelineError> {
+    match location {
+        TrackLocation::File(path) => {
+            let mut builder =
+                PipelineBuilder::new(StartAt::new(SymphoniaDemuxer::open(path)?, start));
+            builder.push(SymphoniaDecoder::new(decode));
+            let transcode = quality.format != AudioFormat::Source
+                && source_format.is_none_or(|format| format != quality.format);
+            if transcode {
+                // Hear the file at another quality: decode, encode, decode, in process.
+                let output = quality_format(quality.format).ok_or_else(|| {
+                    PipelineError::new(
+                        ErrorKind::Unsupported,
+                        format!("cannot play at {:?}", quality.format),
+                    )
+                })?;
+                builder.push_boxed(moosicbox_audio_encoder::pipeline::encoder(&output)?);
+                let hint = hint_for(extension(quality.format));
+                builder.reader(256 * 1024, move |reader| {
+                    SymphoniaDemuxer::from_reader(reader, hint)
+                });
+                builder.push(SymphoniaDecoder::new(decode));
+            }
+            TrackFeed::start(builder, FEED_FRAMES)
+        }
+        TrackLocation::Stream { url, headers } => {
+            use moosicbox_stream_utils::http_range_source::{HeaderHttpFetcher, HttpRangeSource};
+
+            // A position is a server time seek; the stream then starts there.
+            let url = if start.is_zero() {
+                url.clone()
+            } else {
+                format!("{url}&seek={:.3}", start.as_secs_f64())
+            };
+            let mut builder = PipelineBuilder::new_async(HttpRangeSource::with_fetcher(
+                url,
+                None,
+                HeaderHttpFetcher::new(headers.clone()),
+            ));
+            let format = if quality.format == AudioFormat::Source {
+                source_format
+            } else {
+                Some(quality.format)
+            };
+            let hint = hint_for(format.and_then(extension));
+            builder.reader(256 * 1024, move |reader| {
+                SymphoniaDemuxer::from_reader(reader, hint)
+            });
+            builder.push(SymphoniaDecoder::new(decode));
+            Ok(TrackFeed::start(builder, FEED_FRAMES)?.with_offset(start))
+        }
+    }
+}
+
+/// How the player reaches its tracks.
+#[derive(Debug, Clone)]
+pub struct TrackContext {
+    /// Local files or server streams.
+    pub playback_type: crate::PlaybackType,
+    /// The server, for streams.
+    pub player_source: PlayerSource,
+    /// The quality to play at.
+    pub quality: PlaybackQuality,
+    /// Decoder settings.
+    pub decode: DecodeOptions,
+    /// The async runtime remote tracks are fetched on.
+    pub runtime: switchy_async::runtime::Handle,
+}
+
+/// The sequencer entry for `track` (tagged `tag`, starting at `start`).
+#[must_use]
+pub fn sequenced(
+    track: &Track,
+    tag: moosicbox_audio_pipeline::models::TrackTag,
+    start: Duration,
+    context: &TrackContext,
+) -> SequencedTrack {
+    SequencedTrack {
+        tag,
+        start,
+        open: track_opener(track.clone(), context.clone()),
+    }
+}
+
+/// Opens `track` at any position (see [`open_track`]), resolving where it is from the
+/// playback type: the local file for local tracks played as files, otherwise the server
+/// stream.
+#[must_use]
+pub fn track_opener(track: Track, context: TrackContext) -> TrackOpener {
+    Arc::new(move |start| {
+        let local_file = matches!(
+            context.playback_type,
+            crate::PlaybackType::File | crate::PlaybackType::Default
+        ) && matches!(
+            track.track_source,
+            moosicbox_music_models::TrackApiSource::Local
+        ) && track.file.is_some();
+        let location = if local_file {
+            TrackLocation::File(track.file.clone().unwrap_or_default())
+        } else {
+            let (url, headers) = context
+                .runtime
+                .block_on(crate::get_track_url(
+                    &track.id,
+                    &track.api_source,
+                    &context.player_source,
+                    context.quality,
+                    TrackAudioQuality::Low,
+                    false,
+                ))
+                .map_err(|error| PipelineError::new(ErrorKind::Io, error.to_string()))?;
+            TrackLocation::Stream {
+                url,
+                headers: headers.unwrap_or_default().into_iter().collect(),
+            }
+        };
+        let _runtime = context.runtime.enter();
+        open_track(
+            &location,
+            track.format,
+            context.quality,
+            context.decode,
+            start,
+        )
+    })
+}
