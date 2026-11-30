@@ -695,5 +695,13 @@ class SelectionTests(unittest.TestCase):
                 )
 
 
+class DebugProfileTests(unittest.TestCase):
+    def test_debug_profile_is_optimized_but_keeps_its_checks(self):
+        self.assertEqual(ci.DEBUG_PROFILE_ENV["CARGO_PROFILE_DEV_DEBUG_ASSERTIONS"], "true")
+        self.assertEqual(ci.DEBUG_PROFILE_ENV["CARGO_PROFILE_DEV_OVERFLOW_CHECKS"], "true")
+        self.assertEqual(ci.DEBUG_PROFILE_ENV["CARGO_PROFILE_DEV_OPT_LEVEL"], "2")
+        self.assertFalse(any(key.startswith("CARGO_PROFILE_RELEASE") for key in ci.DEBUG_PROFILE_ENV))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -47,6 +47,14 @@ EXTENDED_TEST = "encoder::silk::public::public_extended_floor_media_matrix"
 FLOOR_CASE_TIMEOUT = 600
 HEAVY_FLOOR_CASE_TIMEOUT = 1800
 NATIVE_DEBUG_TEST_TIMEOUT = 3600
+# Hosted 2-core debug jobs: unoptimized encoder unit tests alone grew past an
+# hour. Optimize the dev profile but keep the checks the debug profile exists
+# for: debug assertions and overflow checks stay explicitly enabled.
+DEBUG_PROFILE_ENV = {
+    "CARGO_PROFILE_DEV_OPT_LEVEL": "2",
+    "CARGO_PROFILE_DEV_DEBUG_ASSERTIONS": "true",
+    "CARGO_PROFILE_DEV_OVERFLOW_CHECKS": "true",
+}
 QUALITY_SHARDS = ("core",) + LIVE_SHARDS + PUBLIC_SHARDS + LAYOUT_SHARDS + HYBRID_SHARDS + FLOOR_SHARDS
 LAYOUT_TEST = "encoder::adaptive::tests::reference_practical_layout_quality"
 PUBLIC_MEDIA_TEST = "encoder::silk::public::public_practical_floor_media_matrix"
@@ -838,6 +846,8 @@ def run(args):
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     execution = Execution(output)
+    if args.profile == "debug":
+        execution.env.update(DEBUG_PROFILE_ENV)
     before = sources()
     write_json(output / "sources-before.json", before)
     compiler = execution.run(["rustc", "-vV"], timeout=30)
