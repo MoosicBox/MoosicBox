@@ -185,7 +185,7 @@ class AcceptanceTests(unittest.TestCase):
             command = dict(argv=["/original/moosicbox_opus_native_test_runner"], exit_code=0)
             commands = root / "commands.json"
             commands.write_text(json.dumps([command]))
-            inventory = json.loads((acceptance.ci.ROOT / "packages/opus_native/test_vectors/frozen/corpus/inventory.json").read_text())
+            inventory = json.loads((acceptance.ci.ROOT / "packages/opus_native/test_vectors/frozen/corpus/inventory.json").read_text(encoding="utf-8"))
             header = dict(type="run", schema=3, mode="strict", build_profile="release_no_debug_assertions",
                           comparison_contract="raw_exact_pcm_packet_identity_v2", features=dict(celt=True, silk=True, hybrid=True))
             cases = [dict(type="case", id=row["id"], status="pass", exercised=True) for row in inventory["cases"]]

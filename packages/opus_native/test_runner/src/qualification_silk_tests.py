@@ -285,7 +285,7 @@ class SilkTests(unittest.TestCase):
                         resume=True,
                     )
                 run.assert_not_called()
-            persisted = json.loads((output / "report.json").read_text())
+            persisted = json.loads((output / "report.json").read_text(encoding="utf-8"))
             self.assertEqual(persisted["verified_passes"], 2)
 
     def test_full_completion_requires_all_192_verified_logs(self):

@@ -318,7 +318,7 @@ def acceptance_inventory():
     ):
         for path in directory.rglob("*.rs"):
             discovered.update(
-                re.findall(r"#\[ignore[^\n]*\][\s\S]*?fn (\w+)", path.read_text())
+                re.findall(r"#\[ignore[^\n]*\][\s\S]*?fn (\w+)", path.read_text(encoding="utf-8"))
             )
     if classified != discovered:
         raise RuntimeError(
@@ -826,7 +826,7 @@ def strict_matrix(execution, native, reference):
         ],
         timeout=1800,
     )
-    quality = json.loads((execution.output / "quality.json").read_text())
+    quality = json.loads((execution.output / "quality.json").read_text(encoding="utf-8"))
     if quality.get("accepted") is not True or quality.get("failures") != 0:
         raise RuntimeError("strict quality/frozen-C/media qualification not accepted")
 

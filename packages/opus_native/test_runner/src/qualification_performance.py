@@ -270,7 +270,7 @@ def cpu_identity():
     # CPU model is an observation, not a portable hardware equivalence claim.
     path = Path("/proc/cpuinfo")
     if platform.system() == "Linux" and path.exists():
-        for line in path.read_text().splitlines():
+        for line in path.read_text(encoding="utf-8").splitlines():
             if line.startswith("model name"):
                 return line.split(":", 1)[1].strip()
     return platform.processor() or "unavailable"

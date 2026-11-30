@@ -145,10 +145,10 @@ class SelectionTests(unittest.TestCase):
                             ci.write_json(dest / "ci.json", row)
             with patch("builtins.print"):
                 ci.compare(argparse.Namespace(root=root))
-            summary = json.loads((root / "platform-acceptance.json").read_text())
+            summary = json.loads((root / "platform-acceptance.json").read_text(encoding="utf-8"))
             self.assertEqual(len(summary["executions"]), 764)
             public_report = root / "linux-x64-release-quality-public-0/ci.json"
-            public_original = public_report.read_text()
+            public_original = public_report.read_text(encoding="utf-8")
             forged_public = json.loads(public_original)
             forged_public["public_cases"] = forged_public["public_cases"][:-1]
             ci.write_json(public_report, forged_public)
@@ -156,7 +156,7 @@ class SelectionTests(unittest.TestCase):
                 ci.compare(argparse.Namespace(root=root))
             public_report.write_text(public_original)
             hybrid_report = root / "linux-x64-release-quality-hybrid-3/ci.json"
-            hybrid_original = hybrid_report.read_text()
+            hybrid_original = hybrid_report.read_text(encoding="utf-8")
             forged_hybrid = json.loads(hybrid_original)
             first = next(cell for cell in forged_hybrid["hybrid_cells"]
                          if not ci.hybrid_negative_control(cell))
@@ -170,7 +170,7 @@ class SelectionTests(unittest.TestCase):
                 ci.compare(argparse.Namespace(root=root))
             hybrid_report.write_text(hybrid_original)
             report = root / "windows-x64-release-quality-live-7/ci.json"
-            original = report.read_text()
+            original = report.read_text(encoding="utf-8")
             report.unlink()
             with self.assertRaisesRegex(RuntimeError, "missing real executions"):
                 ci.compare(argparse.Namespace(root=root))
@@ -623,7 +623,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_workflow_schedules_every_quality_shard_exactly_once(self):
         import re
-        text = (ci.ROOT / ".github/workflows/opus-native-qualification.yml").read_text()
+        text = (ci.ROOT / ".github/workflows/opus-native-qualification.yml").read_text(encoding="utf-8")
         shards = [s.strip() for line in re.findall(r"^\s+shard: \[(.*)\]$", text, re.M)
                   for s in line.split(",")]
         self.assertEqual(len(shards), len(set(shards)))
@@ -673,7 +673,7 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(env["retained"], "yes")
             import json
 
-            receipt = json.loads((root / "media-transform.json").read_text())
+            receipt = json.loads((root / "media-transform.json").read_text(encoding="utf-8"))
             self.assertEqual(
                 receipt["output_sha256"],
                 ci.digest(Path(env["MOOSICBOX_OPUS_HYBRID_REAL_PCM"])),

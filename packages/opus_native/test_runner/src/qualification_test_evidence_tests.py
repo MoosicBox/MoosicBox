@@ -19,7 +19,7 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 writer.run([sys.executable, "-c", "print('before exit');exit(7)"],
                            log, os.environ, 30, root)
-            self.assertEqual(log.read_text().strip(), "before exit")
+            self.assertEqual(log.read_text(encoding="utf-8").strip(), "before exit")
             status = json.loads(log.with_suffix(".command.json").read_bytes())
             self.assertEqual(status["exit_code"], 7)
             self.assertFalse(status["timed_out"])

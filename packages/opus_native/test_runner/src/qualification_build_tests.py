@@ -43,7 +43,7 @@ class BuildReceiptTests(unittest.TestCase):
             self.assertIn("--release", build.call_args.args[0])
             self.assertIn("--locked", build.call_args.args[0])
             self.assertIn("--offline", build.call_args.args[0])
-            self.assertEqual(json.loads(receipt_path.read_text()), receipt)
+            self.assertEqual(json.loads(receipt_path.read_text(encoding="utf-8")), receipt)
             with patch("qualification_build.subprocess.run") as build:
                 with self.assertRaises(FileExistsError):
                     capture("performance", target, receipt_path)

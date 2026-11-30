@@ -382,7 +382,7 @@ def verify_combined_scoreboard(root):
             or header.get("comparison_contract") != "raw_exact_pcm_packet_identity_v2"
             or any(header.get("features", {}).get(k) is not True for k in ("celt", "silk", "hybrid"))):
         raise ValueError("combined scoreboard configuration is not full strict release")
-    inventory = json.loads((ci.ROOT / "packages/opus_native/test_vectors/frozen/corpus/inventory.json").read_text())
+    inventory = json.loads((ci.ROOT / "packages/opus_native/test_vectors/frozen/corpus/inventory.json").read_text(encoding="utf-8"))
     expected = {row["id"] for row in inventory["cases"]}
     cases = records[1:-1]
     if (len(cases) != len(expected) or {row.get("id") for row in cases} != expected
@@ -474,7 +474,7 @@ def aggregate(bundle_path):
     verify_pipeline(root, bundle["pipeline"])
     verify_core_evidence(platform_root)
     ci.compare(SimpleNamespace(root=platform_root))
-    platform_report = json.loads((platform_root / "platform-acceptance.json").read_text())
+    platform_report = json.loads((platform_root / "platform-acceptance.json").read_text(encoding="utf-8"))
     if platform_report.get("accepted") is not True or platform_report.get("source_sha256") != ci.sources():
         raise ValueError("platform comparison did not accept")
     if matrix.native_source_identity() != source:

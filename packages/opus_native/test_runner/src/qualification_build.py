@@ -52,11 +52,11 @@ def capture(kind, target_directory, receipt_path, reference=None):
     # after an unrelated pre-existing image was built.
     before = native_source_identity()
     compiler = subprocess.check_output(
-        ["rustc", "-Vv"], cwd=root, env=environment, text=True
+        ["rustc", "-Vv"], cwd=root, env=environment, text=True, encoding="utf-8"
     )
     started = time.time_ns()
     result = subprocess.run(
-        command, cwd=root, env=environment, capture_output=True, text=True
+        command, cwd=root, env=environment, capture_output=True, text=True, encoding="utf-8"
     )
     finished = time.time_ns()
     sys.stderr.write(result.stderr)
