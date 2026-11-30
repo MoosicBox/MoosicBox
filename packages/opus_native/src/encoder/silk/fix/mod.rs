@@ -30,7 +30,7 @@ mod ltp;
 mod macros;
 mod nsq;
 mod pitch;
-mod resampler;
+pub mod resampler;
 mod shape;
 mod sigproc;
 mod stereo;
@@ -766,9 +766,10 @@ impl ChannelEncoder {
 }
 
 /// `silk_Encode` for one SILK packet of 10, 20, 40 or 60 ms (one, or two or
-/// three 20 ms frames with conditional coding) at the input rate: the copy
-/// resampler's delay, mid/side conversion, VAD, bit reservoir and the
-/// per-channel frame coding. No LBRR, DTX or prefill.
+/// three 20 ms frames with conditional coding) at the API rate: the input
+/// resampler (API to internal rate, with its delay), mid/side conversion,
+/// VAD, bit reservoir and the per-channel frame coding. No LBRR, DTX or
+/// prefill.
 #[derive(Clone, Debug)]
 pub(super) struct CoreEncoder {
     channels: Vec<ChannelEncoder>,
@@ -777,6 +778,8 @@ pub(super) struct CoreEncoder {
     stereo: stereo::StereoState,
     n_bits_exceeded: i32,
     payload_ms: usize,
+    /// API (input) and internal rates.
+    api_khz: usize,
     fs_khz: usize,
     complexity: usize,
     n_channels_internal: usize,
@@ -801,12 +804,13 @@ pub(super) struct PacketControl {
 }
 
 impl CoreEncoder {
-    /// Input at the internal rate `fs_khz` (8, 12 or 16).
+    /// Input at the API rate `api_khz` (8, 12, 16, 24 or 48), coded at the
+    /// internal rate `fs_khz` (8, 12 or 16, at most the API rate).
     #[must_use]
-    pub(super) fn new(fs_khz: usize, payload_ms: usize, complexity: usize) -> Self {
+    pub(super) fn new(api_khz: usize, fs_khz: usize, payload_ms: usize, complexity: usize) -> Self {
         let channel = ChannelEncoder::new(fs_khz, payload_ms, complexity);
         let length = channel.frame_length + 2;
-        let resampler = resampler::Resampler::new(fs_khz);
+        let resampler = resampler::Resampler::new(api_khz * 1000, fs_khz * 1000);
         Self {
             channels: vec![channel.clone(), channel],
             resamplers: [resampler.clone(), resampler],
@@ -815,6 +819,7 @@ impl CoreEncoder {
             n_bits_exceeded: 0,
             prev_input_zero: true,
             payload_ms,
+            api_khz,
             fs_khz,
             complexity,
             n_channels_internal: 1,
@@ -866,6 +871,7 @@ impl CoreEncoder {
     /// interleaved) into `enc`, which must be empty on entry.
     pub(super) fn encode(&mut self, pcm: &[i16], enc: &mut RangeEncoder, control: PacketControl) {
         let frame_length = self.channels[0].frame_length;
+        let api_frame_length = frame_length * self.api_khz / self.fs_khz;
         let n_frames = self.channels[0].n_frames_per_packet;
         let channels_internal = control.channels_internal;
         if channels_internal > self.n_channels_internal {
@@ -880,8 +886,8 @@ impl CoreEncoder {
 
         let mut vad = [[false; 3]; 2];
         for frame_index in 0..n_frames {
-            let input = &pcm[frame_index * frame_length * control.channels_api
-                ..(frame_index + 1) * frame_length * control.channels_api];
+            let input = &pcm[frame_index * api_frame_length * control.channels_api
+                ..(frame_index + 1) * api_frame_length * control.channels_api];
             // Native deviation (see `ChannelEncoder::silent`). The coded
             // frame lags the input by the shaping lookahead (plus resampler
             // and stereo delays, together less than a frame), so it is silent

@@ -1,6 +1,6 @@
 //! SILK encoder with integer LPC/pitch analysis and noise-shaped excitation.
 #[path = "silk/fix/mod.rs"]
-mod fix;
+pub(super) mod fix;
 #[path = "silk/gains.rs"]
 mod gains;
 #[path = "silk_prediction.rs"]
@@ -725,7 +725,7 @@ impl SilkEncoder {
         }
         let channels = super::channel_count(self.config.channels);
         self.core = Some(Box::new(CoreStream {
-            encoder: fix::CoreEncoder::new(rate / 1000, payload_ms, 10),
+            encoder: fix::CoreEncoder::new(rate / 1000, rate / 1000, payload_ms, 10),
             payload_ms,
             prev_channels: 0,
             to_mono: false,

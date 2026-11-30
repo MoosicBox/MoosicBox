@@ -1,0 +1,7 @@
+{
+  "revision": "34bba701ae97c913de719b1f7c10686f62cddb15",
+  "archive_sha256": "e16a17c058859594058747493bbfd93fe24ac8c0e6e482b937d1e6bb350ee36c",
+  "oracle_sha256": "0ce7fd973bb31f1f119720301e6eedddd4e474452d54002cdb9653f4eeb39dbc",
+  "pcm_sha256": "42229806f20b1987723e9b8c9b0eb43124105ae68bba1f8ffc6809b3a537c24d",
+  "layout": "silk_resampler_init(forEnc = 1): input [8000,12000,16000,24000,48000] x output [8000,12000,16000], persistent calls of 20,20,20,10,10,10 ms of full-scale LCG noise; LE i16"
+}
