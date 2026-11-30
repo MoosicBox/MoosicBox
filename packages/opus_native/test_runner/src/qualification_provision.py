@@ -10,7 +10,10 @@ from pathlib import Path
 import shutil
 import tempfile
 from urllib.parse import urlparse
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
+
+# The speech source host answers urllib's default User-Agent with HTTP 406.
+USER_AGENT = "moosicbox-opus-qualification"
 
 from qualification_inputs import verify_inputs
 import json
@@ -20,7 +23,8 @@ from qualification_inputs import MANIFEST
 def download(url, path, expected_bytes):
     if urlparse(url).scheme != "https":
         raise ValueError("fixture downloads require HTTPS")
-    with urlopen(url, timeout=30) as response:
+    request = Request(url, headers={"User-Agent": USER_AGENT})
+    with urlopen(request, timeout=30) as response:
         if urlparse(response.geturl()).scheme != "https":
             raise ValueError("fixture download redirected away from HTTPS")
         data = response.read(expected_bytes + 1)
