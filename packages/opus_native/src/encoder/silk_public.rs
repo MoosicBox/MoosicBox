@@ -615,6 +615,17 @@ fn core_and_reference_packets(
     config: EncoderConfig,
     input: &[f32],
 ) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let (packets, reference, _) = core_and_reference_stream(config, input);
+    (packets, reference)
+}
+
+/// Native packets, C packets and the native ranked-stereo flags.
+type CoreStreamComparison = (Vec<Vec<u8>>, Vec<Vec<u8>>, Option<Vec<bool>>);
+
+/// [`core_and_reference_packets`], with whether each native packet is the
+/// ranked full-width stereo stream (the stereo-ranking deviation); `None`
+/// when the configuration is not coded by the libopus core.
+fn core_and_reference_stream(config: EncoderConfig, input: &[f32]) -> CoreStreamComparison {
     let count = super::super::channel_count(config.channels);
     let rate = config.sample_rate as usize;
     let length = input.len() / count;
@@ -623,24 +634,49 @@ fn core_and_reference_packets(
     let mut padded = input.to_vec();
     padded.resize(frames * config.frame_size * count, 0.0);
     let mut encoder = super::super::Encoder::new_silk(config).unwrap();
-    let packets = padded
-        .chunks(config.frame_size * count)
-        .map(|chunk| encoder.encode(chunk).unwrap())
-        .collect();
-    (packets, reference)
+    let core = |encoder: &super::super::Encoder| {
+        encoder
+            .silk
+            .as_ref()
+            .and_then(|silk| silk.core.as_ref())
+            .map(|core| core.force_stereo)
+    };
+    let enabled = core(&encoder).is_some();
+    let mut ranked = Vec::new();
+    let mut packets = Vec::new();
+    for chunk in padded.chunks(config.frame_size * count) {
+        packets.push(encoder.encode(chunk).unwrap());
+        ranked.push(core(&encoder).unwrap_or(false));
+    }
+    (packets, reference, enabled.then_some(ranked))
 }
 
 #[test]
 #[ignore = "requires explicit pinned C oracle and reviewed media; same-rate SILK must match libopus packets"]
 fn public_silk_core_media_packets_match_c() {
     // Two seconds of reviewed speech and music, flush packets included, at
-    // 20/40/60 ms; a 60 ms rate that is not a whole number of 3-byte steps
-    // (21 kbit/s, also at 120 ms); 80/100/120 ms packets; stereo below libopus's mono-stream threshold; and rates
-    // near the lowest at which libopus keeps the full internal bandwidth.
+    // 10/20/40/60 ms; a 60 ms rate that is not a whole number of 3-byte steps
+    // (21 kbit/s, also at 120 ms); 80/100/120 ms packets; stereo below
+    // libopus's mono-stream threshold; and rates near the lowest at which
+    // libopus keeps the full internal bandwidth. (10 ms 12/16 kHz stereo
+    // below the threshold stays on the search encoder and is not listed.)
     // Below the stereo threshold the native ranking may code a full-width
     // stereo stream where libopus codes mono (an approved deviation): such
-    // a stream is compared up to its first ranked stereo packet, and speech,
-    // whose channels are equal, must never rank stereo.
+    // a stream is compared up to its first packet the encoder reports as
+    // ranked stereo, and exactly the streams in `EXPECTED_RANKED` may rank.
+    const EXPECTED_RANKED: [&str; 11] = [
+        "music/8000/2/10/16000",
+        "music/8000/2/10/18000",
+        "music/8000/2/20/16000",
+        "music/8000/2/40/16000",
+        "music/8000/2/60/16000",
+        "music/12000/2/20/16000",
+        "music/12000/2/40/16000",
+        "music/12000/2/60/16000",
+        "music/16000/2/20/16000",
+        "music/16000/2/40/16000",
+        "music/16000/2/60/16000",
+    ];
     let directory = std::env::var("MOOSICBOX_OPUS_QUALIFICATION_MEDIA").unwrap();
     let mut failures = Vec::new();
     let mut compared = 0;
@@ -661,7 +697,13 @@ fn public_silk_core_media_packets_match_c() {
                     .iter()
                     .map(|&x| f32::from(x) / 32768.0)
                     .collect();
-                let mut cases: Vec<(usize, u32)> = Vec::new();
+                let mut cases: Vec<(usize, u32)> = match (count, rate) {
+                    (1, 8000) => vec![(10, 11_000), (10, 16_000), (10, 32_000)],
+                    (1, 12000) => vec![(10, 14_000), (10, 16_000), (10, 32_000)],
+                    (1, _) => vec![(10, 20_000), (10, 32_000)],
+                    (_, 8000) => vec![(10, 16_000), (10, 18_000), (10, 48_000)],
+                    (_, _) => vec![(10, 48_000)],
+                };
                 for milliseconds in [20, 40, 60] {
                     let bitrates: &[u32] = match (count, rate) {
                         (1, 8000) => &[7_000, 16_000, 32_000],
@@ -688,7 +730,12 @@ fn public_silk_core_media_packets_match_c() {
                         bitrate,
                     };
                     let case = format!("{kind}/{rate}/{count}/{milliseconds}/{bitrate}");
-                    let (packets, reference) = core_and_reference_packets(config, &input);
+                    let (packets, reference, ranked_packets) =
+                        core_and_reference_stream(config, &input);
+                    let Some(ranked_packets) = ranked_packets else {
+                        failures.push(format!("{case}: not coded by the libopus core"));
+                        continue;
+                    };
                     compared += 1;
                     if packets.len() != reference.len() {
                         failures.push(format!(
@@ -702,12 +749,8 @@ fn public_silk_core_media_packets_match_c() {
                         if packet == expected {
                             continue;
                         }
-                        if count == 2
-                            && kind != "speech"
-                            && packet[0] & 4 != 0
-                            && expected[0] & 4 == 0
-                        {
-                            ranked.push(format!("{case} from packet {index}"));
+                        if ranked_packets[index] && packet[0] & 4 != 0 && expected[0] & 4 == 0 {
+                            ranked.push(case.clone());
                         } else {
                             failures.push(format!("{case} packet {index}"));
                         }
@@ -722,6 +765,7 @@ fn public_silk_core_media_packets_match_c() {
         failures.is_empty(),
         "packets differing from pinned C: {failures:?}"
     );
+    assert_eq!(ranked, EXPECTED_RANKED, "streams taking the stereo ranking");
 }
 
 #[test]

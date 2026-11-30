@@ -752,7 +752,11 @@ impl SilkEncoder {
     /// mono stream, a full-width stereo stream is coded too and kept where
     /// the downmix misses 3 dB on a channel and stereo is no worse on either
     /// (input whose channels differ, such as offset speech, otherwise loses
-    /// both channels to the downmix).
+    /// both channels to the downmix). The stream later returns to mono
+    /// through libopus's stereo-to-mono transition, but where libopus's
+    /// multi-frame path (80/100/120 ms) would then pin the stream to mono for
+    /// good (`force_channels = 1`, `opus_encoder.c`), native keeps applying
+    /// its rate rule and ranking.
     fn encode_core(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
         let channels = super::channel_count(self.config.channels);
         #[allow(clippy::cast_possible_truncation)]
@@ -762,7 +766,9 @@ impl SilkEncoder {
             .collect();
         let core = self.core.as_mut().expect("core enabled");
         if let Some((stream, force_stereo)) = core.packet_stream {
-            // Later frames of a long packet keep its first frame's layout.
+            // Later frames of a long packet keep its first frame's layout
+            // and its stereo-to-mono transition state.
+            let to_mono = core.to_mono;
             let packet = Self::encode_core_stream(
                 &self.config,
                 core,
@@ -772,6 +778,7 @@ impl SilkEncoder {
                 force_stereo,
                 true,
             )?;
+            core.to_mono = to_mono;
             Self::advance_core_reference(core, &samples, &packet)?;
             return Ok(packet);
         }
@@ -822,6 +829,11 @@ impl SilkEncoder {
     /// for packets libopus would not code as stereo). A mono frame that still
     /// overflows is replaced by libopus's PLC frame (see
     /// [`Self::encode_core_stream`]).
+    ///
+    /// A stereo-to-mono transition (`to_mono`) in an 80/100/120 ms packet is
+    /// coded as libopus's `encode_multiframe_packet` codes it: every frame
+    /// keeps both channels at full width (`silk_mode.toMono` cleared per
+    /// frame) and the next packet is mono at once.
     fn encode_core_libopus(
         config: &EncoderConfig,
         core: &mut CoreStream,
@@ -833,12 +845,16 @@ impl SilkEncoder {
             return Self::encode_core_stream(config, core, samples, 1, to_mono, false, true);
         }
         let backup = core.clone();
-        match Self::encode_core_stream(config, core, samples, stream, to_mono, false, false) {
+        let coded_to_mono = to_mono && core.budget.is_none();
+        match Self::encode_core_stream(config, core, samples, stream, coded_to_mono, false, false) {
             Err(_) => {
                 *core = backup;
                 Self::encode_core_stream(config, core, samples, 1, false, false, true)
             }
-            result => result,
+            result => {
+                core.to_mono |= to_mono;
+                result
+            }
         }
     }
 

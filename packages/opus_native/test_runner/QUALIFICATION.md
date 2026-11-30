@@ -312,7 +312,13 @@ deviations:
   stream, a full-width stereo stream is coded too and kept when the downmix misses
   3 dB on a channel and stereo is no worse on either channel. A stereo stream that
   does not fit falls back to mono; a mono frame that still overflows becomes
-  libopus's concealment frame.
+  libopus's concealment frame. The encoder reports which packets took the ranked
+  stereo stream; `public_silk_core_media_packets_match_c` requires exactly the eleven
+  expected music streams to rank. After a ranked stereo packet the stream returns
+  to mono through libopus's transition (a zero-width stereo frame, or in an
+  80/100/120 ms packet full-width frames as `encode_multiframe_packet` codes them),
+  but libopus's multi-frame path then pins its stream to mono for good
+  (`force_channels = 1`), while native keeps applying its rate rule and ranking.
 * **Search path kept.** Packets too small for libopus's frames at the full internal
   bandwidth (libopus narrows the bandwidth there), 10 ms 12/16 kHz stereo below
   libopus's stereo threshold, and 24/48 kHz input (which libopus codes as hybrid)
