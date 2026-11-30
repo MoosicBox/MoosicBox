@@ -46,6 +46,7 @@ EXTENDED_TEST = "encoder::silk::public::public_extended_floor_media_matrix"
 # runners. That class gets a longer bound and at most one member per shard.
 FLOOR_CASE_TIMEOUT = 600
 HEAVY_FLOOR_CASE_TIMEOUT = 1800
+NATIVE_DEBUG_TEST_TIMEOUT = 3600
 QUALITY_SHARDS = ("core",) + LIVE_SHARDS + PUBLIC_SHARDS + LAYOUT_SHARDS + HYBRID_SHARDS + FLOOR_SHARDS
 LAYOUT_TEST = "encoder::adaptive::tests::reference_practical_layout_quality"
 PUBLIC_MEDIA_TEST = "encoder::silk::public::public_practical_floor_media_matrix"
@@ -205,7 +206,10 @@ def native_tests(execution, profile, package="moosicbox_opus_native"):
         args.remove("--lib")
     if profile == "release":
         args.append("--release")
-    return execution.run(args, timeout=1800)
+    # Unoptimized encoder unit tests alone took 1,175 s of the last passing
+    # 2-core hosted debug run and ~1,527 s since; 1,800 s no longer fits the
+    # whole --lib --tests command. Release keeps the tighter bound.
+    return execution.run(args, timeout=1800 if profile == "release" else NATIVE_DEBUG_TEST_TIMEOUT)
 
 
 # Explicit acceptance inventory. These invoke public APIs or pinned-reference

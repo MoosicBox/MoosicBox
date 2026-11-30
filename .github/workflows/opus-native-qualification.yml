@@ -41,7 +41,7 @@ jobs:
     native:
         name: Offline native ${{ matrix.platform.id }} ${{ matrix.profile }}
         runs-on: ${{ matrix.platform.runner }}
-        timeout-minutes: 60
+        timeout-minutes: 120
         strategy:
             fail-fast: false
             matrix:
