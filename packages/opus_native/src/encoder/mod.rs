@@ -89,6 +89,9 @@ pub struct Encoder {
     silk_input: Option<resample::SilkInput>,
     #[cfg(feature = "silk")]
     silk_input_delay: usize,
+    /// Input held back so standalone SILK has libopus's encoder delay.
+    #[cfg(feature = "silk")]
+    silk_delay_line: Vec<f32>,
     #[cfg(feature = "hybrid")]
     hybrid: Option<hybrid::LowBand>,
     #[cfg(feature = "hybrid")]
@@ -274,6 +277,8 @@ impl Encoder {
             silk_input: None,
             #[cfg(feature = "silk")]
             silk_input_delay: 0,
+            #[cfg(feature = "silk")]
+            silk_delay_line: Vec::new(),
             #[cfg(feature = "hybrid")]
             hybrid: None,
             #[cfg(feature = "hybrid")]
@@ -448,7 +453,28 @@ impl Encoder {
             encoder.silk_input_delay = input.lookahead() + peak;
             encoder.silk_input = Some(input);
         }
+        // libopus delays its input by its lookahead (Fs/400 + Fs/250 for the
+        // audio application) before SILK; native SILK alone delays less.
+        // Hold back the difference so packets and their alignment match.
+        let libopus = config.sample_rate as usize / 400 + config.sample_rate as usize / 250;
+        let native = encoder.silk_native_delay();
+        encoder.silk_delay_line =
+            vec![0.0; libopus.saturating_sub(native) * channel_count(config.channels)];
         Ok(encoder)
+    }
+
+    /// Delay of the standalone SILK path itself: input conversion plus the
+    /// decoder's SILK output delay.
+    #[cfg(feature = "silk")]
+    const fn silk_native_delay(&self) -> usize {
+        if self.silk_input.is_some() {
+            return self.silk_input_delay;
+        }
+        match self.config.sample_rate {
+            SampleRate::Hz8000 => 5,
+            SampleRate::Hz12000 => 10,
+            _ => 13,
+        }
     }
 
     /// Construct a fullband hybrid encoder with shared SILK/CELT entropy state.
@@ -961,16 +987,9 @@ impl Encoder {
             return hybrid::DELAY / factor + if factor > 1 { 12 } else { 0 };
         }
         #[cfg(feature = "silk")]
-        if self.silk_input.is_some() {
-            return self.silk_input_delay;
-        }
-        #[cfg(feature = "silk")]
         if self.silk.is_some() {
-            return match self.config.sample_rate {
-                SampleRate::Hz8000 => 5,
-                SampleRate::Hz12000 => 10,
-                _ => 13,
-            };
+            return self.silk_native_delay()
+                + self.silk_delay_line.len() / channel_count(self.config.channels);
         }
         let factor = rate_factor(self.config.sample_rate);
         120 / factor + if factor > 1 { 12 } else { 0 }
@@ -1752,6 +1771,20 @@ impl Encoder {
         if self.adaptive.is_some() {
             return self.encode_adaptive_frame(pcm);
         }
+        #[cfg(feature = "silk")]
+        let delayed;
+        #[cfg(feature = "silk")]
+        let pcm = if self.silk_delay_line.is_empty() {
+            pcm
+        } else {
+            // Shift the input through libopus's encoder delay.
+            self.silk_delay_line.extend_from_slice(pcm);
+            delayed = self
+                .silk_delay_line
+                .drain(..pcm.len())
+                .collect::<Vec<f32>>();
+            delayed.as_slice()
+        };
         #[cfg(feature = "silk")]
         if let Some(input) = &mut self.silk_input {
             let converted = input.process(pcm)?;
