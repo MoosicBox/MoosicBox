@@ -16,6 +16,16 @@ pub(super) struct CoverageGroup {
 }
 
 pub(super) fn coverage_groups(report: &MacheteReport) -> Vec<CoverageGroup> {
+    // Each package directory (with a trailing separator) once, not per declaration.
+    let mut directories: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for dependency in &report.dependencies {
+        if let Some(parent) = dependency.manifest_path.parent() {
+            directories
+                .entry(format!("{}/", parent.display()))
+                .or_default()
+                .insert(dependency.package.as_str());
+        }
+    }
     let mut groups = BTreeMap::new();
     for diagnostic in &report.diagnostics {
         let (code, description) = if diagnostic.starts_with("advisory:") {
@@ -60,13 +70,11 @@ pub(super) fn coverage_groups(report: &MacheteReport) -> Vec<CoverageGroup> {
             packages: BTreeSet::new(),
         });
         group.occurrences += 1;
-        for dependency in &report.dependencies {
-            if dependency
-                .manifest_path
-                .parent()
-                .is_some_and(|parent| diagnostic.contains(&format!("{}/", parent.display())))
-            {
-                group.packages.insert(dependency.package.clone());
+        for (directory, packages) in &directories {
+            if diagnostic.contains(directory.as_str()) {
+                group
+                    .packages
+                    .extend(packages.iter().map(|package| (*package).to_owned()));
             }
         }
     }

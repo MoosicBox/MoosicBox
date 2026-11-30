@@ -128,13 +128,14 @@ fn ignored_directory(path: &Path, inventory: &Inventory) -> Result<bool, BoxErro
         .unwrap_or(false);
     if !no_ignore {
         let mut ignored = false;
-        let mut matchers = inventory
-            .ignore_matchers
-            .iter()
-            .filter(|(base, _)| path.starts_with(base))
+        // Matchers apply from the outermost ancestor inward; look up only the
+        // path's own ancestors instead of scanning every matcher.
+        let mut matchers = path
+            .ancestors()
+            .filter_map(|ancestor| inventory.ignore_matchers.get(ancestor))
             .collect::<Vec<_>>();
-        matchers.sort_by_key(|(base, _)| base.components().count());
-        for (_, matcher) in matchers {
+        matchers.reverse();
+        for matcher in matchers {
             let matched = matcher.matched_path_or_any_parents(path, path.is_dir());
             if matched.is_ignore() {
                 ignored = true;
