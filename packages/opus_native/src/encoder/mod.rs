@@ -47,9 +47,8 @@ pub struct EncoderConfig {
     /// Number of interleaved input channels.
     pub channels: Channels,
     /// Target packet bitrate, including the Opus TOC byte, in bits/s.
-    /// CELT and hybrid packets have libopus's constant (CBR) size: the
-    /// nearest byte, padded where a frame cannot hold more. SILK packets are
-    /// at most that size and omit unused payload bytes.
+    /// Packets have libopus's constant (CBR) size: the nearest byte, padded
+    /// (code 3) where the coded frames are shorter, as libopus pads.
     pub bitrate: u32,
     /// Input samples per channel: 2.5, 5, 10, 20, 40, 60, 80, 100 or 120 ms
     /// at the input rate. Like libopus, packets longer than a coded frame
@@ -116,8 +115,8 @@ pub struct Encoder {
     auto_fixed: bool,
     finished: bool,
     started: bool,
-    /// libopus CBR packet size (TOC included) CELT and hybrid packets are
-    /// padded to; zero for unpadded packets (SILK, constituent frames).
+    /// libopus CBR packet size (TOC included) that packets are padded to;
+    /// zero for unpadded constituent frames.
     packet_bytes: usize,
     /// libopus's effective CBR bitrate for the packet size, reported by
     /// [`Self::bitrate`]. `config.bitrate` is the per-frame coding rate.
@@ -168,7 +167,8 @@ impl Encoder {
     /// bytes after its TOC; as in libopus, larger packets are padded.
     /// [`Self::bitrate`] reports the effective value. Packets with fewer than
     /// three bytes cannot carry CELT data; at such rates, as in libopus, each
-    /// packet is a TOC-only packet which decoders conceal.
+    /// packet is a TOC-only packet which decoders conceal, with libopus's TOC
+    /// (its initial fullband hybrid mode, or fullband CELT below 10 ms).
     ///
     /// Packets of 40..=120 ms carry two to six 20 ms CELT frames with
     /// libopus's per-frame budget and code 1/3 framing.
@@ -307,12 +307,12 @@ impl Encoder {
     /// Like libopus, the bitrate is a request rather than a validated range:
     /// it is clamped to the native SILK range (see [`Self::bitrate`] for the
     /// effective value), rounded to libopus's CBR packet size. The upper
-    /// bound is 128,000 bits/s; the lower bound is the lowest rate at which
-    /// native SILK fits every frame and meets the waveform gate:
-    /// 6,000 bits/s mono (8,000 for 10 ms) and 12,000 bits/s stereo (16,000
-    /// for 10 ms). SILK packets omit unused payload bytes rather than padding
-    /// to the target. Packets above 20 ms carry 20 ms SILK frames (libopus
-    /// uses one 40/60 ms SILK frame, or two for 80/120 ms).
+    /// bound is 128,000 bits/s; the lower bound is libopus's 5,000 bits/s per
+    /// channel from 20 ms, and for 10 ms the lowest rate at which native SILK
+    /// fits every frame (7,200 bits/s mono, 10,400 stereo). As in libopus,
+    /// CBR packets are padded to exactly their size. Packets above 20 ms
+    /// carry 20 ms SILK frames (libopus uses one 40/60 ms SILK frame, or two
+    /// for 80/120 ms).
     ///
     /// # Errors
     /// * Returns `InvalidArgument` for a zero bitrate or an illegal duration.
@@ -361,7 +361,8 @@ impl Encoder {
         let mut encoder = Self::new_celt_frame(EncoderConfig::default())?;
         encoder.config = config;
         encoder.effective_bitrate = config.bitrate;
-        encoder.packet_bytes = 0;
+        // libopus pads CBR SILK packets to their size too.
+        encoder.packet_bytes = packet::cbr_bytes(config.bitrate, size);
         encoder.silk = Some(silk);
         if converted {
             let input = resample::SilkInput::new(
@@ -826,8 +827,8 @@ impl Encoder {
     /// Constructors accept any positive bitrate, as libopus does, clamp it to
     /// what the selected coding mode can use, and round it to libopus's CBR
     /// packet size (the nearest byte). This reports libopus's effective CBR
-    /// rate for that packet size; CELT and hybrid packets have exactly that
-    /// size, padded where a 1,275-byte frame cannot hold more.
+    /// rate for that packet size; packets have exactly that size, padded
+    /// where the coded frames are shorter.
     #[must_use]
     pub const fn bitrate(&self) -> u32 {
         self.effective_bitrate
@@ -947,9 +948,10 @@ impl Encoder {
             return self.encode_multiframe(pcm, flush);
         }
         let packet = self.encode_single_frame(pcm, flush)?;
-        // CBR: like libopus, pad short CELT/hybrid packets to their size.
-        if packet.len() < self.packet_bytes && matches!(packet[0] & 3, 0) && packet[0] >> 3 >= 12 {
-            return packet::repacketize(&[packet], self.packet_bytes, true);
+        // CBR: like libopus (`opus_packet_pad`), pad short packets of every
+        // mode to exactly their size.
+        if packet.len() < self.packet_bytes {
+            return packet::pad(&packet, self.packet_bytes);
         }
         Ok(packet)
     }
@@ -972,7 +974,7 @@ impl Encoder {
             } else {
                 50 / (48_000 / size)
             };
-            let toc = celt_toc(inner.celt_end, 3, inner.config.channels);
+            let toc = libopus_plc_toc(960, inner.config.channels);
             let minimum = if frames == 2 { 1 } else { 2 };
             return packet::repacketize(
                 &vec![vec![toc]; frames],
@@ -1646,8 +1648,7 @@ impl Encoder {
         if self.config.bitrate as usize * internal_size / 384_000 < 3 {
             // libopus emits a TOC-only packet ("PLC frame") when a packet
             // cannot hold three bytes, leaving encoder state untouched.
-            let lm = (internal_size / 120).ilog2() as u8;
-            return Ok(vec![celt_toc(self.celt_end, lm, self.config.channels)]);
+            return Ok(vec![libopus_plc_toc(internal_size, self.config.channels)]);
         }
         self.encode_coding_frame(pcm, None)
     }
@@ -2521,19 +2522,21 @@ impl Encoder {
     }
 }
 
-/// CELT TOC byte (code 0) for an end band, frame size (LM) and layout.
-const fn celt_toc(end: usize, lm: u8, channels: Channels) -> u8 {
+/// TOC of libopus's TOC-only "PLC" packets for a stream that has coded
+/// nothing else (`opus_encode_native`): its initial mode, hybrid, and
+/// fullband, except that frames shorter than 10 ms are CELT. Multi-frame
+/// packets use 20 ms frames.
+const fn libopus_plc_toc(frame_size_48k: usize, channels: Channels) -> u8 {
     let stereo = match channels {
         Channels::Mono => 0,
         Channels::Stereo => 4,
     };
-    let base = match end {
-        13 => 0x80,
-        17 => 0xa0,
-        19 => 0xc0,
-        _ => 0xe0,
-    };
-    base | (lm << 3) | stereo
+    match frame_size_48k {
+        120 => 0xe0 | stereo,
+        240 => 0xe8 | stereo,
+        480 => (14 << 3) | stereo,
+        _ => (15 << 3) | stereo,
+    }
 }
 
 const fn channel_count(channels: Channels) -> usize {
@@ -2558,18 +2561,17 @@ const SILK_MAX_BITRATE: u32 = 128_000;
 ///
 /// libopus never targets less than 5 kbit/s per SILK channel
 /// (`MIN_TARGET_RATE_BPS` in `enc_API.c`), so its forced-SILK streams below
-/// that carry almost nothing. The native floor is the lowest rate at which
-/// native SILK fits its excitation in every frame and meets the waveform
-/// gate: 6 kbit/s per channel from 20 ms, which the 10 ms stereo side
-/// information raises. Ten-millisecond frames keep their former floor, where
-/// smaller packets cannot always hold a native SILK frame.
+/// that carry almost nothing. From 20 ms the native floor is libopus's,
+/// 5 kbit/s per channel. Ten-millisecond packets need more: mono 7.2 kbit/s
+/// (9 bytes; at 8 bytes a loud chirp does not fit) and stereo 10.4 kbit/s
+/// (13 bytes, which low-rate stereo input codes as a mono downmix).
 #[cfg(feature = "silk")]
 const fn silk_minimum_bitrate(channels: Channels, frame_size_48k: usize) -> u32 {
     match (channels, frame_size_48k) {
-        (Channels::Mono, 480) => 8_000,
-        (Channels::Stereo, 480) => 16_000,
-        (Channels::Mono, _) => 6_000,
-        (Channels::Stereo, _) => 12_000,
+        (Channels::Mono, 480) => 7_200,
+        (Channels::Stereo, 480) => 10_400,
+        (Channels::Mono, _) => 5_000,
+        (Channels::Stereo, _) => 10_000,
     }
 }
 

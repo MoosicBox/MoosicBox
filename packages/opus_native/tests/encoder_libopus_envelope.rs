@@ -364,8 +364,9 @@ fn packets_without_room_for_celt_are_toc_only_like_libopus() {
         let count = if channels == Channels::Mono { 1 } else { 2 };
         let packet = encoder.encode(&vec![0.25; 120 * count]).unwrap();
         assert_eq!(packet.len(), 2);
-        // Narrowband CELT, 2.5 ms, code 3 with one frame and no padding.
-        assert_eq!(packet[0] & !4, 0x83);
+        // libopus's TOC: fullband CELT, 2.5 ms, code 3 with one frame and no
+        // padding.
+        assert_eq!(packet[0] & !4, 0xe3);
         assert_eq!(packet[1], 1);
         assert_eq!(packet[0] & 4 != 0, channels == Channels::Stereo);
         let mut decoder = Decoder::new(SampleRate::Hz48000, channels).unwrap();
@@ -618,7 +619,7 @@ fn multiframe_packets_have_libopus_frame_counts_and_cbr_sizes() {
     for case in multiframe_cases() {
         let encoder = encoder(case);
         let expected = cbr_bytes(case.bitrate, case.tenths);
-        if case.toc != SILK {
+        if case.toc != SILK || case.bitrate <= 128_000 {
             assert_eq!(
                 encoder.bitrate(),
                 cbr_bitrate(expected, case.tenths),
@@ -632,13 +633,9 @@ fn multiframe_packets_have_libopus_frame_counts_and_cbr_sizes() {
             // Every constituent frame is 20 ms.
             assert_eq!(frame_count(packet), case.tenths / 200, "{case:?}");
             assert_eq!(frame_tenths(packet[0]), 200, "{case:?} constituent frames");
-            if case.toc == SILK {
-                assert!(packet.len() <= expected, "{case:?}");
-            } else {
-                assert_eq!(packet.len(), expected, "{case:?}");
-                // libopus pads multi-frame CBR packets with code 3.
-                assert_eq!(packet[0] & 3, 3, "{case:?}");
-            }
+            // libopus pads CBR packets of every mode with code 3.
+            assert_eq!(packet.len(), expected, "{case:?}");
+            assert_eq!(packet[0] & 3, 3, "{case:?}");
         }
         decoded_duration(case, &packets, true);
     }
@@ -682,6 +679,8 @@ fn cbr_packets_round_to_the_nearest_byte_like_libopus() {
         let packet = encoder(case).encode(&vec![0.1; 48 * ms]).unwrap();
         assert_eq!(packet.len(), bytes, "{case:?}");
         assert_eq!(frame_count(&packet), frames, "{case:?}");
+        // libopus's TOC: its initial fullband hybrid mode, 20 ms frames.
+        assert_eq!(packet[0], 0x7b, "{case:?}");
         assert_eq!(packet[1] & 0x40, 0x40, "{case:?} padded");
         assert_eq!(packet.last(), Some(&0), "{case:?} zero padding");
     }
@@ -746,12 +745,12 @@ fn bitrate_caps_and_floors_follow_libopus() {
             decoded_duration(case, &packets, true);
         }
     }
-    // Native SILK floors: 6 kbit/s per channel from 20 ms; 10 ms frames keep
-    // 8/16 kbit/s.
+    // Native SILK floors: libopus's 5 kbit/s per channel from 20 ms (the
+    // nearest CBR byte is 5.2 kbit/s at 20 ms); 10 ms needs 7.2/10.4 kbit/s.
     for (ms, mono, stereo) in [
-        (10, 8_000, 16_000),
-        (20, 6_000, 12_000),
-        (60, 6_000, 12_000),
+        (10, 7_200, 10_400),
+        (20, 5_200, 10_000),
+        (60, 5_066, 10_000),
     ] {
         for (channels, floor) in [(1, mono), (2, stereo)] {
             for rate in [8000, 16000, 48000] {
@@ -759,11 +758,7 @@ fn bitrate_caps_and_floors_follow_libopus() {
                 assert_eq!(encoder(case).bitrate(), floor, "{case:?}");
                 let (packets, _) = encode(case, &speech(rate, channels, 0.3));
                 for packet in &packets {
-                    assert!(
-                        packet.len() <= cbr_bytes(floor, ms * 10),
-                        "{case:?} {}",
-                        packet.len()
-                    );
+                    assert_eq!(packet.len(), cbr_bytes(floor, ms * 10), "{case:?}");
                 }
                 decoded_duration(case, &packets, true);
             }
@@ -817,17 +812,21 @@ struct Framed {
     case: Case,
     sizes: bool,
     counts: bool,
+    /// TOC-only (libopus PLC) packets: the whole TOC byte must equal C's.
+    plc: bool,
 }
 
 fn framing_cases() -> Vec<Framed> {
     let mut cases: Vec<Framed> = multiframe_cases()
         .into_iter()
         .map(|case| {
-            let silk = case.toc == SILK;
+            // Native SILK uses 20 ms frames; libopus one 40/60 ms SILK frame
+            // (two for 80/120 ms), so only 100 ms has its frame count.
             Framed {
                 case,
-                sizes: !silk,
-                counts: !silk || case.tenths == 1000,
+                sizes: true,
+                counts: case.toc != SILK || case.tenths == 1000,
+                plc: false,
             }
         })
         .collect();
@@ -835,6 +834,13 @@ fn framing_cases() -> Vec<Framed> {
         case,
         sizes: true,
         counts: true,
+        plc: false,
+    };
+    let plc = |case| Framed {
+        case,
+        sizes: true,
+        counts: true,
+        plc: true,
     };
     cases.extend([
         // CBR rounding.
@@ -861,25 +867,34 @@ fn framing_cases() -> Vec<Framed> {
         exact(timed(48000, 2, HYBRID, 15_200, 20, HYBRID)),
         exact(timed(48000, 1, HYBRID, 15_000, 40, HYBRID)),
         exact(timed(48000, 1, HYBRID, 15_733, 60, HYBRID)),
-        // TOC-only multi-frame packets.
-        exact(timed(48000, 1, CELT, 2_000, 40, CELT)),
-        exact(timed(48000, 1, CELT, 1_000, 60, CELT)),
+        // TOC-only (libopus PLC) packets, short and multi-frame.
+        plc(timed(48000, 1, CELT, 2_000, 40, CELT)),
+        plc(timed(48000, 1, CELT, 1_000, 60, CELT)),
+        plc(timed(48000, 2, CELT, 2_000, 120, CELT)),
+        plc(timed(48000, 1, CELT, 1_000, 10, CELT)),
+        plc(timed(48000, 2, CELT, 1_000, 10, CELT)),
+        plc(Case {
+            tenths: 25,
+            ..timed(48000, 1, CELT, 6_000, 0, CELT)
+        }),
+        plc(timed(16000, 1, CELT, 1_000, 10, CELT)),
         exact(timed(48000, 1, CELT, 3_000, 80, CELT)),
     ]);
-    // SILK floors (libopus pads its SILK CBR packets; native omits unused
-    // bytes, so only the SNR and decoder parity are compared).
+    // SILK floors: libopus's 5 kbit/s per channel from 20 ms, and the native
+    // 10 ms minima. SILK packets are padded to the CBR size as in libopus.
     for rate in [8000, 16000, 48000] {
         for (channels, bitrate, ms) in [
-            (1, 6_000, 20),
-            (1, 6_000, 60),
-            (2, 12_000, 20),
-            (1, 8_000, 10),
-            (2, 16_000, 10),
+            (1, 5_000, 20),
+            (1, 5_000, 60),
+            (2, 10_000, 20),
+            (1, 7_200, 10),
+            (2, 10_400, 10),
         ] {
             cases.push(Framed {
                 case: timed(rate, channels, SILK, bitrate, ms, SILK),
-                sizes: false,
+                sizes: true,
                 counts: ms <= 20,
+                plc: false,
             });
         }
     }
@@ -932,12 +947,17 @@ fn framing_against_c(framed: Framed, kind: &str, input: &[i16]) -> Result<(), St
         return Err(format!("{case:?} {kind}: native and C decoders differ"));
     }
     for (index, packet) in packets.iter().enumerate() {
-        if toc_mode(packet) != case.toc {
-            return Err(format!("{case:?} {kind}: packet {index} mode"));
-        }
         let Some(&c_length) = reference.lengths.get(index) else {
             break;
         };
+        if framed.plc {
+            // libopus writes its initial (hybrid, fullband) mode.
+            if packet[0] != reference.tocs[index] {
+                return Err(format!("{case:?} {kind}: packet {index} TOC"));
+            }
+        } else if toc_mode(packet) != case.toc {
+            return Err(format!("{case:?} {kind}: packet {index} mode"));
+        }
         let c_length = c_length as usize;
         if (framed.sizes && packet.len() != c_length) || packet.len() > c_length {
             return Err(format!(
@@ -948,8 +968,9 @@ fn framing_against_c(framed: Framed, kind: &str, input: &[i16]) -> Result<(), St
         if framed.counts && frame_count(packet) != usize::from(reference.counts[index]) {
             return Err(format!("{case:?} {kind}: packet {index} frame count"));
         }
-        // Native low-rate hybrid may leave a byte of a single frame unused;
-        // its padding is then code 3 where libopus fills a code 0 frame.
+        // A single coded SILK or hybrid frame's padding code depends on its
+        // coded length (code 0 when it fills the packet, else code 3), which
+        // differs between encoders; framing of several frames must match.
         if framed.sizes
             && framed.counts
             && (case.toc == CELT || frame_count(packet) > 1)
@@ -1009,9 +1030,9 @@ fn silk_floors_fit_every_frame_of_difficult_input() {
         ]
     };
     for (ms, mono, stereo) in [
-        (10, 8_000, 16_000),
-        (20, 6_000, 12_000),
-        (120, 6_000, 12_000),
+        (10, 7_200, 10_400),
+        (20, 5_000, 10_000),
+        (120, 5_000, 10_000),
     ] {
         for (channels, floor) in [(1, mono), (2, stereo)] {
             for rate in [8000, 16000, 48000] {
@@ -1021,7 +1042,7 @@ fn silk_floors_fit_every_frame_of_difficult_input() {
                     assert!(
                         packets
                             .iter()
-                            .all(|packet| packet.len() <= cbr_bytes(floor, ms * 10)),
+                            .all(|packet| packet.len() == cbr_bytes(floor, ms * 10)),
                         "{case:?}"
                     );
                 }

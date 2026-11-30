@@ -400,7 +400,15 @@ fn public_silk_bitrate_range() {
                     }),
                     Err(crate::Error::InvalidArgument(_))
                 ));
-                let floor = super::super::silk_minimum_bitrate(channels, milliseconds * 48);
+                // The floor itself is rounded to the nearest CBR byte.
+                let size = milliseconds * 48;
+                let floor = super::super::packet::cbr_bitrate(
+                    super::super::packet::cbr_bytes(
+                        super::super::silk_minimum_bitrate(channels, size),
+                        size,
+                    ),
+                    size,
+                );
                 for (bitrate, effective) in [
                     (1, floor),
                     (12_000, floor.max(12_000)),

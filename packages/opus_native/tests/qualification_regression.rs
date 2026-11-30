@@ -178,7 +178,11 @@ fn silk_stream_matches_common_native_regression_baseline() {
         // Approved flush-only correction: packets 0..100 are unchanged; the
         // final zero-input packet now uses synthesis-aware silence LPC scoring.
         // Debug/release agree and the complete stream decodes exactly as pinned C.
-        (15_925, 0x8a06_e315_1837_b9c8),
+        // Updated for libopus CBR padding of SILK packets (was 15,925 bytes,
+        // 0x8a06_e315_1837_b9c8): all 101 packets are now libopus's 160-byte
+        // CBR size (codes 0 and 3), the PCM fingerprint below is unchanged and
+        // pinned C decodes the padded stream to the identical 32,320 samples.
+        (16_564, 0x0713_1fb1_1321_cd57),
     );
     check(
         &directory.0,

@@ -112,15 +112,97 @@ pub(super) fn repacketize(packets: &[Vec<u8>], maximum: usize, pad: bool) -> Res
         if packet.is_empty() || packet[0] & 0xfc != toc || packet[0] & 3 != 0 {
             return Err(invalid("constituent frames must be code 0 with one TOC"));
         }
-        if packet.len() > MAX_FRAME_BYTES {
-            return Err(invalid("frame exceeds 1275 bytes"));
-        }
         frames.push(&packet[1..]);
     }
-    let count = frames.len();
-    if count > 48 {
-        return Err(invalid("too many frames"));
+    join(toc, &frames, maximum, pad)
+}
+
+/// Pad an unpadded packet to exactly `maximum` bytes, as libopus's
+/// `opus_packet_pad` does for CBR: its frames are joined again with padding.
+///
+/// # Errors
+/// * Returns `Unsupported` for a malformed or already padded packet, or one
+///   that does not fit in `maximum` bytes.
+pub(super) fn pad(packet: &[u8], maximum: usize) -> Result<Vec<u8>> {
+    let (&toc, data) = packet
+        .split_first()
+        .ok_or_else(|| invalid("empty packet"))?;
+    let read_size = |data: &[u8]| -> Result<(usize, usize)> {
+        match data {
+            [first, ..] if *first < 252 => Ok((usize::from(*first), 1)),
+            [first, second, ..] => Ok((usize::from(*first) + 4 * usize::from(*second), 2)),
+            _ => Err(invalid("truncated frame length")),
+        }
+    };
+    let frames: Vec<&[u8]> = match toc & 3 {
+        0 => vec![data],
+        1 => {
+            if data.len() % 2 != 0 {
+                return Err(invalid("odd code 1 packet"));
+            }
+            let (a, b) = data.split_at(data.len() / 2);
+            vec![a, b]
+        }
+        2 => {
+            let (length, used) = read_size(data)?;
+            let rest = data
+                .get(used..)
+                .ok_or_else(|| invalid("truncated packet"))?;
+            if length > rest.len() {
+                return Err(invalid("truncated packet"));
+            }
+            let (a, b) = rest.split_at(length);
+            vec![a, b]
+        }
+        _ => {
+            let (&header, mut rest) = data.split_first().ok_or_else(|| invalid("truncated"))?;
+            if header & 0x40 != 0 {
+                return Err(invalid("packet is already padded"));
+            }
+            let count = usize::from(header & 63);
+            if count == 0 {
+                return Err(invalid("no frames"));
+            }
+            let mut lengths = Vec::with_capacity(count);
+            if header & 0x80 != 0 {
+                for _ in 0..count - 1 {
+                    let (length, used) = read_size(rest)?;
+                    lengths.push(length);
+                    rest = &rest[used..];
+                }
+                let used: usize = lengths.iter().sum();
+                lengths.push(
+                    rest.len()
+                        .checked_sub(used)
+                        .ok_or_else(|| invalid("truncated packet"))?,
+                );
+            } else {
+                if rest.len() % count != 0 {
+                    return Err(invalid("uneven CBR frames"));
+                }
+                lengths.resize(count, rest.len() / count);
+            }
+            let mut frames = Vec::with_capacity(count);
+            for length in lengths {
+                let (frame, tail) = rest.split_at(length);
+                frames.push(frame);
+                rest = tail;
+            }
+            frames
+        }
+    };
+    join(toc & 0xfc, &frames, maximum, true)
+}
+
+/// libopus's `opus_repacketizer_out_range_impl` for frames sharing `toc`.
+fn join(toc: u8, frames: &[&[u8]], maximum: usize, pad: bool) -> Result<Vec<u8>> {
+    if frames.is_empty() || frames.len() > 48 {
+        return Err(invalid("invalid frame count"));
     }
+    if frames.iter().any(|frame| frame.len() >= MAX_FRAME_BYTES) {
+        return Err(invalid("frame exceeds 1275 bytes"));
+    }
+    let count = frames.len();
     let lengths: Vec<usize> = frames.iter().map(|frame| frame.len()).collect();
     let mut output = Vec::with_capacity(maximum);
     let mut total;

@@ -537,8 +537,9 @@ struct Model {
     lpc: Vec<i16>,
 }
 
-/// Lowest SILK coding rate (the public floor; hybrid low bands stay higher).
-const MIN_BITRATE: u32 = 6_000;
+/// Lowest SILK coding rate: libopus's 5 kbit/s per-channel minimum target
+/// (the public floor; hybrid low bands stay higher).
+const MIN_BITRATE: u32 = 5_000;
 
 impl SilkEncoder {
     pub(super) const fn set_compact_prefix(&mut self, compact: bool) {
@@ -561,7 +562,7 @@ impl SilkEncoder {
             || !(MIN_BITRATE..=128_000).contains(&config.bitrate)
         {
             return Err(Error::Unsupported(
-                "SILK encoding requires 8/12/16 kHz, 10..=120 ms and 6..=128 kbit/s".into(),
+                "SILK encoding requires 8/12/16 kHz, 10..=120 ms and 5..=128 kbit/s".into(),
             ));
         }
         Ok(Self {
@@ -614,7 +615,7 @@ impl SilkEncoder {
     pub(super) fn set_bitrate(&mut self, bitrate: u32) -> Result<()> {
         if !(MIN_BITRATE..=128_000).contains(&bitrate) {
             return Err(Error::Unsupported(
-                "SILK bitrate must be 6..=128 kbit/s".into(),
+                "SILK bitrate must be 5..=128 kbit/s".into(),
             ));
         }
         self.config.bitrate = bitrate;

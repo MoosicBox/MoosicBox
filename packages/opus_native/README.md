@@ -81,21 +81,21 @@ Passing unit tests do not establish end-to-end waveform correctness.
     where the mode can code it. As in libopus, CELT and hybrid packets above
     20 ms carry 20 ms frames with libopus's per-frame CBR budget and code 1/3
     framing; frames hold at most 1,275 bytes after the TOC and CBR packets
-    are padded (code 3) to exactly their size. Packets too small to code are
-    libopus's TOC-only PLC packets, padded likewise.
+    of every mode are padded (code 3) to exactly their size, as libopus
+    pads. Packets too small to code are libopus's TOC-only PLC packets, with
+    its TOC (fullband hybrid, or fullband CELT below 10 ms) and padding.
   * CELT: 8/12/16/24/48 kHz, mono/stereo, 2.5–120 ms, up to 300 kbit/s per
     channel. Encoded bandwidth follows libopus: capped by the input rate
     (narrowband at 8 kHz, wideband at 12/16 kHz, super-wideband at 24 kHz)
     and, at low rates, by libopus's bitrate thresholds. Low-rate (especially
     2.5/5 ms) waveform quality is below the C encoder's.
   * SILK: 8/12/16/24/48 kHz, mono/stereo, 10–120 ms. Bitrate is clamped to
-    6–128 kbit/s mono or 12–128 kbit/s stereo (8 and 16 kbit/s for 10 ms
-    frames, where smaller packets cannot always hold a native SILK frame);
-    libopus targets at least 5 kbit/s per SILK channel and codes almost
-    nothing below it. Packets are at most the CBR size and omit unused bytes
-    rather than padding. Packets above 20 ms carry 20 ms SILK frames (code 3);
-    libopus uses one 40/60 ms SILK frame, or two for 80/120 ms, so only 100
-    ms packets have libopus's frame count.
+    libopus's 5 kbit/s per channel minimum target (5–128 kbit/s mono,
+    10–128 kbit/s stereo) from 20 ms; 10 ms packets need 7.2 kbit/s mono or
+    10.4 kbit/s stereo to always hold a native SILK frame. Native quality at
+    these floors is below libopus's in several cells. Packets above 20 ms
+    carry 20 ms SILK frames (code 3); libopus uses one 40/60 ms SILK frame,
+    or two for 80/120 ms, so only 100 ms packets have libopus's frame count.
   * Hybrid: 24/48 kHz, mono/stereo, 10–120 ms, up to 300 kbit/s per channel.
     libopus codes forced hybrid as SILK below a 15 kbit/s packet rate; lower
     requests are raised to that floor (24 kbit/s for 10 ms stereo, the

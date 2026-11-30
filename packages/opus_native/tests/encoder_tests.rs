@@ -875,8 +875,8 @@ fn bitrate_requests_clamp_like_libopus_instead_of_rejecting() {
         );
     }
     #[cfg(feature = "silk")]
-    // 10 ms frames keep the 8/16 kbit/s native SILK floor.
-    for (channels, minimum) in [(Channels::Mono, 8_000), (Channels::Stereo, 16_000)] {
+    // 10 ms native SILK needs 7.2/10.4 kbit/s.
+    for (channels, minimum) in [(Channels::Mono, 7_200), (Channels::Stereo, 10_400)] {
         let config = EncoderConfig {
             sample_rate: moosicbox_opus_native::SampleRate::Hz8000,
             channels,

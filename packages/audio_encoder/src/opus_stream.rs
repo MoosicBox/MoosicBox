@@ -37,8 +37,8 @@ pub enum OpusEncodeMode {
     /// packet size.
     Celt,
     /// Force native SILK predictive coding (8/12/16/24/48 kHz, 10..=120 ms;
-    /// bitrate clamped to 6..=128 kbps mono, 12..=128 kbps stereo, or 8 and
-    /// 16 kbps minimum for 10 ms).
+    /// bitrate clamped to 5..=128 kbps mono, 10..=128 kbps stereo, or 7.2 and
+    /// 10.4 kbps minimum for 10 ms).
     Silk,
     /// Force native Hybrid coding (24/48 kHz, 10..=120 ms; bitrate clamped to
     /// libopus's 15 kbps hybrid floor, 24 kbps for 10 ms stereo, and 300 kbps
