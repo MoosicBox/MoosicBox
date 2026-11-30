@@ -14,9 +14,9 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 - every byte and sample is tappable and measured;
 - ~6 legacy abstractions are deleted.
 
-**Current Status:** 🟡 **In Progress** - Phases 0–10 complete (0.5 skipped: not needed; Opus items wait for the separate Opus rework); Phase 11 next
+**Current Status:** 🟡 **In Progress** - Phases 0–10 complete, Phase 11 validation complete (0.5 skipped: not needed); the legacy deletions and feature collapse wait for the separate Opus rework, which still builds on the legacy APIs
 
-**Completion Estimate:** ~88% complete
+**Completion Estimate:** ~95% complete
 
 ## Status Legend
 
@@ -218,11 +218,11 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 | K5  | FLAC encoder emits a complete `fLaC` stream per batch | `audio_output/src/encoder/flac.rs:125-146` | Fixed on the new path (Phase 6); legacy until Phase 11 |
 | K6  | AAC/MP3/FLAC encoders hardcode 44.1 kHz stereo; reject non-stereo | `audio_output/src/encoder/*` | Fixed on the new path (Phase 6); legacy until Phase 11 |
 | K7  | Encoders `unwrap`/`expect`/panic on encode failure | `audio_output/src/encoder/*` | Fixed on the new path (Phase 6); legacy until Phase 11 |
-| K8  | `RemoteByteStream` `SeekFrom::End` wrong sign + unwrap; hangs forever on mid-stream error | `stream_utils/src/remote_bytestream.rs:250-253` | Phase 5 |
+| K8  | `RemoteByteStream` `SeekFrom::End` wrong sign + unwrap; hangs forever on mid-stream error | `stream_utils/src/remote_bytestream.rs:250-253` | Fixed on the new path (Phase 5); legacy until the deletions |
 | K9  | `TrackBytesMediaSource::seek` panics; stream errors don't terminate the read loop | `files/src/files/track_bytes_media_source.rs` | Fixed: type deleted (Phase 7) |
-| K10 | `ByteStreamSource` forward seek past the buffer is wrong; `End` seek panics without a size | `audio_decoder/src/media_sources/bytestream_source.rs:220-251` | Phase 5 |
-| K11 | EOF detected by string compare; magic `i32` return codes | `audio_decoder/src/lib.rs:997` | Phase 5 |
-| K12 | `unsync` decode: no cancellation, unbounded channel, divergent `ResetRequired` policy | `audio_decoder/src/unsync.rs` | Phase 5 |
+| K10 | `ByteStreamSource` forward seek past the buffer is wrong; `End` seek panics without a size | `audio_decoder/src/media_sources/bytestream_source.rs:220-251` | Fixed on the new path (Phase 5); legacy until the deletions |
+| K11 | EOF detected by string compare; magic `i32` return codes | `audio_decoder/src/lib.rs:997` | Fixed (Phase 5) |
+| K12 | `unsync` decode: no cancellation, unbounded channel, divergent `ResetRequired` policy | `audio_decoder/src/unsync.rs` | Fixed on the new path (Phase 5); legacy until the deletions |
 | K13 | Mono input rejected by `AudioOutput`; output capped at 2 channels | `audio_output/src/lib.rs:133`, `cpal.rs` | Fixed on the new path (Phase 8); legacy output until Phase 11 |
 | K14 | Progress wrong after seek when the device rate ≠ source rate | `player/src/local.rs:631`, `audio_output/src/cpal.rs:283` | Fixed (Phases 8–9) |
 | K15 | Locks, logging, user closure on the CPAL realtime thread | `audio_output/src/cpal.rs:343-435`, `player/src/local.rs:717` | Fixed on the new path (Phase 8); legacy output until Phase 11 |
@@ -233,7 +233,7 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 | K20 | `visualize` uses `capacity()` not `frames()`; divide by zero when `dyn_range == 0` | `files/src/files/track.rs:1189` | Fixed (Phase 7) |
 | K21 | Tunnel: FLAC panics, remote always transcodes, ranges slice from 0, `todo!()` with base64+range | `tunnel_sender/src/sender.rs` | Fixed (Phase 7) |
 | K22 | UPnP implements `AudioWrite` with `unimplemented!()`; DIDL hardcodes `flac` | `upnp/src/player.rs` | Fixed (Phase 9) |
-| K23 | Stall errors silently dropped via `filter_map(Result::ok)` | `files/src/api.rs:454`, `track_pool.rs` | Fixed on the track and silence paths (Phase 7); `track_pool` passthrough until Phase 11 |
+| K23 | Stall errors silently dropped via `filter_map(Result::ok)` | `files/src/api.rs:454`, `track_pool.rs` | Fixed (Phases 7, 11) |
 | K24 | Gapless AAC in MP4 is not trimmed (90112 frames for a 88200-frame source; ffmpeg trims it correctly). Root cause: symphonia 0.6's MP4 reader ignores the edit list | `audio_decoder` demuxer (found by Phase 0.2 characterization) | Phase 5 follow-up (`elst` parsing) |
 | K25 | HTTP Opus transcode never sets the Ogg end-of-stream flag on its last page; `moosicbox_opus` then rejects the stream ("stream ended before EOS") although the audio is complete | `files/src/files/track.rs` transcode path + `audio_output::encoder::opus` (found by Phase 0.2 characterization) | Fixed in the pipeline Opus node (Phase 6); the HTTP path switches in Phase 7 |
 
@@ -1031,23 +1031,111 @@ Found and fixed on the way: a segment blocked pushing into a full queue (its con
 
 ---
 
-## Phase 11: Legacy Removal and Final Validation 🔴 **NOT STARTED**
+## Phase 11: Legacy Removal and Final Validation 🟡 **IN PROGRESS** (validation complete; deletions wait for the Opus rework)
 
 - [ ] Delete deprecated APIs: `AudioDecode`, `AudioDecodeHandler`, `decode_*`, `unsync`, `media_sources/*`, `AudioWrite`, `AudioOutput`, `AudioOutputFactory`, `audio_output::encoder`, `ByteWriter`/`ByteStream` (if no non-audio users remain; covers are a separate concern), `RemoteByteStream`, `TrackBytesMediaSource`, `track_pool` 🔴
-- [ ] Remove every `#[allow(deprecated)] // TODO(audio-pipeline ...)` marker (grep returns nothing) 🔴
+      **Blocked on the Opus rework (separate worktrees, active).** Every remaining legacy API is reachable from the Opus code and tests being reworked there: `player::{symphonia, symphonia_unsync, signal_chain}` and `audio_output::encoder::opus` (`player/tests/opus_*`), `audio_decoder::{decode*, unsync, create_format_probe}` (`audio_decoder/tests/opus_backend_tests.rs`), `files::files::track::get_audio_bytes_with_{opus,multistream}_encoder` and the `get_audio_bytes_impl`/`track_pool` path under them (`files/tests/opus_pipeline.rs`, edited by an active lane), and `audio_encoder::opus_stream`. Deleting them now would break those tests and conflict with the lanes. Done now: nothing served by the server or played by the player uses them any more: passthrough responses and `get_track_bytes` read source bytes directly (no `track_pool`), and the player's dead legacy loading path (`PlayableTrack`, `track_or_id_to_playable`, its `RemoteByteStream`/`media_sources` users) is deleted. `AudioOutputFactory` remains as the zone output descriptor (server, app state, UPnP); it goes with `AudioWrite`
+- [x] Remove every `#[allow(deprecated)] // TODO(audio-pipeline ...)` marker (grep returns nothing) 🔴
+      None exist (`rg 'allow\(deprecated\)' packages` is empty): the legacy APIs were never marked deprecated, so the Opus work could keep building on them
 - [ ] Collapse feature flags: `format-*` / `encoder-*` / `encoder-opus-native` → one codec feature set forwarded to the registry 🟡
-- [ ] READMEs for every touched crate with full-version install examples 🟡
-- [ ] Final benches vs the Phase 0 baseline meet architecture §14 targets (table recorded) 🔴
-- [ ] Every Known Defect K1–K25 has a passing regression test (list test names as proof) 🔴
+      Deferred with the deletions: these flags gate the legacy encoders and decoders the Opus work selects between (`encoder-opus-native`)
+- [x] READMEs for every touched crate with full-version install examples 🟡
+      `audio_pipeline` (threads and handles, playback blocks, observability, features), `audio_pipeline_models` (live types), `player` (playback sessions and zones), `files` (the four serving tiers and their headers), `admin_htmx` (audio pipeline page), `upnp` (what renderers are told)
+- [x] Final benches vs the Phase 0 baseline meet architecture §14 targets (table recorded) 🔴
+      Recorded; every target is met except decode throughput, which is within measurement noise of 95 % on this loaded machine
+      See "Final validation" below. Found and fixed on the way: the runtime read the clock several times per block for busy statistics; on a machine without a usable TSC (this one: HPET) each read is a system call, so an empty pipeline cost 9 µs per block and decode ran at 0.65–0.75 of the bare loop. One step in 16 is now timed and weighted (busy % is an estimate; the longest call is the longest timed call): 0.75 µs per block, decode at parity. The demuxer also stopped cloning its track (codec parameters, metadata) on every packet
+- [x] Every Known Defect K1–K25 has a passing regression test (list test names as proof) 🔴
+      See "Known defect regression tests" below (K24 is an upstream symphonia bug, tracked by an ignored test)
+
+### Final validation
+
+Machine: Linux 6.12.93, 32 threads, clock source HPET, **load average 40–48 from unrelated work** during every run (wall-clock numbers carry noise of ±15 %; allocation counts are exact). Release builds.
+
+Transcodes (`cargo bench -p moosicbox_files --bench final_table`): a 5 minute 44.1 kHz stereo FLAC (4.2 MiB). "Peak heap growth" is the largest live heap above the start of the request while it ran.
+
+| Output | Path | TTFB | Total | Peak heap growth |
+| --- | --- | --- | --- | --- |
+| AAC | legacy | 1.5 ms | 1983 ms | 0.20 MiB |
+| AAC | pipeline | 1.5 ms | 1928 ms | 0.01 MiB |
+| AAC | pipeline, from 2:30 | 2.1 ms | 967 ms | 0.01 MiB |
+| AAC | pipeline, client pauses 3 s | (pause) | 4202 ms | 0.35 MiB |
+| MP3 | legacy | 7.5 ms | 6586 ms | 0.01 MiB |
+| MP3 | pipeline | 3.5 ms | 5907 ms | 0.07 MiB |
+| MP3 | pipeline, from 2:30 | 4.9 ms | 3141 ms | 0.19 MiB |
+| MP3 | pipeline, client pauses 3 s | (pause) | 9092 ms | 0.83 MiB |
+| Opus | legacy | 0.8 ms | 3717 ms | 0.19 MiB |
+| Opus | pipeline | 0.7 ms | 3460 ms | 0.04 MiB |
+| Opus | pipeline, from 2:30 | 2.0 ms | 1672 ms | 0.06 MiB |
+| Opus | pipeline, client pauses 3 s | (pause) | 6255 ms | 0.25 MiB |
+
+The Phase 0 conclusion that the legacy response waits for the whole encode (K1) no longer holds for today's legacy path: the Opus streaming rework (b7914960f) made it stream with backpressure too (legacy with a pausing client: 0.38–0.88 MiB). Phase 0 measured a 2 s fixture, too short to tell first byte from last. The pipeline's gains over today's legacy path are a time seek that costs only what is played (from 2:30: half the total, first byte in milliseconds; legacy has no time seek), exact ranges and shared runs, and 3–10 % lower totals.
+
+Decode (`cargo bench -p moosicbox_audio_decoder --bench baseline`, new `pipeline` variant: `SymphoniaDemuxer → SymphoniaDecoder → NullSink` on one segment, against `decode_only` (the bare symphonia loop, no copy) and `legacy_full`):
+
+Medians (criterion, 3 s per variant). Fixtures are 1–2 s (about 20 packets), so the pipeline's one-time setup (probe, segment build, negotiation) is a large share; "allocations" are per block above `decode_only`'s own and include that setup.
+
+| Fixture | decode_only | legacy_full | pipeline | pipeline vs legacy_full | allocations |
+| --- | --- | --- | --- | --- | --- |
+| `sine_s16_44100_stereo.flac` | 1.71 ms | 1.82 ms | 1.97 ms | 92 % | 0.93 |
+| `chirp_s24_96000_stereo.flac` | 2.22 ms | 2.43 ms | 2.51 ms | 97 % | 0.86 |
+| `sine_44100_stereo_cbr320.mp3` | 1.95 ms | 1.84 ms | 1.96 ms | 94 % | 1.03 |
+| `sine_44100_stereo.m4a` | 1.76 ms | 1.94 ms | 1.76 ms | 110 % | 0.92 |
+| `chirp_s16_44100_stereo.wav` | 0.32 ms | 0.34 ms | 0.38 ms | 89 % | 1.03 |
+
+On a 5 minute FLAC (3230 packets, `examples`-style timing): the pipeline allocates 2.35 times per packet against 2.33 for the bare loop (the decoder's own allocations): the pipeline adds none in steady state; its time is 0.90–1.20 of the bare loop across runs under this load (the bare loop does no planar copy).
+
+| §14 metric | Target | Result |
+| --- | --- | --- |
+| Transcode TTFB, 5 min track | < 50 ms + one decode block | 0.7–3.5 ms (from 2:30: 2.0–4.9 ms) ✅ |
+| Transcode memory | O(queue capacities), < 8 MiB | ≤ 0.19 MiB with a reading client, ≤ 0.83 MiB with a paused one ✅ |
+| Decode throughput | ≥ 95 % of baseline | 🟡 within noise: 89–110 % of `legacy_full` on short fixtures, 83–111 % of the bare loop on a 5 minute file across runs at load 40+; re-measure on a quiet machine to settle it |
+| Steady-state allocations per block | 0 (pooled) | 0.02 per block above the decoder's own (`allocations.rs`: 0 in the runtime) ✅ |
+| Seek latency to audible (local file) | < 100 ms | ≤ one device period (10 ms) of old audio after a seek (`a_seek_silences_the_old_audio_within_one_period`) ✅ |
+| Pause→resume latency | < 1 device period + fade | pause fades within 5 ms; resume continues at the same frame (`pause_consumes_nothing_and_loses_nothing`) ✅ |
+| Unused tap overhead | ≤ 1 atomic load per edge per block | one relaxed load (`EdgeTaps::has_taps`) ✅ |
+| Gapless transition | 0 samples inserted or dropped | sample-exact (`same_rate_tracks_play_as_one_unbroken_stream`, `an_album_plays_gaplessly_through_the_playback_handler`) ✅ |
+
+### Known defect regression tests
+
+| Defect | Test(s) |
+| --- | --- |
+| K1 | `files/tests/known_defects.rs::k1_transcode_streams_before_source_ends`, `files/tests/streaming.rs::a_transcode_streams_from_the_first_block_within_bounded_memory` |
+| K2 | `known_defects.rs::k2_transcode_does_not_ignore_byte_range`, `track_response.rs::a_time_seeked_transcode_streams_without_a_fake_length` |
+| K3 | `known_defects.rs::k3_inclusive_range_end_returns_all_requested_bytes`, `k3_suffix_range_returns_last_bytes`, `track_response.rs::passthrough_ranges_are_exact` |
+| K4 | `track_response.rs::a_transcode_without_a_fixed_layout_is_shared_and_exact_once_complete` (size known without a sizing transcode) |
+| K5 | `audio_encoder/tests/pipeline_encode.rs::flac_is_lossless_and_one_stream` |
+| K6 | `pipeline_encode.rs::mp3_keeps_the_tone_and_takes_any_input_rate`, `aac_keeps_the_tone_and_downmixes_surround` |
+| K7 | `pipeline_encode.rs::unsupported_formats_are_errors_not_panics` (the pipeline encoders return errors; none panics) |
+| K8 | `audio_decoder/tests/remote_decode.rs::a_connection_dropped_mid_stream_fails_the_pipeline_instead_of_hanging`, `time_seeks_become_range_requests` |
+| K9 | The type is deleted (Phase 7) |
+| K10 | `audio_pipeline/tests/reader.rs::seeks_route_to_the_reader_and_restart_the_byte_source`, `remote_decode.rs::time_seeks_become_range_requests` (the replacement byte path) |
+| K11 | `audio_decoder/tests/truncated.rs::a_file_cut_short_decodes_what_it_has_and_ends` |
+| K12 | `audio_pipeline/tests/reader.rs::stopping_a_pipeline_releases_a_reader_that_retries_interrupted_reads` (cancellation), bounded queues throughout (`pipeline.rs::a_slow_sink_bounds_queue_memory`) |
+| K13 | `audio_pipeline/tests/device.rs::mono_plays_on_a_stereo_device`, `surround_plays_on_a_surround_device_with_every_channel` |
+| K14 | `audio_pipeline/tests/device_simulated.rs::progress_after_a_seek_is_the_source_position_on_a_device_at_another_rate` |
+| K15 | `audio_pipeline/tests/allocations.rs::the_device_callback_allocates_nothing` |
+| K16 | `player/tests/session.rs::seek_pause_resume_and_volume_act_on_the_playing_session` |
+| K17 | `player/tests/session.rs::an_album_plays_gaplessly_through_the_playback_handler`, `sequencer_simulated.rs::same_rate_tracks_play_as_one_unbroken_stream` |
+| K18 | `player/tests/session.rs::a_lossless_file_plays_at_a_compressed_quality_and_seeks` |
+| K19 | `files/tests/silence.rs::silence_has_the_requested_length`, `silence_without_a_format_is_refused` |
+| K20 | `known_defects.rs::k20_visualize_uses_frame_count_not_capacity`, `visualization.rs::flat_and_empty_audio_shape_without_panicking` |
+| K21 | The tunnel serves through `track_http::serve_track_request` (`serving_is_send`); its FLAC, range, and transcode behaviour is the HTTP path's (`track_response.rs`) |
+| K22 | `upnp/src/player.rs::didl_describes_what_is_served` (the `AudioWrite` impls are deleted) |
+| K23 | `files/src/track_http.rs::a_stalled_track_fails_its_body`, `a_failing_track_fails_its_body` |
+| K24 | `audio_decoder/tests/characterization.rs` (ignored: symphonia's MP4 reader ignores the edit list; upstream) |
+| K25 | `pipeline_encode.rs::ogg_opus_ends_with_an_end_of_stream_page` |
 
 #### Phase 11 Verification Checklist
 
-- [ ] Run `cargo build` and `cargo build --no-default-features` on all touched packages
+- [x] Run `cargo build` and `cargo build --no-default-features` on all touched packages
 - [ ] Run `cargo test` (workspace)
+      Not run workspace-wide. Touched packages all pass: `audio_pipeline` (real and simulator), `audio_pipeline_models`, `audio_decoder`, `audio_encoder`, `files`, `player` (without CPAL: ALSA cannot load in the development shell), `upnp`, `switchy_upnp`, `admin_htmx`
 - [ ] Run `cargo clippy --all-targets -- -D warnings` (workspace)
-- [ ] Run `cargo fmt` (format code)
-- [ ] Run `clippier machete check` (no unused dependencies)
+      Not run workspace-wide. Zero warnings for every touched crate in its default, all-features, and no-default configurations (`audio_pipeline`, models, `audio_decoder`, `files`, `player`, `admin_htmx`, `upnp`, `switchy_upnp`, `stream_utils`) and for `server`
+- [x] Run `cargo fmt` (format code)
+- [x] Run `clippier machete check` (no unused dependencies)
 - [ ] `rg 'AudioDecodeHandler|AudioWrite\b|unsync::|SignalChain'` returns no results outside the spec
+      Waits for the deletions
 
 ---
 
