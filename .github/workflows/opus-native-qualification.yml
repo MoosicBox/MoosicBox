@@ -126,6 +126,15 @@ jobs:
                   python-version: "3.13"
             - uses: ilammy/msvc-dev-cmd@v1
               if: runner.os == 'Windows'
+            # Bash steps put Git's coreutils `link` ahead of MSVC's link.exe on PATH,
+            # and the developer environment makes rustc trust PATH: pin the linker.
+            - name: Pin the MSVC linker
+              if: runner.os == 'Windows'
+              shell: pwsh
+              run: &pin-msvc-linker |
+                  $linker = (Get-Command link.exe -All | Where-Object { $_.Source -like '*\VC\Tools\MSVC\*' } | Select-Object -First 1).Source
+                  if (-not $linker) { throw 'MSVC link.exe not found on PATH' }
+                  "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linker" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
             - name: Initialize only pinned test-only C reference source
               shell: bash
               run: |
@@ -192,6 +201,10 @@ jobs:
                   python-version: "3.13"
             - uses: ilammy/msvc-dev-cmd@v1
               if: runner.os == 'Windows'
+            - name: Pin the MSVC linker
+              if: runner.os == 'Windows'
+              shell: pwsh
+              run: *pin-msvc-linker
             - name: Initialize only pinned test-only C reference source
               shell: bash
               run: |
@@ -254,6 +267,10 @@ jobs:
                   python-version: "3.13"
             - uses: ilammy/msvc-dev-cmd@v1
               if: runner.os == 'Windows'
+            - name: Pin the MSVC linker
+              if: runner.os == 'Windows'
+              shell: pwsh
+              run: *pin-msvc-linker
             - name: Initialize only pinned test-only C reference source
               shell: bash
               run: |
