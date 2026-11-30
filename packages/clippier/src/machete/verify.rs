@@ -67,6 +67,20 @@ pub struct VerificationProfile {
     pub release: bool,
 }
 
+/// Isolation directory reuse for workspace capture.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkspaceCache {
+    /// Keep the isolated Cargo home and target directory in a private
+    /// per-checkout directory under the system temporary directory
+    /// (`clippier-machete-<hash>`) so dependency builds are reused across runs.
+    /// Workspace members always recompile; compiler evidence is never reused.
+    #[default]
+    Persistent,
+    /// Use a fresh temporary directory for every run.
+    Temporary,
+}
+
 /// Execution policy. Default is non-executing and must be deliberately changed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -91,6 +105,8 @@ pub struct VerificationOptions {
     pub individual: bool,
     /// Per-command deadline in milliseconds.
     pub timeout_ms: u64,
+    /// Workspace capture only: where the isolated Cargo home and target live.
+    pub cache: WorkspaceCache,
     /// Optional stall deadline: stop a command once Cargo reports no completed
     /// artifact for this many milliseconds, independent of total elapsed time.
     pub idle_timeout_ms: Option<u64>,
@@ -119,6 +135,7 @@ impl Default for VerificationOptions {
             combined: true,
             individual: false,
             timeout_ms: 120_000,
+            cache: WorkspaceCache::Persistent,
             idle_timeout_ms: None,
             max_output_bytes: 64 * 1024,
             max_metadata_bytes: 16 * 1024 * 1024,

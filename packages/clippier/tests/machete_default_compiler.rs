@@ -28,6 +28,7 @@ fn compiler_environment_is_inherited_by_rustc_and_build_scripts() {
         "fn main(){assert!(std::env::var_os(\"MACHETE_TEST_BUILD_TOKEN\").is_some());}\n",
     );
     let forwarded = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .env("CLIPPIER_MACHETE_CACHE", "temporary")
         .current_dir(root.path())
         .env("MACHETE_TEST_BUILD_TOKEN", "fixture-value-not-a-credential")
         .env("RUSTFLAGS", "--cfg machete_inherited_env")
@@ -65,6 +66,7 @@ fn cancellation_retains_a_report_and_stops_compiler_work() {
         ),
     );
     let mut child = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .env("CLIPPIER_MACHETE_CACHE", "temporary")
         .current_dir(root.path())
         .args(["machete", "--no-progress"])
         .stdout(std::process::Stdio::piped())
@@ -119,6 +121,7 @@ fn build_failures_have_semantic_red_styles_and_plain_error_labels() {
     );
     let run = |mode: &str, verbose: bool| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_clippier"));
+        command.env("CLIPPIER_MACHETE_CACHE", "temporary");
         command.current_dir(root.path()).env("NO_COLOR", "1").args([
             "machete",
             "--color",
@@ -153,6 +156,7 @@ fn build_failures_have_semantic_red_styles_and_plain_error_labels() {
             .unwrap();
         for view in ["summary", "details"] {
             let inspected = Command::new(env!("CARGO_BIN_EXE_clippier"))
+                .env("CLIPPIER_MACHETE_CACHE", "temporary")
                 .args([
                     "machete", "inspect", path, "--view", view, "--color", "always",
                 ])
@@ -202,6 +206,7 @@ fn scratch_generated_outputs_retain_compiler_evidence() {
         "fn main(){assert!(std::process::Command::new(\"git\").arg(\"--version\").status().unwrap().success());std::fs::write(\"generated.txt\", \"build output\").unwrap();}\n",
     );
     let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .env("CLIPPIER_MACHETE_CACHE", "temporary")
         .current_dir(root.path())
         .args(["machete", "--packages", "mutation", "--output", "json"])
         .output()
@@ -267,6 +272,7 @@ fn build_failure_retains_independent_package_capture() {
         "fn main(){std::fs::write(\"src/lib.rs\", \"// changed\").unwrap();panic!(\"intentional build failure\");}\n",
     );
     let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .env("CLIPPIER_MACHETE_CACHE", "temporary")
         .current_dir(root.path())
         .args(["machete", "--output", "json"])
         .output()
@@ -296,6 +302,7 @@ fn shared_entry_source_uses_exact_target_name() {
     );
     write(root.path(), "src/shared.rs", "pub fn main(){}\n");
     let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .env("CLIPPIER_MACHETE_CACHE", "temporary")
         .current_dir(root.path())
         .args(["machete", "--output", "json"])
         .output()
@@ -361,6 +368,7 @@ fn default_command_resolves_external_globs_macros_and_build_units() {
     // Empty cache: fixture is entirely local, proving default needs no network/config.
     let cache = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .env("CLIPPIER_MACHETE_CACHE", "temporary")
         .current_dir(root.path())
         .env("CARGO_HOME", cache.path())
         .args([
@@ -411,6 +419,7 @@ fn default_command_resolves_external_globs_macros_and_build_units() {
 
 fn assert_all_workspace_macro_units(root: &Path, cache: &Path) {
     let all = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .env("CLIPPIER_MACHETE_CACHE", "temporary")
         .current_dir(root)
         .env("CARGO_HOME", cache)
         .args(["machete", "--output", "json", "--no-progress"])
@@ -492,6 +501,7 @@ fn checkout_mutation_refreshes_source_findings() {
         ),
     );
     let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .env("CLIPPIER_MACHETE_CACHE", "temporary")
         .current_dir(root.path())
         .args(["machete", "--packages", "partial", "--output", "json"])
         .output()
@@ -530,6 +540,7 @@ fn failed_test_unit_preserves_source_usage_and_reports_real_failure() {
     let root = tempfile::tempdir().unwrap();
     partial_fixture(root.path());
     let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .env("CLIPPIER_MACHETE_CACHE", "temporary")
         .current_dir(root.path())
         .args(["machete", "--packages", "partial", "--output", "json"])
         .output()
@@ -594,6 +605,7 @@ fn failed_test_unit_preserves_source_usage_and_reports_real_failure() {
         1
     );
     let text = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .env("CLIPPIER_MACHETE_CACHE", "temporary")
         .current_dir(root.path())
         .args(["machete", "--packages", "partial", "--no-progress"])
         .output()
@@ -657,6 +669,7 @@ fn resolver_two_host_and_target_feature_variants_keep_distinct_evidence() {
         "fn main(){assert_eq!(variant_shared::value(),1); }\n",
     );
     let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .env("CLIPPIER_MACHETE_CACHE", "temporary")
         .current_dir(root.path())
         .args(["machete", "--output", "json", "--no-progress"])
         .output()
@@ -735,6 +748,7 @@ fn harness_free_integration_test_and_benchmark_are_captured_without_running() {
         );
     }
     let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .env("CLIPPIER_MACHETE_CACHE", "temporary")
         .current_dir(root.path())
         .args(["machete", "--output", "json", "--no-progress"])
         .output()
@@ -770,4 +784,72 @@ fn harness_free_integration_test_and_benchmark_are_captured_without_running() {
                 || args.iter().any(|arg| arg == "--cfg=test")
         );
     }
+}
+
+/// The persistent isolation directory keeps its Cargo home and target directory
+/// across runs, resets per-run state, and still recompiles every workspace
+/// member, so compiler evidence is never reused.
+#[test]
+fn persistent_cache_is_reused_while_members_always_recompile() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers=['app','helper']\nresolver='2'\n",
+    );
+    write(
+        root.path(),
+        "app/Cargo.toml",
+        "[package]\nname='app'\nversion='0.1.0'\nedition='2021'\n[dependencies]\nhelper={path='../helper'}\n",
+    );
+    write(root.path(), "app/src/lib.rs", "pub fn app() {}\n");
+    write(
+        root.path(),
+        "helper/Cargo.toml",
+        "[package]\nname='helper'\nversion='0.1.0'\nedition='2021'\n",
+    );
+    write(root.path(), "helper/src/lib.rs", "pub fn helper() {}\n");
+    let run = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+            .env("CLIPPIER_MACHETE_CACHE", "persistent")
+            .current_dir(root.path())
+            .args(["machete", "--output", "json", "--no-progress"])
+            .output()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let capture = &json["report"]["compiler"]["capture"];
+        assert_eq!(capture["complete"], true, "{json}");
+        assert!(
+            capture["units"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|unit| unit["scope"]["package"] == "app"),
+            "members must recompile on every run: {json}"
+        );
+        let helper = json["report"]["dependencies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|dependency| dependency["dependency"] == "helper")
+            .unwrap()
+            .clone();
+        assert_eq!(helper["status"], "UNUSED", "{helper}");
+        assert!(
+            helper["reason"].as_str().unwrap().contains("compiler"),
+            "{helper}"
+        );
+        Path::new(capture["cache_directory"].as_str().unwrap()).to_owned()
+    };
+    let cache = run();
+    assert!(cache.join("target").is_dir());
+    fs::write(cache.join("target/persisted-marker"), "kept").unwrap();
+    fs::write(cache.join("project/per-run-marker"), "reset").unwrap();
+    assert_eq!(run(), cache);
+    assert!(cache.join("target/persisted-marker").is_file());
+    assert!(!cache.join("project/per-run-marker").exists());
+    // The checkout is untouched and the cache is outside it.
+    assert!(!root.path().join("target").exists());
+    assert!(!cache.starts_with(root.path()));
+    fs::remove_dir_all(cache).unwrap();
 }

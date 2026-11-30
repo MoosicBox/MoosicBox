@@ -86,6 +86,7 @@ fn failed_profile_inventory_blocks_absence_but_preserves_positive_usage() {
         target_cfgs: std::collections::BTreeMap::new(),
         host_target: None,
         scope_reductions: Vec::new(),
+        cache_directory: None,
         diagnostics: vec!["unavailable: metadata failed".into()],
         complete: false,
     };
@@ -230,6 +231,7 @@ fn gated_fixture(
             .unwrap_or_default(),
         host_target: Some("host-triple".into()),
         scope_reductions: Vec::new(),
+        cache_directory: None,
         diagnostics: Vec::new(),
         complete: true,
     };

@@ -1207,6 +1207,18 @@ fn default_compiler_policy(
         verification.timeout_ms = 24 * 60 * 60 * 1000;
         verification.idle_timeout_ms = Some(15 * 60 * 1000);
     }
+    // Environment override for the isolation cache (e.g. CI or tests).
+    if let Some(value) = std::env::var_os("CLIPPIER_MACHETE_CACHE") {
+        verification.cache = match value.to_str() {
+            Some("persistent") => clippier::machete::verify::WorkspaceCache::Persistent,
+            Some("temporary") => clippier::machete::verify::WorkspaceCache::Temporary,
+            _ => {
+                return Err(
+                    "CLIPPIER_MACHETE_CACHE must be \"persistent\" or \"temporary\"".into(),
+                );
+            }
+        };
+    }
     if verification.cargo_path.as_os_str().is_empty() {
         verification.cargo_path = tool("cargo")?;
     }

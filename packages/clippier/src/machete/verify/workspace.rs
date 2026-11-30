@@ -1,5 +1,6 @@
 //! Single-copy, finite-configuration workspace compiler capture.
 mod blockers;
+mod isolation;
 mod scope;
 pub use blockers::CompilerBlocker;
 pub use scope::ScopeReduction;
@@ -155,6 +156,9 @@ pub struct WorkspaceCompilerReport {
     pub target_cfgs: BTreeMap<String, Vec<String>>,
     /// Compiler host triple; units compiled without `--target` use its cfgs.
     pub host_target: Option<String>,
+    /// Persistent isolation directory reused across runs, if any (delete it to
+    /// discard cached dependency builds).
+    pub cache_directory: Option<PathBuf>,
     /// Members removed from the scratch workspace because they (or a path
     /// dependency) live in unavailable local sources; never compiled.
     pub scope_reductions: Vec<ScopeReduction>,
@@ -210,7 +214,12 @@ pub fn capture_workspace_dependencies_with_progress(
         });
     }
     validate_options(&policy)?;
-    let isolation = tempfile::tempdir()?;
+    let isolation = isolation::Isolation::open(
+        (policy.cache == super::WorkspaceCache::Persistent)
+            .then(|| isolation::Isolation::persistent_path(&root))
+            .as_deref(),
+        progress,
+    )?;
     let project = isolation.path().join("project");
     let source_availability = super::super::source_availability::discover(&root);
     let mut excluded_directories = Vec::new();
@@ -271,6 +280,7 @@ pub fn capture_workspace_dependencies_with_progress(
         blockers: Vec::new(),
         target_cfgs: BTreeMap::new(),
         host_target: None,
+        cache_directory: isolation.persistent().map(Path::to_owned),
         diagnostics: scope_reductions
             .iter()
             .map(|reduction| {
@@ -346,12 +356,16 @@ pub fn capture_workspace_dependencies_with_progress(
         // Without built-ins, target-gated references stay undecided in reconciliation.
     }
     let wrapper_script = workspace_wrapper_script()?;
+    // A wrapper path unique to this run and profile changes Cargo's fingerprint
+    // for every workspace member, so members always recompile (fresh evidence)
+    // while dependency builds in a persistent target directory are reused.
+    let run_id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
     for (profile_index, profile) in policy.profiles.iter().enumerate() {
-        // Changing only the workspace wrapper path forces fresh selected-unit
-        // events for each finite profile while retaining dependency build cache.
         let wrapper = isolation
             .path()
-            .join(format!("capture-rustc-{profile_index}"));
+            .join(format!("capture-rustc-{run_id}-{profile_index}"));
         fs::write(&wrapper, &wrapper_script)?;
         fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700))?;
         // A finite profile owns its actual package selection. All targets include
@@ -1152,6 +1166,7 @@ fn workspace_capture_partial(
     }
     let mut units = Vec::new();
     let mut total = 0_u64;
+    let mut identities = BTreeMap::new();
     for (index, entry) in fs::read_dir(directory)
         .map_err(|e| e.to_string())?
         .enumerate()
@@ -1163,7 +1178,15 @@ fn workspace_capture_partial(
         if path.extension().is_none_or(|ext| ext != "args") {
             continue;
         }
-        let record = capture_record(&path, project, required, rustc, &artifacts, &mut total);
+        let record = capture_record(
+            &path,
+            project,
+            required,
+            rustc,
+            &artifacts,
+            &mut total,
+            &mut identities,
+        );
         match record {
             Ok(Some(unit)) => units.push(unit),
             Ok(None) => (),
@@ -1279,7 +1302,17 @@ fn capture_record(
     rustc: &Path,
     artifacts: &BTreeMap<PathBuf, BTreeSet<String>>,
     total: &mut u64,
+    identities: &mut BTreeMap<PathBuf, String>,
 ) -> Result<Option<WorkspaceCompilerUnit>, String> {
+    // Artifacts are complete and unchanging once Cargo has finished; hash each once.
+    let mut identity = |artifact: &Path| -> Result<String, String> {
+        if let Some(known) = identities.get(artifact) {
+            return Ok(known.clone());
+        }
+        let digest = bounded_identity(artifact).map_err(|e| e.to_string())?;
+        identities.insert(artifact.to_owned(), digest.clone());
+        Ok(digest)
+    };
     let bytes = bounded_record(path, total)?;
     let fields = nul_fields(&bytes)?;
     if fields.len() < 4 {
@@ -1379,7 +1412,7 @@ fn capture_record(
         if sysroot {
             sysroot_externs.push(CompilerSysrootExtern {
                 alias,
-                artifact_identity: bounded_identity(&artifact).map_err(|e| e.to_string())?,
+                artifact_identity: identity(&artifact)?,
                 artifact,
             });
             continue; // Sysroot identity is not a Cargo declaration/package identity.
@@ -1413,7 +1446,7 @@ fn capture_record(
             used: !unused.contains(&alias),
             alias,
             package_id,
-            artifact_identity: bounded_identity(&artifact).map_err(|e| e.to_string())?,
+            artifact_identity: identity(&artifact)?,
             artifact,
         });
     }
@@ -1894,7 +1927,12 @@ fn prepare_cache(source: &Path, destination: &Path, lockfile: &Path) -> Result<(
             if kind == "index" {
                 let config = registry.path().join("config.json");
                 if config.exists() {
-                    copy_cache(&config, &output.join("config.json"), &mut bytes)?;
+                    copy_cache(
+                        &config,
+                        &output.join("config.json"),
+                        &mut bytes,
+                        CacheCopy::Sync,
+                    )?;
                 }
                 for name in &names {
                     let relative = match name.len() {
@@ -1908,7 +1946,7 @@ fn prepare_cache(source: &Path, destination: &Path, lockfile: &Path) -> Result<(
                     if input.exists() {
                         let output = output.join(relative);
                         fs::create_dir_all(output.parent().ok_or("cache parent missing")?)?;
-                        copy_cache(&input, &output, &mut bytes)?;
+                        copy_cache(&input, &output, &mut bytes, CacheCopy::Sync)?;
                     }
                 }
             } else {
@@ -1930,7 +1968,7 @@ fn prepare_cache(source: &Path, destination: &Path, lockfile: &Path) -> Result<(
                     };
                     let input = registry.path().join(&name);
                     if input.exists() {
-                        copy_cache(&input, &output.join(name), &mut bytes)?;
+                        copy_cache(&input, &output.join(name), &mut bytes, CacheCopy::Immutable)?;
                     }
                 }
             }
@@ -1993,7 +2031,13 @@ fn copy_git_sources(
                         .to_str()
                         .is_some_and(|short| short.len() >= 7 && revision.starts_with(short))
                         && checkout.path().join(".cargo-ok").is_file();
-                    if ready {
+                    let copied = destination
+                        .join("git")
+                        .join("checkouts")
+                        .join(repository.file_name())
+                        .join(&short);
+                    // A checkout of one revision never changes; keep an existing copy.
+                    if ready && !copied.exists() {
                         copy_checkout(
                             &checkout.path(),
                             &destination
@@ -2020,6 +2064,7 @@ fn copy_git_sources(
                         &database.path(),
                         &destination.join("git").join("db").join(&entry),
                         bytes,
+                        CacheCopy::Sync,
                     )?;
                 }
             }
@@ -2061,7 +2106,27 @@ fn add_cache_bytes(bytes: &mut u64, size: u64) -> Result<(), BoxError> {
     Ok(())
 }
 
-fn copy_cache(source: &Path, destination: &Path, bytes: &mut u64) -> Result<(), BoxError> {
+/// How an offline cache entry is brought into a (possibly persistent) Cargo home.
+#[derive(Clone, Copy)]
+enum CacheCopy {
+    /// Content-addressed or versioned entries (crate archives, extracted
+    /// sources) never change: an existing copy is kept untouched, so its
+    /// timestamps never trigger build-script reruns.
+    Immutable,
+    /// Mutable entries (index files, git databases): files are rewritten only
+    /// when their bytes differ.
+    Sync,
+}
+
+fn copy_cache(
+    source: &Path,
+    destination: &Path,
+    bytes: &mut u64,
+    mode: CacheCopy,
+) -> Result<(), BoxError> {
+    if matches!(mode, CacheCopy::Immutable) && fs::symlink_metadata(destination).is_ok() {
+        return Ok(());
+    }
     let metadata = fs::symlink_metadata(source)?;
     if metadata.file_type().is_symlink() {
         return Err("offline cache contains symlink".into());
@@ -2074,9 +2139,19 @@ fn copy_cache(source: &Path, destination: &Path, bytes: &mut u64) -> Result<(), 
             if entry.file_name() == ".git" {
                 continue;
             }
-            copy_cache(&entry.path(), &destination.join(entry.file_name()), bytes)?;
+            copy_cache(
+                &entry.path(),
+                &destination.join(entry.file_name()),
+                bytes,
+                mode,
+            )?;
         }
     } else if metadata.is_file() {
+        if fs::metadata(destination).is_ok_and(|existing| existing.len() == metadata.len())
+            && fs::read(destination)? == fs::read(source)?
+        {
+            return Ok(());
+        }
         add_cache_bytes(bytes, metadata.len())?;
         fs::copy(source, destination)?;
     } else {
@@ -2391,6 +2466,7 @@ mod tests {
                     compiler,
                     &BTreeMap::new(),
                     &mut 0,
+                    &mut BTreeMap::new(),
                 )
                 .unwrap()
                 .unwrap();
@@ -2404,7 +2480,8 @@ mod tests {
                         &[required.clone(), sibling.clone()],
                         compiler,
                         &BTreeMap::new(),
-                        &mut 0
+                        &mut 0,
+                        &mut BTreeMap::new()
                     )
                     .is_err()
                 );

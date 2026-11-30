@@ -28,6 +28,7 @@ fn saved_reports_are_inspectable_offline_without_cargo_or_input_bytes() {
         "summary", "findings", "evidence", "coverage", "blockers", "details", "logs", "json",
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+            .env("CLIPPIER_MACHETE_CACHE", "temporary")
             .current_dir(fixture.dir.path())
             .env("PATH", "/no-executables-available")
             .args(["machete", "inspect", path, "--view", view])
@@ -41,6 +42,7 @@ fn saved_reports_are_inspectable_offline_without_cargo_or_input_bytes() {
         assert!(!output.stdout.contains(&0x1b));
     }
     let evidence = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .env("CLIPPIER_MACHETE_CACHE", "temporary")
         .args([
             "machete",
             "inspect",
@@ -69,6 +71,7 @@ fn saved_report_rejects_unknown_schema_without_execution() {
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .env("CLIPPIER_MACHETE_CACHE", "temporary")
         .args(["machete", "inspect", path.to_str().unwrap()])
         .output()
         .unwrap();
@@ -113,6 +116,7 @@ impl Fixture {
     }
     fn run(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_clippier"))
+            .env("CLIPPIER_MACHETE_CACHE", "temporary")
             .current_dir(self.dir.path())
             .arg("machete")
             .arg("--static-only")
@@ -243,6 +247,7 @@ fn ordinary_operations_never_launch_cargo() {
         .unwrap();
         fs::set_permissions(&sentinel, fs::Permissions::from_mode(0o755)).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+            .env("CLIPPIER_MACHETE_CACHE", "temporary")
             .current_dir(f.dir.path())
             .env("PATH", &bin)
             .arg("machete")
@@ -391,6 +396,7 @@ fn bmux_report_colors_are_explicit_and_never_leak_into_json_or_plain_output() {
     // An explicit CLI color choice overrides NO_COLOR; auto still honors it.
     for (mode, expected) in [("always", true), ("never", false), ("auto", false)] {
         let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+            .env("CLIPPIER_MACHETE_CACHE", "temporary")
             .current_dir(f.dir.path())
             .env("NO_COLOR", "1")
             .args(["machete", "--static-only", "--color", mode])

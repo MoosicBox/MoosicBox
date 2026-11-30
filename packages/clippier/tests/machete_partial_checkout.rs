@@ -13,6 +13,7 @@ fn write(root: &Path, path: &str, text: &str) {
 }
 fn run(root: &Path, source_only: bool) -> (std::process::Output, Value) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_clippier"));
+    command.env("CLIPPIER_MACHETE_CACHE", "temporary");
     command
         .current_dir(root)
         .args(["machete", "--output", "json", "--no-progress"]);

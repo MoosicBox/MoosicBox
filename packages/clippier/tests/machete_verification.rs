@@ -214,6 +214,7 @@ fn assert_resolved_cli(
     fs::write(root.join("clippier.toml"), &config_text).unwrap();
     fs::write(root.join("src/lib.rs"), "emitter::emit!();\n").unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .env("CLIPPIER_MACHETE_CACHE", "temporary")
         .args([
             "machete",
             "compiler-dependencies",
@@ -672,6 +673,7 @@ fn real_cli_default_and_check_keep_macro_uncertainty_and_never_authorize_apply()
         vec!["check", "--allow-execution", "--output", "json"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+            .env("CLIPPIER_MACHETE_CACHE", "temporary")
             .current_dir(root.path())
             .arg("machete")
             .arg("--static-only")
@@ -707,6 +709,7 @@ fn real_cli_default_and_check_keep_macro_uncertainty_and_never_authorize_apply()
         assert!(!root.path().join("target").exists());
     }
     let output = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .env("CLIPPIER_MACHETE_CACHE", "temporary")
         .current_dir(root.path())
         .args(["machete", "apply", "--yes", "--output", "json"])
         .output()

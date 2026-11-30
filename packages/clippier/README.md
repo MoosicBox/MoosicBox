@@ -37,6 +37,17 @@ All forms accept `--manifest-path` and `--config`. With the default-enabled
 capture in one disposable workspace copy per invocation, sharing its target cache
 across the selected finite configurations. Build scripts and procedural macros
 execute with the caller's privileges: this copy is **not an OS sandbox**.
+
+By default the isolated Cargo home and target directory persist between runs in a
+private per-checkout directory under the system temporary directory
+(`clippier-machete-<hash>`, reported as `cache_directory`), so dependency builds,
+build scripts and procedural macros are reused. Workspace members are recompiled on
+every run, so compiler evidence is never reused. Cache entries are copied in only
+when missing (or, for index and git database files, when changed), and concurrent
+runs on one checkout wait for each other. Set `cache = "temporary"` under
+`[machete.verification]` (note that any verification table replaces the CLI's
+cold-build timeout defaults) or `CLIPPIER_MACHETE_CACHE=temporary` to use a fresh
+directory per run; delete the cache directory to discard cached builds.
 Installed tools are discovered without installing a toolchain or accessing the
 network. Native tools can be explicitly selected through
 `[machete.verification.native_tools]`; `max_metadata_bytes` bounds metadata and

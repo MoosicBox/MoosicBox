@@ -28,6 +28,7 @@ fn explicit_metadata_and_no_ignore_preserve_project_inputs() {
     );
     let lock = fs::read(dir.path().join("Cargo.lock")).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .env("CLIPPIER_MACHETE_CACHE", "temporary")
         .current_dir(dir.path())
         .args([
             "machete",

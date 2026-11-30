@@ -19,6 +19,7 @@ fn fixture() -> tempfile::TempDir {
 }
 fn run(dir: &tempfile::TempDir, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_clippier"))
+        .env("CLIPPIER_MACHETE_CACHE", "temporary")
         .current_dir(dir.path())
         .arg("machete")
         .arg("--static-only")
