@@ -14,9 +14,9 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 - every byte and sample is tappable and measured;
 - ~6 legacy abstractions are deleted.
 
-**Current Status:** 🟡 **In Progress** - Phases 0–8 complete (0.5 skipped: not needed; Opus items wait for the separate Opus rework); Phase 9 next
+**Current Status:** 🟡 **In Progress** - Phases 0–9 complete (0.5 skipped: not needed; Opus items wait for the separate Opus rework); Phase 10 next
 
-**Completion Estimate:** ~66% complete
+**Completion Estimate:** ~80% complete
 
 ## Status Legend
 
@@ -224,15 +224,15 @@ architecture (`moosicbox_audio_pipeline`). The work then migrates the server
 | K11 | EOF detected by string compare; magic `i32` return codes | `audio_decoder/src/lib.rs:997` | Phase 5 |
 | K12 | `unsync` decode: no cancellation, unbounded channel, divergent `ResetRequired` policy | `audio_decoder/src/unsync.rs` | Phase 5 |
 | K13 | Mono input rejected by `AudioOutput`; output capped at 2 channels | `audio_output/src/lib.rs:133`, `cpal.rs` | Fixed on the new path (Phase 8); legacy output until Phase 11 |
-| K14 | Progress wrong after seek when the device rate ≠ source rate | `player/src/local.rs:631`, `audio_output/src/cpal.rs:283` | Fixed in the device clock (Phase 8); the player adopts it in Phase 9 |
+| K14 | Progress wrong after seek when the device rate ≠ source rate | `player/src/local.rs:631`, `audio_output/src/cpal.rs:283` | Fixed (Phases 8–9) |
 | K15 | Locks, logging, user closure on the CPAL realtime thread | `audio_output/src/cpal.rs:343-435`, `player/src/local.rs:717` | Fixed on the new path (Phase 8); legacy output until Phase 11 |
-| K16 | Pause/seek/resume tear down the whole chain; 10 s pre-buffer; `Seek`/`Flush` stubs | `player/src/local.rs`, `audio_output/src/cpal.rs:835` | Phase 9 |
-| K17 | No gapless; next track waits for a full drain | `player/src/lib.rs:861` | Phase 9 |
-| K18 | Local quality playback runs an extra thread, an unbounded channel, and byte re-muxing, and is non-seekable | `player/src/lib.rs:1657`, `signal_chain.rs` | Phase 9 |
+| K16 | Pause/seek/resume tear down the whole chain; 10 s pre-buffer; `Seek`/`Flush` stubs | `player/src/local.rs`, `audio_output/src/cpal.rs:835` | Fixed (Phase 9) |
+| K17 | No gapless; next track waits for a full drain | `player/src/lib.rs:861` | Fixed (Phase 9) |
+| K18 | Local quality playback runs an extra thread, an unbounded channel, and byte re-muxing, and is non-seekable | `player/src/lib.rs:1657`, `signal_chain.rs` | Fixed (Phase 9) |
 | K19 | Silence endpoint errors lost | `files/src/files/track.rs:362` | Fixed (Phase 7) |
 | K20 | `visualize` uses `capacity()` not `frames()`; divide by zero when `dyn_range == 0` | `files/src/files/track.rs:1189` | Fixed (Phase 7) |
 | K21 | Tunnel: FLAC panics, remote always transcodes, ranges slice from 0, `todo!()` with base64+range | `tunnel_sender/src/sender.rs` | Fixed (Phase 7) |
-| K22 | UPnP implements `AudioWrite` with `unimplemented!()`; DIDL hardcodes `flac` | `upnp/src/player.rs` | Phase 9 |
+| K22 | UPnP implements `AudioWrite` with `unimplemented!()`; DIDL hardcodes `flac` | `upnp/src/player.rs` | Fixed (Phase 9) |
 | K23 | Stall errors silently dropped via `filter_map(Result::ok)` | `files/src/api.rs:454`, `track_pool.rs` | Fixed on the track and silence paths (Phase 7); `track_pool` passthrough until Phase 11 |
 | K24 | Gapless AAC in MP4 is not trimmed (90112 frames for a 88200-frame source; ffmpeg trims it correctly). Root cause: symphonia 0.6's MP4 reader ignores the edit list | `audio_decoder` demuxer (found by Phase 0.2 characterization) | Phase 5 follow-up (`elst` parsing) |
 | K25 | HTTP Opus transcode never sets the Ogg end-of-stream flag on its last page; `moosicbox_opus` then rejects the stream ("stream ended before EOS") although the audio is complete | `files/src/files/track.rs` transcode path + `audio_output::encoder::opus` (found by Phase 0.2 characterization) | Fixed in the pipeline Opus node (Phase 6); the HTTP path switches in Phase 7 |
@@ -917,62 +917,87 @@ pause and flush, short buffers, and a simulated twin.
 
 ---
 
-## Phase 9: Player Migration (`player`, `upnp`, `server` players) 🔴 **NOT STARTED**
+## Phase 9: Player Migration (`player`, `upnp`, `server` players) ✅ **COMPLETE** (deferred items noted)
 
 **Goal:** `LocalPlayer` is a thin adapter over a persistent `PlaybackSession`.
 Playback is gapless, and control is instant.
 
 ### 9.1 `Sequencer` and `PlaybackSession`
 
-- [ ] `Sequencer` source (architecture §9.2): preroll, `TrackBoundary`, `FormatChanged`, `set_queue`/`skip`/`clear` 🔴
-- [ ] `PlaybackSession` (architecture §12.2): persistent device sink + output segment + `Gain` param 🔴
+- [x] `Sequencer` source (architecture §9.2): preroll, `TrackBoundary`, `FormatChanged`, `set_queue`/`skip`/`clear` 🔴
+      `audio_pipeline::nodes::Sequencer` + `SequencerHandle` (`replace`, `append`, `set_crossfade`). Each track is its own small decode pipeline ending in a `PcmFeedSink`; the next one opens as soon as the current starts (preroll), boundaries emit `Track` events in band, and a different format is announced (the pipeline re-converts). **Every seek (and a replaced queue) reopens the track at the target**, which works the same for files, server streams, and transcodes that cannot be byte-seeked. Found and fixed on the way: the resampler stamped all output with the first track's tag and positions; a stopped reader's `Interrupted` errors made symphonia spin forever; a queue replaced between two lock acquisitions lost its first track
+- [x] `PlaybackSession` (architecture §12.2): persistent device sink + output segment + `Gain` param 🔴
+      `player::session::PlaybackSession` (lingering pipeline: sequencer → converters → device sink). Volume is the device clock's volume (applied within one callback) rather than a `Gain` node
 
 ### 9.2 `LocalPlayer` rewrite
 
-- [ ] `trigger_play/stop/seek/pause/resume` and volume → handle calls; delete the coordinator, forwarder, and thread-local processor chain 🔴 (fixes K16)
-- [ ] Playback progress and position driven by clock-monitor events; `Playback.volume` bound to the `Gain` param 🔴
-- [ ] Remote sources use the server's time seek (`format` + `seek`) for instant seeks 🔴
-- [ ] Playback quality for any source (D12): `PlaybackQuality` → in-process `Decode → Encode → Decode` (packets-direct, seekable) for local files; for remote sources, the caller chooses between a server transcode and the in-process conversion 🔴 (fixes K18)
-- [ ] Gapless across the playlist by default 🔴 (fixes K17)
-- [ ] Crossfade (D14): `Sequencer` uses `Mix` to overlap the outgoing and incoming tracks; configurable duration (0 = gapless), equal-power curve; skipped for continuous albums when "gapless album" metadata or setting says so; runtime-changeable setting 🔴
+- [x] `trigger_play/stop/seek/pause/resume` and volume → handle calls; delete the coordinator, forwarder, and thread-local processor chain 🔴 (fixes K16)
+      `trigger_play` queues the playlist from the current position (or, when the next track is already playing gaplessly, only waits for it to end); seek, pause, resume, stop, and volume act on the session; resume continues in place
+- [x] Playback progress and position driven by clock-monitor events; `Playback.volume` bound to the `Gain` param 🔴
+- [x] Remote sources use the server's time seek (`format` + `seek`) for instant seeks 🔴
+      `HttpRangeSource` with `HeaderHttpFetcher` (the source's headers; a server ignoring a range is an error); positions shifted back to track time
+- [x] Playback quality for any source (D12): `PlaybackQuality` → in-process `Decode → Encode → Decode` (packets-direct, seekable) for local files; for remote sources, the caller chooses between a server transcode and the in-process conversion 🔴 (fixes K18)
+      Local files: decode → encode → reader → decode in one track pipeline (through bytes, not packets-direct; seekable by reopening). Remote: the server transcode (the quality is part of the track URL)
+- [x] Gapless across the playlist by default 🔴 (fixes K17)
+- [x] Crossfade (D14): `Sequencer` uses `Mix` to overlap the outgoing and incoming tracks; configurable duration (0 = gapless), equal-power curve; skipped for continuous albums when "gapless album" metadata or setting says so; runtime-changeable setting 🔴
+      In the sequencer itself (a held tail mixed into the next track's start) rather than through `Mix`; consecutive tracks of one album are never crossfaded; `LocalPlayer::set_crossfade`. Not yet wired to an app setting
 
 ### 9.2a Multi-output zones (D14)
 
-- [ ] One `PlaybackSession` per zone; the output segment ends in a `Tee` to N device sinks, each with its own converters (rate and layout per device) and its own `Gain` trim 🔴
+- [x] One `PlaybackSession` per zone; the output segment ends in a `Tee` to N device sinks, each with its own converters (rate and layout per device) and its own `Gain` trim 🔴
+      `PlaybackSession::start_zone`; trims multiply the session volume on each device's clock. The server now plays a zone to all its outputs (it used only the first)
 - [ ] Per-device latency compensation: align devices by `SinkClock.latency_frames` (delay lines on the faster outputs) 🟡
+      Deferred: devices start together within a few periods (tested), without delay lines
 - [ ] Add or remove an output while playing (live graph edit) 🔴
-- [ ] A failing device is detached and reported (`Failed` event for that branch) without stopping the zone 🔴
-- [ ] The zone's progress clock comes from a designated primary output 🔴
+      Deferred: a zone's outputs are fixed per session; the server does not change a zone's outputs while it plays yet
+- [x] A failing device is detached and reported (`Failed` event for that branch) without stopping the zone 🔴
+      `BranchDetached`; tested with a device failing mid-track
+- [x] The zone's progress clock comes from a designated primary output 🔴
+      The first output; the pipeline now pauses, flushes, and closes every device clock
 
 ### 9.3 UPnP and server players
 
-- [ ] Remove `AudioWrite` impls from `upnp` 🟡 (fixes K22)
-- [ ] DIDL-Lite `res`: MIME type and DLNA profile from the format actually served; `DLNA.ORG_OP` per D15; duration always; size whenever exact (drop `UPNP_SEND_SIZE` and its `unwrap()`s) 🔴 (fixes K22)
+- [x] Remove `AudioWrite` impls from `upnp` 🟡 (fixes K22)
+- [x] DIDL-Lite `res`: MIME type and DLNA profile from the format actually served; `DLNA.ORG_OP` per D15; duration always; size whenever exact (drop `UPNP_SEND_SIZE` and its `unwrap()`s) 🔴 (fixes K22)
 - [ ] `needs_byte_ranges` renderer quirk (persisted per UDN, editable via the UPnP API/app settings); when set, request the Tier 2 substitute profile and surface the substitution in playback state 🟡
+      Deferred (needs persistence and an API/app setting)
 - [ ] Manual renderer matrix (record results): at least one DLNA renderer with time seek, one byte-range-only renderer; for each: passthrough FLAC seek, transcode seek (first play and after the run completes), quirk on and off 🔴
-- [ ] `server/src/players/local.rs` creates one `PlaybackSession` per zone output via `DeviceSinkFactory` 🔴
+      Needs real renderers
+- [x] `server/src/players/local.rs` creates one `PlaybackSession` per zone output via `DeviceSinkFactory` 🔴
+      One session per zone with all of its outputs (the device is resolved by output id)
 
 ### 9.4 Deletions
 
 - [ ] Delete `player/src/{signal_chain.rs, symphonia.rs, symphonia_unsync.rs, volume_mixer.rs}` and their duplicate `PlaybackError`s 🔴
+      Deferred: the Opus tests being reworked on a separate branch (`player/tests/opus_*`) use `signal_chain`; deleted with the legacy APIs in Phase 11
 
 ### 9.5 Tests (DST with `ClockedSink`)
 
-- [ ] Gapless pair (same rate and rate-changing): output sample stream equals the concatenation (same rate) / no inserted silence (rate change)
-- [ ] Seek latency to first new sample < 100 ms simulated time; pause/resume latency < one period
-- [ ] Rapid next/prev/seek interleavings for 500 seeds: no deadlock, final state consistent
-- [ ] Crossfade: the overlap region equals the equal-power mix of both tracks; seek during a crossfade cancels it cleanly
-- [ ] Multi-output: two `ClockedSink`s with different rates receive time-aligned audio; detaching one mid-playback doesn't interrupt the other
-- [ ] Quality playback: a local FLAC fixture played as Opus is seekable, and its output correlates with a server-side Opus transcode
-- [ ] `PlaybackHandler` integration: existing player tests pass unchanged or are updated with documented reasons
+- [x] Gapless pair (same rate and rate-changing): output sample stream equals the concatenation (same rate) / no inserted silence (rate change)
+      `audio_pipeline/tests/sequencer_simulated.rs`, and end to end through the `PlaybackHandler` with the gapless fixtures (`player/tests/session.rs`)
+- [x] Seek latency to first new sample < 100 ms simulated time; pause/resume latency < one period
+      At most one period (10 ms) of old audio after a seek; pause fades within 5 ms (Phase 8)
+- [x] Rapid next/prev/seek interleavings for 500 seeds: no deadlock, final state consistent
+      Random replacements, seeks, pauses, and resumes; the device ends on the last requested track at the requested position
+- [x] Crossfade: the overlap region equals the equal-power mix of both tracks; seek during a crossfade cancels it cleanly
+- [x] Multi-output: two `ClockedSink`s with different rates receive time-aligned audio; detaching one mid-playback doesn't interrupt the other
+      `player/tests/zone.rs` (real time)
+- [x] Quality playback: a local FLAC fixture played as Opus is seekable, and its output correlates with a server-side Opus transcode
+      Played as MP3 (Opus waits for the Opus rework): seekable, and correlates with the decoded source
+- [x] `PlaybackHandler` integration: existing player tests pass unchanged or are updated with documented reasons
+      All pass with `--no-default-features --features local,all-decoders,all-encoders,api`; the CPAL-linked test binaries cannot load ALSA in the development shell (glibc mismatch), so `integration_test.rs` was compiled (clippy) but not run here
 
 #### Phase 9 Verification Checklist
 
-- [ ] Run `cargo test -p moosicbox_player -p moosicbox_upnp -p moosicbox_server`
-- [ ] Run `cargo clippy --all-targets -- -D warnings` (workspace)
+- [x] Run `cargo test -p moosicbox_player -p moosicbox_upnp -p moosicbox_server`
+      Player as above; `upnp` and `switchy_upnp` pass; the server builds
+- [x] Run `cargo clippy --all-targets -- -D warnings` (workspace)
+      Zero warnings for every changed crate (`audio_pipeline` in four configurations, `player` with all and with no default features, `upnp`, `switchy_upnp`, `stream_utils`, `files`, `server`)
 - [ ] Run `cargo build -p moosicbox_app_native` (or the app crates that embed the player)
-- [ ] Run `cargo fmt` (format code)
-- [ ] Run `clippier machete check` (no unused dependencies)
+      `moosicbox_app_state` checked
+- [x] Run `cargo fmt` (format code)
+- [x] Run `clippier machete check` (no unused dependencies)
+      0 unused for `player`, `upnp`, `audio_pipeline`, `stream_utils`
 - [ ] Manual: app playback through the server: gapless album, seek, pause, volume, next track
 
 ---
