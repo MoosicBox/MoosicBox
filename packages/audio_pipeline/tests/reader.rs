@@ -118,3 +118,84 @@ fn seeks_route_to_the_reader_and_restart_the_byte_source() {
     assert_eq!(handle.state(), PipelineState::Finished);
     handle.blocking().stop();
 }
+
+/// Reads like symphonia's `MediaSourceStream`: an `Interrupted` read is retried.
+struct Retrying {
+    reader: BlockingByteReader,
+}
+
+impl Source for Retrying {
+    fn descriptor(&self) -> NodeDescriptor {
+        source_descriptor("retrying", PortKind::Bytes)
+    }
+
+    fn start(&mut self) -> Result<FormatInfo> {
+        Ok(FormatInfo::new(Format::Bytes(ByteFormat::default())))
+    }
+
+    fn pull(&mut self, out: &mut Emitter<'_>) -> Result<Pull> {
+        let mut buf = [0u8; 64];
+        let n = loop {
+            match self.reader.read(&mut buf) {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                other => break other?,
+            }
+        };
+        if n == 0 {
+            return Ok(Pull::End);
+        }
+        out.emit(Data::Bytes(ByteChunk {
+            data: Bytes::copy_from_slice(&buf[..n]),
+            offset: 0,
+            epoch: Epoch::INITIAL,
+        }))?;
+        Ok(Pull::More)
+    }
+}
+
+/// Sends one chunk, then nothing more (and never ends).
+struct Stalling {
+    sent: bool,
+}
+
+impl Source for Stalling {
+    fn descriptor(&self) -> NodeDescriptor {
+        source_descriptor("stalling", PortKind::Bytes)
+    }
+
+    fn start(&mut self) -> Result<FormatInfo> {
+        Ok(FormatInfo::new(Format::Bytes(ByteFormat::default())))
+    }
+
+    fn pull(&mut self, out: &mut Emitter<'_>) -> Result<Pull> {
+        if !self.sent {
+            self.sent = true;
+            out.emit(Data::Bytes(ByteChunk {
+                data: Bytes::from_static(&[1; 10]),
+                offset: 0,
+                epoch: Epoch::INITIAL,
+            }))?;
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        Ok(Pull::More)
+    }
+}
+
+#[test]
+fn stopping_a_pipeline_releases_a_reader_that_retries_interrupted_reads() {
+    // The reader is waiting for more bytes when the pipeline stops: the stop must end its
+    // read, not leave it retrying forever.
+    let mut builder = PipelineBuilder::new(Stalling { sent: false });
+    builder.reader(100, |reader| Retrying { reader });
+    let handle = builder.start(CaptureSink::new(PortKind::Bytes).0).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let (done, stopped) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        handle.blocking().stop();
+        done.send(()).unwrap();
+    });
+    stopped
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the pipeline never stopped: its reader kept retrying");
+}

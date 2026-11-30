@@ -37,7 +37,9 @@ pub trait UpstreamSeek: Send + Sync + 'static {
 
 fn io_error(error: PipelineError) -> io::Error {
     let kind = match error.kind {
-        ErrorKind::Cancelled | ErrorKind::Closed => io::ErrorKind::Interrupted,
+        // Not `Interrupted`: readers (symphonia's among them) retry that forever, and a
+        // stopped pipeline's queue never yields again.
+        ErrorKind::Cancelled | ErrorKind::Closed => io::ErrorKind::ConnectionAborted,
         ErrorKind::Unsupported => io::ErrorKind::Unsupported,
         _ => io::ErrorKind::Other,
     };
