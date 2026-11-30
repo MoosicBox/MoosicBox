@@ -97,8 +97,10 @@ fn oracle() -> PathBuf {
             "fb52778fb752126b6da6366d29d532ee98d66eb366a28e913562eb9520ba9208",
         ),
     ] {
+        // Hash from stdin: with a path argument, sha256sum escapes Windows
+        // backslashes and prefixes the digest with `\`.
         let output = Command::new("sha256sum")
-            .arg(source.join("celt").join(name))
+            .stdin(std::fs::File::open(source.join("celt").join(name)).unwrap())
             .output()
             .unwrap();
         assert!(output.status.success());
