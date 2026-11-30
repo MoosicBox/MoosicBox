@@ -295,6 +295,24 @@ impl RangeEncoder {
         self.status()
     }
 
+    /// Overwrite the first `nbits` (1..=8) coded bits with `value`, as
+    /// reference `ec_enc_patch_initial_bits` does for SILK's VAD/LBRR flags.
+    /// Sets the error state if fewer than `nbits` bits have been coded.
+    pub fn patch_initial_bits(&mut self, value: u32, nbits: u32) {
+        let shift = 8 - nbits;
+        let mask = ((1 << nbits) - 1) << shift;
+        if self.offs > 0 {
+            self.buffer[0] =
+                ((u32::from(self.buffer[0]) & !mask) | value << shift).to_le_bytes()[0];
+        } else if let Some(rem) = self.rem {
+            self.rem = Some((rem & !mask) | value << shift);
+        } else if self.rng <= TOP >> nbits {
+            self.val = (self.val & !(mask << 23)) | value << (23 + shift);
+        } else {
+            self.error = true;
+        }
+    }
+
     /// Whole-bit ceiling of the arithmetic coder's bit usage, including the
     /// one-bit initial termination reservation (not a finalized byte count).
     #[must_use]
