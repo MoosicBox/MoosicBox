@@ -2100,6 +2100,13 @@ fn execute_wrapped_observed(
     let mut observed = 0_usize;
     let idle_limit = options.idle_timeout_ms.map(Duration::from_millis);
     let mut stalled = false;
+    // Long native builds (build scripts compiling C/C++) report nothing to Cargo
+    // until they finish; CPU use by the command's process group is progress too.
+    let cpu_interval = idle_limit.map_or(Duration::from_secs(5), |limit| {
+        (limit / 3).clamp(Duration::from_millis(50), Duration::from_secs(5))
+    });
+    let mut cpu_ticks = idle_limit.and_then(|_| process_group_cpu_ticks(child.id()));
+    let mut next_cpu_sample = started + cpu_interval;
     loop {
         if compiler_cancellation_requested() {
             report.status = VerificationStatus::Cancelled;
@@ -2109,6 +2116,14 @@ fn execute_wrapped_observed(
             latest = message;
             observed += 1;
             last_activity = Instant::now();
+        }
+        if idle_limit.is_some() && Instant::now() >= next_cpu_sample {
+            let sample = process_group_cpu_ticks(child.id());
+            if sample.is_some_and(|ticks| cpu_ticks.is_none_or(|before| ticks > before)) {
+                last_activity = Instant::now();
+            }
+            cpu_ticks = sample.or(cpu_ticks);
+            next_cpu_sample = Instant::now() + cpu_interval;
         }
         if Instant::now() >= next_heartbeat {
             progress(super::MacheteProgress::Compiler {
@@ -2191,11 +2206,56 @@ fn execute_wrapped_observed(
         use std::fmt::Write as _;
         let _ = writeln!(
             report.stderr,
-            "\n[clippier] stopped after {}s without a completed Cargo artifact (idle_timeout_ms)",
+            "\n[clippier] stopped after {}s without a completed Cargo artifact or CPU use (idle_timeout_ms)",
             last_activity.elapsed().as_secs()
         );
     }
     Ok(report)
+}
+
+/// Total CPU time consumed by live members of a process group, from `/proc`.
+/// Values are only compared for growth; `None` where unavailable.
+#[cfg(target_os = "linux")]
+fn process_group_cpu_ticks(group: u32) -> Option<u64> {
+    let mut total = 0_u64;
+    let mut members = 0_usize;
+    for entry in fs::read_dir("/proc").ok()? {
+        let Ok(entry) = entry else { continue };
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            continue;
+        }
+        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        // Fields after the parenthesized command name: state, ppid, pgrp, ...,
+        // utime (index 11), stime, cutime, cstime.
+        let Some((_, fields)) = stat.rsplit_once(')') else {
+            continue;
+        };
+        let fields = fields.split_whitespace().collect::<Vec<_>>();
+        if fields.get(2).and_then(|pgrp| pgrp.parse::<u32>().ok()) != Some(group) {
+            continue;
+        }
+        members += 1;
+        for index in 11..=14 {
+            total = total.saturating_add(
+                fields
+                    .get(index)
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .unwrap_or(0),
+            );
+        }
+    }
+    (members > 0).then_some(total)
+}
+
+#[cfg(not(target_os = "linux"))]
+const fn process_group_cpu_ticks(_group: u32) -> Option<u64> {
+    None
 }
 
 fn reject_ancestor_configuration(project: &Path) -> Result<(), BoxError> {
@@ -2738,6 +2798,23 @@ mod tests {
             matches!(report.status, VerificationStatus::Passed),
             "{report:?}"
         );
+
+        // A silent but CPU-busy command (a native build script) is not stalled.
+        if cfg!(target_os = "linux") {
+            let tool = tempfile::tempdir().unwrap();
+            let mut busy = toolchain(tool.path(), "#!/bin/sh\nwhile :; do :; done\n");
+            busy.timeout_ms = 3_000;
+            busy.idle_timeout_ms = Some(600);
+            let started = Instant::now();
+            let report = execute(&project, isolation.path(), &[], &busy).unwrap();
+            assert!(matches!(report.status, VerificationStatus::TimedOut));
+            assert!(
+                !report.stderr.contains("idle_timeout_ms"),
+                "{}",
+                report.stderr
+            );
+            assert!(started.elapsed() >= Duration::from_millis(2_900));
+        }
     }
 
     fn plan_fixture() -> (tempfile::TempDir, MachetePlan) {
