@@ -3233,7 +3233,7 @@ pub mod unsync {
     #[cfg(test)]
     mod test {
         use pretty_assertions::assert_eq;
-        use tokio::io::AsyncReadExt as _;
+        use switchy_async::io::AsyncReadExt as _;
 
         use super::OpenOptions;
 
@@ -3591,7 +3591,7 @@ mod async_operations_tests {
 mod async_file_io_tests {
     use super::{reset_fs, sync};
     use pretty_assertions::assert_eq;
-    use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
+    use switchy_async::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 
     #[test_log::test(switchy_async::test)]
     async fn test_async_read_trait() {
