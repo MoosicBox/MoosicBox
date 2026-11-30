@@ -11744,6 +11744,7 @@ dependencies = [
  "serde",
  "switchy_async",
  "switchy_database",
+ "switchy_fs",
  "switchy_http",
  "switchy_random",
  "switchy_time",
