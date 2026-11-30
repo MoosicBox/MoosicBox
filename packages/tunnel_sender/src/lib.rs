@@ -152,6 +152,9 @@ struct GetTrackQuery {
     format: Option<AudioFormat>,
     quality: Option<TrackAudioQuality>,
     source: Option<ApiSource>,
+    /// Start this many seconds into the track.
+    #[serde(default, deserialize_with = "deserialize_option_number_from_string")]
+    seek: Option<f64>,
 }
 
 /// Query parameters for retrieving track metadata information.

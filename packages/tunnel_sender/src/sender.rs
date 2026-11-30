@@ -9,7 +9,6 @@
 
 use std::{
     collections::BTreeMap,
-    fs::File,
     io::Cursor,
     sync::{Arc, LazyLock, RwLock},
     time::Duration,
@@ -24,9 +23,6 @@ use futures_util::{
     future::{self, ready},
     pin_mut,
 };
-use moosicbox_audio_decoder::{
-    AudioDecodeHandler, media_sources::remote_bytestream::RemoteByteStreamMediaSource,
-};
 use moosicbox_auth::AuthError;
 use moosicbox_channel_utils::{MoosicBoxSender as _, futures_channel::PrioritizedSender};
 use moosicbox_env_utils::default_env_usize;
@@ -34,14 +30,12 @@ use moosicbox_files::{
     api::AlbumCoverQuery,
     files::{
         album::{AlbumCoverError, get_album_cover},
-        track::{audio_format_to_content_type, get_track_id_source, get_track_info},
+        track::get_track_info,
     },
-    range::{Range, parse_ranges},
+    track_http::{TrackRequest, serve_track_request},
 };
-use moosicbox_music_api::{SourceToMusicApi as _, models::TrackSource};
-use moosicbox_music_models::{ApiSource, AudioFormat, id::Id};
-use moosicbox_player::symphonia::play_media_source_async;
-use moosicbox_stream_utils::{ByteWriter, remote_bytestream::RemoteByteStream};
+use moosicbox_music_api::SourceToMusicApi as _;
+use moosicbox_music_models::{ApiSource, id::Id};
 use moosicbox_tunnel::{TunnelEncoding, TunnelWsResponse};
 use moosicbox_ws::{PlayerAction, WebsocketContext, WebsocketSendError, WebsocketSender};
 use regex::Regex;
@@ -49,10 +43,6 @@ use serde_json::Value;
 use switchy_async::util::CancellationToken;
 use switchy_database::{config::ConfigDatabase, profiles::PROFILES};
 use switchy_http::models::Method;
-use symphonia::core::{
-    formats::probe::Hint,
-    io::{MediaSourceStream, MediaSourceStreamOptions},
-};
 use thiserror::Error;
 use tokio::{
     select,
@@ -709,18 +699,17 @@ impl TunnelSender {
         request_id: u64,
         status: u16,
         headers: &BTreeMap<String, String>,
-        ranges: Option<Vec<Range>>,
         stream: impl Stream<Item = Result<Bytes, E>> + std::marker::Unpin + Send,
         encoding: TunnelEncoding,
     ) -> Result<(), TunnelRequestError> {
         match encoding {
             TunnelEncoding::Binary => {
-                self.send_binary_stream(request_id, status, headers, ranges, stream)
+                self.send_binary_stream(request_id, status, headers, stream)
                     .await
             }
             #[cfg(feature = "base64")]
             TunnelEncoding::Base64 => {
-                self.send_base64_stream(request_id, status, headers, ranges, stream)
+                self.send_base64_stream(request_id, status, headers, stream)
                     .await
             }
         }
@@ -783,11 +772,9 @@ impl TunnelSender {
         request_id: u64,
         status: u16,
         headers: &BTreeMap<String, String>,
-        ranges: Option<Vec<Range>>,
         mut stream: impl Stream<Item = Result<Bytes, E>> + std::marker::Unpin + Send,
     ) -> Result<(), TunnelRequestError> {
         let mut bytes_read = 0_usize;
-        let mut bytes_consumed = 0_usize;
         let mut packet_id = 1_u32;
         let mut left_over: Option<Vec<u8>> = None;
         let mut last = false;
@@ -798,25 +785,20 @@ impl TunnelSender {
                 break;
             }
             let mut buf = vec![0_u8; WS_MAX_PACKET_SIZE];
-            let mut header_offset = Self::init_binary_request_buffer(
+            let header_offset = Self::init_binary_request_buffer(
                 request_id, packet_id, false, status, headers, &mut buf,
             );
             let mut offset = header_offset;
 
-            let mut left_over_size = 0_usize;
             if let Some(mut left_over_str) = left_over.take() {
                 if left_over_str.len() + offset > buf.len() {
-                    left_over_size = buf.len() - offset;
-                    left_over.replace(left_over_str.split_off(left_over_size));
+                    left_over.replace(left_over_str.split_off(buf.len() - offset));
                 }
                 let len = left_over_str.len();
                 buf[offset..offset + len].copy_from_slice(&left_over_str);
                 offset += len;
-                bytes_consumed += len;
-                left_over_size = len;
             }
 
-            let mut packet_size = left_over_size;
             let mut packet_bytes_read = 0;
 
             if left_over.is_none() {
@@ -829,16 +811,12 @@ impl TunnelSender {
                             if offset + size <= WS_MAX_PACKET_SIZE {
                                 buf[offset..offset + size].copy_from_slice(&data);
                                 offset += size;
-                                packet_size += size;
-                                bytes_consumed += size;
                             } else {
                                 let size_left_to_add = WS_MAX_PACKET_SIZE - offset;
                                 buf[offset..WS_MAX_PACKET_SIZE]
                                     .copy_from_slice(&data[..size_left_to_add]);
                                 left_over = Some(data[size_left_to_add..].to_vec());
                                 offset = WS_MAX_PACKET_SIZE;
-                                packet_size += size_left_to_add;
-                                bytes_consumed += size_left_to_add;
                                 break;
                             }
                         }
@@ -860,66 +838,15 @@ impl TunnelSender {
                 "[{request_id}]: Read {packet_bytes_read} bytes ({bytes_read} total) last={last}"
             );
 
-            if let Some(ranges) = &ranges {
-                let mut headers_bytes = vec![0_u8; header_offset];
-                let packet_start = bytes_consumed - packet_size;
-                let packet_end = bytes_consumed;
-                let matching_ranges = ranges
-                    .iter()
-                    .filter(|range| Self::does_range_overlap(range, packet_start, packet_end))
-                    .collect::<Vec<_>>();
-
-                for (i, range) in matching_ranges.iter().enumerate() {
-                    if i > 0 {
-                        header_offset = Self::init_binary_request_buffer(
-                            request_id, packet_id, false, status, headers, &mut buf,
-                        );
-                    }
-                    headers_bytes[0..header_offset].copy_from_slice(&buf[..header_offset]);
-
-                    let start =
-                        std::cmp::max(range.start.unwrap_or(0), packet_start) - packet_start;
-                    let end =
-                        std::cmp::min(range.end.unwrap_or(usize::MAX), packet_end) - packet_start;
-
-                    if last && i == matching_ranges.len() - 1 {
-                        buf[*BINARY_REQUEST_BUFFER_OFFSET - 1] = 1;
-                    }
-
-                    if let Err(err) = self.send_bytes(
-                        request_id,
-                        packet_id,
-                        [
-                            &headers_bytes[..header_offset],
-                            &buf[header_offset + start..header_offset + end],
-                        ]
-                        .concat(),
-                    ) {
-                        log::error!("Failed to send bytes: {err:?}");
-                        return Ok(());
-                    }
-                    packet_id += 1;
-
-                    if end == bytes_consumed {
-                        break;
-                    }
-                }
-            } else {
-                let bytes = &buf[..offset];
-                if let Err(err) = self.send_bytes(request_id, packet_id, bytes) {
-                    log::error!("Failed to send bytes: {err:?}");
-                    break;
-                }
-                packet_id += 1;
+            let bytes = &buf[..offset];
+            if let Err(err) = self.send_bytes(request_id, packet_id, bytes) {
+                log::error!("Failed to send bytes: {err:?}");
+                break;
             }
+            packet_id += 1;
         }
 
         Ok(())
-    }
-
-    fn does_range_overlap(range: &Range, packet_start: usize, packet_end: usize) -> bool {
-        range.start.is_none_or(|start| start < packet_end)
-            && range.end.is_none_or(|end| end >= packet_start)
     }
 
     fn send_binary(
@@ -1082,14 +1009,9 @@ impl TunnelSender {
         request_id: u64,
         status: u16,
         headers: &BTreeMap<String, String>,
-        ranges: Option<Vec<Range>>,
         mut stream: impl Stream<Item = Result<Bytes, E>> + std::marker::Unpin + Send,
     ) -> Result<(), TunnelRequestError> {
         use std::cmp::min;
-
-        if ranges.is_some() {
-            todo!("Byte ranges for base64 not implemented");
-        }
 
         let buf_size = 1024 * 32;
         let mut overflow_buf = String::new();
@@ -1227,7 +1149,6 @@ impl TunnelSender {
             request_id,
             response.status().as_u16(),
             &headers,
-            None,
             response.bytes_stream(),
             encoding,
         )
@@ -1353,252 +1274,66 @@ impl TunnelSender {
                 Method::Get => {
                     let query = serde_json::from_value::<GetTrackQuery>(query)
                         .map_err(|e| TunnelRequestError::InvalidQuery(e.to_string()))?;
-
-                    let ranges = headers
-                        .and_then(|headers| {
+                    // The same response the HTTP endpoint sends: tiers, exact ranges, time
+                    // seeks, and errors that end the body (K21).
+                    let request_headers: BTreeMap<String, String> = headers
+                        .as_ref()
+                        .and_then(Value::as_object)
+                        .map(|headers| {
                             headers
-                                .get("range")
-                                .map(|range| range.as_str().unwrap().to_string())
+                                .iter()
+                                .filter_map(|(name, value)| {
+                                    value
+                                        .as_str()
+                                        .map(|value| (name.to_ascii_lowercase(), value.to_string()))
+                                })
+                                .collect()
                         })
-                        .map(|range| {
-                            range.strip_prefix("bytes=").map(ToString::to_string).ok_or(
-                                TunnelRequestError::BadRequest(format!(
-                                    "Invalid bytes range '{range:?}'"
-                                )),
-                            )
-                        })
-                        .transpose()?
-                        .map(|range| {
-                            parse_ranges(&range).map_err(|e| {
-                                TunnelRequestError::BadRequest(format!(
-                                    "Invalid bytes range ({e:?})"
-                                ))
-                            })
-                        })
-                        .transpose()?;
-
-                    let mut response_headers = BTreeMap::new();
-                    response_headers.insert("accept-ranges".to_string(), "bytes".to_string());
-
-                    match get_track_id_source(
-                        music_apis.ok_or(TunnelRequestError::MissingProfile)?,
-                        &query.track_id.into(),
-                        query.source.clone().unwrap_or_else(ApiSource::library),
-                        query.quality,
-                    )
-                    .await
-                    {
-                        Ok(TrackSource::LocalFilePath { path, .. }) => {
-                            static CONTENT_TYPE: &str = "content-type";
-                            let content_type = audio_format_to_content_type(
-                                &query.format.unwrap_or(AudioFormat::Source),
-                            );
-                            if let Some(content_type) = content_type {
-                                response_headers.insert(CONTENT_TYPE.to_string(), content_type);
+                        .unwrap_or_default();
+                    let header =
+                        move |name: &str| request_headers.get(&name.to_ascii_lowercase()).cloned();
+                    let request = TrackRequest {
+                        track_id: u64::try_from(query.track_id).map_err(|_| {
+                            TunnelRequestError::BadRequest(format!(
+                                "Invalid track id {}",
+                                query.track_id
+                            ))
+                        })?,
+                        source: query.source.clone().unwrap_or_else(ApiSource::library),
+                        quality: query.quality,
+                        format: query.format,
+                        seek: query.seek,
+                        header: &header,
+                    };
+                    let music_apis = music_apis.ok_or(TunnelRequestError::MissingProfile)?;
+                    match serve_track_request(music_apis, request).await {
+                        Ok(response) => {
+                            let mut response_headers: BTreeMap<String, String> =
+                                response.headers.into_iter().collect();
+                            if let Some(length) = response.length {
+                                response_headers
+                                    .insert("content-length".to_string(), length.to_string());
                             }
-                            match query.format {
-                                #[cfg(feature = "format-aac")]
-                                Some(AudioFormat::Aac) => {
-                                    #[cfg(feature = "encoder-aac")]
-                                    self.send_stream(
-                                        request_id,
-                                        200,
-                                        &response_headers,
-                                        ranges,
-                                        moosicbox_audio_output::encoder::aac::encode_aac_stream(
-                                            &path,
-                                        ),
-                                        encoding,
-                                    )
-                                    .await?;
-                                    #[cfg(not(feature = "encoder-aac"))]
-                                    panic!("No encoder-aac feature");
-                                }
-                                #[cfg(feature = "format-mp3")]
-                                Some(AudioFormat::Mp3) => {
-                                    #[cfg(feature = "encoder-mp3")]
-                                    self.send_stream(
-                                        request_id,
-                                        200,
-                                        &response_headers,
-                                        ranges,
-                                        moosicbox_audio_output::encoder::mp3::encode_mp3_stream(
-                                            &path,
-                                        ),
-                                        encoding,
-                                    )
-                                    .await?;
-                                    #[cfg(not(feature = "encoder-mp3"))]
-                                    panic!("No encoder-mp3 feature");
-                                }
-                                #[cfg(feature = "format-opus")]
-                                Some(AudioFormat::Opus) => {
-                                    #[cfg(feature = "encoder-opus")]
-                                    self.send_stream(
-                                        request_id,
-                                        200,
-                                        &response_headers,
-                                        ranges,
-                                        moosicbox_audio_output::encoder::opus::encode_opus_stream(
-                                            &path,
-                                        ),
-                                        encoding,
-                                    )
-                                    .await?;
-                                    #[cfg(not(feature = "encoder-opus"))]
-                                    panic!("No encoder-opus feature");
-                                }
-                                _ => {
-                                    self.send(
-                                        request_id,
-                                        200,
-                                        &response_headers,
-                                        File::open(path)?,
-                                        encoding,
-                                    )?;
-                                }
-                            }
-                        }
-                        Ok(TrackSource::RemoteUrl { url, .. }) => {
-                            let writer = ByteWriter::default();
-                            let stream = writer.stream();
-
-                            let get_handler = move || {
-                                #[allow(unused_mut)]
-                                let mut audio_output_handler = AudioDecodeHandler::new();
-
-                                let format = match query.format {
-                                    #[cfg(feature = "format-aac")]
-                                    None | Some(AudioFormat::Source) => AudioFormat::Aac,
-                                    #[cfg(all(
-                                        not(feature = "format-aac"),
-                                        feature = "format-mp3"
-                                    ))]
-                                    None | Some(AudioFormat::Source) => AudioFormat::Mp3,
-                                    #[cfg(all(
-                                        not(feature = "format-aac"),
-                                        not(feature = "format-mp3"),
-                                        feature = "format-opus"
-                                    ))]
-                                    None | Some(AudioFormat::Source) => AudioFormat::Opus,
-                                    #[cfg(all(
-                                        not(feature = "format-aac"),
-                                        not(feature = "format-mp3"),
-                                        not(feature = "format-opus")
-                                    ))]
-                                    None | Some(AudioFormat::Source) => {
-                                        panic!("Audio format is unsupported for Tidal")
-                                    }
-                                    #[cfg(feature = "format-flac")]
-                                    Some(AudioFormat::Flac) => {
-                                        panic!("FLAC audio format is unsupported for Tidal")
-                                    }
-                                    #[allow(unreachable_patterns)]
-                                    Some(format) => format,
-                                };
-
-                                log::debug!("Sending audio stream with format: {format:?}");
-
-                                match format {
-                                    #[cfg(feature = "format-aac")]
-                                    AudioFormat::Aac => {
-                                        #[cfg(feature = "encoder-aac")]
-                                        {
-                                            use moosicbox_audio_output::encoder::aac::AacEncoder;
-                                            log::debug!("Using AAC encoder for output");
-                                            audio_output_handler = audio_output_handler
-                                                .with_output(Box::new(move |spec, duration| {
-                                                    Ok(Box::new(
-                                                        AacEncoder::with_writer(writer.clone())
-                                                            .open(spec, duration),
-                                                    ))
-                                                }));
-                                        }
-                                        #[cfg(not(feature = "encoder-aac"))]
-                                        panic!("No encoder-aac feature");
-                                    }
-                                    #[cfg(feature = "format-mp3")]
-                                    AudioFormat::Mp3 => {
-                                        #[cfg(feature = "encoder-mp3")]
-                                        {
-                                            use moosicbox_audio_output::encoder::mp3::Mp3Encoder;
-                                            log::debug!("Using MP3 encoder for output");
-                                            audio_output_handler = audio_output_handler
-                                                .with_output(Box::new(move |spec, duration| {
-                                                    Ok(Box::new(
-                                                        Mp3Encoder::with_writer(writer.clone())
-                                                            .open(spec, duration),
-                                                    ))
-                                                }));
-                                        }
-                                        #[cfg(not(feature = "encoder-mp3"))]
-                                        panic!("No encoder-mp3 feature");
-                                    }
-                                    #[cfg(feature = "format-opus")]
-                                    AudioFormat::Opus => {
-                                        #[cfg(feature = "encoder-opus")]
-                                        {
-                                            use moosicbox_audio_output::encoder::opus::OpusEncoder;
-                                            log::debug!("Using OPUS encoder for output");
-                                            audio_output_handler = audio_output_handler
-                                                .with_output(Box::new(move |spec, duration| {
-                                                    Ok(Box::new(
-                                                        OpusEncoder::with_writer(writer.clone())
-                                                            .open(spec, duration),
-                                                    ))
-                                                }));
-                                        }
-                                        #[cfg(not(feature = "encoder-opus"))]
-                                        panic!("No encoder-opus feature");
-                                    }
-                                    _ => {}
-                                }
-
-                                Ok(audio_output_handler)
-                            };
-
-                            log::debug!("Creating RemoteByteStream with url={url}");
-                            let source: RemoteByteStreamMediaSource = RemoteByteStream::new(
-                                url,
-                                None,
-                                true,
-                                true, // HTTP range requests work for any format
-                                CancellationToken::new(),
-                            )
-                            .into();
-
-                            if let Err(err) = play_media_source_async(
-                                MediaSourceStream::new(
-                                    Box::new(source),
-                                    MediaSourceStreamOptions::default(),
-                                ),
-                                &Hint::new(),
-                                get_handler,
-                                true,
-                                true,
-                                None,
-                                None,
-                            )
-                            .await
-                            {
-                                log::error!("Failed to encode to {:?}: {err:?}", query.format);
-                            }
-
                             self.send_stream(
                                 request_id,
-                                200,
+                                response.status,
                                 &response_headers,
-                                ranges,
-                                stream,
+                                response.body,
                                 encoding,
                             )
                             .await?;
                         }
-                        Err(err) => {
-                            log::error!("Failed to get track source: {err:?}");
+                        Err(error) => {
+                            log::error!("Failed to serve track: {error}");
+                            self.send(
+                                request_id,
+                                error.status(),
+                                &BTreeMap::new(),
+                                Cursor::new(error.to_string().into_bytes()),
+                                encoding,
+                            )?;
                         }
                     }
-
                     Ok(())
                 }
                 Method::Head => {
@@ -1878,94 +1613,8 @@ impl TunnelSender {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moosicbox_files::range::Range;
     use pretty_assertions::assert_eq;
     use std::collections::BTreeMap;
-
-    #[test_log::test]
-    fn test_does_range_overlap_with_unbounded_range() {
-        let range = Range {
-            start: None,
-            end: None,
-        };
-        assert!(TunnelSender::does_range_overlap(&range, 0, 100));
-        assert!(TunnelSender::does_range_overlap(&range, 50, 150));
-        assert!(TunnelSender::does_range_overlap(&range, 100, 200));
-    }
-
-    #[test_log::test]
-    fn test_does_range_overlap_with_start_only() {
-        let range = Range {
-            start: Some(50),
-            end: None,
-        };
-        // Packet before range start
-        assert!(!TunnelSender::does_range_overlap(&range, 0, 49));
-        // Packet overlapping range start
-        assert!(TunnelSender::does_range_overlap(&range, 40, 60));
-        // Packet entirely within range
-        assert!(TunnelSender::does_range_overlap(&range, 100, 200));
-        // Packet at exact start
-        assert!(TunnelSender::does_range_overlap(&range, 50, 100));
-    }
-
-    #[test_log::test]
-    fn test_does_range_overlap_with_end_only() {
-        let range = Range {
-            start: None,
-            end: Some(100),
-        };
-        // Packet before range end
-        assert!(TunnelSender::does_range_overlap(&range, 0, 50));
-        // Packet at exact end
-        assert!(TunnelSender::does_range_overlap(&range, 99, 100));
-        // Packet overlapping range end
-        assert!(TunnelSender::does_range_overlap(&range, 50, 150));
-        // Packet after range end
-        assert!(!TunnelSender::does_range_overlap(&range, 101, 200));
-    }
-
-    #[test_log::test]
-    fn test_does_range_overlap_with_bounded_range() {
-        let range = Range {
-            start: Some(50),
-            end: Some(150),
-        };
-        // Packet completely before range
-        assert!(!TunnelSender::does_range_overlap(&range, 0, 49));
-        // Packet overlapping start
-        assert!(TunnelSender::does_range_overlap(&range, 40, 60));
-        // Packet entirely within range
-        assert!(TunnelSender::does_range_overlap(&range, 75, 125));
-        // Packet overlapping end
-        assert!(TunnelSender::does_range_overlap(&range, 140, 160));
-        // Packet completely after range
-        assert!(!TunnelSender::does_range_overlap(&range, 151, 200));
-        // Packet exactly matching range
-        assert!(TunnelSender::does_range_overlap(&range, 50, 150));
-    }
-
-    #[test_log::test]
-    fn test_does_range_overlap_edge_cases() {
-        // Range with same start and end (point range)
-        let point_range = Range {
-            start: Some(50),
-            end: Some(50),
-        };
-        assert!(!TunnelSender::does_range_overlap(&point_range, 0, 49));
-        assert!(TunnelSender::does_range_overlap(&point_range, 49, 51));
-        assert!(!TunnelSender::does_range_overlap(&point_range, 51, 100));
-
-        // Packet boundary cases
-        let range = Range {
-            start: Some(50),
-            end: Some(100),
-        };
-        // Packet ending exactly at range start
-        assert!(!TunnelSender::does_range_overlap(&range, 40, 49));
-        // Packet starting exactly at range end + 1
-        assert!(!TunnelSender::does_range_overlap(&range, 101, 110));
-    }
 
     #[test_log::test]
     fn test_init_binary_request_buffer_first_packet() {
