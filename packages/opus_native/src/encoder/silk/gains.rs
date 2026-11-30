@@ -13,15 +13,29 @@ const MAX_DELTA: i32 = 36;
 const LEVELS: i32 = 64;
 /// Lowest relative gain offset planned (about 55 dB below the loudest).
 const MIN_OFFSET: i32 = -40;
+/// Smallest intra-frame gain step (index units, about 8 dB) that is planned.
+const STEP: i32 = 6;
 /// Index the offsets are measured from (keeps every probe within 0..64).
 const REFERENCE: i32 = 48;
 
 /// Gain-index offsets (at most zero) of each subframe relative to the
-/// loudest one, from the subframes' energies, or `None` when the frame is
-/// flat to within one index step.
-pub(super) fn plan(input: &[i32], subframes: usize) -> Option<Vec<i32>> {
+/// loudest one, from the subframes' LPC residual energies (libopus derives
+/// its gains from the prediction residual), or `None` when the frame is flat
+/// to within one index step.
+pub(super) fn plan(input: &[i32], lpc: &[i16], subframes: usize) -> Option<Vec<i32>> {
     let length = input.len() / subframes;
-    let energies: Vec<i128> = input
+    let residual: Vec<i64> = (0..input.len())
+        .map(|t| {
+            let prediction: i64 = lpc
+                .iter()
+                .enumerate()
+                .take(t)
+                .map(|(j, &a)| i64::from(input[t - 1 - j]) * i64::from(a))
+                .sum();
+            i64::from(input[t]) - (prediction >> 12)
+        })
+        .collect();
+    let energies: Vec<i128> = residual
         .chunks_exact(length)
         .map(|chunk| chunk.iter().map(|&x| i128::from(x).pow(2)).sum::<i128>() + 1)
         .collect();
@@ -41,7 +55,12 @@ pub(super) fn plan(input: &[i32], subframes: usize) -> Option<Vec<i32>> {
                 .unwrap_or(0)
         })
         .collect();
-    offsets.iter().any(|&offset| offset < -1).then_some(offsets)
+    // Only a real energy step inside the frame (an onset, a decay or the
+    // stereo predictor's ramp) is worth the delta-coded gains here.
+    offsets
+        .iter()
+        .any(|&offset| offset <= -STEP)
+        .then_some(offsets)
 }
 
 /// Codes the gains `base + offsets[k]` as libopus does: the first index

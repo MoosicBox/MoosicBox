@@ -1594,18 +1594,7 @@ impl SilkEncoder {
                 .residual(&inputs[0], &inputs[1], weights, rate / 1000);
         }
         let channel_weights = stereo_weights.map_or([1, 1], |weights| weights.weights);
-        // libopus sets each 5 ms subframe's gain from its energy
-        // (process_gains_FIX.c); standalone frames do too.
         let subframes = self.config.frame_size / (rate / 200);
-        let mut plans: Vec<Option<Vec<i32>>> = inputs
-            .iter()
-            .map(|input| {
-                shared
-                    .is_none()
-                    .then(|| gains::plan(input, subframes))
-                    .flatten()
-            })
-            .collect();
         #[cfg(test)]
         let model_started = std::time::Instant::now();
         let mut models: Vec<_> = inputs
@@ -1664,6 +1653,18 @@ impl SilkEncoder {
         // hybrid prefixes and the unranked high-rate path stay unvoiced.
         let stereo_mid_pitch =
             channels == 2 && shared.is_none() && self.layout == LayoutRanking::Candidate;
+        // libopus sets each 5 ms subframe's gain from its prediction
+        // residual (process_gains_FIX.c); standalone frames do too.
+        let mut plans: Vec<Option<Vec<i32>>> = inputs
+            .iter()
+            .zip(&models)
+            .map(|(input, model)| {
+                shared
+                    .is_none()
+                    .then(|| gains::plan(input, &model.lpc, subframes))
+                    .flatten()
+            })
+            .collect();
         let pitches: Vec<_> = inputs
             .iter()
             .enumerate()
