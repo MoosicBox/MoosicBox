@@ -591,10 +591,7 @@ fn parallel_package_evidence(
     audit_mode: bool,
     inventory: &mut Inventory,
 ) -> BTreeMap<PathBuf, Result<PackageEvidenceRun, String>> {
-    use std::sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    };
+    use std::sync::{Arc, Mutex};
     let (requested, root_path) = selection;
     let mut jobs = Vec::new();
     for (path, doc) in manifests {
@@ -627,18 +624,27 @@ fn parallel_package_evidence(
         });
     }
     let shared = Arc::new(std::mem::take(&mut inventory.files));
+    // Largest packages first, so they do not start late and stretch the run.
+    let weight = |job: &PackageEvidenceJob<'_>| {
+        let directory = job.path.parent().unwrap_or(root);
+        shared
+            .iter()
+            .filter(|(file, _)| {
+                file.starts_with(directory) && file.extension().is_some_and(|ext| ext == "rs")
+            })
+            .map(|(_, bytes)| bytes.as_ref().map_or(0, Vec::len))
+            .sum::<usize>()
+    };
+    jobs.sort_by_cached_key(|job| std::cmp::Reverse(weight(job)));
     let configs = &inventory.configs;
     let explicit = &inventory.explicit;
     let ignore_matchers = &inventory.ignore_matchers;
     let (no_ignore, omitted_directories) = (inventory.no_ignore, inventory.omitted_directories);
-    let next = AtomicUsize::new(0);
     let results = Mutex::new(BTreeMap::new());
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZero::get)
-        .min(jobs.len().max(1));
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
+    rayon::scope(|scope| {
+        for job in &jobs {
+            let (shared, results) = (&shared, &results);
+            scope.spawn(move |_| {
                 let mut worker = Inventory {
                     configs: configs.clone(),
                     explicit: explicit.clone(),
@@ -646,34 +652,25 @@ fn parallel_package_evidence(
                     no_ignore,
                     omitted_directories,
                     precision: options.precision,
-                    shared_files: Some(Arc::clone(&shared)),
+                    profile: job.profile.clone(),
+                    macro_expansion: job.macro_expansion.clone(),
+                    shared_files: Some(Arc::clone(shared)),
                     ..Inventory::default()
                 };
-                while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    worker.profile.clone_from(&job.profile);
-                    worker.macro_expansion = job.macro_expansion.clone();
-                    worker.source_kind = None;
-                    worker.files.clear();
-                    worker.diagnostics.clear();
-                    worker.macro_coverage.clear();
-                    worker.observations.clear();
-                    worker.observation_targets.clear();
-                    worker.source_evidence.clear();
-                    let result = package_evidence(job.path, job.doc, manifests, root, &mut worker)
-                        .map(|evidence| PackageEvidenceRun {
-                            evidence,
-                            files: std::mem::take(&mut worker.files),
-                            diagnostics: std::mem::take(&mut worker.diagnostics),
-                            macro_coverage: std::mem::take(&mut worker.macro_coverage),
-                            observations: std::mem::take(&mut worker.observations),
-                            observation_targets: std::mem::take(&mut worker.observation_targets),
-                        })
-                        .map_err(|error| error.to_string());
-                    results
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(job.path.clone(), result);
-                }
+                let result = package_evidence(job.path, job.doc, manifests, root, &mut worker)
+                    .map(|evidence| PackageEvidenceRun {
+                        evidence,
+                        files: std::mem::take(&mut worker.files),
+                        diagnostics: std::mem::take(&mut worker.diagnostics),
+                        macro_coverage: std::mem::take(&mut worker.macro_coverage),
+                        observations: std::mem::take(&mut worker.observations),
+                        observation_targets: std::mem::take(&mut worker.observation_targets),
+                    })
+                    .map_err(|error| error.to_string());
+                results
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(job.path.clone(), result);
             });
         }
     });
@@ -1120,6 +1117,45 @@ fn record_namespace_fallback(
     }
 }
 
+/// Inspect this target's not-yet-inspected source files in parallel and cache
+/// the results for `add_source`. Inspection reparses each file's text with the
+/// same parser the module graph used, so results are identical to inspecting
+/// the graph's parsed file; files `add_source` would skip are merely unused.
+fn prepare_source_evidence(graph: &super::module_graph::ModuleGraph, inventory: &mut Inventory) {
+    use rayon::prelude::*;
+    let pending = graph
+        .sources
+        .iter()
+        .map(|instance| normalize(&instance.path))
+        .filter(|path| !inventory.source_evidence.contains_key(path))
+        .collect::<BTreeSet<_>>();
+    let texts = pending
+        .into_iter()
+        .filter_map(|path| {
+            let bytes = inventory.file(&path)?.as_ref()?;
+            std::str::from_utf8(bytes).ok().map(|text| (path, text))
+        })
+        .collect::<Vec<_>>();
+    let (precision, profile, limits) = (
+        inventory.precision,
+        inventory.profile.as_ref(),
+        &inventory.macro_expansion,
+    );
+    let inspected = texts
+        .into_par_iter()
+        .map(|(path, text)| {
+            let evidence =
+                source::inspect_parsed_with_limits(text, precision, profile, None, limits);
+            (path, evidence)
+        })
+        .collect::<Vec<_>>();
+    for (path, evidence) in inspected {
+        inventory
+            .source_evidence
+            .insert(path, std::rc::Rc::new(evidence));
+    }
+}
+
 fn add_source(
     path: &Path,
     root: &Path,
@@ -1345,6 +1381,7 @@ fn package_evidence(
         let observation_start = inventory.observations.len();
         let target_label = source_target_label(&source, path, doc, kind);
         let graph = source_graph(&source, root, inventory)?;
+        prepare_source_evidence(&graph, inventory);
         evidence
             .diagnostics
             .extend(graph.diagnostics.iter().cloned());

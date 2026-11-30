@@ -15,6 +15,12 @@ pub(super) struct Evidence {
     pub modules: BTreeSet<String>,
 }
 
+// Per-file evidence is computed on worker threads and must stay `Send`.
+const _: () = {
+    const fn send<T: Send>() {}
+    send::<Evidence>();
+};
+
 // Tokenization keeps strings separate from identifiers. Structural collection below
 // recognizes path roots; only unexpanded macro token trees retain arbitrary names.
 pub(super) fn inspect(text: &str) -> Evidence {
