@@ -242,7 +242,8 @@ async fn handle_moosicbox_connection(
     stream: TcpStream,
     addr: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send>> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // The simulated streams implement switchy_async's I/O traits (Tokio's on its backend only).
+    use switchy_async::io::{AsyncReadExt, AsyncWriteExt};
     log::debug!("handle_moosicbox_connection: Received connection!");
 
     let mut actual_stream = connect_std_tcp_addr(addr)

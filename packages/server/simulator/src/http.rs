@@ -7,7 +7,7 @@
 use std::{collections::BTreeMap, io};
 
 use simvar::switchy::tcp::TcpStream;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 /// HTTP response with status code, headers, and body.
 #[derive(Debug)]
