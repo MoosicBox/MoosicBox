@@ -17,6 +17,11 @@
 //! * `simulator` - Enables time simulation capabilities for testing
 //! * `chrono` - Adds support for `chrono` `DateTime` types
 //!
+//! # Calendar
+//!
+//! [`calendar`] turns those times into UTC dates and RFC 3339 timestamps, with every feature
+//! set: it is arithmetic, and reads no clock.
+//!
 //! # Examples
 //!
 //! ```rust
@@ -48,6 +53,8 @@ macro_rules! trace {
 }
 #[allow(unused_imports)]
 pub(crate) use trace;
+
+pub mod calendar;
 
 #[cfg(any(feature = "std", feature = "simulator"))]
 mod instant;

@@ -12,6 +12,7 @@ A simple time abstraction library providing unified time access with support for
 - **Per-Run State**: The simulated clock belongs to the current `switchy_simulation` run context, shared by every simulated thread of the run
 - **No `rand` Needed**: Without the `random` feature the simulator draws its parameters from a `switchy_simulation` stream; with it (the default) they come from `switchy_random`, matching earlier releases
 - **Chrono Integration**: Optional `chrono` support with `datetime_local_now()` and `datetime_utc_now()` functions
+- **UTC Calendar**: `calendar::Date` and `calendar::UtcDateTime` turn any `SystemTime` into UTC days and RFC 3339 timestamps, with every feature set and no dependencies
 
 ## Installation
 
@@ -170,6 +171,22 @@ fn use_chrono_datetime() {
 }
 ```
 
+### UTC Dates and RFC 3339
+
+```rust
+use switchy_time::calendar::UtcDateTime;
+use switchy_time::now;
+
+let at = UtcDateTime::from(now());
+println!("Today (UTC): {}", at.date()); // 2026-11-30
+println!("Timestamp: {at}"); // 2026-11-30T23:59:59.5Z
+
+let parsed = UtcDateTime::parse_rfc3339("2026-12-01T00:59:59.5+01:00").unwrap();
+assert_eq!(parsed.to_string(), "2026-11-30T23:59:59.5Z");
+```
+
+Pure arithmetic over the proleptic Gregorian calendar: no clock reads, no time zones.
+
 ### Testing Time-Dependent Code
 
 ```rust
@@ -262,6 +279,11 @@ Notes:
 
 - `datetime_local_now()` - Returns `chrono::DateTime<chrono::Local>` from appropriate backend
 - `datetime_utc_now()` - Returns `chrono::DateTime<chrono::Utc>` from appropriate backend
+
+### Calendar (always available)
+
+- `calendar::Date` - A UTC day: `from_ymd`, `ymd`, `next_day`, `days_since_epoch`; displays as `YYYY-MM-DD`
+- `calendar::UtcDateTime` - A UTC instant to the nanosecond: `From<SystemTime>`, `date`, `checked_sub`, `parse_rfc3339`; displays as RFC 3339
 
 ### Standard Backend (`std` feature)
 
