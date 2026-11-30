@@ -52,6 +52,8 @@ pub struct TranscodeOptions {
 /// The pipeline output format for an [`AudioFormat`]; `None` for
 /// [`AudioFormat::Source`] (no transcode).
 #[must_use]
+// Only const when no output format is compiled in.
+#[allow(clippy::missing_const_for_fn)]
 pub fn output_format(format: AudioFormat) -> Option<OutputFormat> {
     #[allow(unreachable_patterns)]
     match format {
