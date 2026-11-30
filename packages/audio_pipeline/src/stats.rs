@@ -45,8 +45,14 @@ impl NodeStatsCell {
         self.bytes_out.fetch_add(data.byte_len(), Ordering::Relaxed);
     }
 
+    /// Records one timed call, standing for the [`TIMED_STEP_INTERVAL`] steps it samples.
+    ///
+    /// [`TIMED_STEP_INTERVAL`]: crate::segment::TIMED_STEP_INTERVAL
     pub(crate) fn record_call(&self, nanos: u64) {
-        self.busy_nanos.fetch_add(nanos, Ordering::Relaxed);
+        self.busy_nanos.fetch_add(
+            nanos.saturating_mul(crate::segment::TIMED_STEP_INTERVAL),
+            Ordering::Relaxed,
+        );
         self.max_call_nanos.fetch_max(nanos, Ordering::Relaxed);
     }
 

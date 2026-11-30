@@ -272,6 +272,7 @@ impl NodeRunner {
             segment: SegmentId(u32::MAX),
             epoch,
             downstream_nanos: 0,
+            timed: false,
         };
         node.process(Data::Pcm(block), &mut out)?;
         Ok(std::mem::take(
@@ -378,6 +379,7 @@ impl Segment {
             segment: *id,
             epoch,
             downstream_nanos: 0,
+            timed: false,
         };
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             out.emit_event(StreamEvent::Format(info))

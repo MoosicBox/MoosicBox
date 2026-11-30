@@ -510,19 +510,21 @@ impl Processor for Slow {
 #[cfg(not(feature = "simulator"))]
 #[test]
 fn busy_time_excludes_downstream_work() {
-    let mut chain = Chain::new(ramp_source(30, 10));
+    // One step in 16 is timed and weighted, so busy time is an estimate over many blocks.
+    let mut chain = Chain::new(ramp_source(320, 10));
     let calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let fast = chain.push(Gain::new());
-    let slow = chain.push(Slow(Duration::from_millis(5), Arc::clone(&calls)));
+    let slow = chain.push(Slow(Duration::from_millis(1), Arc::clone(&calls)));
     let summary = chain
         .into_segment(NullSink::new(PortKind::Pcm))
         .unwrap()
         .run_to_end()
         .unwrap();
-    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 3);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 32);
     let slow_busy = summary.nodes[&slow].stats.busy_nanos;
     let fast_busy = summary.nodes[&fast].stats.busy_nanos;
-    assert!(slow_busy >= 15_000_000, "{slow_busy}");
+    // 32 blocks of at least 1 ms; the samples stand for every block.
+    assert!(slow_busy >= 16_000_000, "{slow_busy}");
     assert!(
         fast_busy < 5_000_000,
         "gain was billed for the slow node's time: {fast_busy}"

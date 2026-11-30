@@ -152,8 +152,16 @@ pub(crate) struct SinkSlot {
     pub(crate) adapter: Option<Adapter>,
 }
 
-fn elapsed_nanos(start: std::time::Instant) -> u64 {
-    u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
+/// One step in this many is timed for the busy counters (see [`Segment::step`]): reading
+/// the clock costs a system call on machines without a usable TSC, which per block would
+/// dominate cheap nodes.
+pub(crate) const TIMED_STEP_INTERVAL: u64 = 16;
+
+/// Nanoseconds since `start`; 0 for an untimed step.
+fn elapsed_nanos(start: Option<std::time::Instant>) -> u64 {
+    start.map_or(0, |start| {
+        u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    })
 }
 
 /// Pushes a node's output into the rest of its segment.
@@ -170,6 +178,8 @@ pub struct Emitter<'a> {
     segment: SegmentId,
     epoch: Epoch,
     downstream_nanos: u64,
+    /// Whether this step is timed (one in [`TIMED_STEP_INTERVAL`]).
+    timed: bool,
 }
 
 /// An emitter for the node after `$self`'s producer: the remaining edges and slots, the
@@ -189,6 +199,7 @@ macro_rules! child_emitter {
             segment: $self.segment,
             epoch: $self.epoch,
             downstream_nanos: 0,
+            timed: $self.timed,
         }
     };
 }
@@ -252,13 +263,14 @@ impl Emitter<'_> {
         }
         self.producer.record_out(&data);
 
-        let start = switchy_time::instant_now();
+        let timed = self.timed;
+        let start = timed.then(switchy_time::instant_now);
         let result = if let Some((next, slots)) = self.slots.split_first_mut() {
             let previous = self.current.replace(Some(next.id));
             let epoch = self.epoch;
             let pool = self.pool;
             let mut child = child_emitter!(self, &next.stats, slots);
-            let call_start = switchy_time::instant_now();
+            let call_start = timed.then(switchy_time::instant_now);
             let mut converting = 0;
             let result = if next.passes_through() {
                 child.emit(data)
@@ -279,10 +291,12 @@ impl Emitter<'_> {
                         let adapter_id = adapter.id();
                         let adapter_stats = Arc::clone(adapter.stats());
                         adapter_stats.record_block_in(&block);
-                        let convert_start = switchy_time::instant_now();
+                        let convert_start = timed.then(switchy_time::instant_now);
                         let converted = adapter.run(block, pool);
                         converting = elapsed_nanos(convert_start);
-                        adapter_stats.record_call(converting);
+                        if timed {
+                            adapter_stats.record_call(converting);
+                        }
                         match converted {
                             Ok(blocks) => {
                                 let mut result = Ok(());
@@ -308,11 +322,13 @@ impl Emitter<'_> {
                 }
             };
             let downstream = child.downstream_nanos;
-            next.stats.record_call(
-                elapsed_nanos(call_start)
-                    .saturating_sub(downstream)
-                    .saturating_sub(converting),
-            );
+            if timed {
+                next.stats.record_call(
+                    elapsed_nanos(call_start)
+                        .saturating_sub(downstream)
+                        .saturating_sub(converting),
+                );
+            }
             self.current.set(previous);
             result.map_err(|e| e.at(next.id))
         } else {
@@ -360,7 +376,8 @@ impl Emitter<'_> {
             }
         }
 
-        let start = switchy_time::instant_now();
+        let timed = self.timed;
+        let start = timed.then(switchy_time::instant_now);
         let result = if let Some((next, slots)) = self.slots.split_first_mut() {
             let previous = self.current.replace(Some(next.id));
             let (epoch, pool, registry, segment) =
@@ -370,7 +387,7 @@ impl Emitter<'_> {
             edit::finish_now(&mut next.transition, &mut next.bypassed, &mut next.removed);
             let passes_through = next.passes_through();
             let mut child = child_emitter!(self, &next.stats, slots);
-            let call_start = switchy_time::instant_now();
+            let call_start = timed.then(switchy_time::instant_now);
             let result = match &event {
                 _ if passes_through => child.emit_event(event.clone()),
                 StreamEvent::Format(info) => {
@@ -408,8 +425,10 @@ impl Emitter<'_> {
                 StreamEvent::Track(_) => next.node.on_event(&event, &mut child),
             };
             let downstream = child.downstream_nanos;
-            next.stats
-                .record_call(elapsed_nanos(call_start).saturating_sub(downstream));
+            if timed {
+                next.stats
+                    .record_call(elapsed_nanos(call_start).saturating_sub(downstream));
+            }
             self.current.set(previous);
             result.map_err(|e| e.at(next.id))
         } else {
@@ -423,7 +442,8 @@ impl Emitter<'_> {
     fn deliver(&mut self, item: Item) -> Result<()> {
         let sink = &mut *self.sink;
         let previous = self.current.replace(sink.id);
-        let call_start = switchy_time::instant_now();
+        let timed = self.timed;
+        let call_start = timed.then(switchy_time::instant_now);
         let result = match &mut sink.node {
             SinkNode::Tee(outputs) => tee(outputs, item, self.pool, self.epoch),
             SinkNode::Queue {
@@ -512,7 +532,9 @@ impl Emitter<'_> {
                 }
             },
         };
-        sink.stats.record_call(elapsed_nanos(call_start));
+        if timed {
+            sink.stats.record_call(elapsed_nanos(call_start));
+        }
         self.current.set(previous);
         match sink.id {
             Some(id) => result.map_err(|e| e.at(id)),
@@ -924,6 +946,8 @@ pub struct Segment {
     epoch: Epoch,
     started: bool,
     finished: bool,
+    /// Steps taken, for timing one in [`TIMED_STEP_INTERVAL`].
+    steps: u64,
 }
 
 impl Segment {
@@ -950,6 +974,7 @@ impl Segment {
             registry,
             epoch: Epoch::INITIAL,
             started: false,
+            steps: 0,
             finished: false,
         };
         for (node, descriptor, stats) in segment.nodes() {
@@ -1064,9 +1089,14 @@ impl Segment {
             eos,
             gate,
             registry,
+            steps,
             ..
         } = self;
         current.set(source.id);
+        // Timing every step would cost several clock reads per block (system calls on
+        // some machines); one step in TIMED_STEP_INTERVAL is timed and weighted.
+        let timed = *steps % TIMED_STEP_INTERVAL == 0;
+        *steps += 1;
         let mut out = Emitter {
             producer: &source.stats,
             edges,
@@ -1080,13 +1110,16 @@ impl Segment {
             segment: *segment,
             epoch,
             downstream_nanos: 0,
+            timed,
         };
-        let call_start = switchy_time::instant_now();
+        let call_start = timed.then(switchy_time::instant_now);
         let result = f(&mut source.node, &mut out);
         let downstream = out.downstream_nanos;
-        source
-            .stats
-            .record_call(elapsed_nanos(call_start).saturating_sub(downstream));
+        if timed {
+            source
+                .stats
+                .record_call(elapsed_nanos(call_start).saturating_sub(downstream));
+        }
         match source.id {
             Some(id) => result.map_err(|e| e.at(id)),
             None => result,
