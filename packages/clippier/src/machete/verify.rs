@@ -90,6 +90,9 @@ pub struct VerificationOptions {
     pub individual: bool,
     /// Per-command deadline in milliseconds.
     pub timeout_ms: u64,
+    /// Optional stall deadline: stop a command once Cargo reports no completed
+    /// artifact for this many milliseconds, independent of total elapsed time.
+    pub idle_timeout_ms: Option<u64>,
     /// Retained bytes per output stream; excess bytes are drained and discarded.
     pub max_output_bytes: usize,
     /// Retained metadata JSON bytes; independent of compiler diagnostic streams.
@@ -115,6 +118,7 @@ impl Default for VerificationOptions {
             combined: true,
             individual: false,
             timeout_ms: 120_000,
+            idle_timeout_ms: None,
             max_output_bytes: 64 * 1024,
             max_metadata_bytes: 16 * 1024 * 1024,
             max_memory_bytes: None,
@@ -555,6 +559,7 @@ fn validate_options(options: &VerificationOptions) -> Result<(), BoxError> {
     if options.profiles.is_empty()
         || (!options.combined && !options.individual)
         || options.timeout_ms == 0
+        || options.idle_timeout_ms == Some(0)
         || options.max_output_bytes == 0
         || options.max_output_bytes > 16 * 1024 * 1024
     {
@@ -2093,6 +2098,8 @@ fn execute_wrapped_observed(
     let mut latest = String::new();
     let mut last_activity = started;
     let mut observed = 0_usize;
+    let idle_limit = options.idle_timeout_ms.map(Duration::from_millis);
+    let mut stalled = false;
     loop {
         if compiler_cancellation_requested() {
             report.status = VerificationStatus::Cancelled;
@@ -2126,6 +2133,11 @@ fn execute_wrapped_observed(
                 } else {
                     VerificationStatus::Failed
                 };
+                break;
+            }
+            Ok(None) if idle_limit.is_some_and(|limit| last_activity.elapsed() >= limit) => {
+                report.status = VerificationStatus::TimedOut;
+                stalled = true;
                 break;
             }
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
@@ -2174,6 +2186,14 @@ fn execute_wrapped_observed(
                 report.status = VerificationStatus::EnvironmentFailure;
             }
         }
+    }
+    if stalled {
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            report.stderr,
+            "\n[clippier] stopped after {}s without a completed Cargo artifact (idle_timeout_ms)",
+            last_activity.elapsed().as_secs()
+        );
     }
     Ok(report)
 }
@@ -2684,6 +2704,40 @@ mod tests {
         assert!(matches!(report.status, VerificationStatus::TimedOut));
         assert_eq!(report.stdout, "012");
         assert!(report.output_truncated);
+    }
+
+    #[test]
+    fn idle_timeout_stops_stalled_commands_but_not_progressing_ones() {
+        let tool = tempfile::tempdir().unwrap();
+        let isolation = tempfile::tempdir().unwrap();
+        let project = isolation.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let mut stalled = toolchain(tool.path(), "#!/bin/sh\nwhile :; do sleep 1; done\n");
+        stalled.timeout_ms = 60_000;
+        stalled.idle_timeout_ms = Some(300);
+        let started = Instant::now();
+        let report = execute(&project, isolation.path(), &[], &stalled).unwrap();
+        assert!(matches!(report.status, VerificationStatus::TimedOut));
+        assert!(
+            report.stderr.contains("idle_timeout_ms"),
+            "{}",
+            report.stderr
+        );
+        assert!(started.elapsed() < Duration::from_secs(30));
+
+        let artifact = r#"{"reason":"compiler-artifact","target":{"name":"unit"}}"#;
+        let tool = tempfile::tempdir().unwrap();
+        let mut progressing = toolchain(
+            tool.path(),
+            &format!("#!/bin/sh\nfor i in 1 2 3 4 5 6; do echo '{artifact}'; sleep 0.2; done\n"),
+        );
+        progressing.timeout_ms = 60_000;
+        progressing.idle_timeout_ms = Some(800);
+        let report = execute(&project, isolation.path(), &[], &progressing).unwrap();
+        assert!(
+            matches!(report.status, VerificationStatus::Passed),
+            "{report:?}"
+        );
     }
 
     fn plan_fixture() -> (tempfile::TempDir, MachetePlan) {

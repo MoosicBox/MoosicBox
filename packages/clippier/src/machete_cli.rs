@@ -1193,9 +1193,11 @@ fn default_compiler_policy(
     let configured = clippier::machete::load_verification_options(options)?;
     let mut verification = configured.clone().unwrap_or_default();
     if configured.is_none() {
-        // A cold workspace build is not a two-minute candidate-removal probe.
-        // Explicit project policy always wins.
-        verification.timeout_ms = 30 * 60 * 1000;
+        // A cold workspace build is not a two-minute candidate-removal probe,
+        // and its duration scales with the workspace and machine load. Stop a
+        // stalled build, not a slow one. Explicit project policy always wins.
+        verification.timeout_ms = 24 * 60 * 60 * 1000;
+        verification.idle_timeout_ms = Some(15 * 60 * 1000);
     }
     if verification.cargo_path.as_os_str().is_empty() {
         verification.cargo_path = tool("cargo")?;

@@ -165,6 +165,8 @@ Compiler execution bounds can be configured separately:
 [machete.verification]
 # Also configure absolute cargo_path/rustc_path and explicit profiles below.
 timeout_ms = 120000
+# Optional stall deadline: stop once Cargo completes no artifact for this long.
+idle_timeout_ms = 900000
 max_output_bytes = 1048576
 # Optional Linux per-process virtual-address-space ceiling, inherited by children:
 max_memory_bytes = 8589934592
@@ -225,8 +227,9 @@ fresh source analysis. Failures remain incomplete reports, not absence proofs.
 The ordinary CLI discovers installed Git and JavaScript tools in addition to
 native compiler tools. Caller build environment variables are inherited; disposable
 build paths and explicitly selected toolchain controls remain overridden.
-Its unconfigured cold-build timeout is 30 minutes; explicit verification policy
-still takes precedence. Source-only APIs and `plan`/`apply` remain conservative. The legacy
+Unconfigured, a cold build has no practical elapsed-time limit (a 24-hour backstop)
+and is stopped only after 15 minutes without a completed Cargo artifact; explicit
+verification policy still takes precedence. Source-only APIs and `plan`/`apply` remain conservative. The legacy
 `--static-only --allow-execution` mode still requires explicit verification
 configuration and shows candidate-check outcomes separately. A build failure
 is never attributed to a dependency without corroborating evidence. No flag
