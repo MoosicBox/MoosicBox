@@ -8,6 +8,7 @@
 #![allow(clippy::module_name_repetitions)]
 
 use std::{
+    collections::BTreeMap,
     sync::{
         Arc, RwLock,
         atomic::{AtomicBool, AtomicUsize},
@@ -18,7 +19,7 @@ use std::{
 use async_trait::async_trait;
 use flume::{Receiver, Sender, unbounded};
 use moosicbox_async_service::CancellationToken;
-use moosicbox_audio_output::{AudioOutputError, AudioOutputFactory, AudioSpec, AudioWrite};
+use moosicbox_audio_output::{AudioOutputError, AudioOutputFactory, AudioSpec};
 use moosicbox_music_api::{SourceToMusicApi, models::TrackAudioQuality};
 use moosicbox_session::models::UpdateSession;
 use rupnp::{Device, Service};
@@ -28,7 +29,6 @@ use moosicbox_player::{
     ApiPlaybackStatus, Playback, PlaybackHandler, PlaybackRetryOptions, Player, PlayerError,
     PlayerSource, get_track_url, send_playback_event, trigger_playback_event,
 };
-use symphonia::core::audio::AudioBuffer;
 
 use switchy_upnp::{
     get_transport_info, pause, play, seek as upnp_seek, set_av_transport_uri, stop,
@@ -390,7 +390,8 @@ impl UpnpPlayer {
             .replace(transport_uri.clone());
 
         log::debug!("update_av_transport: Set transport_uri={transport_uri}");
-        let format = "flac";
+        // Describe the bytes the renderer will actually get (spec/audio-pipeline D15).
+        let (mime_type, features) = served_format(track.format, playback.quality.format);
 
         let (local_transport_uri, headers) = get_track_url(
             track_id,
@@ -402,26 +403,9 @@ impl UpnpPlayer {
         )
         .await?;
 
-        let size = if matches!(
-            switchy_env::var("UPNP_SEND_SIZE").as_deref(),
-            Ok("1" | "true")
-        ) {
-            let mut client = switchy_http::Client::new().head(&local_transport_uri);
-
-            if let Some(headers) = headers {
-                for (key, value) in headers {
-                    client = client.header(&key, &value);
-                }
-            }
-
-            let mut res = client.send().await.unwrap();
-            let headers = res.headers();
-            headers
-                .get("content-length")
-                .map(|length| length.parse::<u64>().unwrap())
-        } else {
-            None
-        };
+        // The size, only when the server states it exactly (a passthrough, or a transcode
+        // with a fixed byte layout or a completed shared run).
+        let size = exact_size(&local_transport_uri, headers).await;
         #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
         let duration = track.duration.ceil() as u32;
         let title = track.title.clone();
@@ -434,7 +418,8 @@ impl UpnpPlayer {
             self.device.url(),
             self.instance_id,
             &transport_uri,
-            format,
+            &mime_type,
+            Some(features.as_str()),
             Some(title.as_str()),
             Some(artist.as_str()),
             Some(artist.as_str()),
@@ -633,20 +618,6 @@ impl UpnpPlayer {
     }
 }
 
-impl AudioWrite for UpnpPlayer {
-    fn write(&mut self, _decoded: AudioBuffer<f32>) -> Result<usize, AudioOutputError> {
-        unimplemented!("UpnpPlayer AudioWrite write is not implemented")
-    }
-
-    fn flush(&mut self) -> Result<(), AudioOutputError> {
-        unimplemented!("UpnpPlayer AudioWrite flush is not implemented")
-    }
-
-    fn handle(&self) -> moosicbox_audio_output::AudioHandle {
-        unimplemented!("UpnpPlayer does not support command handling")
-    }
-}
-
 impl TryFrom<UpnpPlayer> for AudioOutputFactory {
     type Error = AudioOutputError;
 
@@ -660,8 +631,9 @@ impl TryFrom<UpnpPlayer> for AudioOutputFactory {
 
         let id = format!("upnp:{udn}");
 
+        // A renderer pulls the track over HTTP: there is no local audio to write to it.
         Ok(Self::new(id, name, spec, move || {
-            Ok(Box::new(player.clone()))
+            Err(AudioOutputError::UnsupportedOutputConfiguration)
         }))
     }
 }
@@ -673,20 +645,6 @@ pub struct UpnpAvTransportService {
     pub device: Device,
     /// The `AVTransport` service instance.
     pub service: Service,
-}
-
-impl AudioWrite for UpnpAvTransportService {
-    fn write(&mut self, _decoded: AudioBuffer<f32>) -> Result<usize, AudioOutputError> {
-        unimplemented!("UpnpAvTransportService AudioWrite write is not implemented")
-    }
-
-    fn flush(&mut self) -> Result<(), AudioOutputError> {
-        unimplemented!("UpnpAvTransportService AudioWrite flush is not implemented")
-    }
-
-    fn handle(&self) -> moosicbox_audio_output::AudioHandle {
-        unimplemented!("UpnpAvTransportService does not support command handling")
-    }
 }
 
 impl TryFrom<UpnpAvTransportService> for AudioOutputFactory {
@@ -702,8 +660,102 @@ impl TryFrom<UpnpAvTransportService> for AudioOutputFactory {
 
         let id = format!("upnp:{udn}");
 
+        // A renderer pulls the track over HTTP: there is no local audio to write to it.
         Ok(Self::new(id, name, spec, move || {
-            Ok(Box::new(player.clone()))
+            Err(AudioOutputError::UnsupportedOutputConfiguration)
         }))
+    }
+}
+
+/// The MIME type and DLNA features (`protocolInfo`'s fourth field) of what the server serves
+/// for a track in `source` played at `quality`: the source file itself, or its transcode.
+fn served_format(
+    source: Option<moosicbox_music_models::AudioFormat>,
+    quality: moosicbox_music_models::AudioFormat,
+) -> (String, String) {
+    const FLAGS: &str = "01700000000000000000000000000000";
+    let source = source.map(|format| format.as_ref().to_string());
+    let quality = quality.as_ref();
+    let passthrough = quality == "SOURCE" || source.as_deref() == Some(quality);
+    let (mime_type, profile) = if passthrough {
+        match source.as_deref() {
+            Some("MP3") => ("audio/mpeg", Some("MP3")),
+            Some("AAC") => ("audio/mp4", None),
+            Some("OPUS") => ("audio/ogg", None),
+            _ => ("audio/flac", None),
+        }
+    } else {
+        match quality {
+            "MP3" => ("audio/mpeg", Some("MP3")),
+            "AAC" => ("audio/aac", None),
+            "OPUS" => ("audio/ogg; codecs=opus", None),
+            _ => ("audio/flac", None),
+        }
+    };
+    // Every response seeks by time; byte seek too when it is byte addressable: the file
+    // itself, or MP3 transcoded from a lossless source (a fixed byte layout).
+    let lossless = matches!(source.as_deref(), Some("FLAC") | None);
+    let byte_seek = passthrough || (quality == "MP3" && lossless);
+    let features = format!(
+        "{}DLNA.ORG_OP=1{};DLNA.ORG_CI={};DLNA.ORG_FLAGS={FLAGS}",
+        profile.map_or_else(String::new, |profile| format!("DLNA.ORG_PN={profile};")),
+        u8::from(byte_seek),
+        u8::from(!passthrough),
+    );
+    (mime_type.to_string(), features)
+}
+
+/// The track's size when the server states it exactly (a `Content-Length`), else `None`.
+async fn exact_size(url: &str, headers: Option<BTreeMap<String, String>>) -> Option<u64> {
+    let mut request = switchy_http::Client::new().head(url);
+    for (key, value) in headers.unwrap_or_default() {
+        request = request.header(&key, &value);
+    }
+    match request.send().await {
+        Ok(mut response) => response
+            .headers()
+            .get("content-length")
+            .and_then(|length| length.parse::<u64>().ok()),
+        Err(error) => {
+            log::debug!("Could not read the size of {url}: {error}");
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod served_format_tests {
+    use super::*;
+
+    #[test]
+    fn didl_describes_what_is_served() {
+        let format = |name: &str| name.parse::<moosicbox_music_models::AudioFormat>().ok();
+        let flac = format("FLAC");
+        let source = moosicbox_music_models::AudioFormat::Source;
+        // A FLAC file passed through: its own type, time and byte seek, not converted.
+        let (mime, features) = served_format(flac, source);
+        assert_eq!(mime, "audio/flac");
+        assert!(
+            features.starts_with("DLNA.ORG_OP=11;DLNA.ORG_CI=0;"),
+            "{features}"
+        );
+        if let Some(mp3) = format("MP3") {
+            // FLAC to MP3: a fixed byte layout, so byte seek too; converted.
+            let (mime, features) = served_format(flac, mp3);
+            assert_eq!(mime, "audio/mpeg");
+            assert!(
+                features.starts_with("DLNA.ORG_PN=MP3;DLNA.ORG_OP=11;DLNA.ORG_CI=1;"),
+                "{features}"
+            );
+        }
+        if let Some(aac) = format("AAC") {
+            // An AAC transcode is ADTS, time seek only.
+            let (mime, features) = served_format(flac, aac);
+            assert_eq!(mime, "audio/aac");
+            assert!(
+                features.starts_with("DLNA.ORG_OP=10;DLNA.ORG_CI=1;"),
+                "{features}"
+            );
+        }
     }
 }

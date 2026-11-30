@@ -12245,6 +12245,7 @@ dependencies = [
  "moosicbox_audio_output",
  "moosicbox_logging",
  "moosicbox_music_api",
+ "moosicbox_music_models",
  "moosicbox_player",
  "moosicbox_session",
  "rupnp",

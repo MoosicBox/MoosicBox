@@ -23,7 +23,7 @@ use moosicbox_audio_decoder::{
 use moosicbox_audio_pipeline::{
     ErrorKind, EventStream, PipelineBuilder, PipelineError, PipelineHandle, PipelineOptions,
     SinkClock,
-    models::{ChannelLayout, Codec, OutputFormat, SampleFormat, StreamSpec},
+    models::{ChannelLayout, OutputFormat, SampleFormat, StreamSpec},
     nodes::{SequencedTrack, Sequencer, SequencerHandle, StartAt, TrackFeed, TrackOpener},
 };
 use moosicbox_music_api::models::TrackAudioQuality;
@@ -270,17 +270,27 @@ pub enum TrackLocation {
 }
 
 /// The pipeline output format for a playback quality other than the source's.
+// Only const when no output format is compiled in.
+#[allow(clippy::missing_const_for_fn)]
 fn quality_format(format: AudioFormat) -> Option<OutputFormat> {
     #[allow(unreachable_patterns)]
     match format {
         #[cfg(feature = "format-aac")]
-        AudioFormat::Aac => Some(OutputFormat::new(Codec::Aac)),
+        AudioFormat::Aac => Some(OutputFormat::new(
+            moosicbox_audio_pipeline::models::Codec::Aac,
+        )),
         #[cfg(feature = "format-flac")]
-        AudioFormat::Flac => Some(OutputFormat::new(Codec::Flac)),
+        AudioFormat::Flac => Some(OutputFormat::new(
+            moosicbox_audio_pipeline::models::Codec::Flac,
+        )),
         #[cfg(feature = "format-mp3")]
-        AudioFormat::Mp3 => Some(OutputFormat::new(Codec::Mp3)),
+        AudioFormat::Mp3 => Some(OutputFormat::new(
+            moosicbox_audio_pipeline::models::Codec::Mp3,
+        )),
         #[cfg(feature = "format-opus")]
-        AudioFormat::Opus => Some(OutputFormat::new(Codec::Opus)),
+        AudioFormat::Opus => Some(OutputFormat::new(
+            moosicbox_audio_pipeline::models::Codec::Opus,
+        )),
         _ => None,
     }
 }
