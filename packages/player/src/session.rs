@@ -78,6 +78,15 @@ impl PlaybackSession {
     /// * If `outputs` is empty, a sink cannot be made or is not a device, or the pipeline
     ///   cannot start
     pub fn start_zone(outputs: &[SinkFactory]) -> Result<Self, PipelineError> {
+        Self::start_labelled(outputs, "playback")
+    }
+
+    /// [`Self::start_zone`], listed in the live pipeline registry under `label`.
+    ///
+    /// # Errors
+    ///
+    /// * See [`Self::start_zone`]
+    pub fn start_labelled(outputs: &[SinkFactory], label: &str) -> Result<Self, PipelineError> {
         let mut sinks = outputs
             .iter()
             .map(|make| make())
@@ -104,10 +113,12 @@ impl PlaybackSession {
             ChannelLayout::Stereo,
             SampleFormat::F32,
         ));
-        let mut builder = PipelineBuilder::new(sequencer).with_options(PipelineOptions {
-            linger: true,
-            ..PipelineOptions::default()
-        });
+        let mut builder = PipelineBuilder::new(sequencer)
+            .with_options(PipelineOptions {
+                linger: true,
+                ..PipelineOptions::default()
+            })
+            .with_label(label);
         let handle = if sinks.len() == 1 {
             builder.start_boxed(sinks.remove(0))?
         } else {

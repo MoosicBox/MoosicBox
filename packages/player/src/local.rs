@@ -405,8 +405,13 @@ impl LocalPlayer {
         if let Some(session) = slot.as_ref() {
             return Ok(Arc::clone(session));
         }
-        let session =
-            Arc::new(PlaybackSession::start_zone(&self.sink_factories()?).map_err(playback_error)?);
+        let session = Arc::new(
+            PlaybackSession::start_labelled(
+                &self.sink_factories()?,
+                &format!("playback: player {}", self.id),
+            )
+            .map_err(playback_error)?,
+        );
         session.set_volume(self.volume());
         session.set_crossfade(*lock(&self.shared.crossfade));
         self.listen(&session);

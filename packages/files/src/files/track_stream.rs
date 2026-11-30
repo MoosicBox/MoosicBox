@@ -130,9 +130,23 @@ pub fn decode_pipeline(
             builder
         }
     }
-    .with_options(pipeline);
+    .with_options(pipeline)
+    .with_label(format!("track: {}", source_label(source)));
     builder.push(SymphoniaDecoder::new(options.decode));
     Ok(builder)
+}
+
+/// What the live pipeline list shows for `source`: a local file's name, or a remote URL
+/// without its query (which may carry credentials).
+fn source_label(source: &TrackSource) -> String {
+    match source {
+        TrackSource::LocalFilePath { path, .. } => std::path::Path::new(path)
+            .file_name()
+            .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned()),
+        TrackSource::RemoteUrl { url, .. } => {
+            url.split(['?', '#']).next().unwrap_or_default().to_string()
+        }
+    }
 }
 
 /// Transcodes `source` to `format` on the pipeline, streaming the encoded bytes as they
