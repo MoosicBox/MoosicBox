@@ -1017,10 +1017,10 @@ async fn download_track_inner(
 
     tokio::fs::create_dir_all(&track_path.parent().unwrap()).await?;
 
-    if Path::is_file(&track_path) {
+    if switchy_fs::unsync::is_file(&track_path).await {
         log::debug!("Track already downloaded");
         if start.is_none() {
-            if let Ok(metadata) = std::fs::File::open(&track_path).and_then(|x| x.metadata()) {
+            if let Ok(metadata) = switchy_fs::unsync::metadata(&track_path).await {
                 let len = metadata.len();
                 start = Some(len);
                 log::debug!("Resuming track download from {len} bytes");
