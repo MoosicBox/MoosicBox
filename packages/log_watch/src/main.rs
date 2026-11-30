@@ -2,6 +2,7 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
+use std::backtrace::BacktraceStatus;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -88,7 +89,8 @@ fn main() -> Result<(), Report> {
 }
 
 /// A failure as `main` reports it: `Error: ` (printed by the runtime), the message, then each
-/// cause beneath it, numbered when there are several.
+/// cause beneath it, numbered when there are several, then where it was created when a backtrace
+/// was captured.
 struct Report(Box<dyn std::error::Error>);
 
 impl<E: std::error::Error + 'static> From<E> for Report {
@@ -101,7 +103,7 @@ impl fmt::Debug for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)?;
         let Some(first) = self.0.source() else {
-            return Ok(());
+            return self.write_backtrace(f);
         };
         f.write_str("\n\nCaused by:")?;
         let numbered = first.source().is_some();
@@ -115,7 +117,29 @@ impl fmt::Debug for Report {
             }
             f.write_str(&cause.to_string().replace('\n', continuation))?;
         }
-        Ok(())
+        self.write_backtrace(f)
+    }
+}
+
+impl Report {
+    fn write_backtrace(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Some(backtrace) = self
+            .0
+            .downcast_ref::<moosicbox_log_watch::Error>()
+            .map(moosicbox_log_watch::Error::backtrace)
+            .filter(|backtrace| backtrace.status() == BacktraceStatus::Captured)
+        else {
+            return Ok(());
+        };
+        let mut backtrace = backtrace.to_string();
+        f.write_str("\n\n")?;
+        if backtrace.starts_with("stack backtrace:") {
+            // Capitalized to match "Caused by:".
+            backtrace.replace_range(0..1, "S");
+        } else {
+            f.write_str("Stack backtrace:\n")?;
+        }
+        f.write_str(backtrace.trim_end())
     }
 }
 

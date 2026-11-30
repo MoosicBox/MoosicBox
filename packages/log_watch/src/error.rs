@@ -1,5 +1,6 @@
 //! Why a log watch operation failed.
 
+use std::backtrace::Backtrace;
 use std::borrow::Cow;
 use std::fmt;
 use std::num::ParseIntError;
@@ -31,11 +32,13 @@ pub enum ErrorKind {
 /// Why a log watch operation failed.
 ///
 /// Displays its own message; the alternate form (`{:#}`) appends each cause after `": "`, and
-/// [`std::error::Error::source`] walks the same causes.
+/// [`std::error::Error::source`] walks the same causes. Each error captures a [`Backtrace`] where
+/// it is created, which is only resolved when `RUST_LIB_BACKTRACE` or `RUST_BACKTRACE` enables it.
 #[derive(Debug)]
 pub struct Error {
     kind: ErrorKind,
     repr: Repr,
+    backtrace: Backtrace,
 }
 
 #[derive(Debug)]
@@ -105,6 +108,7 @@ impl Error {
         Self {
             kind,
             repr: Repr::Message(message.into()),
+            backtrace: Backtrace::capture(),
         }
     }
 
@@ -114,6 +118,7 @@ impl Error {
         Self {
             kind,
             repr: Repr::Cause(cause.into()),
+            backtrace: Backtrace::capture(),
         }
     }
 
@@ -121,6 +126,13 @@ impl Error {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         self.kind
+    }
+
+    /// Where this error was created; captured only when `RUST_LIB_BACKTRACE` or
+    /// `RUST_BACKTRACE` enables it (see [`Backtrace::capture`]).
+    #[must_use]
+    pub const fn backtrace(&self) -> &Backtrace {
+        &self.backtrace
     }
 }
 
@@ -175,6 +187,7 @@ impl<T, E: Into<Cause>> Because<T> for std::result::Result<T, E> {
                 message: message().into(),
                 cause: cause.into(),
             },
+            backtrace: Backtrace::capture(),
         })
     }
 }
