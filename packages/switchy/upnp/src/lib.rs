@@ -420,7 +420,8 @@ static SEC_NS: &str = "http://www.sec.co.kr/";
 ///     device.url(),
 ///     0,
 ///     "https://example.com/track.flac",
-///     "flac",
+///     "audio/flac",
+///     Some("DLNA.ORG_OP=11"),
 ///     Some("Track Title"),
 ///     Some("Creator"),
 ///     Some("Artist"),
@@ -439,7 +440,8 @@ pub async fn set_av_transport_uri(
     device_url: &Uri,
     instance_id: u32,
     transport_uri: &str,
-    format: &str,
+    mime_type: &str,
+    features: Option<&str>,
     title: Option<&str>,
     creator: Option<&str>,
     artist: Option<&str>,
@@ -469,7 +471,14 @@ pub async fn set_av_transport_uri(
         xml::escape::escape_str_attribute(xml).to_string()
     }
 
-    let headers = "*";
+    // A bare subtype ("flac") means `audio/<subtype>`; the fourth field is the DLNA
+    // features of the resource (`*` when unknown).
+    let mime_type = if mime_type.contains('/') {
+        mime_type.to_string()
+    } else {
+        format!("audio/{mime_type}")
+    };
+    let features = features.unwrap_or("*");
 
     let transport_uri = xml::escape::escape_str_attribute(transport_uri);
 
@@ -487,7 +496,7 @@ pub async fn set_av_transport_uri(
                 {artist}
                 {album}
                 {original_track_number}
-                <res{duration}{size} protocolInfo="http-get:*:audio/{format}:{headers}">{transport_uri}</res>
+                <res{duration}{size} protocolInfo="http-get:*:{mime_type}:{features}">{transport_uri}</res>
             </item>
         </DIDL-Lite>
         "#,
