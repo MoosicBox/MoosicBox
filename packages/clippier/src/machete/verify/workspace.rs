@@ -1700,14 +1700,14 @@ fn prepare_cache(source: &Path, destination: &Path, lockfile: &Path) -> Result<(
     let mut bytes = 0;
     let mut names = BTreeSet::new();
     let mut versions = BTreeSet::new();
-    let mut git = false;
+    let mut git_sources = BTreeSet::new();
     for package in packages {
         let source_kind = package
             .get("source")
             .and_then(toml::Value::as_str)
             .unwrap_or("");
-        if source_kind.starts_with("git+") {
-            git = true;
+        if let Some(locked) = source_kind.strip_prefix("git+") {
+            git_sources.insert(locked_git_source(locked)?);
         }
         if !source_kind.starts_with("registry+") {
             continue;
@@ -1790,13 +1790,127 @@ fn prepare_cache(source: &Path, destination: &Path, lockfile: &Path) -> Result<(
             }
         }
     }
-    if git {
-        // Git checkout layouts are Cargo-owned and cannot be guessed from a URL.
-        // This remains bounded and explicit rather than silently sharing writable caches.
-        let input = source.join("git");
-        if input.exists() {
-            copy_cache(&input, &destination.join("git"), &mut bytes)?;
+    copy_git_sources(source, destination, &git_sources, &mut bytes)
+}
+
+/// Cargo's cache directory name for a git URL (its last path segment without
+/// `.git`) and the exact locked revision.
+fn locked_git_source(locked: &str) -> Result<(String, String), BoxError> {
+    let (url, revision) = locked
+        .rsplit_once('#')
+        .ok_or("locked git source lacks a revision")?;
+    if revision.len() < 7 || !revision.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(format!("locked git revision is not a commit id: {revision}").into());
+    }
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    let name = if name.is_empty() { "_empty" } else { name };
+    Ok((name.to_owned(), revision.to_owned()))
+}
+
+/// Cargo names git cache entries `<name>-<16 hex digit URL hash>`.
+fn git_cache_entry_matches(entry: &std::ffi::OsStr, name: &str) -> bool {
+    entry
+        .to_str()
+        .and_then(|entry| entry.strip_prefix(name))
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// Copy only the cache entries for locked git revisions: each ready checkout of
+/// the exact revision (including its Git metadata, which Cargo uses to confirm
+/// freshness) and the databases they were cloned from. When no checkout exists,
+/// every same-named database is copied so Cargo can check the revision out offline.
+fn copy_git_sources(
+    source: &Path,
+    destination: &Path,
+    sources: &BTreeSet<(String, String)>,
+    bytes: &mut u64,
+) -> Result<(), BoxError> {
+    let checkouts = source.join("git").join("checkouts");
+    let databases = source.join("git").join("db");
+    for (name, revision) in sources {
+        let mut checked_out = BTreeSet::new();
+        if checkouts.is_dir() {
+            for repository in fs::read_dir(&checkouts)? {
+                let repository = repository?;
+                if !repository.file_type()?.is_dir()
+                    || !git_cache_entry_matches(&repository.file_name(), name)
+                {
+                    continue;
+                }
+                for checkout in fs::read_dir(repository.path())? {
+                    let checkout = checkout?;
+                    let short = checkout.file_name();
+                    let ready = short
+                        .to_str()
+                        .is_some_and(|short| short.len() >= 7 && revision.starts_with(short))
+                        && checkout.path().join(".cargo-ok").is_file();
+                    if ready {
+                        copy_checkout(
+                            &checkout.path(),
+                            &destination
+                                .join("git")
+                                .join("checkouts")
+                                .join(repository.file_name())
+                                .join(&short),
+                            bytes,
+                        )?;
+                        checked_out.insert(repository.file_name());
+                    }
+                }
+            }
         }
+        if databases.is_dir() {
+            for database in fs::read_dir(&databases)? {
+                let database = database?;
+                let entry = database.file_name();
+                if database.file_type()?.is_dir()
+                    && git_cache_entry_matches(&entry, name)
+                    && (checked_out.is_empty() || checked_out.contains(&entry))
+                {
+                    copy_cache(
+                        &database.path(),
+                        &destination.join("git").join("db").join(&entry),
+                        bytes,
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Copy a git dependency's working tree as Cargo left it: Git metadata included
+/// and symlinks recreated with their exact link text rather than followed.
+fn copy_checkout(source: &Path, destination: &Path, bytes: &mut u64) -> Result<(), BoxError> {
+    let metadata = fs::symlink_metadata(source)?;
+    if metadata.file_type().is_symlink() {
+        let link = fs::read_link(source)?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(link, destination)?;
+        #[cfg(not(unix))]
+        return Err(format!("git checkout symlink unsupported: {}", link.display()).into());
+    } else if metadata.is_dir() {
+        fs::create_dir_all(destination)?;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            copy_checkout(&entry.path(), &destination.join(entry.file_name()), bytes)?;
+        }
+    } else if metadata.is_file() {
+        add_cache_bytes(bytes, metadata.len())?;
+        fs::copy(source, destination)?;
+    } else {
+        return Err("git checkout contains non-regular input".into());
+    }
+    Ok(())
+}
+
+fn add_cache_bytes(bytes: &mut u64, size: u64) -> Result<(), BoxError> {
+    *bytes = bytes.checked_add(size).ok_or("cache byte overflow")?;
+    if *bytes > 2 * 1024 * 1024 * 1024 {
+        return Err("selected offline cache exceeds 2 GiB copy budget".into());
     }
     Ok(())
 }
@@ -1817,12 +1931,7 @@ fn copy_cache(source: &Path, destination: &Path, bytes: &mut u64) -> Result<(), 
             copy_cache(&entry.path(), &destination.join(entry.file_name()), bytes)?;
         }
     } else if metadata.is_file() {
-        *bytes = bytes
-            .checked_add(metadata.len())
-            .ok_or("cache byte overflow")?;
-        if *bytes > 2 * 1024 * 1024 * 1024 {
-            return Err("selected offline cache exceeds 2 GiB copy budget".into());
-        }
+        add_cache_bytes(bytes, metadata.len())?;
         fs::copy(source, destination)?;
     } else {
         return Err("offline cache contains non-regular input".into());
@@ -2365,6 +2474,121 @@ mod tests {
         prepare_cache(&source, &destination, &lockfile).unwrap();
         assert!(!lockfile.exists());
         assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn locked_git_sources_name_cargo_cache_entries() {
+        assert_eq!(
+            locked_git_source("https://github.com/owner/tool.git?branch=main#0123456789abcdef")
+                .unwrap(),
+            ("tool".into(), "0123456789abcdef".into())
+        );
+        assert_eq!(
+            locked_git_source("ssh://git@host/group/tool/#abcdef0")
+                .unwrap()
+                .0,
+            "tool"
+        );
+        assert!(locked_git_source("https://host/tool.git").is_err());
+        assert!(locked_git_source("https://host/tool.git#main").is_err());
+        assert!(git_cache_entry_matches(
+            "tool-0123456789abcdef".as_ref(),
+            "tool"
+        ));
+        assert!(!git_cache_entry_matches(
+            "tool-extra-0123456789abcdef".as_ref(),
+            "tool"
+        ));
+        assert!(!git_cache_entry_matches(
+            "toolbox-0123456789abcdef".as_ref(),
+            "tool"
+        ));
+    }
+
+    #[test]
+    fn git_cache_copies_only_locked_checkouts_with_metadata_and_links() {
+        use std::os::unix::fs::symlink;
+        let temporary = tempfile::tempdir().unwrap();
+        let source = temporary.path().join("cache");
+        let destination = temporary.path().join("isolated-home");
+        let checkouts = source.join("git/checkouts");
+        let locked = checkouts.join("tool-0123456789abcdef/abcdef0");
+        fs::create_dir_all(locked.join(".git")).unwrap();
+        fs::create_dir_all(locked.join("docs")).unwrap();
+        fs::write(locked.join(".cargo-ok"), "").unwrap();
+        fs::write(locked.join(".git/HEAD"), "abcdef0123\n").unwrap();
+        fs::write(locked.join("docs/real.md"), "text").unwrap();
+        symlink("real.md", locked.join("docs/link.md")).unwrap();
+        symlink("/outside/of/checkout", locked.join("absolute-link")).unwrap();
+        // Other revisions, URL variants and unrelated repositories stay behind.
+        for other in [
+            "tool-0123456789abcdef/1111111",
+            "tool-fedcba9876543210/2222222",
+            "unrelated-0123456789abcdef/abcdef0",
+        ] {
+            fs::create_dir_all(checkouts.join(other)).unwrap();
+            fs::write(checkouts.join(other).join(".cargo-ok"), "").unwrap();
+            symlink("/elsewhere", checkouts.join(other).join("link")).unwrap();
+        }
+        for database in [
+            "tool-0123456789abcdef",
+            "tool-fedcba9876543210",
+            "unrelated-0123456789abcdef",
+        ] {
+            fs::create_dir_all(source.join("git/db").join(database)).unwrap();
+            fs::write(source.join("git/db").join(database).join("HEAD"), "ref").unwrap();
+        }
+        let sources = BTreeSet::from([("tool".to_owned(), "abcdef0123456789".to_owned())]);
+        copy_git_sources(&source, &destination, &sources, &mut 0).unwrap();
+        let copied = destination.join("git/checkouts/tool-0123456789abcdef/abcdef0");
+        assert_eq!(
+            fs::read_to_string(copied.join(".git/HEAD")).unwrap(),
+            "abcdef0123\n"
+        );
+        assert!(copied.join(".cargo-ok").is_file());
+        assert_eq!(
+            fs::read_link(copied.join("docs/link.md")).unwrap(),
+            Path::new("real.md")
+        );
+        assert_eq!(
+            fs::read_to_string(copied.join("docs/link.md")).unwrap(),
+            "text"
+        );
+        assert_eq!(
+            fs::read_link(copied.join("absolute-link")).unwrap(),
+            Path::new("/outside/of/checkout")
+        );
+        let entries = |path: &Path| {
+            fs::read_dir(path)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect::<BTreeSet<_>>()
+        };
+        assert_eq!(
+            entries(&destination.join("git/checkouts")),
+            BTreeSet::from(["tool-0123456789abcdef".to_owned()])
+        );
+        assert_eq!(
+            entries(&destination.join("git/checkouts/tool-0123456789abcdef")),
+            BTreeSet::from(["abcdef0".to_owned()])
+        );
+        assert_eq!(
+            entries(&destination.join("git/db")),
+            BTreeSet::from(["tool-0123456789abcdef".to_owned()])
+        );
+
+        // Without a ready checkout, every same-named database is a candidate.
+        fs::remove_file(locked.join(".cargo-ok")).unwrap();
+        let destination = temporary.path().join("database-only");
+        copy_git_sources(&source, &destination, &sources, &mut 0).unwrap();
+        assert!(!destination.join("git/checkouts").exists());
+        assert_eq!(
+            entries(&destination.join("git/db")),
+            BTreeSet::from([
+                "tool-0123456789abcdef".to_owned(),
+                "tool-fedcba9876543210".to_owned()
+            ])
+        );
     }
 
     #[test]
