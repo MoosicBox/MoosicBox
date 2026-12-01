@@ -1138,7 +1138,7 @@ impl OpusEncoder {
             core.encode(&pcm_buf[total_buffer * ch..], &mut enc, control);
             let status = core.status(self.to_mono);
             self.silk_allow_bandwidth_switch = status.allow_bandwidth_switch;
-            self.silk_in_wb_without_variable_lp = status.internal_khz == 16;
+            self.silk_in_wb_without_variable_lp = status.in_wb_without_variable_lp;
             if self.mode == MODE_SILK_ONLY {
                 curr_bandwidth = match status.internal_khz {
                     8 => BANDWIDTH_NARROWBAND,

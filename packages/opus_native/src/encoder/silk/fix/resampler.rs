@@ -67,6 +67,8 @@ const UP2_HQ_1: [i16; 3] = [6854, 25769, -9994]; // 55542 - 65536
 /// `delay_matrix_enc`: rows 8/12/16/24/48 kHz in, columns 8/12/16 kHz out.
 const DELAY_MATRIX_ENC: [[usize; 3]; 5] =
     [[6, 0, 3], [0, 7, 3], [0, 1, 10], [0, 2, 6], [18, 10, 12]];
+/// `delay_matrix_dec`: rows 8/12/16 kHz in, columns 8/12/16/24/48 kHz out.
+const DELAY_MATRIX_DEC: [[usize; 5]; 3] = [[4, 0, 2, 0, 0], [0, 9, 4, 7, 4], [0, 3, 12, 7, 7]];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Function {
@@ -118,6 +120,35 @@ impl Resampler {
                 && [8000, 12000, 16000].contains(&fs_hz_out),
             "unsupported SILK encoder resampling {fs_hz_in} -> {fs_hz_out}"
         );
+        Self::init(
+            fs_hz_in,
+            fs_hz_out,
+            DELAY_MATRIX_ENC[rate_id(fs_hz_in)][rate_id(fs_hz_out)],
+        )
+    }
+
+    /// `silk_resampler_init(fs_hz_in, fs_hz_out, forEnc = 0)`: `fs_hz_in`
+    /// 8, 12 or 16 kHz; `fs_hz_out` 8, 12, 16, 24 or 48 kHz. The encoder
+    /// uses it to bring its buffered input back to the API rate on an
+    /// internal-rate switch (`silk_setup_resamplers`).
+    ///
+    /// # Panics
+    /// * Panics for any other rate pair (as libopus's `celt_assert`).
+    #[must_use]
+    pub fn new_for_decoder(fs_hz_in: usize, fs_hz_out: usize) -> Self {
+        assert!(
+            [8000, 12000, 16000].contains(&fs_hz_in)
+                && [8000, 12000, 16000, 24000, 48000].contains(&fs_hz_out),
+            "unsupported SILK decoder resampling {fs_hz_in} -> {fs_hz_out}"
+        );
+        Self::init(
+            fs_hz_in,
+            fs_hz_out,
+            DELAY_MATRIX_DEC[rate_id(fs_hz_in)][rate_id(fs_hz_out)],
+        )
+    }
+
+    fn init(fs_hz_in: usize, fs_hz_out: usize, input_delay: usize) -> Self {
         let mut function = Function::Copy;
         let mut fir_fracs = 0;
         let mut fir_order = 0;
@@ -164,7 +195,7 @@ impl Resampler {
             fir_fracs,
             fs_in_khz,
             fs_out_khz: fs_hz_out / 1000,
-            input_delay: DELAY_MATRIX_ENC[rate_id(fs_hz_in)][rate_id(fs_hz_out)],
+            input_delay,
             coefs,
         }
     }

@@ -23,6 +23,7 @@
     clippy::too_many_lines
 )]
 
+mod control;
 mod entropy;
 mod gain;
 mod lpc;
@@ -38,12 +39,10 @@ mod tables;
 mod vad;
 
 use crate::range::RangeEncoder;
+pub(in crate::encoder) use control::RateControl;
 use macros::{fix_const, fix_const_f32, lshift_sat32, sat16, smlabb, smlawb, smulbb, smulwb};
 use nsq::{NsqConfig, NsqInputs, NsqState};
-use tables::{
-    PITCH_CONTOUR_10_MS_I_CDF, PITCH_CONTOUR_10_MS_NB_I_CDF, PITCH_CONTOUR_I_CDF,
-    PITCH_CONTOUR_NB_I_CDF, UNIFORM4_I_CDF, UNIFORM6_I_CDF, UNIFORM8_I_CDF,
-};
+use tables::{PITCH_CONTOUR_NB_I_CDF, UNIFORM4_I_CDF};
 
 const MAX_NB_SUBFR: usize = 4;
 const MAX_LPC_ORDER: usize = 16;
@@ -148,10 +147,17 @@ impl Default for EncoderControl {
     }
 }
 
-/// `silk_encoder_state_FIX` for one coded channel at a fixed internal rate.
+/// `silk_encoder_state_FIX` for one coded channel.
 #[derive(Clone, Debug)]
 pub(super) struct ChannelEncoder {
+    /// `fs_kHz` (zero until the first `silk_control_encoder`).
     fs_khz: usize,
+    /// `prev_API_fs_Hz` in kHz.
+    api_khz: usize,
+    /// `PacketSize_ms`.
+    packet_size_ms: usize,
+    /// `sLP`: the variable low-pass of internal-rate transitions.
+    lp: control::LpState,
     nb_subfr: usize,
     frame_length: usize,
     subfr_length: usize,
@@ -212,11 +218,14 @@ pub(super) struct ChannelEncoder {
 }
 
 impl ChannelEncoder {
-    /// `silk_init_encoder` followed by `silk_control_encoder` for a fixed
-    /// internal rate (`fs_khz` 8, 12 or 16), 10 or 20 ms frames and complexity.
-    pub(super) fn new(fs_khz: usize, packet_size_ms: usize, complexity: usize) -> Self {
-        let mut state = Self {
+    /// `silk_init_encoder`: no internal rate until the first
+    /// [`Self::control_encoder`].
+    pub(super) fn init() -> Self {
+        Self {
             fs_khz: 0,
+            api_khz: 0,
+            packet_size_ms: 0,
+            lp: control::LpState::default(),
             nb_subfr: 0,
             frame_length: 0,
             subfr_length: 0,
@@ -265,53 +274,7 @@ impl ChannelEncoder {
             cheap_nlsf: false,
             indices: SideInfoIndices::default(),
             pulses: vec![0; MAX_FRAME_LENGTH + 16],
-        };
-        state.setup_fs(fs_khz, packet_size_ms);
-        state.setup_complexity(complexity);
-        state
-    }
-
-    /// `silk_setup_fs` from an uninitialized state.
-    fn setup_fs(&mut self, fs_khz: usize, packet_size_ms: usize) {
-        if packet_size_ms <= 10 {
-            self.n_frames_per_packet = 1;
-            self.nb_subfr = if packet_size_ms == 10 { 2 } else { 1 };
-        } else {
-            self.n_frames_per_packet = packet_size_ms / 20;
-            self.nb_subfr = MAX_NB_SUBFR;
         }
-        self.target_rate_bps = 0;
-        self.shape = ShapeState::default();
-        self.nsq = NsqState::default();
-        self.prev_nlsfq_q15 = [0; MAX_LPC_ORDER];
-        self.prev_lag = 100;
-        self.first_frame_after_reset = true;
-        self.shape.last_gain_index = 10;
-        self.nsq.lag_prev = 100;
-        self.nsq.prev_gain_q16 = 65536;
-        self.prev_signal_type = TYPE_NO_VOICE_ACTIVITY;
-        self.fs_khz = fs_khz;
-        self.pitch_contour_icdf = match (fs_khz == 8, self.nb_subfr == MAX_NB_SUBFR) {
-            (true, true) => &PITCH_CONTOUR_NB_I_CDF,
-            (true, false) => &PITCH_CONTOUR_10_MS_NB_I_CDF,
-            (false, true) => &PITCH_CONTOUR_I_CDF,
-            (false, false) => &PITCH_CONTOUR_10_MS_I_CDF,
-        };
-        self.predict_lpc_order = if fs_khz == 16 { MAX_LPC_ORDER } else { 10 };
-        self.subfr_length = SUB_FRAME_LENGTH_MS * fs_khz;
-        self.frame_length = self.subfr_length * self.nb_subfr;
-        self.ltp_mem_length = LTP_MEM_LENGTH_MS * fs_khz;
-        self.la_pitch = LA_PITCH_MS * fs_khz;
-        self.pitch_lpc_win_length = if self.nb_subfr == MAX_NB_SUBFR {
-            FIND_PITCH_LPC_WIN_MS * fs_khz
-        } else {
-            FIND_PITCH_LPC_WIN_MS_2_SF * fs_khz
-        };
-        self.pitch_lag_low_bits_icdf = match fs_khz {
-            16 => &UNIFORM8_I_CDF,
-            12 => &UNIFORM6_I_CDF,
-            _ => &UNIFORM4_I_CDF,
-        };
     }
 
     /// `silk_setup_complexity`.
@@ -583,8 +546,7 @@ impl ChannelEncoder {
 
         let frame = self.ltp_mem_length;
         let la_shape_offset = LA_SHAPE_MS * self.fs_khz;
-        self.x_buf[frame + la_shape_offset..frame + la_shape_offset + self.frame_length]
-            .copy_from_slice(&input[..self.frame_length]);
+        self.buffer_input(input);
 
         let mut res_pitch = vec![0_i16; self.la_pitch + self.frame_length + self.ltp_mem_length];
         self.find_pitch_lags(&mut ctrl, &mut res_pitch);
@@ -771,49 +733,22 @@ impl ChannelEncoder {
     fn prefill_frame(&mut self, input: &[i16]) {
         self.indices.seed = (self.frame_counter & 3) as i8;
         self.frame_counter += 1;
-        let frame = self.ltp_mem_length;
         let la_shape_offset = LA_SHAPE_MS * self.fs_khz;
-        self.x_buf[frame + la_shape_offset..frame + la_shape_offset + self.frame_length]
-            .copy_from_slice(&input[..self.frame_length]);
+        self.buffer_input(input);
         self.x_buf.copy_within(
             self.frame_length..self.frame_length + self.ltp_mem_length + la_shape_offset,
             0,
         );
     }
 
-    /// `silk_control_encoder` after a prefill: `silk_setup_fs` for a changed
-    /// packet size (which keeps the coding state) and
-    /// `silk_setup_complexity`.
-    fn reconfigure(&mut self, packet_size_ms: usize, complexity: usize) {
-        let packet_size = if self.nb_subfr == MAX_NB_SUBFR {
-            self.n_frames_per_packet * 20
-        } else {
-            self.nb_subfr * SUB_FRAME_LENGTH_MS
-        };
-        if packet_size_ms != packet_size {
-            if packet_size_ms <= 10 {
-                self.n_frames_per_packet = 1;
-                self.nb_subfr = if packet_size_ms == 10 { 2 } else { 1 };
-                self.pitch_lpc_win_length = FIND_PITCH_LPC_WIN_MS_2_SF * self.fs_khz;
-                self.pitch_contour_icdf = if self.fs_khz == 8 {
-                    &PITCH_CONTOUR_10_MS_NB_I_CDF
-                } else {
-                    &PITCH_CONTOUR_10_MS_I_CDF
-                };
-            } else {
-                self.n_frames_per_packet = packet_size_ms / 20;
-                self.nb_subfr = MAX_NB_SUBFR;
-                self.pitch_lpc_win_length = FIND_PITCH_LPC_WIN_MS * self.fs_khz;
-                self.pitch_contour_icdf = if self.fs_khz == 8 {
-                    &PITCH_CONTOUR_NB_I_CDF
-                } else {
-                    &PITCH_CONTOUR_I_CDF
-                };
-            }
-            self.frame_length = self.subfr_length * self.nb_subfr;
-            self.target_rate_bps = 0;
-        }
-        self.setup_complexity(complexity);
+    /// `silk_encode_frame_FIX`'s input handling: the variable low-pass
+    /// (`silk_LP_variable_cutoff`) on the new frame, then the frame into
+    /// `x_buf` after the LTP memory and shaping lookahead.
+    fn buffer_input(&mut self, input: &[i16]) {
+        let mut frame = input[..self.frame_length].to_vec();
+        control::lp_variable_cutoff(&mut self.lp, &mut frame);
+        let start = self.ltp_mem_length + LA_SHAPE_MS * self.fs_khz;
+        self.x_buf[start..start + self.frame_length].copy_from_slice(&frame);
     }
 
     /// Side channel reset before its first coded frame after mid-only frames
@@ -822,6 +757,7 @@ impl ChannelEncoder {
         self.shape = ShapeState::default();
         self.nsq = NsqState::default();
         self.prev_nlsfq_q15 = [0; MAX_LPC_ORDER];
+        self.lp.in_state = [0; 2];
         self.prev_lag = 100;
         self.nsq.lag_prev = 100;
         self.shape.last_gain_index = 10;
@@ -852,10 +788,11 @@ impl CoreEncoder {
 }
 
 /// `silk_Encode` for one SILK packet of 10, 20, 40 or 60 ms (one, or two or
-/// three 20 ms frames with conditional coding) at the API rate: the input
-/// resampler (API to internal rate, with its delay), mid/side conversion,
-/// VAD, bit reservoir and the per-channel frame coding. No LBRR, DTX or
-/// prefill.
+/// three 20 ms frames with conditional coding) at the API rate:
+/// `silk_control_encoder` (internal rate with its transition low-pass,
+/// packet size and complexity), the input resampler (API to internal rate,
+/// with its delay), mid/side conversion, VAD, bit reservoir and the
+/// per-channel frame coding. No LBRR or DTX.
 #[derive(Clone, Debug)]
 pub(in crate::encoder) struct CoreEncoder {
     channels: Vec<ChannelEncoder>,
@@ -863,11 +800,10 @@ pub(in crate::encoder) struct CoreEncoder {
     input_buf: [Vec<i16>; 2],
     stereo: stereo::StereoState,
     n_bits_exceeded: i32,
-    payload_ms: usize,
-    /// API (input) and internal rates.
-    api_khz: usize,
-    fs_khz: usize,
-    complexity: usize,
+    /// The controls of [`Self::encode`] and [`Self::prefill`]: a fixed
+    /// internal rate, packet duration and complexity.
+    fixed: RateControl,
+    /// `nChannelsInternal` and `nPrevChannelsInternal`.
     n_channels_internal: usize,
     n_prev_channels_internal: usize,
     prev_decode_only_middle: bool,
@@ -894,6 +830,8 @@ pub(in crate::encoder) struct CoreStatus {
     pub stereo_width_q14: i32,
     /// `allowBandwidthSwitch`.
     pub allow_bandwidth_switch: bool,
+    /// `inWBmodeWithoutVariableLP`.
+    pub in_wb_without_variable_lp: bool,
     /// `internalSampleRate` in kHz.
     pub internal_khz: usize,
 }
@@ -932,23 +870,29 @@ pub(in crate::encoder) struct PacketControl {
     pub cheap_nlsf: bool,
 }
 
+/// What `silk_Encode` is asked to do with its input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pass {
+    /// Code one packet.
+    Code,
+    /// `prefillFlag` 1: reset, then pass 10 ms through the buffers.
+    Prefill,
+    /// `prefillFlag` 2: as [`Self::Prefill`], keeping the variable
+    /// low-pass state and the internal rate it switches from.
+    PrefillKeepRate,
+}
+
 impl CoreEncoder {
-    /// Input at the API rate `api_khz` (8, 12, 16, 24 or 48), coded at the
-    /// internal rate `fs_khz` (8, 12 or 16, at most the API rate).
+    /// `silk_InitEncoder` for input at the API rate `api_khz` (8, 12, 16, 24
+    /// or 48): the internal rate, packet duration and complexity come from
+    /// the [`RateControl`] of the first [`Self::encode_controlled`].
     #[must_use]
-    pub(in crate::encoder) fn new(
-        api_khz: usize,
-        fs_khz: usize,
-        payload_ms: usize,
-        complexity: usize,
-    ) -> Self {
-        let channel = ChannelEncoder::new(fs_khz, payload_ms, complexity);
-        let length = channel.frame_length + 2;
-        let resampler = resampler::Resampler::new(api_khz * 1000, fs_khz * 1000);
+    pub(in crate::encoder) fn init(api_khz: usize) -> Self {
+        let resampler = resampler::Resampler::new(api_khz * 1000, 8000);
         Self {
-            channels: vec![channel.clone(), channel],
+            channels: vec![ChannelEncoder::init(), ChannelEncoder::init()],
             resamplers: [resampler.clone(), resampler],
-            input_buf: [vec![0; length], vec![0; length]],
+            input_buf: [vec![0; MAX_FRAME_LENGTH + 2], vec![0; MAX_FRAME_LENGTH + 2]],
             stereo: stereo::StereoState::default(),
             n_bits_exceeded: 0,
             prev_input_zero: true,
@@ -956,14 +900,49 @@ impl CoreEncoder {
             silent_run: 0,
             allow_bandwidth_switch: false,
             time_since_switch_allowed_ms: 0,
-            payload_ms,
-            api_khz,
-            fs_khz,
-            complexity,
+            fixed: RateControl {
+                api_khz,
+                max_internal_khz: 16.min(api_khz),
+                min_internal_khz: 8,
+                desired_internal_khz: 16,
+                payload_ms: 20,
+                complexity: 10,
+                opus_can_switch: false,
+                switch_ready: false,
+            },
             n_channels_internal: 1,
             n_prev_channels_internal: 0,
             prev_decode_only_middle: false,
         }
+    }
+
+    /// Input at the API rate `api_khz` (8, 12, 16, 24 or 48), coded by
+    /// [`Self::encode`] at the fixed internal rate `fs_khz` (8, 12 or 16,
+    /// at most the API rate), packet duration and complexity.
+    #[must_use]
+    pub(in crate::encoder) fn new(
+        api_khz: usize,
+        fs_khz: usize,
+        payload_ms: usize,
+        complexity: usize,
+    ) -> Self {
+        let mut encoder = Self::init(api_khz);
+        encoder.fixed = RateControl {
+            api_khz,
+            max_internal_khz: fs_khz,
+            min_internal_khz: fs_khz,
+            desired_internal_khz: fs_khz,
+            payload_ms,
+            complexity,
+            opus_can_switch: false,
+            switch_ready: false,
+        };
+        encoder
+    }
+
+    /// The packet duration in ms of [`Self::encode`].
+    pub(in crate::encoder) const fn payload_ms(&self) -> usize {
+        self.fixed.payload_ms
     }
 
     /// Code digitally silent frames as `coding` says.
@@ -971,15 +950,11 @@ impl CoreEncoder {
         self.silence_coding = coding;
     }
 
-    /// The packet duration in ms.
-    pub(in crate::encoder) const fn payload_ms(&self) -> usize {
-        self.payload_ms
-    }
-
     /// The control outputs of the last packet; `to_mono` is that packet's
     /// `toMono` control.
     pub(in crate::encoder) fn status(&self, to_mono: bool) -> CoreStatus {
-        let indices = &self.channels[0].indices;
+        let first = &self.channels[0];
+        let indices = &first.indices;
         CoreStatus {
             signal_type: i32::from(indices.signal_type),
             offset: i32::from(
@@ -992,7 +967,8 @@ impl CoreEncoder {
                 i32::from(self.stereo.smth_width_q14())
             },
             allow_bandwidth_switch: self.allow_bandwidth_switch,
-            internal_khz: self.fs_khz,
+            in_wb_without_variable_lp: first.fs_khz == 16 && first.lp.mode == 0,
+            internal_khz: first.fs_khz,
         }
     }
 
@@ -1003,7 +979,7 @@ impl CoreEncoder {
     }
 
     /// Buffer one frame of interleaved input (`silk_Encode`'s input loop).
-    fn buffer_frame(&mut self, pcm: &[i16], control: PacketControl, first: bool) {
+    fn buffer_frame(&mut self, pcm: &[i16], control: &PacketControl, first: bool) {
         let frame_length = self.channels[0].frame_length;
         let channels_internal = control.channels_internal;
         if control.channels_api == 2 && channels_internal == 2 {
@@ -1037,114 +1013,113 @@ impl CoreEncoder {
 
     /// `silk_Encode` with `prefillFlag` 1, as `opus_encode_native` calls it
     /// on entering SILK or hybrid coding from CELT (after
-    /// `silk_InitEncoder`): reset the coded channels, then pass 10 ms of
-    /// input (`pcm`, interleaved at the API rate) through the resamplers,
-    /// stereo conversion, VAD and input buffers at complexity 0, coding
-    /// nothing. The next [`Self::encode`] codes at the configured packet
-    /// size and complexity again.
-    pub(in crate::encoder) fn prefill(&mut self, pcm: &[i16], control: PacketControl) {
-        let channels_internal = control.channels_internal;
-        if channels_internal > self.n_channels_internal {
-            self.stereo.reset_for_stereo();
-        }
-        for n in 0..channels_internal {
-            self.channels[n] = ChannelEncoder::new(self.fs_khz, 10, 0);
-            self.resamplers[n] = resampler::Resampler::new(self.api_khz * 1000, self.fs_khz * 1000);
-            self.input_buf[n].fill(0);
-        }
-        self.n_channels_internal = channels_internal;
-        let frame_length = self.channels[0].frame_length;
+    /// `silk_InitEncoder`), at the fixed controls of [`Self::new`].
+    pub(in crate::encoder) fn prefill(&mut self, pcm: &[i16], mut control: PacketControl) {
+        let mut rate = self.fixed;
+        self.prefill_controlled(pcm, &mut control, &mut rate, false);
+    }
 
-        let input_zero = pcm.iter().all(|&sample| sample == 0);
-        let silent =
-            input_zero && self.prev_input_zero && self.silence_coding != SilenceCoding::Libopus;
-        self.silent_run = if silent { self.silent_run + 1 } else { 0 };
-        let stereo_silent = silent
-            && (self.silence_coding == SilenceCoding::Native
-                || (self.silence_coding == SilenceCoding::GainOnly && self.silent_run > 1));
-        self.prev_input_zero = input_zero;
-        self.buffer_frame(pcm, control, true);
-
-        let n_bits = control.bit_rate * 10 / 1000;
-        let mut target_rate_bps = smulbb(n_bits, 100);
-        target_rate_bps -= self.n_bits_exceeded * 1000 / BITRESERVOIR_DECAY_TIME_MS;
-        target_rate_bps = macros::limit(target_rate_bps, control.bit_rate, 5000);
-
-        let mut rates = [target_rate_bps, 0];
-        let mut mid_only = false;
-        if channels_internal == 2 {
-            let [first, second] = &mut self.input_buf;
-            let prev_speech = self.channels[0].speech_activity_q8;
-            let ms = self.stereo.lr_to_ms(
-                first,
-                second,
-                target_rate_bps,
-                prev_speech,
-                control.to_mono,
-                stereo_silent,
-                control.force_stereo,
-                self.fs_khz,
-                frame_length,
-            );
-            rates = ms.rates_bps;
-            mid_only = ms.mid_only;
-            if !mid_only {
-                if self.prev_decode_only_middle {
-                    self.channels[1].reset_side();
-                }
-                let frame = self.input_buf[1][1..=frame_length].to_vec();
-                self.channels[1].do_vad(&frame, control.opus_vad_active);
-            }
+    /// `silk_Encode` with `prefillFlag` 1 (or 2 with `keep_rate`): reset
+    /// the coded channels (keeping the variable low-pass state and the
+    /// internal rate it switches from with `keep_rate`), then pass 10 ms of
+    /// input (`pcm`, interleaved at the API rate) through the controls,
+    /// resamplers, stereo conversion, VAD and input buffers at complexity 0,
+    /// coding nothing.
+    pub(in crate::encoder) fn prefill_controlled(
+        &mut self,
+        pcm: &[i16],
+        control: &mut PacketControl,
+        rate: &mut RateControl,
+        keep_rate: bool,
+    ) {
+        let pass = if keep_rate {
+            Pass::PrefillKeepRate
         } else {
-            let buf = &mut self.input_buf[0];
-            self.stereo.buffer_mono(buf, frame_length);
-        }
-        let frame = self.input_buf[0][1..=frame_length].to_vec();
-        self.channels[0].do_vad(&frame, control.opus_vad_active);
-
-        for n in 0..channels_internal {
-            let channel_rate = if channels_internal == 1 {
-                target_rate_bps
-            } else {
-                rates[n]
-            };
-            if channel_rate > 0 {
-                let channel = &mut self.channels[n];
-                channel.use_cbr = control.use_cbr;
-                channel.silent = silent;
-                channel.control_snr(channel_rate);
-                let frame = self.input_buf[n][1..=frame_length].to_vec();
-                channel.prefill_frame(&frame);
-            }
-        }
-        self.prev_decode_only_middle = mid_only;
-        self.n_prev_channels_internal = channels_internal;
-        for channel in &mut self.channels[..channels_internal] {
-            channel.reconfigure(self.payload_ms, self.complexity);
-        }
+            Pass::Prefill
+        };
+        self.run(pcm, None, control, rate, pass);
     }
 
     /// Encode one packet (`payload_ms` of input per API channel,
-    /// interleaved) into `enc`, which must be empty on entry.
+    /// interleaved) into `enc`, which must be empty on entry, at the fixed
+    /// controls of [`Self::new`].
     pub(in crate::encoder) fn encode(
         &mut self,
         pcm: &[i16],
         enc: &mut RangeEncoder,
-        control: PacketControl,
+        mut control: PacketControl,
     ) {
-        let frame_length = self.channels[0].frame_length;
-        let api_frame_length = frame_length * self.api_khz / self.fs_khz;
-        let n_frames = self.channels[0].n_frames_per_packet;
+        let mut rate = self.fixed;
+        self.encode_controlled(pcm, enc, &mut control, &mut rate);
+    }
+
+    /// `silk_Encode`: encode one packet (`rate.payload_ms` of input per API
+    /// channel, interleaved) into `enc`, which must be empty on entry.
+    /// `control.max_bits` and `rate.switch_ready` are updated as libopus
+    /// updates its control structure.
+    pub(in crate::encoder) fn encode_controlled(
+        &mut self,
+        pcm: &[i16],
+        enc: &mut RangeEncoder,
+        control: &mut PacketControl,
+        rate: &mut RateControl,
+    ) {
+        self.run(pcm, Some(enc), control, rate, Pass::Code);
+    }
+
+    fn run(
+        &mut self,
+        pcm: &[i16],
+        mut enc: Option<&mut RangeEncoder>,
+        control: &mut PacketControl,
+        rate: &mut RateControl,
+        pass: Pass,
+    ) {
+        let prefill = pass != Pass::Code;
+        rate.switch_ready = false;
         let channels_internal = control.channels_internal;
         if channels_internal > self.n_channels_internal {
-            self.channels[1] = ChannelEncoder::new(self.fs_khz, self.payload_ms, self.complexity);
+            self.channels[1] = ChannelEncoder::init();
             self.stereo.reset_for_stereo();
             if control.channels_api == 2 {
                 self.resamplers[1] = self.resamplers[0].clone();
             }
         }
         self.n_channels_internal = channels_internal;
-        let blocks = (self.payload_ms / 10).max(2) >> 1;
+        let mut rate_in = *rate;
+        if prefill {
+            let mut saved_lp = self.channels[0].lp;
+            saved_lp.saved_fs_khz = self.channels[0].fs_khz;
+            for n in 0..channels_internal {
+                self.channels[n] = ChannelEncoder::init();
+                if pass == Pass::PrefillKeepRate {
+                    self.channels[n].lp = saved_lp;
+                }
+                self.input_buf[n].fill(0);
+            }
+            rate_in.payload_ms = 10;
+            rate_in.complexity = 0;
+        }
+        for n in 0..channels_internal {
+            let force_fs_khz = (n == 1).then_some(self.channels[0].fs_khz);
+            let allow = self.allow_bandwidth_switch;
+            self.channels[n].control_encoder(
+                &mut self.resamplers[n],
+                &mut rate_in,
+                &mut control.max_bits,
+                control.use_cbr,
+                allow,
+                force_fs_khz,
+            );
+        }
+        rate.switch_ready = rate_in.switch_ready;
+        let payload_ms = rate_in.payload_ms;
+        let fs_khz = self.channels[0].fs_khz;
+        let api_khz = rate_in.api_khz;
+        let frame_length = self.channels[0].frame_length;
+        let api_frame_length = frame_length * api_khz / fs_khz;
+        let n_frames = self.channels[0].n_frames_per_packet;
+        let blocks = (payload_ms / 10).max(2) >> 1;
 
         let mut vad = [[false; 3]; 2];
         for frame_index in 0..n_frames {
@@ -1163,21 +1138,26 @@ impl CoreEncoder {
                     || (self.silence_coding == SilenceCoding::GainOnly && self.silent_run > 1));
             self.prev_input_zero = input_zero;
             self.buffer_frame(input, control, frame_index == 0);
-            if frame_index == 0 {
+            self.allow_bandwidth_switch = false;
+            if frame_index == 0
+                && let Some(enc) = enc.as_deref_mut()
+            {
                 // VAD and LBRR flags: one reserved symbol, patched after coding.
                 let flag_bits = ((n_frames + 1) * channels_internal) as u32;
                 let reserve = [(256 - (256 >> flag_bits)) as u8, 0];
                 entropy::enc_icdf(enc, 0, &reserve);
             }
 
-            let n_bits = control.bit_rate * self.payload_ms as i32 / 1000 / n_frames as i32;
-            let mut target_rate_bps = if self.payload_ms == 10 {
+            let n_bits = control.bit_rate * payload_ms as i32 / 1000 / n_frames as i32;
+            let mut target_rate_bps = if payload_ms == 10 {
                 smulbb(n_bits, 100)
             } else {
                 smulbb(n_bits, 50)
             };
             target_rate_bps -= self.n_bits_exceeded * 1000 / BITRESERVOIR_DECAY_TIME_MS;
-            if frame_index > 0 {
+            if frame_index > 0
+                && let Some(enc) = enc.as_deref()
+            {
                 let bits_balance = enc.tell() as i32 - n_bits * frame_index as i32;
                 target_rate_bps -= bits_balance * 1000 / BITRESERVOIR_DECAY_TIME_MS;
             }
@@ -1196,7 +1176,7 @@ impl CoreEncoder {
                     control.to_mono,
                     stereo_silent,
                     control.force_stereo,
-                    self.fs_khz,
+                    fs_khz,
                     frame_length,
                 );
                 rates = ms.rates_bps;
@@ -1208,9 +1188,11 @@ impl CoreEncoder {
                     let frame = self.input_buf[1][1..=frame_length].to_vec();
                     vad[1][frame_index] = self.channels[1].do_vad(&frame, control.opus_vad_active);
                 }
-                stereo::encode_pred(enc, ms.ix);
-                if !vad[1][frame_index] {
-                    stereo::encode_mid_only(enc, mid_only);
+                if let Some(enc) = enc.as_deref_mut() {
+                    stereo::encode_pred(enc, ms.ix);
+                    if !vad[1][frame_index] {
+                        stereo::encode_mid_only(enc, mid_only);
+                    }
                 }
             } else {
                 let buf = &mut self.input_buf[0];
@@ -1249,43 +1231,48 @@ impl CoreEncoder {
                         CondCoding::Conditionally
                     };
                     let channel = &mut self.channels[n];
-                    // `silk_control_encoder` keeps the packet-level CBR flag.
-                    channel.use_cbr = control.use_cbr;
                     channel.silent = silent;
                     channel.unshaped = control.unshaped;
                     channel.cheap_nlsf = control.cheap_nlsf;
                     channel.control_snr(channel_rate);
                     let frame = self.input_buf[n][1..=frame_length].to_vec();
-                    channel.encode_frame(&frame, enc, cond_coding, max_bits, use_cbr);
+                    match enc.as_deref_mut() {
+                        Some(enc) => {
+                            channel.encode_frame(&frame, enc, cond_coding, max_bits, use_cbr);
+                        }
+                        None => channel.prefill_frame(&frame),
+                    }
                 }
             }
             self.prev_decode_only_middle = mid_only;
         }
 
-        let mut flags = 0_u32;
-        for channel_vad in &vad[..channels_internal] {
-            for &flag in &channel_vad[..n_frames] {
-                flags = (flags << 1) | u32::from(flag);
+        if let Some(enc) = enc {
+            let mut flags = 0_u32;
+            for channel_vad in &vad[..channels_internal] {
+                for &flag in &channel_vad[..n_frames] {
+                    flags = (flags << 1) | u32::from(flag);
+                }
+                flags <<= 1;
             }
-            flags <<= 1;
-        }
-        enc.patch_initial_bits(flags, ((n_frames + 1) * channels_internal) as u32);
-        let bytes = ((enc.tell() + 7) >> 3) as i32;
-        self.n_bits_exceeded += bytes * 8;
-        self.n_bits_exceeded -= control.bit_rate * self.payload_ms as i32 / 1000;
-        self.n_bits_exceeded = macros::limit(self.n_bits_exceeded, 0, 10000);
-        // Update the flag indicating whether bandwidth switching is allowed.
-        let speech_act_thr_for_switch_q8 = smlawb(
-            fix_const_f32(0.05, 8),
-            fix_const_f32(0.95 / 5000.0, 16 + 8),
-            self.time_since_switch_allowed_ms,
-        );
-        if self.channels[0].speech_activity_q8 < speech_act_thr_for_switch_q8 {
-            self.allow_bandwidth_switch = true;
-            self.time_since_switch_allowed_ms = 0;
-        } else {
-            self.allow_bandwidth_switch = false;
-            self.time_since_switch_allowed_ms += self.payload_ms as i32;
+            enc.patch_initial_bits(flags, ((n_frames + 1) * channels_internal) as u32);
+            let bytes = ((enc.tell() + 7) >> 3) as i32;
+            self.n_bits_exceeded += bytes * 8;
+            self.n_bits_exceeded -= control.bit_rate * payload_ms as i32 / 1000;
+            self.n_bits_exceeded = macros::limit(self.n_bits_exceeded, 0, 10000);
+            // Update the flag indicating whether bandwidth switching is allowed.
+            let speech_act_thr_for_switch_q8 = smlawb(
+                fix_const_f32(0.05, 8),
+                fix_const_f32(0.95 / 5000.0, 16 + 8),
+                self.time_since_switch_allowed_ms,
+            );
+            if self.channels[0].speech_activity_q8 < speech_act_thr_for_switch_q8 {
+                self.allow_bandwidth_switch = true;
+                self.time_since_switch_allowed_ms = 0;
+            } else {
+                self.allow_bandwidth_switch = false;
+                self.time_since_switch_allowed_ms += payload_ms as i32;
+            }
         }
         self.n_prev_channels_internal = channels_internal;
     }
