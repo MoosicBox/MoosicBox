@@ -31,6 +31,11 @@ mod ltp;
 mod macros;
 mod nsq;
 mod pitch;
+/// `silk_resampler_down2`, for deterministic test media conversion.
+#[cfg(test)]
+pub(super) fn resampler_down2(state: &mut [i32; 2], out: &mut [i16], input: &[i16]) {
+    pitch::resampler_down2(state, out, input);
+}
 pub mod resampler;
 mod shape;
 mod sigproc;

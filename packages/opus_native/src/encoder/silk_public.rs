@@ -1067,27 +1067,64 @@ fn public_native_silk_floor_boundaries_and_packet_modes() {
     }
 }
 
-/// Preserve the reviewed full-band source before exercising the production
-/// input converter. `FFmpeg`'s swresample anti-aliases 48->24 kHz; no sample
-/// dropping or SILK 16 kHz prefilter is permitted in this fixture path.
+/// The reviewed media at `rate` and `channels`, converted deterministically:
+/// integer libopus resamplers, so that every platform encodes identical PCM
+/// (the runner's `FFmpeg` swresample differed between x64 and arm64). The
+/// 8 kHz speech goes up through the SILK decoder resampler; the 48 kHz music
+/// keeps its full band at 48 kHz and halves to 24 kHz with
+/// `silk_resampler_down2`. A mono output averages stereo input; a stereo
+/// output duplicates mono input.
+#[allow(clippy::needless_range_loop)]
 fn fullband_candidate_media(directory: &str, kind: &str, rate: u32, channels: usize) -> Vec<i16> {
-    let script = format!("{}/test_runner/src", env!("CARGO_MANIFEST_DIR"));
-    let output = std::process::Command::new("python3")
-        .env("PYTHONDONTWRITEBYTECODE", "1")
-        .args(["-c", "import sys,wave,subprocess;sys.path.insert(0,sys.argv[1]);from qualification_inputs import verify_inputs;_,p=verify_inputs(sys.argv[2]);w=wave.open(str(p[sys.argv[3]]),'rb');data=w.readframes(w.getnframes());r=subprocess.run(['ffmpeg','-nostdin','-v','error','-f','s16le','-ar',str(w.getframerate()),'-ac',str(w.getnchannels()),'-i','pipe:0','-ar',sys.argv[4],'-ac',sys.argv[5],'-f','s16le','pipe:1'],input=data,stdout=subprocess.PIPE,check=True);sys.stdout.buffer.write(r.stdout)", &script, directory, kind, &rate.to_string(), &channels.to_string()])
-        .output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let (source_rate, source_channels) = if kind == "speech" {
+        (8000, 1)
+    } else {
+        (48000, 2)
+    };
+    let source = reviewed_media(directory, kind);
+    let planes: Vec<Vec<i16>> = (0..source_channels)
+        .map(|channel| {
+            let plane: Vec<i16> = source
+                .iter()
+                .skip(channel)
+                .step_by(source_channels)
+                .copied()
+                .collect();
+            match (source_rate, rate) {
+                (from, to) if from == to => plane,
+                (48000, 24000) => {
+                    let mut state = [0_i32; 2];
+                    let mut output = vec![0_i16; plane.len() / 2];
+                    crate::encoder::silk_fix::resampler_down2(&mut state, &mut output, &plane);
+                    output
+                }
+                (8000, to) => {
+                    let mut converter =
+                        crate::silk::resampler::SilkResampler::new(8000, to).unwrap();
+                    let mut output = Vec::new();
+                    for chunk in plane.chunks(80) {
+                        let mut block = chunk.to_vec();
+                        block.resize(80, 0);
+                        output.extend(converter.process(&block).unwrap());
+                    }
+                    output
+                }
+                (from, to) => panic!("no deterministic {from} -> {to} Hz media conversion"),
+            }
+        })
+        .collect();
+    let length = planes[0].len();
+    let mut output = Vec::with_capacity(length * channels);
+    for i in 0..length {
+        for channel in 0..channels {
+            output.push(match (source_channels, channels) {
+                (2, 1) => ((i32::from(planes[0][i]) + i32::from(planes[1][i])) >> 1) as i16,
+                (1, _) => planes[0][i],
+                _ => planes[channel][i],
+            });
+        }
+    }
     output
-        .stdout
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|&b| i16::from_le_bytes(b))
-        .collect()
 }
 
 #[test]
