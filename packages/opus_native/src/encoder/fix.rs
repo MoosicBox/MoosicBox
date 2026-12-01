@@ -29,6 +29,9 @@
     clippy::useless_let_if_seq
 )]
 
+#[path = "fix_departures.rs"]
+mod departures;
+
 use super::celt::fix::{BITRATE_MAX, CeltEncoder, SilkInfo};
 use super::packet;
 use super::silk_fix::{CoreEncoder, PacketControl, RateControl, SilenceCoding};
@@ -137,6 +140,11 @@ pub struct OpusEncoder {
     silk_in_wb_without_variable_lp: bool,
     /// `silk_mode.opusCanSwitch`.
     silk_can_switch: bool,
+    /// Native SILK stereo departures (see `departures`): the hooks, the
+    /// decoder mirror they rank with, and the per-candidate controls.
+    departures: departures::Departures,
+    /// Whether the last packet's SILK frame busted its budget.
+    silk_busted: bool,
 }
 
 /// `celt_ilog2` for positive values.
@@ -483,6 +491,8 @@ impl OpusEncoder {
             silk_allow_bandwidth_switch: false,
             silk_in_wb_without_variable_lp: false,
             silk_can_switch: false,
+            departures: departures::Departures::default(),
+            silk_busted: false,
         })
     }
 
@@ -644,6 +654,16 @@ impl OpusEncoder {
         {
             return Err(OpusError::BadArg);
         }
+        if self.departures.active(self.channels) {
+            // Packets after a SILK packet may be ranked; the others only
+            // keep the ranking's decoder mirror in step.
+            if self.user_forced_mode == MODE_SILK_ONLY || self.prev_mode == MODE_SILK_ONLY {
+                return self.encode_ranked(pcm, fsz, max_data_bytes as i32);
+            }
+            let packet = self.encode_native(pcm, fsz, max_data_bytes as i32)?;
+            self.follow_mirror(pcm, &packet)?;
+            return Ok(packet);
+        }
         self.encode_native(pcm, fsz, max_data_bytes as i32)
     }
 
@@ -766,6 +786,7 @@ impl OpusEncoder {
         } else {
             self.stream_channels = self.channels;
         }
+        self.departures.rate_mono = self.channels == 2 && self.stream_channels == 1;
         equiv_rate = compute_equiv_rate(
             self.bitrate_bps,
             self.stream_channels,
@@ -939,6 +960,18 @@ impl OpusEncoder {
         }
         if self.mode == MODE_HYBRID && curr_bandwidth <= BANDWIDTH_WIDEBAND {
             self.mode = MODE_SILK_ONLY;
+        }
+        // Native departure (see `departures`): a full-width stereo SILK
+        // candidate, after libopus's decisions (which keep its own stream
+        // channels for the next packet's hysteresis).
+        self.departures.decided_channels = self.stream_channels;
+        self.departures.coded_to_mono = self.to_mono;
+        if self.departures.candidate.force_stereo
+            && self.channels == 2
+            && self.mode == MODE_SILK_ONLY
+        {
+            self.stream_channels = 2;
+            self.to_mono = false;
         }
         if (frame_size > fs / 50 && self.mode != MODE_SILK_ONLY) || frame_size > 3 * fs / 50 {
             let enc_frame_size = if self.mode == MODE_SILK_ONLY {
@@ -1160,16 +1193,17 @@ impl OpusEncoder {
                 use_cbr,
                 to_mono: self.to_mono,
                 opus_vad_active: true,
-                force_stereo: false,
-                unshaped: false,
-                cheap_nlsf: false,
-                mid_only: false,
+                force_stereo: self.departures.candidate.force_stereo,
+                unshaped: self.departures.candidate.unshaped,
+                cheap_nlsf: self.departures.candidate.cheap_nlsf,
+                mid_only: self.departures.candidate.mid_only,
             };
+            let narrow = self.departures.narrowband_active && self.mode == MODE_SILK_ONLY;
             let mut rate = RateControl {
                 api_khz,
-                max_internal_khz: max_khz,
-                min_internal_khz: min_khz,
-                desired_internal_khz: desired_khz,
+                max_internal_khz: if narrow { 8 } else { max_khz },
+                min_internal_khz: if narrow { 8 } else { min_khz },
+                desired_internal_khz: if narrow { 8 } else { desired_khz },
                 payload_ms: (1000 * frame_size / fs) as usize,
                 complexity: self.complexity as usize,
                 opus_can_switch: self.silk_can_switch,
@@ -1408,6 +1442,7 @@ impl OpusEncoder {
         // A busted SILK frame overflows the range coder; it is replaced by
         // a PLC frame below.
         let busted = tell > (max_data_bytes - 1) * 8;
+        self.silk_busted |= busted;
         let payload = if busted {
             enc.finish_unchecked()
         } else {

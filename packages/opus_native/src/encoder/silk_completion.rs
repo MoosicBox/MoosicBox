@@ -1,6 +1,7 @@
 #[cfg(test)]
 pub(super) mod completion_tests {
-    use super::super::*;
+    use super::super::super::{Encoder, EncoderConfig};
+    use crate::SampleRate;
 
     #[test]
     fn practical_rate_speech_and_long_frames() {
@@ -13,7 +14,7 @@ pub(super) mod completion_tests {
                         frame_size: rate * milliseconds / 1000,
                         bitrate,
                     };
-                    let mut encoder = SilkEncoder::new(config).unwrap();
+                    let mut encoder = Encoder::new_silk(config).unwrap();
                     let mut decoder =
                         crate::Decoder::new(config.sample_rate, config.channels).unwrap();
                     let mut failures = 0;
@@ -117,8 +118,9 @@ pub(super) mod completion_tests {
                     frame_size: milliseconds * 8,
                     bitrate,
                 };
-                let mut encoder = SilkEncoder::new(config).unwrap();
+                let mut encoder = Encoder::new_silk(config).unwrap();
                 let mut decoder = crate::Decoder::new(config.sample_rate, config.channels).unwrap();
+                let delay = encoder.lookahead();
                 let mut reconstructed = Vec::new();
                 let mut packets = Vec::new();
                 let mut packet_bytes = 0;
@@ -156,26 +158,25 @@ pub(super) mod completion_tests {
                 }
                 let signal = input
                     .iter()
-                    .take(reconstructed.len().saturating_sub(5))
+                    .take(reconstructed.len().saturating_sub(delay))
                     .map(|&x| f64::from(x).powi(2))
                     .sum::<f64>();
                 let noise = reconstructed
                     .iter()
-                    .skip(5)
+                    .skip(delay)
                     .zip(input)
                     .map(|(&a, &b)| (f64::from(a) - f64::from(b)).powi(2))
                     .sum::<f64>();
                 let snr = 10.0 * (signal / noise).log10();
-                let voiced = encoder.transmitted_voiced;
                 let clips = reconstructed
                     .iter()
                     .filter(|&&x| x == i16::MIN || x == i16::MAX)
                     .count();
                 eprintln!(
-                    "real speech ms={milliseconds} target={bitrate} bytes={packet_bytes} samples={} voiced={voiced} failures={failures} snr={snr:.3} clips={clips}",
+                    "real speech ms={milliseconds} target={bitrate} bytes={packet_bytes} samples={} failures={failures} snr={snr:.3} clips={clips}",
                     reconstructed.len()
                 );
-                if failures != 0 || voiced == 0 || snr < 5.0 || clips != 0 {
+                if failures != 0 || snr < 5.0 || clips != 0 {
                     failed_cases.push((milliseconds, bitrate));
                 }
             }
@@ -183,54 +184,6 @@ pub(super) mod completion_tests {
         assert!(
             failed_cases.is_empty(),
             "unqualified real speech cases: {failed_cases:?}"
-        );
-    }
-
-    #[test]
-    fn pitch_search_only_returns_entropy_representable_lags() {
-        for rate in [8000_usize, 12000, 16000] {
-            let input = (0..rate / 50)
-                .map(|index| {
-                    if index.is_multiple_of(rate * 18 / 1000) {
-                        6000
-                    } else {
-                        0
-                    }
-                })
-                .collect::<Vec<_>>();
-            let previous = input
-                .iter()
-                .map(|&sample| sample as i16)
-                .collect::<Vec<_>>();
-            if let Some(pitch) = prediction::analyze(&input, &previous, &[0; 10], rate) {
-                let index = pitch.lag - rate / 500;
-                assert!(index / (rate / 2000) < silk::LTP_LAG_HIGH_PDF.len());
-                assert!(pitch.lag < rate * 18 / 1000);
-            }
-        }
-    }
-
-    #[test]
-    fn pitch_search_rejects_silence_and_selects_periodic_speech() {
-        let model = analyze(&vec![0; 320], Bandwidth::Wideband).unwrap();
-        assert!(prediction::analyze(&vec![0; 320], &[], &model.lpc, 16000).is_none());
-        let input: Vec<_> = (0..320)
-            .map(|i| {
-                let phase = std::f32::consts::TAU * i as f32 / 128.0;
-                let fundamental = 6000.0 * phase.sin();
-                let harmonic = 2500.0 * (2.0 * phase).sin();
-                (fundamental + harmonic) as i32
-            })
-            .collect();
-        let model = analyze(&input, Bandwidth::Wideband).unwrap();
-        assert!(
-            prediction::analyze(
-                &input,
-                &input.iter().map(|&x| x as i16).collect::<Vec<_>>(),
-                &model.lpc,
-                16000
-            )
-            .is_some()
         );
     }
 }

@@ -305,8 +305,8 @@ class SelectionTests(unittest.TestCase):
         named_pass(execution)
         with self.assertRaisesRegex(RuntimeError,"partial diagnostic"):
             ci.product_live_tests(execution,Path("reference"))
-        self.assertIn("internal_practical_floor_media_matrix",ci.DEVELOPMENT_ONLY)
-        self.assertIn("packages/opus_native/src/encoder/silk/bounded.rs",ci.sources())
+        self.assertIn("comfort_noise_estimate_matches_pinned_cng_state",ci.DEVELOPMENT_ONLY)
+        self.assertIn("packages/opus_native/src/encoder/fix_departures.rs",ci.sources())
 
     def test_source_identity_includes_encoder_and_product_tests(self):
         source = ci.sources()
@@ -438,10 +438,6 @@ class SelectionTests(unittest.TestCase):
             "encoder::silk::public::public_floor_real_speech_matrix",
             [r[2] for r in required],
         )
-        self.assertNotIn(
-            "internal_practical_floor_media_matrix", [r[2] for r in required]
-        )
-        self.assertIn("internal_practical_floor_media_matrix", ci.DEVELOPMENT_ONLY)
         # The public Hybrid/Auto matrix and the public layout matrix are the
         # required Hybrid/Auto gates; the removed native hybrid search's
         # internal qualifications no longer exist.

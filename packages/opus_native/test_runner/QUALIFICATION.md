@@ -95,12 +95,10 @@ input and controls (`c_relative` records both numbers, the basis and policy).
 In that scope an explicit mode may also emit the TOC mode pinned C emits for the
 same forced request. The Cargo `public_floor_synthetic_matrix` applies the same
 per-channel rule to every non-silence synthetic cell, computing pinned C's SNR
-with the oracle on the same input and forced-SILK CBR settings (at 24/48 kHz, where
-the native libopus SILK core codes the stream, also capped at wideband with
-`OPUS_SET_MAX_BANDWIDTH`: uncapped, libopus widens forced SILK there to hybrid,
-while the core stays wideband SILK, so the gate compares SILK with SILK; streams
-the native search path codes keep the uncapped reference, an exception that ends
-with the search path); its
+with the oracle on the same input and forced-SILK CBR settings (at 24/48 kHz also
+capped at wideband with `OPUS_SET_MAX_BANDWIDTH`: uncapped, libopus widens forced
+SILK there to hybrid, while explicit SILK stays wideband SILK, so the gate compares
+SILK with SILK); its
 `public SILK C-RELATIVE` lines are audited for every cell channel. Silence keeps
 its 1-LSB bound. Every other absolute gate is unchanged. The finish verifier
 reconstructs every requested cell and recomputes each C-relative verdict.
@@ -336,17 +334,22 @@ adaptive Auto engine are removed.
 
 ## SILK encoder core and its native deviations
 
-`Encoder::new_silk` codes 8..48 kHz input with a port of pinned
-libopus's fixed-point SILK encoder (`src/encoder/silk/fix`: `silk_Encode` with its
+`Encoder::new_silk` codes 8..48 kHz input through the Opus layer port
+(`src/encoder/fix.rs`: `opus_encode` at `OPUS_APPLICATION_AUDIO`, CBR, complexity 9,
+the mode forced to SILK and held there by strict mode, capped at wideband) over the
+port of pinned libopus's fixed-point SILK encoder (`src/encoder/silk/fix`: `silk_Encode` with its
 input resampler (copy, or AR2 + FIR down to the internal rate), mid/side prediction, VAD, bit reservoir, 10..60 ms SILK packets with
 conditional coding, and `silk_encode_frame_FIX` with pitch, noise shaping, LPC/NLSF,
-LTP, gain processing, CBR rate control and `NSQ_del_dec` at complexity 10), at
+LTP, gain processing, CBR rate control and `NSQ_del_dec`), at
 libopus's internal rate (its automatic bandwidth: narrowband below its 9 kbit/s
 equivalent-rate threshold, otherwise the input's bandwidth up to wideband, with
 `opus_encode_frame_native`'s internal-rate limits), plus libopus's 3 Hz `dc_reject`, CBR packet sizing, trailing-zero stripping and its
 concealment frame (TOC and one zero byte) for a SILK frame that busts its budget.
 80/100/120 ms packets are split and framed as libopus does (2 x 40, 5 x 20, 2 x 60,
-with `encode_multiframe_packet`'s per-frame budgets). `public_silk_core_packets_match_c`,
+with `encode_multiframe_packet`'s per-frame budgets). The approved deviations below
+are hooks of the port (`src/encoder/fix_departures.rs`, ranked with a decoder that
+follows the sent stream); explicit SILK and Auto's SILK packets take them. The native
+SILK search encoder is removed. `public_silk_core_packets_match_c`,
 `public_silk_core_media_packets_match_c` (two seconds of reviewed speech and music
 with flush packets at 20..120 ms, 21 kbit/s 60/120 ms, stereo below libopus's
 mono-stream threshold, rates near the full-bandwidth floor, and one second of 12/16 kHz
@@ -407,11 +410,11 @@ internal rate), the same as the capped C reference's. Approved native deviations
   every packet and resets like the decoder (`silk_decoder_set_fs`) when the stream
   switches to it. Offset speech at 16 kbit/s reaches 4.1..5.3 dB per channel (under
   3 dB for the downmix or any one fixed layout).
-* **Search path kept.** 10 ms 24/48 kHz stereo below libopus's stereo threshold
-  stays on the native search encoder with its own conversion (on the 10 ms
-  low-rate stereo regime, tuned for 12/16 kHz input, resampled unequal stereo
-  loses up to 2.5 dB). The synthetic matrix gates it against uncapped C (see the
-  C-relative gate), an exception that ends with the search path.
+* **10 ms low-rate stereo at 24/48 kHz.** The same regime codes resampled 24/48
+  kHz input, but a departure is sent only for channels within 10 dB of each other
+  and only where it gains at least 0.2 dB on both channels over libopus's own mono
+  stream: there, smaller per-packet gains turn into losses over the stream
+  (unequal-level and noise-like stereo, which then keep libopus's stream).
 
 ## Exact 192-case SILK command and serial shards
 

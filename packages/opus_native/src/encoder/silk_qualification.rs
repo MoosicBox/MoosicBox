@@ -1,5 +1,6 @@
 //! Explicit test-only comparison against the pinned C executable.
-use super::*;
+use super::super::{Encoder, EncoderConfig};
+use crate::SampleRate;
 use std::fmt::Write as _;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -105,6 +106,15 @@ fn noisy_frame(
     pcm
 }
 
+/// `(rate, channels, milliseconds, bitrate per channel, kind)`.
+type NoisyCase = (usize, usize, usize, u32, usize);
+
+/// Cases of [`noisy_low_rate_mono_stereo_policy`] where pinned C misses the
+/// bar itself, with C's SNR on the same input and request: isolated impulses
+/// at 12 kbit/s 10 ms reconstruct at -0.051 dB (native -0.040 dB).
+const PINNED_C_BELOW_BAR: [(NoisyCase, f64); 1] =
+    [((12000, 1, 10, 12000, 2), -0.051)];
+
 // Independent configurations can run concurrently under libtest.
 #[test_case::test_case(8000, 1)]
 #[test_case::test_case(8000, 2)]
@@ -127,7 +137,7 @@ fn noisy_low_rate_mono_stereo_policy(rate: usize, channels: usize) {
                     frame_size: rate * milliseconds / 1000,
                     bitrate: per_channel * channels as u32,
                 };
-                let mut encoder = SilkEncoder::new(config).unwrap();
+                let mut encoder = Encoder::new_silk(config).unwrap();
                 let mut decoder = crate::Decoder::new(config.sample_rate, config.channels).unwrap();
                 let mut input = Vec::new();
                 let mut reconstructed = Vec::new();
@@ -152,11 +162,7 @@ fn noisy_low_rate_mono_stereo_policy(rate: usize, channels: usize) {
                         break;
                     }
                 }
-                let delay = (match rate {
-                    8000 => 5,
-                    12000 => 10,
-                    _ => 13,
-                }) * channels;
+                let delay = encoder.lookahead() * channels;
                 let signal = input
                     .iter()
                     .take(reconstructed.len().saturating_sub(delay))
@@ -177,11 +183,14 @@ fn noisy_low_rate_mono_stereo_policy(rate: usize, channels: usize) {
                     "noisy rate={rate} ch={channels} ms={milliseconds} bitrate={} kind={kind} bytes={bytes} snr={snr:.3} clips={clips} errors={errors}",
                     config.bitrate
                 );
-                if errors != 0
-                    || !snr.is_finite()
-                    || snr < if kind == 1 { 5.0 } else { 0.0 }
-                    || clips != 0
-                {
+                // The C-relative rule, frozen: where pinned C (forced SILK,
+                // CBR, same input) misses the bar too, native passes when it
+                // is not worse than C's measured SNR.
+                let bar = PINNED_C_BELOW_BAR
+                    .iter()
+                    .find(|(case, _)| *case == (rate, channels, milliseconds, per_channel, kind))
+                    .map_or(if kind == 1 { 5.0 } else { 0.0 }, |&(_, c_snr)| c_snr);
+                if errors != 0 || !snr.is_finite() || snr < bar || clips != 0 {
                     failures.push((rate, channels, milliseconds, per_channel, kind));
                 }
             }
@@ -198,26 +207,17 @@ fn noisy_low_rate_mono_stereo_policy(rate: usize, channels: usize) {
 /// Encodes `input` (interleaved, +-1.0 full scale, rounded to i16) with forced
 /// SILK, the requested bitrate and CBR, plus enough trailing silence to cover
 /// libopus's audio-application lookahead, then returns the C-decoded stream
-/// aligned by that lookahead (Fs/400 + Fs/250). With `wideband_cap`, a 24/48
-/// kHz request is also capped at wideband (`OPUS_SET_MAX_BANDWIDTH`), so C
-/// codes SILK as the native libopus core does instead of widening it to
-/// hybrid.
-pub(super) fn reference_reconstruction(
-    config: EncoderConfig,
-    input: &[f32],
-    wideband_cap: bool,
-) -> Vec<i16> {
+/// aligned by that lookahead (Fs/400 + Fs/250). A 24/48 kHz request is
+/// capped at wideband (`OPUS_SET_MAX_BANDWIDTH`), as explicit SILK is, so C
+/// codes SILK instead of widening it to hybrid.
+pub(super) fn reference_reconstruction(config: EncoderConfig, input: &[f32]) -> Vec<i16> {
     let executable = std::env::var("MOOSICBOX_OPUS_REFERENCE_ORACLE")
         .expect("explicit pinned C oracle required");
     let channels = super::super::channel_count(config.channels);
     let rate = config.sample_rate as u32;
     let delay = (rate / 400 + rate / 250) as usize;
     let length = input.len() / channels;
-    let cap = if wideband_cap && rate > 16_000 {
-        ",[4004,1103]"
-    } else {
-        ""
-    };
+    let cap = if rate > 16_000 { ",[4004,1103]" } else { "" };
     let mut request = format!(
         "{{\"op\":\"encoder\",\"rate\":{rate},\"channels\":{channels}}}\n\
          {{\"op\":\"configure\",\"controls\":[[11002,1000],[4002,{}],[4006,0]{cap}]}}\n\

@@ -24,7 +24,7 @@ mod fix;
 #[cfg(test)]
 mod fix_tests;
 mod packet;
-#[cfg(feature = "silk")]
+#[cfg(all(test, feature = "silk"))]
 mod resample;
 #[cfg(feature = "silk")]
 mod silk;
@@ -34,11 +34,6 @@ mod silk;
 pub(crate) mod silk_fix;
 
 use crate::{Channels, Error, Result, SampleRate};
-
-#[cfg(feature = "silk")]
-fn entropy(error: crate::range::RangeEncoderError) -> Error {
-    Error::Unsupported(format!("SILK encoder entropy coding: {error}"))
-}
 
 /// Input framing and bitrate configuration for a native Opus encoder.
 #[derive(Debug, Clone, Copy)]
@@ -84,23 +79,6 @@ pub struct Encoder {
     /// The requested controls of a Hybrid or Auto stream, and whether
     /// [`Self::set_control`] may change them (Auto).
     opus_control: Option<(EncoderControl, bool)>,
-    #[cfg(feature = "silk")]
-    silk: Option<silk::SilkEncoder>,
-    /// Native 24/48 kHz input conversion for the search-coded SILK path.
-    #[cfg(feature = "silk")]
-    silk_input: Option<resample::SilkInput>,
-    #[cfg(feature = "silk")]
-    silk_input_delay: usize,
-    /// Input held back so search-coded SILK has libopus's encoder delay.
-    #[cfg(feature = "silk")]
-    silk_delay_line: Vec<f32>,
-    /// libopus's SILK path delay at the input rate (its lookahead) when the
-    /// libopus SILK core codes the stream; zero otherwise.
-    #[cfg(feature = "silk")]
-    silk_core_delay: usize,
-    /// `dc_reject` filter state per channel.
-    #[cfg(feature = "silk")]
-    silk_dc_memory: [i32; 2],
     finished: bool,
     started: bool,
     /// libopus CBR packet size (TOC included) that SILK packets are padded
@@ -156,18 +134,6 @@ impl Encoder {
             config,
             opus: None,
             opus_control: None,
-            #[cfg(feature = "silk")]
-            silk: None,
-            #[cfg(feature = "silk")]
-            silk_input: None,
-            #[cfg(feature = "silk")]
-            silk_input_delay: 0,
-            #[cfg(feature = "silk")]
-            silk_delay_line: Vec::new(),
-            #[cfg(feature = "silk")]
-            silk_core_delay: 0,
-            #[cfg(feature = "silk")]
-            silk_dc_memory: [0; 2],
             finished: false,
             started: false,
             packet_bytes: 0,
@@ -220,11 +186,13 @@ impl Encoder {
     /// bound is 128,000 bits/s; the lower bound is libopus's 5,000 bits/s per
     /// channel from 20 ms, and for 10 ms the lowest rate at which native SILK
     /// fits every frame (7,200 bits/s mono, 10,400 stereo). As in libopus,
-    /// CBR packets are padded to exactly their size. Apart from 10 ms stereo
-    /// below libopus's stereo threshold, the libopus SILK encoder core codes
-    /// the input at libopus's internal rate, at most wideband (24/48 kHz
-    /// resampled as `silk_Encode` resamples it), with libopus's framing (one
-    /// 40/60 ms SILK frame, two for 80/120 ms).
+    /// CBR packets are padded to exactly their size. It is libopus's
+    /// `opus_encode` (application AUDIO, CBR, complexity 9) with the mode
+    /// forced to SILK and capped at wideband (strict mode: libopus would
+    /// widen 24/48 kHz input to hybrid), at libopus's internal rate and with
+    /// its framing (one 40/60 ms SILK frame, two for 80/120 ms), and with the
+    /// approved stereo departures (see `fix`'s departures) and the 1-LSB
+    /// digital-silence gate.
     ///
     /// # Errors
     /// * Returns `InvalidArgument` for a zero bitrate or an illegal duration.
@@ -250,80 +218,16 @@ impl Encoder {
             ),
             size,
         );
-        let converted = matches!(
-            config.sample_rate,
-            SampleRate::Hz24000 | SampleRate::Hz48000
-        );
-        let internal = if converted {
-            let rate = config.sample_rate as usize;
-            if !config.frame_size.is_multiple_of(rate / 100) {
-                return Err(adaptive::unavailable(
-                    "resampled SILK input requires whole 10 ms frames",
-                ));
-            }
-            EncoderConfig {
-                sample_rate: SampleRate::Hz16000,
-                frame_size: config.frame_size * 16000 / rate,
-                ..config
-            }
-        } else {
-            config
+        let control = EncoderControl {
+            mode: EncoderMode::Silk,
+            bitrate: config.bitrate,
+            bandwidth: match config.sample_rate {
+                SampleRate::Hz8000 => crate::Bandwidth::Narrowband,
+                SampleRate::Hz12000 => crate::Bandwidth::Mediumband,
+                _ => crate::Bandwidth::Wideband,
+            },
         };
-        let mut silk = silk::SilkEncoder::new(internal)?;
-        let libopus = config.sample_rate as usize / 400 + config.sample_rate as usize / 250;
-        let mut encoder = Self::shell(config);
-        // The libopus SILK core (see `SilkEncoder::enable_core`) codes the
-        // input at libopus's internal rate, capped at wideband; its whole path
-        // (resampler, encoder and decoder) has libopus's delay.
-        let core = silk.enable_core(config)?;
-        if core {
-            encoder.silk_core_delay = libopus;
-        }
-        encoder.config = config;
-        encoder.effective_bitrate = config.bitrate;
-        // libopus pads CBR SILK packets to their size too.
-        encoder.packet_bytes = packet::cbr_bytes(config.bitrate, size);
-        encoder.silk = Some(silk);
-        if converted && !core {
-            // 10 ms stereo below libopus's stereo threshold: the search path
-            // keeps its native conversion.
-            let input = resample::SilkInput::new(
-                channel_count(config.channels),
-                config.sample_rate as u32,
-            )?;
-            // Characterize actual decoder conversion, including SILK's one-sample
-            // output delay. Dispersive phase is not a scaled same-rate delay.
-            let mut output =
-                crate::silk::resampler::SilkResampler::new(16000, config.sample_rate as u32)?;
-            let mut impulse = vec![0_i16; 160];
-            impulse[1] = 16384;
-            let response = output.process(&impulse)?;
-            let peak = response
-                .iter()
-                .enumerate()
-                .max_by_key(|(_, value)| value.unsigned_abs())
-                .map_or(0, |(index, _)| index);
-            encoder.silk_input_delay = input.lookahead() + peak;
-            encoder.silk_input = Some(input);
-        } else if encoder.silk_core_delay == 0 {
-            // The search path's own delay: the decoder's SILK output delay.
-            encoder.silk_input_delay = match config.sample_rate {
-                SampleRate::Hz8000 => 5,
-                SampleRate::Hz12000 => 10,
-                _ => 13,
-            };
-        }
-        if encoder.silk_core_delay == 0 {
-            // libopus delays its input by its lookahead before SILK; native
-            // SILK alone delays less. Hold back the difference so packets and
-            // their alignment match.
-            encoder.silk_delay_line = vec![
-                0.0;
-                libopus.saturating_sub(encoder.silk_input_delay)
-                    * channel_count(config.channels)
-            ];
-        }
-        Ok(encoder)
+        Self::new_opus_stream(config, control, false)
     }
 
     /// Construct a hybrid encoder: libopus's `opus_encode` (application
@@ -377,7 +281,7 @@ impl Encoder {
     /// `config.bitrate` (already a CBR packet rate), with `control`'s mode
     /// and (unless Auto) bandwidth, strict about forced modes and with the
     /// approved silence departures.
-    #[cfg(feature = "hybrid")]
+    #[cfg(feature = "silk")]
     fn new_opus_stream(
         config: EncoderConfig,
         control: EncoderControl,
@@ -396,11 +300,21 @@ impl Encoder {
             silk_fix::SilenceCoding::Native,
             silk_fix::SilenceCoding::GainOnly,
         );
+        if matches!(control.mode, EncoderMode::Silk | EncoderMode::Auto) {
+            // The native SILK stereo departures (see `fix`'s departures).
+            opus.set_silk_stereo_ranking(true);
+            opus.set_silk_narrowed(true);
+            opus.set_silk_mid_only(true);
+        }
         if controllable {
             Self::apply_opus_control(opus, control);
-        } else if control.mode == EncoderMode::Hybrid {
-            // libopus's automatic bandwidth; strict mode keeps it hybrid.
-            opus.set_force_mode(fix::MODE_HYBRID);
+        } else if control.mode != EncoderMode::Auto {
+            // libopus's automatic bandwidth; strict mode keeps the mode.
+            opus.set_force_mode(if control.mode == EncoderMode::Hybrid {
+                fix::MODE_HYBRID
+            } else {
+                fix::MODE_SILK_ONLY
+            });
             opus.set_bitrate(control.bitrate as i32);
         }
         encoder.opus_control = Some((control, controllable));
@@ -450,6 +364,21 @@ impl Encoder {
         self.packet_bytes = packet::cbr_bytes(control.bitrate, frame_size_48k(self.config)?);
         self.opus_control = Some((control, true));
         Ok(())
+    }
+
+    /// Whether the last packet left libopus's coding by an approved stereo
+    /// departure (see `fix`'s departures; the mid-only layout aside).
+    #[cfg(all(test, feature = "silk"))]
+    pub(super) fn silk_departed(&self) -> bool {
+        self.opus.as_ref().is_some_and(|opus| opus.silk_departed())
+    }
+
+    /// Turn the 24/48 kHz mid-only stereo layout on or off.
+    #[cfg(all(test, feature = "silk"))]
+    pub(super) fn set_silk_mid_only(&mut self, value: bool) {
+        if let Some(opus) = self.opus.as_mut() {
+            opus.set_silk_mid_only(value);
+        }
     }
 
     /// Validate an Auto stream's runtime `control` and return it with the
@@ -643,20 +572,12 @@ impl Encoder {
 
     /// Algorithmic delay in input samples per channel: libopus's lookahead
     /// (`OPUS_GET_LOOKAHEAD`: Fs/400 for explicit CELT, Fs/400 + Fs/250 for
-    /// Hybrid, Auto and the libopus SILK core), or the native SILK path's.
+    /// SILK, Hybrid and Auto).
     #[must_use]
     pub const fn lookahead(&self) -> usize {
         if let Some(opus) = &self.opus {
             return opus.lookahead() as usize;
         }
-        #[cfg(feature = "silk")]
-        if self.silk_core_delay > 0 {
-            return self.silk_core_delay;
-        }
-        #[cfg(feature = "silk")]
-        return self.silk_input_delay
-            + self.silk_delay_line.len() / channel_count(self.config.channels);
-        #[cfg(not(feature = "silk"))]
         0
     }
 
@@ -715,82 +636,7 @@ impl Encoder {
         if let Some(opus) = self.opus.as_mut() {
             return Self::encode_opus(opus, pcm, frame_size);
         }
-        #[cfg(feature = "silk")]
-        {
-            let packet = self.encode_silk(pcm)?;
-            // CBR: like libopus (`opus_packet_pad`), pad short packets to
-            // exactly their size.
-            if packet.len() < self.packet_bytes {
-                return packet::pad(&packet, self.packet_bytes);
-            }
-            Ok(packet)
-        }
-        #[cfg(not(feature = "silk"))]
         Err(adaptive::unavailable("missing encoder"))
-    }
-
-    /// One packet of the standalone SILK encoder: `dc_reject` for the
-    /// libopus core, the delay line and input conversion of the native
-    /// search path.
-    #[cfg(feature = "silk")]
-    fn encode_silk(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
-        let filtered;
-        let pcm = if self.silk_core_delay > 0 {
-            filtered = self.silk_dc_reject(pcm);
-            filtered.as_slice()
-        } else {
-            pcm
-        };
-        let delayed;
-        let pcm = if self.silk_delay_line.is_empty() {
-            pcm
-        } else {
-            // Shift the input through libopus's encoder delay.
-            self.silk_delay_line.extend_from_slice(pcm);
-            delayed = self
-                .silk_delay_line
-                .drain(..pcm.len())
-                .collect::<Vec<f32>>();
-            delayed.as_slice()
-        };
-        let converted;
-        let pcm = if let Some(input) = &mut self.silk_input {
-            converted = input.process(pcm)?;
-            converted.as_slice()
-        } else {
-            pcm
-        };
-        self.silk
-            .as_mut()
-            .ok_or_else(|| adaptive::unavailable("missing SILK state"))?
-            .encode(pcm)
-    }
-
-    /// libopus's fixed-point `dc_reject` (3 Hz), applied by the audio
-    /// application ahead of SILK, on the 16-bit input grid.
-    #[cfg(feature = "silk")]
-    #[cfg(feature = "silk")]
-    fn silk_dc_reject(&mut self, pcm: &[f32]) -> Vec<f32> {
-        let channels = channel_count(self.config.channels);
-        let rate = self.config.sample_rate as i32;
-        let shift = 31 - (rate / 12).leading_zeros() as i32;
-        let mut out = Vec::with_capacity(pcm.len());
-        for frame in pcm.chunks_exact(channels) {
-            for (channel, &sample) in frame.iter().enumerate() {
-                #[allow(clippy::cast_possible_truncation)]
-                let x = ((f64::from(sample) * 32768.0)
-                    .round()
-                    .clamp(-32768.0, 32767.0) as i32)
-                    << 14;
-                let memory = &mut self.silk_dc_memory[channel];
-                let y = x - *memory;
-                *memory += (x - *memory + (1 << (shift - 1))) >> shift;
-                let value = ((y + (1 << 13)) >> 14).clamp(-32767, 32767);
-                #[allow(clippy::cast_precision_loss)]
-                out.push(value as f32 / 32768.0);
-            }
-        }
-        out
     }
 }
 

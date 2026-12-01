@@ -44,32 +44,6 @@ pub(super) const fn libopus_max_rate(bytes: usize, frame_size_48k: usize) -> usi
     48_000 / frame_size_48k * bytes * 8
 }
 
-/// Constituent-frame budget of a CBR multi-frame packet, from libopus's
-/// `encode_multiframe_packet` path: each frame may use the smaller of its
-/// share of the bitrate and an equal share of the packet after the worst-case
-/// framing overhead, and at most one maximal frame.
-#[cfg(any(test, feature = "silk"))]
-pub(super) const fn multiframe_frame_bytes(
-    packet_bytes: usize,
-    frames: usize,
-    frame_size_48k: usize,
-) -> usize {
-    let header = if frames == 2 { 3 } else { 2 + (frames - 1) * 2 };
-    let sum = (frames + packet_bytes).saturating_sub(header);
-    let bitrate = cbr_bitrate(packet_bytes, frame_size_48k * frames) as usize;
-    let share = 3 * bitrate / (3 * 8 * 48_000 / frame_size_48k);
-    let bytes = if share < sum / frames {
-        share
-    } else {
-        sum / frames
-    };
-    if bytes > MAX_FRAME_BYTES {
-        MAX_FRAME_BYTES
-    } else {
-        bytes
-    }
-}
-
 fn invalid(message: &str) -> Error {
     Error::Unsupported(format!("Opus packet framing: {message}"))
 }
@@ -262,16 +236,6 @@ mod tests {
         assert_eq!(cbr_bytes(16_200, 960), 41);
         assert_eq!(cbr_bytes(600_000, 5760), MAX_PACKET_BYTES);
         assert_eq!(cbr_bitrate(481, 2880), 64_133);
-    }
-
-    #[test]
-    fn multiframe_budgets_follow_encode_multiframe_packet() {
-        // 64 kbit/s: 40 ms is 320 bytes, two 159-byte frames.
-        assert_eq!(multiframe_frame_bytes(320, 2, 960), 159);
-        // 60 ms is 480 bytes, three 159-byte frames.
-        assert_eq!(multiframe_frame_bytes(480, 3, 960), 159);
-        // Frames never exceed 1276 bytes.
-        assert_eq!(multiframe_frame_bytes(3000, 2, 960), 1276);
     }
 
     #[test]

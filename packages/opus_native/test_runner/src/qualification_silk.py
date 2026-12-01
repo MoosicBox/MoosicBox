@@ -22,6 +22,8 @@ import uuid
 
 from qualification_inputs import MANIFEST, verify_inputs, verify_reference
 
+# The internal candidate matrix went with the native SILK search; the name is
+# kept so old internal evidence still parses, and runs of it fail closed.
 TEST = "encoder::silk::public::internal_practical_floor_media_matrix"
 SCHEMA = "moosicbox.opus.silk-candidates.v1"
 PUBLIC_TEST = "encoder::silk::public::public_practical_floor_media_matrix"
