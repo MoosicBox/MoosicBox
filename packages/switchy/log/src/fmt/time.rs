@@ -1,8 +1,7 @@
 //! Timestamps: RFC 3339 in UTC to the microsecond (`2026-12-01T09:30:00.123456Z`).
 
 use std::fmt::Write as _;
-
-use switchy_time::calendar::UtcDateTime;
+use std::time::UNIX_EPOCH;
 
 /// Writes the time a record is formatted at.
 pub trait FormatTime: Send + Sync + 'static {
@@ -16,15 +15,54 @@ pub struct SystemTime;
 
 impl FormatTime for SystemTime {
     fn format_time(&self, out: &mut String) {
-        write_timestamp(out, UtcDateTime::from(std::time::SystemTime::now()));
+        let (seconds, nanos) = unix_time(std::time::SystemTime::now());
+        write_timestamp(out, seconds, nanos);
     }
 }
 
-/// Appends `at` as `YYYY-MM-DDTHH:MM:SS.ffffffZ`: years past 9999 with a `+`, years before 0
-/// with a `-` and four digits.
-pub fn write_timestamp(out: &mut String, at: UtcDateTime) {
-    let (year, month, day) = at.date().ymd();
-    let second_of_day = at.unix_seconds().rem_euclid(86_400);
+/// Seconds (negative before 1970) and the nanoseconds after them.
+fn unix_time(at: std::time::SystemTime) -> (i64, u32) {
+    match at.duration_since(UNIX_EPOCH) {
+        Ok(after) => (
+            i64::try_from(after.as_secs()).unwrap_or(i64::MAX),
+            after.subsec_nanos(),
+        ),
+        Err(before) => {
+            let before = before.duration();
+            let seconds = 0_i64.saturating_sub_unsigned(before.as_secs());
+            match before.subsec_nanos() {
+                0 => (seconds, 0),
+                nanos => (seconds.saturating_sub(1), 1_000_000_000 - nanos),
+            }
+        }
+    }
+}
+
+/// The proleptic Gregorian year, month and day `days` after 1970-01-01 (Howard Hinnant's
+/// `civil_from_days`).
+const fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    let month = if month_from_march < 10 {
+        month_from_march + 3
+    } else {
+        month_from_march - 9
+    };
+    let year = year_of_era + era * 400;
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+/// Appends `seconds` and `nanos` after 1970-01-01T00:00:00Z as `YYYY-MM-DDTHH:MM:SS.ffffffZ`:
+/// years past 9999 with a `+`, years before 0 with a `-` and four digits.
+pub fn write_timestamp(out: &mut String, seconds: i64, nanos: u32) {
+    let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
+    let second_of_day = seconds.rem_euclid(86_400);
     let _ = if year > 9_999 {
         write!(out, "+{year}")
     } else if year < 0 {
@@ -38,7 +76,7 @@ pub fn write_timestamp(out: &mut String, at: UtcDateTime) {
         second_of_day / 3_600,
         second_of_day / 60 % 60,
         second_of_day % 60,
-        at.subsec_nanos() / 1_000
+        nanos / 1_000
     );
 }
 
@@ -81,11 +119,23 @@ mod tests {
         ];
         for &(expected, seconds, micros) in cases {
             let mut out = String::new();
-            write_timestamp(
-                &mut out,
-                UtcDateTime::from_unix(seconds, micros * 1_000).unwrap(),
-            );
+            write_timestamp(&mut out, seconds, micros * 1_000);
             assert_eq!(out, expected, "{seconds}s {micros}us");
         }
+    }
+
+    #[test]
+    fn clock_readings_split_like_the_published_vectors() {
+        use std::time::Duration;
+        assert_eq!(unix_time(UNIX_EPOCH + Duration::new(5, 7)), (5, 7));
+        assert_eq!(unix_time(UNIX_EPOCH - Duration::new(1, 0)), (-1, 0));
+        assert_eq!(
+            unix_time(UNIX_EPOCH - Duration::new(0, 1)),
+            (-1, 999_999_999)
+        );
+        assert_eq!(
+            unix_time(UNIX_EPOCH - Duration::new(2, 500)),
+            (-3, 999_999_500)
+        );
     }
 }

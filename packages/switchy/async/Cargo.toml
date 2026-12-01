@@ -18,12 +18,12 @@ group = "switchy"
 
 [dependencies]
 switchy_async_macros = { workspace = true, optional = true }
+switchy_log          = { workspace = true }
 switchy_random       = { workspace = true, optional = true, features = ["rand"] }
 switchy_simulation   = { workspace = true, optional = true }
 switchy_thread       = { workspace = true, optional = true }
 switchy_time         = { workspace = true, optional = true, features = ["std"] }
 
-log       = { workspace = true }
 thiserror = { workspace = true }
 
 # `FusedFuture` impls and the `futures` re-export, for the Tokio backend's users.
@@ -64,6 +64,7 @@ tokio-util        = { workspace = true }
 default = [
     "fs",
     "io",
+    "log",
     "macros",
     "net",
     "rt-multi-thread",
@@ -76,11 +77,15 @@ default = [
 
 fail-on-warnings = [
     "switchy_async_macros?/fail-on-warnings",
+    "switchy_log/fail-on-warnings",
     "switchy_random?/fail-on-warnings",
     "switchy_simulation?/fail-on-warnings",
     "switchy_thread?/fail-on-warnings",
     "switchy_time?/fail-on-warnings",
 ]
+
+# Without a switchy_log subscriber, log messages reach the `log` crate's logger.
+log = ["switchy_log/log"]
 
 owned-driver = []
 

@@ -225,12 +225,12 @@ impl Handle {
         name: &str,
         future: impl Future<Output = T> + Send + 'static,
     ) -> JoinHandle<T> {
-        if log::log_enabled!(log::Level::Trace) {
-            log::trace!("spawn start: {name}");
+        if switchy_log::enabled!(switchy_log::Level::TRACE) {
+            switchy_log::trace!("spawn start: {name}");
             let name = name.to_owned();
             return self.spawn(async move {
                 let output = future.await;
-                log::trace!("spawn finished: {name}");
+                switchy_log::trace!("spawn finished: {name}");
                 output
             });
         }
@@ -251,12 +251,12 @@ impl Handle {
         name: &str,
         f: impl FnOnce() -> T + Send + 'static,
     ) -> JoinHandle<T> {
-        if log::log_enabled!(log::Level::Trace) {
-            log::trace!("spawn_blocking start: {name}");
+        if switchy_log::enabled!(switchy_log::Level::TRACE) {
+            switchy_log::trace!("spawn_blocking start: {name}");
             let name = name.to_owned();
             return self.spawn_blocking(move || {
                 let output = f();
-                log::trace!("spawn_blocking finished: {name}");
+                switchy_log::trace!("spawn_blocking finished: {name}");
                 output
             });
         }

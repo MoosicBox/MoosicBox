@@ -47,7 +47,7 @@ impl Future for Sleep {
         if this.completed {
             return Poll::Ready(());
         }
-        log::trace!(
+        switchy_log::trace!(
             "Polling Sleep: now={:?} duration={:?} polled={} completed={}",
             this.now,
             this.duration,
@@ -59,7 +59,7 @@ impl Future for Sleep {
 
         if polled {
             let duration = this.now.elapsed();
-            log::trace!(
+            switchy_log::trace!(
                 "Sleep polled: {}ms/{}ms",
                 duration.as_millis(),
                 this.duration.as_millis(),
@@ -135,7 +135,7 @@ impl Future for Instant {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
         let this = self.get_mut();
-        log::trace!(
+        switchy_log::trace!(
             "Polling Instant: instant={:?} polled={} completed={}",
             this.instant,
             this.polled,
@@ -146,7 +146,7 @@ impl Future for Instant {
 
         if polled {
             let now = switchy_time::instant_now();
-            log::trace!("Instant polled: now={:?} instant={:?}", now, this.instant);
+            switchy_log::trace!("Instant polled: now={:?} instant={:?}", now, this.instant);
             if now >= this.instant {
                 if super::faults::spurious_pending_now(cx, || true) {
                     return Poll::Pending;

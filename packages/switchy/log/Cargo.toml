@@ -14,8 +14,6 @@ version     = "0.5.0"
 group = "switchy"
 
 [dependencies]
-switchy_time = { workspace = true, optional = true }
-
 log          = { workspace = true, optional = true }
 tracing-core = { workspace = true, optional = true }
 
@@ -26,11 +24,11 @@ tracing = { workspace = true }
 [features]
 default = []
 
-fail-on-warnings = ["switchy_time?/fail-on-warnings"]
+fail-on-warnings = []
 
 # Filters (directive strings), the subscriber that fans events out to layers, and the
 # formatted text layer with its timestamps and writers.
-fmt = ["dep:switchy_time"]
+fmt = []
 # Records of the `log` crate reach switchy_log's subscriber (`log::LogBridge`), and switchy_log's
 # events reach the `log` crate's logger while no subscriber is installed.
 log = ["dep:log"]

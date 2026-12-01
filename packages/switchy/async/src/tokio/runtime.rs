@@ -77,12 +77,12 @@ impl Handle {
         name: &str,
         future: impl std::future::Future<Output = T> + Send + 'static,
     ) -> JoinHandle<T> {
-        if log::log_enabled!(log::Level::Trace) {
-            log::trace!("spawn start: {name}");
+        if switchy_log::enabled!(switchy_log::Level::TRACE) {
+            switchy_log::trace!("spawn start: {name}");
             let name = name.to_owned();
             let future = async move {
                 let response = future.await;
-                log::trace!("spawn finished: {name}");
+                switchy_log::trace!("spawn finished: {name}");
                 response
             };
             self.inner.spawn(future)
@@ -109,12 +109,12 @@ impl Handle {
         name: &str,
         f: impl FnOnce() -> T + Send + 'static,
     ) -> JoinHandle<T> {
-        if log::log_enabled!(log::Level::Trace) {
-            log::trace!("spawn_blocking start: {name}");
+        if switchy_log::enabled!(switchy_log::Level::TRACE) {
+            switchy_log::trace!("spawn_blocking start: {name}");
             let name = name.to_owned();
             let f = move || {
                 let response = f();
-                log::trace!("spawn_blocking finished: {name}");
+                switchy_log::trace!("spawn_blocking finished: {name}");
                 response
             };
             self.inner.spawn_blocking(f)
@@ -142,12 +142,12 @@ impl Handle {
         name: &str,
         future: impl std::future::Future<Output = T> + 'static,
     ) -> JoinHandle<T> {
-        if log::log_enabled!(log::Level::Trace) {
-            log::trace!("spawn_local start: {name}");
+        if switchy_log::enabled!(switchy_log::Level::TRACE) {
+            switchy_log::trace!("spawn_local start: {name}");
             let name = name.to_owned();
             let future = async move {
                 let response = future.await;
-                log::trace!("spawn_local finished: {name}");
+                switchy_log::trace!("spawn_local finished: {name}");
                 response
             };
             tokio::task::spawn_local(future)
@@ -297,7 +297,9 @@ impl Runtime {
     pub fn shutdown_timeout(self, timeout: Duration) {
         match Arc::try_unwrap(self.inner) {
             Ok(runtime) => runtime.shutdown_timeout(timeout),
-            Err(_) => log::warn!("Runtime has outstanding references, not shutting it down"),
+            Err(_) => {
+                switchy_log::warn!("Runtime has outstanding references, not shutting it down");
+            }
         }
     }
 
@@ -305,7 +307,9 @@ impl Runtime {
     pub fn shutdown_background(self) {
         match Arc::try_unwrap(self.inner) {
             Ok(runtime) => runtime.shutdown_background(),
-            Err(_) => log::warn!("Runtime has outstanding references, not shutting it down"),
+            Err(_) => {
+                switchy_log::warn!("Runtime has outstanding references, not shutting it down");
+            }
         }
     }
 }
@@ -322,7 +326,7 @@ impl GenericRuntime for Runtime {
         Arc::try_unwrap(self.inner).map_or_else(
             |_| {
                 // Other references exist, cannot cleanly shutdown
-                log::warn!("Runtime has outstanding references, forcing shutdown");
+                switchy_log::warn!("Runtime has outstanding references, forcing shutdown");
                 Ok(())
             },
             |runtime| {

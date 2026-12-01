@@ -155,11 +155,11 @@ mod test {
                     let result = crate::select! {
                         item = stream.next() => item,
                         () = timeout1 => {
-                            log::debug!("Timeout 1");
+                            switchy_log::debug!("Timeout 1");
                             None
                         }
                         () = timeout2 => {
-                            log::debug!("Timeout 2");
+                            switchy_log::debug!("Timeout 2");
                             None
                         }
                     };
@@ -192,11 +192,11 @@ mod test {
                     while let Some(item) = crate::select! {
                         resp = stream.next() => resp,
                         () = timeout1 => {
-                            log::debug!("Timeout 1");
+                            switchy_log::debug!("Timeout 1");
                             None
                         }
                         () = timeout2 => {
-                            log::debug!("Timeout 2");
+                            switchy_log::debug!("Timeout 2");
                             None
                         }
                     } {

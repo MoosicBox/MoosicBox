@@ -161,7 +161,7 @@ impl<T> Receiver<T> {
     ///
     /// * Returns `RecvError::Disconnected` if all senders have been dropped
     pub fn recv(&self) -> Result<T, RecvError> {
-        log::trace!("Channel recv() called");
+        switchy_log::trace!("Channel recv() called");
         // Outside the simulator, block the thread until a waker fires instead of spinning.
         #[cfg(not(feature = "simulator"))]
         {
@@ -174,11 +174,11 @@ impl<T> Receiver<T> {
             // Try to get data without blocking
             match self.try_recv() {
                 Ok(item) => {
-                    log::trace!("Channel recv() got data after {iteration} iterations");
+                    switchy_log::trace!("Channel recv() got data after {iteration} iterations");
                     return Ok(item);
                 }
                 Err(TryRecvError::Disconnected) => {
-                    log::trace!("Channel recv() disconnected after {iteration} iterations");
+                    switchy_log::trace!("Channel recv() disconnected after {iteration} iterations");
                     return Err(RecvError::Disconnected);
                 }
                 Err(TryRecvError::Empty) => {
@@ -348,7 +348,7 @@ impl<T> Clone for Receiver<T> {
     fn clone(&self) -> Self {
         // Increment receiver count atomically
         let old_count = self.counts.receiver_count.fetch_add(1, Ordering::Relaxed);
-        log::debug!(
+        switchy_log::debug!(
             "Receiver cloned: receiver_count {} -> {}",
             old_count,
             old_count + 1
@@ -365,7 +365,7 @@ impl<T> Drop for Receiver<T> {
     fn drop(&mut self) {
         // Decrement receiver count atomically
         let old_count = self.counts.receiver_count.fetch_sub(1, Ordering::AcqRel);
-        log::debug!(
+        switchy_log::debug!(
             "Receiver dropped: receiver_count {} -> {}",
             old_count,
             old_count - 1
@@ -417,7 +417,7 @@ impl<T> Sender<T> {
     ///
     /// * If the internal mutex is poisoned
     pub fn send(&self, mut value: T) -> Result<(), SendError<T>> {
-        log::trace!("Channel send() called");
+        switchy_log::trace!("Channel send() called");
 
         // Outside the simulator, block the thread until a waker fires instead of spinning.
         #[cfg(not(feature = "simulator"))]
@@ -430,7 +430,7 @@ impl<T> Sender<T> {
 
         // Check disconnection first (like flume)
         if self.is_disconnected() {
-            log::trace!("Channel send() failed: no receivers");
+            switchy_log::trace!("Channel send() failed: no receivers");
             return Err(SendError(value));
         }
 
@@ -440,11 +440,13 @@ impl<T> Sender<T> {
             loop {
                 match self.try_send(value) {
                     Ok(()) => {
-                        log::trace!("Channel send() succeeded after {iteration} iterations");
+                        switchy_log::trace!(
+                            "Channel send() succeeded after {iteration} iterations"
+                        );
                         return Ok(());
                     }
                     Err(TrySendError::Disconnected(v)) => {
-                        log::trace!("Channel send() failed: disconnected");
+                        switchy_log::trace!("Channel send() failed: disconnected");
                         return Err(SendError(v));
                     }
                     Err(TrySendError::Full(v)) => {
@@ -454,7 +456,9 @@ impl<T> Sender<T> {
 
                         // Check disconnection again after yielding
                         if self.is_disconnected() {
-                            log::trace!("Channel send() failed after blocking: no receivers");
+                            switchy_log::trace!(
+                                "Channel send() failed after blocking: no receivers"
+                            );
                             return Err(SendError(value));
                         }
                     }
@@ -465,11 +469,11 @@ impl<T> Sender<T> {
         // Unbounded - just try once
         match self.try_send(value) {
             Ok(()) => {
-                log::trace!("Channel send() succeeded immediately");
+                switchy_log::trace!("Channel send() succeeded immediately");
                 Ok(())
             }
             Err(TrySendError::Disconnected(v)) => {
-                log::trace!("Channel send() failed: no receivers");
+                switchy_log::trace!("Channel send() failed: no receivers");
                 Err(SendError(v))
             }
             Err(TrySendError::Full(_)) => unreachable!("Unbounded channel cannot be full"),
@@ -613,11 +617,11 @@ impl<T> Sender<T> {
     ///
     /// * If the internal `Mutex` is poisoned
     pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
-        log::trace!("Channel try_send() called");
+        switchy_log::trace!("Channel try_send() called");
 
         // Check disconnection first
         if self.is_disconnected() {
-            log::trace!("Channel try_send() failed: no receivers");
+            switchy_log::trace!("Channel try_send() failed: no receivers");
             return Err(TrySendError::Disconnected(value));
         }
 
@@ -625,18 +629,18 @@ impl<T> Sender<T> {
 
         // Double-check after acquiring lock
         if self.is_disconnected() {
-            log::trace!("Channel try_send() failed: no receivers (double-check)");
+            switchy_log::trace!("Channel try_send() failed: no receivers (double-check)");
             return Err(TrySendError::Disconnected(value));
         }
 
         // Check capacity
         if inner.is_full() {
-            log::trace!("Channel try_send() failed: channel full");
+            switchy_log::trace!("Channel try_send() failed: channel full");
             return Err(TrySendError::Full(value));
         }
 
         inner.queue.push_back(value);
-        log::trace!(
+        switchy_log::trace!(
             "Channel try_send() succeeded (queue len: {})",
             inner.queue.len()
         );
@@ -698,7 +702,7 @@ impl<T> Clone for Sender<T> {
     fn clone(&self) -> Self {
         // Increment sender count atomically
         let old_count = self.counts.sender_count.fetch_add(1, Ordering::Relaxed);
-        log::debug!(
+        switchy_log::debug!(
             "Sender cloned: sender_count {} -> {}",
             old_count,
             old_count + 1
@@ -715,7 +719,7 @@ impl<T> Drop for Sender<T> {
     fn drop(&mut self) {
         // Decrement sender count atomically
         let old_count = self.counts.sender_count.fetch_sub(1, Ordering::AcqRel);
-        log::debug!(
+        switchy_log::debug!(
             "Sender dropped: sender_count {} -> {}",
             old_count,
             old_count - 1
@@ -751,7 +755,7 @@ pub fn unbounded<T>() -> (Sender<T>, Receiver<T>) {
 
     let receiver = Receiver { inner, counts };
 
-    log::debug!("Created unbounded channel");
+    switchy_log::debug!("Created unbounded channel");
     (sender, receiver)
 }
 
@@ -777,7 +781,7 @@ pub fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
 
     let receiver = Receiver { inner, counts };
 
-    log::debug!("Created bounded channel with capacity {capacity}");
+    switchy_log::debug!("Created bounded channel with capacity {capacity}");
     (sender, receiver)
 }
 
@@ -807,7 +811,7 @@ fn cooperative_yield_with_backoff(iteration: usize) {
             #[cfg(feature = "simulator")]
             if let Some(runtime) = crate::simulator::runtime::Runtime::current() {
                 let processed = runtime.process_next_task();
-                log::trace!("Cooperative yield: processed task = {processed}");
+                switchy_log::trace!("Cooperative yield: processed task = {processed}");
             }
             std::thread::yield_now();
         }
@@ -818,7 +822,9 @@ fn cooperative_yield_with_backoff(iteration: usize) {
         _ => {
             // Too many iterations: longer sleep and warning
             if iteration.is_multiple_of(1000) {
-                log::warn!("Channel operation spinning excessively: {iteration} iterations");
+                switchy_log::warn!(
+                    "Channel operation spinning excessively: {iteration} iterations"
+                );
             }
             std::thread::sleep(Duration::from_micros(1));
         }

@@ -19,8 +19,9 @@ group = "switchy"
 [dependencies]
 switchy_simulation = { workspace = true, optional = true }
 
+switchy_log = { workspace = true }
+
 libm = { workspace = true }
-log  = { workspace = true }
 
 # Simulation builds can draw every `getrandom` 0.3/0.4 call from the run's seed
 # (src/getrandom.rs, the `getrandom` feature): only for graphs that still link `getrandom`.
@@ -34,9 +35,12 @@ test-log = { workspace = true }
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(getrandom_backend, values("custom"))'] }
 
 [features]
-default = ["getrandom", "rand", "simulator"]
+default = ["getrandom", "log", "rand", "simulator"]
 
-fail-on-warnings = ["switchy_simulation?/fail-on-warnings"]
+fail-on-warnings = ["switchy_log/fail-on-warnings", "switchy_simulation?/fail-on-warnings"]
+
+# Without a switchy_log subscriber, log messages reach the `log` crate's logger.
+log = ["switchy_log/log"]
 
 # Defines `getrandom` 0.3/0.4's custom backend (used only by `--cfg getrandom_backend="custom"`
 # builds) to draw from the simulation run.

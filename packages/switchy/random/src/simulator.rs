@@ -99,7 +99,7 @@ pub fn contains_fixed_seed() -> bool {
 /// * If the `RNG` `Mutex` fails to lock
 pub fn reset_seed() {
     let seed = gen_seed();
-    log::debug!("reset_seed to seed={seed}");
+    switchy_log::debug!("reset_seed to seed={seed}");
     switchy_simulation::set_seed(seed);
     reseed(seed);
 }
@@ -122,7 +122,7 @@ pub fn seed() -> u64 {
 /// * If the `RNG` `Mutex` fails to lock
 pub fn reset_rng() {
     let seed = seed();
-    log::debug!("reset_rng to seed={seed}");
+    switchy_log::debug!("reset_rng to seed={seed}");
     reseed(seed);
 }
 

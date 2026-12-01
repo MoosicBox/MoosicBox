@@ -179,12 +179,12 @@ impl Handle {
         name: &str,
         future: impl Future<Output = T> + Send + 'static,
     ) -> JoinHandle<T> {
-        if log::log_enabled!(log::Level::Trace) {
-            log::trace!("spawn start: {name}");
+        if switchy_log::enabled!(switchy_log::Level::TRACE) {
+            switchy_log::trace!("spawn start: {name}");
             let name = name.to_owned();
             let future = async move {
                 let response = future.await;
-                log::trace!("spawn finished: {name}");
+                switchy_log::trace!("spawn finished: {name}");
                 response
             };
             self.runtime.spawn(future)
@@ -212,12 +212,12 @@ impl Handle {
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        if log::log_enabled!(log::Level::Trace) {
-            log::trace!("spawn_blocking start: {name}");
+        if switchy_log::enabled!(switchy_log::Level::TRACE) {
+            switchy_log::trace!("spawn_blocking start: {name}");
             let name = name.to_owned();
             let func = move || {
                 let response = func();
-                log::trace!("spawn_blocking finished: {name}");
+                switchy_log::trace!("spawn_blocking finished: {name}");
                 response
             };
             self.runtime.spawn_blocking(func)
@@ -245,12 +245,12 @@ impl Handle {
         name: &str,
         future: impl Future<Output = T> + 'static,
     ) -> JoinHandle<T> {
-        if log::log_enabled!(log::Level::Trace) {
-            log::trace!("spawn_local start: {name}");
+        if switchy_log::enabled!(switchy_log::Level::TRACE) {
+            switchy_log::trace!("spawn_local start: {name}");
             let name = name.to_owned();
             let future = async move {
                 let response = future.await;
-                log::trace!("spawn_local finished: {name}");
+                switchy_log::trace!("spawn_local finished: {name}");
                 response
             };
             self.runtime.spawn_local(future)
@@ -356,7 +356,7 @@ impl GenericRuntime for Runtime {
             Self::current().is_none(),
             "Cannot run block_on within a runtime"
         );
-        log::trace!("block_on");
+        switchy_log::trace!("block_on");
         self.start();
         RUNTIME.set(self, || {
             let mut future = Box::pin(future);
@@ -393,15 +393,15 @@ impl GenericRuntime for Runtime {
     }
 
     fn wait(self) -> Result<(), Error> {
-        log::debug!("wait: entering, outstanding tasks={}", self.tasks());
+        switchy_log::debug!("wait: entering, outstanding tasks={}", self.tasks());
         while self.tasks() > 0 {
-            log::debug!("wait: processing task={}", self.tasks());
+            switchy_log::debug!("wait: processing task={}", self.tasks());
             if !self.process_next_task() {
                 self.idle();
             }
         }
         self.active.store(false, Ordering::SeqCst);
-        log::debug!("wait: completed, all tasks finished");
+        switchy_log::debug!("wait: completed, all tasks finished");
         Ok(())
     }
 }
@@ -463,7 +463,7 @@ impl Runtime {
         let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         let task_count = queue.len();
         if task_count == 0 {
-            log::debug!("No tasks");
+            switchy_log::debug!("No tasks");
             return None;
         }
         // A task being polled further up this thread's stack (one that nests `block_on`) waits
@@ -480,7 +480,7 @@ impl Runtime {
             .filter(|&i| queue[i].block)
             .choose(&mut rng())
             .unwrap_or_else(|| eligible[rng().gen_range(0..eligible.len())]);
-        log::debug!("next task index={index} task_count={task_count}");
+        switchy_log::debug!("next task index={index} task_count={task_count}");
 
         Some(queue.remove(index))
     }
@@ -620,7 +620,7 @@ impl Runtime {
             queue.iter().all(|queued| queued.id != task.id)
         });
         if let Some(steps) = steps {
-            log::trace!("late wakeup: task {} waits {steps} steps", task.id);
+            switchy_log::trace!("late wakeup: task {} waits {steps} steps", task.id);
             late.push((steps, Arc::clone(task)));
             return;
         }
@@ -751,7 +751,7 @@ impl Runtime {
             !(RUNTIME.is_set() && RUNTIME.with(|current| current == self)),
             "Cannot shut a Runtime down from within one of its tasks"
         );
-        log::debug!("shutdown_now: runtime {}", self.id);
+        switchy_log::debug!("shutdown_now: runtime {}", self.id);
         self.shut_down.store(true, Ordering::SeqCst);
         self.active.store(false, Ordering::SeqCst);
         RUNTIME.set(self, || {
@@ -1121,7 +1121,7 @@ impl Spawner {
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        log::trace!("spawn_blocking");
+        switchy_log::trace!("spawn_blocking");
         let (tx, rx) = slot();
 
         let (abort_handle, registration) = FutureAbortHandle::new_pair();
@@ -1163,7 +1163,7 @@ impl Spawner {
         runtime: Runtime,
         future: impl Future<Output = T> + 'static,
     ) -> JoinHandle<T> {
-        log::trace!("spawn_local");
+        switchy_log::trace!("spawn_local");
         let (tx, rx) = slot();
 
         // Create a Send proxy that references the non-Send future in thread-local storage
@@ -1191,17 +1191,17 @@ impl Spawner {
     }
 
     fn inner_spawn(&self, task: &Arc<Task>) {
-        log::trace!("inner_spawn");
+        switchy_log::trace!("inner_spawn");
         self.add_task(task);
     }
 
     fn inner_spawn_blocking(&self, task: &Arc<Task>) {
-        log::trace!("inner_spawn_blocking");
+        switchy_log::trace!("inner_spawn_blocking");
         self.add_task(task);
     }
 
     fn add_task(&self, task: &Arc<Task>) {
-        log::trace!("add_task");
+        switchy_log::trace!("add_task");
 
         if !self.queue.lock().unwrap().iter().all(|x| x.id != task.id) {
             return;
@@ -1518,7 +1518,7 @@ impl Drop for Task {
 
 impl Wake for Task {
     fn wake(self: Arc<Self>) {
-        log::trace!("wake");
+        switchy_log::trace!("wake");
         // Wakers can outlive their task or runtime. Stale delivery must not reopen
         // completed work or panic during cleanup.
         if self.finished() || !self.runtime.active() {
