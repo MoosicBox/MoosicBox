@@ -1,0 +1,21 @@
+[package]
+authors     = { workspace = true }
+categories  = ["text-processing"]
+description = "Switchy regular expressions: regex 1.x syntax and match semantics in linear time"
+edition     = { workspace = true }
+keywords    = ["automata", "regex", "search"]
+license     = { workspace = true }
+name        = "switchy_regex"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.5.0"
+
+[package.metadata.workspaces]
+group = "switchy"
+
+[dependencies]
+
+[features]
+default = []
+
+fail-on-warnings = []

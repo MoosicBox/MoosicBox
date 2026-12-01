@@ -154,6 +154,7 @@ default-members = [
     "packages/switchy/p2p",
     "packages/switchy/pty",
     "packages/switchy/random",
+    "packages/switchy/regex",
     "packages/switchy/rustls",
     "packages/switchy/schema",
     "packages/switchy/schema/cli",
@@ -355,6 +356,7 @@ members = [
     "packages/switchy/p2p",
     "packages/switchy/pty",
     "packages/switchy/random",
+    "packages/switchy/regex",
     "packages/switchy/rustls",
     "packages/switchy/schema",
     "packages/switchy/schema/cli",
@@ -546,6 +548,7 @@ switchy_network             = { version = "0.5.0", default-features = false, pat
 switchy_p2p                 = { version = "0.5.0", default-features = false, path = "packages/switchy/p2p" }
 switchy_pty                 = { version = "0.5.0", default-features = false, path = "packages/switchy/pty" }
 switchy_random              = { version = "0.5.0", default-features = false, path = "packages/switchy/random" }
+switchy_regex               = { version = "0.5.0", default-features = false, path = "packages/switchy/regex" }
 switchy_rustls              = { version = "0.5.0", default-features = false, path = "packages/switchy/rustls" }
 switchy_schema              = { version = "0.5.0", default-features = false, path = "packages/switchy/schema" }
 switchy_schema_cli          = { version = "0.5.0", default-features = false, path = "packages/switchy/schema/cli" }

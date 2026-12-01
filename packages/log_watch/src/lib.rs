@@ -10,9 +10,9 @@ mod error;
 pub use error::{Error, ErrorKind, Result};
 
 use error::Because;
-use regex::{Regex, RegexBuilder};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+use switchy_regex::{Regex, RegexBuilder};
 use switchy_time::calendar::UtcDateTime;
 
 /// Include/exclude mode for a log filter rule.

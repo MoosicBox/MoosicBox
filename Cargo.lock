@@ -11366,9 +11366,9 @@ dependencies = [
  "bmux_tui_components",
  "clap",
  "moosicbox_log_runtime",
- "regex",
  "serde",
  "serde_json",
+ "switchy_regex",
  "switchy_time",
 ]
 
@@ -18725,6 +18725,10 @@ dependencies = [
  "switchy_simulation",
  "test-log",
 ]
+
+[[package]]
+name = "switchy_regex"
+version = "0.5.0"
 
 [[package]]
 name = "switchy_rustls"

@@ -1,0 +1,27 @@
+# Non-shipping: freezes what switchy_regex needs from the `regex` crate it replaces.
+#
+# * `tables` writes switchy_regex's Unicode data (property names, value aliases,
+#   class ranges and simple case folding) from regex-syntax 0.8.12, the exact
+#   version whose syntax switchy_regex accepts, and checks every set against
+#   regex-syntax's own parser.
+# * `fixtures` converts the regex crate's published test suite (testdata/*.toml,
+#   MIT/Apache-2.0) into the plain-text fixture switchy_regex's tests read.
+# * `tests/differential.rs` compares switchy_regex with regex 1.13.2 (the version BMUX shipped)
+#   on generated patterns and haystacks.
+# * `probe` prints what both (and regex's engines one by one) report for a pattern.
+# * `bench` times switchy_regex against regex on the call sites that use it,
+#   in alternating trials.
+[workspace]
+
+[package]
+edition = "2024"
+name    = "regex-reference"
+publish = false
+version = "0.0.0"
+
+[dependencies]
+regex         = { version = "=1.13.2" }
+regex-automata = { version = "=0.4.19", features = ["syntax", "nfa-pikevm", "hybrid"] }
+regex-syntax  = { version = "=0.8.12" }
+switchy_regex = { path = "../.." }
+toml          = { version = "=0.8.23" }

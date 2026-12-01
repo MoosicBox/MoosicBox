@@ -1,0 +1,8145 @@
+# The regex crate's test suite (regex 1.13.2 testdata/, MIT OR Apache-2.0), converted by
+# switchy_regex's tools/regex-reference (`fixtures`). Do not edit.
+test anchored.toml/greedy
+regex (abc)+
+haystack abcabcabc
+option anchored true
+match 0..9 6..9
+end
+test anchored.toml/greedy-earliest
+regex (abc)+
+haystack abcabcabc
+option anchored true
+option search-kind earliest
+match 0..3 0..3
+match 3..6 3..6
+match 6..9 6..9
+end
+test anchored.toml/nongreedy
+regex (abc)+?
+haystack abcabcabc
+option anchored true
+match 0..3 0..3
+match 3..6 3..6
+match 6..9 6..9
+end
+test anchored.toml/nongreedy-all
+regex (abc)+?
+haystack abcabcabc
+option anchored true
+option match-kind all
+match 0..9 6..9
+end
+test anchored.toml/word-boundary-unicode-01
+regex \x5Cb\x5Cw+\x5Cb
+haystack \xCE\xB2\xCE\xB2\xCE\xB2\xE2\x98\x83
+option anchored true
+match 0..6
+end
+test anchored.toml/word-boundary-nounicode-01
+regex \x5Cb\x5Cw+\x5Cb
+haystack abc\xCE\xB2
+option anchored true
+option unicode false
+match 0..3
+end
+test anchored.toml/no-match-at-start
+regex .c
+haystack abc
+option anchored true
+end
+test anchored.toml/no-match-at-start-bounds
+regex .c
+haystack aabc
+option anchored true
+option bounds 1..4
+end
+test anchored.toml/no-match-at-start-reverse-inner
+regex .c[a-z]
+haystack abcz
+option anchored true
+end
+test anchored.toml/no-match-at-start-reverse-inner-bounds
+regex .c[a-z]
+haystack aabcz
+option anchored true
+option bounds 1..5
+end
+test anchored.toml/no-match-at-start-reverse-anchored
+regex .c[a-z]$
+haystack abcz
+option anchored true
+end
+test anchored.toml/no-match-at-start-reverse-anchored-bounds
+regex .c[a-z]$
+haystack aabcz
+option anchored true
+option bounds 1..5
+end
+test bytes.toml/word-boundary-ascii
+regex  \x5Cb
+haystack  \xCE\xB4
+option unicode false
+option utf8 false
+end
+test bytes.toml/word-boundary-unicode
+regex  \x5Cb
+haystack  \xCE\xB4
+option unicode true
+option utf8 false
+match 0..1
+end
+test bytes.toml/word-boundary-ascii-not
+regex  \x5CB
+haystack  \xCE\xB4
+option unicode false
+option utf8 false
+match 0..1
+end
+test bytes.toml/word-boundary-unicode-not
+regex  \x5CB
+haystack  \xCE\xB4
+option unicode true
+option utf8 false
+end
+test bytes.toml/perl-word-ascii
+regex \x5Cw+
+haystack a\xCE\xB4
+option unicode false
+option utf8 false
+match 0..1
+end
+test bytes.toml/perl-word-unicode
+regex \x5Cw+
+haystack a\xCE\xB4
+option unicode true
+option utf8 false
+match 0..3
+end
+test bytes.toml/perl-decimal-ascii
+regex \x5Cd+
+haystack 1\xE0\xA5\xA8\xE0\xA5\xA99
+option unicode false
+option utf8 false
+match 0..1
+match 7..8
+end
+test bytes.toml/perl-decimal-unicode
+regex \x5Cd+
+haystack 1\xE0\xA5\xA8\xE0\xA5\xA99
+option unicode true
+option utf8 false
+match 0..8
+end
+test bytes.toml/perl-whitespace-ascii
+regex \x5Cs+
+haystack  \xE1\x9A\x80
+option unicode false
+option utf8 false
+match 0..1
+end
+test bytes.toml/perl-whitespace-unicode
+regex \x5Cs+
+haystack  \xE1\x9A\x80
+option unicode true
+option utf8 false
+match 0..4
+end
+test bytes.toml/mixed-dot
+regex (.+)(?-u)(.+)
+haystack \xCE\x93\xCE\x94\xFF
+option unicode true
+option utf8 false
+match 0..5 0..4 4..5
+end
+test bytes.toml/case-one-ascii
+regex a
+haystack A
+option unicode false
+option utf8 false
+option case-insensitive true
+match 0..1
+end
+test bytes.toml/case-one-unicode
+regex a
+haystack A
+option unicode true
+option utf8 false
+option case-insensitive true
+match 0..1
+end
+test bytes.toml/case-class-simple-ascii
+regex [a-z]+
+haystack AaAaA
+option unicode false
+option utf8 false
+option case-insensitive true
+match 0..5
+end
+test bytes.toml/case-class-ascii
+regex [a-z]+
+haystack aA\xE2\x84\xAAaA
+option unicode false
+option utf8 false
+option case-insensitive true
+match 0..2
+match 5..7
+end
+test bytes.toml/case-class-unicode
+regex [a-z]+
+haystack aA\xE2\x84\xAAaA
+option unicode true
+option utf8 false
+option case-insensitive true
+match 0..7
+end
+test bytes.toml/negate-ascii
+regex [^a]
+haystack \xCE\xB4
+option unicode false
+option utf8 false
+match 0..1
+match 1..2
+end
+test bytes.toml/negate-unicode
+regex [^a]
+haystack \xCE\xB4
+option unicode true
+option utf8 false
+match 0..2
+end
+test bytes.toml/dotstar-prefix-ascii
+regex a
+haystack \xFFa
+option unicode false
+option utf8 false
+match 1..2
+end
+test bytes.toml/dotstar-prefix-unicode
+regex a
+haystack \xFFa
+option unicode true
+option utf8 false
+match 1..2
+end
+test bytes.toml/null-bytes
+regex (?P<cstr>[^\x5Cx00]+)\x5Cx00
+haystack foo\x00
+option unicode false
+option utf8 false
+match 0..4 0..3
+end
+test bytes.toml/invalid-utf8-anchor-100
+regex \x5CxCC?^
+haystack \x8D#;\x1A\xA4s3\x05foobarX\x5C\x0F0t\xE4\x9B\xA4
+option unicode false
+option utf8 false
+match 0..0
+end
+test bytes.toml/invalid-utf8-anchor-200
+regex ^\x5Cxf7|4\x5Cxff\x5Cd\x5Cx8a\x5Cx8a\x5Cx8a\x5Cx8a\x5Cx8a\x5Cx8a\x5Cx8a\x5Cx8a\x5Cx8a\x5Cx8a\x5Cx8a\x5Cx8a\x5Cx8a##########[] d\x5Cx8a\x5Cx8a\x5Cx8a\x5Cx8a\x5Cx8a\x5Cx8a\x5Cx8a\x5Cx8a\x5Cx8a\x5Cx8a\x5Cx8a\x5Cx8a\x5Cx8a##########\x5C[] #####\x5Cx80\x5CS7|$
+haystack \x8D#;\x1A\xA4s3\x05foobarX\x5C\x0F0t\xE4\x9B\xA4
+option unicode false
+option utf8 false
+match 22..22
+end
+test bytes.toml/invalid-utf8-anchor-300
+regex ^|ddp\x5Cxff\x5CxffdddddlQd@\x5Cx80
+haystack \x8D#;\x1A\xA4s3\x05foobarX\x5C\x0F0t\xE4\x9B\xA4
+option unicode false
+option utf8 false
+match 0..0
+end
+test bytes.toml/word-boundary-ascii-100
+regex \x5CBx\x5CB
+haystack \xC3\xA1x\xCE\xB2
+option unicode false
+option utf8 false
+end
+test bytes.toml/word-boundary-ascii-200
+regex \x5CB
+haystack 0\xF1\xBE\xBD\x9E
+option unicode false
+option utf8 false
+match 2..2
+match 3..3
+match 4..4
+match 5..5
+end
+test crazy.toml/nothing-empty
+option patterns 0
+haystack 
+end
+test crazy.toml/nothing-something
+option patterns 0
+haystack wat
+end
+test crazy.toml/ranges
+regex (?-u)\x5Cb(?:[0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])\x5Cb
+haystack num: 255
+match 5..8
+end
+test crazy.toml/ranges-not
+regex (?-u)\x5Cb(?:[0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])\x5Cb
+haystack num: 256
+end
+test crazy.toml/float1
+regex [-+]?[0-9]*\x5C.?[0-9]+
+haystack 0.1
+match 0..3
+end
+test crazy.toml/float2
+regex [-+]?[0-9]*\x5C.?[0-9]+
+haystack 0.1.2
+option match-limit 1
+match 0..3
+end
+test crazy.toml/float3
+regex [-+]?[0-9]*\x5C.?[0-9]+
+haystack a1.2
+match 1..4
+end
+test crazy.toml/float4
+regex [-+]?[0-9]*\x5C.?[0-9]+
+haystack 1.a
+match 0..1
+end
+test crazy.toml/float5
+regex ^[-+]?[0-9]*\x5C.?[0-9]+$
+haystack 1.a
+end
+test crazy.toml/email
+regex (?i-u)\x5Cb[A-Z0-9._%+-]+@[A-Z0-9.-]+\x5C.[A-Z]{2,4}\x5Cb
+haystack mine is jam.slam@gmail.com 
+match 8..26
+end
+test crazy.toml/email-not
+regex (?i-u)\x5Cb[A-Z0-9._%+-]+@[A-Z0-9.-]+\x5C.[A-Z]{2,4}\x5Cb
+haystack mine is jam.slam@gmail 
+end
+test crazy.toml/email-big
+regex [a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\x5C.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\x5C.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?
+haystack mine is jam.slam@gmail.com 
+match 8..26
+end
+test crazy.toml/date1
+regex ^(?:19|20)\x5Cd\x5Cd[- /.](?:0[1-9]|1[012])[- /.](?:0[1-9]|[12][0-9]|3[01])$
+haystack 1900-01-01
+option unicode false
+match 0..10
+end
+test crazy.toml/date2
+regex ^(?:19|20)\x5Cd\x5Cd[- /.](?:0[1-9]|1[012])[- /.](?:0[1-9]|[12][0-9]|3[01])$
+haystack 1900-00-01
+option unicode false
+end
+test crazy.toml/date3
+regex ^(?:19|20)\x5Cd\x5Cd[- /.](?:0[1-9]|1[012])[- /.](?:0[1-9]|[12][0-9]|3[01])$
+haystack 1900-13-01
+option unicode false
+end
+test crazy.toml/start-end-empty
+regex ^$
+haystack 
+match 0..0
+end
+test crazy.toml/start-end-empty-rev
+regex $^
+haystack 
+match 0..0
+end
+test crazy.toml/start-end-empty-many-1
+regex ^$^$^$
+haystack 
+match 0..0
+end
+test crazy.toml/start-end-empty-many-2
+regex ^^^$$$
+haystack 
+match 0..0
+end
+test crazy.toml/start-end-empty-rep
+regex (?:^$)*
+haystack a\x0Ab\x0Ac
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+match 5..5
+end
+test crazy.toml/start-end-empty-rep-rev
+regex (?:$^)*
+haystack a\x0Ab\x0Ac
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+match 5..5
+end
+test crazy.toml/neg-class-letter
+regex [^ac]
+haystack acx
+match 2..3
+end
+test crazy.toml/neg-class-letter-comma
+regex [^a,]
+haystack a,x
+match 2..3
+end
+test crazy.toml/neg-class-letter-space
+regex [^a[:space:]]
+haystack a x
+match 2..3
+end
+test crazy.toml/neg-class-comma
+regex [^,]
+haystack ,,x
+match 2..3
+end
+test crazy.toml/neg-class-space
+regex [^[:space:]]
+haystack  a
+match 1..2
+end
+test crazy.toml/neg-class-space-comma
+regex [^,[:space:]]
+haystack , a
+match 2..3
+end
+test crazy.toml/neg-class-comma-space
+regex [^[:space:],]
+haystack  ,a
+match 2..3
+end
+test crazy.toml/neg-class-ascii
+regex [^[:alpha:]Z]
+haystack A1
+match 1..2
+end
+test crazy.toml/lazy-many-many
+regex (?:(?:.*)*?)=
+haystack a=b
+match 0..2
+end
+test crazy.toml/lazy-many-optional
+regex (?:(?:.?)*?)=
+haystack a=b
+match 0..2
+end
+test crazy.toml/lazy-one-many-many
+regex (?:(?:.*)+?)=
+haystack a=b
+match 0..2
+end
+test crazy.toml/lazy-one-many-optional
+regex (?:(?:.?)+?)=
+haystack a=b
+match 0..2
+end
+test crazy.toml/lazy-range-min-many
+regex (?:(?:.*){1,}?)=
+haystack a=b
+match 0..2
+end
+test crazy.toml/lazy-range-many
+regex (?:(?:.*){1,2}?)=
+haystack a=b
+match 0..2
+end
+test crazy.toml/greedy-many-many
+regex (?:(?:.*)*)=
+haystack a=b
+match 0..2
+end
+test crazy.toml/greedy-many-optional
+regex (?:(?:.?)*)=
+haystack a=b
+match 0..2
+end
+test crazy.toml/greedy-one-many-many
+regex (?:(?:.*)+)=
+haystack a=b
+match 0..2
+end
+test crazy.toml/greedy-one-many-optional
+regex (?:(?:.?)+)=
+haystack a=b
+match 0..2
+end
+test crazy.toml/greedy-range-min-many
+regex (?:(?:.*){1,})=
+haystack a=b
+match 0..2
+end
+test crazy.toml/greedy-range-many
+regex (?:(?:.*){1,2})=
+haystack a=b
+match 0..2
+end
+test crazy.toml/empty1
+regex 
+haystack 
+match 0..0
+end
+test crazy.toml/empty2
+regex 
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test crazy.toml/empty3
+regex (?:)
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test crazy.toml/empty4
+regex (?:)*
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test crazy.toml/empty5
+regex (?:)+
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test crazy.toml/empty6
+regex (?:)?
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test crazy.toml/empty7
+regex (?:)(?:)
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test crazy.toml/empty8
+regex (?:)+|z
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test crazy.toml/empty9
+regex z|(?:)+
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test crazy.toml/empty10
+regex (?:)+|b
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test crazy.toml/empty11
+regex b|(?:)+
+haystack abc
+match 0..0
+match 1..2
+match 3..3
+end
+test crlf.toml/basic
+regex (?mR)^[a-z]+$
+haystack abc\x0D\x0Adef\x0D\x0Axyz
+match 0..3
+match 5..8
+match 10..13
+end
+test crlf.toml/start-end-non-empty
+regex (?mR)^$
+haystack abc\x0D\x0Adef\x0D\x0Axyz
+end
+test crlf.toml/start-end-empty
+regex (?mR)^$
+haystack 
+match 0..0
+end
+test crlf.toml/start-end-before-after
+regex (?mR)^$
+haystack \x0D\x0A
+match 0..0
+match 2..2
+end
+test crlf.toml/start-no-split
+regex (?mR)^
+haystack abc\x0D\x0Adef\x0D\x0Axyz
+match 0..0
+match 5..5
+match 10..10
+end
+test crlf.toml/start-no-split-adjacent
+regex (?mR)^
+haystack \x0D\x0A\x0D\x0A\x0D\x0A
+match 0..0
+match 2..2
+match 4..4
+match 6..6
+end
+test crlf.toml/start-no-split-adjacent-cr
+regex (?mR)^
+haystack \x0D\x0D\x0D
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test crlf.toml/start-no-split-adjacent-lf
+regex (?mR)^
+haystack \x0A\x0A\x0A
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test crlf.toml/end-no-split
+regex (?mR)$
+haystack abc\x0D\x0Adef\x0D\x0Axyz
+match 3..3
+match 8..8
+match 13..13
+end
+test crlf.toml/end-no-split-adjacent
+regex (?mR)$
+haystack \x0D\x0A\x0D\x0A\x0D\x0A
+match 0..0
+match 2..2
+match 4..4
+match 6..6
+end
+test crlf.toml/end-no-split-adjacent-cr
+regex (?mR)$
+haystack \x0D\x0D\x0D
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test crlf.toml/end-no-split-adjacent-lf
+regex (?mR)$
+haystack \x0A\x0A\x0A
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test crlf.toml/dot-no-crlf
+regex (?R).
+haystack \x0D\x0A\x0D\x0A\x0D\x0A
+end
+test crlf.toml/onepass-wrong-crlf-with-capture
+regex (?Rm:().$)
+haystack ZZ\x0D
+match 1..2 1..1
+end
+test crlf.toml/onepass-wrong-crlf-anchored
+regex (?Rm:.$)
+haystack ZZ\x0D
+option anchored true
+option bounds 1..3
+match 1..2
+end
+test earliest.toml/no-greedy-100
+regex a+
+haystack aaa
+option search-kind earliest
+match 0..1
+match 1..2
+match 2..3
+end
+test earliest.toml/no-greedy-200
+regex abc+
+haystack zzzabccc
+option search-kind earliest
+match 3..6
+end
+test earliest.toml/is-ungreedy
+regex a+?
+haystack aaa
+option search-kind earliest
+match 0..1
+match 1..2
+match 2..3
+end
+test earliest.toml/look-start-test
+regex ^(abc|a)
+haystack abc
+option search-kind earliest
+match 0..1 0..1
+end
+test earliest.toml/look-end-test
+regex (abc|a)$
+haystack abc
+option search-kind earliest
+match 0..3 0..3
+end
+test earliest.toml/no-leftmost-first-100
+regex abc|a
+haystack abc
+option search-kind earliest
+match 0..1
+end
+test earliest.toml/no-leftmost-first-200
+regex aba|a
+haystack aba
+option search-kind earliest
+match 0..1
+match 2..3
+end
+test empty.toml/100
+regex |b
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test empty.toml/110
+regex b|
+haystack abc
+match 0..0
+match 1..2
+match 3..3
+end
+test empty.toml/120
+regex |z
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test empty.toml/130
+regex z|
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test empty.toml/200
+regex |
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test empty.toml/210
+regex ||
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test empty.toml/220
+regex ||b
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test empty.toml/230
+regex b||
+haystack abc
+match 0..0
+match 1..2
+match 3..3
+end
+test empty.toml/240
+regex ||z
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test empty.toml/300
+regex (?:)|b
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test empty.toml/310
+regex b|(?:)
+haystack abc
+match 0..0
+match 1..2
+match 3..3
+end
+test empty.toml/320
+regex (?:|)
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test empty.toml/330
+regex (?:|)|z
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test empty.toml/400
+regex a(?:)|b
+haystack abc
+match 0..1
+match 1..2
+end
+test empty.toml/500
+regex 
+haystack 
+match 0..0
+end
+test empty.toml/510
+regex 
+haystack a
+match 0..0
+match 1..1
+end
+test empty.toml/520
+regex 
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test empty.toml/600
+regex (?:|a)*
+haystack aaa
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test empty.toml/610
+regex (?:|a)+
+haystack aaa
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test expensive.toml/regression-many-repeat-no-stack-overflow
+regex ^.{1,2500}
+haystack a
+match 0..1
+end
+test expensive.toml/backtrack-blow-visited-capacity
+regex \x5CpL{50}
+haystack abcdefghijklmnopqrstuvwxyabcdefghijklmnopqrstuvwxyabcdefghijklmnopqrstuvwxyabcdefghijklmnopqrstuvwxyabcdefghijklmnopqrstuvwxyabcdefghijklmnopqrstuvwxyZZ
+match 0..50
+match 50..100
+match 100..150
+end
+test flags.toml/1
+regex (?i)abc
+haystack ABC
+match 0..3
+end
+test flags.toml/2
+regex (?i)a(?-i)bc
+haystack Abc
+match 0..3
+end
+test flags.toml/3
+regex (?i)a(?-i)bc
+haystack ABC
+end
+test flags.toml/4
+regex (?is)a.
+haystack A\x0A
+match 0..2
+end
+test flags.toml/5
+regex (?is)a.(?-is)a.
+haystack A\x0Aab
+match 0..4
+end
+test flags.toml/6
+regex (?is)a.(?-is)a.
+haystack A\x0Aa\x0A
+end
+test flags.toml/7
+regex (?is)a.(?-is:a.)?
+haystack A\x0Aa\x0A
+option match-limit 1
+match 0..2
+end
+test flags.toml/8
+regex (?U)a+
+haystack aa
+option match-limit 1
+match 0..1
+end
+test flags.toml/9
+regex (?U)a+?
+haystack aa
+match 0..2
+end
+test flags.toml/10
+regex (?U)(?-U)a+
+haystack aa
+match 0..2
+end
+test flags.toml/11
+regex (?m)(?:^\x5Cd+$\x5Cn?)+
+haystack 123\x0A456\x0A789
+option unicode false
+match 0..11
+end
+test fowler/basic.toml/basic3
+regex abracadabra$
+haystack abracadabracadabra
+option match-limit 1
+match 7..18
+end
+test fowler/basic.toml/basic4
+regex a...b
+haystack abababbb
+option match-limit 1
+match 2..7
+end
+test fowler/basic.toml/basic5
+regex XXXXXX
+haystack ..XXXXXX
+option match-limit 1
+match 2..8
+end
+test fowler/basic.toml/basic6
+regex \x5C)
+haystack ()
+option match-limit 1
+match 1..2
+end
+test fowler/basic.toml/basic7
+regex a]
+haystack a]a
+option anchored true
+option match-limit 1
+match 0..2
+end
+test fowler/basic.toml/basic9
+regex \x5C}
+haystack }
+option anchored true
+option match-limit 1
+match 0..1
+end
+test fowler/basic.toml/basic10
+regex \x5C]
+haystack ]
+option anchored true
+option match-limit 1
+match 0..1
+end
+test fowler/basic.toml/basic12
+regex ]
+haystack ]
+option anchored true
+option match-limit 1
+match 0..1
+end
+test fowler/basic.toml/basic15
+regex ^a
+haystack ax
+option anchored true
+option match-limit 1
+match 0..1
+end
+test fowler/basic.toml/basic16
+regex \x5C^a
+haystack a^a
+option match-limit 1
+match 1..3
+end
+test fowler/basic.toml/basic17
+regex a\x5C^
+haystack a^
+option anchored true
+option match-limit 1
+match 0..2
+end
+test fowler/basic.toml/basic18
+regex a$
+haystack aa
+option match-limit 1
+match 1..2
+end
+test fowler/basic.toml/basic19
+regex a\x5C$
+haystack a$
+option anchored true
+option match-limit 1
+match 0..2
+end
+test fowler/basic.toml/basic20
+regex ^$
+haystack 
+option anchored true
+option match-limit 1
+match 0..0
+end
+test fowler/basic.toml/basic21
+regex $^
+haystack 
+option anchored true
+option match-limit 1
+match 0..0
+end
+test fowler/basic.toml/basic22
+regex a($)
+haystack aa
+option match-limit 1
+match 1..2 2..2
+end
+test fowler/basic.toml/basic23
+regex a*(^a)
+haystack aa
+option anchored true
+option match-limit 1
+match 0..1 0..1
+end
+test fowler/basic.toml/basic24
+regex (..)*(...)*
+haystack a
+option anchored true
+option match-limit 1
+match 0..0 - -
+end
+test fowler/basic.toml/basic25
+regex (..)*(...)*
+haystack abcd
+option anchored true
+option match-limit 1
+match 0..4 2..4 -
+end
+test fowler/basic.toml/basic26
+regex (ab|a)(bc|c)
+haystack abc
+option anchored true
+option match-limit 1
+match 0..3 0..2 2..3
+end
+test fowler/basic.toml/basic27
+regex (ab)c|abc
+haystack abc
+option anchored true
+option match-limit 1
+match 0..3 0..2
+end
+test fowler/basic.toml/basic28
+regex a{0}b
+haystack ab
+option match-limit 1
+match 1..2
+end
+test fowler/basic.toml/basic29
+regex (a*)(b?)(b+)b{3}
+haystack aaabbbbbbb
+option anchored true
+option match-limit 1
+match 0..10 0..3 3..4 4..7
+end
+test fowler/basic.toml/basic30
+regex (a*)(b{0,1})(b{1,})b{3}
+haystack aaabbbbbbb
+option anchored true
+option match-limit 1
+match 0..10 0..3 3..4 4..7
+end
+test fowler/basic.toml/basic32
+regex ((a|a)|a)
+haystack a
+option anchored true
+option match-limit 1
+match 0..1 0..1 0..1
+end
+test fowler/basic.toml/basic33
+regex (a*)(a|aa)
+haystack aaaa
+option anchored true
+option match-limit 1
+match 0..4 0..3 3..4
+end
+test fowler/basic.toml/basic34
+regex a*(a.|aa)
+haystack aaaa
+option anchored true
+option match-limit 1
+match 0..4 2..4
+end
+test fowler/basic.toml/basic35
+regex a(b)|c(d)|a(e)f
+haystack aef
+option anchored true
+option match-limit 1
+match 0..3 - - 1..2
+end
+test fowler/basic.toml/basic36
+regex (a|b)?.*
+haystack b
+option anchored true
+option match-limit 1
+match 0..1 0..1
+end
+test fowler/basic.toml/basic37
+regex (a|b)c|a(b|c)
+haystack ac
+option anchored true
+option match-limit 1
+match 0..2 0..1 -
+end
+test fowler/basic.toml/basic38
+regex (a|b)c|a(b|c)
+haystack ab
+option anchored true
+option match-limit 1
+match 0..2 - 1..2
+end
+test fowler/basic.toml/basic39
+regex (a|b)*c|(a|ab)*c
+haystack abc
+option anchored true
+option match-limit 1
+match 0..3 1..2 -
+end
+test fowler/basic.toml/basic40
+regex (a|b)*c|(a|ab)*c
+haystack xc
+option match-limit 1
+match 1..2 - -
+end
+test fowler/basic.toml/basic41
+regex (.a|.b).*|.*(.a|.b)
+haystack xa
+option anchored true
+option match-limit 1
+match 0..2 0..2 -
+end
+test fowler/basic.toml/basic42
+regex a?(ab|ba)ab
+haystack abab
+option anchored true
+option match-limit 1
+match 0..4 0..2
+end
+test fowler/basic.toml/basic43
+regex a?(ac{0}b|ba)ab
+haystack abab
+option anchored true
+option match-limit 1
+match 0..4 0..2
+end
+test fowler/basic.toml/basic44
+regex ab|abab
+haystack abbabab
+option anchored true
+option match-limit 1
+match 0..2
+end
+test fowler/basic.toml/basic45
+regex aba|bab|bba
+haystack baaabbbaba
+option match-limit 1
+match 5..8
+end
+test fowler/basic.toml/basic46
+regex aba|bab
+haystack baaabbbaba
+option match-limit 1
+match 6..9
+end
+test fowler/basic.toml/basic47
+regex (aa|aaa)*|(a|aaaaa)
+haystack aa
+option anchored true
+option match-limit 1
+match 0..2 0..2 -
+end
+test fowler/basic.toml/basic48
+regex (a.|.a.)*|(a|.a...)
+haystack aa
+option anchored true
+option match-limit 1
+match 0..2 0..2 -
+end
+test fowler/basic.toml/basic49
+regex ab|a
+haystack xabc
+option match-limit 1
+match 1..3
+end
+test fowler/basic.toml/basic50
+regex ab|a
+haystack xxabc
+option match-limit 1
+match 2..4
+end
+test fowler/basic.toml/basic51
+regex (Ab|cD)*
+haystack aBcD
+option anchored true
+option case-insensitive true
+option match-limit 1
+match 0..4 2..4
+end
+test fowler/basic.toml/basic52
+regex [^-]
+haystack --a
+option match-limit 1
+match 2..3
+end
+test fowler/basic.toml/basic53
+regex [a-]*
+haystack --a
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic54
+regex [a-m-]*
+haystack --amoma--
+option anchored true
+option match-limit 1
+match 0..4
+end
+test fowler/basic.toml/basic55
+regex :::1:::0:|:::1:1:0:
+haystack :::0:::1:::1:::0:
+option match-limit 1
+match 8..17
+end
+test fowler/basic.toml/basic56
+regex :::1:::0:|:::1:1:1:
+haystack :::0:::1:::1:::0:
+option match-limit 1
+match 8..17
+end
+test fowler/basic.toml/basic57
+regex [[:upper:]]
+haystack A
+option anchored true
+option match-limit 1
+match 0..1
+end
+test fowler/basic.toml/basic58
+regex [[:lower:]]+
+haystack `az{
+option match-limit 1
+match 1..3
+end
+test fowler/basic.toml/basic59
+regex [[:upper:]]+
+haystack @AZ[
+option match-limit 1
+match 1..3
+end
+test fowler/basic.toml/basic65
+regex \x5Cn
+haystack \x0A
+option anchored true
+option match-limit 1
+match 0..1
+end
+test fowler/basic.toml/basic66
+regex \x5Cn
+haystack \x0A
+option anchored true
+option match-limit 1
+match 0..1
+end
+test fowler/basic.toml/basic67
+regex [^a]
+haystack \x0A
+option anchored true
+option match-limit 1
+match 0..1
+end
+test fowler/basic.toml/basic68
+regex \x5Cna
+haystack \x0Aa
+option anchored true
+option match-limit 1
+match 0..2
+end
+test fowler/basic.toml/basic69
+regex (a)(b)(c)
+haystack abc
+option anchored true
+option match-limit 1
+match 0..3 0..1 1..2 2..3
+end
+test fowler/basic.toml/basic70
+regex xxx
+haystack xxx
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic72
+regex (?:^|[ (,;])(?:(?:(?:[Ff]eb[^ ]* *|0*2/|\x5C* */?)0*[6-7]))(?:[^0-9]|$)
+haystack feb 6,
+option anchored true
+option match-limit 1
+match 0..6
+end
+test fowler/basic.toml/basic74
+regex (?:^|[ (,;])(?:(?:(?:[Ff]eb[^ ]* *|0*2/|\x5C* */?)0*[6-7]))(?:[^0-9]|$)
+haystack 2/7
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic76
+regex (?:^|[ (,;])(?:(?:(?:[Ff]eb[^ ]* *|0*2/|\x5C* */?)0*[6-7]))(?:[^0-9]|$)
+haystack feb 1,Feb 6
+option match-limit 1
+match 5..11
+end
+test fowler/basic.toml/basic78
+regex (((?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:x))))))))))))))))))))))))))))))
+haystack x
+option anchored true
+option match-limit 1
+match 0..1 0..1 0..1
+end
+test fowler/basic.toml/basic80
+regex (((?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:(?:x))))))))))))))))))))))))))))))*
+haystack xx
+option anchored true
+option match-limit 1
+match 0..2 1..2 1..2
+end
+test fowler/basic.toml/basic81
+regex a?(ab|ba)*
+haystack ababababababababababababababababababababababababababababababababababababababababa
+option anchored true
+option match-limit 1
+match 0..81 79..81
+end
+test fowler/basic.toml/basic82
+regex abaa|abbaa|abbbaa|abbbbaa
+haystack ababbabbbabbbabbbbabbbbaa
+option match-limit 1
+match 18..25
+end
+test fowler/basic.toml/basic83
+regex abaa|abbaa|abbbaa|abbbbaa
+haystack ababbabbbabbbabbbbabaa
+option match-limit 1
+match 18..22
+end
+test fowler/basic.toml/basic84
+regex aaac|aabc|abac|abbc|baac|babc|bbac|bbbc
+haystack baaabbbabac
+option match-limit 1
+match 7..11
+end
+test fowler/basic.toml/basic86
+regex .*
+haystack \x01\x7F
+option anchored true
+option match-limit 1
+match 0..2
+end
+test fowler/basic.toml/basic87
+regex aaaa|bbbb|cccc|ddddd|eeeeee|fffffff|gggg|hhhh|iiiii|jjjjj|kkkkk|llll
+haystack XaaaXbbbXcccXdddXeeeXfffXgggXhhhXiiiXjjjXkkkXlllXcbaXaaaa
+option match-limit 1
+match 53..57
+end
+test fowler/basic.toml/basic89
+regex a*a*a*a*a*b
+haystack aaaaaaaaab
+option anchored true
+option match-limit 1
+match 0..10
+end
+test fowler/basic.toml/basic90
+regex ^
+haystack 
+option anchored true
+option match-limit 1
+match 0..0
+end
+test fowler/basic.toml/basic91
+regex $
+haystack 
+option anchored true
+option match-limit 1
+match 0..0
+end
+test fowler/basic.toml/basic92
+regex ^$
+haystack 
+option anchored true
+option match-limit 1
+match 0..0
+end
+test fowler/basic.toml/basic93
+regex ^a$
+haystack a
+option anchored true
+option match-limit 1
+match 0..1
+end
+test fowler/basic.toml/basic94
+regex abc
+haystack abc
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic95
+regex abc
+haystack xabcy
+option match-limit 1
+match 1..4
+end
+test fowler/basic.toml/basic96
+regex abc
+haystack ababc
+option match-limit 1
+match 2..5
+end
+test fowler/basic.toml/basic97
+regex ab*c
+haystack abc
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic98
+regex ab*bc
+haystack abc
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic99
+regex ab*bc
+haystack abbc
+option anchored true
+option match-limit 1
+match 0..4
+end
+test fowler/basic.toml/basic100
+regex ab*bc
+haystack abbbbc
+option anchored true
+option match-limit 1
+match 0..6
+end
+test fowler/basic.toml/basic101
+regex ab+bc
+haystack abbc
+option anchored true
+option match-limit 1
+match 0..4
+end
+test fowler/basic.toml/basic102
+regex ab+bc
+haystack abbbbc
+option anchored true
+option match-limit 1
+match 0..6
+end
+test fowler/basic.toml/basic103
+regex ab?bc
+haystack abbc
+option anchored true
+option match-limit 1
+match 0..4
+end
+test fowler/basic.toml/basic104
+regex ab?bc
+haystack abc
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic105
+regex ab?c
+haystack abc
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic106
+regex ^abc$
+haystack abc
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic107
+regex ^abc
+haystack abcc
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic108
+regex abc$
+haystack aabc
+option match-limit 1
+match 1..4
+end
+test fowler/basic.toml/basic109
+regex ^
+haystack abc
+option anchored true
+option match-limit 1
+match 0..0
+end
+test fowler/basic.toml/basic110
+regex $
+haystack abc
+option match-limit 1
+match 3..3
+end
+test fowler/basic.toml/basic111
+regex a.c
+haystack abc
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic112
+regex a.c
+haystack axc
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic113
+regex a.*c
+haystack axyzc
+option anchored true
+option match-limit 1
+match 0..5
+end
+test fowler/basic.toml/basic114
+regex a[bc]d
+haystack abd
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic115
+regex a[b-d]e
+haystack ace
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic116
+regex a[b-d]
+haystack aac
+option match-limit 1
+match 1..3
+end
+test fowler/basic.toml/basic117
+regex a[-b]
+haystack a-
+option anchored true
+option match-limit 1
+match 0..2
+end
+test fowler/basic.toml/basic118
+regex a[b-]
+haystack a-
+option anchored true
+option match-limit 1
+match 0..2
+end
+test fowler/basic.toml/basic119
+regex a]
+haystack a]
+option anchored true
+option match-limit 1
+match 0..2
+end
+test fowler/basic.toml/basic120
+regex a[]]b
+haystack a]b
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic121
+regex a[^bc]d
+haystack aed
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic122
+regex a[^-b]c
+haystack adc
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic123
+regex a[^]b]c
+haystack adc
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic124
+regex ab|cd
+haystack abc
+option anchored true
+option match-limit 1
+match 0..2
+end
+test fowler/basic.toml/basic125
+regex ab|cd
+haystack abcd
+option anchored true
+option match-limit 1
+match 0..2
+end
+test fowler/basic.toml/basic126
+regex a\x5C(b
+haystack a(b
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic127
+regex a\x5C(*b
+haystack ab
+option anchored true
+option match-limit 1
+match 0..2
+end
+test fowler/basic.toml/basic128
+regex a\x5C(*b
+haystack a((b
+option anchored true
+option match-limit 1
+match 0..4
+end
+test fowler/basic.toml/basic129
+regex ((a))
+haystack abc
+option anchored true
+option match-limit 1
+match 0..1 0..1 0..1
+end
+test fowler/basic.toml/basic130
+regex (a)b(c)
+haystack abc
+option anchored true
+option match-limit 1
+match 0..3 0..1 2..3
+end
+test fowler/basic.toml/basic131
+regex a+b+c
+haystack aabbabc
+option match-limit 1
+match 4..7
+end
+test fowler/basic.toml/basic132
+regex a*
+haystack aaa
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic133
+regex (a*)*
+haystack -
+option anchored true
+option match-limit 1
+match 0..0 0..0
+end
+test fowler/basic.toml/basic134
+regex (a*)+
+haystack -
+option anchored true
+option match-limit 1
+match 0..0 0..0
+end
+test fowler/basic.toml/basic135
+regex (a*|b)*
+haystack -
+option anchored true
+option match-limit 1
+match 0..0 0..0
+end
+test fowler/basic.toml/basic136
+regex (a+|b)*
+haystack ab
+option anchored true
+option match-limit 1
+match 0..2 1..2
+end
+test fowler/basic.toml/basic137
+regex (a+|b)+
+haystack ab
+option anchored true
+option match-limit 1
+match 0..2 1..2
+end
+test fowler/basic.toml/basic138
+regex (a+|b)?
+haystack ab
+option anchored true
+option match-limit 1
+match 0..1 0..1
+end
+test fowler/basic.toml/basic139
+regex [^ab]*
+haystack cde
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic140
+regex (^)*
+haystack -
+option anchored true
+option match-limit 1
+match 0..0 0..0
+end
+test fowler/basic.toml/basic141
+regex a*
+haystack 
+option anchored true
+option match-limit 1
+match 0..0
+end
+test fowler/basic.toml/basic142
+regex ([abc])*d
+haystack abbbcd
+option anchored true
+option match-limit 1
+match 0..6 4..5
+end
+test fowler/basic.toml/basic143
+regex ([abc])*bcd
+haystack abcd
+option anchored true
+option match-limit 1
+match 0..4 0..1
+end
+test fowler/basic.toml/basic144
+regex a|b|c|d|e
+haystack e
+option anchored true
+option match-limit 1
+match 0..1
+end
+test fowler/basic.toml/basic145
+regex (a|b|c|d|e)f
+haystack ef
+option anchored true
+option match-limit 1
+match 0..2 0..1
+end
+test fowler/basic.toml/basic146
+regex ((a*|b))*
+haystack -
+option anchored true
+option match-limit 1
+match 0..0 0..0 0..0
+end
+test fowler/basic.toml/basic147
+regex abcd*efg
+haystack abcdefg
+option anchored true
+option match-limit 1
+match 0..7
+end
+test fowler/basic.toml/basic148
+regex ab*
+haystack xabyabbbz
+option match-limit 1
+match 1..3
+end
+test fowler/basic.toml/basic149
+regex ab*
+haystack xayabbbz
+option match-limit 1
+match 1..2
+end
+test fowler/basic.toml/basic150
+regex (ab|cd)e
+haystack abcde
+option match-limit 1
+match 2..5 2..4
+end
+test fowler/basic.toml/basic151
+regex [abhgefdc]ij
+haystack hij
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic152
+regex (a|b)c*d
+haystack abcd
+option match-limit 1
+match 1..4 1..2
+end
+test fowler/basic.toml/basic153
+regex (ab|ab*)bc
+haystack abc
+option anchored true
+option match-limit 1
+match 0..3 0..1
+end
+test fowler/basic.toml/basic154
+regex a([bc]*)c*
+haystack abc
+option anchored true
+option match-limit 1
+match 0..3 1..3
+end
+test fowler/basic.toml/basic155
+regex a([bc]*)(c*d)
+haystack abcd
+option anchored true
+option match-limit 1
+match 0..4 1..3 3..4
+end
+test fowler/basic.toml/basic156
+regex a([bc]+)(c*d)
+haystack abcd
+option anchored true
+option match-limit 1
+match 0..4 1..3 3..4
+end
+test fowler/basic.toml/basic157
+regex a([bc]*)(c+d)
+haystack abcd
+option anchored true
+option match-limit 1
+match 0..4 1..2 2..4
+end
+test fowler/basic.toml/basic158
+regex a[bcd]*dcdcde
+haystack adcdcde
+option anchored true
+option match-limit 1
+match 0..7
+end
+test fowler/basic.toml/basic159
+regex (ab|a)b*c
+haystack abc
+option anchored true
+option match-limit 1
+match 0..3 0..2
+end
+test fowler/basic.toml/basic160
+regex ((a)(b)c)(d)
+haystack abcd
+option anchored true
+option match-limit 1
+match 0..4 0..3 0..1 1..2 3..4
+end
+test fowler/basic.toml/basic161
+regex [A-Za-z_][A-Za-z0-9_]*
+haystack alpha
+option anchored true
+option match-limit 1
+match 0..5
+end
+test fowler/basic.toml/basic162
+regex ^a(bc+|b[eh])g|.h$
+haystack abh
+option match-limit 1
+match 1..3 -
+end
+test fowler/basic.toml/basic163
+regex (bc+d$|ef*g.|h?i(j|k))
+haystack effgz
+option anchored true
+option match-limit 1
+match 0..5 0..5 -
+end
+test fowler/basic.toml/basic164
+regex (bc+d$|ef*g.|h?i(j|k))
+haystack ij
+option anchored true
+option match-limit 1
+match 0..2 0..2 1..2
+end
+test fowler/basic.toml/basic165
+regex (bc+d$|ef*g.|h?i(j|k))
+haystack reffgz
+option match-limit 1
+match 1..6 1..6 -
+end
+test fowler/basic.toml/basic166
+regex (((((((((a)))))))))
+haystack a
+option anchored true
+option match-limit 1
+match 0..1 0..1 0..1 0..1 0..1 0..1 0..1 0..1 0..1 0..1
+end
+test fowler/basic.toml/basic167
+regex multiple words
+haystack multiple words yeah
+option anchored true
+option match-limit 1
+match 0..14
+end
+test fowler/basic.toml/basic168
+regex (.*)c(.*)
+haystack abcde
+option anchored true
+option match-limit 1
+match 0..5 0..2 3..5
+end
+test fowler/basic.toml/basic169
+regex abcd
+haystack abcd
+option anchored true
+option match-limit 1
+match 0..4
+end
+test fowler/basic.toml/basic170
+regex a(bc)d
+haystack abcd
+option anchored true
+option match-limit 1
+match 0..4 1..3
+end
+test fowler/basic.toml/basic171
+regex a[\x5Cx01-\x5Cx03]?c
+haystack a\x02c
+option anchored true
+option match-limit 1
+match 0..3
+end
+test fowler/basic.toml/basic172
+regex M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]
+haystack Muammar Qaddafi
+option anchored true
+option match-limit 1
+match 0..15 - 10..12
+end
+test fowler/basic.toml/basic173
+regex M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]
+haystack Mo'ammar Gadhafi
+option anchored true
+option match-limit 1
+match 0..16 - 11..13
+end
+test fowler/basic.toml/basic174
+regex M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]
+haystack Muammar Kaddafi
+option anchored true
+option match-limit 1
+match 0..15 - 10..12
+end
+test fowler/basic.toml/basic175
+regex M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]
+haystack Muammar Qadhafi
+option anchored true
+option match-limit 1
+match 0..15 - 10..12
+end
+test fowler/basic.toml/basic176
+regex M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]
+haystack Muammar Gadafi
+option anchored true
+option match-limit 1
+match 0..14 - 10..11
+end
+test fowler/basic.toml/basic177
+regex M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]
+haystack Mu'ammar Qadafi
+option anchored true
+option match-limit 1
+match 0..15 - 11..12
+end
+test fowler/basic.toml/basic178
+regex M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]
+haystack Moamar Gaddafi
+option anchored true
+option match-limit 1
+match 0..14 - 9..11
+end
+test fowler/basic.toml/basic179
+regex M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]
+haystack Mu'ammar Qadhdhafi
+option anchored true
+option match-limit 1
+match 0..18 - 13..15
+end
+test fowler/basic.toml/basic180
+regex M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]
+haystack Muammar Khaddafi
+option anchored true
+option match-limit 1
+match 0..16 - 11..13
+end
+test fowler/basic.toml/basic181
+regex M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]
+haystack Muammar Ghaddafy
+option anchored true
+option match-limit 1
+match 0..16 - 11..13
+end
+test fowler/basic.toml/basic182
+regex M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]
+haystack Muammar Ghadafi
+option anchored true
+option match-limit 1
+match 0..15 - 11..12
+end
+test fowler/basic.toml/basic183
+regex M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]
+haystack Muammar Ghaddafi
+option anchored true
+option match-limit 1
+match 0..16 - 11..13
+end
+test fowler/basic.toml/basic184
+regex M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]
+haystack Muamar Kaddafi
+option anchored true
+option match-limit 1
+match 0..14 - 9..11
+end
+test fowler/basic.toml/basic185
+regex M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]
+haystack Muammar Quathafi
+option anchored true
+option match-limit 1
+match 0..16 - 11..13
+end
+test fowler/basic.toml/basic186
+regex M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]
+haystack Muammar Gheddafi
+option anchored true
+option match-limit 1
+match 0..16 - 11..13
+end
+test fowler/basic.toml/basic187
+regex M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]
+haystack Moammar Khadafy
+option anchored true
+option match-limit 1
+match 0..15 - 11..12
+end
+test fowler/basic.toml/basic188
+regex M[ou]'?am+[ae]r .*([AEae]l[- ])?[GKQ]h?[aeu]+([dtz][dhz]?)+af[iy]
+haystack Moammar Qudhafi
+option anchored true
+option match-limit 1
+match 0..15 - 10..12
+end
+test fowler/basic.toml/basic189
+regex a+(b|c)*d+
+haystack aabcdd
+option anchored true
+option match-limit 1
+match 0..6 3..4
+end
+test fowler/basic.toml/basic190
+regex ^.+$
+haystack vivi
+option anchored true
+option match-limit 1
+match 0..4
+end
+test fowler/basic.toml/basic191
+regex ^(.+)$
+haystack vivi
+option anchored true
+option match-limit 1
+match 0..4 0..4
+end
+test fowler/basic.toml/basic192
+regex ^([^!.]+).att.com!(.+)$
+haystack gryphon.att.com!eby
+option anchored true
+option match-limit 1
+match 0..19 0..7 16..19
+end
+test fowler/basic.toml/basic193
+regex ^([^!]+!)?([^!]+)$
+haystack bas
+option anchored true
+option match-limit 1
+match 0..3 - 0..3
+end
+test fowler/basic.toml/basic194
+regex ^([^!]+!)?([^!]+)$
+haystack bar!bas
+option anchored true
+option match-limit 1
+match 0..7 0..4 4..7
+end
+test fowler/basic.toml/basic195
+regex ^([^!]+!)?([^!]+)$
+haystack foo!bas
+option anchored true
+option match-limit 1
+match 0..7 0..4 4..7
+end
+test fowler/basic.toml/basic196
+regex ^.+!([^!]+!)([^!]+)$
+haystack foo!bar!bas
+option anchored true
+option match-limit 1
+match 0..11 4..8 8..11
+end
+test fowler/basic.toml/basic197
+regex ((foo)|(bar))!bas
+haystack bar!bas
+option anchored true
+option match-limit 1
+match 0..7 0..3 - 0..3
+end
+test fowler/basic.toml/basic198
+regex ((foo)|(bar))!bas
+haystack foo!bar!bas
+option match-limit 1
+match 4..11 4..7 - 4..7
+end
+test fowler/basic.toml/basic199
+regex ((foo)|(bar))!bas
+haystack foo!bas
+option anchored true
+option match-limit 1
+match 0..7 0..3 0..3 -
+end
+test fowler/basic.toml/basic200
+regex ((foo)|bar)!bas
+haystack bar!bas
+option anchored true
+option match-limit 1
+match 0..7 0..3 -
+end
+test fowler/basic.toml/basic201
+regex ((foo)|bar)!bas
+haystack foo!bar!bas
+option match-limit 1
+match 4..11 4..7 -
+end
+test fowler/basic.toml/basic202
+regex ((foo)|bar)!bas
+haystack foo!bas
+option anchored true
+option match-limit 1
+match 0..7 0..3 0..3
+end
+test fowler/basic.toml/basic203
+regex (foo|(bar))!bas
+haystack bar!bas
+option anchored true
+option match-limit 1
+match 0..7 0..3 0..3
+end
+test fowler/basic.toml/basic204
+regex (foo|(bar))!bas
+haystack foo!bar!bas
+option match-limit 1
+match 4..11 4..7 4..7
+end
+test fowler/basic.toml/basic205
+regex (foo|(bar))!bas
+haystack foo!bas
+option anchored true
+option match-limit 1
+match 0..7 0..3 -
+end
+test fowler/basic.toml/basic206
+regex (foo|bar)!bas
+haystack bar!bas
+option anchored true
+option match-limit 1
+match 0..7 0..3
+end
+test fowler/basic.toml/basic207
+regex (foo|bar)!bas
+haystack foo!bar!bas
+option match-limit 1
+match 4..11 4..7
+end
+test fowler/basic.toml/basic208
+regex (foo|bar)!bas
+haystack foo!bas
+option anchored true
+option match-limit 1
+match 0..7 0..3
+end
+test fowler/basic.toml/basic209
+regex ^(([^!]+!)?([^!]+)|.+!([^!]+!)([^!]+))$
+haystack foo!bar!bas
+option anchored true
+option match-limit 1
+match 0..11 0..11 - - 4..8 8..11
+end
+test fowler/basic.toml/basic210
+regex ^([^!]+!)?([^!]+)$|^.+!([^!]+!)([^!]+)$
+haystack bas
+option anchored true
+option match-limit 1
+match 0..3 - 0..3 - -
+end
+test fowler/basic.toml/basic211
+regex ^([^!]+!)?([^!]+)$|^.+!([^!]+!)([^!]+)$
+haystack bar!bas
+option anchored true
+option match-limit 1
+match 0..7 0..4 4..7 - -
+end
+test fowler/basic.toml/basic212
+regex ^([^!]+!)?([^!]+)$|^.+!([^!]+!)([^!]+)$
+haystack foo!bar!bas
+option anchored true
+option match-limit 1
+match 0..11 - - 4..8 8..11
+end
+test fowler/basic.toml/basic213
+regex ^([^!]+!)?([^!]+)$|^.+!([^!]+!)([^!]+)$
+haystack foo!bas
+option anchored true
+option match-limit 1
+match 0..7 0..4 4..7 - -
+end
+test fowler/basic.toml/basic214
+regex ^(([^!]+!)?([^!]+)|.+!([^!]+!)([^!]+))$
+haystack bas
+option anchored true
+option match-limit 1
+match 0..3 0..3 - 0..3 - -
+end
+test fowler/basic.toml/basic215
+regex ^(([^!]+!)?([^!]+)|.+!([^!]+!)([^!]+))$
+haystack bar!bas
+option anchored true
+option match-limit 1
+match 0..7 0..7 0..4 4..7 - -
+end
+test fowler/basic.toml/basic216
+regex ^(([^!]+!)?([^!]+)|.+!([^!]+!)([^!]+))$
+haystack foo!bar!bas
+option anchored true
+option match-limit 1
+match 0..11 0..11 - - 4..8 8..11
+end
+test fowler/basic.toml/basic217
+regex ^(([^!]+!)?([^!]+)|.+!([^!]+!)([^!]+))$
+haystack foo!bas
+option anchored true
+option match-limit 1
+match 0..7 0..7 0..4 4..7 - -
+end
+test fowler/basic.toml/basic218
+regex .*(/XXX).*
+haystack /XXX
+option anchored true
+option match-limit 1
+match 0..4 0..4
+end
+test fowler/basic.toml/basic219
+regex .*(\x5C\x5CXXX).*
+haystack \x5CXXX
+option anchored true
+option match-limit 1
+match 0..4 0..4
+end
+test fowler/basic.toml/basic220
+regex \x5C\x5CXXX
+haystack \x5CXXX
+option anchored true
+option match-limit 1
+match 0..4
+end
+test fowler/basic.toml/basic221
+regex .*(/000).*
+haystack /000
+option anchored true
+option match-limit 1
+match 0..4 0..4
+end
+test fowler/basic.toml/basic222
+regex .*(\x5C\x5C000).*
+haystack \x5C000
+option anchored true
+option match-limit 1
+match 0..4 0..4
+end
+test fowler/basic.toml/basic223
+regex \x5C\x5C000
+haystack \x5C000
+option anchored true
+option match-limit 1
+match 0..4
+end
+test fowler/nullsubexpr.toml/nullsubexpr3
+regex (a*)*
+haystack a
+option anchored true
+option match-limit 1
+match 0..1 0..1
+end
+test fowler/nullsubexpr.toml/nullsubexpr4
+regex (a*)*
+haystack x
+option anchored true
+option match-limit 1
+match 0..0 0..0
+end
+test fowler/nullsubexpr.toml/nullsubexpr5
+regex (a*)*
+haystack aaaaaa
+option anchored true
+option match-limit 1
+match 0..6 0..6
+end
+test fowler/nullsubexpr.toml/nullsubexpr6
+regex (a*)*
+haystack aaaaaax
+option anchored true
+option match-limit 1
+match 0..6 0..6
+end
+test fowler/nullsubexpr.toml/nullsubexpr7
+regex (a*)+
+haystack a
+option anchored true
+option match-limit 1
+match 0..1 0..1
+end
+test fowler/nullsubexpr.toml/nullsubexpr8
+regex (a*)+
+haystack x
+option anchored true
+option match-limit 1
+match 0..0 0..0
+end
+test fowler/nullsubexpr.toml/nullsubexpr9
+regex (a*)+
+haystack aaaaaa
+option anchored true
+option match-limit 1
+match 0..6 0..6
+end
+test fowler/nullsubexpr.toml/nullsubexpr10
+regex (a*)+
+haystack aaaaaax
+option anchored true
+option match-limit 1
+match 0..6 0..6
+end
+test fowler/nullsubexpr.toml/nullsubexpr11
+regex (a+)*
+haystack a
+option anchored true
+option match-limit 1
+match 0..1 0..1
+end
+test fowler/nullsubexpr.toml/nullsubexpr12
+regex (a+)*
+haystack x
+option anchored true
+option match-limit 1
+match 0..0 -
+end
+test fowler/nullsubexpr.toml/nullsubexpr13
+regex (a+)*
+haystack aaaaaa
+option anchored true
+option match-limit 1
+match 0..6 0..6
+end
+test fowler/nullsubexpr.toml/nullsubexpr14
+regex (a+)*
+haystack aaaaaax
+option anchored true
+option match-limit 1
+match 0..6 0..6
+end
+test fowler/nullsubexpr.toml/nullsubexpr15
+regex (a+)+
+haystack a
+option anchored true
+option match-limit 1
+match 0..1 0..1
+end
+test fowler/nullsubexpr.toml/nullsubexpr16
+regex (a+)+
+haystack x
+option match-limit 1
+end
+test fowler/nullsubexpr.toml/nullsubexpr17
+regex (a+)+
+haystack aaaaaa
+option anchored true
+option match-limit 1
+match 0..6 0..6
+end
+test fowler/nullsubexpr.toml/nullsubexpr18
+regex (a+)+
+haystack aaaaaax
+option anchored true
+option match-limit 1
+match 0..6 0..6
+end
+test fowler/nullsubexpr.toml/nullsubexpr20
+regex ([a]*)*
+haystack a
+option anchored true
+option match-limit 1
+match 0..1 0..1
+end
+test fowler/nullsubexpr.toml/nullsubexpr21
+regex ([a]*)*
+haystack x
+option anchored true
+option match-limit 1
+match 0..0 0..0
+end
+test fowler/nullsubexpr.toml/nullsubexpr22
+regex ([a]*)*
+haystack aaaaaa
+option anchored true
+option match-limit 1
+match 0..6 0..6
+end
+test fowler/nullsubexpr.toml/nullsubexpr23
+regex ([a]*)*
+haystack aaaaaax
+option anchored true
+option match-limit 1
+match 0..6 0..6
+end
+test fowler/nullsubexpr.toml/nullsubexpr24
+regex ([a]*)+
+haystack a
+option anchored true
+option match-limit 1
+match 0..1 0..1
+end
+test fowler/nullsubexpr.toml/nullsubexpr25
+regex ([a]*)+
+haystack x
+option anchored true
+option match-limit 1
+match 0..0 0..0
+end
+test fowler/nullsubexpr.toml/nullsubexpr26
+regex ([a]*)+
+haystack aaaaaa
+option anchored true
+option match-limit 1
+match 0..6 0..6
+end
+test fowler/nullsubexpr.toml/nullsubexpr27
+regex ([a]*)+
+haystack aaaaaax
+option anchored true
+option match-limit 1
+match 0..6 0..6
+end
+test fowler/nullsubexpr.toml/nullsubexpr28
+regex ([^b]*)*
+haystack a
+option anchored true
+option match-limit 1
+match 0..1 0..1
+end
+test fowler/nullsubexpr.toml/nullsubexpr29
+regex ([^b]*)*
+haystack b
+option anchored true
+option match-limit 1
+match 0..0 0..0
+end
+test fowler/nullsubexpr.toml/nullsubexpr30
+regex ([^b]*)*
+haystack aaaaaa
+option anchored true
+option match-limit 1
+match 0..6 0..6
+end
+test fowler/nullsubexpr.toml/nullsubexpr31
+regex ([^b]*)*
+haystack aaaaaab
+option anchored true
+option match-limit 1
+match 0..6 0..6
+end
+test fowler/nullsubexpr.toml/nullsubexpr32
+regex ([ab]*)*
+haystack a
+option anchored true
+option match-limit 1
+match 0..1 0..1
+end
+test fowler/nullsubexpr.toml/nullsubexpr33
+regex ([ab]*)*
+haystack aaaaaa
+option anchored true
+option match-limit 1
+match 0..6 0..6
+end
+test fowler/nullsubexpr.toml/nullsubexpr34
+regex ([ab]*)*
+haystack ababab
+option anchored true
+option match-limit 1
+match 0..6 0..6
+end
+test fowler/nullsubexpr.toml/nullsubexpr35
+regex ([ab]*)*
+haystack bababa
+option anchored true
+option match-limit 1
+match 0..6 0..6
+end
+test fowler/nullsubexpr.toml/nullsubexpr36
+regex ([ab]*)*
+haystack b
+option anchored true
+option match-limit 1
+match 0..1 0..1
+end
+test fowler/nullsubexpr.toml/nullsubexpr37
+regex ([ab]*)*
+haystack bbbbbb
+option anchored true
+option match-limit 1
+match 0..6 0..6
+end
+test fowler/nullsubexpr.toml/nullsubexpr38
+regex ([ab]*)*
+haystack aaaabcde
+option anchored true
+option match-limit 1
+match 0..5 0..5
+end
+test fowler/nullsubexpr.toml/nullsubexpr39
+regex ([^a]*)*
+haystack b
+option anchored true
+option match-limit 1
+match 0..1 0..1
+end
+test fowler/nullsubexpr.toml/nullsubexpr40
+regex ([^a]*)*
+haystack bbbbbb
+option anchored true
+option match-limit 1
+match 0..6 0..6
+end
+test fowler/nullsubexpr.toml/nullsubexpr41
+regex ([^a]*)*
+haystack aaaaaa
+option anchored true
+option match-limit 1
+match 0..0 0..0
+end
+test fowler/nullsubexpr.toml/nullsubexpr42
+regex ([^ab]*)*
+haystack ccccxx
+option anchored true
+option match-limit 1
+match 0..6 0..6
+end
+test fowler/nullsubexpr.toml/nullsubexpr43
+regex ([^ab]*)*
+haystack ababab
+option anchored true
+option match-limit 1
+match 0..0 0..0
+end
+test fowler/nullsubexpr.toml/nullsubexpr46
+regex ((z)+|a)*
+haystack zabcde
+option anchored true
+option match-limit 1
+match 0..2 1..2 0..1
+end
+test fowler/nullsubexpr.toml/nullsubexpr64
+regex (a*)*(x)
+haystack x
+option anchored true
+option match-limit 1
+match 0..1 0..0 0..1
+end
+test fowler/nullsubexpr.toml/nullsubexpr65
+regex (a*)*(x)
+haystack ax
+option anchored true
+option match-limit 1
+match 0..2 0..1 1..2
+end
+test fowler/nullsubexpr.toml/nullsubexpr66
+regex (a*)*(x)
+haystack axa
+option anchored true
+option match-limit 1
+match 0..2 0..1 1..2
+end
+test fowler/nullsubexpr.toml/nullsubexpr68
+regex (a*)+(x)
+haystack x
+option anchored true
+option match-limit 1
+match 0..1 0..0 0..1
+end
+test fowler/nullsubexpr.toml/nullsubexpr69
+regex (a*)+(x)
+haystack ax
+option anchored true
+option match-limit 1
+match 0..2 0..1 1..2
+end
+test fowler/nullsubexpr.toml/nullsubexpr70
+regex (a*)+(x)
+haystack axa
+option anchored true
+option match-limit 1
+match 0..2 0..1 1..2
+end
+test fowler/nullsubexpr.toml/nullsubexpr72
+regex (a*){2}(x)
+haystack x
+option anchored true
+option match-limit 1
+match 0..1 0..0 0..1
+end
+test fowler/nullsubexpr.toml/nullsubexpr73
+regex (a*){2}(x)
+haystack ax
+option anchored true
+option match-limit 1
+match 0..2 1..1 1..2
+end
+test fowler/nullsubexpr.toml/nullsubexpr74
+regex (a*){2}(x)
+haystack axa
+option anchored true
+option match-limit 1
+match 0..2 1..1 1..2
+end
+test fowler/repetition.toml/repetition10
+regex ((..)|(.))
+haystack 
+option match-limit 1
+end
+test fowler/repetition.toml/repetition11
+regex ((..)|(.))((..)|(.))
+haystack 
+option match-limit 1
+end
+test fowler/repetition.toml/repetition12
+regex ((..)|(.))((..)|(.))((..)|(.))
+haystack 
+option match-limit 1
+end
+test fowler/repetition.toml/repetition14
+regex ((..)|(.)){1}
+haystack 
+option match-limit 1
+end
+test fowler/repetition.toml/repetition15
+regex ((..)|(.)){2}
+haystack 
+option match-limit 1
+end
+test fowler/repetition.toml/repetition16
+regex ((..)|(.)){3}
+haystack 
+option match-limit 1
+end
+test fowler/repetition.toml/repetition18
+regex ((..)|(.))*
+haystack 
+option anchored true
+option match-limit 1
+match 0..0 - - -
+end
+test fowler/repetition.toml/repetition20
+regex ((..)|(.))
+haystack a
+option anchored true
+option match-limit 1
+match 0..1 0..1 - 0..1
+end
+test fowler/repetition.toml/repetition21
+regex ((..)|(.))((..)|(.))
+haystack a
+option match-limit 1
+end
+test fowler/repetition.toml/repetition22
+regex ((..)|(.))((..)|(.))((..)|(.))
+haystack a
+option match-limit 1
+end
+test fowler/repetition.toml/repetition24
+regex ((..)|(.)){1}
+haystack a
+option anchored true
+option match-limit 1
+match 0..1 0..1 - 0..1
+end
+test fowler/repetition.toml/repetition25
+regex ((..)|(.)){2}
+haystack a
+option match-limit 1
+end
+test fowler/repetition.toml/repetition26
+regex ((..)|(.)){3}
+haystack a
+option match-limit 1
+end
+test fowler/repetition.toml/repetition28
+regex ((..)|(.))*
+haystack a
+option anchored true
+option match-limit 1
+match 0..1 0..1 - 0..1
+end
+test fowler/repetition.toml/repetition30
+regex ((..)|(.))
+haystack aa
+option anchored true
+option match-limit 1
+match 0..2 0..2 0..2 -
+end
+test fowler/repetition.toml/repetition31
+regex ((..)|(.))((..)|(.))
+haystack aa
+option anchored true
+option match-limit 1
+match 0..2 0..1 - 0..1 1..2 - 1..2
+end
+test fowler/repetition.toml/repetition32
+regex ((..)|(.))((..)|(.))((..)|(.))
+haystack aa
+option match-limit 1
+end
+test fowler/repetition.toml/repetition34
+regex ((..)|(.)){1}
+haystack aa
+option anchored true
+option match-limit 1
+match 0..2 0..2 0..2 -
+end
+test fowler/repetition.toml/repetition35
+regex ((..)|(.)){2}
+haystack aa
+option anchored true
+option match-limit 1
+match 0..2 1..2 - 1..2
+end
+test fowler/repetition.toml/repetition36
+regex ((..)|(.)){3}
+haystack aa
+option match-limit 1
+end
+test fowler/repetition.toml/repetition38
+regex ((..)|(.))*
+haystack aa
+option anchored true
+option match-limit 1
+match 0..2 0..2 0..2 -
+end
+test fowler/repetition.toml/repetition40
+regex ((..)|(.))
+haystack aaa
+option anchored true
+option match-limit 1
+match 0..2 0..2 0..2 -
+end
+test fowler/repetition.toml/repetition41
+regex ((..)|(.))((..)|(.))
+haystack aaa
+option anchored true
+option match-limit 1
+match 0..3 0..2 0..2 - 2..3 - 2..3
+end
+test fowler/repetition.toml/repetition42
+regex ((..)|(.))((..)|(.))((..)|(.))
+haystack aaa
+option anchored true
+option match-limit 1
+match 0..3 0..1 - 0..1 1..2 - 1..2 2..3 - 2..3
+end
+test fowler/repetition.toml/repetition44
+regex ((..)|(.)){1}
+haystack aaa
+option anchored true
+option match-limit 1
+match 0..2 0..2 0..2 -
+end
+test fowler/repetition.toml/repetition46
+regex ((..)|(.)){2}
+haystack aaa
+option anchored true
+option match-limit 1
+match 0..3 2..3 0..2 2..3
+end
+test fowler/repetition.toml/repetition47
+regex ((..)|(.)){3}
+haystack aaa
+option anchored true
+option match-limit 1
+match 0..3 2..3 - 2..3
+end
+test fowler/repetition.toml/repetition50
+regex ((..)|(.))*
+haystack aaa
+option anchored true
+option match-limit 1
+match 0..3 2..3 0..2 2..3
+end
+test fowler/repetition.toml/repetition52
+regex ((..)|(.))
+haystack aaaa
+option anchored true
+option match-limit 1
+match 0..2 0..2 0..2 -
+end
+test fowler/repetition.toml/repetition53
+regex ((..)|(.))((..)|(.))
+haystack aaaa
+option anchored true
+option match-limit 1
+match 0..4 0..2 0..2 - 2..4 2..4 -
+end
+test fowler/repetition.toml/repetition54
+regex ((..)|(.))((..)|(.))((..)|(.))
+haystack aaaa
+option anchored true
+option match-limit 1
+match 0..4 0..2 0..2 - 2..3 - 2..3 3..4 - 3..4
+end
+test fowler/repetition.toml/repetition56
+regex ((..)|(.)){1}
+haystack aaaa
+option anchored true
+option match-limit 1
+match 0..2 0..2 0..2 -
+end
+test fowler/repetition.toml/repetition57
+regex ((..)|(.)){2}
+haystack aaaa
+option anchored true
+option match-limit 1
+match 0..4 2..4 2..4 -
+end
+test fowler/repetition.toml/repetition59
+regex ((..)|(.)){3}
+haystack aaaa
+option anchored true
+option match-limit 1
+match 0..4 3..4 0..2 3..4
+end
+test fowler/repetition.toml/repetition61
+regex ((..)|(.))*
+haystack aaaa
+option anchored true
+option match-limit 1
+match 0..4 2..4 2..4 -
+end
+test fowler/repetition.toml/repetition63
+regex ((..)|(.))
+haystack aaaaa
+option anchored true
+option match-limit 1
+match 0..2 0..2 0..2 -
+end
+test fowler/repetition.toml/repetition64
+regex ((..)|(.))((..)|(.))
+haystack aaaaa
+option anchored true
+option match-limit 1
+match 0..4 0..2 0..2 - 2..4 2..4 -
+end
+test fowler/repetition.toml/repetition65
+regex ((..)|(.))((..)|(.))((..)|(.))
+haystack aaaaa
+option anchored true
+option match-limit 1
+match 0..5 0..2 0..2 - 2..4 2..4 - 4..5 - 4..5
+end
+test fowler/repetition.toml/repetition67
+regex ((..)|(.)){1}
+haystack aaaaa
+option anchored true
+option match-limit 1
+match 0..2 0..2 0..2 -
+end
+test fowler/repetition.toml/repetition68
+regex ((..)|(.)){2}
+haystack aaaaa
+option anchored true
+option match-limit 1
+match 0..4 2..4 2..4 -
+end
+test fowler/repetition.toml/repetition70
+regex ((..)|(.)){3}
+haystack aaaaa
+option anchored true
+option match-limit 1
+match 0..5 4..5 2..4 4..5
+end
+test fowler/repetition.toml/repetition73
+regex ((..)|(.))*
+haystack aaaaa
+option anchored true
+option match-limit 1
+match 0..5 4..5 2..4 4..5
+end
+test fowler/repetition.toml/repetition75
+regex ((..)|(.))
+haystack aaaaaa
+option anchored true
+option match-limit 1
+match 0..2 0..2 0..2 -
+end
+test fowler/repetition.toml/repetition76
+regex ((..)|(.))((..)|(.))
+haystack aaaaaa
+option anchored true
+option match-limit 1
+match 0..4 0..2 0..2 - 2..4 2..4 -
+end
+test fowler/repetition.toml/repetition77
+regex ((..)|(.))((..)|(.))((..)|(.))
+haystack aaaaaa
+option anchored true
+option match-limit 1
+match 0..6 0..2 0..2 - 2..4 2..4 - 4..6 4..6 -
+end
+test fowler/repetition.toml/repetition79
+regex ((..)|(.)){1}
+haystack aaaaaa
+option anchored true
+option match-limit 1
+match 0..2 0..2 0..2 -
+end
+test fowler/repetition.toml/repetition80
+regex ((..)|(.)){2}
+haystack aaaaaa
+option anchored true
+option match-limit 1
+match 0..4 2..4 2..4 -
+end
+test fowler/repetition.toml/repetition81
+regex ((..)|(.)){3}
+haystack aaaaaa
+option anchored true
+option match-limit 1
+match 0..6 4..6 4..6 -
+end
+test fowler/repetition.toml/repetition83
+regex ((..)|(.))*
+haystack aaaaaa
+option anchored true
+option match-limit 1
+match 0..6 4..6 4..6 -
+end
+test fowler/repetition.toml/repetition-expensive90
+regex X(.?){0,}Y
+haystack X1234567Y
+option anchored true
+option match-limit 1
+match 0..9 7..8
+end
+test fowler/repetition.toml/repetition-expensive91
+regex X(.?){1,}Y
+haystack X1234567Y
+option anchored true
+option match-limit 1
+match 0..9 7..8
+end
+test fowler/repetition.toml/repetition-expensive92
+regex X(.?){2,}Y
+haystack X1234567Y
+option anchored true
+option match-limit 1
+match 0..9 7..8
+end
+test fowler/repetition.toml/repetition-expensive93
+regex X(.?){3,}Y
+haystack X1234567Y
+option anchored true
+option match-limit 1
+match 0..9 7..8
+end
+test fowler/repetition.toml/repetition-expensive94
+regex X(.?){4,}Y
+haystack X1234567Y
+option anchored true
+option match-limit 1
+match 0..9 7..8
+end
+test fowler/repetition.toml/repetition-expensive95
+regex X(.?){5,}Y
+haystack X1234567Y
+option anchored true
+option match-limit 1
+match 0..9 7..8
+end
+test fowler/repetition.toml/repetition-expensive96
+regex X(.?){6,}Y
+haystack X1234567Y
+option anchored true
+option match-limit 1
+match 0..9 7..8
+end
+test fowler/repetition.toml/repetition-expensive97
+regex X(.?){7,}Y
+haystack X1234567Y
+option anchored true
+option match-limit 1
+match 0..9 7..8
+end
+test fowler/repetition.toml/repetition-expensive98
+regex X(.?){8,}Y
+haystack X1234567Y
+option anchored true
+option match-limit 1
+match 0..9 8..8
+end
+test fowler/repetition.toml/repetition-expensive100
+regex X(.?){0,8}Y
+haystack X1234567Y
+option anchored true
+option match-limit 1
+match 0..9 8..8
+end
+test fowler/repetition.toml/repetition-expensive102
+regex X(.?){1,8}Y
+haystack X1234567Y
+option anchored true
+option match-limit 1
+match 0..9 8..8
+end
+test fowler/repetition.toml/repetition-expensive104
+regex X(.?){2,8}Y
+haystack X1234567Y
+option anchored true
+option match-limit 1
+match 0..9 8..8
+end
+test fowler/repetition.toml/repetition-expensive106
+regex X(.?){3,8}Y
+haystack X1234567Y
+option anchored true
+option match-limit 1
+match 0..9 8..8
+end
+test fowler/repetition.toml/repetition-expensive108
+regex X(.?){4,8}Y
+haystack X1234567Y
+option anchored true
+option match-limit 1
+match 0..9 8..8
+end
+test fowler/repetition.toml/repetition-expensive110
+regex X(.?){5,8}Y
+haystack X1234567Y
+option anchored true
+option match-limit 1
+match 0..9 8..8
+end
+test fowler/repetition.toml/repetition-expensive112
+regex X(.?){6,8}Y
+haystack X1234567Y
+option anchored true
+option match-limit 1
+match 0..9 8..8
+end
+test fowler/repetition.toml/repetition-expensive114
+regex X(.?){7,8}Y
+haystack X1234567Y
+option anchored true
+option match-limit 1
+match 0..9 8..8
+end
+test fowler/repetition.toml/repetition-expensive115
+regex X(.?){8,8}Y
+haystack X1234567Y
+option anchored true
+option match-limit 1
+match 0..9 8..8
+end
+test fowler/repetition.toml/repetition-expensive127
+regex (a|ab|c|bcd){0,}(d*)
+haystack ababcd
+option anchored true
+option match-limit 1
+match 0..1 0..1 1..1
+end
+test fowler/repetition.toml/repetition-expensive129
+regex (a|ab|c|bcd){1,}(d*)
+haystack ababcd
+option anchored true
+option match-limit 1
+match 0..1 0..1 1..1
+end
+test fowler/repetition.toml/repetition-expensive130
+regex (a|ab|c|bcd){2,}(d*)
+haystack ababcd
+option anchored true
+option match-limit 1
+match 0..6 3..6 6..6
+end
+test fowler/repetition.toml/repetition-expensive131
+regex (a|ab|c|bcd){3,}(d*)
+haystack ababcd
+option anchored true
+option match-limit 1
+match 0..6 3..6 6..6
+end
+test fowler/repetition.toml/repetition-expensive132
+regex (a|ab|c|bcd){4,}(d*)
+haystack ababcd
+option match-limit 1
+end
+test fowler/repetition.toml/repetition-expensive134
+regex (a|ab|c|bcd){0,10}(d*)
+haystack ababcd
+option anchored true
+option match-limit 1
+match 0..1 0..1 1..1
+end
+test fowler/repetition.toml/repetition-expensive136
+regex (a|ab|c|bcd){1,10}(d*)
+haystack ababcd
+option anchored true
+option match-limit 1
+match 0..1 0..1 1..1
+end
+test fowler/repetition.toml/repetition-expensive137
+regex (a|ab|c|bcd){2,10}(d*)
+haystack ababcd
+option anchored true
+option match-limit 1
+match 0..6 3..6 6..6
+end
+test fowler/repetition.toml/repetition-expensive138
+regex (a|ab|c|bcd){3,10}(d*)
+haystack ababcd
+option anchored true
+option match-limit 1
+match 0..6 3..6 6..6
+end
+test fowler/repetition.toml/repetition-expensive139
+regex (a|ab|c|bcd){4,10}(d*)
+haystack ababcd
+option match-limit 1
+end
+test fowler/repetition.toml/repetition-expensive141
+regex (a|ab|c|bcd)*(d*)
+haystack ababcd
+option anchored true
+option match-limit 1
+match 0..1 0..1 1..1
+end
+test fowler/repetition.toml/repetition-expensive143
+regex (a|ab|c|bcd)+(d*)
+haystack ababcd
+option anchored true
+option match-limit 1
+match 0..1 0..1 1..1
+end
+test fowler/repetition.toml/repetition-expensive149
+regex (ab|a|c|bcd){0,}(d*)
+haystack ababcd
+option anchored true
+option match-limit 1
+match 0..6 4..5 5..6
+end
+test fowler/repetition.toml/repetition-expensive151
+regex (ab|a|c|bcd){1,}(d*)
+haystack ababcd
+option anchored true
+option match-limit 1
+match 0..6 4..5 5..6
+end
+test fowler/repetition.toml/repetition-expensive153
+regex (ab|a|c|bcd){2,}(d*)
+haystack ababcd
+option anchored true
+option match-limit 1
+match 0..6 4..5 5..6
+end
+test fowler/repetition.toml/repetition-expensive155
+regex (ab|a|c|bcd){3,}(d*)
+haystack ababcd
+option anchored true
+option match-limit 1
+match 0..6 4..5 5..6
+end
+test fowler/repetition.toml/repetition-expensive156
+regex (ab|a|c|bcd){4,}(d*)
+haystack ababcd
+option match-limit 1
+end
+test fowler/repetition.toml/repetition-expensive158
+regex (ab|a|c|bcd){0,10}(d*)
+haystack ababcd
+option anchored true
+option match-limit 1
+match 0..6 4..5 5..6
+end
+test fowler/repetition.toml/repetition-expensive160
+regex (ab|a|c|bcd){1,10}(d*)
+haystack ababcd
+option anchored true
+option match-limit 1
+match 0..6 4..5 5..6
+end
+test fowler/repetition.toml/repetition-expensive162
+regex (ab|a|c|bcd){2,10}(d*)
+haystack ababcd
+option anchored true
+option match-limit 1
+match 0..6 4..5 5..6
+end
+test fowler/repetition.toml/repetition-expensive164
+regex (ab|a|c|bcd){3,10}(d*)
+haystack ababcd
+option anchored true
+option match-limit 1
+match 0..6 4..5 5..6
+end
+test fowler/repetition.toml/repetition-expensive165
+regex (ab|a|c|bcd){4,10}(d*)
+haystack ababcd
+option match-limit 1
+end
+test fowler/repetition.toml/repetition-expensive167
+regex (ab|a|c|bcd)*(d*)
+haystack ababcd
+option anchored true
+option match-limit 1
+match 0..6 4..5 5..6
+end
+test fowler/repetition.toml/repetition-expensive169
+regex (ab|a|c|bcd)+(d*)
+haystack ababcd
+option anchored true
+option match-limit 1
+match 0..6 4..5 5..6
+end
+test iter.toml/1
+regex a
+haystack aaa
+match 0..1
+match 1..2
+match 2..3
+end
+test iter.toml/2
+regex a
+haystack aba
+match 0..1
+match 2..3
+end
+test iter.toml/empty1
+regex 
+haystack 
+match 0..0
+end
+test iter.toml/empty2
+regex 
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test iter.toml/empty3
+regex (?:)
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test iter.toml/empty4
+regex (?:)*
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test iter.toml/empty5
+regex (?:)+
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test iter.toml/empty6
+regex (?:)?
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test iter.toml/empty7
+regex (?:)(?:)
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test iter.toml/empty8
+regex (?:)+|z
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test iter.toml/empty9
+regex z|(?:)+
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test iter.toml/empty10
+regex (?:)+|b
+haystack abc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test iter.toml/empty11
+regex b|(?:)+
+haystack abc
+match 0..0
+match 1..2
+match 3..3
+end
+test iter.toml/start1
+regex ^a
+haystack a
+match 0..1
+end
+test iter.toml/start2
+regex ^a
+haystack aa
+match 0..1
+end
+test iter.toml/anchored1
+regex a
+haystack a
+option anchored true
+match 0..1
+end
+test iter.toml/anchored2
+regex a
+haystack aa
+option anchored true
+match 0..1
+match 1..2
+end
+test iter.toml/anchored3
+regex a
+haystack aaba
+option anchored true
+match 0..1
+match 1..2
+end
+test iter.toml/nonempty-followedby-empty
+regex abc|.*?
+haystack abczzz
+match 0..3
+match 4..4
+match 5..5
+match 6..6
+end
+test iter.toml/nonempty-followedby-oneempty
+regex abc|.*?
+haystack abcz
+match 0..3
+match 4..4
+end
+test iter.toml/nonempty-followedby-onemixed
+regex abc|.*?
+haystack abczabc
+match 0..3
+match 4..7
+end
+test iter.toml/nonempty-followedby-twomixed
+regex abc|.*?
+haystack abczzabc
+match 0..3
+match 4..4
+match 5..8
+end
+test leftmost-all.toml/alt
+regex foo|foobar
+haystack foobar
+option search-kind leftmost
+option match-kind all
+match 0..6
+end
+test leftmost-all.toml/multi
+regex foo
+regex foobar
+haystack foobar
+option search-kind leftmost
+option match-kind all
+match id=1 0..6
+end
+test leftmost-all.toml/dotall
+regex (?s:.)
+haystack foobar
+option search-kind leftmost
+option match-kind all
+match 5..6
+end
+test line-terminator.toml/nul
+regex (?m)^[a-z]+$
+haystack \x00abc\x00
+option line-terminator \x00
+match 1..4
+end
+test line-terminator.toml/dot-changes-with-line-terminator
+regex .
+haystack \x00\x0A
+option line-terminator \x00
+match 1..2
+end
+test line-terminator.toml/not-line-feed
+regex (?m)^[a-z]+$
+haystack \x0Aabc\x0A
+option line-terminator \x00
+end
+test line-terminator.toml/non-ascii
+regex (?m)^[a-z]+$
+haystack \xFFabc\xFF
+option utf8 false
+option line-terminator \xFF
+match 1..4
+end
+test line-terminator.toml/carriage
+regex (?m)^[a-z]+
+haystack ABC\x0Dabc
+option line-terminator \x0D
+option bounds 4..7
+match 4..7
+end
+test line-terminator.toml/word-byte
+regex (?m)^[a-z]+$
+haystack ZabcZ
+option line-terminator Z
+match 1..4
+end
+test line-terminator.toml/non-word-byte
+regex (?m)^[a-z]+$
+haystack %abc%
+option line-terminator %
+match 1..4
+end
+test line-terminator.toml/word-boundary
+regex (?m)^\x5Cb[a-z]+\x5Cb$
+haystack ZabcZ
+option line-terminator Z
+end
+test line-terminator.toml/word-boundary-at
+regex (?m)^\x5Cb[a-z]+\x5Cb$
+haystack ZabcZ
+option anchored true
+option line-terminator Z
+option bounds 1..4
+end
+test line-terminator.toml/not-word-boundary-at
+regex (?m)^\x5CB[a-z]+\x5CB$
+haystack ZabcZ
+option anchored true
+option line-terminator Z
+option bounds 1..4
+match 1..4
+end
+test misc.toml/ascii-literal
+regex a
+haystack a
+match 0..1
+end
+test misc.toml/ascii-literal-not
+regex a
+haystack z
+end
+test misc.toml/ascii-literal-anchored
+regex a
+haystack a
+option anchored true
+match 0..1
+end
+test misc.toml/ascii-literal-anchored-not
+regex a
+haystack z
+option anchored true
+end
+test misc.toml/anchor-start-end-line
+regex (?m)^bar$
+haystack foo\x0Abar\x0Abaz
+match 4..7
+end
+test misc.toml/prefix-literal-match
+regex ^abc
+haystack abc
+match 0..3
+end
+test misc.toml/prefix-literal-match-ascii
+regex ^abc
+haystack abc
+option unicode false
+option utf8 false
+match 0..3
+end
+test misc.toml/prefix-literal-no-match
+regex ^abc
+haystack zabc
+end
+test misc.toml/one-literal-edge
+regex abc
+haystack xxxxxab
+end
+test misc.toml/terminates
+regex a$
+haystack a
+match 0..1
+end
+test misc.toml/suffix-100
+regex .*abcd
+haystack abcd
+match 0..4
+end
+test misc.toml/suffix-200
+regex .*(?:abcd)+
+haystack abcd
+match 0..4
+end
+test misc.toml/suffix-300
+regex .*(?:abcd)+
+haystack abcdabcd
+match 0..8
+end
+test misc.toml/suffix-400
+regex .*(?:abcd)+
+haystack abcdxabcd
+match 0..9
+end
+test misc.toml/suffix-500
+regex .*x(?:abcd)+
+haystack abcdxabcd
+match 0..9
+end
+test misc.toml/suffix-600
+regex [^abcd]*x(?:abcd)+
+haystack abcdxabcd
+match 4..9
+end
+test multiline.toml/basic1
+regex (?m)^[a-z]+$
+haystack abc\x0Adef\x0Axyz
+match 0..3
+match 4..7
+match 8..11
+end
+test multiline.toml/basic1-crlf
+regex (?Rm)^[a-z]+$
+haystack abc\x0Adef\x0Axyz
+match 0..3
+match 4..7
+match 8..11
+end
+test multiline.toml/basic1-crlf-cr
+regex (?Rm)^[a-z]+$
+haystack abc\x0Ddef\x0Dxyz
+match 0..3
+match 4..7
+match 8..11
+end
+test multiline.toml/basic2
+regex (?m)^$
+haystack abc\x0Adef\x0Axyz
+end
+test multiline.toml/basic2-crlf
+regex (?Rm)^$
+haystack abc\x0Adef\x0Axyz
+end
+test multiline.toml/basic2-crlf-cr
+regex (?Rm)^$
+haystack abc\x0Ddef\x0Dxyz
+end
+test multiline.toml/basic3
+regex (?m)^
+haystack abc\x0Adef\x0Axyz
+match 0..0
+match 4..4
+match 8..8
+end
+test multiline.toml/basic3-crlf
+regex (?Rm)^
+haystack abc\x0Adef\x0Axyz
+match 0..0
+match 4..4
+match 8..8
+end
+test multiline.toml/basic3-crlf-cr
+regex (?Rm)^
+haystack abc\x0Ddef\x0Dxyz
+match 0..0
+match 4..4
+match 8..8
+end
+test multiline.toml/basic4
+regex (?m)$
+haystack abc\x0Adef\x0Axyz
+match 3..3
+match 7..7
+match 11..11
+end
+test multiline.toml/basic4-crlf
+regex (?Rm)$
+haystack abc\x0Adef\x0Axyz
+match 3..3
+match 7..7
+match 11..11
+end
+test multiline.toml/basic4-crlf-cr
+regex (?Rm)$
+haystack abc\x0Ddef\x0Dxyz
+match 3..3
+match 7..7
+match 11..11
+end
+test multiline.toml/basic5
+regex (?m)^[a-z]
+haystack abc\x0Adef\x0Axyz
+match 0..1
+match 4..5
+match 8..9
+end
+test multiline.toml/basic5-crlf
+regex (?Rm)^[a-z]
+haystack abc\x0Adef\x0Axyz
+match 0..1
+match 4..5
+match 8..9
+end
+test multiline.toml/basic5-crlf-cr
+regex (?Rm)^[a-z]
+haystack abc\x0Ddef\x0Dxyz
+match 0..1
+match 4..5
+match 8..9
+end
+test multiline.toml/basic6
+regex (?m)[a-z]^
+haystack abc\x0Adef\x0Axyz
+end
+test multiline.toml/basic6-crlf
+regex (?Rm)[a-z]^
+haystack abc\x0Adef\x0Axyz
+end
+test multiline.toml/basic6-crlf-cr
+regex (?Rm)[a-z]^
+haystack abc\x0Ddef\x0Dxyz
+end
+test multiline.toml/basic7
+regex (?m)[a-z]$
+haystack abc\x0Adef\x0Axyz
+match 2..3
+match 6..7
+match 10..11
+end
+test multiline.toml/basic7-crlf
+regex (?Rm)[a-z]$
+haystack abc\x0Adef\x0Axyz
+match 2..3
+match 6..7
+match 10..11
+end
+test multiline.toml/basic7-crlf-cr
+regex (?Rm)[a-z]$
+haystack abc\x0Ddef\x0Dxyz
+match 2..3
+match 6..7
+match 10..11
+end
+test multiline.toml/basic8
+regex (?m)$[a-z]
+haystack abc\x0Adef\x0Axyz
+end
+test multiline.toml/basic8-crlf
+regex (?Rm)$[a-z]
+haystack abc\x0Adef\x0Axyz
+end
+test multiline.toml/basic8-crlf-cr
+regex (?Rm)$[a-z]
+haystack abc\x0Ddef\x0Dxyz
+end
+test multiline.toml/basic9
+regex (?m)^$
+haystack 
+match 0..0
+end
+test multiline.toml/basic9-crlf
+regex (?Rm)^$
+haystack 
+match 0..0
+end
+test multiline.toml/repeat1
+regex (?m)(?:^$)*
+haystack a\x0Ab\x0Ac
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+match 5..5
+end
+test multiline.toml/repeat1-crlf
+regex (?Rm)(?:^$)*
+haystack a\x0Ab\x0Ac
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+match 5..5
+end
+test multiline.toml/repeat1-crlf-cr
+regex (?Rm)(?:^$)*
+haystack a\x0Db\x0Dc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+match 5..5
+end
+test multiline.toml/repeat1-no-multi
+regex (?:^$)*
+haystack a\x0Ab\x0Ac
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+match 5..5
+end
+test multiline.toml/repeat1-no-multi-crlf
+regex (?R)(?:^$)*
+haystack a\x0Ab\x0Ac
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+match 5..5
+end
+test multiline.toml/repeat1-no-multi-crlf-cr
+regex (?R)(?:^$)*
+haystack a\x0Db\x0Dc
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+match 5..5
+end
+test multiline.toml/repeat2
+regex (?m)(?:^|a)+
+haystack a\x0Aaaa\x0A
+match 0..0
+match 2..2
+match 3..5
+match 6..6
+end
+test multiline.toml/repeat2-crlf
+regex (?Rm)(?:^|a)+
+haystack a\x0Aaaa\x0A
+match 0..0
+match 2..2
+match 3..5
+match 6..6
+end
+test multiline.toml/repeat2-crlf-cr
+regex (?Rm)(?:^|a)+
+haystack a\x0Daaa\x0D
+match 0..0
+match 2..2
+match 3..5
+match 6..6
+end
+test multiline.toml/repeat2-no-multi
+regex (?:^|a)+
+haystack a\x0Aaaa\x0A
+match 0..0
+match 2..5
+end
+test multiline.toml/repeat2-no-multi-crlf
+regex (?R)(?:^|a)+
+haystack a\x0Aaaa\x0A
+match 0..0
+match 2..5
+end
+test multiline.toml/repeat2-no-multi-crlf-cr
+regex (?R)(?:^|a)+
+haystack a\x0Daaa\x0D
+match 0..0
+match 2..5
+end
+test multiline.toml/repeat3
+regex (?m)(?:^|a)*
+haystack a\x0Aaaa\x0A
+match 0..0
+match 1..1
+match 2..2
+match 3..5
+match 6..6
+end
+test multiline.toml/repeat3-crlf
+regex (?Rm)(?:^|a)*
+haystack a\x0Aaaa\x0A
+match 0..0
+match 1..1
+match 2..2
+match 3..5
+match 6..6
+end
+test multiline.toml/repeat3-crlf-cr
+regex (?Rm)(?:^|a)*
+haystack a\x0Daaa\x0D
+match 0..0
+match 1..1
+match 2..2
+match 3..5
+match 6..6
+end
+test multiline.toml/repeat3-no-multi
+regex (?:^|a)*
+haystack a\x0Aaaa\x0A
+match 0..0
+match 1..1
+match 2..5
+match 6..6
+end
+test multiline.toml/repeat3-no-multi-crlf
+regex (?R)(?:^|a)*
+haystack a\x0Aaaa\x0A
+match 0..0
+match 1..1
+match 2..5
+match 6..6
+end
+test multiline.toml/repeat3-no-multi-crlf-cr
+regex (?R)(?:^|a)*
+haystack a\x0Daaa\x0D
+match 0..0
+match 1..1
+match 2..5
+match 6..6
+end
+test multiline.toml/repeat4
+regex (?m)(?:^|a+)
+haystack a\x0Aaaa\x0A
+match 0..0
+match 2..2
+match 3..5
+match 6..6
+end
+test multiline.toml/repeat4-crlf
+regex (?Rm)(?:^|a+)
+haystack a\x0Aaaa\x0A
+match 0..0
+match 2..2
+match 3..5
+match 6..6
+end
+test multiline.toml/repeat4-crlf-cr
+regex (?Rm)(?:^|a+)
+haystack a\x0Daaa\x0D
+match 0..0
+match 2..2
+match 3..5
+match 6..6
+end
+test multiline.toml/repeat4-no-multi
+regex (?:^|a+)
+haystack a\x0Aaaa\x0A
+match 0..0
+match 2..5
+end
+test multiline.toml/repeat4-no-multi-crlf
+regex (?R)(?:^|a+)
+haystack a\x0Aaaa\x0A
+match 0..0
+match 2..5
+end
+test multiline.toml/repeat4-no-multi-crlf-cr
+regex (?R)(?:^|a+)
+haystack a\x0Daaa\x0D
+match 0..0
+match 2..5
+end
+test multiline.toml/repeat5
+regex (?m)(?:^|a*)
+haystack a\x0Aaaa\x0A
+match 0..0
+match 1..1
+match 2..2
+match 3..5
+match 6..6
+end
+test multiline.toml/repeat5-crlf
+regex (?Rm)(?:^|a*)
+haystack a\x0Aaaa\x0A
+match 0..0
+match 1..1
+match 2..2
+match 3..5
+match 6..6
+end
+test multiline.toml/repeat5-crlf-cr
+regex (?Rm)(?:^|a*)
+haystack a\x0Daaa\x0D
+match 0..0
+match 1..1
+match 2..2
+match 3..5
+match 6..6
+end
+test multiline.toml/repeat5-no-multi
+regex (?:^|a*)
+haystack a\x0Aaaa\x0A
+match 0..0
+match 1..1
+match 2..5
+match 6..6
+end
+test multiline.toml/repeat5-no-multi-crlf
+regex (?R)(?:^|a*)
+haystack a\x0Aaaa\x0A
+match 0..0
+match 1..1
+match 2..5
+match 6..6
+end
+test multiline.toml/repeat5-no-multi-crlf-cr
+regex (?R)(?:^|a*)
+haystack a\x0Daaa\x0D
+match 0..0
+match 1..1
+match 2..5
+match 6..6
+end
+test multiline.toml/repeat6
+regex (?m)(?:^[a-z])+
+haystack abc\x0Adef\x0Axyz
+match 0..1
+match 4..5
+match 8..9
+end
+test multiline.toml/repeat6-crlf
+regex (?Rm)(?:^[a-z])+
+haystack abc\x0Adef\x0Axyz
+match 0..1
+match 4..5
+match 8..9
+end
+test multiline.toml/repeat6-crlf-cr
+regex (?Rm)(?:^[a-z])+
+haystack abc\x0Ddef\x0Dxyz
+match 0..1
+match 4..5
+match 8..9
+end
+test multiline.toml/repeat6-no-multi
+regex (?:^[a-z])+
+haystack abc\x0Adef\x0Axyz
+match 0..1
+end
+test multiline.toml/repeat6-no-multi-crlf
+regex (?R)(?:^[a-z])+
+haystack abc\x0Adef\x0Axyz
+match 0..1
+end
+test multiline.toml/repeat6-no-multi-crlf-cr
+regex (?R)(?:^[a-z])+
+haystack abc\x0Ddef\x0Dxyz
+match 0..1
+end
+test multiline.toml/repeat7
+regex (?m)(?:^[a-z]{3}\x5Cn?)+
+haystack abc\x0Adef\x0Axyz
+match 0..11
+end
+test multiline.toml/repeat7-crlf
+regex (?Rm)(?:^[a-z]{3}\x5Cn?)+
+haystack abc\x0Adef\x0Axyz
+match 0..11
+end
+test multiline.toml/repeat7-crlf-cr
+regex (?Rm)(?:^[a-z]{3}\x5Cr?)+
+haystack abc\x0Ddef\x0Dxyz
+match 0..11
+end
+test multiline.toml/repeat7-no-multi
+regex (?:^[a-z]{3}\x5Cn?)+
+haystack abc\x0Adef\x0Axyz
+match 0..4
+end
+test multiline.toml/repeat7-no-multi-crlf
+regex (?R)(?:^[a-z]{3}\x5Cn?)+
+haystack abc\x0Adef\x0Axyz
+match 0..4
+end
+test multiline.toml/repeat7-no-multi-crlf-cr
+regex (?R)(?:^[a-z]{3}\x5Cr?)+
+haystack abc\x0Ddef\x0Dxyz
+match 0..4
+end
+test multiline.toml/repeat8
+regex (?m)(?:^[a-z]{3}\x5Cn?)*
+haystack abc\x0Adef\x0Axyz
+match 0..11
+end
+test multiline.toml/repeat8-crlf
+regex (?Rm)(?:^[a-z]{3}\x5Cn?)*
+haystack abc\x0Adef\x0Axyz
+match 0..11
+end
+test multiline.toml/repeat8-crlf-cr
+regex (?Rm)(?:^[a-z]{3}\x5Cr?)*
+haystack abc\x0Ddef\x0Dxyz
+match 0..11
+end
+test multiline.toml/repeat8-no-multi
+regex (?:^[a-z]{3}\x5Cn?)*
+haystack abc\x0Adef\x0Axyz
+match 0..4
+match 5..5
+match 6..6
+match 7..7
+match 8..8
+match 9..9
+match 10..10
+match 11..11
+end
+test multiline.toml/repeat8-no-multi-crlf
+regex (?R)(?:^[a-z]{3}\x5Cn?)*
+haystack abc\x0Adef\x0Axyz
+match 0..4
+match 5..5
+match 6..6
+match 7..7
+match 8..8
+match 9..9
+match 10..10
+match 11..11
+end
+test multiline.toml/repeat8-no-multi-crlf-cr
+regex (?R)(?:^[a-z]{3}\x5Cr?)*
+haystack abc\x0Ddef\x0Dxyz
+match 0..4
+match 5..5
+match 6..6
+match 7..7
+match 8..8
+match 9..9
+match 10..10
+match 11..11
+end
+test multiline.toml/repeat9
+regex (?m)(?:\x5Cn?[a-z]{3}$)+
+haystack abc\x0Adef\x0Axyz
+match 0..11
+end
+test multiline.toml/repeat9-crlf
+regex (?Rm)(?:\x5Cn?[a-z]{3}$)+
+haystack abc\x0Adef\x0Axyz
+match 0..11
+end
+test multiline.toml/repeat9-crlf-cr
+regex (?Rm)(?:\x5Cr?[a-z]{3}$)+
+haystack abc\x0Ddef\x0Dxyz
+match 0..11
+end
+test multiline.toml/repeat9-no-multi
+regex (?:\x5Cn?[a-z]{3}$)+
+haystack abc\x0Adef\x0Axyz
+match 7..11
+end
+test multiline.toml/repeat9-no-multi-crlf
+regex (?R)(?:\x5Cn?[a-z]{3}$)+
+haystack abc\x0Adef\x0Axyz
+match 7..11
+end
+test multiline.toml/repeat9-no-multi-crlf-cr
+regex (?R)(?:\x5Cr?[a-z]{3}$)+
+haystack abc\x0Ddef\x0Dxyz
+match 7..11
+end
+test multiline.toml/repeat10
+regex (?m)(?:\x5Cn?[a-z]{3}$)*
+haystack abc\x0Adef\x0Axyz
+match 0..11
+end
+test multiline.toml/repeat10-crlf
+regex (?Rm)(?:\x5Cn?[a-z]{3}$)*
+haystack abc\x0Adef\x0Axyz
+match 0..11
+end
+test multiline.toml/repeat10-crlf-cr
+regex (?Rm)(?:\x5Cr?[a-z]{3}$)*
+haystack abc\x0Ddef\x0Dxyz
+match 0..11
+end
+test multiline.toml/repeat10-no-multi
+regex (?:\x5Cn?[a-z]{3}$)*
+haystack abc\x0Adef\x0Axyz
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+match 5..5
+match 6..6
+match 7..11
+end
+test multiline.toml/repeat10-no-multi-crlf
+regex (?R)(?:\x5Cn?[a-z]{3}$)*
+haystack abc\x0Adef\x0Axyz
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+match 5..5
+match 6..6
+match 7..11
+end
+test multiline.toml/repeat10-no-multi-crlf-cr
+regex (?R)(?:\x5Cr?[a-z]{3}$)*
+haystack abc\x0Ddef\x0Dxyz
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+match 5..5
+match 6..6
+match 7..11
+end
+test multiline.toml/repeat11
+regex (?m)^*
+haystack \x0Aaa\x0A
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+end
+test multiline.toml/repeat11-crlf
+regex (?Rm)^*
+haystack \x0Aaa\x0A
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+end
+test multiline.toml/repeat11-crlf-cr
+regex (?Rm)^*
+haystack \x0Daa\x0D
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+end
+test multiline.toml/repeat11-no-multi
+regex ^*
+haystack \x0Aaa\x0A
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+end
+test multiline.toml/repeat11-no-multi-crlf
+regex (?R)^*
+haystack \x0Aaa\x0A
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+end
+test multiline.toml/repeat11-no-multi-crlf-cr
+regex (?R)^*
+haystack \x0Daa\x0D
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+end
+test multiline.toml/repeat12
+regex (?m)^+
+haystack \x0Aaa\x0A
+match 0..0
+match 1..1
+match 4..4
+end
+test multiline.toml/repeat12-crlf
+regex (?Rm)^+
+haystack \x0Aaa\x0A
+match 0..0
+match 1..1
+match 4..4
+end
+test multiline.toml/repeat12-crlf-cr
+regex (?Rm)^+
+haystack \x0Daa\x0D
+match 0..0
+match 1..1
+match 4..4
+end
+test multiline.toml/repeat12-no-multi
+regex ^+
+haystack \x0Aaa\x0A
+match 0..0
+end
+test multiline.toml/repeat12-no-multi-crlf
+regex (?R)^+
+haystack \x0Aaa\x0A
+match 0..0
+end
+test multiline.toml/repeat12-no-multi-crlf-cr
+regex (?R)^+
+haystack \x0Daa\x0D
+match 0..0
+end
+test multiline.toml/repeat13
+regex (?m)$*
+haystack \x0Aaa\x0A
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+end
+test multiline.toml/repeat13-crlf
+regex (?Rm)$*
+haystack \x0Aaa\x0A
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+end
+test multiline.toml/repeat13-crlf-cr
+regex (?Rm)$*
+haystack \x0Daa\x0D
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+end
+test multiline.toml/repeat13-no-multi
+regex $*
+haystack \x0Aaa\x0A
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+end
+test multiline.toml/repeat13-no-multi-crlf
+regex (?R)$*
+haystack \x0Aaa\x0A
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+end
+test multiline.toml/repeat13-no-multi-crlf-cr
+regex (?R)$*
+haystack \x0Daa\x0D
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+end
+test multiline.toml/repeat14
+regex (?m)$+
+haystack \x0Aaa\x0A
+match 0..0
+match 3..3
+match 4..4
+end
+test multiline.toml/repeat14-crlf
+regex (?Rm)$+
+haystack \x0Aaa\x0A
+match 0..0
+match 3..3
+match 4..4
+end
+test multiline.toml/repeat14-crlf-cr
+regex (?Rm)$+
+haystack \x0Daa\x0D
+match 0..0
+match 3..3
+match 4..4
+end
+test multiline.toml/repeat14-no-multi
+regex $+
+haystack \x0Aaa\x0A
+match 4..4
+end
+test multiline.toml/repeat14-no-multi-crlf
+regex (?R)$+
+haystack \x0Aaa\x0A
+match 4..4
+end
+test multiline.toml/repeat14-no-multi-crlf-cr
+regex (?R)$+
+haystack \x0Daa\x0D
+match 4..4
+end
+test multiline.toml/repeat15
+regex (?m)(?:$\x5Cn)+
+haystack \x0A\x0Aaaa\x0A\x0A
+match 0..2
+match 5..7
+end
+test multiline.toml/repeat15-crlf
+regex (?Rm)(?:$\x5Cn)+
+haystack \x0A\x0Aaaa\x0A\x0A
+match 0..2
+match 5..7
+end
+test multiline.toml/repeat15-crlf-cr
+regex (?Rm)(?:$\x5Cr)+
+haystack \x0D\x0Daaa\x0D\x0D
+match 0..2
+match 5..7
+end
+test multiline.toml/repeat15-no-multi
+regex (?:$\x5Cn)+
+haystack \x0A\x0Aaaa\x0A\x0A
+end
+test multiline.toml/repeat15-no-multi-crlf
+regex (?R)(?:$\x5Cn)+
+haystack \x0A\x0Aaaa\x0A\x0A
+end
+test multiline.toml/repeat15-no-multi-crlf-cr
+regex (?R)(?:$\x5Cr)+
+haystack \x0D\x0Daaa\x0D\x0D
+end
+test multiline.toml/repeat16
+regex (?m)(?:$\x5Cn)*
+haystack \x0A\x0Aaaa\x0A\x0A
+match 0..2
+match 3..3
+match 4..4
+match 5..7
+end
+test multiline.toml/repeat16-crlf
+regex (?Rm)(?:$\x5Cn)*
+haystack \x0A\x0Aaaa\x0A\x0A
+match 0..2
+match 3..3
+match 4..4
+match 5..7
+end
+test multiline.toml/repeat16-crlf-cr
+regex (?Rm)(?:$\x5Cr)*
+haystack \x0D\x0Daaa\x0D\x0D
+match 0..2
+match 3..3
+match 4..4
+match 5..7
+end
+test multiline.toml/repeat16-no-multi
+regex (?:$\x5Cn)*
+haystack \x0A\x0Aaaa\x0A\x0A
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+match 5..5
+match 6..6
+match 7..7
+end
+test multiline.toml/repeat16-no-multi-crlf
+regex (?R)(?:$\x5Cn)*
+haystack \x0A\x0Aaaa\x0A\x0A
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+match 5..5
+match 6..6
+match 7..7
+end
+test multiline.toml/repeat16-no-multi-crlf-cr
+regex (?R)(?:$\x5Cr)*
+haystack \x0D\x0Daaa\x0D\x0D
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+match 5..5
+match 6..6
+match 7..7
+end
+test multiline.toml/repeat17
+regex (?m)(?:$\x5Cn^)+
+haystack \x0A\x0Aaaa\x0A\x0A
+match 0..2
+match 5..7
+end
+test multiline.toml/repeat17-crlf
+regex (?Rm)(?:$\x5Cn^)+
+haystack \x0A\x0Aaaa\x0A\x0A
+match 0..2
+match 5..7
+end
+test multiline.toml/repeat17-crlf-cr
+regex (?Rm)(?:$\x5Cr^)+
+haystack \x0D\x0Daaa\x0D\x0D
+match 0..2
+match 5..7
+end
+test multiline.toml/repeat17-no-multi
+regex (?:$\x5Cn^)+
+haystack \x0A\x0Aaaa\x0A\x0A
+end
+test multiline.toml/repeat17-no-multi-crlf
+regex (?R)(?:$\x5Cn^)+
+haystack \x0A\x0Aaaa\x0A\x0A
+end
+test multiline.toml/repeat17-no-multi-crlf-cr
+regex (?R)(?:$\x5Cr^)+
+haystack \x0D\x0Daaa\x0D\x0D
+end
+test multiline.toml/repeat18
+regex (?m)(?:^|$)+
+haystack \x0A\x0Aaaa\x0A\x0A
+match 0..0
+match 1..1
+match 2..2
+match 5..5
+match 6..6
+match 7..7
+end
+test multiline.toml/repeat18-crlf
+regex (?Rm)(?:^|$)+
+haystack \x0A\x0Aaaa\x0A\x0A
+match 0..0
+match 1..1
+match 2..2
+match 5..5
+match 6..6
+match 7..7
+end
+test multiline.toml/repeat18-crlf-cr
+regex (?Rm)(?:^|$)+
+haystack \x0D\x0Daaa\x0D\x0D
+match 0..0
+match 1..1
+match 2..2
+match 5..5
+match 6..6
+match 7..7
+end
+test multiline.toml/repeat18-no-multi
+regex (?:^|$)+
+haystack \x0A\x0Aaaa\x0A\x0A
+match 0..0
+match 7..7
+end
+test multiline.toml/repeat18-no-multi-crlf
+regex (?R)(?:^|$)+
+haystack \x0A\x0Aaaa\x0A\x0A
+match 0..0
+match 7..7
+end
+test multiline.toml/repeat18-no-multi-crlf-cr
+regex (?R)(?:^|$)+
+haystack \x0D\x0Daaa\x0D\x0D
+match 0..0
+match 7..7
+end
+test multiline.toml/match-line-100
+regex (?m)^.+$
+haystack aa\x0Aaaaaaaaaaaaaaaaaaaa\x0A
+match 0..2
+match 3..22
+end
+test multiline.toml/match-line-100-crlf
+regex (?Rm)^.+$
+haystack aa\x0Aaaaaaaaaaaaaaaaaaaa\x0A
+match 0..2
+match 3..22
+end
+test multiline.toml/match-line-100-crlf-cr
+regex (?Rm)^.+$
+haystack aa\x0Daaaaaaaaaaaaaaaaaaa\x0D
+match 0..2
+match 3..22
+end
+test multiline.toml/match-line-200
+regex (?m)^.+$
+haystack aa\x0Aaaaaaaaaaaaaaaaaaaa\x0A
+option unicode false
+option utf8 false
+match 0..2
+match 3..22
+end
+test multiline.toml/match-line-200-crlf
+regex (?Rm)^.+$
+haystack aa\x0Aaaaaaaaaaaaaaaaaaaa\x0A
+option unicode false
+option utf8 false
+match 0..2
+match 3..22
+end
+test multiline.toml/match-line-200-crlf-cr
+regex (?Rm)^.+$
+haystack aa\x0Daaaaaaaaaaaaaaaaaaa\x0D
+option unicode false
+option utf8 false
+match 0..2
+match 3..22
+end
+test no-unicode.toml/invalid-utf8-literal1
+regex \x5CxFF
+haystack \xFF
+option unicode false
+option utf8 false
+match 0..1
+end
+test no-unicode.toml/mixed
+regex (?:.+)(?-u)(?:.+)
+haystack \xCE\x93\xCE\x94\xFF
+option utf8 false
+match 0..5
+end
+test no-unicode.toml/case1
+regex a
+haystack A
+option unicode false
+option case-insensitive true
+match 0..1
+end
+test no-unicode.toml/case2
+regex [a-z]+
+haystack AaAaA
+option unicode false
+option case-insensitive true
+match 0..5
+end
+test no-unicode.toml/case3
+regex [a-z]+
+haystack aA\xE2\x84\xAAaA
+option case-insensitive true
+match 0..7
+end
+test no-unicode.toml/case4
+regex [a-z]+
+haystack aA\xE2\x84\xAAaA
+option unicode false
+option case-insensitive true
+match 0..2
+match 5..7
+end
+test no-unicode.toml/negate1
+regex [^a]
+haystack \xCE\xB4
+match 0..2
+end
+test no-unicode.toml/negate2
+regex [^a]
+haystack \xCE\xB4
+option unicode false
+option utf8 false
+match 0..1
+match 1..2
+end
+test no-unicode.toml/dotstar-prefix1
+regex a
+haystack \xFFa
+option unicode false
+option utf8 false
+match 1..2
+end
+test no-unicode.toml/dotstar-prefix2
+regex a
+haystack \xFFa
+option utf8 false
+match 1..2
+end
+test no-unicode.toml/null-bytes1
+regex [^\x5Cx00]+\x5Cx00
+haystack foo\x00
+option unicode false
+option utf8 false
+match 0..4
+end
+test no-unicode.toml/word-ascii
+regex \x5Cw+
+haystack a\xCE\xB4
+option unicode false
+match 0..1
+end
+test no-unicode.toml/word-unicode
+regex \x5Cw+
+haystack a\xCE\xB4
+match 0..3
+end
+test no-unicode.toml/decimal-ascii
+regex \x5Cd+
+haystack 1\xE0\xA5\xA8\xE0\xA5\xA99
+option unicode false
+match 0..1
+match 7..8
+end
+test no-unicode.toml/decimal-unicode
+regex \x5Cd+
+haystack 1\xE0\xA5\xA8\xE0\xA5\xA99
+match 0..8
+end
+test no-unicode.toml/space-ascii
+regex \x5Cs+
+haystack  \xE1\x9A\x80
+option unicode false
+match 0..1
+end
+test no-unicode.toml/space-unicode
+regex \x5Cs+
+haystack  \xE1\x9A\x80
+match 0..4
+end
+test no-unicode.toml/iter1-bytes
+regex 
+haystack \xE2\x98\x83
+option utf8 false
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test no-unicode.toml/iter1-utf8
+regex 
+haystack \xE2\x98\x83
+match 0..0
+match 3..3
+end
+test no-unicode.toml/iter2-bytes
+regex 
+haystack b\xFFr
+option utf8 false
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test no-unicode.toml/unanchored-invalid-utf8-match-100
+regex [a-z]
+haystack \xFFa\xFF
+option utf8 false
+match 1..2
+end
+test no-unicode.toml/unanchored-invalid-utf8-nomatch
+regex ^(?s:.)*?[a-z]
+haystack \xFFa\xFF
+option utf8 false
+end
+test no-unicode.toml/anchored-iter-empty-utf8
+regex 
+haystack a\xE2\x98\x83z
+option anchored true
+option utf8 true
+match 0..0
+match 1..1
+end
+test overlapping.toml/ungreedy-dotstar-matches-everything-100
+regex .*?
+haystack zzz
+option search-kind overlapping
+option match-kind all
+match id=0 0..0
+match id=0 1..1
+match id=0 0..1
+match id=0 2..2
+match id=0 1..2
+match id=0 0..2
+match id=0 3..3
+match id=0 2..3
+match id=0 1..3
+match id=0 0..3
+end
+test overlapping.toml/greedy-dotstar-matches-everything-100
+regex .*
+haystack zzz
+option search-kind overlapping
+option match-kind all
+match id=0 0..0
+match id=0 1..1
+match id=0 0..1
+match id=0 2..2
+match id=0 1..2
+match id=0 0..2
+match id=0 3..3
+match id=0 2..3
+match id=0 1..3
+match id=0 0..3
+end
+test overlapping.toml/repetition-plus-leftmost-first-100
+regex a+
+haystack aaa
+option search-kind overlapping
+option match-kind leftmost-first
+match 0..1
+match 1..2
+match 0..2
+match 2..3
+match 1..3
+match 0..3
+end
+test overlapping.toml/repetition-plus-leftmost-first-110
+regex \xE2\x98\x83+
+haystack \xE2\x98\x83\xE2\x98\x83\xE2\x98\x83
+option search-kind overlapping
+option match-kind leftmost-first
+match 0..3
+match 3..6
+match 0..6
+match 6..9
+match 3..9
+match 0..9
+end
+test overlapping.toml/repetition-plus-all-100
+regex a+
+haystack aaa
+option search-kind overlapping
+option match-kind all
+match 0..1
+match 1..2
+match 0..2
+match 2..3
+match 1..3
+match 0..3
+end
+test overlapping.toml/repetition-plus-all-110
+regex \xE2\x98\x83+
+haystack \xE2\x98\x83\xE2\x98\x83\xE2\x98\x83
+option search-kind overlapping
+option match-kind all
+match 0..3
+match 3..6
+match 0..6
+match 6..9
+match 3..9
+match 0..9
+end
+test overlapping.toml/repetition-plus-leftmost-first-200
+regex (abc)+
+haystack zzabcabczzabc
+option search-kind overlapping
+option match-kind leftmost-first
+match 2..5 2..5
+match 5..8 5..8
+match 2..8 5..8
+end
+test overlapping.toml/repetition-plus-all-200
+regex (abc)+
+haystack zzabcabczzabc
+option search-kind overlapping
+option match-kind all
+match 2..5 2..5
+match 5..8 5..8
+match 2..8 5..8
+match 10..13 10..13
+end
+test overlapping.toml/repetition-star-leftmost-first-100
+regex a*
+haystack aaa
+option search-kind overlapping
+option match-kind leftmost-first
+match 0..0
+match 1..1
+match 0..1
+match 2..2
+match 1..2
+match 0..2
+match 3..3
+match 2..3
+match 1..3
+match 0..3
+end
+test overlapping.toml/repetition-star-all-100
+regex a*
+haystack aaa
+option search-kind overlapping
+option match-kind all
+match 0..0
+match 1..1
+match 0..1
+match 2..2
+match 1..2
+match 0..2
+match 3..3
+match 2..3
+match 1..3
+match 0..3
+end
+test overlapping.toml/repetition-star-leftmost-first-200
+regex (abc)*
+haystack zzabcabczzabc
+option search-kind overlapping
+option match-kind leftmost-first
+match 0..0 -
+end
+test overlapping.toml/repetition-star-all-200
+regex (abc)*
+haystack zzabcabczzabc
+option search-kind overlapping
+option match-kind all
+match 0..0 -
+match 1..1 -
+match 2..2 -
+match 3..3 -
+match 4..4 -
+match 5..5 -
+match 2..5 2..5
+match 6..6 -
+match 7..7 -
+match 8..8 -
+match 5..8 5..8
+match 2..8 5..8
+match 9..9 -
+match 10..10 -
+match 11..11 -
+match 12..12 -
+match 13..13 -
+match 10..13 10..13
+end
+test overlapping.toml/start-end-rep-leftmost-first
+regex (^$)*
+haystack abc
+option search-kind overlapping
+option match-kind leftmost-first
+match 0..0 -
+end
+test overlapping.toml/start-end-rep-all
+regex (^$)*
+haystack abc
+option search-kind overlapping
+option match-kind all
+match 0..0 -
+match 1..1 -
+match 2..2 -
+match 3..3 -
+end
+test overlapping.toml/alt-leftmost-first-100
+regex abc|a
+haystack zzabcazzaabc
+option search-kind overlapping
+option match-kind leftmost-first
+match 2..3
+match 2..5
+end
+test overlapping.toml/alt-all-100
+regex abc|a
+haystack zzabcazzaabc
+option search-kind overlapping
+option match-kind all
+match 2..3
+match 2..5
+match 5..6
+match 8..9
+match 9..10
+match 9..12
+end
+test overlapping.toml/empty-000
+regex 
+haystack abc
+option search-kind overlapping
+option match-kind all
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test overlapping.toml/empty-alt-000
+regex |b
+haystack abc
+option search-kind overlapping
+option match-kind all
+match 0..0
+match 1..1
+match 2..2
+match 1..2
+match 3..3
+end
+test overlapping.toml/empty-alt-010
+regex b|
+haystack abc
+option search-kind overlapping
+option match-kind all
+match 0..0
+match 1..1
+match 2..2
+match 1..2
+match 3..3
+end
+test overlapping.toml/iter1-bytes
+regex 
+haystack \xE2\x98\x83
+option utf8 false
+option search-kind overlapping
+option match-kind all
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test overlapping.toml/iter1-utf8
+regex 
+haystack \xE2\x98\x83
+option search-kind overlapping
+option match-kind all
+match 0..0
+match 3..3
+end
+test overlapping.toml/iter1-incomplete-utf8
+regex 
+haystack \xE2\x98
+option utf8 false
+option search-kind overlapping
+option match-kind all
+match 0..0
+match 1..1
+match 2..2
+end
+test overlapping.toml/scratch
+regex sam
+regex samwise
+haystack samwise
+option search-kind overlapping
+option match-kind leftmost-first
+match id=0 0..3
+end
+test regex-lite.toml/perl-class-decimal
+regex \x5Cd
+haystack \xE1\xA0\x95
+option unicode true
+end
+test regex-lite.toml/perl-class-space
+regex \x5Cs
+haystack \xE2\x80\x80
+option unicode true
+end
+test regex-lite.toml/perl-class-word
+regex \x5Cw
+haystack \xCE\xB4
+option unicode true
+end
+test regex-lite.toml/word-boundary
+regex \x5Cb
+haystack \xCE\xB4
+option unicode true
+end
+test regex-lite.toml/word-boundary-negated
+regex \x5CB
+haystack \xCE\xB4
+option unicode true
+match 0..0
+match 2..2
+end
+test regex-lite.toml/empty-no-split-codepoint
+regex 
+haystack \xF0\x9F\x92\xA9
+option unicode true
+match 0..0
+match 4..4
+end
+test regex-lite.toml/dot-always-matches-codepoint
+regex .
+haystack \xF0\x9F\x92\xA9
+option unicode false
+match 0..4
+end
+test regex-lite.toml/negated-class-always-matches-codepoint
+regex [^a]
+haystack \xF0\x9F\x92\xA9
+option unicode false
+match 0..4
+end
+test regex-lite.toml/case-insensitive-is-ascii-only
+regex s
+haystack \xC5\xBF
+option unicode true
+option case-insensitive true
+end
+test regression.toml/invalid-regex-no-crash-100
+regex (*)
+haystack 
+option compiles false
+end
+test regression.toml/invalid-regex-no-crash-200
+regex (?:?)
+haystack 
+option compiles false
+end
+test regression.toml/invalid-regex-no-crash-300
+regex (?)
+haystack 
+option compiles false
+end
+test regression.toml/invalid-regex-no-crash-400
+regex *
+haystack 
+option compiles false
+end
+test regression.toml/unsorted-binary-search-100
+regex (?i-u)[a_]+
+haystack A_
+match 0..2
+end
+test regression.toml/unsorted-binary-search-200
+regex (?i-u)[A_]+
+haystack a_
+match 0..2
+end
+test regression.toml/unicode-case-lower-nocase-flag
+regex (?i)\x5Cp{Ll}+
+haystack \xCE\x9B\xCE\x98\xCE\x93\xCE\x94\xCE\xB1
+match 0..10
+end
+test regression.toml/negated-char-class-100
+regex (?i)[^x]
+haystack x
+end
+test regression.toml/negated-char-class-200
+regex (?i)[^x]
+haystack X
+end
+test regression.toml/ascii-word-underscore
+regex [[:word:]]
+haystack _
+match 0..1
+end
+test regression.toml/captures-repeat
+regex ([a-f]){2}(?P<foo>[x-z])
+haystack abx
+match 0..3 1..2 2..3
+end
+test regression.toml/alt-in-alt-100
+regex ab?|$
+haystack az
+match 0..1
+match 2..2
+end
+test regression.toml/alt-in-alt-200
+regex ^(?:.*?)(?:\x5Cn|\x5Cr\x5Cn?|$)
+haystack ab\x0Dcd
+match 0..3
+end
+test regression.toml/leftmost-first-prefix
+regex z*azb
+haystack azb
+match 0..3
+end
+test regression.toml/many-alternates
+regex 1|2|3|4|5|6|7|8|9|10|int
+haystack int
+match 0..3
+end
+test regression.toml/word-boundary-alone-100
+regex \x5Cb
+haystack Should this (work?)
+match 0..0
+match 6..6
+match 7..7
+match 11..11
+match 13..13
+match 17..17
+end
+test regression.toml/word-boundary-alone-200
+regex \x5Cb
+haystack a b c
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+match 5..5
+end
+test regression.toml/word-boundary-ascii-no-capture
+regex \x5CB
+haystack \xF0\xA8\xBC\xBE
+option unicode false
+option utf8 false
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+end
+test regression.toml/word-boundary-ascii-capture
+regex (?:\x5CB)
+haystack \xF0\xA8\xBC\xBE
+option unicode false
+option utf8 false
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+end
+test regression.toml/partial-anchor
+regex ^a|b
+haystack ba
+match 0..1
+end
+test regression.toml/endl-or-word-boundary
+regex (?m:$)|(?-u:\x5Cb)
+haystack \xF1\xA0\xA1\x8E
+match 4..4
+end
+test regression.toml/zero-or-end
+regex (?i-u:\x5Cx00)|$
+haystack \xF3\xA6\xA0\xAF
+match 4..4
+end
+test regression.toml/y-or-endl
+regex (?i-u:y)|(?m:$)
+haystack \xF2\xB4\x8C\xB1
+match 4..4
+end
+test regression.toml/word-boundary-start-x
+regex (?u:\x5Cb)^(?-u:X)
+haystack X
+match 0..1
+end
+test regression.toml/word-boundary-ascii-start-x
+regex (?-u:\x5Cb)^(?-u:X)
+haystack X
+match 0..1
+end
+test regression.toml/end-not-word-boundary
+regex $\x5CB
+haystack \xF1\x9C\x84\xA4\xF2\xB5\x9D\xAC
+option unicode false
+option utf8 false
+match 8..8
+end
+test regression.toml/partial-anchor-alternate-begin
+regex ^a|z
+haystack yyyyya
+end
+test regression.toml/partial-anchor-alternate-end
+regex a$|z
+haystack ayyyyy
+end
+test regression.toml/lits-unambiguous-100
+regex (?:ABC|CDA|BC)X
+haystack CDAX
+match 0..4
+end
+test regression.toml/lits-unambiguous-200
+regex ((IMG|CAM|MG|MB2)_|(DSCN|CIMG))(?P<n>[0-9]+)$
+haystack CIMG2341
+match 0..8 0..4 - 0..4 4..8
+end
+test regression.toml/negated-full-byte-range
+regex [^\x5Cx00-\x5CxFF]
+haystack 
+option unicode false
+option utf8 false
+option compiles true
+end
+test regression.toml/strange-anchor-non-complete-prefix
+regex a^{2}
+haystack 
+end
+test regression.toml/strange-anchor-non-complete-suffix
+regex ${2}a
+haystack 
+end
+test regression.toml/captures-after-dfa-premature-end-100
+regex a(b*(X|$))?
+haystack abcbX
+match 0..1 - -
+end
+test regression.toml/captures-after-dfa-premature-end-200
+regex a(bc*(X|$))?
+haystack abcbX
+match 0..1 - -
+end
+test regression.toml/captures-after-dfa-premature-end-300
+regex (aa$)?
+haystack aaz
+match 0..0 -
+match 1..1 -
+match 2..2 -
+match 3..3 -
+end
+test regression.toml/captures-after-dfa-premature-end-400
+regex (a)\x5Cd*\x5C.?\x5Cd+\x5Cb
+haystack a0.0c
+match 0..2 0..1
+end
+test regression.toml/literal-panic
+regex typename type\x5C-parameter\x5C-[0-9]+\x5C-[0-9]+::.+
+haystack test
+end
+test regression.toml/empty-flag-expr
+regex (?:(?:(?x)))
+haystack 
+match 0..0
+end
+test regression.toml/invalid-repetition
+regex (?m){1,1}
+haystack 
+option compiles false
+end
+test regression.toml/flags-are-unset
+regex (?:(?i)foo)|Bar
+haystack foo Foo bar Bar
+match 0..3
+match 4..7
+match 12..15
+end
+test regression.toml/empty-group-with-unicode
+regex (?:)\xD0\x8801
+haystack z\xD0\x8801
+match 1..5
+end
+test regression.toml/word-boundary-weird
+regex \x5Cb..\x5Cb
+haystack I have 12, he has 2!
+match 0..2
+match 7..9
+match 9..11
+match 11..13
+match 17..19
+end
+test regression.toml/word-boundary-weird-ascii
+regex \x5Cb..\x5Cb
+haystack I have 12, he has 2!
+option unicode false
+option utf8 false
+match 0..2
+match 7..9
+match 9..11
+match 11..13
+match 17..19
+end
+test regression.toml/word-boundary-weird-minimal-ascii
+regex \x5Cb..\x5Cb
+haystack az,,b
+option unicode false
+option utf8 false
+match 0..2
+match 2..4
+end
+test regression.toml/reverse-suffix-100
+regex [0-4][0-4][0-4]000
+haystack 153.230000
+match 4..10
+end
+test regression.toml/reverse-suffix-200
+regex [0-9][0-9][0-9]000
+haystack 153.230000\x0A
+match 4..10
+end
+test regression.toml/reverse-suffix-300
+regex \x5Cw+foobar\x5Cb
+haystack xyzfoobarZ
+option unicode false
+option utf8 false
+end
+test regression.toml/reverse-suffix-start-of-match-failure-010
+regex .abb|b
+haystack zabb
+match 0..4
+end
+test regression.toml/reverse-suffix-start-of-match-failure-011
+regex .bb|b
+haystack zabb
+match 1..4
+end
+test regression.toml/reverse-suffix-start-of-match-failure-012
+regex .abb|b
+haystack zzzabbz
+match 2..6
+end
+test regression.toml/reverse-suffix-start-of-match-failure-020
+regex \x5Cs+\x5Cw+bb|b
+haystack  zabb
+match 0..5
+end
+test regression.toml/reverse-suffix-start-of-match-failure-030
+regex (?:[a-wyz]{3}|[a-wyz]).b
+haystack xaaabb
+match 1..6
+end
+test regression.toml/reverse-suffix-start-of-match-failure-040
+regex (?:[ac-z]{2}b[ac-z])?[ac-z]b
+haystack !aabaab
+match 1..7
+end
+test regression.toml/reverse-suffix-start-of-match-failure-050
+regex (?:[a-z]cb|c)[a-z]*b
+haystack !acbzb
+match 1..6
+end
+test regression.toml/reverse-suffix-rejected-fallback-prefilter-010
+regex (?:ab|c)*c
+haystack cabac
+option match-limit 1
+match 0..1
+end
+test regression.toml/reverse-suffix-required-class-separator-010
+regex \x5Cw+\x5Cs+Holmes
+haystack abcHolmes xyz Holmes
+match 10..20
+end
+test regression.toml/reverse-suffix-required-class-separator-020
+regex (?:.abc)?a+b+c
+haystack xabcabc
+match 0..7
+end
+test regression.toml/reverse-suffix-all-no-early-matches-010
+regex .abb|b
+haystack xxfoobarbar
+option match-kind all
+match 8..9
+end
+test regression.toml/stops
+regex \x5Cbs(?:[ab])
+haystack s\xE4
+option utf8 false
+end
+test regression.toml/stops-ascii
+regex (?-u:\x5Cb)s(?:[ab])
+haystack s\xE4
+option utf8 false
+end
+test regression.toml/adjacent-line-boundary-100
+regex (?m)^(?:[^ ]+?)$
+haystack line1\x0Aline2
+match 0..5
+match 6..11
+end
+test regression.toml/adjacent-line-boundary-200
+regex (?m)^(?:[^ ]+?)$
+haystack A\x0AB
+match 0..1
+match 2..3
+end
+test regression.toml/anchored-prefix-100
+regex ^a[[:^space:]]
+haystack a 
+end
+test regression.toml/anchored-prefix-200
+regex ^a[[:^space:]]
+haystack foo boo a
+end
+test regression.toml/anchored-prefix-300
+regex ^-[a-z]
+haystack r-f
+end
+test regression.toml/aho-corasick-100
+regex samwise|sam|a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q|r|s|t|u|v|w|x|y|z|A|B|C|D|E|F|G|H|I|J|K|L|M|N|O|P|Q|R|S|T|U|V|W|X|Y|Z
+haystack samwise
+match 0..7
+end
+test regression.toml/interior-anchor-capture
+regex (a$)b$
+haystack ab
+end
+test regression.toml/ruff-whitespace-around-keywords
+regex ^(a|ab)$
+haystack ab
+option anchored true
+option unicode false
+option utf8 true
+match 0..2 0..2
+end
+test regression.toml/i429-0
+regex (?:(?-u:\x5Cb)|(?u:h))+
+haystack h
+option unicode true
+option utf8 false
+match 0..0
+match 1..1
+end
+test regression.toml/i429-1
+regex (?u:\x5CB)
+haystack \xE9\x8B\xB8
+option unicode true
+option utf8 false
+end
+test regression.toml/i429-2
+regex (?:(?u:\x5Cb)|(?s-u:.))+
+haystack oB
+option unicode true
+option utf8 false
+match 0..0
+match 1..2
+end
+test regression.toml/i429-3
+regex (?:(?-u:\x5CB)|(?su:.))+
+haystack \xF3\xBE\xBE\x80
+option unicode true
+option utf8 false
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+end
+test regression.toml/i429-3-utf8
+regex (?:(?-u:\x5CB)|(?su:.))+
+haystack \xF3\xBE\xBE\x80
+option unicode true
+option utf8 true
+match 0..0
+match 4..4
+end
+test regression.toml/i429-4
+regex (?m:$)(?m:^)(?su:.)
+haystack \x0A\xE2\x80\xA3
+option unicode true
+option utf8 false
+match 0..1
+end
+test regression.toml/i429-5
+regex (?m:$)^(?m:^)
+haystack \x0A
+option unicode true
+option utf8 false
+match 0..0
+end
+test regression.toml/i429-6
+regex (?P<kp>(?iu:do)(?m:$))*
+haystack dodo
+option unicode true
+option utf8 false
+match 0..0 -
+match 1..1 -
+match 2..4 2..4
+end
+test regression.toml/i429-7
+regex (?u:\x5CB)
+haystack \xE4\xA1\x81
+option unicode true
+option utf8 false
+end
+test regression.toml/i429-8
+regex (?:(?-u:\x5Cb)|(?u:[\x5Cu{0}-W]))+
+haystack 0
+option unicode true
+option utf8 false
+match 0..0
+match 1..1
+end
+test regression.toml/i429-9
+regex ((?m:$)(?-u:\x5CB)(?s-u:.)(?-u:\x5CB)$)
+haystack \x0A\x0A
+option unicode true
+option utf8 false
+match 1..2 1..2
+end
+test regression.toml/i429-10
+regex (?m:$)(?m:$)^(?su:.)
+haystack \x0A\xC2\x81\xC2\xA8\xE2\x80\x8A
+option unicode true
+option utf8 false
+match 0..1
+end
+test regression.toml/i429-11
+regex (?-u:\x5CB)(?m:^)
+haystack 0\x0A
+option unicode true
+option utf8 false
+match 2..2
+end
+test regression.toml/i429-12
+regex (?:(?u:\x5Cb)|(?-u:.))+
+haystack 0
+option unicode true
+option utf8 false
+match 0..0
+match 1..1
+end
+test regression.toml/i969
+regex c.*d\x5Cz
+haystack ababcd
+option search-kind earliest
+option bounds 4..6
+match 4..6
+end
+test regression.toml/fowler-basic154-unanchored
+regex a([bc]*)c*
+haystack abc
+match 0..3 1..3
+end
+test regression.toml/word-boundary-interact-poorly-with-literal-optimizations
+regex (?i:(?:\x5Cb|_)win(?:32|64|dows)?(?:\x5Cb|_))
+haystack ubi-Darwin-x86_64.tar.gz
+end
+test regression.toml/impossible-branch
+regex .*[^\x5Cs\x5CS]A|B
+haystack B
+match 0..1
+end
+test regression.toml/captures-wrong-order
+regex (a){0}(a)
+haystack a
+match 0..1 - 0..1
+end
+test regression.toml/negated-unicode-word-boundary-dfa-fail
+regex \x5CB.*
+haystack !\xCB\x97
+match 0..3
+end
+test regression.toml/missed-match
+regex e..+e.ee>
+haystack Zeee.eZZZZZZZZeee>eeeeeee>
+match 1..26
+end
+test regression.toml/regex-to-glob
+regex (?-u)^path1/[^/]*$
+haystack path1/foo
+option utf8 false
+option search-kind overlapping
+option match-kind all
+match 0..9
+end
+test regression.toml/reverse-inner-plus-shorter-than-expected
+regex (?:(\x5Cd+)[:.])?(\x5Cd{1,2})[:.](\x5Cd{2})
+haystack 102:12:39
+match 0..9 0..3 4..6 7..9
+end
+test regression.toml/reverse-inner-short
+regex (?:([0-9][0-9][0-9]):)?([0-9][0-9]):([0-9][0-9])
+haystack 102:12:39
+match 0..9 0..3 4..6 7..9
+end
+test regression.toml/reverse-inner-start-of-match-failure-010
+regex (?:..acbb|b)a(?:c|d)
+haystack xzbacbbac
+match 1..9
+end
+test regression.toml/reverse-inner-start-of-match-failure-011
+regex (?:\x5Cs+.\x5Cw+acbb|b)a(?:c|d)
+haystack  xzbacbbac
+match 0..10
+end
+test regression.toml/reverse-inner-later-literal-010
+regex (?:..acbb|b)a(?:c|d)
+haystack xzbacbbac
+match 1..9
+end
+test regression.toml/reverse-inner-start-of-match-failure-020
+regex (?:[ac-z]{3}|[ac-z])(?:aba|baa)
+haystack !aaabaa
+match 1..7
+end
+test regression.toml/reverse-inner-rejected-fallback-prefilter-010
+regex (?:ab|c)*c[de]*
+haystack cabac
+option match-limit 1
+match 0..1
+end
+test regression.toml/reverse-inner-required-class-separator-010
+regex \x5Cw+\x5Cs+Holmes\x5Cs+\x5Cw+
+haystack abcHolmes xyz Holmes tail
+match 10..25
+end
+test regression.toml/reverse-inner-required-class-separator-020
+regex (?:.abc)?a+b+c.*
+haystack xabcabc
+match 0..7
+end
+test regression.toml/reverse-inner-leading-class-separator-010
+regex \x5Cs[A-Za-z]{0,12}ing\x5Cs
+haystack  xingabcing 
+match 0..12
+end
+test regression.toml/prefilter-with-aho-corasick-standard-semantics
+regex (?m)^ *v [0-9]
+haystack v 0
+option unicode true
+option utf8 true
+option search-kind overlapping
+option match-kind all
+match id=0 0..3
+end
+test regression.toml/non-prefix-literal-quit-state
+regex .+\x5Cb\x5Cn
+haystack \xCE\xB277\x0A
+match 0..5
+end
+test regression.toml/hir-optimization-out-of-order-class
+regex ^[[:alnum:]./-]+$
+haystack a-b
+match 0..3
+end
+test regression.toml/improper-reverse-suffix-optimization
+regex (\x5C\x5CN\x5C{[^}]+})|([{}])
+haystack hiya \x5CN{snowman} bye
+match 5..16 5..16 -
+end
+test regression.toml/lift-common-prefix-greedy-repetition
+regex ab*b|ab*c
+haystack abbc
+match 0..3
+end
+test regression.toml/lift-common-prefix-lazy-repetition
+regex a*?b|a*?a
+haystack ab
+match 0..2
+end
+test regression.toml/reverse-inner-full-dfa-accel-false-positive
+regex b?a[^a]*a
+haystack ab
+option unicode false
+option utf8 false
+end
+test regression.toml/reverse-inner-full-dfa-accel-false-negative
+regex  ?a[^a]*b
+haystack ab
+option unicode false
+option utf8 false
+match 0..2
+end
+test set.toml/basic10
+regex a
+regex a
+haystack a
+option search-kind overlapping
+option match-kind all
+match id=0 0..1
+match id=1 0..1
+end
+test set.toml/basic10-leftmost-first
+regex a
+regex a
+haystack a
+option search-kind leftmost
+option match-kind leftmost-first
+match id=0 0..1
+end
+test set.toml/basic20
+regex a
+regex a
+haystack ba
+option search-kind overlapping
+option match-kind all
+match id=0 1..2
+match id=1 1..2
+end
+test set.toml/basic30
+regex a
+regex b
+haystack a
+option search-kind overlapping
+option match-kind all
+match id=0 0..1
+end
+test set.toml/basic40
+regex a
+regex b
+haystack b
+option search-kind overlapping
+option match-kind all
+match id=1 0..1
+end
+test set.toml/basic50
+regex a|b
+regex b|a
+haystack b
+option search-kind overlapping
+option match-kind all
+match id=0 0..1
+match id=1 0..1
+end
+test set.toml/basic60
+regex foo
+regex oo
+haystack foo
+option search-kind overlapping
+option match-kind all
+match id=0 0..3
+match id=1 1..3
+end
+test set.toml/basic60-leftmost-first
+regex foo
+regex oo
+haystack foo
+option search-kind leftmost
+option match-kind leftmost-first
+match id=0 0..3
+end
+test set.toml/basic61
+regex oo
+regex foo
+haystack foo
+option search-kind overlapping
+option match-kind all
+match id=1 0..3
+match id=0 1..3
+end
+test set.toml/basic61-leftmost-first
+regex oo
+regex foo
+haystack foo
+option search-kind leftmost
+option match-kind leftmost-first
+match id=1 0..3
+end
+test set.toml/basic70
+regex abcd
+regex bcd
+regex cd
+regex d
+haystack abcd
+option search-kind overlapping
+option match-kind all
+match id=0 0..4
+match id=1 1..4
+match id=2 2..4
+match id=3 3..4
+end
+test set.toml/basic71
+regex bcd
+regex cd
+regex d
+regex abcd
+haystack abcd
+option search-kind leftmost
+option match-kind leftmost-first
+match id=3 0..4
+end
+test set.toml/basic80
+regex ^foo
+regex bar$
+haystack foo
+option search-kind overlapping
+option match-kind all
+match id=0 0..3
+end
+test set.toml/basic81
+regex ^foo
+regex bar$
+haystack foo bar
+option search-kind overlapping
+option match-kind all
+match id=0 0..3
+match id=1 4..7
+end
+test set.toml/basic82
+regex ^foo
+regex bar$
+haystack bar
+option search-kind overlapping
+option match-kind all
+match id=1 0..3
+end
+test set.toml/basic90
+regex [a-z]+$
+regex foo
+haystack 01234 foo
+option search-kind overlapping
+option match-kind all
+match id=0 8..9
+match id=0 7..9
+match id=0 6..9
+match id=1 6..9
+end
+test set.toml/basic91
+regex [a-z]+$
+regex foo
+haystack foo 01234
+option search-kind overlapping
+option match-kind all
+match id=1 0..3
+end
+test set.toml/basic100
+regex .*?
+regex a
+haystack zzza
+option search-kind overlapping
+option match-kind all
+match id=0 0..0
+match id=0 1..1
+match id=0 0..1
+match id=0 2..2
+match id=0 1..2
+match id=0 0..2
+match id=0 3..3
+match id=0 2..3
+match id=0 1..3
+match id=0 0..3
+match id=0 4..4
+match id=0 3..4
+match id=0 2..4
+match id=0 1..4
+match id=0 0..4
+match id=1 3..4
+end
+test set.toml/basic101
+regex .*
+regex a
+haystack zzza
+option search-kind overlapping
+option match-kind all
+match id=0 0..0
+match id=0 1..1
+match id=0 0..1
+match id=0 2..2
+match id=0 1..2
+match id=0 0..2
+match id=0 3..3
+match id=0 2..3
+match id=0 1..3
+match id=0 0..3
+match id=0 4..4
+match id=0 3..4
+match id=0 2..4
+match id=0 1..4
+match id=0 0..4
+match id=1 3..4
+end
+test set.toml/basic102
+regex .*
+regex a
+haystack zzz
+option search-kind overlapping
+option match-kind all
+match id=0 0..0
+match id=0 1..1
+match id=0 0..1
+match id=0 2..2
+match id=0 1..2
+match id=0 0..2
+match id=0 3..3
+match id=0 2..3
+match id=0 1..3
+match id=0 0..3
+end
+test set.toml/basic110
+regex \x5Cba\x5Cb
+haystack hello a bye
+option search-kind overlapping
+option match-kind all
+match id=0 6..7
+end
+test set.toml/basic111
+regex \x5Cba\x5Cb
+regex \x5Cbe\x5Cb
+haystack hello a bye e
+option search-kind overlapping
+option match-kind all
+match id=0 6..7
+match id=1 12..13
+end
+test set.toml/basic120
+regex a
+haystack a
+option search-kind overlapping
+option match-kind all
+match id=0 0..1
+end
+test set.toml/basic121
+regex .*a
+haystack a
+option search-kind overlapping
+option match-kind all
+match id=0 0..1
+end
+test set.toml/basic122
+regex .*a
+regex \xCE\xB2
+haystack \xCE\xB2
+option search-kind overlapping
+option match-kind all
+match id=1 0..2
+end
+test set.toml/basic130
+regex ab
+regex b
+haystack ba
+option search-kind overlapping
+option match-kind all
+match id=1 0..1
+end
+test set.toml/empty10
+regex 
+regex a
+haystack abc
+option search-kind overlapping
+option match-kind all
+match id=0 0..0
+match id=1 0..1
+match id=0 1..1
+match id=0 2..2
+match id=0 3..3
+end
+test set.toml/empty10-leftmost-first
+regex 
+regex a
+haystack abc
+option search-kind leftmost
+option match-kind leftmost-first
+match id=0 0..0
+match id=0 1..1
+match id=0 2..2
+match id=0 3..3
+end
+test set.toml/empty11
+regex a
+regex 
+haystack abc
+option search-kind overlapping
+option match-kind all
+match id=1 0..0
+match id=0 0..1
+match id=1 1..1
+match id=1 2..2
+match id=1 3..3
+end
+test set.toml/empty11-leftmost-first
+regex a
+regex 
+haystack abc
+option search-kind leftmost
+option match-kind leftmost-first
+match id=0 0..1
+match id=1 2..2
+match id=1 3..3
+end
+test set.toml/empty20
+regex 
+regex b
+haystack abc
+option search-kind overlapping
+option match-kind all
+match id=0 0..0
+match id=0 1..1
+match id=1 1..2
+match id=0 2..2
+match id=0 3..3
+end
+test set.toml/empty20-leftmost-first
+regex 
+regex b
+haystack abc
+option search-kind leftmost
+option match-kind leftmost-first
+match id=0 0..0
+match id=0 1..1
+match id=0 2..2
+match id=0 3..3
+end
+test set.toml/empty21
+regex b
+regex 
+haystack abc
+option search-kind overlapping
+option match-kind all
+match id=1 0..0
+match id=1 1..1
+match id=0 1..2
+match id=1 2..2
+match id=1 3..3
+end
+test set.toml/empty21-leftmost-first
+regex b
+regex 
+haystack abc
+option search-kind leftmost
+option match-kind leftmost-first
+match id=1 0..0
+match id=0 1..2
+match id=1 3..3
+end
+test set.toml/empty22
+regex (?:)
+regex b
+haystack abc
+option search-kind overlapping
+option match-kind all
+match id=0 0..0
+match id=0 1..1
+match id=1 1..2
+match id=0 2..2
+match id=0 3..3
+end
+test set.toml/empty23
+regex b
+regex (?:)
+haystack abc
+option search-kind overlapping
+option match-kind all
+match id=1 0..0
+match id=1 1..1
+match id=0 1..2
+match id=1 2..2
+match id=1 3..3
+end
+test set.toml/empty30
+regex 
+regex z
+haystack abc
+option search-kind overlapping
+option match-kind all
+match id=0 0..0
+match id=0 1..1
+match id=0 2..2
+match id=0 3..3
+end
+test set.toml/empty30-leftmost-first
+regex 
+regex z
+haystack abc
+option search-kind leftmost
+option match-kind leftmost-first
+match id=0 0..0
+match id=0 1..1
+match id=0 2..2
+match id=0 3..3
+end
+test set.toml/empty31
+regex z
+regex 
+haystack abc
+option search-kind overlapping
+option match-kind all
+match id=1 0..0
+match id=1 1..1
+match id=1 2..2
+match id=1 3..3
+end
+test set.toml/empty31-leftmost-first
+regex z
+regex 
+haystack abc
+option search-kind leftmost
+option match-kind leftmost-first
+match id=1 0..0
+match id=1 1..1
+match id=1 2..2
+match id=1 3..3
+end
+test set.toml/empty40
+regex c(?:)
+regex b
+haystack abc
+option search-kind overlapping
+option match-kind all
+match id=1 1..2
+match id=0 2..3
+end
+test set.toml/empty40-leftmost-first
+regex c(?:)
+regex b
+haystack abc
+option search-kind leftmost
+option match-kind leftmost-first
+match id=1 1..2
+match id=0 2..3
+end
+test set.toml/nomatch10
+regex a
+regex a
+haystack b
+option search-kind overlapping
+option match-kind all
+end
+test set.toml/nomatch20
+regex ^foo
+regex bar$
+haystack bar foo
+option search-kind overlapping
+option match-kind all
+end
+test set.toml/nomatch30
+option patterns 0
+haystack a
+option search-kind overlapping
+option match-kind all
+end
+test set.toml/nomatch40
+regex ^rooted$
+regex \x5C.log$
+haystack notrooted
+option search-kind overlapping
+option match-kind all
+end
+test set.toml/caps-010
+regex ^(\x5Cw+) (\x5Cw+)$
+regex ^(\x5CS+) (\x5CS+)$
+haystack Bruce Springsteen
+option unicode false
+option utf8 false
+option search-kind overlapping
+option match-kind all
+match id=0 0..17 0..5 6..17
+match id=1 0..17 0..5 6..17
+end
+test set.toml/caps-020
+regex ^(\x5Cw+) (\x5Cw+)$
+regex ^[A-Z](\x5CS+) [A-Z](\x5CS+)$
+haystack Bruce Springsteen
+option unicode false
+option utf8 false
+option search-kind overlapping
+option match-kind all
+match id=0 0..17 0..5 6..17
+match id=1 0..17 1..5 7..17
+end
+test set.toml/caps-030
+regex ^(\x5Cw+) (\x5Cw+)$
+regex ^([A-Z])(\x5CS+) ([A-Z])(\x5CS+)$
+haystack Bruce Springsteen
+option unicode false
+option utf8 false
+option search-kind overlapping
+option match-kind all
+match id=0 0..17 0..5 6..17
+match id=1 0..17 0..1 1..5 6..7 7..17
+end
+test set.toml/caps-110
+regex (\x5Cw+) (\x5Cw+)
+regex (\x5CS+) (\x5CS+)
+haystack Bruce Springsteen
+option unicode false
+option utf8 false
+option search-kind leftmost
+option match-kind leftmost-first
+match id=0 0..17 0..5 6..17
+end
+test set.toml/caps-120
+regex (\x5Cw+) (\x5Cw+)
+regex (\x5CS+) (\x5CS+)
+haystack &ruce $pringsteen
+option unicode false
+option utf8 false
+option search-kind leftmost
+option match-kind leftmost-first
+match id=1 0..17 0..5 6..17
+end
+test set.toml/caps-121
+regex (\x5Cw+) (\x5Cw+)
+regex (\x5CS+) (\x5CS+)
+haystack &ruce $pringsteen Foo Bar
+option unicode false
+option utf8 false
+option search-kind leftmost
+option match-kind leftmost-first
+match id=1 0..17 0..5 6..17
+match id=0 18..25 18..21 22..25
+end
+test substring.toml/unicode-word-start
+regex \x5Cb[0-9]+\x5Cb
+haystack \xCE\xB2123
+option bounds 2..5
+end
+test substring.toml/unicode-word-end
+regex \x5Cb[0-9]+\x5Cb
+haystack 123\xCE\xB2
+option bounds 0..3
+end
+test substring.toml/ascii-word-start
+regex \x5Cb[0-9]+\x5Cb
+haystack \xCE\xB2123
+option unicode false
+option bounds 2..5
+match 2..5
+end
+test substring.toml/ascii-word-end
+regex \x5Cb[0-9]+\x5Cb
+haystack 123\xCE\xB2
+option unicode false
+option bounds 0..3
+match 0..3
+end
+test unicode.toml/literal1
+regex \xE2\x98\x83
+haystack \xE2\x98\x83
+match 0..3
+end
+test unicode.toml/literal2
+regex \xE2\x98\x83+
+haystack \xE2\x98\x83
+match 0..3
+end
+test unicode.toml/literal3
+regex \xE2\x98\x83+
+haystack \xE2\x98\x83
+option case-insensitive true
+match 0..3
+end
+test unicode.toml/literal4
+regex \xCE\x94
+haystack \xCE\xB4
+option case-insensitive true
+match 0..2
+end
+test unicode.toml/wb-100
+regex \x5Cd\x5Cb
+haystack 6\xCE\xB4
+end
+test unicode.toml/wb-200
+regex \x5Cd\x5Cb
+haystack 6\xE1\x9A\x80
+match 0..1
+end
+test unicode.toml/wb-300
+regex \x5Cd\x5CB
+haystack 6\xCE\xB4
+match 0..1
+end
+test unicode.toml/wb-400
+regex \x5Cd\x5CB
+haystack 6\xE1\x9A\x80
+end
+test unicode.toml/class1
+regex [\xE2\x98\x83\xE2\x85\xA0]+
+haystack \xE2\x98\x83
+match 0..3
+end
+test unicode.toml/class2
+regex \x5CpN
+haystack \xE2\x85\xA0
+match 0..3
+end
+test unicode.toml/class3
+regex \x5CpN+
+haystack \xE2\x85\xA01\xE2\x85\xA12
+match 0..8
+end
+test unicode.toml/class4
+regex \x5CPN+
+haystack ab\xE2\x85\xA0
+match 0..2
+end
+test unicode.toml/class5
+regex [\x5CPN]+
+haystack ab\xE2\x85\xA0
+match 0..2
+end
+test unicode.toml/class6
+regex [^\x5CPN]+
+haystack ab\xE2\x85\xA0
+match 2..5
+end
+test unicode.toml/class7
+regex \x5Cp{Lu}+
+haystack \xCE\x9B\xCE\x98\xCE\x93\xCE\x94\xCE\xB1
+match 0..8
+end
+test unicode.toml/class8
+regex \x5Cp{Lu}+
+haystack \xCE\x9B\xCE\x98\xCE\x93\xCE\x94\xCE\xB1
+option case-insensitive true
+match 0..10
+end
+test unicode.toml/class9
+regex \x5CpL+
+haystack \xCE\x9B\xCE\x98\xCE\x93\xCE\x94\xCE\xB1
+match 0..10
+end
+test unicode.toml/class10
+regex \x5Cp{Ll}+
+haystack \xCE\x9B\xCE\x98\xCE\x93\xCE\x94\xCE\xB1
+match 8..10
+end
+test unicode.toml/perl1
+regex \x5Cw+
+haystack d\xCE\xB4d
+match 0..4
+end
+test unicode.toml/perl2
+regex \x5Cw+
+haystack \xE2\xA5\xA1
+end
+test unicode.toml/perl3
+regex \x5CW+
+haystack \xE2\xA5\xA1
+match 0..3
+end
+test unicode.toml/perl4
+regex \x5Cd+
+haystack 1\xE0\xA5\xA8\xE0\xA5\xA99
+match 0..8
+end
+test unicode.toml/perl5
+regex \x5Cd+
+haystack \xE2\x85\xA1
+end
+test unicode.toml/perl6
+regex \x5CD+
+haystack \xE2\x85\xA1
+match 0..3
+end
+test unicode.toml/perl7
+regex \x5Cs+
+haystack \xE1\x9A\x80
+match 0..3
+end
+test unicode.toml/perl8
+regex \x5Cs+
+haystack \xE2\x98\x83
+end
+test unicode.toml/perl9
+regex \x5CS+
+haystack \xE2\x98\x83
+match 0..3
+end
+test unicode.toml/class-gencat1
+regex \x5Cp{Cased_Letter}
+haystack \xEF\xBC\xA1
+match 0..3
+end
+test unicode.toml/class-gencat2
+regex \x5Cp{Close_Punctuation}
+haystack \xE2\x9D\xAF
+match 0..3
+end
+test unicode.toml/class-gencat3
+regex \x5Cp{Connector_Punctuation}
+haystack \xE2\x81\x80
+match 0..3
+end
+test unicode.toml/class-gencat4
+regex \x5Cp{Control}
+haystack \xC2\x9F
+match 0..2
+end
+test unicode.toml/class-gencat5
+regex \x5Cp{Currency_Symbol}
+haystack \xEF\xBF\xA1
+match 0..3
+end
+test unicode.toml/class-gencat6
+regex \x5Cp{Dash_Punctuation}
+haystack \xE3\x80\xB0
+match 0..3
+end
+test unicode.toml/class-gencat7
+regex \x5Cp{Decimal_Number}
+haystack \xF0\x91\x93\x99
+match 0..4
+end
+test unicode.toml/class-gencat8
+regex \x5Cp{Enclosing_Mark}
+haystack \xEA\x99\xB2
+match 0..3
+end
+test unicode.toml/class-gencat9
+regex \x5Cp{Final_Punctuation}
+haystack \xE2\xB8\xA1
+match 0..3
+end
+test unicode.toml/class-gencat10
+regex \x5Cp{Format}
+haystack \xF3\xA0\x81\xBF
+match 0..4
+end
+test unicode.toml/class-gencat11
+regex \x5Cp{Initial_Punctuation}
+haystack \xE2\xB8\x9C
+match 0..3
+end
+test unicode.toml/class-gencat12
+regex \x5Cp{Letter}
+haystack \xCE\x88
+match 0..2
+end
+test unicode.toml/class-gencat13
+regex \x5Cp{Letter_Number}
+haystack \xE2\x86\x82
+match 0..3
+end
+test unicode.toml/class-gencat14
+regex \x5Cp{Line_Separator}
+haystack \xE2\x80\xA8
+match 0..3
+end
+test unicode.toml/class-gencat15
+regex \x5Cp{Lowercase_Letter}
+haystack \xCF\x9B
+match 0..2
+end
+test unicode.toml/class-gencat16
+regex \x5Cp{Mark}
+haystack \xF3\xA0\x87\xAF
+match 0..4
+end
+test unicode.toml/class-gencat17
+regex \x5Cp{Math}
+haystack \xE2\x8B\xBF
+match 0..3
+end
+test unicode.toml/class-gencat18
+regex \x5Cp{Modifier_Letter}
+haystack \xF0\x96\xAD\x83
+match 0..4
+end
+test unicode.toml/class-gencat19
+regex \x5Cp{Modifier_Symbol}
+haystack \xF0\x9F\x8F\xBF
+match 0..4
+end
+test unicode.toml/class-gencat20
+regex \x5Cp{Nonspacing_Mark}
+haystack \xF0\x9E\xA5\x8A
+match 0..4
+end
+test unicode.toml/class-gencat21
+regex \x5Cp{Number}
+haystack \xE2\x93\xBF
+match 0..3
+end
+test unicode.toml/class-gencat22
+regex \x5Cp{Open_Punctuation}
+haystack \xEF\xBD\x9F
+match 0..3
+end
+test unicode.toml/class-gencat23
+regex \x5Cp{Other}
+haystack \xE0\xAF\x89
+match 0..3
+end
+test unicode.toml/class-gencat24
+regex \x5Cp{Other_Letter}
+haystack \xEA\x93\xB7
+match 0..3
+end
+test unicode.toml/class-gencat25
+regex \x5Cp{Other_Number}
+haystack \xE3\x89\x8F
+match 0..3
+end
+test unicode.toml/class-gencat26
+regex \x5Cp{Other_Punctuation}
+haystack \xF0\x9E\xA5\x9E
+match 0..4
+end
+test unicode.toml/class-gencat27
+regex \x5Cp{Other_Symbol}
+haystack \xE2\x85\x8C
+match 0..3
+end
+test unicode.toml/class-gencat28
+regex \x5Cp{Paragraph_Separator}
+haystack \xE2\x80\xA9
+match 0..3
+end
+test unicode.toml/class-gencat29
+regex \x5Cp{Private_Use}
+haystack \xF4\x8F\xBF\xBD
+match 0..4
+end
+test unicode.toml/class-gencat30
+regex \x5Cp{Punctuation}
+haystack \xF0\x91\x81\x8D
+match 0..4
+end
+test unicode.toml/class-gencat31
+regex \x5Cp{Separator}
+haystack \xE3\x80\x80
+match 0..3
+end
+test unicode.toml/class-gencat32
+regex \x5Cp{Space_Separator}
+haystack \xE2\x81\x9F
+match 0..3
+end
+test unicode.toml/class-gencat33
+regex \x5Cp{Spacing_Mark}
+haystack \xF0\x96\xBD\xBE
+match 0..4
+end
+test unicode.toml/class-gencat34
+regex \x5Cp{Symbol}
+haystack \xE2\xAF\x88
+match 0..3
+end
+test unicode.toml/class-gencat35
+regex \x5Cp{Titlecase_Letter}
+haystack \xE1\xBF\xBC
+match 0..3
+end
+test unicode.toml/class-gencat36
+regex \x5Cp{Unassigned}
+haystack \xF4\x8F\xBF\xBF
+match 0..4
+end
+test unicode.toml/class-gencat37
+regex \x5Cp{Uppercase_Letter}
+haystack \xEA\x9D\x8A
+match 0..3
+end
+test unicode.toml/class-emoji1
+regex \x5Cp{Emoji}
+haystack \xE2\x8F\xA9
+match 0..3
+end
+test unicode.toml/class-emoji2
+regex \x5Cp{emoji}
+haystack \xF0\x9F\x88\x9A
+match 0..4
+end
+test unicode.toml/class-emoji3
+regex \x5Cp{extendedpictographic}
+haystack \xF0\x9F\xA9\xAE
+match 0..4
+end
+test unicode.toml/class-emoji4
+regex \x5Cp{extendedpictographic}
+haystack \xF0\x9F\xBF\xBD
+match 0..4
+end
+test unicode.toml/class-gcb1
+regex \x5Cp{grapheme_cluster_break=prepend}
+haystack \xF0\x91\xB5\x86
+match 0..4
+end
+test unicode.toml/class-gcb2
+regex \x5Cp{gcb=regional_indicator}
+haystack \xF0\x9F\x87\xA6
+match 0..4
+end
+test unicode.toml/class-gcb3
+regex \x5Cp{gcb=ri}
+haystack \xF0\x9F\x87\xA7
+match 0..4
+end
+test unicode.toml/class-gcb4
+regex \x5Cp{regionalindicator}
+haystack \xF0\x9F\x87\xBF
+match 0..4
+end
+test unicode.toml/class-gcb5
+regex \x5Cp{gcb=lvt}
+haystack \xEC\xA6\x89
+match 0..3
+end
+test unicode.toml/class-gcb6
+regex \x5Cp{gcb=zwj}
+haystack \xE2\x80\x8D
+match 0..3
+end
+test unicode.toml/class-word-break1
+regex \x5Cp{word_break=Hebrew_Letter}
+haystack \xEF\xAD\x86
+match 0..3
+end
+test unicode.toml/class-word-break2
+regex \x5Cp{wb=hebrewletter}
+haystack \xEF\xAD\x86
+match 0..3
+end
+test unicode.toml/class-word-break3
+regex \x5Cp{wb=ExtendNumLet}
+haystack \xEF\xBC\xBF
+match 0..3
+end
+test unicode.toml/class-word-break4
+regex \x5Cp{wb=WSegSpace}
+haystack \xE3\x80\x80
+match 0..3
+end
+test unicode.toml/class-word-break5
+regex \x5Cp{wb=numeric}
+haystack \xF0\x9E\xA5\x90
+match 0..4
+end
+test unicode.toml/class-sentence-break1
+regex \x5Cp{sentence_break=Lower}
+haystack \xD1\xA9
+match 0..2
+end
+test unicode.toml/class-sentence-break2
+regex \x5Cp{sb=lower}
+haystack \xD1\xA9
+match 0..2
+end
+test unicode.toml/class-sentence-break3
+regex \x5Cp{sb=Close}
+haystack \xEF\xBD\xA0
+match 0..3
+end
+test unicode.toml/class-sentence-break4
+regex \x5Cp{sb=Close}
+haystack \xF0\x9F\x99\xB7
+match 0..4
+end
+test unicode.toml/class-sentence-break5
+regex \x5Cp{sb=SContinue}
+haystack \xEF\xBD\xA4
+match 0..3
+end
+test utf8.toml/empty-utf8yes
+regex 
+haystack \xE2\x98\x83
+option unicode true
+option utf8 true
+match 0..0
+match 3..3
+end
+test utf8.toml/empty-utf8yes-overlapping
+regex 
+haystack \xE2\x98\x83
+option unicode true
+option utf8 true
+option search-kind overlapping
+option match-kind all
+match 0..0
+match 3..3
+end
+test utf8.toml/empty-utf8no
+regex 
+haystack \xE2\x98\x83
+option unicode true
+option utf8 false
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test utf8.toml/empty-utf8no-overlapping
+regex 
+haystack \xE2\x98\x83
+option unicode true
+option utf8 false
+option search-kind overlapping
+option match-kind all
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+end
+test utf8.toml/empty-utf8yes-bounds
+regex 
+haystack \xF0\x9D\x9B\x83
+option unicode true
+option utf8 true
+option bounds 1..3
+end
+test utf8.toml/empty-utf8yes-bounds-overlapping
+regex 
+haystack \xF0\x9D\x9B\x83
+option unicode true
+option utf8 true
+option search-kind overlapping
+option match-kind all
+option bounds 1..3
+end
+test utf8.toml/empty-utf8no-bounds
+regex 
+haystack \xF0\x9D\x9B\x83
+option unicode true
+option utf8 false
+option bounds 1..3
+match 1..1
+match 2..2
+match 3..3
+end
+test utf8.toml/empty-utf8no-bounds-overlapping
+regex 
+haystack \xF0\x9D\x9B\x83
+option unicode true
+option utf8 false
+option search-kind overlapping
+option match-kind all
+option bounds 1..3
+match 1..1
+match 2..2
+match 3..3
+end
+test utf8.toml/empty-utf8yes-anchored
+regex 
+haystack \xF0\x9D\x9B\x83
+option anchored true
+option unicode true
+option utf8 true
+match 0..0
+end
+test utf8.toml/empty-utf8yes-anchored-overlapping
+regex 
+haystack \xF0\x9D\x9B\x83
+option anchored true
+option unicode true
+option utf8 true
+option search-kind overlapping
+option match-kind all
+match 0..0
+end
+test utf8.toml/empty-utf8no-anchored
+regex 
+haystack \xF0\x9D\x9B\x83
+option anchored true
+option unicode true
+option utf8 false
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+end
+test utf8.toml/empty-utf8no-anchored-overlapping
+regex 
+haystack \xF0\x9D\x9B\x83
+option anchored true
+option unicode true
+option utf8 false
+option search-kind overlapping
+option match-kind all
+match 0..0
+end
+test utf8.toml/empty-utf8yes-anchored-bounds
+regex 
+haystack \xF0\x9D\x9B\x83
+option anchored true
+option unicode true
+option utf8 true
+option bounds 1..3
+end
+test utf8.toml/empty-utf8yes-anchored-bounds-overlapping
+regex 
+haystack \xF0\x9D\x9B\x83
+option anchored true
+option unicode true
+option utf8 true
+option search-kind overlapping
+option match-kind all
+option bounds 1..3
+end
+test utf8.toml/empty-utf8no-anchored-bounds
+regex 
+haystack \xF0\x9D\x9B\x83
+option anchored true
+option unicode true
+option utf8 false
+option bounds 1..3
+match 1..1
+match 2..2
+match 3..3
+end
+test utf8.toml/empty-utf8no-anchored-bounds-overlapping
+regex 
+haystack \xF0\x9D\x9B\x83
+option anchored true
+option unicode true
+option utf8 false
+option search-kind overlapping
+option match-kind all
+option bounds 1..3
+match 1..1
+end
+test utf8.toml/empty-utf8yes-startbound
+regex 
+haystack \xF0\x9D\x9B\x83
+option unicode true
+option utf8 true
+option bounds 1..4
+match 4..4
+end
+test utf8.toml/empty-utf8yes-startbound-overlapping
+regex 
+haystack \xF0\x9D\x9B\x83
+option unicode true
+option utf8 true
+option search-kind overlapping
+option match-kind all
+option bounds 1..4
+match 4..4
+end
+test utf8.toml/empty-utf8no-startbound
+regex 
+haystack \xF0\x9D\x9B\x83
+option unicode true
+option utf8 false
+option bounds 1..4
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+end
+test utf8.toml/empty-utf8no-startbound-overlapping
+regex 
+haystack \xF0\x9D\x9B\x83
+option unicode true
+option utf8 false
+option search-kind overlapping
+option match-kind all
+option bounds 1..4
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+end
+test utf8.toml/empty-utf8yes-anchored-startbound
+regex 
+haystack \xF0\x9D\x9B\x83
+option anchored true
+option unicode true
+option utf8 true
+option bounds 1..4
+end
+test utf8.toml/empty-utf8yes-anchored-startbound-overlapping
+regex 
+haystack \xF0\x9D\x9B\x83
+option anchored true
+option unicode true
+option utf8 true
+option search-kind overlapping
+option match-kind all
+option bounds 1..4
+end
+test utf8.toml/empty-utf8no-anchored-startbound
+regex 
+haystack \xF0\x9D\x9B\x83
+option anchored true
+option unicode true
+option utf8 false
+option bounds 1..4
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+end
+test utf8.toml/empty-utf8no-anchored-startbound-overlapping
+regex 
+haystack \xF0\x9D\x9B\x83
+option anchored true
+option unicode true
+option utf8 false
+option search-kind overlapping
+option match-kind all
+option bounds 1..4
+match 1..1
+end
+test utf8.toml/empty-utf8yes-anchored-endbound
+regex 
+haystack \xF0\x9D\x9B\x83
+option anchored true
+option unicode true
+option utf8 true
+option bounds 4..4
+match 4..4
+end
+test utf8.toml/empty-utf8yes-anchored-endbound-overlapping
+regex 
+haystack \xF0\x9D\x9B\x83
+option anchored true
+option unicode true
+option utf8 true
+option search-kind overlapping
+option match-kind all
+option bounds 4..4
+match 4..4
+end
+test utf8.toml/empty-utf8no-anchored-endbound
+regex 
+haystack \xF0\x9D\x9B\x83
+option anchored true
+option unicode true
+option utf8 false
+option bounds 4..4
+match 4..4
+end
+test utf8.toml/empty-utf8no-anchored-endbound-overlapping
+regex 
+haystack \xF0\x9D\x9B\x83
+option anchored true
+option unicode true
+option utf8 false
+option search-kind overlapping
+option match-kind all
+option bounds 4..4
+match 4..4
+end
+test word-boundary-special.toml/word-start-ascii-010
+regex \x5Cb{start}
+haystack a
+option unicode false
+match 0..0
+end
+test word-boundary-special.toml/word-start-ascii-020
+regex \x5Cb{start}
+haystack a 
+option unicode false
+match 0..0
+end
+test word-boundary-special.toml/word-start-ascii-030
+regex \x5Cb{start}
+haystack  a 
+option unicode false
+match 1..1
+end
+test word-boundary-special.toml/word-start-ascii-040
+regex \x5Cb{start}
+haystack 
+option unicode false
+end
+test word-boundary-special.toml/word-start-ascii-050
+regex \x5Cb{start}
+haystack ab
+option unicode false
+match 0..0
+end
+test word-boundary-special.toml/word-start-ascii-060
+regex \x5Cb{start}
+haystack \xF0\x9D\x9B\x83
+option unicode false
+end
+test word-boundary-special.toml/word-start-ascii-060-bounds
+regex \x5Cb{start}
+haystack \xF0\x9D\x9B\x83
+option unicode false
+option bounds 2..3
+end
+test word-boundary-special.toml/word-start-ascii-070
+regex \x5Cb{start}
+haystack  \xF0\x9D\x9B\x83 
+option unicode false
+end
+test word-boundary-special.toml/word-start-ascii-080
+regex \x5Cb{start}
+haystack \xF0\x9D\x9B\x83\xF0\x90\x86\x80
+option unicode false
+end
+test word-boundary-special.toml/word-start-ascii-090
+regex \x5Cb{start}
+haystack \xF0\x9D\x9B\x83b
+option unicode false
+match 4..4
+end
+test word-boundary-special.toml/word-start-ascii-110
+regex \x5Cb{start}
+haystack b\xF0\x9D\x9B\x83
+option unicode false
+match 0..0
+end
+test word-boundary-special.toml/word-end-ascii-010
+regex \x5Cb{end}
+haystack a
+option unicode false
+match 1..1
+end
+test word-boundary-special.toml/word-end-ascii-020
+regex \x5Cb{end}
+haystack a 
+option unicode false
+match 1..1
+end
+test word-boundary-special.toml/word-end-ascii-030
+regex \x5Cb{end}
+haystack  a 
+option unicode false
+match 2..2
+end
+test word-boundary-special.toml/word-end-ascii-040
+regex \x5Cb{end}
+haystack 
+option unicode false
+end
+test word-boundary-special.toml/word-end-ascii-050
+regex \x5Cb{end}
+haystack ab
+option unicode false
+match 2..2
+end
+test word-boundary-special.toml/word-end-ascii-060
+regex \x5Cb{end}
+haystack \xF0\x9D\x9B\x83
+option unicode false
+end
+test word-boundary-special.toml/word-end-ascii-060-bounds
+regex \x5Cb{end}
+haystack \xF0\x9D\x9B\x83
+option unicode false
+option bounds 2..3
+end
+test word-boundary-special.toml/word-end-ascii-070
+regex \x5Cb{end}
+haystack  \xF0\x9D\x9B\x83 
+option unicode false
+end
+test word-boundary-special.toml/word-end-ascii-080
+regex \x5Cb{end}
+haystack \xF0\x9D\x9B\x83\xF0\x90\x86\x80
+option unicode false
+end
+test word-boundary-special.toml/word-end-ascii-090
+regex \x5Cb{end}
+haystack \xF0\x9D\x9B\x83b
+option unicode false
+match 5..5
+end
+test word-boundary-special.toml/word-end-ascii-110
+regex \x5Cb{end}
+haystack b\xF0\x9D\x9B\x83
+option unicode false
+match 1..1
+end
+test word-boundary-special.toml/word-start-unicode-010
+regex \x5Cb{start}
+haystack a
+option unicode true
+match 0..0
+end
+test word-boundary-special.toml/word-start-unicode-020
+regex \x5Cb{start}
+haystack a 
+option unicode true
+match 0..0
+end
+test word-boundary-special.toml/word-start-unicode-030
+regex \x5Cb{start}
+haystack  a 
+option unicode true
+match 1..1
+end
+test word-boundary-special.toml/word-start-unicode-040
+regex \x5Cb{start}
+haystack 
+option unicode true
+end
+test word-boundary-special.toml/word-start-unicode-050
+regex \x5Cb{start}
+haystack ab
+option unicode true
+match 0..0
+end
+test word-boundary-special.toml/word-start-unicode-060
+regex \x5Cb{start}
+haystack \xF0\x9D\x9B\x83
+option unicode true
+match 0..0
+end
+test word-boundary-special.toml/word-start-unicode-060-bounds
+regex \x5Cb{start}
+haystack \xF0\x9D\x9B\x83
+option unicode true
+option bounds 2..3
+end
+test word-boundary-special.toml/word-start-unicode-070
+regex \x5Cb{start}
+haystack  \xF0\x9D\x9B\x83 
+option unicode true
+match 1..1
+end
+test word-boundary-special.toml/word-start-unicode-080
+regex \x5Cb{start}
+haystack \xF0\x9D\x9B\x83\xF0\x90\x86\x80
+option unicode true
+match 0..0
+end
+test word-boundary-special.toml/word-start-unicode-090
+regex \x5Cb{start}
+haystack \xF0\x9D\x9B\x83b
+option unicode true
+match 0..0
+end
+test word-boundary-special.toml/word-start-unicode-110
+regex \x5Cb{start}
+haystack b\xF0\x9D\x9B\x83
+option unicode true
+match 0..0
+end
+test word-boundary-special.toml/word-end-unicode-010
+regex \x5Cb{end}
+haystack a
+option unicode true
+match 1..1
+end
+test word-boundary-special.toml/word-end-unicode-020
+regex \x5Cb{end}
+haystack a 
+option unicode true
+match 1..1
+end
+test word-boundary-special.toml/word-end-unicode-030
+regex \x5Cb{end}
+haystack  a 
+option unicode true
+match 2..2
+end
+test word-boundary-special.toml/word-end-unicode-040
+regex \x5Cb{end}
+haystack 
+option unicode true
+end
+test word-boundary-special.toml/word-end-unicode-050
+regex \x5Cb{end}
+haystack ab
+option unicode true
+match 2..2
+end
+test word-boundary-special.toml/word-end-unicode-060
+regex \x5Cb{end}
+haystack \xF0\x9D\x9B\x83
+option unicode true
+match 4..4
+end
+test word-boundary-special.toml/word-end-unicode-060-bounds
+regex \x5Cb{end}
+haystack \xF0\x9D\x9B\x83
+option unicode true
+option bounds 2..3
+end
+test word-boundary-special.toml/word-end-unicode-070
+regex \x5Cb{end}
+haystack  \xF0\x9D\x9B\x83 
+option unicode true
+match 5..5
+end
+test word-boundary-special.toml/word-end-unicode-080
+regex \x5Cb{end}
+haystack \xF0\x9D\x9B\x83\xF0\x90\x86\x80
+option unicode true
+match 4..4
+end
+test word-boundary-special.toml/word-end-unicode-090
+regex \x5Cb{end}
+haystack \xF0\x9D\x9B\x83b
+option unicode true
+match 5..5
+end
+test word-boundary-special.toml/word-end-unicode-110
+regex \x5Cb{end}
+haystack b\xF0\x9D\x9B\x83
+option unicode true
+match 5..5
+end
+test word-boundary-special.toml/word-start-half-ascii-010
+regex \x5Cb{start-half}
+haystack a
+option unicode false
+match 0..0
+end
+test word-boundary-special.toml/word-start-half-ascii-020
+regex \x5Cb{start-half}
+haystack a 
+option unicode false
+match 0..0
+match 2..2
+end
+test word-boundary-special.toml/word-start-half-ascii-030
+regex \x5Cb{start-half}
+haystack  a 
+option unicode false
+match 0..0
+match 1..1
+match 3..3
+end
+test word-boundary-special.toml/word-start-half-ascii-040
+regex \x5Cb{start-half}
+haystack 
+option unicode false
+match 0..0
+end
+test word-boundary-special.toml/word-start-half-ascii-050
+regex \x5Cb{start-half}
+haystack ab
+option unicode false
+match 0..0
+end
+test word-boundary-special.toml/word-start-half-ascii-060
+regex \x5Cb{start-half}
+haystack \xF0\x9D\x9B\x83
+option unicode false
+match 0..0
+match 4..4
+end
+test word-boundary-special.toml/word-start-half-ascii-060-noutf8
+regex \x5Cb{start-half}
+haystack \xF0\x9D\x9B\x83
+option unicode false
+option utf8 false
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+end
+test word-boundary-special.toml/word-start-half-ascii-060-bounds
+regex \x5Cb{start-half}
+haystack \xF0\x9D\x9B\x83
+option unicode false
+option bounds 2..3
+end
+test word-boundary-special.toml/word-start-half-ascii-070
+regex \x5Cb{start-half}
+haystack  \xF0\x9D\x9B\x83 
+option unicode false
+match 0..0
+match 1..1
+match 5..5
+match 6..6
+end
+test word-boundary-special.toml/word-start-half-ascii-080
+regex \x5Cb{start-half}
+haystack \xF0\x9D\x9B\x83\xF0\x90\x86\x80
+option unicode false
+match 0..0
+match 4..4
+match 8..8
+end
+test word-boundary-special.toml/word-start-half-ascii-090
+regex \x5Cb{start-half}
+haystack \xF0\x9D\x9B\x83b
+option unicode false
+match 0..0
+match 4..4
+end
+test word-boundary-special.toml/word-start-half-ascii-110
+regex \x5Cb{start-half}
+haystack b\xF0\x9D\x9B\x83
+option unicode false
+match 0..0
+match 5..5
+end
+test word-boundary-special.toml/word-end-half-ascii-010
+regex \x5Cb{end-half}
+haystack a
+option unicode false
+match 1..1
+end
+test word-boundary-special.toml/word-end-half-ascii-020
+regex \x5Cb{end-half}
+haystack a 
+option unicode false
+match 1..1
+match 2..2
+end
+test word-boundary-special.toml/word-end-half-ascii-030
+regex \x5Cb{end-half}
+haystack  a 
+option unicode false
+match 0..0
+match 2..2
+match 3..3
+end
+test word-boundary-special.toml/word-end-half-ascii-040
+regex \x5Cb{end-half}
+haystack 
+option unicode false
+match 0..0
+end
+test word-boundary-special.toml/word-end-half-ascii-050
+regex \x5Cb{end-half}
+haystack ab
+option unicode false
+match 2..2
+end
+test word-boundary-special.toml/word-end-half-ascii-060
+regex \x5Cb{end-half}
+haystack \xF0\x9D\x9B\x83
+option unicode false
+match 0..0
+match 4..4
+end
+test word-boundary-special.toml/word-end-half-ascii-060-bounds
+regex \x5Cb{end-half}
+haystack \xF0\x9D\x9B\x83
+option unicode false
+option bounds 2..3
+end
+test word-boundary-special.toml/word-end-half-ascii-070
+regex \x5Cb{end-half}
+haystack  \xF0\x9D\x9B\x83 
+option unicode false
+match 0..0
+match 1..1
+match 5..5
+match 6..6
+end
+test word-boundary-special.toml/word-end-half-ascii-080
+regex \x5Cb{end-half}
+haystack \xF0\x9D\x9B\x83\xF0\x90\x86\x80
+option unicode false
+match 0..0
+match 4..4
+match 8..8
+end
+test word-boundary-special.toml/word-end-half-ascii-090
+regex \x5Cb{end-half}
+haystack \xF0\x9D\x9B\x83b
+option unicode false
+match 0..0
+match 5..5
+end
+test word-boundary-special.toml/word-end-half-ascii-110
+regex \x5Cb{end-half}
+haystack b\xF0\x9D\x9B\x83
+option unicode false
+match 1..1
+match 5..5
+end
+test word-boundary-special.toml/word-start-half-unicode-010
+regex \x5Cb{start-half}
+haystack a
+option unicode true
+match 0..0
+end
+test word-boundary-special.toml/word-start-half-unicode-020
+regex \x5Cb{start-half}
+haystack a 
+option unicode true
+match 0..0
+match 2..2
+end
+test word-boundary-special.toml/word-start-half-unicode-030
+regex \x5Cb{start-half}
+haystack  a 
+option unicode true
+match 0..0
+match 1..1
+match 3..3
+end
+test word-boundary-special.toml/word-start-half-unicode-040
+regex \x5Cb{start-half}
+haystack 
+option unicode true
+match 0..0
+end
+test word-boundary-special.toml/word-start-half-unicode-050
+regex \x5Cb{start-half}
+haystack ab
+option unicode true
+match 0..0
+end
+test word-boundary-special.toml/word-start-half-unicode-060
+regex \x5Cb{start-half}
+haystack \xF0\x9D\x9B\x83
+option unicode true
+match 0..0
+end
+test word-boundary-special.toml/word-start-half-unicode-060-bounds
+regex \x5Cb{start-half}
+haystack \xF0\x9D\x9B\x83
+option unicode true
+option bounds 2..3
+end
+test word-boundary-special.toml/word-start-half-unicode-070
+regex \x5Cb{start-half}
+haystack  \xF0\x9D\x9B\x83 
+option unicode true
+match 0..0
+match 1..1
+match 6..6
+end
+test word-boundary-special.toml/word-start-half-unicode-080
+regex \x5Cb{start-half}
+haystack \xF0\x9D\x9B\x83\xF0\x90\x86\x80
+option unicode true
+match 0..0
+match 8..8
+end
+test word-boundary-special.toml/word-start-half-unicode-090
+regex \x5Cb{start-half}
+haystack \xF0\x9D\x9B\x83b
+option unicode true
+match 0..0
+end
+test word-boundary-special.toml/word-start-half-unicode-110
+regex \x5Cb{start-half}
+haystack b\xF0\x9D\x9B\x83
+option unicode true
+match 0..0
+end
+test word-boundary-special.toml/word-end-half-unicode-010
+regex \x5Cb{end-half}
+haystack a
+option unicode true
+match 1..1
+end
+test word-boundary-special.toml/word-end-half-unicode-020
+regex \x5Cb{end-half}
+haystack a 
+option unicode true
+match 1..1
+match 2..2
+end
+test word-boundary-special.toml/word-end-half-unicode-030
+regex \x5Cb{end-half}
+haystack  a 
+option unicode true
+match 0..0
+match 2..2
+match 3..3
+end
+test word-boundary-special.toml/word-end-half-unicode-040
+regex \x5Cb{end-half}
+haystack 
+option unicode true
+match 0..0
+end
+test word-boundary-special.toml/word-end-half-unicode-050
+regex \x5Cb{end-half}
+haystack ab
+option unicode true
+match 2..2
+end
+test word-boundary-special.toml/word-end-half-unicode-060
+regex \x5Cb{end-half}
+haystack \xF0\x9D\x9B\x83
+option unicode true
+match 4..4
+end
+test word-boundary-special.toml/word-end-half-unicode-060-bounds
+regex \x5Cb{end-half}
+haystack \xF0\x9D\x9B\x83
+option unicode true
+option bounds 2..3
+end
+test word-boundary-special.toml/word-end-half-unicode-070
+regex \x5Cb{end-half}
+haystack  \xF0\x9D\x9B\x83 
+option unicode true
+match 0..0
+match 5..5
+match 6..6
+end
+test word-boundary-special.toml/word-end-half-unicode-080
+regex \x5Cb{end-half}
+haystack \xF0\x9D\x9B\x83\xF0\x90\x86\x80
+option unicode true
+match 4..4
+match 8..8
+end
+test word-boundary-special.toml/word-end-half-unicode-090
+regex \x5Cb{end-half}
+haystack \xF0\x9D\x9B\x83b
+option unicode true
+match 5..5
+end
+test word-boundary-special.toml/word-end-half-unicode-110
+regex \x5Cb{end-half}
+haystack b\xF0\x9D\x9B\x83
+option unicode true
+match 5..5
+end
+test word-boundary-special.toml/word-start-half-ascii-carriage
+regex \x5Cb{start-half}[a-z]+
+haystack ABC\x0Dabc
+option bounds 4..7
+match 4..7
+end
+test word-boundary-special.toml/word-start-half-ascii-linefeed
+regex \x5Cb{start-half}[a-z]+
+haystack ABC\x0Aabc
+option bounds 4..7
+match 4..7
+end
+test word-boundary-special.toml/word-start-half-ascii-customlineterm
+regex \x5Cb{start-half}[a-z]+
+haystack ABC!abc
+option line-terminator !
+option bounds 4..7
+match 4..7
+end
+test word-boundary.toml/wb1
+regex \x5Cb
+haystack 
+option unicode false
+end
+test word-boundary.toml/wb2
+regex \x5Cb
+haystack a
+option unicode false
+match 0..0
+match 1..1
+end
+test word-boundary.toml/wb3
+regex \x5Cb
+haystack ab
+option unicode false
+match 0..0
+match 2..2
+end
+test word-boundary.toml/wb4
+regex ^\x5Cb
+haystack ab
+option unicode false
+match 0..0
+end
+test word-boundary.toml/wb5
+regex \x5Cb$
+haystack ab
+option unicode false
+match 2..2
+end
+test word-boundary.toml/wb6
+regex ^\x5Cb$
+haystack ab
+option unicode false
+end
+test word-boundary.toml/wb7
+regex \x5Cbbar\x5Cb
+haystack nobar bar foo bar
+option unicode false
+match 6..9
+match 14..17
+end
+test word-boundary.toml/wb8
+regex a\x5Cb
+haystack faoa x
+option unicode false
+match 3..4
+end
+test word-boundary.toml/wb9
+regex \x5Cbbar
+haystack bar x
+option unicode false
+match 0..3
+end
+test word-boundary.toml/wb10
+regex \x5Cbbar
+haystack foo\x0Abar x
+option unicode false
+match 4..7
+end
+test word-boundary.toml/wb11
+regex bar\x5Cb
+haystack foobar
+option unicode false
+match 3..6
+end
+test word-boundary.toml/wb12
+regex bar\x5Cb
+haystack foobar\x0Axxx
+option unicode false
+match 3..6
+end
+test word-boundary.toml/wb13
+regex (?:foo|bar|[A-Z])\x5Cb
+haystack foo
+option unicode false
+match 0..3
+end
+test word-boundary.toml/wb14
+regex (?:foo|bar|[A-Z])\x5Cb
+haystack foo\x0A
+option unicode false
+match 0..3
+end
+test word-boundary.toml/wb15
+regex \x5Cb(?:foo|bar|[A-Z])
+haystack foo
+option unicode false
+match 0..3
+end
+test word-boundary.toml/wb16
+regex \x5Cb(?:foo|bar|[A-Z])\x5Cb
+haystack X
+option unicode false
+match 0..1
+end
+test word-boundary.toml/wb17
+regex \x5Cb(?:foo|bar|[A-Z])\x5Cb
+haystack XY
+option unicode false
+end
+test word-boundary.toml/wb18
+regex \x5Cb(?:foo|bar|[A-Z])\x5Cb
+haystack bar
+option unicode false
+match 0..3
+end
+test word-boundary.toml/wb19
+regex \x5Cb(?:foo|bar|[A-Z])\x5Cb
+haystack foo
+option unicode false
+match 0..3
+end
+test word-boundary.toml/wb20
+regex \x5Cb(?:foo|bar|[A-Z])\x5Cb
+haystack foo\x0A
+option unicode false
+match 0..3
+end
+test word-boundary.toml/wb21
+regex \x5Cb(?:foo|bar|[A-Z])\x5Cb
+haystack ffoo bbar N x
+option unicode false
+match 10..11
+end
+test word-boundary.toml/wb22
+regex \x5Cb(?:fo|foo)\x5Cb
+haystack fo
+option unicode false
+match 0..2
+end
+test word-boundary.toml/wb23
+regex \x5Cb(?:fo|foo)\x5Cb
+haystack foo
+option unicode false
+match 0..3
+end
+test word-boundary.toml/wb24
+regex \x5Cb\x5Cb
+haystack 
+option unicode false
+end
+test word-boundary.toml/wb25
+regex \x5Cb\x5Cb
+haystack a
+option unicode false
+match 0..0
+match 1..1
+end
+test word-boundary.toml/wb26
+regex \x5Cb$
+haystack 
+option unicode false
+end
+test word-boundary.toml/wb27
+regex \x5Cb$
+haystack x
+option unicode false
+match 1..1
+end
+test word-boundary.toml/wb28
+regex \x5Cb$
+haystack y x
+option unicode false
+match 3..3
+end
+test word-boundary.toml/wb29
+regex (?-u:\x5Cb).$
+haystack x
+match 0..1
+end
+test word-boundary.toml/wb30
+regex ^\x5Cb(?:fo|foo)\x5Cb
+haystack fo
+option unicode false
+match 0..2
+end
+test word-boundary.toml/wb31
+regex ^\x5Cb(?:fo|foo)\x5Cb
+haystack foo
+option unicode false
+match 0..3
+end
+test word-boundary.toml/wb32
+regex ^\x5Cb$
+haystack 
+option unicode false
+end
+test word-boundary.toml/wb33
+regex ^\x5Cb$
+haystack x
+option unicode false
+end
+test word-boundary.toml/wb34
+regex ^(?-u:\x5Cb).$
+haystack x
+match 0..1
+end
+test word-boundary.toml/wb35
+regex ^(?-u:\x5Cb).(?-u:\x5Cb)$
+haystack x
+match 0..1
+end
+test word-boundary.toml/wb36
+regex ^^^^^\x5Cb$$$$$
+haystack 
+option unicode false
+end
+test word-boundary.toml/wb37
+regex ^^^^^(?-u:\x5Cb).$$$$$
+haystack x
+match 0..1
+end
+test word-boundary.toml/wb38
+regex ^^^^^\x5Cb$$$$$
+haystack x
+option unicode false
+end
+test word-boundary.toml/wb39
+regex ^^^^^(?-u:\x5Cb\x5Cb\x5Cb).(?-u:\x5Cb\x5Cb\x5Cb)$$$$$
+haystack x
+match 0..1
+end
+test word-boundary.toml/wb40
+regex (?-u:\x5Cb).+(?-u:\x5Cb)
+haystack $$abc$$
+match 2..5
+end
+test word-boundary.toml/wb41
+regex \x5Cb
+haystack a b c
+option unicode false
+match 0..0
+match 1..1
+match 2..2
+match 3..3
+match 4..4
+match 5..5
+end
+test word-boundary.toml/wb42
+regex \x5Cbfoo\x5Cb
+haystack zzz foo zzz
+option unicode false
+match 4..7
+end
+test word-boundary.toml/wb43
+regex \x5Cb^
+haystack ab
+option unicode false
+match 0..0
+end
+test word-boundary.toml/wb44
+regex $\x5Cb
+haystack ab
+option unicode false
+match 2..2
+end
+test word-boundary.toml/nb1
+regex \x5CBfoo\x5CB
+haystack n foo xfoox that
+option unicode false
+option utf8 false
+match 7..10
+end
+test word-boundary.toml/nb2
+regex a\x5CB
+haystack faoa x
+option unicode false
+option utf8 false
+match 1..2
+end
+test word-boundary.toml/nb3
+regex \x5CBbar
+haystack bar x
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/nb4
+regex \x5CBbar
+haystack foo\x0Abar x
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/nb5
+regex bar\x5CB
+haystack foobar
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/nb6
+regex bar\x5CB
+haystack foobar\x0Axxx
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/nb7
+regex (?:foo|bar|[A-Z])\x5CB
+haystack foox
+option unicode false
+option utf8 false
+match 0..3
+end
+test word-boundary.toml/nb8
+regex (?:foo|bar|[A-Z])\x5CB
+haystack foo\x0A
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/nb9
+regex \x5CB
+haystack 
+option unicode false
+option utf8 false
+match 0..0
+end
+test word-boundary.toml/nb10
+regex \x5CB
+haystack x
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/nb11
+regex \x5CB(?:foo|bar|[A-Z])
+haystack foo
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/nb12
+regex \x5CB(?:foo|bar|[A-Z])\x5CB
+haystack xXy
+option unicode false
+option utf8 false
+match 1..2
+end
+test word-boundary.toml/nb13
+regex \x5CB(?:foo|bar|[A-Z])\x5CB
+haystack XY
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/nb14
+regex \x5CB(?:foo|bar|[A-Z])\x5CB
+haystack XYZ
+option unicode false
+option utf8 false
+match 1..2
+end
+test word-boundary.toml/nb15
+regex \x5CB(?:foo|bar|[A-Z])\x5CB
+haystack abara
+option unicode false
+option utf8 false
+match 1..4
+end
+test word-boundary.toml/nb16
+regex \x5CB(?:foo|bar|[A-Z])\x5CB
+haystack xfoo_
+option unicode false
+option utf8 false
+match 1..4
+end
+test word-boundary.toml/nb17
+regex \x5CB(?:foo|bar|[A-Z])\x5CB
+haystack xfoo\x0A
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/nb18
+regex \x5CB(?:foo|bar|[A-Z])\x5CB
+haystack foo bar vNX
+option unicode false
+option utf8 false
+match 9..10
+end
+test word-boundary.toml/nb19
+regex \x5CB(?:fo|foo)\x5CB
+haystack xfoo
+option unicode false
+option utf8 false
+match 1..3
+end
+test word-boundary.toml/nb20
+regex \x5CB(?:foo|fo)\x5CB
+haystack xfooo
+option unicode false
+option utf8 false
+match 1..4
+end
+test word-boundary.toml/nb21
+regex \x5CB\x5CB
+haystack 
+option unicode false
+option utf8 false
+match 0..0
+end
+test word-boundary.toml/nb22
+regex \x5CB\x5CB
+haystack x
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/nb23
+regex \x5CB$
+haystack 
+option unicode false
+option utf8 false
+match 0..0
+end
+test word-boundary.toml/nb24
+regex \x5CB$
+haystack x
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/nb25
+regex \x5CB$
+haystack y x
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/nb26
+regex \x5CB.$
+haystack x
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/nb27
+regex ^\x5CB(?:fo|foo)\x5CB
+haystack fo
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/nb28
+regex ^\x5CB(?:fo|foo)\x5CB
+haystack fo
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/nb29
+regex ^\x5CB
+haystack 
+option unicode false
+option utf8 false
+match 0..0
+end
+test word-boundary.toml/nb30
+regex ^\x5CB
+haystack x
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/nb31
+regex ^\x5CB\x5CB
+haystack 
+option unicode false
+option utf8 false
+match 0..0
+end
+test word-boundary.toml/nb32
+regex ^\x5CB\x5CB
+haystack x
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/nb33
+regex ^\x5CB$
+haystack 
+option unicode false
+option utf8 false
+match 0..0
+end
+test word-boundary.toml/nb34
+regex ^\x5CB$
+haystack x
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/nb35
+regex ^\x5CB.$
+haystack x
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/nb36
+regex ^\x5CB.\x5CB$
+haystack x
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/nb37
+regex ^^^^^\x5CB$$$$$
+haystack 
+option unicode false
+option utf8 false
+match 0..0
+end
+test word-boundary.toml/nb38
+regex ^^^^^\x5CB.$$$$$
+haystack x
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/nb39
+regex ^^^^^\x5CB$$$$$
+haystack x
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/unicode1
+regex \x5Cbx\x5Cb
+haystack \xC2\xABx
+match 2..3
+end
+test word-boundary.toml/unicode1-only-ascii
+regex \x5Cbx\x5Cb
+haystack \xC2\xABx
+option unicode false
+match 2..3
+end
+test word-boundary.toml/unicode2
+regex \x5Cbx\x5Cb
+haystack x\xC2\xBB
+match 0..1
+end
+test word-boundary.toml/unicode2-only-ascii
+regex \x5Cbx\x5Cb
+haystack x\xC2\xBB
+option unicode false
+match 0..1
+end
+test word-boundary.toml/unicode3
+regex \x5Cbx\x5Cb
+haystack \xC3\xA1x\xCE\xB2
+end
+test word-boundary.toml/unicode3-only-ascii
+regex \x5Cbx\x5Cb
+haystack \xC3\xA1x\xCE\xB2
+option unicode false
+match 2..3
+end
+test word-boundary.toml/unicode4
+regex \x5CBx\x5CB
+haystack \xC3\xA1x\xCE\xB2
+match 2..3
+end
+test word-boundary.toml/unicode4-only-ascii
+regex \x5CBx\x5CB
+haystack \xC3\xA1x\xCE\xB2
+option unicode false
+option utf8 false
+end
+test word-boundary.toml/unicode5
+regex \x5Cb
+haystack 0\xF1\xBE\xBD\x9E
+match 0..0
+match 1..1
+end
+test word-boundary.toml/unicode5-only-ascii
+regex \x5Cb
+haystack 0\xF1\xBE\xBD\x9E
+option unicode false
+option utf8 false
+match 0..0
+match 1..1
+end
+test word-boundary.toml/unicode5-noutf8
+regex \x5Cb
+haystack 0\xFF\xFF\xFF\xFF
+option utf8 false
+match 0..0
+match 1..1
+end
+test word-boundary.toml/unicode5-noutf8-only-ascii
+regex \x5Cb
+haystack 0\xFF\xFF\xFF\xFF
+option unicode false
+option utf8 false
+match 0..0
+match 1..1
+end
+test word-boundary.toml/unicode5-not
+regex \x5CB
+haystack 0\xF1\xBE\xBD\x9E
+match 5..5
+end
+test word-boundary.toml/unicode5-not-only-ascii
+regex \x5CB
+haystack 0\xF1\xBE\xBD\x9E
+option unicode false
+option utf8 false
+match 2..2
+match 3..3
+match 4..4
+match 5..5
+end
+test word-boundary.toml/unicode5-not-noutf8
+regex \x5CB
+haystack 0\xFF\xFF\xFF\xFF
+option utf8 false
+end
+test word-boundary.toml/unicode5-not-noutf8-only-ascii
+regex \x5CB
+haystack 0\xFF\xFF\xFF\xFF
+option unicode false
+option utf8 false
+match 2..2
+match 3..3
+match 4..4
+match 5..5
+end
+test word-boundary.toml/unicode6
+regex \x5Cb[0-9]+\x5Cb
+haystack foo 123 bar 456 quux 789
+match 4..7
+match 12..15
+match 21..24
+end
+test word-boundary.toml/unicode7
+regex \x5Cb[0-9]+\x5Cb
+haystack foo 123 bar a456 quux 789
+match 4..7
+match 22..25
+end
+test word-boundary.toml/unicode8
+regex \x5Cb[0-9]+\x5Cb
+haystack foo 123 bar 456a quux 789
+match 4..7
+match 22..25
+end
+test word-boundary.toml/alt-with-assertion-repetition
+regex (?:\x5Cb|%)+
+haystack z%
+option anchored true
+option bounds 1..2
+match 1..1
+end

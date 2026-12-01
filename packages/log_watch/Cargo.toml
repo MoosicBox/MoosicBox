@@ -16,8 +16,8 @@ path              = "src/main.rs"
 required-features = ["cli", "tui"]
 
 [dependencies]
-regex        = { workspace = true }
-switchy_time = { workspace = true }
+switchy_regex = { workspace = true }
+switchy_time  = { workspace = true }
 
 bmux_terminal         = { workspace = true, optional = true }
 bmux_tui              = { workspace = true, optional = true }
@@ -31,6 +31,7 @@ serde_json            = { workspace = true, optional = true }
 default          = []
 fail-on-warnings = [
     "moosicbox_log_runtime?/fail-on-warnings",
+    "switchy_regex/fail-on-warnings",
     "switchy_time/fail-on-warnings",
 ]
 

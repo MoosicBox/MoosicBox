@@ -1,0 +1,705 @@
+//! Thompson NFAs over bytes, compiled from [`Hir`].
+//!
+//! Repetitions and alternations compile to the same shape regex 1.x compiles them to, with
+//! alternatives in priority order, so a leftmost-first simulation explores paths in the order
+//! regex does and reports the same match and the same captures. Classes compile to the UTF-8
+//! (or single byte) sequences they match.
+//!
+//! A reverse NFA (no captures, concatenations and byte sequences reversed) finds where a match
+//! starts once a forward search has found where it ends.
+
+use crate::class::{ByteClass, UnicodeClass};
+use crate::hir::{Class, Hir, Look};
+use crate::look::LookSet;
+
+pub type StateId = u32;
+
+/// One byte range and where it leads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Transition {
+    pub start: u8,
+    pub end: u8,
+    pub next: StateId,
+}
+
+impl Transition {
+    pub const fn matches(self, byte: u8) -> bool {
+        self.start <= byte && byte <= self.end
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum State {
+    /// Consumes one byte in one of the (disjoint, sorted) ranges.
+    Bytes(Box<[Transition]>),
+    Look {
+        look: Look,
+        next: StateId,
+    },
+    /// Epsilon transitions, highest priority first.
+    Union(Box<[StateId]>),
+    Capture {
+        slot: u32,
+        next: StateId,
+    },
+    Match,
+    Fail,
+}
+
+pub struct Nfa {
+    pub states: Vec<State>,
+    pub start: StateId,
+    /// Capture slots: two per group, group 0 included (0 when compiled without captures).
+    pub slots: usize,
+    pub looks: LookSet,
+    /// Whether some assertion looks at Unicode word characters.
+    pub unicode_word: bool,
+    /// Whether the pattern can match the empty string.
+    pub can_be_empty: bool,
+    /// The byte equivalence classes: bytes in one class are never told apart.
+    pub byte_classes: ByteClasses,
+}
+
+/// A partition of the 256 byte values into classes no transition or assertion distinguishes.
+#[derive(Clone, Debug)]
+pub struct ByteClasses {
+    pub map: [u8; 256],
+    pub len: usize,
+}
+
+impl ByteClasses {
+    fn new(states: &[State], looks: LookSet, unicode_word: bool) -> Self {
+        // `boundary[b]` means a new class starts at `b + 1`.
+        let mut boundary = [false; 256];
+        let mut split = |start: u8, end: u8| {
+            if let Some(before) = start.checked_sub(1) {
+                boundary[usize::from(before)] = true;
+            }
+            boundary[usize::from(end)] = true;
+        };
+        for state in states {
+            if let State::Bytes(transitions) = state {
+                for t in transitions {
+                    split(t.start, t.end);
+                }
+            }
+        }
+        if !looks.is_empty() {
+            split(b'\n', b'\n');
+            split(b'\r', b'\r');
+            for (start, end) in [(b'0', b'9'), (b'A', b'Z'), (b'_', b'_'), (b'a', b'z')] {
+                split(start, end);
+            }
+        }
+        if unicode_word {
+            split(0x80, 0xFF);
+        }
+        let mut map = [0_u8; 256];
+        let mut class = 0_u8;
+        for b in 0..256 {
+            map[b] = class;
+            if boundary[b] && b < 255 {
+                class += 1;
+            }
+        }
+        Self {
+            map,
+            len: usize::from(class) + 1,
+        }
+    }
+
+    pub const fn get(&self, byte: u8) -> usize {
+        self.map[byte as usize] as usize
+    }
+}
+
+/// Why compiling stopped.
+pub struct TooBig;
+
+/// What a compiled fragment starts at and ends at (its end still to be patched).
+#[derive(Clone, Copy)]
+struct Fragment {
+    start: StateId,
+    end: StateId,
+}
+
+/// States while compiling: `Empty` and the two unions are patched later and then resolved away.
+#[derive(Clone, Debug)]
+enum Building {
+    Empty {
+        next: Option<StateId>,
+    },
+    Bytes(Vec<Transition>),
+    Look {
+        look: Look,
+        next: StateId,
+    },
+    Union(Vec<StateId>),
+    /// A union whose alternatives were added lowest priority first.
+    UnionReverse(Vec<StateId>),
+    Capture {
+        slot: u32,
+        next: StateId,
+    },
+    Match,
+    Fail,
+}
+
+/// Approximate heap cost of a state and of each transition, for the size limit.
+const STATE_COST: usize = 24;
+const TRANSITION_COST: usize = 8;
+
+struct Compiler {
+    states: Vec<Building>,
+    reverse: bool,
+    captures: bool,
+    memory: usize,
+    limit: usize,
+}
+
+/// Compiles `hir`. `reverse` builds the NFA that matches reversed strings, without captures.
+pub fn compile(hir: &Hir, reverse: bool, limit: usize) -> Result<Nfa, TooBig> {
+    let mut c = Compiler {
+        states: Vec::new(),
+        reverse,
+        captures: !reverse,
+        memory: 0,
+        limit,
+    };
+    let body = if c.captures {
+        c.capture(0, hir)?
+    } else {
+        c.compile(hir)?
+    };
+    let matched = c.add(Building::Match)?;
+    c.patch(body.end, matched);
+    let slots = if c.captures {
+        2 * (max_capture_index(hir) as usize + 1)
+    } else {
+        0
+    };
+    let mut looks = LookSet::default();
+    let mut unicode_word = false;
+    hir.visit_looks(&mut |look| {
+        looks.insert(look);
+        unicode_word |= look.is_unicode_word();
+    });
+    let (states, start) = c.finish(body.start);
+    let byte_classes = ByteClasses::new(&states, looks, unicode_word);
+    let can_be_empty = reaches_match_without_input(&states, start);
+    Ok(Nfa {
+        states,
+        start,
+        slots,
+        looks,
+        unicode_word,
+        can_be_empty,
+        byte_classes,
+    })
+}
+
+/// Whether the match state is reachable from `start` through epsilon transitions alone (any
+/// assertion taken to hold).
+fn reaches_match_without_input(states: &[State], start: StateId) -> bool {
+    let mut seen = vec![false; states.len()];
+    let mut stack = vec![start];
+    while let Some(id) = stack.pop() {
+        if std::mem::replace(&mut seen[id as usize], true) {
+            continue;
+        }
+        match &states[id as usize] {
+            State::Match => return true,
+            State::Look { next, .. } | State::Capture { next, .. } => stack.push(*next),
+            State::Union(alternates) => stack.extend(alternates.iter()),
+            State::Bytes(_) | State::Fail => {}
+        }
+    }
+    false
+}
+
+fn max_capture_index(hir: &Hir) -> u32 {
+    match hir {
+        Hir::Capture { index, sub, .. } => (*index).max(max_capture_index(sub)),
+        Hir::Repetition { sub, .. } => max_capture_index(sub),
+        Hir::Concat(subs) | Hir::Alternation(subs) => {
+            subs.iter().map(max_capture_index).max().unwrap_or(0)
+        }
+        Hir::Empty | Hir::Literal(_) | Hir::Class(_) | Hir::Look(_) => 0,
+    }
+}
+
+impl Compiler {
+    fn add(&mut self, state: Building) -> Result<StateId, TooBig> {
+        self.memory += STATE_COST
+            + match &state {
+                Building::Bytes(t) => t.len() * TRANSITION_COST,
+                _ => 0,
+            };
+        if self.memory > self.limit {
+            return Err(TooBig);
+        }
+        self.states.push(state);
+        StateId::try_from(self.states.len() - 1).map_err(|_| TooBig)
+    }
+
+    const fn charge(&mut self, bytes: usize) -> Result<(), TooBig> {
+        self.memory += bytes;
+        if self.memory > self.limit {
+            return Err(TooBig);
+        }
+        Ok(())
+    }
+
+    fn empty(&mut self) -> Result<StateId, TooBig> {
+        self.add(Building::Empty { next: None })
+    }
+
+    fn union(&mut self, greedy: bool) -> Result<StateId, TooBig> {
+        self.add(if greedy {
+            Building::Union(Vec::new())
+        } else {
+            Building::UnionReverse(Vec::new())
+        })
+    }
+
+    /// Points `from`'s open end at `to`.
+    fn patch(&mut self, from: StateId, to: StateId) {
+        match &mut self.states[from as usize] {
+            Building::Empty { next } => *next = Some(to),
+            Building::Union(alts) | Building::UnionReverse(alts) => alts.push(to),
+            Building::Look { next, .. } | Building::Capture { next, .. } => *next = to,
+            Building::Bytes(transitions) => {
+                for t in transitions {
+                    t.next = to;
+                }
+            }
+            Building::Match | Building::Fail => {}
+        }
+    }
+
+    fn compile(&mut self, hir: &Hir) -> Result<Fragment, TooBig> {
+        match hir {
+            Hir::Empty => self.single_empty(),
+            Hir::Literal(bytes) => self.literal(bytes),
+            Hir::Class(Class::Bytes(class)) => self.byte_class(class),
+            Hir::Class(Class::Unicode(class)) => self.unicode_class(class),
+            Hir::Look(look) => {
+                let id = self.add(Building::Look {
+                    look: *look,
+                    next: 0,
+                })?;
+                Ok(Fragment { start: id, end: id })
+            }
+            Hir::Repetition {
+                min,
+                max,
+                greedy,
+                sub,
+            } => self.repetition(sub, *min, *max, *greedy),
+            Hir::Capture { index, sub, .. } => {
+                if self.captures {
+                    self.capture(*index, sub)
+                } else {
+                    self.compile(sub)
+                }
+            }
+            Hir::Concat(subs) => {
+                let mut fragments = Vec::with_capacity(subs.len());
+                if self.reverse {
+                    for sub in subs.iter().rev() {
+                        fragments.push(self.compile(sub)?);
+                    }
+                } else {
+                    for sub in subs {
+                        fragments.push(self.compile(sub)?);
+                    }
+                }
+                Ok(self.chain(&fragments))
+            }
+            Hir::Alternation(subs) => {
+                let mut fragments = Vec::with_capacity(subs.len());
+                for sub in subs {
+                    fragments.push(self.compile(sub)?);
+                }
+                self.alternation(&fragments)
+            }
+        }
+    }
+
+    fn single_empty(&mut self) -> Result<Fragment, TooBig> {
+        let id = self.empty()?;
+        Ok(Fragment { start: id, end: id })
+    }
+
+    fn chain(&mut self, fragments: &[Fragment]) -> Fragment {
+        let Some((first, rest)) = fragments.split_first() else {
+            unreachable!("a concatenation has parts");
+        };
+        let mut end = first.end;
+        for f in rest {
+            self.patch(end, f.start);
+            end = f.end;
+        }
+        Fragment {
+            start: first.start,
+            end,
+        }
+    }
+
+    fn alternation(&mut self, fragments: &[Fragment]) -> Result<Fragment, TooBig> {
+        match fragments {
+            [] => {
+                let id = self.add(Building::Fail)?;
+                Ok(Fragment { start: id, end: id })
+            }
+            [one] => Ok(*one),
+            _ => {
+                let union = self.union(true)?;
+                let end = self.empty()?;
+                self.charge(fragments.len() * 4)?;
+                for f in fragments {
+                    self.patch(union, f.start);
+                    self.patch(f.end, end);
+                }
+                Ok(Fragment { start: union, end })
+            }
+        }
+    }
+
+    fn capture(&mut self, index: u32, sub: &Hir) -> Result<Fragment, TooBig> {
+        let start = self.add(Building::Capture {
+            slot: index * 2,
+            next: 0,
+        })?;
+        let inner = self.compile(sub)?;
+        let end = self.add(Building::Capture {
+            slot: index * 2 + 1,
+            next: 0,
+        })?;
+        self.patch(start, inner.start);
+        self.patch(inner.end, end);
+        Ok(Fragment { start, end })
+    }
+
+    fn repetition(
+        &mut self,
+        sub: &Hir,
+        min: u32,
+        max: Option<u32>,
+        greedy: bool,
+    ) -> Result<Fragment, TooBig> {
+        match (min, max) {
+            (0, Some(1)) => {
+                let union = self.union(greedy)?;
+                let inner = self.compile(sub)?;
+                let empty = self.empty()?;
+                self.patch(union, inner.start);
+                self.patch(union, empty);
+                self.patch(inner.end, empty);
+                Ok(Fragment {
+                    start: union,
+                    end: empty,
+                })
+            }
+            (0, None) if sub.minimum_len().is_some_and(|len| len > 0) => {
+                let union = self.union(greedy)?;
+                let inner = self.compile(sub)?;
+                self.patch(union, inner.start);
+                self.patch(inner.end, union);
+                Ok(Fragment {
+                    start: union,
+                    end: union,
+                })
+            }
+            // `x*` where `x` can match empty compiles as `(x+)?`, which keeps the preference
+            // order right.
+            (0, None) => {
+                let inner = self.compile(sub)?;
+                let plus = self.union(greedy)?;
+                self.patch(inner.end, plus);
+                self.patch(plus, inner.start);
+                let question = self.union(greedy)?;
+                let empty = self.empty()?;
+                self.patch(question, inner.start);
+                self.patch(question, empty);
+                self.patch(plus, empty);
+                Ok(Fragment {
+                    start: question,
+                    end: empty,
+                })
+            }
+            (1, None) => {
+                let inner = self.compile(sub)?;
+                let union = self.union(greedy)?;
+                self.patch(inner.end, union);
+                self.patch(union, inner.start);
+                Ok(Fragment {
+                    start: inner.start,
+                    end: union,
+                })
+            }
+            (n, None) => {
+                let prefix = self.exactly(sub, n - 1)?;
+                let last = self.compile(sub)?;
+                let union = self.union(greedy)?;
+                self.patch(prefix.end, last.start);
+                self.patch(last.end, union);
+                self.patch(union, last.start);
+                Ok(Fragment {
+                    start: prefix.start,
+                    end: union,
+                })
+            }
+            (min, Some(max)) if min == max => self.exactly(sub, min),
+            (min, Some(max)) => {
+                let prefix = self.exactly(sub, min)?;
+                let empty = self.empty()?;
+                let mut prev_end = prefix.end;
+                for _ in min..max {
+                    let union = self.union(greedy)?;
+                    let inner = self.compile(sub)?;
+                    self.patch(prev_end, union);
+                    self.patch(union, inner.start);
+                    self.patch(union, empty);
+                    prev_end = inner.end;
+                }
+                self.patch(prev_end, empty);
+                Ok(Fragment {
+                    start: prefix.start,
+                    end: empty,
+                })
+            }
+        }
+    }
+
+    fn exactly(&mut self, sub: &Hir, n: u32) -> Result<Fragment, TooBig> {
+        if n == 0 {
+            return self.single_empty();
+        }
+        let mut fragments = Vec::new();
+        for _ in 0..n {
+            fragments.push(self.compile(sub)?);
+        }
+        Ok(self.chain(&fragments))
+    }
+
+    fn literal(&mut self, bytes: &[u8]) -> Result<Fragment, TooBig> {
+        let ordered: Vec<u8> = if self.reverse {
+            bytes.iter().rev().copied().collect()
+        } else {
+            bytes.to_vec()
+        };
+        let mut fragments = Vec::with_capacity(ordered.len());
+        for b in ordered {
+            fragments.push(self.bytes(vec![(b, b)])?);
+        }
+        Ok(self.chain(&fragments))
+    }
+
+    /// One state consuming a byte in any of `ranges`.
+    fn bytes(&mut self, ranges: Vec<(u8, u8)>) -> Result<Fragment, TooBig> {
+        let transitions = ranges
+            .into_iter()
+            .map(|(start, end)| Transition {
+                start,
+                end,
+                next: 0,
+            })
+            .collect();
+        let id = self.add(Building::Bytes(transitions))?;
+        Ok(Fragment { start: id, end: id })
+    }
+
+    fn byte_class(&mut self, class: &ByteClass) -> Result<Fragment, TooBig> {
+        if class.is_empty() {
+            let id = self.add(Building::Fail)?;
+            return Ok(Fragment { start: id, end: id });
+        }
+        self.bytes(class.ranges().to_vec())
+    }
+
+    fn unicode_class(&mut self, class: &UnicodeClass) -> Result<Fragment, TooBig> {
+        if class.is_empty() {
+            let id = self.add(Building::Fail)?;
+            return Ok(Fragment { start: id, end: id });
+        }
+        if class.is_ascii() {
+            let ranges = class
+                .ranges()
+                .iter()
+                .map(|&(a, b)| (ascii(a), ascii(b)))
+                .collect();
+            return self.bytes(ranges);
+        }
+        let mut sequences = Vec::new();
+        for &(start, end) in class.ranges() {
+            utf8_sequences(u32::from(start), u32::from(end), &mut sequences);
+        }
+        if self.reverse {
+            for seq in &mut sequences {
+                seq.reverse();
+            }
+        }
+        // A trie of the sequences: shared prefixes compile once.
+        let end = self.empty()?;
+        let root = self.trie(&sequences, end)?;
+        Ok(Fragment { start: root, end })
+    }
+
+    /// States matching any of `sequences` (all non-empty), each ending at `end`.
+    fn trie(&mut self, sequences: &[Sequence], end: StateId) -> Result<StateId, TooBig> {
+        // Group the sequences by their first range, keeping first-seen order.
+        let mut groups: Vec<((u8, u8), Vec<Sequence>)> = Vec::new();
+        for seq in sequences {
+            let (first, rest) = (seq[0], seq[1..].to_vec());
+            match groups.iter_mut().find(|(range, _)| *range == first) {
+                Some((_, tails)) => tails.push(rest),
+                None => groups.push((first, vec![rest])),
+            }
+        }
+        let mut transitions = Vec::with_capacity(groups.len());
+        for ((start, stop), tails) in &groups {
+            let nonempty: Vec<_> = tails.iter().filter(|t| !t.is_empty()).cloned().collect();
+            let next = if nonempty.is_empty() {
+                end
+            } else if nonempty.len() == tails.len() {
+                self.trie(&nonempty, end)?
+            } else {
+                // One sequence ends where another goes on.
+                let rest = self.trie(&nonempty, end)?;
+                self.add(Building::Union(vec![end, rest]))?
+            };
+            transitions.push(Transition {
+                start: *start,
+                end: *stop,
+                next,
+            });
+        }
+        transitions.sort_by_key(|t| t.start);
+        if transitions.windows(2).all(|w| w[0].end < w[1].start) {
+            return self.add(Building::Bytes(transitions));
+        }
+        // Overlapping ranges cannot share one state: branch to one state per range.
+        let mut alternatives = Vec::with_capacity(transitions.len());
+        for t in transitions {
+            alternatives.push(self.add(Building::Bytes(vec![t]))?);
+        }
+        self.charge(alternatives.len() * 4)?;
+        self.add(Building::Union(alternatives))
+    }
+
+    /// Resolves empty states and reversed unions into the final states.
+    fn finish(self, start: StateId) -> (Vec<State>, StateId) {
+        let resolve = |mut id: StateId| -> StateId {
+            // Follow chains of empty states (each has exactly one successor).
+            let mut steps = 0;
+            while let Building::Empty { next } = &self.states[id as usize] {
+                match next {
+                    Some(next) if steps < self.states.len() => {
+                        id = *next;
+                        steps += 1;
+                    }
+                    _ => break,
+                }
+            }
+            id
+        };
+        let states = self
+            .states
+            .iter()
+            .map(|state| match state {
+                // Unreachable once every reference is resolved; kept to preserve ids.
+                Building::Empty { next } => {
+                    next.map_or(State::Fail, |next| State::Union(Box::new([resolve(next)])))
+                }
+                Building::Bytes(t) => State::Bytes(
+                    t.iter()
+                        .map(|t| Transition {
+                            next: resolve(t.next),
+                            ..*t
+                        })
+                        .collect(),
+                ),
+                Building::Look { look, next } => State::Look {
+                    look: *look,
+                    next: resolve(*next),
+                },
+                Building::Union(alts) => State::Union(alts.iter().map(|&a| resolve(a)).collect()),
+                Building::UnionReverse(alts) => {
+                    State::Union(alts.iter().rev().map(|&a| resolve(a)).collect())
+                }
+                Building::Capture { slot, next } => State::Capture {
+                    slot: *slot,
+                    next: resolve(*next),
+                },
+                Building::Match => State::Match,
+                Building::Fail => State::Fail,
+            })
+            .collect();
+        (states, resolve(start))
+    }
+}
+
+fn ascii(c: char) -> u8 {
+    u8::try_from(c).unwrap_or(0x7F)
+}
+
+/// The byte ranges of one UTF-8 encoding length's sequences, in order.
+type Sequence = Vec<(u8, u8)>;
+
+/// Appends the UTF-8 byte-range sequences matching exactly the scalar values `start..=end`.
+fn utf8_sequences(start: u32, end: u32, out: &mut Vec<Sequence>) {
+    let mut stack = vec![(start, end)];
+    'next: while let Some((s, e)) = stack.pop() {
+        if s > e {
+            continue;
+        }
+        // Surrogates are not scalar values.
+        if s <= 0xDFFF && e >= 0xD800 {
+            if e > 0xDFFF {
+                stack.push((0xE000, e));
+            }
+            if s < 0xD800 {
+                stack.push((s, 0xD7FF));
+            }
+            continue;
+        }
+        // Split where the encoded length changes.
+        for max in [0x7F, 0x7FF, 0xFFFF] {
+            if s <= max && max < e {
+                stack.push((max + 1, e));
+                stack.push((s, max));
+                continue 'next;
+            }
+        }
+        if e <= 0x7F {
+            out.push(vec![(byte(s), byte(e))]);
+            continue;
+        }
+        // Split until every continuation byte position spans either one value or all of them.
+        for i in 1..4 {
+            let m: u32 = (1 << (6 * i)) - 1;
+            if s & !m != e & !m {
+                if s & m != 0 {
+                    stack.push(((s | m) + 1, e));
+                    stack.push((s, s | m));
+                    continue 'next;
+                }
+                if e & m != m {
+                    stack.push((e & !m, e));
+                    stack.push((s, (e & !m) - 1));
+                    continue 'next;
+                }
+            }
+        }
+        let (mut a, mut b) = ([0_u8; 4], [0_u8; 4]);
+        let sa = char::from_u32(s).map_or(&[][..], |c| c.encode_utf8(&mut a).as_bytes());
+        let sb = char::from_u32(e).map_or(&[][..], |c| c.encode_utf8(&mut b).as_bytes());
+        debug_assert_eq!(sa.len(), sb.len());
+        out.push(sa.iter().zip(sb).map(|(&x, &y)| (x, y)).collect());
+    }
+}
+
+fn byte(v: u32) -> u8 {
+    u8::try_from(v).unwrap_or(u8::MAX)
+}
