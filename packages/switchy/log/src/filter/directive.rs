@@ -3,6 +3,8 @@
 use std::cmp::Ordering;
 use std::fmt;
 
+use switchy_regex::{RegexBuilder, bytes};
+
 use crate::level::{LevelFilter, ParseLevelFilterError};
 use crate::metadata::Metadata;
 
@@ -13,6 +15,8 @@ pub enum ParseError {
     Invalid,
     /// The level is not a level.
     Level(ParseLevelFilterError),
+    /// A field value is not a pattern filters can match with.
+    Field(PatternError),
 }
 
 impl fmt::Display for ParseError {
@@ -20,6 +24,7 @@ impl fmt::Display for ParseError {
         match self {
             Self::Invalid => f.pad("invalid filter directive"),
             Self::Level(error) => error.fmt(f),
+            Self::Field(error) => write!(f, "invalid field filter: {error}"),
         }
     }
 }
@@ -29,6 +34,7 @@ impl std::error::Error for ParseError {
         match self {
             Self::Invalid => None,
             Self::Level(error) => Some(error),
+            Self::Field(error) => Some(error),
         }
     }
 }
@@ -39,10 +45,79 @@ impl From<ParseLevelFilterError> for ParseError {
     }
 }
 
-/// What a field's value must be for a span to match.
+/// Why a field value's pattern was refused.
 ///
-/// Text that is not a boolean or number matches a string field equal to it, or a value whose
-/// `Debug` form is exactly it.
+/// The texts are the ones filters have always reported for these patterns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatternError {
+    /// Not a regular expression (or one that could match text that is not UTF-8).
+    Syntax,
+    /// Asserts a Unicode word boundary (`\b`, `\B`, `\<`, `\>`, `\b{...}`); `(?-u:\b)` and the
+    /// like are ASCII and accepted.
+    UnicodeWordBoundary,
+}
+
+impl fmt::Display for PatternError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Syntax => "error building NFA",
+            Self::UnicodeWordBoundary => {
+                "unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode \
+                 word boundaries; switch to ASCII word boundaries, or heuristically enable \
+                 Unicode word boundaries or use a different regex engine"
+            }
+        })
+    }
+}
+
+impl std::error::Error for PatternError {}
+
+/// A field value that is not a boolean or number: a regular expression a string field, or any
+/// other value's `Debug` form, must match.
+///
+/// The text matches when the leftmost-first match of the pattern over its bytes ends exactly at
+/// its end. The match may start anywhere (`foo` matches `xfoo`), but nothing may follow it:
+/// `foo` does not match `foobar`, `a|ab` does not match `ab` (the leftmost-first match is `a`),
+/// `a` does not match `aa`, and `x*` matches only text ending in an `x` run that starts the
+/// leftmost match, so not `ab` (the empty match at the start comes first). The match is found
+/// over bytes, so an empty match inside a UTF-8 character counts as the leftmost one
+/// (`(?-u:\B)` does not match `aé`). These are the matches filters have always made.
+#[derive(Debug, Clone)]
+pub(super) struct Pattern(bytes::Regex);
+
+impl Pattern {
+    /// Compiles `pattern`, once per directive.
+    ///
+    /// Accepted are the patterns a `&str` regex accepts, without a size limit, except those
+    /// asserting Unicode word boundaries.
+    fn new(pattern: &str) -> Result<Self, PatternError> {
+        let checked = RegexBuilder::new(pattern)
+            .size_limit(usize::MAX)
+            .build()
+            .map_err(|_| PatternError::Syntax)?;
+        if checked.has_unicode_word_boundary() {
+            return Err(PatternError::UnicodeWordBoundary);
+        }
+        bytes::RegexBuilder::new(pattern)
+            .size_limit(usize::MAX)
+            .build()
+            .map(Self)
+            .map_err(|_| PatternError::Syntax)
+    }
+
+    /// Whether `text` matches: see [`Pattern`].
+    pub(super) fn matches(&self, text: &str) -> bool {
+        self.0
+            .find(text.as_bytes())
+            .is_some_and(|found| found.end() == text.len())
+    }
+
+    fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+/// What a field's value must be for a span to match.
 #[derive(Debug, Clone)]
 pub(super) enum ValueMatch {
     Bool(bool),
@@ -50,11 +125,11 @@ pub(super) enum ValueMatch {
     U64(u64),
     I64(i64),
     NaN,
-    Text(String),
+    Pattern(Pattern),
 }
 
 impl ValueMatch {
-    fn parse(text: &str) -> Self {
+    fn parse(text: &str) -> Result<Self, PatternError> {
         text.parse::<bool>()
             .map(Self::Bool)
             .or_else(|_| text.parse::<u64>().map(Self::U64))
@@ -68,7 +143,7 @@ impl ValueMatch {
                     }
                 })
             })
-            .unwrap_or_else(|_| Self::Text(text.to_owned()))
+            .or_else(|_| Pattern::new(text).map(Self::Pattern))
     }
 
     /// Position among the kinds, for ordering directives.
@@ -79,7 +154,7 @@ impl ValueMatch {
             Self::NaN => 2,
             Self::U64(_) => 3,
             Self::I64(_) => 4,
-            Self::Text(_) => 5,
+            Self::Pattern(_) => 5,
         }
     }
 }
@@ -106,7 +181,7 @@ impl Ord for ValueMatch {
             (Self::F64(a), Self::F64(b)) => a.partial_cmp(b).unwrap_or(Ordering::Equal),
             (Self::U64(a), Self::U64(b)) => a.cmp(b),
             (Self::I64(a), Self::I64(b)) => a.cmp(b),
-            (Self::Text(a), Self::Text(b)) => a.cmp(b),
+            (Self::Pattern(a), Self::Pattern(b)) => a.as_str().cmp(b.as_str()),
             _ => self.rank().cmp(&other.rank()),
         }
     }
@@ -120,11 +195,15 @@ pub(super) struct FieldMatch {
 }
 
 impl FieldMatch {
-    fn parse(text: &str) -> Self {
+    fn parse(text: &str) -> Result<Self, ParseError> {
         let mut parts = text.split('=');
         let name = parts.next().unwrap_or_default().to_owned();
-        let value = parts.next().map(ValueMatch::parse);
-        Self { name, value }
+        let value = parts
+            .next()
+            .map(ValueMatch::parse)
+            .transpose()
+            .map_err(ParseError::Field)?;
+        Ok(Self { name, value })
     }
 }
 
@@ -234,14 +313,14 @@ impl Directive {
                 (State::Field { start }, '}') => {
                     directive.fields.push(match &from[start..index] {
                         "" => return Err(ParseError::Invalid),
-                        field => FieldMatch::parse(field),
+                        field => FieldMatch::parse(field)?,
                     });
                     State::Fields
                 }
                 (State::Field { start }, ',') => {
                     directive.fields.push(match &from[start..index] {
                         "" => return Err(ParseError::Invalid),
-                        field => FieldMatch::parse(field),
+                        field => FieldMatch::parse(field)?,
                     });
                     State::Field { start: index + 1 }
                 }

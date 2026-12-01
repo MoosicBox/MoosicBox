@@ -6,8 +6,9 @@
 //! * a record's target matches a directive whose target it starts with; the most specific
 //!   directive that applies decides (longest target, then with a span, then most fields).
 //! * `[span]` and `[{field=value}]` admit events inside matching spans at the directive's
-//!   level while the span is entered. A field value that is not a boolean or number matches
-//!   a string field equal to it, or a value whose `Debug` form is exactly it.
+//!   level while the span is entered. A field value that is not a boolean or number is a
+//!   regular expression a string field, or another value's `Debug` form, must match up to its
+//!   end (the leftmost match, which may start anywhere, must end where the text ends).
 //! * levels are names in any case (`off`, `Error`, ..., `TRACE`) or numbers 0 (`off`) to 5.
 
 mod directive;
@@ -16,7 +17,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use directive::{CallsiteMatch, DirectiveSet, StaticDirective, ValueMatch};
-pub use directive::{Directive, ParseError};
+pub use directive::{Directive, ParseError, PatternError};
 
 use crate::field::{Field, Fields, Visit};
 use crate::level::LevelFilter;
@@ -246,7 +247,7 @@ impl SpanMatch {
         matched
     }
 
-    fn mark(&self, field: &Field, matches: impl Fn(&ValueMatch) -> bool) {
+    fn mark(&self, field: &Field, mut matches: impl FnMut(&ValueMatch) -> bool) {
         for (name, value, matched) in &self.fields {
             if *name == field.name() && matches(value) {
                 matched.store(true, Ordering::Release);
@@ -275,25 +276,15 @@ impl SpanMatcher {
 
 struct MatchVisitor<'a>(&'a SpanMatch);
 
-/// Whether `value`'s `Debug` form is exactly `expected`, without formatting it whole.
-fn debug_equals(value: &dyn std::fmt::Debug, expected: &str) -> bool {
-    struct Prefix<'a>(&'a str);
-    impl std::fmt::Write for Prefix<'_> {
-        fn write_str(&mut self, text: &str) -> std::fmt::Result {
-            self.0 = self.0.strip_prefix(text).ok_or(std::fmt::Error)?;
-            Ok(())
-        }
-    }
-    let mut rest = Prefix(expected);
-    std::fmt::write(&mut rest, format_args!("{value:?}")).is_ok() && rest.0.is_empty()
-}
-
 impl Visit for MatchVisitor<'_> {
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.0.mark(
-            field,
-            |expected| matches!(expected, ValueMatch::Text(text) if debug_equals(value, text)),
-        );
+        let mut text = None;
+        self.0.mark(field, |expected| match expected {
+            ValueMatch::Pattern(pattern) => {
+                pattern.matches(text.get_or_insert_with(|| format!("{value:?}")))
+            }
+            _ => false,
+        });
     }
 
     fn record_f64(&mut self, field: &Field, value: f64) {
@@ -329,7 +320,7 @@ impl Visit for MatchVisitor<'_> {
     fn record_str(&mut self, field: &Field, value: &str) {
         self.0.mark(
             field,
-            |expected| matches!(expected, ValueMatch::Text(text) if value == text),
+            |expected| matches!(expected, ValueMatch::Pattern(pattern) if pattern.matches(value)),
         );
     }
 }

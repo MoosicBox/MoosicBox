@@ -1,0 +1,7565 @@
+=== "[{v=}]=trace"
+parse "[{v=}]=trace" ok
+"": str display
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=foo}]=trace"
+parse "[{v=foo}]=trace" ok
+"":
+"foo": str display
+"foobar":
+"barfoo": str display
+"xfoo": str display
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=oo}]=trace"
+parse "[{v=oo}]=trace" ok
+"":
+"foo": str display
+"foobar":
+"barfoo": str display
+"xfoo": str display
+"xfoox":
+"Foo": str display
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=fo}]=trace"
+parse "[{v=fo}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=bar}]=trace"
+parse "[{v=bar}]=trace" ok
+"":
+"foo":
+"foobar": str display
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=^foo}]=trace"
+parse "[{v=^foo}]=trace" ok
+"":
+"foo": str display
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=foo$}]=trace"
+parse "[{v=foo$}]=trace" ok
+"":
+"foo": str display
+"foobar":
+"barfoo": str display
+"xfoo": str display
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=^foo$}]=trace"
+parse "[{v=^foo$}]=trace" ok
+"":
+"foo": str display
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=^}]=trace"
+parse "[{v=^}]=trace" ok
+"": str display
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=$}]=trace"
+parse "[{v=$}]=trace" ok
+"": str debug display
+"foo": str debug display
+"foobar": str debug display
+"barfoo": str debug display
+"xfoo": str debug display
+"xfoox": str debug display
+"Foo": str debug display
+"FOO": str debug display
+"a": str debug display
+"aa": str debug display
+"ab": str debug display
+"b": str debug display
+"ac": str debug display
+"bc": str debug display
+"abc": str debug display
+"x": str debug display
+"7": str debug display
+"07": str debug display
+"-3": str debug display
+"1.5": str debug display
+"true": str debug display
+"NaN": str debug display
+"inf": str debug display
+"é": str debug display
+"aé": str debug display
+"éa": str debug display
+"日本語": str debug display
+"αβγ": str debug display
+"\"quoted\"": str debug display
+"line\nbreak": str debug holder{v=line display
+"tab\t": str debug display
+"wanted": str debug display
+"back\\slash": str debug display
+" ": str debug display
+=== "[{v=^$}]=trace"
+parse "[{v=^$}]=trace" ok
+"": str display
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=\\A}]=trace"
+parse "[{v=\\A}]=trace" ok
+"": str display
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=\\z}]=trace"
+parse "[{v=\\z}]=trace" ok
+"": str debug display
+"foo": str debug display
+"foobar": str debug display
+"barfoo": str debug display
+"xfoo": str debug display
+"xfoox": str debug display
+"Foo": str debug display
+"FOO": str debug display
+"a": str debug display
+"aa": str debug display
+"ab": str debug display
+"b": str debug display
+"ac": str debug display
+"bc": str debug display
+"abc": str debug display
+"x": str debug display
+"7": str debug display
+"07": str debug display
+"-3": str debug display
+"1.5": str debug display
+"true": str debug display
+"NaN": str debug display
+"inf": str debug display
+"é": str debug display
+"aé": str debug display
+"éa": str debug display
+"日本語": str debug display
+"αβγ": str debug display
+"\"quoted\"": str debug display
+"line\nbreak": str debug holder{v=line display
+"tab\t": str debug display
+"wanted": str debug display
+"back\\slash": str debug display
+" ": str debug display
+=== "[{v=\\Afoo\\z}]=trace"
+parse "[{v=\\Afoo\\z}]=trace" ok
+"":
+"foo": str display
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=f.o}]=trace"
+parse "[{v=f.o}]=trace" ok
+"":
+"foo": str display
+"foobar":
+"barfoo": str display
+"xfoo": str display
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=foo|bar}]=trace"
+parse "[{v=foo|bar}]=trace" ok
+"":
+"foo": str display
+"foobar":
+"barfoo":
+"xfoo": str display
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=bar|foo}]=trace"
+parse "[{v=bar|foo}]=trace" ok
+"":
+"foo": str display
+"foobar":
+"barfoo":
+"xfoo": str display
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=a|ab}]=trace"
+parse "[{v=a|ab}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a": str display
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa": str display
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=ab|a}]=trace"
+parse "[{v=ab|a}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a": str display
+"aa":
+"ab": str display
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa": str display
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=foo|}]=trace"
+parse "[{v=foo|}]=trace" ok
+"": str display
+"foo": str display
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=|foo}]=trace"
+parse "[{v=|foo}]=trace" ok
+"": str display
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=(|a)}]=trace"
+parse "[{v=(|a)}]=trace" ok
+"": str display
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=(a|)}]=trace"
+parse "[{v=(a|)}]=trace" ok
+"": str display
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a": str display
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=a*}]=trace"
+parse "[{v=a*}]=trace" ok
+"": str display
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a": str display
+"aa": str display
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=a+}]=trace"
+parse "[{v=a+}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a": str display
+"aa": str display
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa": str display
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=a?}]=trace"
+parse "[{v=a?}]=trace" ok
+"": str display
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a": str display
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=a+?}]=trace"
+parse "[{v=a+?}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a": str display
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa": str display
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=(?U)a+}]=trace"
+parse "[{v=(?U)a+}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a": str display
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa": str display
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=x*}]=trace"
+parse "[{v=x*}]=trace" ok
+"": str display
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x": str display
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=b*$}]=trace"
+parse "[{v=b*$}]=trace" ok
+"": str debug display
+"foo": str debug display
+"foobar": str debug display
+"barfoo": str debug display
+"xfoo": str debug display
+"xfoox": str debug display
+"Foo": str debug display
+"FOO": str debug display
+"a": str debug display
+"aa": str debug display
+"ab": str debug display
+"b": str debug display
+"ac": str debug display
+"bc": str debug display
+"abc": str debug display
+"x": str debug display
+"7": str debug display
+"07": str debug display
+"-3": str debug display
+"1.5": str debug display
+"true": str debug display
+"NaN": str debug display
+"inf": str debug display
+"é": str debug display
+"aé": str debug display
+"éa": str debug display
+"日本語": str debug display
+"αβγ": str debug display
+"\"quoted\"": str debug display
+"line\nbreak": str debug holder{v=line display
+"tab\t": str debug display
+"wanted": str debug display
+"back\\slash": str debug display
+" ": str debug display
+=== "[{v=(foo)+}]=trace"
+parse "[{v=(foo)+}]=trace" ok
+"":
+"foo": str display
+"foobar":
+"barfoo": str display
+"xfoo": str display
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=(?:a|b)c}]=trace"
+parse "[{v=(?:a|b)c}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac": str display
+"bc": str display
+"abc": str display
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=.}]=trace"
+parse "[{v=.}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a": str display
+"aa":
+"ab":
+"b": str display
+"ac":
+"bc":
+"abc":
+"x": str display
+"7": str display
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é": str display
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ": str display
+=== "[{v=..}]=trace"
+parse "[{v=..}]=trace" ok
+"": debug
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa": str display
+"ab": str display
+"b":
+"ac": str display
+"bc": str display
+"abc":
+"x":
+"7":
+"07": str display
+"-3": str display
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé": str display
+"éa": str display
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=.*}]=trace"
+parse "[{v=.*}]=trace" ok
+"": str debug display
+"foo": str debug display
+"foobar": str debug display
+"barfoo": str debug display
+"xfoo": str debug display
+"xfoox": str debug display
+"Foo": str debug display
+"FOO": str debug display
+"a": str debug display
+"aa": str debug display
+"ab": str debug display
+"b": str debug display
+"ac": str debug display
+"bc": str debug display
+"abc": str debug display
+"x": str debug display
+"7": str debug display
+"07": str debug display
+"-3": str debug display
+"1.5": str debug display
+"true": str debug display
+"NaN": str debug display
+"inf": str debug display
+"é": str debug display
+"aé": str debug display
+"éa": str debug display
+"日本語": str debug display
+"αβγ": str debug display
+"\"quoted\"": str debug display
+"line\nbreak": debug
+"tab\t": str debug display
+"wanted": str debug display
+"back\\slash": str debug display
+" ": str debug display
+=== "[{v=.+}]=trace"
+parse "[{v=.+}]=trace" ok
+"": debug
+"foo": str debug display
+"foobar": str debug display
+"barfoo": str debug display
+"xfoo": str debug display
+"xfoox": str debug display
+"Foo": str debug display
+"FOO": str debug display
+"a": str debug display
+"aa": str debug display
+"ab": str debug display
+"b": str debug display
+"ac": str debug display
+"bc": str debug display
+"abc": str debug display
+"x": str debug display
+"7": str debug display
+"07": str debug display
+"-3": str debug display
+"1.5": str debug display
+"true": str debug display
+"NaN": str debug display
+"inf": str debug display
+"é": str debug display
+"aé": str debug display
+"éa": str debug display
+"日本語": str debug display
+"αβγ": str debug display
+"\"quoted\"": str debug display
+"line\nbreak": debug
+"tab\t": str debug display
+"wanted": str debug display
+"back\\slash": str debug display
+" ": str debug display
+=== "[{v=(?s).}]=trace"
+parse "[{v=(?s).}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a": str display
+"aa":
+"ab":
+"b": str display
+"ac":
+"bc":
+"abc":
+"x": str display
+"7": str display
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é": str display
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ": str display
+=== "[{v=[a-c]+}]=trace"
+parse "[{v=[a-c]+}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a": str display
+"aa": str display
+"ab": str display
+"b": str display
+"ac": str display
+"bc": str display
+"abc": str display
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa": str display
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=[^a]}]=trace"
+parse "[{v=[^a]}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab": str display
+"b": str display
+"ac": str display
+"bc":
+"abc":
+"x": str display
+"7": str display
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é": str display
+"aé": str display
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ": str display
+=== "[{v=[^a]*}]=trace"
+parse "[{v=[^a]*}]=trace" ok
+"": str debug display
+"foo": str debug display
+"foobar":
+"barfoo":
+"xfoo": str debug display
+"xfoox": str debug display
+"Foo": str debug display
+"FOO": str debug display
+"a":
+"aa":
+"ab":
+"b": str debug display
+"ac":
+"bc": str debug display
+"abc":
+"x": str debug display
+"7": str debug display
+"07": str debug display
+"-3": str debug display
+"1.5": str debug display
+"true": str debug display
+"NaN":
+"inf": str debug display
+"é": str debug display
+"aé":
+"éa":
+"日本語": str debug display
+"αβγ": str debug display
+"\"quoted\"": str debug display
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ": str debug display
+=== "[{v=[[:alpha:]]+}]=trace"
+parse "[{v=[[:alpha:]]+}]=trace" ok
+"":
+"foo": str display
+"foobar": str display
+"barfoo": str display
+"xfoo": str display
+"xfoox": str display
+"Foo": str display
+"FOO": str display
+"a": str display
+"aa": str display
+"ab": str display
+"b": str display
+"ac": str display
+"bc": str display
+"abc": str display
+"x": str display
+"7":
+"07":
+"-3":
+"1.5":
+"true": str display
+"NaN": str display
+"inf": str display
+"é":
+"aé":
+"éa": str display
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted": str display
+"back\\slash":
+" ":
+=== "[{v=\\d+}]=trace"
+parse "[{v=\\d+}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7": str display
+"07": str display
+"-3": str display
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=\\w+}]=trace"
+parse "[{v=\\w+}]=trace" ok
+"":
+"foo": str display
+"foobar": str display
+"barfoo": str display
+"xfoo": str display
+"xfoox": str display
+"Foo": str display
+"FOO": str display
+"a": str display
+"aa": str display
+"ab": str display
+"b": str display
+"ac": str display
+"bc": str display
+"abc": str display
+"x": str display
+"7": str display
+"07": str display
+"-3": str display
+"1.5":
+"true": str display
+"NaN": str display
+"inf": str display
+"é": str display
+"aé": str display
+"éa": str display
+"日本語": str display
+"αβγ": str display
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted": str display
+"back\\slash":
+" ":
+=== "[{v=\\s}]=trace"
+parse "[{v=\\s}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t": str display
+"wanted":
+"back\\slash":
+" ": str display
+=== "[{v=\\n}]=trace"
+parse "[{v=\\n}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=\\\\}]=trace"
+parse "[{v=\\\\}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=\\x22}]=trace"
+parse "[{v=\\x22}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=(?i)FOO}]=trace"
+parse "[{v=(?i)FOO}]=trace" ok
+"":
+"foo": str display
+"foobar":
+"barfoo": str display
+"xfoo": str display
+"xfoox":
+"Foo": str display
+"FOO": str display
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=(?m)^b}]=trace"
+parse "[{v=(?m)^b}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b": str display
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=(?x) f o o}]=trace"
+parse "[{v=(?x) f o o}]=trace" ok
+"":
+"foo": str display
+"foobar":
+"barfoo": str display
+"xfoo": str display
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=(?<n>x)}]=trace"
+parse "[{v=(?<n>x)}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x": str display
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=\"}]=trace"
+parse "[{v=\"}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=\"foo\"}]=trace"
+parse "[{v=\"foo\"}]=trace" ok
+"":
+"foo": debug
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=^\"}]=trace"
+parse "[{v=^\"}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=\"$}]=trace"
+parse "[{v=\"$}]=trace" ok
+"": debug
+"foo": debug
+"foobar": debug
+"barfoo": debug
+"xfoo": debug
+"xfoox": debug
+"Foo": debug
+"FOO": debug
+"a": debug
+"aa": debug
+"ab": debug
+"b": debug
+"ac": debug
+"bc": debug
+"abc": debug
+"x": debug
+"7": debug
+"07": debug
+"-3": debug
+"1.5": debug
+"true": debug
+"NaN": debug
+"inf": debug
+"é": debug
+"aé": debug
+"éa": debug
+"日本語": debug
+"αβγ": debug
+"\"quoted\"": str debug display
+"line\nbreak": debug
+"tab\t": debug
+"wanted": debug
+"back\\slash": debug
+" ": debug
+=== "[{v=\"wanted\"}]=trace"
+parse "[{v=\"wanted\"}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted": debug
+"back\\slash":
+" ":
+=== "[{v=wanted}]=trace"
+parse "[{v=wanted}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted": str display
+"back\\slash":
+" ":
+=== "[{v=é}]=trace"
+parse "[{v=é}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é": str display
+"aé": str display
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=aé}]=trace"
+parse "[{v=aé}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé": str display
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=\\p{Greek}+}]=trace"
+parse "[{v=\\p{Greek}+}]=trace" err invalid field filter: error building NFA
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=日本}]=trace"
+parse "[{v=日本}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=(?-u:\\b)foo}]=trace"
+parse "[{v=(?-u:\\b)foo}]=trace" ok
+"":
+"foo": str display
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=(?-u:\\B)}]=trace"
+parse "[{v=(?-u:\\B)}]=trace" ok
+"": str display
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=(?-u:\\b)}]=trace"
+parse "[{v=(?-u:\\b)}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=\\bfoo}]=trace"
+parse "[{v=\\bfoo}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=\\B}]=trace"
+parse "[{v=\\B}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=\\<}]=trace"
+parse "[{v=\\<}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=\\b{start}}]=trace"
+parse "[{v=\\b{start}}]=trace" err invalid field filter: error building NFA
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=(?-u)\\xFF}]=trace"
+parse "[{v=(?-u)\\xFF}]=trace" err invalid field filter: error building NFA
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=(?-u).}]=trace"
+parse "[{v=(?-u).}]=trace" err invalid field filter: error building NFA
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=(}]=trace"
+parse "[{v=(}]=trace" err invalid field filter: error building NFA
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=)}]=trace"
+parse "[{v=)}]=trace" err invalid field filter: error building NFA
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=[}]=trace"
+parse "[{v=[}]=trace" err invalid field filter: error building NFA
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=*}]=trace"
+parse "[{v=*}]=trace" err invalid field filter: error building NFA
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=a**}]=trace"
+parse "[{v=a**}]=trace" ok
+"": str display
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a": str display
+"aa": str display
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=\\}]=trace"
+parse "[{v=\\}]=trace" err invalid field filter: error building NFA
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=x{2}]=trace"
+parse "[{v=x{2}]=trace" err invalid field filter: error building NFA
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=(?P<n}]=trace"
+parse "[{v=(?P<n}]=trace" err invalid field filter: error building NFA
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=\\pX}]=trace"
+parse "[{v=\\pX}]=trace" err invalid field filter: error building NFA
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=\\p{Bogus}}]=trace"
+parse "[{v=\\p{Bogus}}]=trace" err invalid field filter: error building NFA
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=(?=a)}]=trace"
+parse "[{v=(?=a)}]=trace" err invalid field filter: error building NFA
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=true}]=trace"
+parse "[{v=true}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true": bool
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=false}]=trace"
+parse "[{v=false}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=TRUE}]=trace"
+parse "[{v=TRUE}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=7}]=trace"
+parse "[{v=7}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7": u64 i64
+"07": u64 i64
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=07}]=trace"
+parse "[{v=07}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7": u64 i64
+"07": u64 i64
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=-3}]=trace"
+parse "[{v=-3}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3": i64
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=1.5}]=trace"
+parse "[{v=1.5}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5": f64
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=1e3}]=trace"
+parse "[{v=1e3}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=NaN}]=trace"
+parse "[{v=NaN}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN": f64
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=nan}]=trace"
+parse "[{v=nan}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN": f64
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=inf}]=trace"
+parse "[{v=inf}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=-inf}]=trace"
+parse "[{v=-inf}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=+5}]=trace"
+parse "[{v=+5}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=18446744073709551616}]=trace"
+parse "[{v=18446744073709551616}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=0x10}]=trace"
+parse "[{v=0x10}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=a=b}]=trace"
+parse "[{v=a=b}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a": str display
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa": str display
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=a,b}]=trace"
+parse "[{v=a" err invalid filter directive
+parse "b}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v= foo}]=trace"
+parse "[{v= foo}]=trace" ok
+"":
+"foo":
+"foobar":
+"barfoo":
+"xfoo":
+"xfoox":
+"Foo":
+"FOO":
+"a":
+"aa":
+"ab":
+"b":
+"ac":
+"bc":
+"abc":
+"x":
+"7":
+"07":
+"-3":
+"1.5":
+"true":
+"NaN":
+"inf":
+"é":
+"aé":
+"éa":
+"日本語":
+"αβγ":
+"\"quoted\"":
+"line\nbreak":
+"tab\t":
+"wanted":
+"back\\slash":
+" ":
+=== "[{v=x*?.(a|ab)\\B}]=trace"
+parse "[{v=x*?.(a|ab)\\B}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"":
+"\" ":
+"x\"\"":
+" bAx":
+"":
+" A":
+"":
+"é\né\"":
+=== "[{v=(?s)\\b\\z }]=trace"
+parse "[{v=(?s)\\b\\z }]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"aax ":
+"é 1x":
+" ":
+"\néx":
+"xA":
+"x11b":
+" \"":
+"\"1":
+=== "[{v=(?s)\\B}]=trace"
+parse "[{v=(?s)\\B}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"a":
+"aa11":
+"":
+"\n\"a":
+"":
+"\n":
+"éx\"A":
+"A":
+=== "[{v=\\d\\s(?s)}]=trace"
+parse "[{v=\\d\\s(?s)}]=trace" ok
+"1é1\"":
+"aaaA":
+"a":
+"A\"\"":
+" \"":
+"éaA":
+"":
+"ééa\"":
+=== "[{v=[^a]é}]=trace"
+parse "[{v=[^a]é}]=trace" ok
+"b\n  ":
+" A\n":
+"é":
+"":
+"x\"\"x":
+"1x":
+"é":
+"A":
+=== "[{v=([^a](?m)}]=trace"
+parse "[{v=([^a](?m)}]=trace" err invalid field filter: error building NFA
+"":
+"é\n ":
+"\n":
+"A":
+" Aé":
+"\"":
+"A\"A":
+"":
+=== "[{v=(}]=trace"
+parse "[{v=(}]=trace" err invalid field filter: error building NFA
+"Aé":
+"\n1x ":
+"bb \n":
+"":
+"1":
+"A":
+"xb\"A":
+"\n A":
+=== "[{v=(?i)\\d}]=trace"
+parse "[{v=(?i)\\d}]=trace" ok
+"ax":
+" ":
+"":
+"ab":
+"":
+"é":
+"\"Axa":
+"\"1": str display
+=== "[{v=x*[ab]\\A\\A(?i)}]=trace"
+parse "[{v=x*[ab]\\A\\A(?i)}]=trace" ok
+"A":
+"x":
+" aA":
+"  1\"":
+"bax ":
+" 1":
+"x\"":
+"1\n1é":
+=== "[{v=(a|ab)\\w\\z(?i) }]=trace"
+parse "[{v=(a|ab)\\w\\z(?i) }]=trace" ok
+"":
+"é":
+"\na":
+"bb\n":
+"Aé1A":
+"A":
+"é":
+"éxAé":
+=== "[{v=[^a]}]=trace"
+parse "[{v=[^a]}]=trace" ok
+"1": str display
+"a b":
+"1A":
+"\n": str holder{v= display
+"\"1":
+"":
+"a\"a":
+"":
+=== "[{v=x*\\w(?m)^\\b}]=trace"
+parse "[{v=x*\\w(?m)^\\b}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"ax1":
+"\" 1":
+"a1":
+"\n":
+"":
+"a\"":
+"a":
+"\" 1":
+=== "[{v=(?s)\\w[^a]}]=trace"
+parse "[{v=(?s)\\w[^a]}]=trace" ok
+"a\"": str display
+" \n\n ":
+"xé\"x":
+"bAb":
+"1": debug
+"a\" ":
+"Axx":
+"a\n": str holder{v=a display
+=== "[{v=\\w}]=trace"
+parse "[{v=\\w}]=trace" ok
+"\"Aé ":
+"\nxa\"":
+"a": str display
+"":
+" \nb": str  display
+"Aé":
+"\"éA1":
+"éAé1":
+=== "[{v=((?m)}]=trace"
+parse "[{v=((?m)}]=trace" err invalid field filter: error building NFA
+"éé":
+"\"éb":
+"\" ":
+"xaé1":
+"A":
+"x11":
+"":
+"a\nb\"":
+=== "[{v=\\za}]=trace"
+parse "[{v=\\za}]=trace" ok
+"Ax":
+"x":
+"a":
+"\n":
+"\nbA":
+"a ":
+"1\n":
+"Ab":
+=== "[{v= \\A((?s) }]=trace"
+parse "[{v= \\A((?s) }]=trace" err invalid field filter: error building NFA
+"":
+"":
+"":
+"é ":
+"\"aé":
+"bx":
+"a":
+"a":
+=== "[{v=x*x*}]=trace"
+parse "[{v=x*x*}]=trace" ok
+"": str display
+"": str display
+" ":
+"a":
+"": str display
+"Ab":
+"": str display
+" 1\nb":
+=== "[{v=(\\b}]=trace"
+parse "[{v=(\\b}]=trace" err invalid field filter: error building NFA
+"\" ":
+"1":
+"1 ":
+"a\n ":
+" xb":
+"1ba":
+"1a":
+"axA":
+=== "[{v=(?s)(?:}]=trace"
+parse "[{v=(?s)(?:}]=trace" err invalid field filter: error building NFA
+"xb1":
+"":
+"A ":
+"b":
+"\"":
+"\nA1é":
+"ébb":
+"\"a":
+=== "[{v=(?-u:\\b)|a$\\B}]=trace"
+parse "[{v=(?-u:\\b)|a$\\B}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"bAé":
+"":
+"xA":
+" ":
+"\"x":
+"é":
+"b\n x":
+"é xé":
+=== "[{v=^[^a]?}]=trace"
+parse "[{v=^[^a]?}]=trace" ok
+"1AaA":
+"\"b":
+" b":
+"": str display
+"Aéx":
+"1b":
+"\"1":
+"a ":
+=== "[{v=^\"\\d)+}]=trace"
+parse "[{v=^\"\\d)+}]=trace" err invalid field filter: error building NFA
+"A":
+"":
+"":
+"":
+"x":
+"xA\"":
+"xaxx":
+"x\"":
+=== "[{v=?.a}]=trace"
+parse "[{v=?.a}]=trace" err invalid field filter: error building NFA
+"":
+"bAab":
+"":
+"":
+"":
+"11aA":
+" ":
+"é\"éb":
+=== "[{v=\\B\\Ab}]=trace"
+parse "[{v=\\B\\Ab}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"\"é\n1":
+"xx":
+"é\n":
+" éa":
+" aa":
+"\n":
+"1":
+" x":
+=== "[{v=(?s)[^a]\\s\\w(?-u:\\B)}]=trace"
+parse "[{v=(?s)[^a]\\s\\w(?-u:\\B)}]=trace" ok
+"xb\né": str holder{v=xb display
+"xA":
+"xA1":
+"a":
+"xé":
+"":
+"éa ":
+"":
+=== "[{v=(?-u:\\B).^}]=trace"
+parse "[{v=(?-u:\\B).^}]=trace" ok
+"\"\"é":
+"":
+" \n":
+"x\n":
+"AAé":
+"x\"aA":
+"a1\n":
+"éAx\n":
+=== "[{v=a )}]=trace"
+parse "[{v=a )}]=trace" err invalid field filter: error building NFA
+"éé":
+"A\"":
+"":
+"b":
+"":
+" ":
+"\"":
+"\"b":
+=== "[{v=)}]=trace"
+parse "[{v=)}]=trace" err invalid field filter: error building NFA
+"\"éAx":
+"\né":
+"":
+"\n\n":
+"1":
+"é A\n":
+"x":
+"11":
+=== "[{v=^[ab](?:|}]=trace"
+parse "[{v=^[ab](?:|}]=trace" err invalid field filter: error building NFA
+"A 1A":
+"\na\n":
+"A11":
+"\nA\"":
+"a\n":
+"b1\"":
+"":
+"b":
+=== "[{v=[^a][^a]\\A\\A(?-u:\\B)}]=trace"
+parse "[{v=[^a][^a]\\A\\A(?-u:\\B)}]=trace" ok
+"\nb":
+"1 b":
+"b é\"":
+"":
+" é":
+" ":
+"x":
+"\nx":
+=== "[{v=\\s[^a]$?)}]=trace"
+parse "[{v=\\s[^a]$?)}]=trace" err invalid field filter: error building NFA
+"":
+"ab":
+"\n1\n":
+"\n":
+"":
+"b  ":
+"\né 1":
+"\n":
+=== "[{v=+é\"(?i)}]=trace"
+parse "[{v=+é\"(?i)}]=trace" err invalid field filter: error building NFA
+"1ba":
+"\"1\n":
+"\nA":
+"\"11a":
+"xbb\"":
+"":
+"a\"A\n":
+"\"x":
+=== "[{v=(?i)ab)}]=trace"
+parse "[{v=(?i)ab)}]=trace" err invalid field filter: error building NFA
+"\"":
+"\n\n":
+"":
+"":
+"x":
+"":
+"Aé":
+"\n":
+=== "[{v=\\d(?m)+\\d }]=trace"
+parse "[{v=\\d(?m)+\\d }]=trace" err invalid field filter: error building NFA
+"\nA\n":
+"\"":
+"\"":
+"\"A ":
+"x1Aa":
+"":
+"1xx ":
+"1bxb":
+=== "[{v=\\w}]=trace"
+parse "[{v=\\w}]=trace" ok
+"":
+"aA\"":
+" é": str display
+"aAb1":
+"":
+"é": str display
+"":
+"xA":
+=== "[{v=(?s)x*\\B(?:}]=trace"
+parse "[{v=(?s)x*\\B(?:}]=trace" err invalid field filter: error building NFA
+"1x A":
+"":
+"bé":
+"x\n1A":
+"\"\n":
+"1":
+"bx":
+"1é\nx":
+=== "[{v=\\b}]=trace"
+parse "[{v=\\b}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"":
+"é1ax":
+" ":
+"a":
+"1\"\"":
+"éAA":
+"":
+"\na\"":
+=== "[{v= \\b[^a]\\dé}]=trace"
+parse "[{v= \\b[^a]\\dé}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"":
+"":
+"":
+"éb ":
+"\n\n":
+"a":
+"a11":
+"bé":
+=== "[{v=\\b^[ab](?-u:\\B)}]=trace"
+parse "[{v=\\b^[ab](?-u:\\B)}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"Ab":
+"":
+"\"":
+"é":
+"1":
+"a1":
+"aAaa":
+"ab":
+=== "[{v=é\\sb\\b}]=trace"
+parse "[{v=é\\sb\\b}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"":
+"aé\"":
+"é":
+" aAé":
+"1ba":
+"":
+"\n ":
+"\n\"":
+=== "[{v=\\B[ab]\\zx*}]=trace"
+parse "[{v=\\B[ab]\\zx*}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"":
+"x\"x":
+" A":
+"b\nx":
+"\" \"A":
+"ébxa":
+"":
+"bA":
+=== "[{v=|(?i)\\A$}]=trace"
+parse "[{v=|(?i)\\A$}]=trace" ok
+"\n\n":
+"xx":
+"\nA":
+"éaA ":
+"": str display
+"A\"xx":
+"b1":
+"ax\n\n":
+=== "[{v=x*\\B?}]=trace"
+parse "[{v=x*\\B?}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"Ax\"":
+"A\" a":
+"":
+"\"":
+"1 \n":
+"\"é":
+"ééb\n":
+"\" x":
+=== "[{v=(?:}]=trace"
+parse "[{v=(?:}]=trace" err invalid field filter: error building NFA
+" x":
+"\"b":
+"x\"A":
+"":
+"xb\"":
+"":
+"\n1":
+"a":
+=== "[{v=\\B}]=trace"
+parse "[{v=\\B}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"\naA\"":
+"\"xA1":
+"x":
+" bAé":
+"Ax":
+" ":
+"x":
+" ":
+=== "[{v=(}]=trace"
+parse "[{v=(}]=trace" err invalid field filter: error building NFA
+"éé11":
+"\"":
+"éb1":
+"b\n":
+"é":
+"\" é ":
+"A x":
+"Aa  ":
+=== "[{v=b$x*\\b}]=trace"
+parse "[{v=b$x*\\b}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"":
+"\"\" 1":
+" x":
+"\n\nx":
+"1a\"":
+"\nAx":
+"x\"a\"":
+"\n":
+=== "[{v=\\b*(?s)$}]=trace"
+parse "[{v=\\b*(?s)$}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"x ":
+"ab":
+"a":
+"é\"1 ":
+"":
+"a\"aé":
+"a\"":
+"":
+=== "[{v=*\\sé(?-u:\\B)}]=trace"
+parse "[{v=*\\sé(?-u:\\B)}]=trace" err invalid field filter: error building NFA
+" ":
+"ééa\n":
+"xx ":
+"1AA":
+"éxb":
+"":
+"a\"1":
+"A ":
+=== "[{v=[^a]((?i)\"}]=trace"
+parse "[{v=[^a]((?i)\"}]=trace" err invalid field filter: error building NFA
+"":
+" a":
+"\n":
+"11 1":
+"":
+"\"1b":
+"1\" ":
+"éax\"":
+=== "[{v=\\w}]=trace"
+parse "[{v=\\w}]=trace" ok
+"\"éA ":
+"":
+"\"a\"é":
+"":
+" ":
+" \n":
+"é\"A":
+" bAA":
+=== "[{v=+}]=trace"
+parse "[{v=+}]=trace" err invalid field filter: error building NFA
+" bx1":
+"\"":
+"1éx":
+"\né":
+"A\n\"":
+" 1é ":
+"A1":
+" ":
+=== "[{v=(a|ab)é\"}]=trace"
+parse "[{v=(a|ab)é\"}]=trace" ok
+"A":
+"éé":
+"é\nx":
+"éAA":
+"1aA":
+"a\"":
+"xA":
+"bé":
+=== "[{v=.\\B^[ab]}]=trace"
+parse "[{v=.\\B^[ab]}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"x\n":
+"a\"1":
+"b\" ":
+"x\nAx":
+" é ":
+" 1":
+"x":
+"AAb\"":
+=== "[{v=\\b\\w}]=trace"
+parse "[{v=\\b\\w}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"x1":
+"":
+"bA":
+"b xx":
+"AxA":
+"é\"":
+"1":
+"11":
+=== "[{v=\\d(?s)(?i)|\"}]=trace"
+parse "[{v=\\d(?s)(?i)|\"}]=trace" ok
+"x":
+"":
+"1 a":
+"":
+"a\"a\n":
+"11":
+"A ":
+" aé1": str display
+=== "[{v=\\d(?m)\\zé}]=trace"
+parse "[{v=\\d(?m)\\zé}]=trace" ok
+" ":
+"A":
+"":
+"":
+"xxA ":
+"1b":
+"1":
+"b xa":
+=== "[{v=(a|ab)(?-u:\\B)}]=trace"
+parse "[{v=(a|ab)(?-u:\\B)}]=trace" ok
+"x1b":
+"\n":
+"a1":
+"\nb1":
+"":
+"ab ":
+"":
+"a1b":
+=== "[{v=(?:(ab(?:x*}]=trace"
+parse "[{v=(?:(ab(?:x*}]=trace" err invalid field filter: error building NFA
+"\"":
+"":
+"\n1x":
+"b":
+"\"A\"a":
+"bAA1":
+"é":
+"b\n1A":
+=== "[{v=\\B(?-u:\\b)*|}]=trace"
+parse "[{v=\\B(?-u:\\b)*|}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"1":
+" \"xa":
+"b\" x":
+" ":
+"b\nbb":
+"\"":
+"éb":
+" ":
+=== "[{v=\\B(?i)}]=trace"
+parse "[{v=\\B(?i)}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+" b":
+"b\"":
+"":
+"\"":
+"\n\n":
+"ba1é":
+"\néx":
+"xéab":
+=== "[{v=(?-u:\\b)(a|ab)(?i)}]=trace"
+parse "[{v=(?-u:\\b)(a|ab)(?i)}]=trace" ok
+"éb":
+"\n ":
+"a  a":
+"1":
+"ab ":
+"\n":
+"\"":
+"":
+=== "[{v=+(?-u:\\b)(?i)}]=trace"
+parse "[{v=+(?-u:\\b)(?i)}]=trace" err invalid field filter: error building NFA
+"":
+"A\"":
+" éé":
+"\"":
+"b":
+"é":
+"\"\nAé":
+" ":
+=== "[{v=x*}]=trace"
+parse "[{v=x*}]=trace" ok
+"éb":
+"\"x":
+"b":
+"\"":
+"": str display
+"1\"\n":
+"xé1A":
+"é\"":
+=== "[{v=ab\\B?(a|ab)(}]=trace"
+parse "[{v=ab\\B?(a|ab)(}]=trace" err invalid field filter: error building NFA
+"":
+"":
+"1A":
+"":
+"éb":
+"éa\"":
+"":
+"":
+=== "[{v=(a|ab)\\B}]=trace"
+parse "[{v=(a|ab)\\B}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"b1b":
+"x\nA ":
+"bb":
+"xbA":
+"Aab":
+"":
+"\nax":
+"\"\"x":
+=== "[{v=?(a|ab)(+\\w}]=trace"
+parse "[{v=?(a|ab)(+\\w}]=trace" err invalid field filter: error building NFA
+"x1\né":
+"\"":
+"":
+"":
+"1\"x":
+"":
+"":
+"ébéx":
+=== "[{v=|(?s)*?\\d}]=trace"
+parse "[{v=|(?s)*?\\d}]=trace" err invalid field filter: error building NFA
+"":
+"\"":
+"a":
+"xA":
+"b\"":
+"":
+"":
+"1\"":
+=== "[{v=ab*(\\s\\d}]=trace"
+parse "[{v=ab*(\\s\\d}]=trace" err invalid field filter: error building NFA
+"é A ":
+"\n":
+"é \n":
+"\"A":
+"\n":
+"é\n\"":
+"x é":
+"\"b\"":
+=== "[{v=\\z^ \\B}]=trace"
+parse "[{v=\\z^ \\B}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"b1 ":
+"A":
+"":
+"":
+"":
+"a1":
+"é":
+" b\nA":
+=== "[{v=x*\\w.ab}]=trace"
+parse "[{v=x*\\w.ab}]=trace" ok
+"x\nx":
+"\"b\"\"":
+" ":
+"\"1a1":
+"aa":
+"1a\"\n":
+"b1a":
+"":
+=== "[{v=(?i)}]=trace"
+parse "[{v=(?i)}]=trace" ok
+"\n":
+"\"éé\"":
+"bé":
+"x\n\n":
+"": str display
+"11\n":
+"": str display
+"1\"":
+=== "[{v=[^a][ab]ab}]=trace"
+parse "[{v=[^a][ab]ab}]=trace" ok
+"Axb":
+"xax ":
+"a ":
+"é":
+"é1xa":
+"":
+"a":
+"x":
+=== "[{v=\\Bb\"ab?}]=trace"
+parse "[{v=\\Bb\"ab?}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"1":
+"":
+"":
+"":
+"":
+"\"\"A":
+"\né":
+"":
+=== "[{v=\\s\\bx*}]=trace"
+parse "[{v=\\s\\bx*}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"":
+"\na\n1":
+"1\"\"":
+" é":
+"":
+"é ":
+"b":
+"b\"":
+=== "[{v=||\\A\\d}]=trace"
+parse "[{v=||\\A\\d}]=trace" ok
+"A\n":
+"1 1":
+"aA1":
+"1x\"é":
+"b":
+"bb ":
+"AA A":
+"éé\"":
+=== "[{v=\\d(?s)\\s(?-u:\\B)}]=trace"
+parse "[{v=\\d(?s)\\s(?-u:\\B)}]=trace" ok
+"\"é1":
+"éA":
+"":
+"1\n1a":
+"\"":
+" ":
+"éx":
+"1A":
+=== "[{v=é}]=trace"
+parse "[{v=é}]=trace" ok
+"":
+"1éAb":
+"é": str display
+"\"":
+"b \"":
+"":
+"x\n":
+"\"x x":
+=== "[{v=(?i)(?-u:\\B)*}]=trace"
+parse "[{v=(?i)(?-u:\\B)*}]=trace" ok
+"éé":
+"éb\n ":
+"\n":
+"b1":
+"\"xab":
+"A":
+"bxx":
+"\"":
+=== "[{v=$[ab]\\Aa}]=trace"
+parse "[{v=$[ab]\\Aa}]=trace" ok
+"\n":
+" ":
+"\nb":
+" x":
+"é":
+"\nA\n":
+"é1A":
+"é":
+=== "[{v=\\z*}]=trace"
+parse "[{v=\\z*}]=trace" ok
+"": str display
+"\"\"x":
+"béa":
+"": str display
+"": str display
+"é ":
+"é":
+"\nA a":
+=== "[{v=?}]=trace"
+parse "[{v=?}]=trace" err invalid field filter: error building NFA
+"x1":
+"Ab":
+"":
+"a":
+"":
+" é\n":
+"A a":
+"":
+=== "[{v=\\b((?-u:\\B)}]=trace"
+parse "[{v=\\b((?-u:\\B)}]=trace" err invalid field filter: error building NFA
+"\"A\n":
+"bAé":
+"":
+"1x":
+"A":
+"":
+"":
+"xéaé":
+=== "[{v=|x*}]=trace"
+parse "[{v=|x*}]=trace" ok
+"": str display
+"a \né":
+"aéA\"":
+"1b\n":
+"": str display
+"": str display
+"é":
+"": str display
+=== "[{v=(?m)[^a]  \\d}]=trace"
+parse "[{v=(?m)[^a]  \\d}]=trace" ok
+"A":
+"":
+"\n\néx":
+"1\"":
+"\n":
+" a":
+"1\"é":
+"é A":
+=== "[{v=\\d*}]=trace"
+parse "[{v=\\d*}]=trace" ok
+"aaA":
+"b":
+"": str display
+"\"1 \"":
+"": str display
+"abx":
+"Ab x":
+"bbéA":
+=== "[{v=.*}]=trace"
+parse "[{v=.*}]=trace" ok
+"A\n\"": debug
+" ": str debug display
+"\" ": str debug display
+"": str debug display
+"xaé ": str debug display
+"": str debug display
+"A": str debug display
+"": str debug display
+=== "[{v=+}]=trace"
+parse "[{v=+}]=trace" err invalid field filter: error building NFA
+"Aé":
+"bé":
+"11\n":
+" b\"x":
+"bé":
+"":
+"aé":
+"1a":
+=== "[{v=+}]=trace"
+parse "[{v=+}]=trace" err invalid field filter: error building NFA
+"\n\"":
+"a":
+"":
+"xé  ":
+"1b1":
+"":
+"\"b ":
+"x":
+=== "[{v=^(?m)}]=trace"
+parse "[{v=^(?m)}]=trace" ok
+"A\nx\n":
+"éé":
+"Aa\"x":
+" \n":
+"a":
+"xx":
+"": str display
+"ax":
+=== "[{v=)(?:}]=trace"
+parse "[{v=)(?:}]=trace" err invalid field filter: error building NFA
+"\n\n\"":
+"  \"1":
+"b\"":
+"":
+"bx":
+"1\n":
+"A1a":
+"A":
+=== "[{v=(?-u:\\B)}]=trace"
+parse "[{v=(?-u:\\B)}]=trace" ok
+"x ": str display
+"\n":
+"1\n1":
+"a":
+"\"\"b":
+"": str display
+"1\"": str display
+" ":
+=== "[{v=^|(?s)(a}]=trace"
+parse "[{v=^|(?s)(a}]=trace" err invalid field filter: error building NFA
+"A":
+"\"A":
+"\nbAé":
+" x":
+"\"é\"b":
+"Abxb":
+"1\n":
+" \"é":
+=== "[{v=?ab}]=trace"
+parse "[{v=?ab}]=trace" err invalid field filter: error building NFA
+" bxA":
+"\"\n":
+"b1\n":
+"\né":
+"":
+"a\n":
+"xé":
+"\"a1":
+=== "[{v=\\d \\s}]=trace"
+parse "[{v=\\d \\s}]=trace" ok
+"":
+"1":
+"":
+"1":
+"x\n\"b":
+"":
+"\"é\"":
+"ébA":
+=== "[{v=\\s\\w}]=trace"
+parse "[{v=\\s\\w}]=trace" ok
+"x\"A":
+"1\n\n":
+"1xxx":
+"":
+"xA A": str display
+"":
+"é\"éa":
+"1\"é":
+=== "[{v=^abab}]=trace"
+parse "[{v=^abab}]=trace" ok
+"aa ":
+"1a\na":
+"\"":
+"é\n\né":
+"":
+"ax é":
+"\n":
+"A\"\n\n":
+=== "[{v=[ab]\\A}]=trace"
+parse "[{v=[ab]\\A}]=trace" ok
+"":
+"éé":
+"é":
+"1\"":
+"bxa":
+"A11x":
+"a":
+"":
+=== "[{v=\\b\"(a|ab))}]=trace"
+parse "[{v=\\b\"(a|ab))}]=trace" err invalid field filter: error building NFA
+"bx ":
+"":
+"":
+"1":
+"":
+"":
+"a\"":
+"é\nb":
+=== "[{v=(?-u:\\B)(b.*}]=trace"
+parse "[{v=(?-u:\\B)(b.*}]=trace" err invalid field filter: error building NFA
+"":
+"":
+"Aa":
+"":
+"":
+" \"":
+"ax\n":
+"\"b1":
+=== "[{v=^\\d\\z\\z}]=trace"
+parse "[{v=^\\d\\z\\z}]=trace" ok
+"\"x\"é":
+"Ab1b":
+"\nx":
+"x1b":
+" b ":
+"\n":
+"b":
+"x":
+=== "[{v=x*}]=trace"
+parse "[{v=x*}]=trace" ok
+"éaA ":
+"a1b\"":
+"": str display
+"1 \n":
+"": str display
+"\n":
+"Ax":
+"\n\"x":
+=== "[{v=\\b\\b(é(?i)}]=trace"
+parse "[{v=\\b\\b(é(?i)}]=trace" err invalid field filter: error building NFA
+"\"a":
+"\"":
+"aa":
+" é":
+"\né":
+"":
+"1\n":
+"Abb":
+=== "[{v=\\z.}]=trace"
+parse "[{v=\\z.}]=trace" ok
+" ":
+"1a\"":
+"ab":
+"é":
+"xbé":
+"\nxx":
+"é":
+"":
+=== "[{v=(?:}]=trace"
+parse "[{v=(?:}]=trace" err invalid field filter: error building NFA
+"axa1":
+"a\"A":
+"":
+"1":
+"bx1a":
+"AAé ":
+"xA":
+"\n":
+=== "[{v=.+(?:(?s)}]=trace"
+parse "[{v=.+(?:(?s)}]=trace" err invalid field filter: error building NFA
+" ":
+"1AAé":
+"1 A1":
+"abx\"":
+"1A":
+"":
+"bb":
+" ":
+=== "[{v=(?-u:\\b)[^a][^a]}]=trace"
+parse "[{v=(?-u:\\b)[^a][^a]}]=trace" ok
+"":
+"éAA": str display
+"b": debug
+"éx": debug
+"\"A": debug
+"x": debug
+"\"":
+"b1": str display
+=== "[{v= ?(?-u:\\b)\\w}]=trace"
+parse "[{v= ?(?-u:\\b)\\w}]=trace" ok
+"":
+"11 ":
+" \"":
+"x 1A":
+"bé":
+"1a\"A":
+"A\n ":
+"baa\n":
+=== "[{v=|b}]=trace"
+parse "[{v=|b}]=trace" ok
+"aa":
+"1é\" ":
+"aé\nb":
+"b":
+" ":
+"x":
+"a\n":
+"": str display
+=== "[{v=(?-u:\\b)(?-u:\\b)[^a]^\\s}]=trace"
+parse "[{v=(?-u:\\b)(?-u:\\b)[^a]^\\s}]=trace" ok
+"\n":
+"1éx":
+"11A":
+" ":
+"":
+"\nAA":
+"A":
+"b":
+=== "[{v=\\s}]=trace"
+parse "[{v=\\s}]=trace" ok
+"\" b":
+"\n": str holder{v= display
+" éAb":
+"":
+"bxé":
+"1":
+"b\"é":
+"\nAxé":
+=== "[{v=[ab]|[ab]}]=trace"
+parse "[{v=[ab]|[ab]}]=trace" ok
+"xba":
+"1":
+"xb ":
+"\n\"a": str holder{v= display
+"ab ":
+"":
+"":
+"xb": str display
+=== "[{v=(?-u:\\b)x*}]=trace"
+parse "[{v=(?-u:\\b)x*}]=trace" ok
+" Aba":
+"a1b":
+"\n\n":
+" b":
+"x1":
+" a\"":
+"xA":
+"b":
+=== "[{v=\"x*}]=trace"
+parse "[{v=\"x*}]=trace" ok
+" ":
+"b":
+" a\nA":
+"  é":
+"é":
+"":
+"\"ééé":
+"xéA":
+=== "[{v=\\z.\\A(?-u:\\b)}]=trace"
+parse "[{v=\\z.\\A(?-u:\\b)}]=trace" ok
+"ax":
+" ":
+"x":
+"x ":
+" \"":
+"b1xA":
+"bab":
+"1\na":
+=== "[{v=x*}]=trace"
+parse "[{v=x*}]=trace" ok
+"": str display
+"\na\"":
+"éx\n":
+"": str display
+"éxxé":
+"A  ":
+"": str display
+"1":
+=== "[{v= [ab]\\A[^a](?-u:\\b)}]=trace"
+parse "[{v= [ab]\\A[^a](?-u:\\b)}]=trace" ok
+"1a":
+"b":
+"\"a":
+" x":
+"":
+"":
+"éé":
+" ":
+=== "[{v=|(?m).}]=trace"
+parse "[{v=|(?m).}]=trace" ok
+"b ":
+"": str display
+"xa1a":
+"": str display
+"a\n":
+"": str display
+"ab":
+"éA1":
+=== "[{v=(?-u:\\b)|ab\"(?-u:\\b)}]=trace"
+parse "[{v=(?-u:\\b)|ab\"(?-u:\\b)}]=trace" ok
+"é A":
+"xA1 ":
+"b1":
+"Axa1":
+"\nbé ":
+"11":
+"":
+"A":
+=== "[{v=[ab]*}]=trace"
+parse "[{v=[ab]*}]=trace" ok
+"": str display
+"A ":
+"x":
+"a\"":
+"1éé ":
+"A1":
+"1":
+"\n \nb":
+=== "[{v=(?-u:\\b)(?-u:\\B)$}]=trace"
+parse "[{v=(?-u:\\b)(?-u:\\B)$}]=trace" ok
+"A a":
+"xx":
+"":
+"\"xé":
+"Axxé":
+"\"":
+"":
+"é \n\"":
+=== "[{v=(?:\\z$\\d}]=trace"
+parse "[{v=(?:\\z$\\d}]=trace" err invalid field filter: error building NFA
+"éA\"\"":
+"\"b\"b":
+"aAb\"":
+"aé":
+"aé":
+" ":
+"1  a":
+"\"\na":
+=== "[{v=\"(?m)\\s\\b}]=trace"
+parse "[{v=\"(?m)\\s\\b}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"\" ":
+"\n1":
+"":
+"b11":
+"":
+"\"\"1\"":
+"1":
+"x ":
+=== "[{v=^\\zé(a|ab)}]=trace"
+parse "[{v=^\\zé(a|ab)}]=trace" ok
+"A":
+"\n\n\né":
+"b1\"A":
+"":
+"A":
+"A":
+" ":
+"\"b\n":
+=== "[{v=a\\b\\s?\\s}]=trace"
+parse "[{v=a\\b\\s?\\s}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"a":
+"":
+"bbaé":
+"":
+"bé":
+"b1a\"":
+"":
+"1":
+=== "[{v=(?i)*.(*}]=trace"
+parse "[{v=(?i)*.(*}]=trace" err invalid field filter: error building NFA
+"\nAax":
+"\nAx\n":
+"é\" x":
+"\n":
+"":
+"\"":
+"":
+"bbaa":
+=== "[{v=\\wab}]=trace"
+parse "[{v=\\wab}]=trace" ok
+"\naa":
+"A ":
+"":
+"x":
+"bx":
+"x":
+"é \n":
+"1\n1":
+=== "[{v=\\w(?:}]=trace"
+parse "[{v=\\w(?:}]=trace" err invalid field filter: error building NFA
+"xb":
+" ":
+"1 x":
+"\"b1":
+"1 ":
+"":
+"\nba":
+"\"":
+=== "[{v=é}]=trace"
+parse "[{v=é}]=trace" ok
+"b":
+"bxbx":
+"1b\n":
+"aax":
+"":
+"1éa":
+" ":
+" ":
+=== "[{v=\\w[ab])}]=trace"
+parse "[{v=\\w[ab])}]=trace" err invalid field filter: error building NFA
+"a":
+"Aba":
+"axé\"":
+"é":
+"":
+"a1x1":
+"\"bax":
+"bb":
+=== "[{v=\\bab?}]=trace"
+parse "[{v=\\bab?}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"bé":
+"1x \n":
+"b 1":
+"Ax1":
+"\"":
+"b":
+"\nAxé":
+"xAb":
+=== "[{v=(a|ab))\\w| }]=trace"
+parse "[{v=(a|ab))\\w| }]=trace" err invalid field filter: error building NFA
+"a\n":
+"\n \né":
+"\"a\" ":
+"":
+"1éAx":
+"":
+"":
+"é":
+=== "[{v=\\b(?-u:\\b)\\A(?-u:\\b)}]=trace"
+parse "[{v=\\b(?-u:\\b)\\A(?-u:\\b)}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+" abb":
+"ééb":
+"":
+"":
+"b":
+"éa":
+" ":
+"":
+=== "[{v=$(?:\\z}]=trace"
+parse "[{v=$(?:\\z}]=trace" err invalid field filter: error building NFA
+"a\"é":
+"a":
+"":
+"bx":
+"aéAa":
+"Aa\n":
+"a":
+"":
+=== "[{v=a}]=trace"
+parse "[{v=a}]=trace" ok
+"":
+"x\n ":
+"a é":
+"1\"\n":
+"aa":
+"A\"":
+"\"":
+"1\n":
+=== "[{v=\\B(?s)}]=trace"
+parse "[{v=\\B(?s)}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+" A1":
+"xx\n":
+"a1\nA":
+"\"Axa":
+"éa\na":
+"x":
+"1":
+"":
+=== "[{v=(?-u:\\B)\\d\\s\\w}]=trace"
+parse "[{v=(?-u:\\B)\\d\\s\\w}]=trace" ok
+"1A é":
+"":
+"éa":
+"Ax1 ":
+"b":
+"é1":
+"\"1":
+"a":
+=== "[{v=(?-u:\\b)\\d(}]=trace"
+parse "[{v=(?-u:\\b)\\d(}]=trace" err invalid field filter: error building NFA
+"bx":
+"":
+"éxa":
+"\"":
+"":
+"":
+"":
+"1":
+=== "[{v=(*(?-u:\\b)(?-u:\\b)+}]=trace"
+parse "[{v=(*(?-u:\\b)(?-u:\\b)+}]=trace" err invalid field filter: error building NFA
+"1a\n":
+"A1AA":
+"é ":
+"":
+" ":
+"":
+"é\n":
+"":
+=== "[{v=\\b$}]=trace"
+parse "[{v=\\b$}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"A11":
+"aa ":
+" x":
+"":
+" ab":
+"\"x":
+"":
+"a":
+=== "[{v=\\w\\B\\w\\w}]=trace"
+parse "[{v=\\w\\B\\w\\w}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"\"aé":
+" ax":
+"":
+"1b":
+" ":
+"\"\"":
+"a":
+"a\n":
+=== "[{v=ab(?:é\\B}]=trace"
+parse "[{v=ab(?:é\\B}]=trace" err invalid field filter: error building NFA
+"\"xba":
+"\"":
+"A b":
+"1a":
+"":
+"":
+"A":
+"éAx":
+=== "[{v=(?-u:\\B) }]=trace"
+parse "[{v=(?-u:\\B) }]=trace" ok
+"":
+"\né":
+"a":
+"Aa ":
+"1é":
+"\"AA":
+" \" A":
+"1b":
+=== "[{v=)?|x*(?i)}]=trace"
+parse "[{v=)?|x*(?i)}]=trace" err invalid field filter: error building NFA
+"1\nbb":
+"a":
+"\"b \"":
+"x":
+"\"a":
+"éx11":
+" Ab\n":
+"xx\n":
+=== "[{v=\"é\\d+}]=trace"
+parse "[{v=\"é\\d+}]=trace" ok
+" ab":
+"11b":
+"":
+"1é":
+"x\n":
+" 1\" ":
+"é\"Ax":
+"1a":
+=== "[{v=bé?(?:}]=trace"
+parse "[{v=bé?(?:}]=trace" err invalid field filter: error building NFA
+"":
+"":
+"":
+"":
+"\"":
+"b1x":
+"A1Aa":
+"ééé":
+=== "[{v=\\s(?-u:\\b)*+}]=trace"
+parse "[{v=\\s(?-u:\\b)*+}]=trace" ok
+"\"":
+"ba1b":
+"\" x":
+"é\"xa":
+"":
+"1a1":
+"\nbé ":
+"a":
+=== "[{v=$}]=trace"
+parse "[{v=$}]=trace" ok
+"": str debug display
+"bbx": str debug display
+"xAbA": str debug display
+"x1\"1": str debug display
+"éba ": str debug display
+"": str debug display
+"é": str debug display
+"\n": str debug holder{v= display
+=== "[{v=é}]=trace"
+parse "[{v=é}]=trace" ok
+"\naA":
+"\"ab":
+"\"xa\"":
+"\n":
+"a1 ":
+"A1a ":
+"éé":
+"\n":
+=== "[{v=\\zab\\z(?-u:\\b)b}]=trace"
+parse "[{v=\\zab\\z(?-u:\\b)b}]=trace" ok
+"\"1éb":
+"é":
+"\"\né1":
+"A":
+" 1":
+"b ":
+"1x\nb":
+"a\" a":
+=== "[{v=\\z(?i)}]=trace"
+parse "[{v=\\z(?i)}]=trace" ok
+"111a": str debug display
+"b": str debug display
+"\nab\n": str debug holder{v= ab display
+"bA": str debug display
+"\"x\"": str debug display
+"Ab\n": str debug holder{v=Ab display
+"": str debug display
+"\nb": str debug holder{v= display
+=== "[{v=ab}]=trace"
+parse "[{v=ab}]=trace" ok
+"a é":
+"ba1":
+" \"bb":
+"":
+"1aa":
+"":
+"":
+"é":
+=== "[{v=(?-u:\\B)(?:(?i)ab(?s)}]=trace"
+parse "[{v=(?-u:\\B)(?:(?i)ab(?s)}]=trace" err invalid field filter: error building NFA
+" Aa1":
+"é a":
+"x\"Ab":
+"b1":
+"é\n":
+"1\n":
+"xxA ":
+"b1\"A":
+=== "[{v=|(?m)}]=trace"
+parse "[{v=|(?m)}]=trace" ok
+" x ":
+"A xa":
+"aaé":
+"b11":
+"": str display
+"A":
+" b\"A":
+"\n":
+=== "[{v=$a[^a](?-u:\\b)}]=trace"
+parse "[{v=$a[^a](?-u:\\b)}]=trace" ok
+" \"é ":
+"":
+"\nA":
+"ab":
+"":
+"é":
+"1":
+"x\na":
+=== "[{v=|(?-u:\\b)b(?-u:\\b)+}]=trace"
+parse "[{v=|(?-u:\\b)b(?-u:\\b)+}]=trace" ok
+"": str display
+"\n":
+"a\n":
+"é":
+"": str display
+"abx":
+"b":
+"a\nAa":
+=== "[{v=(?:}]=trace"
+parse "[{v=(?:}]=trace" err invalid field filter: error building NFA
+"":
+"x":
+"b\"":
+"A":
+"x\"":
+"x":
+"":
+"b1":
+=== "[{v=^}]=trace"
+parse "[{v=^}]=trace" ok
+" a":
+"": str display
+"\"1\n\"":
+"x1":
+"": str display
+"ba\"\n":
+"": str display
+"aé1":
+=== "[{v=\\b(?s)x*}]=trace"
+parse "[{v=\\b(?s)x*}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"1b1":
+"é\"Aa":
+"éA":
+"éxb":
+"":
+"\n":
+"\nA":
+"":
+=== "[{v=\\A\\A}]=trace"
+parse "[{v=\\A\\A}]=trace" ok
+"": str display
+"a \n\"":
+"": str display
+"A":
+"1":
+"aé":
+"Ax1b":
+"b 1x":
+=== "[{v=|^(?m) (?-u:\\B)}]=trace"
+parse "[{v=|^(?m) (?-u:\\B)}]=trace" ok
+"A\né\"":
+"a":
+"b1bb":
+"\"\"":
+"": str display
+"bxé":
+"a11":
+"aA":
+=== "[{v=\\wx*(?s).}]=trace"
+parse "[{v=\\wx*(?s).}]=trace" ok
+"\n": debug
+"1b": str display
+"":
+"1\nx1":
+"a": debug
+"":
+"é a\n":
+"x\nb":
+=== "[{v=\\B}]=trace"
+parse "[{v=\\B}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"":
+"é":
+"A":
+"é\"a":
+"A a\n":
+"\n":
+"b1 1":
+"11":
+=== "[{v=*}]=trace"
+parse "[{v=*}]=trace" err invalid field filter: error building NFA
+"bA":
+"A \"":
+"":
+"1é":
+"x":
+"":
+"a\"\n":
+"":
+=== "[{v=+(?:}]=trace"
+parse "[{v=+(?:}]=trace" err invalid field filter: error building NFA
+"b":
+"":
+"x":
+" bx\"":
+"x":
+"":
+"éa é":
+"\"a\n":
+=== "[{v=x*}]=trace"
+parse "[{v=x*}]=trace" ok
+"a\"x":
+"\n":
+"\"":
+"bA":
+"Aa":
+"a\nb\n":
+"1xax":
+"": str display
+=== "[{v=[ab]é(?i)}]=trace"
+parse "[{v=[ab]é(?i)}]=trace" ok
+"x1\"1":
+"\n\"":
+"b ":
+"":
+"\na é":
+"x":
+"1 ":
+"a":
+=== "[{v=x*\\z[ab][ab]}]=trace"
+parse "[{v=x*\\z[ab][ab]}]=trace" ok
+" a":
+"":
+"\"x":
+"Aabx":
+"A\"A":
+"é1\n":
+"":
+"\n":
+=== "[{v=)(?m)(?:}]=trace"
+parse "[{v=)(?m)(?:}]=trace" err invalid field filter: error building NFA
+"aa1":
+"é":
+"  ":
+"\"":
+"":
+"x":
+"":
+"béaa":
+=== "[{v=(?m)}]=trace"
+parse "[{v=(?m)}]=trace" ok
+"a":
+"\n":
+"": str display
+"A":
+"1 1\"":
+"\"xé":
+"AAAA":
+"1\nb":
+=== "[{v= }]=trace"
+parse "[{v= }]=trace" ok
+"":
+"\"éA":
+"a":
+"\"\"":
+"éx ": str display
+" ": str display
+"xéA ": str display
+"\n":
+=== "[{v=a\\s}]=trace"
+parse "[{v=a\\s}]=trace" ok
+"1":
+"":
+"\nb\nb":
+"AAx1":
+"x\"a":
+"":
+" 1x\n":
+"":
+=== "[{v=\\d(?m)\\s}]=trace"
+parse "[{v=\\d(?m)\\s}]=trace" ok
+"\"":
+"aA \n":
+"\nb\"":
+"éAxa":
+"Aax":
+"xA":
+"1":
+"":
+=== "[{v=[^a]+$(?-u:\\B)}]=trace"
+parse "[{v=[^a]+$(?-u:\\B)}]=trace" ok
+"xxax": debug
+"\nx\n": str debug holder{v= x display
+"aA\n": str debug holder{v=aA display
+"": debug
+"x\"a": debug
+"": debug
+"": debug
+"": debug
+=== "[{v=(?-u:\\B)+}]=trace"
+parse "[{v=(?-u:\\B)+}]=trace" ok
+" a":
+"\nAx\n":
+"A\n\n":
+"": str display
+"\"b1 ":
+"é":
+"1 a ": str display
+"1x":
+=== "[{v=(a|ab)*(a|ab)}]=trace"
+parse "[{v=(a|ab)*(a|ab)}]=trace" ok
+"A1\"\"":
+"éb\n":
+"b\"b\n":
+"1":
+"\n":
+"\"":
+"AA":
+"\n\" A":
+=== "[{v=(?i)a(a|ab) }]=trace"
+parse "[{v=(?i)a(a|ab) }]=trace" ok
+"1":
+"\nxé":
+"":
+"Aa\"a":
+"1\nb1":
+"1":
+"a bA":
+"":
+=== "[{v=((?i) .x*}]=trace"
+parse "[{v=((?i) .x*}]=trace" err invalid field filter: error building NFA
+"b":
+" ":
+"A ":
+"é":
+"":
+"éAé":
+"xx\n":
+"":
+=== "[{v=..?a}]=trace"
+parse "[{v=..?a}]=trace" ok
+"":
+"":
+"":
+"\na":
+"":
+"":
+"1\n 1":
+"1A":
+=== "[{v=|(?s)(}]=trace"
+parse "[{v=|(?s)(}]=trace" err invalid field filter: error building NFA
+"1":
+"":
+"1 ":
+"":
+" 1\n":
+"ééx1":
+"":
+"1Abé":
+=== "[{v=.\"\\w .}]=trace"
+parse "[{v=.\"\\w .}]=trace" ok
+"\nAa":
+"Aé":
+"1\nx":
+"":
+"\"":
+"1xxb":
+" Ab1":
+"":
+=== "[{v=*?}]=trace"
+parse "[{v=*?}]=trace" err invalid field filter: error building NFA
+"1\nA":
+"aAx":
+"\"":
+"\n\"\"é":
+"\nb":
+"11":
+" A\n":
+"Abx1":
+=== "[{v=(?i)(?-u:\\b)}]=trace"
+parse "[{v=(?i)(?-u:\\b)}]=trace" ok
+" éx":
+"b":
+"xx1\n":
+"1aéA":
+"":
+"":
+"":
+"1":
+=== "[{v=ab([ab](?m)\\s}]=trace"
+parse "[{v=ab([ab](?m)\\s}]=trace" err invalid field filter: error building NFA
+"":
+"é\" ":
+"\nb\né":
+"a":
+"AAé":
+"\n":
+"\n":
+"é":
+=== "[{v=\\d(?-u:\\B)(?m)\"\\B}]=trace"
+parse "[{v=\\d(?-u:\\B)(?m)\"\\B}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"\"":
+"\n":
+"1a\"A":
+"":
+"aA b":
+"":
+" ":
+"":
+=== "[{v=x*é(a|ab))x*}]=trace"
+parse "[{v=x*é(a|ab))x*}]=trace" err invalid field filter: error building NFA
+"ab":
+"1A":
+"1 ":
+"Aax\n":
+"\naba":
+"b1\nb":
+"x b":
+"":
+=== "[{v=$a\\d)}]=trace"
+parse "[{v=$a\\d)}]=trace" err invalid field filter: error building NFA
+"ax":
+"a1":
+"xa":
+"xaa":
+"A1\"":
+"":
+"\"":
+"é\"a":
+=== "[{v=\\b\\b\\w}]=trace"
+parse "[{v=\\b\\b\\w}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"x":
+"A x":
+"b1 b":
+"\nbb\n":
+"11":
+"A":
+"\"A":
+"Ax":
+=== "[{v=(?m)^\\Ba|}]=trace"
+parse "[{v=(?m)^\\Ba|}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"xAA ":
+"\"\n":
+"":
+"\nA":
+"":
+"":
+"1":
+"\n":
+=== "[{v= \\B\\s}]=trace"
+parse "[{v= \\B\\s}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"éa":
+"a\né":
+"éb":
+"A1\n1":
+"1ab\n":
+"":
+"":
+"é\né ":
+=== "[{v=é}]=trace"
+parse "[{v=é}]=trace" ok
+"":
+"\"\n":
+"xé": str display
+"b":
+"\né": str holder{v= display
+"":
+"\n":
+"éé\n":
+=== "[{v=(?m)(?s)\"^[^a]}]=trace"
+parse "[{v=(?m)(?s)\"^[^a]}]=trace" ok
+"AxAé":
+"\n1":
+"baa ":
+"é\nA":
+"1a1":
+"b":
+"":
+" \"1":
+=== "[{v=(?-u:\\b)(?i))\\s}]=trace"
+parse "[{v=(?-u:\\b)(?i))\\s}]=trace" err invalid field filter: error building NFA
+"Aa1":
+"é":
+"":
+"":
+"\na\n\n":
+"":
+"éx\na":
+"b\n":
+=== "[{v=\\d^é(?:}]=trace"
+parse "[{v=\\d^é(?:}]=trace" err invalid field filter: error building NFA
+" A":
+"\"b1b":
+"\"1\"":
+"":
+"b":
+"A\"b1":
+"b1é":
+"":
+=== "[{v=\\b\\B(?:(?m)(?:}]=trace"
+parse "[{v=\\b\\B(?:(?m)(?:}]=trace" err invalid field filter: error building NFA
+"1b1":
+"1":
+"a ":
+"é":
+"":
+"a x ":
+"A\"\n ":
+"1bAa":
+=== "[{v=é}]=trace"
+parse "[{v=é}]=trace" ok
+"":
+"b":
+" ":
+"":
+" A":
+"éb":
+"é\"":
+"":
+=== "[{v=[ab]+x*}]=trace"
+parse "[{v=[ab]+x*}]=trace" ok
+"A\néb": str holder{v=A display
+"\n":
+"A11":
+"":
+" ":
+"\n":
+"\" A":
+"A":
+=== "[{v=x*[^a])(?i)}]=trace"
+parse "[{v=x*[^a])(?i)}]=trace" err invalid field filter: error building NFA
+"1\"":
+"bx\n":
+"aA":
+"bA":
+" é\nb":
+"\"":
+"":
+"b":
+=== "[{v=[ab](?-u:\\b)\\B}]=trace"
+parse "[{v=[ab](?-u:\\b)\\B}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"1b":
+"a1éb":
+" xaA":
+"":
+"bAb":
+" 1a":
+"aéa":
+"a\n x":
+=== "[{v=(?-u:\\B)\\s(a|ab)}]=trace"
+parse "[{v=(?-u:\\B)\\s(a|ab)}]=trace" ok
+"\né\"":
+"AxA":
+"":
+"Ax":
+"x\"1\"":
+"b  é":
+"Abx":
+"ba\n":
+=== "[{v=\"\\z.+}]=trace"
+parse "[{v=\"\\z.+}]=trace" ok
+"xx":
+"b\n":
+"\"\n\n ":
+"\"":
+"":
+"Aéa":
+"1":
+"a":
+=== "[{v=\"}]=trace"
+parse "[{v=\"}]=trace" ok
+"":
+"A\nb":
+"":
+" \n\né":
+" ":
+"A":
+"":
+"":
+=== "[{v=(?-u:\\b)a(?m))\\s}]=trace"
+parse "[{v=(?-u:\\b)a(?m))\\s}]=trace" err invalid field filter: error building NFA
+"\nAx":
+"1":
+"":
+"":
+"\"a\n\"":
+" A":
+"\"a\nx":
+"x1":
+=== "[{v=(?m)\\z}]=trace"
+parse "[{v=(?m)\\z}]=trace" ok
+"aA": str debug display
+"\n": str debug holder{v= display
+"xx1": str debug display
+"b\n": str debug holder{v=b display
+"\n éb": str debug holder{v= display
+"x ": str debug display
+" b 1": str debug display
+"": str debug display
+=== "[{v=\\w \\A\\b(?-u:\\B)}]=trace"
+parse "[{v=\\w \\A\\b(?-u:\\B)}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"\nb":
+"a\"b":
+"":
+"b\"":
+"é":
+"a é\"":
+"Abbx":
+"\na\"":
+=== "[{v=b*(?-u:\\b)[ab](}]=trace"
+parse "[{v=b*(?-u:\\b)[ab](}]=trace" err invalid field filter: error building NFA
+"bx":
+"xa\"":
+"xb1A":
+"":
+"x é\"":
+"a":
+"":
+"1a":
+=== "[{v=\\d.?\\d}]=trace"
+parse "[{v=\\d.?\\d}]=trace" ok
+"":
+"b ":
+"xé":
+"\néé\"":
+"":
+"":
+"axéa":
+"":
+=== "[{v=|\"}]=trace"
+parse "[{v=|\"}]=trace" ok
+"\"\n\nb":
+"": str display
+"ééé":
+"aa":
+"é\nb ":
+"": str display
+"baé1":
+"Aa":
+=== "[{v=(a|ab)é?}]=trace"
+parse "[{v=(a|ab)é?}]=trace" ok
+" ":
+"x\n":
+"\"x\n":
+"":
+" ":
+"é\nx":
+"b":
+"ba\n\n":
+=== "[{v=(a|ab)\\d(?-u:\\B)}]=trace"
+parse "[{v=(a|ab)\\d(?-u:\\B)}]=trace" ok
+"\"ax":
+"":
+"1xAA":
+"\nxé ":
+"\n1xx":
+"":
+"":
+"xxb":
+=== "[{v=\\w}]=trace"
+parse "[{v=\\w}]=trace" ok
+"b A":
+"éb":
+"a\n":
+"ax\n":
+"a\"":
+"A": str display
+"bax":
+"b1é":
+=== "[{v= ab(?i)\\wab}]=trace"
+parse "[{v= ab(?i)\\wab}]=trace" ok
+"é":
+"\"\n\nx":
+"a":
+"a ":
+"":
+"\nbaa":
+"é1\"":
+"A ":
+=== "[{v=x*([ab]}]=trace"
+parse "[{v=x*([ab]}]=trace" err invalid field filter: error building NFA
+"\néx":
+"b":
+"b1 ":
+"1\"":
+"éAA":
+"aAé":
+"x1 ":
+"b":
+=== "[{v=a(?s)(?s)}]=trace"
+parse "[{v=a(?s)(?s)}]=trace" ok
+"bx1":
+"Aéa1":
+"\"":
+"x x":
+"1 ":
+"11bA":
+"":
+"bb":
+=== "[{v= }]=trace"
+parse "[{v= }]=trace" ok
+"":
+"b\n":
+"\"Axa":
+"":
+"ééa":
+"A":
+"":
+"ééx\n":
+=== "[{v=\\w\\d}]=trace"
+parse "[{v=\\w\\d}]=trace" ok
+"x":
+"aéb1": str display
+"é\nA":
+"1xA":
+"Aaa":
+"":
+"\"1b":
+"éAa\"":
+=== "[{v=\\d}]=trace"
+parse "[{v=\\d}]=trace" ok
+"ba x":
+"b":
+"":
+"A1A":
+"éab":
+"bébé":
+"":
+"":
+=== "[{v=x*x*\\B)[^a]}]=trace"
+parse "[{v=x*x*\\B)[^a]}]=trace" err invalid field filter: error building NFA
+"":
+"x":
+" \n":
+"\"":
+"a\"b1":
+"1":
+"a\n1\n":
+"\"1é":
+=== "[{v=(?i)(?:(?m)(a|ab)}]=trace"
+parse "[{v=(?i)(?:(?m)(a|ab)}]=trace" err invalid field filter: error building NFA
+"\"é ":
+"  é":
+"1Aa":
+"A":
+"1\"":
+"x":
+"é ":
+"x":
+=== "[{v=ab\"}]=trace"
+parse "[{v=ab\"}]=trace" ok
+"\"\n":
+"b":
+"":
+"é1A":
+"\né1":
+"bx1":
+"A\n\"":
+"\"1b":
+=== "[{v=(|}]=trace"
+parse "[{v=(|}]=trace" err invalid field filter: error building NFA
+"1 x":
+"b":
+"1b\n":
+"\nA":
+"x\"":
+"AéA":
+"1\"\"é":
+"1A":
+=== "[{v=b(?s)}]=trace"
+parse "[{v=b(?s)}]=trace" ok
+" x1":
+"aa":
+"1aé":
+"éA":
+"":
+" ":
+"":
+" x":
+=== "[{v=|?()+}]=trace"
+parse "[{v=|?()+}]=trace" err invalid field filter: error building NFA
+"  ":
+"\"":
+"b\n\n":
+"a\"bb":
+"\"":
+"xx":
+"b A":
+"":
+=== "[{v=((?m)\\w}]=trace"
+parse "[{v=((?m)\\w}]=trace" err invalid field filter: error building NFA
+"1 ":
+"b\nb":
+"AA":
+"x1":
+"ab":
+" ":
+"b xa":
+"ba":
+=== "[{v=b\\B +}]=trace"
+parse "[{v=b\\B +}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"":
+"ba1b":
+"1\n\"":
+"bAb":
+"":
+" \n":
+" x":
+"xéAx":
+=== "[{v=(?-u:\\b)}]=trace"
+parse "[{v=(?-u:\\b)}]=trace" ok
+"x1":
+"x":
+"aéb":
+"é é1":
+"":
+"":
+"":
+"x\"":
+=== "[{v=(\\b}]=trace"
+parse "[{v=(\\b}]=trace" err invalid field filter: error building NFA
+"ab":
+" ":
+"\n\n":
+" \néx":
+"":
+"bab":
+"\"bb":
+"éé1":
+=== "[{v=\\w\\B\\b(?-u:\\B)}]=trace"
+parse "[{v=\\w\\B\\b(?-u:\\B)}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"éa":
+"":
+"xéA":
+"b ":
+"x  ":
+"A1":
+"Ab":
+"b1\nx":
+=== "[{v=*\\b}]=trace"
+parse "[{v=*\\b}]=trace" err invalid field filter: error building NFA
+"":
+"xa 1":
+"\"b1a":
+"é1\"é":
+"\n\n\"":
+"\" b":
+"":
+"\" ":
+=== "[{v=ab\\b(?-u:\\B)}]=trace"
+parse "[{v=ab\\b(?-u:\\B)}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"x":
+"\n\"\n\"":
+"\nb1":
+"xb":
+"b":
+"a":
+" 1":
+"x":
+=== "[{v=(?s)\\d}]=trace"
+parse "[{v=(?s)\\d}]=trace" ok
+"1\n":
+"\nb ":
+"1": str display
+"":
+"":
+"\nb\nA":
+"a\n":
+"é\"1": str display
+=== "[{v=\\b\\B}]=trace"
+parse "[{v=\\b\\B}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"AAé":
+"":
+"éx\"A":
+"A\n11":
+"\"é":
+"":
+"":
+"é":
+=== "[{v=|[^a]^(a|ab)\\w}]=trace"
+parse "[{v=|[^a]^(a|ab)\\w}]=trace" ok
+"a \n":
+"a":
+"": str display
+"bb":
+"": str display
+" ":
+"bxA\"":
+"": str display
+=== "[{v=|}]=trace"
+parse "[{v=|}]=trace" ok
+"x111":
+"": str display
+"b ":
+"é\"":
+"A":
+"": str display
+"": str display
+"é":
+=== "[{v=(?m)(?-u:\\b)}]=trace"
+parse "[{v=(?m)(?-u:\\b)}]=trace" ok
+"\"a":
+"a":
+"A a\"":
+"b1xb":
+"é1é1":
+"":
+"x\"\n":
+"b":
+=== "[{v=(?-u:\\B)$\\B|}]=trace"
+parse "[{v=(?-u:\\B)$\\B|}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"xAb\n":
+"\nx\"x":
+"":
+"  a\n":
+"\n":
+"\"é":
+"\n":
+" aé":
+=== "[{v=a\\s^ }]=trace"
+parse "[{v=a\\s^ }]=trace" ok
+"bab":
+"x1A":
+" A1":
+" a":
+"xb":
+"AaA":
+"x\"":
+"AA":
+=== "[{v=(?m)?}]=trace"
+parse "[{v=(?m)?}]=trace" err invalid field filter: error building NFA
+"":
+"":
+"b":
+"\"\nxé":
+"aA\"b":
+"\nx":
+"b \n":
+"":
+=== "[{v= \"*}]=trace"
+parse "[{v= \"*}]=trace" ok
+"":
+"":
+"\"\"b":
+"\nba":
+"ax\"":
+"\n \n":
+"":
+"\"":
+=== "[{v=x*\\w.}]=trace"
+parse "[{v=x*\\w.}]=trace" ok
+"":
+"b": debug
+"1 \né":
+"\nAx": str holder{v= display
+"b\"é":
+"\n1\n":
+"":
+"\"":
+=== "[{v=x*\\s)\\d}]=trace"
+parse "[{v=x*\\s)\\d}]=trace" err invalid field filter: error building NFA
+"a":
+"aA\n":
+"xéé":
+"a":
+"bé x":
+"   ":
+"":
+"a \n":
+=== "[{v= }]=trace"
+parse "[{v= }]=trace" ok
+"":
+"A \" ":
+"\nx":
+"b ": str display
+"\"xxx":
+"1Aaa":
+"1éé":
+"xxb":
+=== "[{v=\\A\\s(?-u:\\b)?}]=trace"
+parse "[{v=\\A\\s(?-u:\\b)?}]=trace" ok
+"\n\"a":
+"éx":
+"b\n":
+"\"A\"":
+"b":
+"":
+"x\n1":
+"a":
+=== "[{v=$\"\\w\\w*}]=trace"
+parse "[{v=$\"\\w\\w*}]=trace" ok
+"b\n\" ":
+"\"x":
+"\"":
+"é1 a":
+"xx":
+"\"":
+"é1":
+" A x":
+=== "[{v=.}]=trace"
+parse "[{v=.}]=trace" ok
+"\n\"\n":
+"1é":
+"x\" ":
+"aééA":
+"":
+"a\n\nb":
+"":
+"1": str display
+=== "[{v= a}]=trace"
+parse "[{v= a}]=trace" ok
+"xa":
+" éa ":
+"Aé\"":
+"a":
+"aaa1":
+"Aaé":
+"\"":
+"\"\"\"":
+=== "[{v=^[^a]}]=trace"
+parse "[{v=^[^a]}]=trace" ok
+"":
+"\n1":
+"Aéa":
+"1b\"":
+"Aa1":
+"1a\n":
+"axb":
+"a é\n":
+=== "[{v=^[ab]\\wb}]=trace"
+parse "[{v=^[ab]\\wb}]=trace" ok
+"béaA":
+"":
+"\nb\"":
+"b\"\nb":
+" xéa":
+"Aé\"":
+"Aa ":
+"x1":
+=== "[{v=(?s)+}]=trace"
+parse "[{v=(?s)+}]=trace" err invalid field filter: error building NFA
+"b\n":
+"\nx\"a":
+"Aa\"":
+"":
+"é":
+"a\n":
+" 1A":
+"1xéa":
+=== "[{v=|((?i)}]=trace"
+parse "[{v=|((?i)}]=trace" err invalid field filter: error building NFA
+"\n  \n":
+"b":
+"1a1b":
+"\n\"":
+"bé":
+"1a 1":
+"ax11":
+"a\"":
+=== "[{v=\\A[^a]}]=trace"
+parse "[{v=\\A[^a]}]=trace" ok
+"":
+"\naé":
+"\"b\né":
+"b": str display
+"":
+"éa":
+"a\nb":
+"":
+=== "[{v=[ab]|}]=trace"
+parse "[{v=[ab]|}]=trace" ok
+"é":
+"1":
+"ax":
+" 1Aé":
+"": str display
+"A":
+" ":
+"Axé":
+=== "[{v=\\b+ .\\B}]=trace"
+parse "[{v=\\b+ .\\B}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"bbax":
+"é":
+"":
+"xb1x":
+"":
+"11":
+"1":
+"éé ":
+=== "[{v=(?-u:\\b)}]=trace"
+parse "[{v=(?-u:\\b)}]=trace" ok
+" A":
+"a ":
+"\" é":
+"A":
+"éaxb":
+"a":
+"11xx":
+"":
+=== "[{v=\\d(?i)\\b}]=trace"
+parse "[{v=\\d(?i)\\b}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"1b \n":
+" ":
+"x":
+"\nb ":
+"":
+"\n":
+"":
+"x":
+=== "[{v=*\\wb\"}]=trace"
+parse "[{v=*\\wb\"}]=trace" err invalid field filter: error building NFA
+"A11 ":
+"ab":
+"x \"A":
+"\"":
+"éb":
+"é":
+"\n1 \n":
+" \"":
+=== "[{v=\\s\\B|(?m)}]=trace"
+parse "[{v=\\s\\B|(?m)}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"é \n":
+"xA A":
+"":
+"":
+"":
+"x\nA":
+"b ":
+" xA1":
+=== "[{v=(|(?m)(?s)}]=trace"
+parse "[{v=(|(?m)(?s)}]=trace" err invalid field filter: error building NFA
+"\n\nb\"":
+"":
+"":
+"é":
+"\nb\"\n":
+"":
+"éa":
+"\"":
+=== "[{v=ab?(x*}]=trace"
+parse "[{v=ab?(x*}]=trace" err invalid field filter: error building NFA
+" 1\"":
+"":
+"a\n":
+"xaé":
+"\n\n é":
+"xéA":
+"":
+"":
+=== "[{v=\\s}]=trace"
+parse "[{v=\\s}]=trace" ok
+"":
+"":
+"":
+"1  \n":
+"x":
+"1\"A":
+"1":
+"éé 1":
+=== "[{v=(a|ab)?\\s.}]=trace"
+parse "[{v=(a|ab)?\\s.}]=trace" ok
+"a\nb\"":
+"a\"":
+" ": debug
+"":
+"a1b ": debug
+"\n\naé":
+"é":
+"\"":
+=== "[{v= (a|ab)\\zb}]=trace"
+parse "[{v= (a|ab)\\zb}]=trace" ok
+"":
+"a\n":
+"aA":
+"éaa":
+"ééx":
+"Aé":
+"\n\"":
+"1bé":
+=== "[{v=(?-u:\\b)\\b}]=trace"
+parse "[{v=(?-u:\\b)\\b}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"1A\"\n":
+"aA1":
+"AA\"A":
+"éb\nx":
+"\n":
+"\"":
+"xabé":
+" ":
+=== "[{v=|é é}]=trace"
+parse "[{v=|é é}]=trace" ok
+"\"1A":
+"bx1\n":
+"": str display
+"\"é":
+"": str display
+"éb b":
+"aaa":
+"": str display
+=== "[{v=.(?-u:\\B).}]=trace"
+parse "[{v=.(?-u:\\B).}]=trace" ok
+"1":
+"bx1":
+"\"":
+"\"\n\n ":
+"A \"b":
+"1":
+"": debug
+" 1\"a":
+=== "[{v=[^a]\"[ab]}]=trace"
+parse "[{v=[^a]\"[ab]}]=trace" ok
+"":
+"\n1":
+"b":
+"bé1é":
+"b":
+"A\n":
+"x":
+" é\n\"":
+=== "[{v=\"\\d^[^a]\\B}]=trace"
+parse "[{v=\"\\d^[^a]\\B}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"\nxa\n":
+"":
+"aA":
+"":
+" xé":
+" \nx\n":
+"bax ":
+"":
+=== "[{v=(?m)a}]=trace"
+parse "[{v=(?m)a}]=trace" ok
+"1é\nb":
+" \"":
+"b":
+"":
+" x1é":
+"":
+"xé":
+"\"\"\n1":
+=== "[{v=$\\b?+\"}]=trace"
+parse "[{v=$\\b?+\"}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"1  ":
+"\" a":
+"bax":
+"\"\"\n":
+"1\"":
+"x\"":
+"1Ab":
+"é":
+=== "[{v=ab(?i)}]=trace"
+parse "[{v=ab(?i)}]=trace" ok
+"":
+"":
+"\"a":
+"":
+"":
+"1":
+"\n":
+"\"\"A\n":
+=== "[{v=\\A(?-u:\\b)}]=trace"
+parse "[{v=\\A(?-u:\\b)}]=trace" ok
+"\nbé":
+"\n1a ":
+"\"b":
+"ab":
+"bx":
+"":
+"é\"b":
+"1":
+=== "[{v=\\s\\A*\\A}]=trace"
+parse "[{v=\\s\\A*\\A}]=trace" ok
+"aé\"\"":
+"\n":
+"":
+"x A":
+"\nb":
+"axa":
+"bx":
+" x":
+=== "[{v=^}]=trace"
+parse "[{v=^}]=trace" ok
+"b1\"":
+"é\nx ":
+"b":
+"\nbxa":
+"": str display
+"é":
+"xAxé":
+"\n":
+=== "[{v=^}]=trace"
+parse "[{v=^}]=trace" ok
+"11\"":
+"1a":
+"A":
+"x":
+"\"1\nx":
+"": str display
+"x":
+" ":
+=== "[{v=\\w(?m)ab.x*}]=trace"
+parse "[{v=\\w(?m)ab.x*}]=trace" ok
+"1 ":
+"\nA ":
+"éb":
+" \n":
+"\naé":
+"":
+"A":
+"":
+=== "[{v=(?s)\\b\\B}]=trace"
+parse "[{v=(?s)\\b\\B}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"Abx":
+"ab \n":
+"x":
+"":
+"1A":
+"bé":
+"A\n":
+"":
+=== "[{v=?*}]=trace"
+parse "[{v=?*}]=trace" err invalid field filter: error building NFA
+"":
+"\"1a":
+"\n1":
+"aa":
+"b\"x":
+"\"xA":
+"é":
+"a1":
+=== "[{v=\\B}]=trace"
+parse "[{v=\\B}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"b\n":
+"aé":
+"\"\n1":
+"":
+"11\"":
+"":
+"\n":
+"":
+=== "[{v=a(}]=trace"
+parse "[{v=a(}]=trace" err invalid field filter: error building NFA
+"a":
+"1":
+"é1x":
+"1é":
+"bé1b":
+"é":
+"x\n":
+"":
+=== "[{v=( (?m)(a|ab)}]=trace"
+parse "[{v=( (?m)(a|ab)}]=trace" err invalid field filter: error building NFA
+"":
+"b\na\n":
+"\n":
+"é":
+"xa":
+"\" b":
+"ax":
+"1":
+=== "[{v=^\"}]=trace"
+parse "[{v=^\"}]=trace" ok
+"é\nxA":
+"\"é1é":
+"A\nx":
+"xé1x":
+"ééa":
+"é1x1":
+"é":
+"b\nxa":
+=== "[{v=\\wab\\B(?i)}]=trace"
+parse "[{v=\\wab\\B(?i)}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"\" ":
+"x\"":
+"a ":
+"":
+"\"":
+" ":
+"\"1xb":
+"\n":
+=== "[{v=b(}]=trace"
+parse "[{v=b(}]=trace" err invalid field filter: error building NFA
+"":
+"A\n":
+"":
+"x":
+"A":
+"\n1\nA":
+"ba":
+" A\n":
+=== "[{v=\\s([ab]x*}]=trace"
+parse "[{v=\\s([ab]x*}]=trace" err invalid field filter: error building NFA
+"A":
+"":
+"":
+"ba 1":
+"bé\n\n":
+"":
+"":
+"é\né1":
+=== "[{v=(?i)(?-u:\\b)b}]=trace"
+parse "[{v=(?i)(?-u:\\b)b}]=trace" ok
+" ":
+"b": str display
+"x b": str display
+"\"1Aa":
+"bb\"":
+"\n":
+"aéé":
+"":
+=== "[{v=\\w }]=trace"
+parse "[{v=\\w }]=trace" ok
+"":
+"\"AA ": str display
+"\"":
+"\n1\n":
+"a":
+"1":
+"\"":
+"xx":
+=== "[{v= a\\b(?s)(}]=trace"
+parse "[{v= a\\b(?s)(}]=trace" err invalid field filter: error building NFA
+"\"  ":
+"éxx1":
+"x1é ":
+"A\" b":
+"":
+"1a ":
+"1A1 ":
+"\"b\"\n":
+=== "[{v=\\wa* }]=trace"
+parse "[{v=\\wa* }]=trace" ok
+"Ab":
+"\né":
+"\n":
+"":
+"":
+"\" x":
+"1A":
+"é":
+=== "[{v=\\w}]=trace"
+parse "[{v=\\w}]=trace" ok
+"A ":
+"":
+"A1a":
+"\"b x":
+"xé\né":
+" x  ":
+"Ax\n\n":
+"ba":
+=== "[{v=é[ab]\"(?:}]=trace"
+parse "[{v=é[ab]\"(?:}]=trace" err invalid field filter: error building NFA
+"bxa":
+"\"A ":
+"a ":
+"1x1":
+"b A":
+"éA\"b":
+"\n ":
+"1 \n\"":
+=== "[{v=\\d[^a]*[^a]}]=trace"
+parse "[{v=\\d[^a]*[^a]}]=trace" ok
+"\n   ":
+"xA\"\n":
+"":
+"1": debug
+"":
+"a b\"":
+"aA1": debug
+"AA\"x":
+=== "[{v=\\s(?i)[^a]\\d.}]=trace"
+parse "[{v=\\s(?i)[^a]\\d.}]=trace" ok
+"":
+"1":
+"bab":
+"A\n1":
+"x\nA":
+"b\n\"":
+"aa ":
+"\n\"é\"":
+=== "[{v=ab.}]=trace"
+parse "[{v=ab.}]=trace" ok
+" ":
+"":
+"":
+"\n":
+"xxé\"":
+"x":
+"":
+"1a\"1":
+=== "[{v=(?m)\\z+\\ba}]=trace"
+parse "[{v=(?m)\\z+\\ba}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"":
+"éA":
+"":
+"\"\naa":
+"":
+"xé\n":
+"":
+"é":
+=== "[{v=\\s(\\b*}]=trace"
+parse "[{v=\\s(\\b*}]=trace" err invalid field filter: error building NFA
+"b\"":
+"b":
+"A":
+"1 b":
+"a":
+"A":
+"\"xa":
+"a ":
+=== "[{v=x*}]=trace"
+parse "[{v=x*}]=trace" ok
+" \"":
+"é \n":
+"1xx\n":
+"": str display
+"ba x":
+"\n\n\n ":
+"": str display
+"": str display
+=== "[{v=*(?i)}]=trace"
+parse "[{v=*(?i)}]=trace" err invalid field filter: error building NFA
+"bb":
+"":
+"":
+"":
+"é1a":
+"":
+"b":
+"":
+=== "[{v=(?m)\\z^(?:\\z}]=trace"
+parse "[{v=(?m)\\z^(?:\\z}]=trace" err invalid field filter: error building NFA
+"b":
+"bx ":
+"aab":
+"":
+"Ab1":
+"":
+" aba":
+"\n  b":
+=== "[{v=[ab]$?}]=trace"
+parse "[{v=[ab]$?}]=trace" ok
+"":
+"\n":
+"":
+" \"x":
+"":
+" éx ":
+"\"A":
+"ax\n":
+=== "[{v=?\\A}]=trace"
+parse "[{v=?\\A}]=trace" err invalid field filter: error building NFA
+"\nA1A":
+"A\"":
+"x \"A":
+"\n":
+"x":
+"éaéé":
+"":
+"\"\"x":
+=== "[{v=a}]=trace"
+parse "[{v=a}]=trace" ok
+"":
+"\nxé":
+"é":
+"":
+"x1":
+"b\n":
+"\"xé":
+"xxé\n":
+=== "[{v=(a|ab)(?-u:\\b)\\b}]=trace"
+parse "[{v=(a|ab)(?-u:\\b)\\b}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"\"AaA":
+"xééa":
+"\"é":
+"1\né1":
+"11x":
+"aa":
+"\"é":
+"\n":
+=== "[{v=))}]=trace"
+parse "[{v=))}]=trace" err invalid field filter: error building NFA
+"":
+" xa":
+"":
+"\"":
+"":
+"\"1":
+" \"A":
+"1é":
+=== "[{v=\\A}]=trace"
+parse "[{v=\\A}]=trace" ok
+"": str display
+"1":
+"ax ":
+"\"x":
+"AAAa":
+"1x ":
+"A\"\"":
+"xb é":
+=== "[{v=ab\\A(?-u:\\B)}]=trace"
+parse "[{v=ab\\A(?-u:\\B)}]=trace" ok
+" \nx":
+"Aé\nx":
+"\"xA":
+"x":
+"\"é":
+"":
+"x1a":
+"A1":
+=== "[{v=+}]=trace"
+parse "[{v=+}]=trace" err invalid field filter: error building NFA
+"Aé":
+"AAaa":
+"":
+"\n":
+"\néb":
+"x":
+"":
+"":
+=== "[{v=+ab}]=trace"
+parse "[{v=+ab}]=trace" err invalid field filter: error building NFA
+"a\"xb":
+"baAé":
+"éa":
+"x1xA":
+"Abb\"":
+"aAé":
+"\"":
+"aA\nb":
+=== "[{v=([ab])^a}]=trace"
+parse "[{v=([ab])^a}]=trace" ok
+"":
+"":
+"a A":
+"\né":
+"x\"bx":
+"x\n":
+"A":
+"bb1":
+=== "[{v=|}]=trace"
+parse "[{v=|}]=trace" ok
+"1b ":
+"aA b":
+"\n1":
+" 1a":
+"é 1":
+"\nA\"é":
+"a":
+"": str display
+=== "[{v=\\d\\zé}]=trace"
+parse "[{v=\\d\\zé}]=trace" ok
+"":
+"AA":
+"ax ":
+"\"":
+" 1b1":
+"":
+"":
+"":
+=== "[{v=\\A}]=trace"
+parse "[{v=\\A}]=trace" ok
+"1xb":
+"\"éb":
+"\"11":
+"": str display
+"A":
+"\"\"":
+"": str display
+"": str display
+=== "[{v=(?m)\\s$}]=trace"
+parse "[{v=(?m)\\s$}]=trace" ok
+"A1é1":
+"1":
+" ": str display
+"":
+"1\n1é":
+" ": str display
+"ébé\n": str holder{v=ébé display
+"x":
+=== "[{v=é}]=trace"
+parse "[{v=é}]=trace" ok
+"   \n":
+"b\n1":
+"\"Ax":
+" xx":
+"Ab":
+"\"":
+"":
+"é": str display
+=== "[{v=^.[ab]}]=trace"
+parse "[{v=^.[ab]}]=trace" ok
+"Ax":
+"\n\nb\"":
+"A xA":
+"A \"\"":
+"\"xb\"":
+"abb":
+"":
+"":
+=== "[{v=\\z[ab].(a|ab)[ab]}]=trace"
+parse "[{v=\\z[ab].(a|ab)[ab]}]=trace" ok
+"\"1\"":
+"é ":
+"éxa":
+"x\nb":
+"axbx":
+"\nx ":
+"é\né\"":
+"1 ":
+=== "[{v=(?s)aé[ab]}]=trace"
+parse "[{v=(?s)aé[ab]}]=trace" ok
+"1x\"a":
+"":
+"ab":
+"a11":
+"a1\"":
+"Aé1é":
+"é":
+"\"b":
+=== "[{v=[^a]^}]=trace"
+parse "[{v=[^a]^}]=trace" ok
+"\"1":
+"1 b":
+"":
+"b":
+"b\"b ":
+"1b":
+"":
+"Aa1":
+=== "[{v=)(?-u:\\B)*}]=trace"
+parse "[{v=)(?-u:\\B)*}]=trace" err invalid field filter: error building NFA
+"b":
+"A b":
+"\n":
+"1é  ":
+" ":
+"é 1 ":
+"a":
+"\" é":
+=== "[{v=(?-u:\\B)}]=trace"
+parse "[{v=(?-u:\\B)}]=trace" ok
+"Aaxé":
+"\"\"A":
+"éa1":
+"xé":
+"aAa":
+"\na11":
+"A\"\n1":
+"xxAb":
+=== "[{v=x* |x*}]=trace"
+parse "[{v=x* |x*}]=trace" ok
+"é":
+"": str display
+"": str display
+"b A ":
+"é1\"":
+"\nbb ":
+"A":
+"x  \n":
+=== "[{v=x*}]=trace"
+parse "[{v=x*}]=trace" ok
+"\"":
+"A\" ":
+"axba":
+"xxAb":
+"A":
+"\n1a":
+"aéb":
+" ":
+=== "[{v=+}]=trace"
+parse "[{v=+}]=trace" err invalid field filter: error building NFA
+"":
+"éx1":
+"1":
+"\"\"\n":
+" a\n\"":
+"\"":
+"":
+"b\"a":
+=== "[{v=a(a|ab)é\\b}]=trace"
+parse "[{v=a(a|ab)é\\b}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"éé":
+"A\"1":
+"\"\"":
+"\" é":
+"a1":
+"abx":
+"é":
+"":
+=== "[{v=.(a|ab)}]=trace"
+parse "[{v=.(a|ab)}]=trace" ok
+"":
+"\n":
+"":
+"é":
+"Ax":
+"":
+"A":
+"1\nb":
+=== "[{v=^^\"(?-u:\\B)(?i)}]=trace"
+parse "[{v=^^\"(?-u:\\B)(?i)}]=trace" ok
+"\nA":
+"éax1":
+"xAba":
+" bé":
+"b":
+"1x\n":
+"":
+"1b1 ":
+=== "[{v=(?m)+(\\B(?:}]=trace"
+parse "[{v=(?m)+(\\B(?:}]=trace" err invalid field filter: error building NFA
+"1\" ":
+"Ax":
+"a ":
+"éAéa":
+"b\"":
+"1\n1":
+"xéb ":
+"xaé1":
+=== "[{v=(?m)}]=trace"
+parse "[{v=(?m)}]=trace" ok
+"A é":
+" ":
+"\nx":
+"1\nx":
+"a\n\nA":
+"\"ab":
+"Ax":
+"\"\na":
+=== "[{v=(?-u:\\B)\\z)ab\\b}]=trace"
+parse "[{v=(?-u:\\B)\\z)ab\\b}]=trace" err invalid field filter: error building NFA
+" Aé":
+"bé":
+"":
+"b1é":
+"\n b":
+"a\na ":
+"a1ax":
+"ab":
+=== "[{v=abé(?:\\w(?s)}]=trace"
+parse "[{v=abé(?:\\w(?s)}]=trace" err invalid field filter: error building NFA
+"1b1a":
+"":
+"":
+"1":
+"bé":
+" ":
+"axb":
+" Aé\"":
+=== "[{v=|^\\w(?-u:\\b)}]=trace"
+parse "[{v=|^\\w(?-u:\\b)}]=trace" ok
+"a11":
+"bx":
+"": str display
+"a\"\"":
+"": str display
+"éé":
+"x":
+"": str display
+=== "[{v=+}]=trace"
+parse "[{v=+}]=trace" err invalid field filter: error building NFA
+"1":
+"":
+"1\n":
+"a":
+"\n":
+"1":
+"a\n":
+"a\"1":
+=== "[{v=(?m)\\B(?i)(?s)}]=trace"
+parse "[{v=(?m)\\B(?i)(?s)}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"x":
+"1\na":
+"1":
+"\n1a":
+"":
+"":
+"é":
+"a ":
+=== "[{v=\\s(?m)\"[^a]^}]=trace"
+parse "[{v=\\s(?m)\"[^a]^}]=trace" ok
+" \n\n":
+"1":
+" x\nx":
+"a":
+" 1":
+"":
+"":
+"":
+=== "[{v=(\"^é}]=trace"
+parse "[{v=(\"^é}]=trace" err invalid field filter: error building NFA
+"bé":
+"\n":
+"":
+"1A":
+"1\"":
+"é":
+"":
+"":
+=== "[{v=\\w\\s}]=trace"
+parse "[{v=\\w\\s}]=trace" ok
+"é1x1":
+"":
+" ":
+"\"":
+"\"x1":
+"\nbx":
+"":
+"":
+=== "[{v=(a|ab)\\w(?i)\\d(?-u:\\B)}]=trace"
+parse "[{v=(a|ab)\\w(?i)\\d(?-u:\\B)}]=trace" ok
+"":
+" 1":
+"\"\"":
+"\n":
+"1 xx":
+"":
+"":
+" ":
+=== "[{v=(}]=trace"
+parse "[{v=(}]=trace" err invalid field filter: error building NFA
+"":
+" \nbx":
+"\"\nb":
+"":
+"é":
+"\"a":
+"\"":
+"\né":
+=== "[{v=*(?:(?-u:\\b)(?:\\w}]=trace"
+parse "[{v=*(?:(?-u:\\b)(?:\\w}]=trace" err invalid field filter: error building NFA
+"xxéb":
+"\nAx":
+"A":
+"":
+"  ":
+"a":
+"":
+"  ":
+=== "[{v=\\zab(a|ab)}]=trace"
+parse "[{v=\\zab(a|ab)}]=trace" ok
+"b":
+"x 1":
+"\nx":
+"b":
+"b":
+"\n \n":
+" \na1":
+"é1":
+=== "[{v=\\b}]=trace"
+parse "[{v=\\b}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"":
+"":
+"":
+"aA\"":
+"":
+"":
+"":
+"\"Aé":
+=== "[{v=\\d (a|ab)\\z}]=trace"
+parse "[{v=\\d (a|ab)\\z}]=trace" ok
+" ":
+"é1":
+"A":
+"\"":
+"éé":
+"x\nb":
+"":
+"":
+=== "[{v=$é?\\z\\A}]=trace"
+parse "[{v=$é?\\z\\A}]=trace" ok
+" é\"1":
+"": str display
+"abx":
+"": str display
+" x ":
+"\"\nA":
+"A":
+"\"":
+=== "[{v=[^a]?}]=trace"
+parse "[{v=[^a]?}]=trace" ok
+"\nxAé":
+"xx b":
+"\nA11":
+"": str display
+"1\n":
+"A1 b":
+"\néé":
+"": str display
+=== "[{v=(?-u:\\B)|}]=trace"
+parse "[{v=(?-u:\\B)|}]=trace" ok
+"1":
+"": str display
+"\"\"":
+"": str display
+"1\"":
+"1":
+"a":
+"b":
+=== "[{v=[ab]\\A+.a}]=trace"
+parse "[{v=[ab]\\A+.a}]=trace" ok
+" x\nx":
+"1é a":
+"":
+" \né":
+"\"":
+"":
+"":
+"é":
+=== "[{v=(?:}]=trace"
+parse "[{v=(?:}]=trace" err invalid field filter: error building NFA
+"":
+"xa11":
+"11 1":
+"A\n":
+"":
+"\"A":
+"\"bb\n":
+"  A\n":
+=== "[{v=?(?m)+?)}]=trace"
+parse "[{v=?(?m)+?)}]=trace" err invalid field filter: error building NFA
+"1":
+"é\n":
+"xA ":
+"a1":
+"":
+"":
+"x":
+" A\nb":
+=== "[{v=(a|ab)(?-u:\\b)\\A}]=trace"
+parse "[{v=(a|ab)(?-u:\\b)\\A}]=trace" ok
+"\"":
+" x":
+"\n ":
+"é":
+"\n\"ax":
+"x 1x":
+"x1":
+"aéx\n":
+=== "[{v=\\w\\Bb^}]=trace"
+parse "[{v=\\w\\Bb^}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"1":
+"":
+"\"Ax":
+"xA1":
+"\"x\"b":
+"A1a\n":
+"éa":
+"éx":
+=== "[{v=[ab]b[ab])}]=trace"
+parse "[{v=[ab]b[ab])}]=trace" err invalid field filter: error building NFA
+"":
+"xxb":
+"":
+"éb\n":
+"\"A\"":
+"  ":
+"\"A\n":
+"A":
+=== "[{v=a}]=trace"
+parse "[{v=a}]=trace" ok
+"b ":
+"AbAa": str display
+"\"1\"":
+"a": str display
+"A":
+"é":
+"":
+"a\néé":
+=== "[{v=é(?-u:\\b)}]=trace"
+parse "[{v=é(?-u:\\b)}]=trace" ok
+"1 1":
+"Ax\"":
+"é ":
+"\"":
+"é ":
+"ax\"\n":
+"b\n1":
+"":
+=== "[{v=|ab(?i)}]=trace"
+parse "[{v=|ab(?i)}]=trace" ok
+"b":
+"é1x":
+"xaA":
+"": str display
+"x bb":
+"1éA":
+"1a ":
+"é\n\nb":
+=== "[{v=?$\\B}]=trace"
+parse "[{v=?$\\B}]=trace" err invalid field filter: error building NFA
+"a1éa":
+"":
+"xé":
+"":
+"":
+"\"a b":
+"1Aax":
+" 1":
+=== "[{v=(\\A\\w$}]=trace"
+parse "[{v=(\\A\\w$}]=trace" err invalid field filter: error building NFA
+" ":
+"a":
+"1é\nx":
+"\"x":
+"é":
+"":
+"1":
+" b ":
+=== "[{v=+(?m))[ab]}]=trace"
+parse "[{v=+(?m))[ab]}]=trace" err invalid field filter: error building NFA
+"":
+" aa":
+"":
+"xxA":
+"\n":
+"\"a1":
+"\nb\nb":
+"1\nb":
+=== "[{v=\\z}]=trace"
+parse "[{v=\\z}]=trace" ok
+"é": str debug display
+"A": str debug display
+"é\nxA": str debug holder{v=é display
+"\n": str debug holder{v= display
+"é": str debug display
+"bb": str debug display
+"\n": str debug holder{v= display
+"1b": str debug display
+=== "[{v=\"(?:)(?-u:\\b)}]=trace"
+parse "[{v=\"(?:)(?-u:\\b)}]=trace" ok
+"A":
+"axA1":
+"":
+"aéx\"":
+"\n11\n":
+"\n1":
+"\"A\n":
+"":
+=== "[{v=é+\"\\w(?m)}]=trace"
+parse "[{v=é+\"\\w(?m)}]=trace" ok
+"A\" b":
+"\"1é":
+"xA\n ":
+"é1\nA":
+"\"b":
+"\"":
+" x ":
+" ":
+=== "[{v=\\d)(\\b\\B}]=trace"
+parse "[{v=\\d)(\\b\\B}]=trace" err invalid field filter: error building NFA
+"":
+"":
+"":
+"bxé":
+"1\"":
+"é 1":
+"1Aa\n":
+"":
+=== "[{v=(?i)\\s\\zab}]=trace"
+parse "[{v=(?i)\\s\\zab}]=trace" ok
+"aé":
+"\n":
+"\"":
+"":
+"A ":
+"\n1bé":
+"":
+"xb":
+=== "[{v=\\A\\b\\A}]=trace"
+parse "[{v=\\A\\b\\A}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"éAA":
+"bAA":
+"x":
+"axé":
+"\n":
+" ":
+" xxA":
+"1x":
+=== "[{v=(?-u:\\b)|\\d}]=trace"
+parse "[{v=(?-u:\\b)|\\d}]=trace" ok
+"1\n1\n":
+"\"\"\na":
+"aa\n":
+"ba":
+"b":
+"xa":
+"A1\" ":
+"é 1":
+=== "[{v=(?s)a}]=trace"
+parse "[{v=(?s)a}]=trace" ok
+"Aa1\n":
+" \"":
+"a1b":
+"\n1x":
+"A ":
+"1":
+"x":
+"x":
+=== "[{v=b}]=trace"
+parse "[{v=b}]=trace" ok
+"é Ab": str display
+"1Aa":
+"x1 b": str display
+"":
+"\" \"1":
+"":
+"":
+"\" é":
+=== "[{v=ab\"(?-u:\\b) (?-u:\\b)}]=trace"
+parse "[{v=ab\"(?-u:\\b) (?-u:\\b)}]=trace" ok
+"11":
+" ébx":
+"":
+"11\n":
+" Aéb":
+"aA":
+"":
+"":
+=== "[{v=(?s)}]=trace"
+parse "[{v=(?s)}]=trace" ok
+"ébxb":
+"A":
+" \"A ":
+"\"\n\"":
+"x\"":
+"A1":
+"é \n":
+"": str display
+=== "[{v=+\\w^}]=trace"
+parse "[{v=+\\w^}]=trace" err invalid field filter: error building NFA
+"1b\"1":
+"\n":
+"\nA\nx":
+"":
+"a\"b\"":
+"A\n":
+"":
+" x\"":
+=== "[{v=\\A*$}]=trace"
+parse "[{v=\\A*$}]=trace" ok
+"A ": str debug display
+"": str debug display
+"1A1a": str debug display
+"": str debug display
+"": str debug display
+"": str debug display
+" ": str debug display
+"A": str debug display
+=== "[{v=b?(|}]=trace"
+parse "[{v=b?(|}]=trace" err invalid field filter: error building NFA
+"1 1b":
+"x\n":
+"":
+"\" bA":
+"":
+"xé1a":
+"":
+"xab":
+=== "[{v=*x*\\z}]=trace"
+parse "[{v=*x*\\z}]=trace" err invalid field filter: error building NFA
+"a  x":
+"":
+"1 é":
+"1ax":
+"":
+"":
+"\" a":
+"x":
+=== "[{v=a}]=trace"
+parse "[{v=a}]=trace" ok
+" A\n":
+"bbé":
+"":
+"x1b":
+" b":
+"éxé":
+"":
+"x":
+=== "[{v= (?-u:\\B)(?-u:\\b)}]=trace"
+parse "[{v= (?-u:\\B)(?-u:\\b)}]=trace" ok
+" xA\n":
+"b\"":
+" a":
+"a":
+"\na 1":
+"a1A ":
+"x\"xA":
+"a\n":
+=== "[{v=\\B}]=trace"
+parse "[{v=\\B}]=trace" err invalid field filter: unsupported regex feature for DFAs: cannot build DFAs for regexes with Unicode word boundaries; switch to ASCII word boundaries, or heuristically enable Unicode word boundaries or use a different regex engine
+"":
+"A":
+"\n  ":
+"\nb\"a":
+"baa ":
+"é\nA":
+"\n":
+"\"éb":
+=== "[{v=*\\z?}]=trace"
+parse "[{v=*\\z?}]=trace" err invalid field filter: error building NFA
+"":
+"b":
+"é\"\n":
+"":
+"é":
+" xa\"":
+"":
+"":
+=== "[{v=.\\A}]=trace"
+parse "[{v=.\\A}]=trace" ok
+"":
+"":
+"":
+"éa":
+"\" A1":
+"":
+" \n":
+"aé\"A":
+=== "[{v=(?:+é}]=trace"
+parse "[{v=(?:+é}]=trace" err invalid field filter: error building NFA
+"":
+"é":
+"é":
+" bAb":
+"":
+"\"1":
+"xéA":
+"\n\"":
+=== "[{v=^}]=trace"
+parse "[{v=^}]=trace" ok
+"b\"\"b":
+"\"":
+"\né\"b":
+"A\né":
+"b":
+"A":
+"": str display
+"a":
+=== "[{v=(?-u:\\b)(?i)$}]=trace"
+parse "[{v=(?-u:\\b)(?i)$}]=trace" ok
+" é ":
+"1": str display
+" ":
+"\"AAa": str display
+"1b ":
+"":
+"aaéé":
+"\"b": str display
+=== "[{v=é(?-u:\\B)(?:?}]=trace"
+parse "[{v=é(?-u:\\B)(?:?}]=trace" err invalid field filter: error building NFA
+"  ":
+"é  ":
+"b\"A1":
+"é":
+"A\"x ":
+"a\nbé":
+"ab1b":
+"11":
+=== "[{v=\\d}]=trace"
+parse "[{v=\\d}]=trace" ok
+"x ":
+"  ":
+"é\"1": str display
+" xb":
+"":
+"ba":
+"A ":
+"":
+=== "[{v=\\s[^a])(?m)}]=trace"
+parse "[{v=\\s[^a])(?m)}]=trace" err invalid field filter: error building NFA
+"b\"\nb":
+"Aa":
+"":
+"a é":
+"b\n":
+"":
+"aA\n\n":
+"aé\"a":
+=== "[{v=[^a]é[^a](?s))}]=trace"
+parse "[{v=[^a]é[^a](?s))}]=trace" err invalid field filter: error building NFA
+"éa":
+"\"":
+"Aaé ":
+"a1\"":
+"\"éé":
+" ":
+"\n":
+"Aé ":
+=== "[{v=a.\"\"b}]=trace"
+parse "[{v=a.\"\"b}]=trace" ok
+"\"\n":
+"b":
+"  ":
+"":
+"":
+"A x\"":
+"x1\"1":
+"Aa":
+=== "[{v=\"b }]=trace"
+parse "[{v=\"b }]=trace" ok
+"\"\na":
+"\néa ":
+"\n":
+"éA\nA":
+"é\"":
+"\"Axa":
+"bb1é":
+"11b1":
+=== "[{v=a}]=trace"
+parse "[{v=a}]=trace" ok
+"\"éb":
+"éxé":
+"":
+"":
+"\"é":
+"1ééé":
+"éaa":
+"\"a": str display
+=== "[{v=\\zab..}]=trace"
+parse "[{v=\\zab..}]=trace" ok
+"\n\néA":
+"\n x":
+"A\n\n":
+"éA":
+"A\n":
+"Axaé":
+"\n1\"":
+"xbAx":
+=== "[{v=(a|ab)(?m)}]=trace"
+parse "[{v=(a|ab)(?m)}]=trace" ok
+"":
+"\"bA":
+"é":
+"\n\né":
+"xA\n":
+" ":
+"éa1x":
+"a": str display
+=== "[{v=[^a]}]=trace"
+parse "[{v=[^a]}]=trace" ok
+"b": str display
+"éx\n":
+"éAx":
+"\"": str display
+"a":
+"":
+"ax\"x":
+"AAAb":
+=== "[{v=^}]=trace"
+parse "[{v=^}]=trace" ok
+"": str display
+"": str display
+"é":
+" 1é":
+"\naA":
+"éb\n":
+"bxb":
+"A":
+=== "[{v=\\z(?:é}]=trace"
+parse "[{v=\\z(?:é}]=trace" err invalid field filter: error building NFA
+"1":
+"aéA":
+"x1x":
+"1\nA":
+"éa":
+"AA\"":
+"é \n ":
+"1":
+=== "[{v=ax*}]=trace"
+parse "[{v=ax*}]=trace" ok
+"   ":
+"x":
+"é":
+"éé1 ":
+"AAaa":
+"b":
+"aAé":
+"a": str display
+=== "[{v=\\b?(?-u:\\B))}]=trace"
+parse "[{v=\\b?(?-u:\\B))}]=trace" err invalid field filter: error building NFA
+"A\n\"\n":
+"\nx\"":
+"1x\"é":
+"":
+"éaA":
+"1a\n":
+"Aaa":
+"\"\"A":
+=== "[{v=\\A) é}]=trace"
+parse "[{v=\\A) é}]=trace" err invalid field filter: error building NFA
+"\"":
+"xé":
+" \"\"1":
+"":
+"\"xa":
+"b":
+"\né":
+"":
+=== "[{v=bab(a|ab) *}]=trace"
+parse "[{v=bab(a|ab) *}]=trace" ok
+" xAé":
+"b1\"":
+"a":
+"\" b":
+"\n\"":
+"éx ":
+"x\"é ":
+"\"A":
+=== "[{v=|\\wb}]=trace"
+parse "[{v=|\\wb}]=trace" ok
+"\"aéx":
+"b":
+"\"1":
+"\n \"":
+"a1x":
+"1b":
+" \"":
+"": str display
+=== "[{v=+..}]=trace"
+parse "[{v=+..}]=trace" err invalid field filter: error building NFA
+"\n":
+"\naax":
+" a":
+"xbA\"":
+"é\"":
+"Aéxa":
+"aé":
+"\né":
+=== "[{v=+\\B(?m)}]=trace"
+parse "[{v=+\\B(?m)}]=trace" err invalid field filter: error building NFA
+"xA ":
+"\"":
+"béAa":
+"a":
+" A\"A":
+"é":
+"x":
+"1a\nx":
+=== "[{v=(?-u:\\b)b\\w\\A}]=trace"
+parse "[{v=(?-u:\\b)b\\w\\A}]=trace" ok
+"\"a":
+"éAA":
+"é\"":
+"a":
+"":
+"":
+"\"1":
+"é1\n":

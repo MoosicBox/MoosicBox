@@ -1,9 +1,11 @@
 //! Generates switchy_log's fixtures from `tracing` 0.1.44, `tracing-subscriber` 0.3.23 and
 //! `tracing-log` 0.2.0, once: the output BMUX's logs had before switchy_log replaced them.
 //!
-//! Build it as a binary crate named `fixtures` beside `scenarios.rs` and `log_scenarios.rs`
-//! (`tracing-subscriber` with `fmt`, `ansi`, `env-filter`, `registry`, `std`, `tracing-log`,
-//! the features BMUX built it with), run it from this directory, and commit what it writes.
+//! Build it as a binary crate named `fixtures` beside `scenarios.rs`, `log_scenarios.rs` and
+//! `value_scenarios.rs` (`tracing-subscriber` with `fmt`, `ansi`, `env-filter`, `registry`,
+//! `std`, `tracing-log`, the features BMUX built it with, which match field values with
+//! `matchers` 0.2.0 over `regex-automata` 0.4.19), run it from this directory, and commit what
+//! it writes.
 
 use std::fmt::Write as _;
 use std::io;
@@ -22,8 +24,11 @@ use tracing as api;
 mod log_scenarios;
 #[path = "scenarios.rs"]
 mod scenarios;
+#[path = "value_scenarios.rs"]
+mod value_scenarios;
 
-use scenarios::{CONFIGS, Config, DIRECTIVES, Shape, Sink};
+use scenarios::{CONFIGS, DIRECTIVES, PROBE, Shape, Sink};
+use value_scenarios::{PATTERNS, VALUES};
 
 /// Every record's timestamp, so fixtures do not depend on the clock.
 struct Fixed;
@@ -69,13 +74,12 @@ where
     }
 }
 
-fn run(config: &Config, scenario: impl FnOnce()) -> Vec<Buffer> {
-    let buffers: Vec<Buffer> = config.sinks.iter().map(|_| Buffer::default()).collect();
-    let filter = EnvFilter::new(config.directives);
-    match config.shape {
+fn run(directives: &str, shape: Shape, sinks: &[Sink], scenario: impl FnOnce()) -> Vec<Buffer> {
+    let buffers: Vec<Buffer> = sinks.iter().map(|_| Buffer::default()).collect();
+    let filter = EnvFilter::new(directives);
+    match shape {
         Shape::Listed => {
-            let layers: Vec<_> = config
-                .sinks
+            let layers: Vec<_> = sinks
                 .iter()
                 .zip(&buffers)
                 .map(|(sink, buffer)| sink_layer::<Registry>(sink, buffer.clone()))
@@ -84,7 +88,7 @@ fn run(config: &Config, scenario: impl FnOnce()) -> Vec<Buffer> {
             tracing::subscriber::with_default(subscriber, scenario);
         }
         Shape::Layered => {
-            let [first, second] = config.sinks else {
+            let [first, second] = sinks else {
                 panic!("layered configurations have two sinks");
             };
             let subscriber = tracing_subscriber::registry().with(filter);
@@ -101,7 +105,7 @@ fn main() {
 
     let mut fmt = String::new();
     for config in CONFIGS {
-        let buffers = run(config, || {
+        let buffers = run(config.directives, config.shape, config.sinks, || {
             scenarios::events();
             scenarios::spans();
             log_scenarios::log_records();
@@ -124,19 +128,34 @@ fn main() {
         }
         let hint = EnvFilter::new(directives).max_level_hint();
         writeln!(filter, "max level {hint:?}").unwrap();
-        let config = Config {
-            name: "probe",
-            directives,
-            shape: Shape::Listed,
-            sinks: &[Sink {
-                name: "out",
-                ansi: false,
-                target: true,
-                level: None,
-            }],
-        };
-        let buffers = run(&config, scenarios::probe);
+        let buffers = run(directives, Shape::Listed, &[PROBE], scenarios::probe);
         filter.push_str(&buffers[0].text());
     }
     std::fs::write("filter.txt", filter).unwrap();
+
+    let mut values = String::new();
+    let written = PATTERNS.iter().map(|pattern| {
+        (
+            pattern.to_string(),
+            VALUES.iter().map(ToString::to_string).collect(),
+        )
+    });
+    for (pattern, cases) in written.chain(value_scenarios::generated()) {
+        let directives = value_scenarios::directive(&pattern);
+        writeln!(values, "=== {directives:?}").unwrap();
+        for piece in directives.split(',').filter(|piece| !piece.is_empty()) {
+            match piece.parse::<Directive>() {
+                Ok(_) => writeln!(values, "parse {piece:?} ok").unwrap(),
+                Err(error) => writeln!(values, "parse {piece:?} err {error}").unwrap(),
+            }
+        }
+        for value in cases {
+            let buffers = run(&directives, Shape::Listed, &[PROBE], || {
+                value_scenarios::probe(&value);
+            });
+            let forms = value_scenarios::forms(&buffers[0].text());
+            writeln!(values, "{value:?}:{forms}").unwrap();
+        }
+    }
+    std::fs::write("value_match.txt", values).unwrap();
 }

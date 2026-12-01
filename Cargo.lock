@@ -18658,6 +18658,7 @@ name = "switchy_log"
 version = "0.5.0"
 dependencies = [
  "log 0.4.34",
+ "switchy_regex",
  "tracing",
  "tracing-core",
 ]

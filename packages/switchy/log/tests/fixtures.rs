@@ -20,6 +20,8 @@ use switchy_log as api;
 mod log_scenarios;
 #[path = "fixtures/scenarios.rs"]
 mod scenarios;
+#[path = "fixtures/value_scenarios.rs"]
+mod value_scenarios;
 
 /// The scenarios again, written with `tracing`.
 #[path = "fixtures"]
@@ -33,7 +35,8 @@ mod via_tracing {
     pub mod scenarios;
 }
 
-use scenarios::{CONFIGS, Config, DIRECTIVES, Shape, Sink};
+use scenarios::{CONFIGS, DIRECTIVES, PROBE, Shape, Sink};
+use value_scenarios::{PATTERNS, VALUES};
 
 struct Fixed;
 
@@ -71,12 +74,11 @@ fn bridges() {
     });
 }
 
-/// Runs `scenario` with `config`'s filter and sinks; what each sink wrote.
-fn run(config: &Config, scenario: impl FnOnce()) -> Vec<Buffer> {
+/// Runs `scenario` with `directives` and `sinks`; what each sink wrote.
+fn run(directives: &str, shape: Shape, sinks: &[Sink], scenario: impl FnOnce()) -> Vec<Buffer> {
     bridges();
-    let buffers: Vec<Buffer> = config.sinks.iter().map(|_| Buffer::default()).collect();
-    let layers = config
-        .sinks
+    let buffers: Vec<Buffer> = sinks.iter().map(|_| Buffer::default()).collect();
+    let layers = sinks
         .iter()
         .zip(&buffers)
         .map(|(sink, buffer): (&Sink, &Buffer)| {
@@ -93,11 +95,8 @@ fn run(config: &Config, scenario: impl FnOnce()) -> Vec<Buffer> {
         })
         .collect();
     // Both shapes give their sinks spans and records in the order listed.
-    let (Shape::Listed | Shape::Layered) = config.shape;
-    switchy_log::with_default(
-        Registry::new(Filter::new(config.directives), layers),
-        scenario,
-    );
+    let (Shape::Listed | Shape::Layered) = shape;
+    switchy_log::with_default(Registry::new(Filter::new(directives), layers), scenario);
     buffers
 }
 
@@ -134,7 +133,7 @@ fn check_formatting(scenario: impl Fn(), adjust: impl Fn(&str) -> String) {
     let expected = sections(include_str!("fixtures/fmt.txt"));
     let mut index = 0;
     for config in CONFIGS {
-        let buffers = run(config, &scenario);
+        let buffers = run(config.directives, config.shape, config.sinks, &scenario);
         for (sink, buffer) in config.sinks.iter().zip(buffers) {
             let (name, text) = &expected[index];
             assert_eq!(*name, format!("{} / {}", config.name, sink.name));
@@ -184,18 +183,39 @@ fn filtering_matches_the_fixture() {
         }
         let hint = Filter::new(directives).max_level();
         actual.push_str(&format!("max level Some({hint:?})\n"));
-        let config = Config {
-            name: "probe",
-            directives,
-            shape: Shape::Listed,
-            sinks: &[Sink {
-                name: "out",
-                ansi: false,
-                target: true,
-                level: None,
-            }],
-        };
-        actual.push_str(&run(&config, scenarios::probe)[0].text());
+        actual.push_str(&run(directives, Shape::Listed, &[PROBE], scenarios::probe)[0].text());
+        compare(name, &actual, text);
+    }
+}
+
+#[test]
+fn field_values_match_as_the_fixture_does() {
+    let expected = sections(include_str!("fixtures/value_match.txt"));
+    let written = PATTERNS.iter().map(|pattern| {
+        (
+            pattern.to_string(),
+            VALUES.iter().map(ToString::to_string).collect(),
+        )
+    });
+    let cases: Vec<(String, Vec<String>)> = written.chain(value_scenarios::generated()).collect();
+    assert_eq!(expected.len(), cases.len());
+    for ((pattern, values), (name, text)) in cases.iter().zip(&expected) {
+        let directives = value_scenarios::directive(pattern);
+        assert_eq!(*name, format!("{directives:?}"));
+        let mut actual = String::new();
+        for piece in directives.split(',').filter(|piece| !piece.is_empty()) {
+            match switchy_log::filter::Directive::parse(piece) {
+                Ok(_) => actual.push_str(&format!("parse {piece:?} ok\n")),
+                Err(error) => actual.push_str(&format!("parse {piece:?} err {error}\n")),
+            }
+        }
+        for value in values {
+            let buffers = run(&directives, Shape::Listed, &[PROBE], || {
+                value_scenarios::probe(value);
+            });
+            let forms = value_scenarios::forms(&buffers[0].text());
+            actual.push_str(&format!("{value:?}:{forms}\n"));
+        }
         compare(name, &actual, text);
     }
 }

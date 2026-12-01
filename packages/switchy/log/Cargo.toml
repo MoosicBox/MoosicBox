@@ -14,8 +14,9 @@ version     = "0.5.0"
 group = "switchy"
 
 [dependencies]
-log          = { workspace = true, optional = true }
-tracing-core = { workspace = true, optional = true }
+log           = { workspace = true, optional = true }
+switchy_regex = { workspace = true, optional = true }
+tracing-core  = { workspace = true, optional = true }
 
 [dev-dependencies]
 log     = { workspace = true }
@@ -24,11 +25,11 @@ tracing = { workspace = true }
 [features]
 default = []
 
-fail-on-warnings = []
+fail-on-warnings = ["switchy_regex?/fail-on-warnings"]
 
 # Filters (directive strings), the subscriber that fans events out to layers, and the
 # formatted text layer with its timestamps and writers.
-fmt = []
+fmt = ["dep:switchy_regex"]
 # Records of the `log` crate reach switchy_log's subscriber (`log::LogBridge`), and switchy_log's
 # events reach the `log` crate's logger while no subscriber is installed.
 log = ["dep:log"]

@@ -105,6 +105,9 @@ pub const CONFIGS: &[Config] = &[
     },
 ];
 
+/// The one plain sink the filter probes write to.
+pub const PROBE: Sink = sink("out", false, true, None);
+
 /// Directive strings the filter probe runs under (one plain sink each).
 pub const DIRECTIVES: &[&str] = &[
     "",
