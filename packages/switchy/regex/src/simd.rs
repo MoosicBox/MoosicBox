@@ -1,9 +1,12 @@
 //! Candidate scanning for literal needles, sixteen positions at a time with the CPU's vector
 //! instructions: NEON on aarch64, SSE2 on x86-64 (both part of those targets' baselines, so the
-//! choice is made at compile time), and a portable fallback elsewhere.
+//! choice is made at compile time), and a portable fallback elsewhere. Sets of literals are
+//! scanned for by nibble tables ([`Fingerprint`]) with NEON table lookups, or with SSSE3 byte
+//! shuffles where the CPU has them (detected at run time).
 //!
-//! This is the crate's only unsafe code: vector intrinsics. Loads read sixteen bytes from a slice
-//! whose length was just checked to be sixteen; everything else computes on registers.
+//! With `pool.rs`, this is the crate's only unsafe code: vector intrinsics, and calling the SSSE3
+//! scan once SSSE3 was detected. Loads read sixteen bytes from a fixed-size array (a window just
+//! checked to be inside the haystack); everything else computes on registers.
 
 /// Two positions of a needle and the bytes (up to three each, repeats allowed) that must be at
 /// them: a candidate start `p` has `first` at `p + first_at` and `second` at `p + second_at`.

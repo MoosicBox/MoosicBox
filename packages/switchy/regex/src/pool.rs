@@ -1,10 +1,11 @@
 //! A pool of search caches for a program shared between threads, without a lock on the common
-//! path: the first thread to search owns one value, reached with one atomic compare-exchange;
+//! path: the first thread to search owns one value, reached with an atomic load and store;
 //! other threads (and the owner while its value is in use) share a locked stack of spares.
 //!
 //! The owner's value sits in an [`UnsafeCell`] guarded by `owner`: a thread touches it only after
-//! moving `owner` from its own id (or from [`UNOWNED`], becoming the owner) to [`IN_USE`], and
-//! hands it back by storing its id again. This and `simd.rs` are the crate's only unsafe code.
+//! moving `owner` from its own id (a load and a store: no other thread ever moves it from there)
+//! or from [`UNOWNED`] (a compare-exchange, becoming the owner) to [`IN_USE`], and hands it back
+//! by storing its id again. This and `simd.rs` are the crate's only unsafe code.
 
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -31,10 +32,11 @@ pub struct Pool<T> {
     spares: Mutex<Vec<T>>,
 }
 
-// SAFETY: `owned` is reached only by the one thread that moved `owner` to `IN_USE` (a
-// compare-exchange, so at most one at a time, with acquire ordering), and that thread hands it
-// back with a release store; everything else goes through the mutex. Values move between threads
-// (hence `T: Send`) but are never shared.
+// SAFETY: `owned` is reached only by its owner, the one thread that moved `owner` from `UNOWNED`
+// (a compare-exchange, so one thread ever) and later from its own id, which no other thread ever
+// moves it from (ids are never reused), to `IN_USE`; that thread's uses follow one another in
+// program order, so the owner's fast path needs no ordering. Everything else goes through the
+// mutex. Values move between threads (hence `T: Send`) but are never shared.
 unsafe impl<T: Send> Sync for Pool<T> {}
 
 impl<T> Pool<T> {
@@ -50,18 +52,19 @@ impl<T> Pool<T> {
     #[inline]
     pub fn with<R>(&self, create: impl FnOnce() -> T, f: impl FnOnce(&mut T) -> R) -> R {
         let caller = thread_id();
-        let claimed =
-            match self
+        // Relaxed: only this thread ever reads or writes the owned value (see `Sync` above).
+        let claimed = match self.owner.load(Ordering::Relaxed) {
+            // Only this thread moves `owner` away from its own id, so a plain store claims it.
+            owner if owner == caller => {
+                self.owner.store(IN_USE, Ordering::Relaxed);
+                true
+            }
+            UNOWNED => self
                 .owner
-                .compare_exchange(caller, IN_USE, Ordering::Acquire, Ordering::Relaxed)
-            {
-                Ok(_) => true,
-                Err(UNOWNED) => self
-                    .owner
-                    .compare_exchange(UNOWNED, IN_USE, Ordering::Acquire, Ordering::Relaxed)
-                    .is_ok(),
-                Err(_) => false,
-            };
+                .compare_exchange(UNOWNED, IN_USE, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok(),
+            _ => false,
+        };
         if !claimed {
             return self.with_spare(create, f);
         }
@@ -122,7 +125,7 @@ struct Release<'a> {
 
 impl Drop for Release<'_> {
     fn drop(&mut self) {
-        self.owner.store(self.caller, Ordering::Release);
+        self.owner.store(self.caller, Ordering::Relaxed);
     }
 }
 

@@ -100,6 +100,8 @@ const CAPACITY: usize = 2 * (1 << 20);
 /// for it to stay.
 const PREFILTER_TRIAL: usize = 8;
 const PREFILTER_MIN_SKIP: usize = 32;
+/// The most NFA states for which DFA rows are indexed by byte rather than by byte class.
+const BY_BYTE_STATES: usize = 64;
 /// How many times a search may clear the cache before it gives up when it makes little progress.
 const MAX_CLEARS: usize = 3;
 /// Bytes per state below which a search that keeps clearing the cache gives up.
@@ -147,6 +149,10 @@ pub struct Cache {
     /// `transitions[state * stride + class]`; the last column is the end of input.
     transitions: Vec<u32>,
     stride: usize,
+    /// The column of each byte: the NFA's byte classes, or for a small NFA the byte itself
+    /// (wider rows, but the search loop skips the class lookup).
+    classes: [u8; 256],
+    by_byte: bool,
     /// Start states by the side before the start, unanchored then anchored.
     starts: [u32; 2 * Side::COUNT],
     memory: usize,
@@ -160,13 +166,24 @@ pub struct Cache {
 
 impl Cache {
     pub fn new(nfa: &Nfa, kind: Kind, tag_start: bool) -> Self {
+        let by_byte = nfa.states.len() <= BY_BYTE_STATES;
+        let (classes, columns) = if by_byte {
+            (
+                std::array::from_fn(|b| u8::try_from(b).unwrap_or(u8::MAX)),
+                256,
+            )
+        } else {
+            (nfa.byte_classes.map, nfa.byte_classes.len)
+        };
         Self {
+            classes,
+            by_byte,
             kind,
             tag_start,
             keys: Vec::new(),
             map: HashMap::default(),
             transitions: Vec::new(),
-            stride: nfa.byte_classes.len + 1,
+            stride: columns + 1,
             starts: [UNKNOWN; 2 * Side::COUNT],
             memory: 0,
             clears: 0,
@@ -306,8 +323,7 @@ fn compute(nfa: &Nfa, cache: &mut Cache, id: u32, input: Option<u8>) -> u32 {
                     State::Look { look, next } => {
                         if needs_characters(*look, before, after) {
                             cache.stack.clear();
-                            let index =
-                                cache.index(current) * cache.stride + column(nfa, cache, input);
+                            let index = cache.index(current) * cache.stride + column(cache, input);
                             cache.transitions[index] = QUIT;
                             return QUIT;
                         }
@@ -358,7 +374,7 @@ fn compute(nfa: &Nfa, cache: &mut Cache, id: u32, input: Option<u8>) -> u32 {
         seeds: seeds.into_boxed_slice(),
     };
     let next_id = cache.intern(next);
-    let column = input.map_or(cache.stride - 1, |b| nfa.byte_classes.get(b));
+    let column = column(cache, input);
     let index = cache.index(current) * cache.stride + column;
     cache.transitions[index] = next_id;
     next_id
@@ -393,8 +409,10 @@ fn slow_step(
     if next == QUIT { Err(GaveUp) } else { Ok(next) }
 }
 
-fn column(nfa: &Nfa, cache: &Cache, input: Option<u8>) -> usize {
-    input.map_or(cache.stride - 1, |b| nfa.byte_classes.get(b))
+fn column(cache: &Cache, input: Option<u8>) -> usize {
+    input.map_or(cache.stride - 1, |b| {
+        usize::from(cache.classes[usize::from(b)])
+    })
 }
 
 /// Where [`fast_forward`] stopped: bytes it consumed and the state it is in.
@@ -405,8 +423,11 @@ struct Stopped {
 
 /// Follows transitions over `bytes` from `id`, four lookups per round; stops at the end, or
 /// before the byte whose transition has a tag in `stop_on` (returned with it). `UNTAGGED`: the
-/// fast path stops on every tag, so the ids it carries on with have none to strip.
-fn fast_forward<const UNTAGGED: bool>(
+/// fast path stops on every tag, so the ids it carries on with have none to strip. `BY_BYTE`:
+/// rows are indexed by the byte itself.
+#[allow(clippy::inline_always)] // The search loop: a call per tagged byte costs more than the copies.
+#[inline(always)]
+fn fast_forward<const UNTAGGED: bool, const BY_BYTE: bool>(
     table: &[u32],
     classes: &[u8; 256],
     id: u32,
@@ -416,7 +437,12 @@ fn fast_forward<const UNTAGGED: bool>(
     debug_assert!(!UNTAGGED || stop_on == TAGS);
     let step = |id: u32, byte: u8| {
         let row = if UNTAGGED { id } else { id & !TAGS };
-        table[row as usize + usize::from(classes[usize::from(byte)])]
+        let column = if BY_BYTE {
+            usize::from(byte)
+        } else {
+            usize::from(classes[usize::from(byte)])
+        };
+        table[row as usize + column]
     };
     // Only the first id can carry a tag on the untagged path.
     let mut id = id & !TAGS;
@@ -463,6 +489,7 @@ fn fast_forward<const UNTAGGED: bool>(
 /// end of the first match seen (enough to know there is one). With `prefixes`, every match
 /// starts with one of them, and the search skips to them while nothing is in progress.
 #[allow(clippy::too_many_arguments)] // One search's inputs; a struct would only rename them.
+#[inline]
 pub fn find_end(
     nfa: &Nfa,
     cache: &mut Cache,
@@ -473,6 +500,29 @@ pub fn find_end(
     earliest: bool,
     prefixes: Option<&Prefilter>,
 ) -> Result<Option<usize>, GaveUp> {
+    // A search without a prefilter (anchored, or nothing to skip to) is compiled apart, without
+    // the prefilter's bookkeeping.
+    if prefixes.is_some() {
+        find_end_with::<true>(
+            nfa, cache, haystack, start, end, anchored, earliest, prefixes,
+        )
+    } else {
+        find_end_with::<false>(nfa, cache, haystack, start, end, anchored, earliest, None)
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // As `find_end`.
+fn find_end_with<const PREFILTER: bool>(
+    nfa: &Nfa,
+    cache: &mut Cache,
+    haystack: &[u8],
+    start: usize,
+    end: usize,
+    anchored: bool,
+    earliest: bool,
+    prefixes: Option<&Prefilter>,
+) -> Result<Option<usize>, GaveUp> {
+    let prefixes = if PREFILTER { prefixes } else { None };
     cache.clears = 0;
     let mut progress = start;
     let before = |at: usize| at.checked_sub(1).map(|i| haystack[i]);
@@ -509,15 +559,12 @@ pub fn find_end(
             }
         }
         // The fast path: one lookup per byte until a state with a tag.
-        let (table, classes, bytes) = (
-            &cache.transitions,
-            &nfa.byte_classes.map,
-            &haystack[at..end],
-        );
-        let (stopped, next) = if stop == TAGS {
-            fast_forward::<true>(table, classes, id, bytes, stop)
-        } else {
-            fast_forward::<false>(table, classes, id, bytes, stop)
+        let (table, classes, bytes) = (&cache.transitions, &cache.classes, &haystack[at..end]);
+        let (stopped, next) = match (stop == TAGS, cache.by_byte) {
+            (true, true) => fast_forward::<true, true>(table, classes, id, bytes, stop),
+            (true, false) => fast_forward::<true, false>(table, classes, id, bytes, stop),
+            (false, true) => fast_forward::<false, true>(table, classes, id, bytes, stop),
+            (false, false) => fast_forward::<false, false>(table, classes, id, bytes, stop),
         };
         at += stopped.consumed;
         id = stopped.id;
@@ -538,7 +585,7 @@ pub fn find_end(
         at += 1;
     }
     let input = haystack.get(end).copied();
-    let next = cache.transitions[(id & !TAGS) as usize + column(nfa, cache, input)];
+    let next = cache.transitions[(id & !TAGS) as usize + column(cache, input)];
     let id = slow_step(nfa, cache, id, next, input, &mut progress, end)?;
     if id & MATCH != 0 {
         last = Some(end);
@@ -561,7 +608,7 @@ pub fn find_start(
     let mut last = None;
     let mut at = end;
     while at > start {
-        let (table, classes) = (&cache.transitions, &nfa.byte_classes.map);
+        let (table, classes) = (&cache.transitions, &cache.classes);
         let next =
             table[(id & !TAGS) as usize + usize::from(classes[usize::from(haystack[at - 1])])];
         id = if next & TAGS == 0 {
@@ -588,7 +635,7 @@ pub fn find_start(
         }
     }
     let input = start.checked_sub(1).map(|i| haystack[i]);
-    let next = cache.transitions[(id & !TAGS) as usize + column(nfa, cache, input)];
+    let next = cache.transitions[(id & !TAGS) as usize + column(cache, input)];
     let id = slow_step(nfa, cache, id, next, input, &mut progress, start)?;
     if id & MATCH != 0 {
         last = Some(start);

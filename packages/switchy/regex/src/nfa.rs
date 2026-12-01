@@ -121,10 +121,6 @@ impl ByteClasses {
             len: usize::from(class) + 1,
         }
     }
-
-    pub const fn get(&self, byte: u8) -> usize {
-        self.map[byte as usize] as usize
-    }
 }
 
 /// Why compiling stopped.
