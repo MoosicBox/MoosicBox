@@ -374,6 +374,22 @@ impl RangeEncoder {
     /// # Errors
     /// * `BufferTooSmall` if front/back writes or final shared bits collide.
     pub fn finish(mut self) -> Result<Vec<u8>> {
+        self.flush();
+        self.status()?;
+        Ok(self.buffer)
+    }
+
+    /// [`Self::finish`] that returns the buffer even when the budget
+    /// overflowed: then it holds what `ec_enc_done` leaves in libopus's
+    /// buffer (every byte written before the overflow).
+    #[must_use]
+    pub fn finish_unchecked(mut self) -> Vec<u8> {
+        self.flush();
+        self.buffer
+    }
+
+    /// `ec_enc_done`.
+    fn flush(&mut self) {
         let mut bits = self.rng.leading_zeros();
         let mut mask = (TOP - 1) >> bits;
         let mut end = self.val.wrapping_add(mask) & !mask;
@@ -416,7 +432,5 @@ impl RangeEncoder {
                 }
             }
         }
-        self.status()?;
-        Ok(self.buffer)
     }
 }

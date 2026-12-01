@@ -1407,10 +1407,10 @@ impl OpusEncoder {
         // A busted SILK frame overflows the range coder; it is replaced by
         // a PLC frame below.
         let busted = tell > (max_data_bytes - 1) * 8;
-        let payload = match enc.finish() {
-            Ok(payload) => payload,
-            Err(_) if busted => Vec::new(),
-            Err(_) => return Err(OpusError::Internal),
+        let payload = if busted {
+            enc.finish_unchecked()
+        } else {
+            enc.finish().map_err(|_| OpusError::Internal)?
         };
         self.range_final = range ^ redundant_rng;
         self.prev_mode = if to_celt { MODE_CELT_ONLY } else { self.mode };
@@ -1427,11 +1427,15 @@ impl OpusEncoder {
             if max_data_bytes < 2 {
                 return Err(OpusError::BufferTooSmall);
             }
+            // libopus keeps counting the redundancy bytes, which then come
+            // from its range coder's (full) buffer after the zero byte.
             data.push(0);
             self.range_final = 0;
-            ret = 1;
             redundant = None;
-            redundancy_bytes = 0;
+            let r = redundancy_bytes as usize;
+            let tail = payload.get(1..(1 + r).min(payload.len())).unwrap_or(&[]);
+            data.extend_from_slice(tail);
+            data.resize(2 + r, 0);
         } else {
             let main = &payload[..(nb_compr_bytes.min(payload.len() as i32)) as usize];
             let mut main = main.to_vec();
