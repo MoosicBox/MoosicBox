@@ -18648,6 +18648,16 @@ name = "switchy_http_wire"
 version = "0.5.0"
 
 [[package]]
+name = "switchy_log"
+version = "0.5.0"
+dependencies = [
+ "log 0.4.34",
+ "switchy_time",
+ "tracing",
+ "tracing-core",
+]
+
+[[package]]
 name = "switchy_mdns"
 version = "0.5.0"
 dependencies = [

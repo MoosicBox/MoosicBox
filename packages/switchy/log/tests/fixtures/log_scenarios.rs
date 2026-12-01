@@ -1,6 +1,6 @@
 //! Records from the `log` crate, as third-party crates write them.
 
-use crate::api;
+use super::api;
 
 pub fn log_records() {
     log::info!("log info {}", 1);

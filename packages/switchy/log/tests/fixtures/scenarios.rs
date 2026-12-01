@@ -4,7 +4,7 @@
 //! by `tracing-subscriber` 0.3.23) and by `tests/fixtures.rs` (where `api` is `switchy_log`):
 //! both build as a crate named `fixtures`, so default targets (`fixtures::scenarios`) agree.
 
-use crate::api;
+use super::api;
 use std::fmt;
 
 /// A sink: where one configuration's records go, and how they are written.
@@ -194,7 +194,9 @@ pub fn events() {
     api::warn!("formatted {} and {:?}", 1, "two");
     let captured = "inline";
     api::info!("captured {captured} {{braces}}");
-    api::error!("control \x1b[31m red \x07 bell \x08 bs \x0c ff \u{85} c1 \x7f del \n newline \t tab");
+    api::error!(
+        "control \x1b[31m red \x07 bell \x08 bs \x0c ff \u{85} c1 \x7f del \n newline \t tab"
+    );
     api::debug!(
         signed = 42_i64,
         unsigned = 7_u64,
@@ -244,12 +246,18 @@ pub fn events() {
             })),
         })),
     };
-    api::warn!(error = &failure as &(dyn std::error::Error + 'static), "error value");
+    api::warn!(
+        error = &failure as &(dyn std::error::Error + 'static),
+        "error value"
+    );
     let leaf = Failure {
         message: "leaf",
         source: None,
     };
-    api::warn!(error = &leaf as &(dyn std::error::Error + 'static), "error without sources");
+    api::warn!(
+        error = &leaf as &(dyn std::error::Error + 'static),
+        "error without sources"
+    );
     api::warn!(error = %failure, "error displayed");
     api::warn!(error = ?leaf, "error debugged");
     api::info!(target: "custom.target", "custom target");
@@ -263,7 +271,11 @@ pub fn events() {
     api::info!("info level");
     api::warn!("warn level");
     api::error!("error level");
-    api::info!(log.target = "looks like log", kept = 1, "log-prefixed field");
+    api::info!(
+        log.target = "looks like log",
+        kept = 1,
+        "log-prefixed field"
+    );
 }
 
 /// Spans: nesting, records, scopes the sinks filter, and futures.
@@ -352,12 +364,14 @@ pub fn probe() {
     api::trace!(target: "probe", other = 1, "probe trace with other");
     api::info!("default target info");
     api::debug!("default target debug");
-    let holder = api::info_span!(target: "probe", "holder", selector = 7, name = "wanted", flag = true);
+    let holder =
+        api::info_span!(target: "probe", "holder", selector = 7, name = "wanted", flag = true);
     holder.in_scope(|| {
         levels!("inside");
         api::debug!(target: "probe", "probe debug inside holder");
     });
-    let other = api::info_span!(target: "probe", "holder", selector = 8, name = "other", flag = false);
+    let other =
+        api::info_span!(target: "probe", "holder", selector = 8, name = "other", flag = false);
     other.in_scope(|| api::debug!(target: "inside", "inside debug in other holder"));
     let late = api::info_span!(target: "probe", "holder", selector = api::field::Empty);
     late.record("selector", 7);

@@ -1,0 +1,42 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools::debugging"]
+description = "Switchy logging: leveled, structured events and spans, filters and formatted sinks"
+edition     = { workspace = true }
+keywords    = ["log", "logging", "spans", "structured"]
+license     = { workspace = true }
+name        = "switchy_log"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.5.0"
+
+[package.metadata.workspaces]
+group = "switchy"
+
+[dependencies]
+switchy_time = { workspace = true, optional = true }
+
+log          = { workspace = true, optional = true }
+tracing-core = { workspace = true, optional = true }
+
+[dev-dependencies]
+log     = { workspace = true }
+tracing = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = ["switchy_time?/fail-on-warnings"]
+
+# Filters (directive strings), the subscriber that fans events out to layers, and the
+# formatted text layer with its timestamps and writers.
+fmt = ["dep:switchy_time"]
+# Records of the `log` crate reach switchy_log's subscriber (`log::LogBridge`), and switchy_log's
+# events reach the `log` crate's logger while no subscriber is installed.
+log = ["dep:log"]
+# Events and spans of the `tracing` crate reach switchy_log's subscriber.
+tracing = ["dep:tracing-core"]
+
+[[test]]
+name              = "fixtures"
+required-features = ["fmt", "log", "tracing"]

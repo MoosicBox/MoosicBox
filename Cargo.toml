@@ -139,6 +139,7 @@ default-members = [
     "packages/switchy/database/examples/turso_transactions",
     "packages/switchy/database_connection",
     "packages/switchy/digest",
+    "packages/switchy/log",
     "packages/switchy/env",
     "packages/switchy/fs",
     "packages/switchy/fs/examples/temp_dir",
@@ -337,6 +338,7 @@ members = [
     "packages/switchy/database/examples/turso_transactions",
     "packages/switchy/database_connection",
     "packages/switchy/digest",
+    "packages/switchy/log",
     "packages/switchy/env",
     "packages/switchy/fs",
     "packages/switchy/fs/examples/temp_dir",
@@ -547,6 +549,7 @@ switchy_simulation          = { version = "0.5.0", default-features = false, pat
 switchy_tcp                 = { version = "0.5.0", default-features = false, path = "packages/switchy/tcp" }
 switchy_telemetry           = { version = "0.5.0", default-features = false, path = "packages/switchy/telemetry" }
 switchy_thread              = { version = "0.5.0", default-features = false, path = "packages/switchy/thread" }
+switchy_log                 = { version = "0.5.0", default-features = false, path = "packages/switchy/log" }
 switchy_time                = { version = "0.5.0", default-features = false, path = "packages/switchy/time" }
 switchy_upnp                = { version = "0.5.0", default-features = false, path = "packages/switchy/upnp" }
 switchy_uuid                = { version = "0.5.0", default-features = false, path = "packages/switchy/uuid" }
@@ -861,6 +864,7 @@ tokio-util = "0.7.20"
 toml = "1.1.8"
 toml_edit = { version = "0.25.17", default-features = false }
 tracing = "0.1.44"
+tracing-core = "0.1.36"
 tracing-appender = "0.2.5"
 tracing-log = "0.2.0"
 tracing-opentelemetry = { version = "0.34.0" }
