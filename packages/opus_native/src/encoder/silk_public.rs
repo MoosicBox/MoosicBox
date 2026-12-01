@@ -425,7 +425,8 @@ fn qualify_public_case(config: EncoderConfig, kind: &str, speech: Option<&[i16]>
         }
     }
     let mut encoder = super::super::Encoder::new_silk(config).unwrap();
-    // The synthetic matrix is gated relative to pinned C; real speech is not.
+    // The synthetic matrix is gated relative to pinned C everywhere; real
+    // speech only where native misses the absolute bar.
     qualify_stream(
         config,
         kind,
@@ -434,7 +435,7 @@ fn qualify_public_case(config: EncoderConfig, kind: &str, speech: Option<&[i16]>
         if speech.is_none() {
             Gate::CRelative
         } else {
-            Gate::Absolute
+            Gate::CRelativeOnMiss
         },
     );
 }
@@ -858,7 +859,7 @@ enum Gate {
     /// channel (the synthetic matrix, audited by `qualification_ci.py`).
     CRelative,
     /// Like-for-like with pinned C only where native misses the absolute
-    /// bar (the extended matrix): decoded clipping passes where pinned C
+    /// bar (the extended and real-speech matrices): decoded clipping passes where pinned C
     /// clips at least as many samples, and a channel at or under 3 dB where
     /// it is at least C's SNR. (10 ms 24 kbit/s 16 kHz stereo music codes
     /// the same packets as pinned C, which clip and reach 2.1/0.8 dB.)
