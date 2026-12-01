@@ -415,11 +415,13 @@ fn standalone_public_silence_one_lsb() {
 #[test]
 #[ignore = "requires captured adaptive_low f32 files"]
 fn captured_cold_prefix_quality() {
-    for (path, frame_size, bitrate, capacity) in [
-        ("/tmp/opus-cold-entry-1-960-16.f32", 320, 48_000, 159),
-        ("/tmp/opus-cold-entry-3-480-4.f32", 160, 25_600, 39),
+    for (name, frame_size, bitrate, capacity) in [
+        ("opus-cold-entry-1-960-16.f32", 320, 48_000, 159),
+        ("opus-cold-entry-3-480-4.f32", 160, 25_600, 39),
     ] {
-        let bytes = std::fs::read(path).unwrap();
+        // Written by `dump_cold_entry` to the platform temporary directory.
+        let path = std::env::temp_dir().join(name);
+        let bytes = std::fs::read(&path).unwrap();
         assert_eq!(bytes.len(), frame_size * 2 * 4);
         let input: Vec<f32> = bytes
             .as_chunks::<4>()
@@ -468,7 +470,8 @@ fn captured_cold_prefix_quality() {
             }
         }
         eprintln!(
-            "cold prefix path={path} bits={bits} gains={:?} indices={:?} snr={}",
+            "cold prefix path={} bits={bits} gains={:?} indices={:?} snr={}",
+            path.display(),
             encoder.gain,
             encoder.previous_index,
             10.0 * (signal / error).log10()

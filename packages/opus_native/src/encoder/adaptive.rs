@@ -2253,7 +2253,11 @@ mod tests {
         use std::fmt::Write as _;
 
         let frame_size = encoder.config.frame_size;
-        let path = format!("/tmp/opus-cold-entry-{shape}-{frame_size}-{frame}.f32");
+        // The platform temporary directory: `/tmp` does not exist on Windows.
+        let path = std::env::temp_dir()
+            .join(format!("opus-cold-entry-{shape}-{frame_size}-{frame}.f32"))
+            .to_string_lossy()
+            .into_owned();
         let bytes: Vec<_> = encoder
             .adaptive_low
             .iter()
@@ -2441,7 +2445,10 @@ mod tests {
                 );
             }
             if shape == 3 && frame_size == 480 && boundary == 4 {
-                let base = "/tmp/opus-entry-reconstruction-3-480-4";
+                let base = std::env::temp_dir()
+                    .join("opus-entry-reconstruction-3-480-4")
+                    .to_string_lossy()
+                    .into_owned();
                 let target_start = (boundary * frame_size - lookahead) * 2;
                 for (name, pcm) in [
                     (
