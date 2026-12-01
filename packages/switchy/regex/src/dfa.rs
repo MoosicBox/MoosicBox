@@ -385,6 +385,61 @@ fn column(nfa: &Nfa, cache: &Cache, input: Option<u8>) -> usize {
     input.map_or(cache.stride - 1, |b| nfa.byte_classes.get(b))
 }
 
+/// Where [`fast_forward`] stopped: bytes it consumed and the state it is in.
+struct Stopped {
+    consumed: usize,
+    id: u32,
+}
+
+/// Follows untagged transitions over `bytes` from `id`, four lookups per round; stops at the
+/// end, or before the byte whose transition is tagged (returned with it).
+fn fast_forward(
+    table: &[u32],
+    classes: &[u8; 256],
+    mut id: u32,
+    bytes: &[u8],
+) -> (Stopped, Option<u32>) {
+    let step =
+        |id: u32, byte: u8| table[(id & !TAGS) as usize + usize::from(classes[usize::from(byte)])];
+    let (quads, rest) = bytes.as_chunks::<4>();
+    for (i, quad) in quads.iter().enumerate() {
+        for (j, &byte) in quad.iter().enumerate() {
+            let next = step(id, byte);
+            if next & TAGS != 0 {
+                return (
+                    Stopped {
+                        consumed: i * 4 + j,
+                        id,
+                    },
+                    Some(next),
+                );
+            }
+            id = next;
+        }
+    }
+    let done = quads.len() * 4;
+    for (j, &byte) in rest.iter().enumerate() {
+        let next = step(id, byte);
+        if next & TAGS != 0 {
+            return (
+                Stopped {
+                    consumed: done + j,
+                    id,
+                },
+                Some(next),
+            );
+        }
+        id = next;
+    }
+    (
+        Stopped {
+            consumed: bytes.len(),
+            id,
+        },
+        None,
+    )
+}
+
 /// Searches forward from `start`; the end of the leftmost-first match, or with `earliest`, the
 /// end of the first match seen (enough to know there is one). With `prefixes`, every match
 /// starts with one of them, and the search skips to them while nothing is in progress.
@@ -420,19 +475,14 @@ pub fn find_end(
             }
         }
         // The fast path: one lookup per byte until a state with a tag.
-        let (table, classes) = (&cache.transitions, &nfa.byte_classes.map);
-        let next = loop {
-            if at >= end {
-                break None;
-            }
-            let next =
-                table[(id & !TAGS) as usize + usize::from(classes[usize::from(haystack[at])])];
-            if next & TAGS != 0 {
-                break Some(next);
-            }
-            id = next;
-            at += 1;
-        };
+        let (stopped, next) = fast_forward(
+            &cache.transitions,
+            &nfa.byte_classes.map,
+            id,
+            &haystack[at..end],
+        );
+        at += stopped.consumed;
+        id = stopped.id;
         let Some(next) = next else {
             break;
         };

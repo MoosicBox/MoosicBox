@@ -3,6 +3,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 
+use crate::backtrack;
 use crate::dfa::{self, Kind};
 use crate::error::Error;
 use crate::hir::{self, Flags, Hir, Look};
@@ -98,6 +99,7 @@ struct Caches {
     forward: dfa::Cache,
     reverse: dfa::Cache,
     pike: pikevm::Cache,
+    backtrack: backtrack::Cache,
 }
 
 impl Caches {
@@ -106,6 +108,7 @@ impl Caches {
             forward: dfa::Cache::new(forward, Kind::Forward, shape.prefixes.is_some()),
             reverse: dfa::Cache::new(reverse, Kind::Reverse, false),
             pike: pikevm::Cache::default(),
+            backtrack: backtrack::Cache::default(),
         }
     }
 }
@@ -188,6 +191,9 @@ impl Program {
         if self.skips_splits() {
             return self.find(haystack, start).is_some();
         }
+        let Some(start) = self.first_candidate(haystack, start) else {
+            return false;
+        };
         self.with_caches(|caches| {
             let len = haystack.len();
             let found = if self.shape.anchored_end && !self.shape.anchored_start {
@@ -221,6 +227,16 @@ impl Program {
         })
     }
 
+    /// Where a match can first start at or after `start`: the first prefix occurrence when
+    /// every match starts with a prefix (found before taking any cache, so text without one
+    /// costs only the scan), else `start`.
+    fn first_candidate(&self, haystack: &[u8], start: usize) -> Option<usize> {
+        match self.prefixes() {
+            Some(needles) if !self.shape.anchored_end => needles.find(haystack, start),
+            _ => Some(start),
+        }
+    }
+
     /// The prefixes an unanchored forward search can skip to.
     fn prefixes(&self) -> Option<&Needles> {
         self.shape
@@ -241,7 +257,8 @@ impl Program {
             if self.ruled_out(haystack, start) {
                 return None;
             }
-            let found = self.with_caches(|caches| self.find_once(caches, haystack, start))?;
+            let candidate = self.first_candidate(haystack, start)?;
+            let found = self.with_caches(|caches| self.find_once(caches, haystack, candidate))?;
             if found.0 == found.1 && self.skips_splits() && !is_char_boundary(haystack, found.1) {
                 start = found.1 + 1;
                 if start > haystack.len() {
@@ -313,17 +330,29 @@ impl Program {
     pub fn captures(&self, haystack: &[u8], start: usize) -> Option<Vec<usize>> {
         let (found_start, found_end) = self.find(haystack, start)?;
         let mut slots = vec![NONE; self.forward.slots];
-        // The match is known; the NFA simulation only has to place the groups inside it.
+        // The match is known; the groups only have to be placed inside it: by backtracking
+        // when the span is short enough, else by the NFA simulation (the same answer).
         let matched = self.with_caches(|caches| {
-            pikevm::search(
-                &self.forward,
-                &mut caches.pike,
-                haystack,
-                found_start,
-                found_end,
-                true,
-                &mut slots,
-            )
+            if backtrack::fits(&self.forward, found_start, found_end) {
+                backtrack::search_anchored(
+                    &self.forward,
+                    &mut caches.backtrack,
+                    haystack,
+                    found_start,
+                    found_end,
+                    &mut slots,
+                )
+            } else {
+                pikevm::search(
+                    &self.forward,
+                    &mut caches.pike,
+                    haystack,
+                    found_start,
+                    found_end,
+                    true,
+                    &mut slots,
+                )
+            }
         });
         debug_assert!(
             matched,

@@ -19,36 +19,15 @@ fn main() {
         ["probe", pattern, haystacks @ ..] => probe(pattern, haystacks),
         ["bench", rules] => bench::run(Path::new(rules)),
         ["bench-patterns", rules] => bench::per_pattern(Path::new(rules)),
-        ["time", pattern, haystack] => {
-            let o = switchy_regex::RegexBuilder::new(pattern)
-                .unicode(false)
-                .build()
-                .unwrap();
-            let t = regex::RegexBuilder::new(pattern)
-                .unicode(false)
-                .build()
-                .unwrap();
-            for _ in 0..3 {
-                let start = std::time::Instant::now();
-                for _ in 0..1_000_000 {
-                    std::hint::black_box(o.is_match(std::hint::black_box(haystack)));
-                }
-                let ours = start.elapsed();
-                let start = std::time::Instant::now();
-                for _ in 0..1_000_000 {
-                    std::hint::black_box(t.is_match(std::hint::black_box(haystack)));
-                }
-                println!(
-                    "ours {:?}/call regex {:?}/call",
-                    ours / 1_000_000,
-                    start.elapsed() / 1_000_000
-                );
-            }
-        }
+        ["limits"] => limits(),
         _ => {
             eprintln!(
                 "usage: regex-reference tables <regex-syntax src/unicode_tables> <out dir>\n       \
-                 regex-reference fixtures <regex testdata> <out file>"
+                 regex-reference fixtures <regex testdata> <out file>\n       \
+                 regex-reference bench <bmux>/plugins/agents-plugin/rules\n       \
+                 regex-reference bench-patterns <bmux>/plugins/agents-plugin/rules\n       \
+                 regex-reference limits\n       \
+                 regex-reference probe <pattern> <haystack>..."
             );
             std::process::exit(2);
         }
@@ -98,6 +77,52 @@ fn probe(pattern: &str, haystacks: &[&str]) {
                 theirs.as_ref().err().map(ToString::to_string)
             );
             println!("ours:  {:?}", ours.as_ref().err().map(ToString::to_string));
+        }
+    }
+}
+
+/// The largest repetition count of each pattern that compiles under each size limit, for regex
+/// and for switchy_regex (where each crosses its limit is its own accounting).
+fn limits() {
+    for limit in [1 << 20, 10 << 20] {
+        for unit in [
+            r"\w",
+            r"\pL",
+            r"[a-z]",
+            r".",
+            r"(?i)\w",
+            r"\d",
+            r"(?-u:\w)",
+            r"(a|b|c)",
+        ] {
+            let largest = |compiles: &dyn Fn(&str) -> bool| {
+                let (mut lo, mut hi) = (0_u32, 200_000_u32);
+                while lo < hi {
+                    let mid = (lo + hi).div_ceil(2);
+                    if compiles(&format!("{unit}{{{mid}}}")) {
+                        lo = mid;
+                    } else {
+                        hi = mid - 1;
+                    }
+                }
+                lo
+            };
+            let theirs = largest(&|p| {
+                regex::RegexBuilder::new(p)
+                    .size_limit(limit)
+                    .build()
+                    .is_ok()
+            });
+            let ours = largest(&|p| {
+                switchy_regex::RegexBuilder::new(p)
+                    .size_limit(limit)
+                    .build()
+                    .is_ok()
+            });
+            println!(
+                "limit {:>8} {unit:<10} regex {theirs:>7} ours {ours:>7}",
+                limit
+            );
         }
     }
 }

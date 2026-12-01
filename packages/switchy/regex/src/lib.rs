@@ -33,6 +33,7 @@
 #![allow(clippy::multiple_crate_versions)]
 
 mod ast;
+mod backtrack;
 mod class;
 mod dfa;
 mod error;

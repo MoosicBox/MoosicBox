@@ -8,6 +8,8 @@
 //! A reverse NFA (no captures, concatenations and byte sequences reversed) finds where a match
 //! starts once a forward search has found where it ends.
 
+use std::collections::HashMap;
+
 use crate::class::{ByteClass, UnicodeClass};
 use crate::hir::{Class, Hir, Look};
 use crate::look::LookSet;
@@ -15,7 +17,7 @@ use crate::look::LookSet;
 pub type StateId = u32;
 
 /// One byte range and where it leads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Transition {
     pub start: u8,
     pub end: u8,
@@ -540,14 +542,20 @@ impl Compiler {
                 seq.reverse();
             }
         }
-        // A trie of the sequences: shared prefixes compile once.
+        // A trie of the sequences with equal subtries merged: shared prefixes and shared
+        // suffixes (continuation bytes, mostly) compile once.
         let end = self.empty()?;
-        let root = self.trie(&sequences, end)?;
+        let root = self.trie(&sequences, end, &mut HashMap::new())?;
         Ok(Fragment { start: root, end })
     }
 
     /// States matching any of `sequences` (all non-empty), each ending at `end`.
-    fn trie(&mut self, sequences: &[Sequence], end: StateId) -> Result<StateId, TooBig> {
+    fn trie(
+        &mut self,
+        sequences: &[Sequence],
+        end: StateId,
+        built: &mut HashMap<Vec<Transition>, StateId>,
+    ) -> Result<StateId, TooBig> {
         // Group the sequences by their first range, keeping first-seen order.
         let mut groups: Vec<((u8, u8), Vec<Sequence>)> = Vec::new();
         for seq in sequences {
@@ -563,10 +571,10 @@ impl Compiler {
             let next = if nonempty.is_empty() {
                 end
             } else if nonempty.len() == tails.len() {
-                self.trie(&nonempty, end)?
+                self.trie(&nonempty, end, built)?
             } else {
                 // One sequence ends where another goes on.
-                let rest = self.trie(&nonempty, end)?;
+                let rest = self.trie(&nonempty, end, built)?;
                 self.add(Building::Union(vec![end, rest]))?
             };
             transitions.push(Transition {
@@ -577,7 +585,12 @@ impl Compiler {
         }
         transitions.sort_by_key(|t| t.start);
         if transitions.windows(2).all(|w| w[0].end < w[1].start) {
-            return self.add(Building::Bytes(transitions));
+            if let Some(&id) = built.get(&transitions) {
+                return Ok(id);
+            }
+            let id = self.add(Building::Bytes(transitions.clone()))?;
+            built.insert(transitions, id);
+            return Ok(id);
         }
         // Overlapping ranges cannot share one state: branch to one state per range.
         let mut alternatives = Vec::with_capacity(transitions.len());

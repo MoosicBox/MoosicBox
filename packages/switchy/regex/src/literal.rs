@@ -133,19 +133,9 @@ impl Needle {
             return None;
         };
         let second = self.scan_of(pair);
-        let scan = |from| {
-            pair_find::<64>(&first, &second, self.rare, pair, haystack, from, last_start)
-                .or_else(|at| {
-                    pair_find::<16>(&first, &second, self.rare, pair, haystack, at, last_start)
-                })
-                .or_else(|at| {
-                    pair_find::<1>(&first, &second, self.rare, pair, haystack, at, last_start)
-                })
-                .unwrap_or(None)
-        };
         let mut from = start;
         loop {
-            let at = scan(from)?;
+            let at = pair_find(&first, &second, self.rare, pair, haystack, from, last_start)?;
             // A candidate has both positions; the rest decides.
             if self.matches_at(haystack, at) {
                 return Some(at);
@@ -153,15 +143,24 @@ impl Needle {
             from = at + 1;
         }
     }
+
+    /// Whether every occurrence of `other` starts with an occurrence of this needle.
+    fn covers(&self, other: &Self) -> bool {
+        self.sets.len() <= other.sets.len()
+            && self.sets.iter().zip(&other.sets).all(|(mine, theirs)| {
+                theirs
+                    .member
+                    .iter()
+                    .zip(&mine.member)
+                    .all(|(t, m)| t & !m == 0)
+            })
+    }
 }
 
-/// Scans candidate starts `p` in blocks of `N`, from `start` while a whole block fits before
-/// `last_start`, for the first with `first`'s bytes at `p + first_at` and `second`'s at
-/// `p + second_at`.
-/// `Ok(Some)` is a candidate, `Ok(None)` none up to `last_start`, `Err(p)` where the blocks
-/// stopped fitting.
-#[allow(clippy::too_many_arguments)] // The two positions and their scans; a struct would rename them.
-fn pair_find<const N: usize>(
+/// The first candidate start `p` in `start..=last_start` with `first`'s bytes at
+/// `p + first_at` and `second`'s at `p + second_at`: sixty-four candidates at a time, then
+/// sixteen (each block written so the compiler turns it into vector compares), then one by one.
+fn pair_find(
     first: &Scan,
     second: &Scan,
     first_at: usize,
@@ -169,47 +168,177 @@ fn pair_find<const N: usize>(
     haystack: &[u8],
     start: usize,
     last_start: usize,
-) -> Result<Option<usize>, usize> {
+) -> Option<usize> {
+    let probe = (first, first_at, second, second_at);
+    let p = pair_blocks::<64>(probe, haystack, start, last_start);
+    let p = pair_blocks::<16>(probe, haystack, p, last_start);
+    // Fewer than sixteen candidates left: a block ending at the last one (overlapping ones
+    // already ruled out) rules them all out at once when it holds no candidate.
+    if p <= last_start && last_start + 1 - p < 16 && last_start + 1 >= 16 {
+        let tail = last_start + 1 - 16;
+        if pair_blocks::<16>(probe, haystack, tail, last_start) > last_start {
+            return None;
+        }
+    }
+    (p..=last_start)
+        .find(|&p| first.hit(haystack[p + first_at]) && second.hit(haystack[p + second_at]))
+}
+
+/// A needle's two scanned positions: each scan and its offset in the needle.
+type Probe<'a> = (&'a Scan, usize, &'a Scan, usize);
+
+/// Skips blocks of `N` candidates (from `start`, while a block fits before `last_start`) that
+/// hold no candidate; returns where the first block that may hold one (or the rest) starts.
+fn pair_blocks<const N: usize>(
+    probe: Probe<'_>,
+    haystack: &[u8],
+    start: usize,
+    last_start: usize,
+) -> usize {
+    let (first, first_at, second, second_at) = probe;
     let ([f0, f1, f2], [s0, s1, s2]) = (first.bytes, second.bytes);
+    // Single bytes (most needles) compare once per position instead of three times.
+    let singles = first.bytes == [f0; MAX_SET] && second.bytes == [s0; MAX_SET];
     let mut p = start;
     while p + N <= last_start + 1 {
         let (Ok(xs), Ok(ys)) = (
             <&[u8; N]>::try_from(&haystack[p + first_at..p + first_at + N]),
             <&[u8; N]>::try_from(&haystack[p + second_at..p + second_at + N]),
         ) else {
-            return Err(p);
+            break;
         };
-        // No early exit inside a block: the compiler turns it into vector compares.
         let mut any = 0_u8;
-        for t in 0..N {
-            let (x, y) = (xs[t], ys[t]);
-            let first_hit = u8::from(x == f0) | u8::from(x == f1) | u8::from(x == f2);
-            let second_hit = u8::from(y == s0) | u8::from(y == s1) | u8::from(y == s2);
-            any |= first_hit & second_hit;
+        if singles {
+            for t in 0..N {
+                any |= u8::from(xs[t] == f0) & u8::from(ys[t] == s0);
+            }
+        } else {
+            for t in 0..N {
+                let (x, y) = (xs[t], ys[t]);
+                let first_hit = u8::from(x == f0) | u8::from(x == f1) | u8::from(x == f2);
+                let second_hit = u8::from(y == s0) | u8::from(y == s1) | u8::from(y == s2);
+                any |= first_hit & second_hit;
+            }
         }
         if any != 0 {
-            return Ok((0..N)
-                .find(|&t| first.hit(xs[t]) && second.hit(ys[t]))
-                .map(|t| p + t));
+            break;
         }
         p += N;
     }
-    if p > last_start { Ok(None) } else { Err(p) }
+    p
 }
 
 /// Needles any of which marks where a match may be.
 #[derive(Clone, Debug)]
 pub struct Needles {
     needles: Vec<Needle>,
+    /// Each needle's two scanned positions and bytes, when every needle has a pair of single
+    /// bytes: then all are tested in one pass.
+    probes: Option<Vec<PairProbe>>,
 }
+
+/// A needle's rarest position and byte, then its next rarest position and byte.
+type PairProbe = (usize, u8, usize, u8);
 
 impl Needles {
     fn new(needles: Vec<Needle>) -> Option<Self> {
-        (!needles.is_empty()).then_some(Self { needles })
+        // A needle another one starts with is found wherever that one is: keep the shorter.
+        let mut kept: Vec<Needle> = Vec::with_capacity(needles.len());
+        for needle in needles {
+            if kept.iter().any(|k| k.covers(&needle)) {
+                continue;
+            }
+            kept.retain(|k| !needle.covers(k));
+            kept.push(needle);
+        }
+        let probes = kept
+            .iter()
+            .map(|n| {
+                let pair = n.pair?;
+                let (first, second) = (n.sets[n.rare].scan?, n.sets[pair].scan?);
+                (first.1 == 1 && second.1 == 1).then_some((n.rare, first.0[0], pair, second.0[0]))
+            })
+            .collect();
+        (!kept.is_empty()).then_some(Self {
+            needles: kept,
+            probes,
+        })
     }
 
     /// The earliest position at or after `start` where one of the needles occurs.
     pub fn find(&self, haystack: &[u8], start: usize) -> Option<usize> {
+        if let [one] = self.needles.as_slice() {
+            return one.find(haystack, start);
+        }
+        self.probes.as_ref().map_or_else(
+            || self.find_each(haystack, start),
+            |probes| self.find_together(probes, haystack, start),
+        )
+    }
+
+    /// The earliest occurrence, testing every needle's pair of single bytes in one pass.
+    fn find_together(&self, probes: &[PairProbe], haystack: &[u8], start: usize) -> Option<usize> {
+        let longest = self.needles.iter().map(Needle::len).max().unwrap_or(0);
+        let last = haystack.len().checked_sub(self.shortest())?;
+        let mut p = start;
+        loop {
+            let skipped = Self::together_blocks::<64>(probes, haystack, p, longest);
+            let skipped = Self::together_blocks::<16>(probes, haystack, skipped, longest);
+            if skipped + 16 + longest <= haystack.len() {
+                // A block that may hold an occurrence.
+                if let Some(at) = (skipped..skipped + 16).find(|&at| self.occurs_at(haystack, at)) {
+                    return Some(at);
+                }
+                p = skipped + 16;
+                continue;
+            }
+            // The rest is too short for a block of its own: a block ending where the longest
+            // needle last fits rules out its part when it holds no candidate.
+            let ruled_out = haystack.len().checked_sub(longest + 16).filter(|&tail| {
+                tail <= skipped
+                    && Self::together_blocks::<16>(probes, haystack, tail, longest) > tail
+            });
+            let from = ruled_out.map_or(skipped, |tail| (tail + 16).max(skipped));
+            return (from..=last).find(|&at| self.occurs_at(haystack, at));
+        }
+    }
+
+    /// Skips blocks of `N` candidate starts in which no needle's pair of bytes shows (while
+    /// every needle fits after the block); returns where the rest starts.
+    fn together_blocks<const N: usize>(
+        probes: &[PairProbe],
+        haystack: &[u8],
+        start: usize,
+        longest: usize,
+    ) -> usize {
+        let mut p = start;
+        while p + N + longest <= haystack.len() {
+            let mut any = 0_u8;
+            for &(a, f, b, s) in probes {
+                let (Ok(xs), Ok(ys)) = (
+                    <&[u8; N]>::try_from(&haystack[p + a..p + a + N]),
+                    <&[u8; N]>::try_from(&haystack[p + b..p + b + N]),
+                ) else {
+                    return p;
+                };
+                for t in 0..N {
+                    any |= u8::from(xs[t] == f) & u8::from(ys[t] == s);
+                }
+            }
+            if any != 0 {
+                return p;
+            }
+            p += N;
+        }
+        p
+    }
+
+    fn occurs_at(&self, haystack: &[u8], at: usize) -> bool {
+        self.needles.iter().any(|n| n.matches_at(haystack, at))
+    }
+
+    /// The earliest occurrence, searching for one needle after another.
+    fn find_each(&self, haystack: &[u8], start: usize) -> Option<usize> {
         let mut best: Option<usize> = None;
         for needle in &self.needles {
             // Only text before the best occurrence so far can hold an earlier one.

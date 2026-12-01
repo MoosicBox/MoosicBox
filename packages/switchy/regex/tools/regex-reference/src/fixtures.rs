@@ -97,10 +97,8 @@ fn convert(file: &str, test: &Value, text: &mut String) {
             writeln!(text, "option {key} {}", value.as_bool().unwrap()).unwrap();
         }
     }
-    for key in ["match-limit"] {
-        if let Some(value) = test.get(key) {
-            writeln!(text, "option {key} {}", value.as_integer().unwrap()).unwrap();
-        }
+    if let Some(value) = test.get("match-limit") {
+        writeln!(text, "option match-limit {}", value.as_integer().unwrap()).unwrap();
     }
     for key in ["search-kind", "match-kind"] {
         if let Some(value) = test.get(key) {

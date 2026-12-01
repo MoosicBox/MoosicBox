@@ -10,7 +10,8 @@
 #   on generated patterns and haystacks.
 # * `probe` prints what both (and regex's engines one by one) report for a pattern.
 # * `bench` times switchy_regex against regex on the call sites that use it,
-#   in alternating trials.
+#   in alternating trials (`bench-patterns`: each agent rule pattern alone).
+# * `limits` prints the largest repetitions each crate compiles under a size limit.
 [workspace]
 
 [package]
@@ -25,3 +26,7 @@ regex-automata = { version = "=0.4.19", features = ["syntax", "nfa-pikevm", "hyb
 regex-syntax  = { version = "=0.8.12" }
 switchy_regex = { path = "../.." }
 toml          = { version = "=0.8.23" }
+
+# As BMUX builds releases: one codegen unit, so timings compare what ships.
+[profile.release]
+codegen-units = 1

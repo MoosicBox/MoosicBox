@@ -626,3 +626,45 @@ fn deep_nesting_errors_agree() {
     }
     assert!(failures.is_empty(), "{failures}");
 }
+
+/// Whatever regex compiles under a size limit compiles here too: for repetitions of large and
+/// small classes, regex's largest count under the agent rules' 1 MiB limit and the default
+/// 10 MiB.
+#[test]
+fn size_limits_accept_what_regex_accepts() {
+    for limit in [1 << 20, 10 << 20] {
+        for unit in [
+            r"\w",
+            r"\pL",
+            r"(?i)\w",
+            r"\d",
+            r".",
+            r"[a-z]",
+            r"(?-u:\w)",
+            r"(a|b|c)",
+        ] {
+            let (mut lo, mut hi) = (0_u32, 200_000_u32);
+            while lo < hi {
+                let mid = (lo + hi).div_ceil(2);
+                let pattern = format!("{unit}{{{mid}}}");
+                if regex::RegexBuilder::new(&pattern)
+                    .size_limit(limit)
+                    .build()
+                    .is_ok()
+                {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            let pattern = format!("{unit}{{{lo}}}");
+            assert!(
+                switchy_regex::RegexBuilder::new(&pattern)
+                    .size_limit(limit)
+                    .build()
+                    .is_ok(),
+                "{pattern} compiles under {limit} bytes with regex but not here"
+            );
+        }
+    }
+}
