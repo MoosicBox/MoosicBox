@@ -74,10 +74,8 @@ impl ComfortNoise {
             for (j, &coefficient) in lpc.iter().enumerate() {
                 prediction = prediction.wrapping_add(wb(signal[signal.len() - j - 1], coefficient));
             }
-            let scaled = i32::try_from(
-                (i64::from(prediction) << 4).clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
-            )
-            .unwrap();
+            // silk_LSHIFT_SAT32 limits before shifting: (i32::MAX >> 4) << 4.
+            let scaled = prediction.clamp(i32::MIN >> 4, i32::MAX >> 4) << 4;
             let value = self.excitation_q14[index].saturating_add(scaled);
             signal.push(value);
             let value = multiply(value, gain_q10);

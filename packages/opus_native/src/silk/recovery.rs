@@ -43,6 +43,7 @@ pub(super) fn sqrt_approx(value: i32) -> i32 {
 }
 
 impl Recovery {
+    #[allow(clippy::cast_possible_truncation)] // silk_SMULWB stored to an int16 wraps.
     pub(super) fn process(&mut self, samples: &mut [i16], lost: bool) {
         if lost {
             (self.energy, self.shift) = energy(samples);
@@ -64,8 +65,9 @@ impl Recovery {
                 let mut gain = sqrt_approx(fraction) << 4;
                 let slope = ((65536 - gain) / i32::try_from(samples.len()).unwrap()) << 2;
                 for sample in samples {
-                    *sample = i16::try_from((i64::from(gain) * i64::from(*sample)) >> 16)
-                        .expect("recovery gain bounded by unity");
+                    // silk_SMULWB stored to an int16: a gain above unity
+                    // (concealed energy far above the new frame's) wraps.
+                    *sample = ((i64::from(gain) * i64::from(*sample)) >> 16) as i16;
                     gain += slope;
                     if gain > 65536 {
                         break;

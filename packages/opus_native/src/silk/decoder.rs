@@ -991,7 +991,19 @@ impl SilkDecoder {
         }
         let mut redundant = self.clone();
         redundant.begin_packet();
+        let flag = |channel: usize, frame: usize| {
+            flags
+                .get(channel)
+                .and_then(|f| f.get(frame))
+                .copied()
+                .unwrap_or(false)
+        };
         for frame in 0..frame_count {
+            // As in silk_Decode, each channel's LBRR frame is coded
+            // conditionally only when that channel's previous LBRR frame
+            // exists (not the mid channel's frame index).
+            let previous = [0, 1].map(|channel| frame > 0 && flag(channel, frame - 1));
+            redundant.fec_previous = Some(previous);
             for channel in 0..self.channels as usize {
                 if !flags[channel].get(frame).copied().unwrap_or(false) {
                     redundant.packet_frames[channel] = 0;
@@ -4178,11 +4190,6 @@ impl SilkDecoder {
         bandwidth: Bandwidth,
         channel_idx: usize,
     ) -> Result<Vec<i16>> {
-        log::trace!(
-            "[LPC_SYNTH] gain_q16={}, lpc_coeffs_q12={:?}",
-            params.gain_q16,
-            params.lpc_coeffs_q12
-        );
         let n = Self::samples_per_subframe(bandwidth);
         let d_lpc = params.lpc_coeffs_q12.len();
 
@@ -4261,13 +4268,9 @@ impl SilkDecoder {
             // LPC_pred_Q10 << 4 converts Q10 -> Q14
             // libopus uses silk_LSHIFT_SAT32 which saturates the shift, then silk_ADD_SAT32
             // LSHIFT_SAT32 saturates if shift would overflow
-            let lpc_pred_q14 = if lpc_pred_q10 > (i32::MAX >> 4) {
-                i32::MAX
-            } else if lpc_pred_q10 < (i32::MIN >> 4) {
-                i32::MIN
-            } else {
-                lpc_pred_q10 << 4
-            };
+            // silk_LSHIFT_SAT32 limits before shifting: the positive bound is
+            // (i32::MAX >> 4) << 4, not i32::MAX.
+            let lpc_pred_q14 = lpc_pred_q10.clamp(i32::MIN >> 4, i32::MAX >> 4) << 4;
             let slpc_val_q14 = residual_q14[i].saturating_add(lpc_pred_q14);
             slpc_q14[max_lpc_order + i] = slpc_val_q14;
 

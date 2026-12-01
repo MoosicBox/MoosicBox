@@ -111,8 +111,10 @@ impl Concealment {
                     .map(|&x| sat(ww(x, gain) >> 8)),
             );
         }
-        let (e1, s1) = super::recovery::energy(&random_pcm[..self.subframe]);
-        let (e2, s2) = super::recovery::energy(&random_pcm[self.subframe..]);
+        // silk_PLC_energy measures the decoder's current subframes; only the
+        // noise start below uses the stored PLC geometry.
+        let (e1, s1) = super::recovery::energy(&random_pcm[..subframe]);
+        let (e2, s2) = super::recovery::energy(&random_pcm[subframe..]);
         let random_start = if (e1 >> s2) < (e2 >> s1) {
             ((self.subframes - 1) * self.subframe).saturating_sub(128)
         } else {
@@ -197,7 +199,9 @@ impl Concealment {
                 prediction =
                     prediction.wrapping_add(wb(synthesis[16 + index - j - 1], self.lpc_q12[j]));
             }
-            let value = ltp[memory + index].wrapping_add(prediction.wrapping_shl(4));
+            // silk_ADD_SAT32(excitation, silk_LSHIFT_SAT32(prediction, 4)).
+            let value = ltp[memory + index]
+                .saturating_add(prediction.clamp(i32::MIN >> 4, i32::MAX >> 4) << 4);
             synthesis.push(value);
             out.push(sat(rounded(ww(value, gains[1]), 8)));
         }
@@ -206,11 +210,17 @@ impl Concealment {
         out
     }
 
+    /// `silk_PLC_Reset` on a new internal rate: pitch half a frame, unity
+    /// gains and the 20-sample, 2-subframe noise geometry.
     pub(super) fn initialize(&mut self, rate: usize, samples: usize) {
         self.rate = rate;
         self.pitch_q8 = i32::try_from(samples * 128).unwrap();
+        self.gains_q16 = [65536; 2];
+        self.subframe = 20;
+        self.subframes = 2;
     }
 
+    #[allow(clippy::cast_possible_truncation)] // silk_SMULBB keeps the low 16 bits.
     pub(super) fn update(
         &mut self,
         geometry: (usize, bool),
@@ -221,6 +231,10 @@ impl Concealment {
         scale_q14: i16,
     ) {
         let (rate, voiced) = geometry;
+        if self.rate != rate {
+            // silk_PLC resets its state on an internal rate change first.
+            self.initialize(rate, gains.len() * rate / 200);
+        }
         self.rate = rate;
         self.voiced = voiced;
         self.losses = 0;
@@ -241,8 +255,10 @@ impl Concealment {
             }
             self.taps_q14 = [0; 5];
             let center = if maximum < 11469 {
+                // silk_SMULBB multiplies the low 16 bits of both operands:
+                // a small pitch gain's scale wraps, as in PLC.c.
                 let scale = (11469 << 10) / maximum.max(1);
-                (maximum * scale) >> 10
+                (i32::from(maximum as i16) * i32::from(scale as i16)) >> 10
             } else if maximum > 15565 {
                 let scale = (15565 << 14) / maximum;
                 (maximum * scale) >> 14

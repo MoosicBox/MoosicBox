@@ -766,7 +766,14 @@ impl Decoder {
             self.celt.configure_synthesis_channels(self.channels);
             self.celt.set_output_rate(self.sample_rate)?;
             self.celt.set_start_band(17);
-            self.celt.set_end_band(21);
+            // opus_decode_frame sets the end band from the FEC packet's
+            // bandwidth before concealing the CELT layer.
+            self.celt
+                .set_end_band(if config.bandwidth == Bandwidth::SuperWideband {
+                    19
+                } else {
+                    21
+                });
             let decoded = self
                 .celt
                 .conceal(samples * 48000 / self.sample_rate as usize)?;
