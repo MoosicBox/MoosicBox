@@ -264,10 +264,10 @@ fn encoding_routes_distinct_channels_and_reset_reproduces_packet() {
 fn lookahead_is_exact_at_every_rate_and_stable_through_lifecycle() {
     use moosicbox_opus_native::{encoder::EncoderConfig, multistream::MultistreamEncoder};
     for (rate, delay) in [
-        (SampleRate::Hz8000, 32),
-        (SampleRate::Hz12000, 42),
-        (SampleRate::Hz16000, 52),
-        (SampleRate::Hz24000, 72),
+        (SampleRate::Hz8000, 20),
+        (SampleRate::Hz12000, 30),
+        (SampleRate::Hz16000, 40),
+        (SampleRate::Hz24000, 60),
         (SampleRate::Hz48000, 120),
     ] {
         let layout = MultistreamLayout::new(2, 1, vec![0, 1, 2]).unwrap();

@@ -2974,59 +2974,6 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn mono_short_frame_candidate_budget_never_overflows() {
-        candidate_budget(120, 64000);
-    }
-
-    #[test]
-    fn mono_five_ms_candidate_budget_never_overflows() {
-        candidate_budget(240, 32000);
-    }
-
-    fn candidate_budget(frame_size: usize, bitrate: u32) {
-        // Exercise the candidate budget without relaxing the public constructor
-        // until both this stress case and independent reference decode qualify.
-        for kind in 0..5 {
-            let mut encoder = Encoder::new(EncoderConfig {
-                channels: Channels::Mono,
-                frame_size,
-                ..EncoderConfig::default()
-            })
-            .unwrap();
-            encoder.config.bitrate = bitrate;
-            // Internal rate override: keep the unpadded packets under test.
-            encoder.packet_bytes = 0;
-            let mut random = 12345_u32;
-            for frame in 0..80 {
-                let pcm: Vec<_> = (0..frame_size)
-                    .map(|i| {
-                        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                        let t = (frame * frame_size + i) as f32 / 48000.0;
-                        match kind {
-                            0 => 0.0,
-                            1 => 0.2 * (std::f32::consts::TAU * 440.0 * t).sin(),
-                            2 => {
-                                if i == 60 && frame % 3 == 0 {
-                                    0.8
-                                } else {
-                                    0.0
-                                }
-                            }
-                            3 => (f64::from(random) / f64::from(u32::MAX) * 0.4 - 0.2) as f32,
-                            _ => 0.8 * (std::f32::consts::TAU * (200.0 * t + 6000.0 * t * t)).sin(),
-                        }
-                    })
-                    .collect();
-                let packet = encoder
-                    .encode(&pcm)
-                    .unwrap_or_else(|e| panic!("kind={kind} frame={frame}: {e}"));
-                assert_eq!(packet.len(), 20);
-            }
-            assert_eq!(encoder.finish().unwrap().len(), 1);
-        }
-    }
-
     #[cfg(feature = "silk")]
     #[test]
     #[ignore = "explicit MOOSICBOX_OPUS_REFERENCE_ORACLE required"]

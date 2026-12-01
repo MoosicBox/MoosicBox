@@ -149,6 +149,10 @@ pub struct Encoder {
     /// Decoder mirror ranking the spreading of CELT frames below ten bytes
     /// per channel by their reconstruction.
     celt_synthesis: Option<Box<CeltSynthesis>>,
+    /// The libopus-faithful Opus layer port coding this stream, when the
+    /// mode has been switched to it.
+    #[cfg(feature = "silk")]
+    opus: Option<Box<fix::OpusEncoder>>,
 }
 
 /// A decoder fed every packet, with the input delayed to its output.
@@ -219,6 +223,55 @@ impl Encoder {
     /// * Returns `InvalidArgument` for a zero bitrate or a frame duration
     ///   libopus rejects (anything but 2.5/5/10/20/40/60/80/100/120 ms).
     pub fn new(config: EncoderConfig) -> Result<Self> {
+        #[allow(unused_mut)]
+        let mut encoder = Self::new_native_celt(config)?;
+        #[cfg(feature = "silk")]
+        encoder.attach_opus(
+            config,
+            fix::APPLICATION_RESTRICTED_LOWDELAY,
+            fix::MODE_CELT_ONLY,
+        )?;
+        Ok(encoder)
+    }
+
+    /// Code the stream with the Opus layer port: libopus's `opus_encode`
+    /// at `application`, CBR at the requested bitrate, `force_mode`.
+    #[cfg(feature = "silk")]
+    fn attach_opus(
+        &mut self,
+        config: EncoderConfig,
+        application: i32,
+        force_mode: i32,
+    ) -> Result<()> {
+        let rate = match config.sample_rate {
+            SampleRate::Hz8000 => 8000,
+            SampleRate::Hz12000 => 12000,
+            SampleRate::Hz16000 => 16000,
+            SampleRate::Hz24000 => 24000,
+            SampleRate::Hz48000 => 48000,
+        };
+        let mut opus =
+            fix::OpusEncoder::new(rate, channel_count(config.channels) as i32, application)
+                .map_err(|e| Error::Unsupported(format!("Opus encoder: {e:?}")))?;
+        opus.set_bitrate(requested_bitrate(config)? as i32);
+        opus.set_vbr(false);
+        opus.set_force_mode(force_mode);
+        self.opus = Some(Box::new(opus));
+        Ok(())
+    }
+
+    /// The packet for one frame from the Opus layer port.
+    #[cfg(feature = "silk")]
+    fn encode_opus(opus: &mut fix::OpusEncoder, pcm: &[f32], frame_size: usize) -> Result<Vec<u8>> {
+        let samples: Vec<i16> = pcm
+            .iter()
+            .map(|&x| (x * 32768.0).round_ties_even().clamp(-32768.0, 32767.0) as i16)
+            .collect();
+        opus.encode(&samples, frame_size, packet::MAX_PACKET_BYTES)
+            .map_err(|e| Error::Unsupported(format!("Opus encoder: {e:?}")))
+    }
+
+    fn new_native_celt(config: EncoderConfig) -> Result<Self> {
         let size = frame_size_48k(config)?;
         let mut config = EncoderConfig {
             bitrate: requested_bitrate(config)?,
@@ -331,6 +384,8 @@ impl Encoder {
             downmix: false,
             celt_history: None,
             celt_synthesis: None,
+            #[cfg(feature = "silk")]
+            opus: None,
         };
         let payload = (config.bitrate as usize * size / 384_000).saturating_sub(1);
         let channels = channel_count(config.channels);
@@ -998,6 +1053,10 @@ impl Encoder {
     /// branches to 384 samples at 48 kHz. Auto retains this delay across modes.
     #[must_use]
     pub const fn lookahead(&self) -> usize {
+        #[cfg(feature = "silk")]
+        if let Some(opus) = &self.opus {
+            return opus.lookahead() as usize;
+        }
         if let Some(inner) = &self.multiframe {
             return inner.lookahead();
         }
@@ -1030,6 +1089,24 @@ impl Encoder {
     /// * Returns an error if entropy coding exceeds the configured packet budget.
     ///   State is unchanged on error.
     pub fn encode(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
+        #[cfg(feature = "silk")]
+        let channels = channel_count(self.config().channels);
+        #[cfg(feature = "silk")]
+        if let Some(opus) = self.opus.as_mut() {
+            if self.finished
+                || pcm.len() != self.config.frame_size * channels
+                || pcm.iter().any(|x| !x.is_finite() || x.abs() > 1.0)
+            {
+                return Err(Error::Unsupported(
+                    "invalid encoder PCM frame or encoder already finished".into(),
+                ));
+            }
+            let mut next = opus.clone();
+            let packet = Self::encode_opus(&mut next, pcm, self.config.frame_size)?;
+            *opus = next;
+            self.started = true;
+            return Ok(packet);
+        }
         if self.finished
             || pcm.len() != self.config.frame_size * channel_count(self.config().channels)
             || pcm.iter().any(|x| !x.is_finite() || x.abs() > 1.0)
@@ -1098,6 +1175,23 @@ impl Encoder {
     pub fn finish(&mut self) -> Result<Vec<Vec<u8>>> {
         if self.finished {
             return Ok(Vec::new());
+        }
+        #[cfg(feature = "silk")]
+        let channels = channel_count(self.config().channels);
+        #[cfg(feature = "silk")]
+        if let Some(opus) = self.opus.as_mut() {
+            let mut next = opus.clone();
+            let mut packets = Vec::new();
+            if self.started {
+                let frame = self.config.frame_size;
+                let silence = vec![0.0; frame * channels];
+                for _ in 0..(next.lookahead() as usize).div_ceil(frame) {
+                    packets.push(Self::encode_opus(&mut next, &silence, frame)?);
+                }
+            }
+            *opus = next;
+            self.finished = true;
+            return Ok(packets);
         }
         let mut next = self.clone();
         let mut packets = Vec::new();

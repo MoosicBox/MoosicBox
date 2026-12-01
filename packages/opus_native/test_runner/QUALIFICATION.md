@@ -285,6 +285,30 @@ The historical 50-frame r3 report completed 28 measurements but its minimum
 encode multiple was about 0.1223x: it is not real-time acceptance. A current-source
 coherent release receipt and fresh run remain necessary after any codec changes.
 
+## Explicit CELT: the libopus encoder, bit-exact
+
+`Encoder::new` (explicit CELT) codes through the port of pinned libopus's Opus
+layer (`src/encoder/fix.rs`: `opus_encode_native`/`opus_encode_frame_native`) over
+the port of its fixed-point CELT encoder (`src/encoder/celt/fix`:
+`celt_encode_with_ec` with transient/tone/TF/spreading/dynalloc/trim analysis, the
+pitch pre-filter, the forward MDCT, energy quantization, allocation and PVQ). It is
+libopus `opus_encode` at `OPUS_APPLICATION_RESTRICTED_LOWDELAY`, CBR at the
+requested bitrate and complexity 9, on the input rounded to 16 bits
+(`FLOAT2INT16`): every packet is byte-identical to pinned C's, with libopus's
+`Fs/400` lookahead, its mono/stereo and bandwidth decisions, its 40..120 ms
+multi-frame packets and its TOC-only packets at budgets too small to code. There
+is no native deviation. `celt_encoder_matches_pinned_c` (`celt_oracle.c`, 18
+cases) and `opus_encoder_matches_pinned_c` (`fix_oracle.c`, 27 cases including
+Hybrid and SILK frames) check the ports against the pinned archive; the probe
+streams of `celt_all_rates_and_channels_match_common_packet_and_pcm_baselines`
+and the 2-minute stream equal pinned C `opus_encode` packet for packet.
+
+Pending deletion once Hybrid and Auto code through the same port: the native
+CELT frame encoder (`Encoder::encode_frame_inner`, `encode_spread_ranked`,
+`encode_coding_frame_prepared`, `encode_celt_suffix`, `celt_packet`, `quantize.rs`,
+`allocation.rs`, `analysis.rs`, `CeltSynthesis`), which Hybrid's CELT layer and
+Auto still use; explicit CELT no longer reaches it.
+
 ## SILK encoder core and its native deviations
 
 `Encoder::new_silk` codes input that libopus codes as SILK with a port of pinned

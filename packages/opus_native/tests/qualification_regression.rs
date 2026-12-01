@@ -109,64 +109,74 @@ fn celt_all_rates_and_channels_match_common_packet_and_pcm_baselines() {
     // 29.06->29.12, 24.65->24.64; 48k 22.77, 19.03 and the 2-minute stream
     // 19.06 dB unchanged (pinned C on the same input: 21.83 dB at 8 kHz,
     // 21.85 dB at 12 kHz, 19.01 dB at 48 kHz stereo).
+    // Approved 2026-11-30: explicit CELT now codes through the ported
+    // libopus Opus layer (encoder::fix: RESTRICTED_LOWDELAY, CBR, complexity
+    // 9) over the ported fixed-point CELT core. Every packet of every stream,
+    // the 2-minute one included, is byte-identical to pinned C opus_encode
+    // on the same 16-bit input (0 of 7,011 packets differ); the lookahead is
+    // libopus's Fs/400. Probe-input SNR therefore equals pinned C's: 8k 21.82,
+    // 21.83; 12k 21.85, 21.32; 16k 26.39, 24.88; 24k 24.61, 22.58; 48k 22.78,
+    // 18.85 dB; 2-minute 18.95 dB. The PCM fingerprints are the native
+    // decoder's output, which differs from pinned C's on the stereo streams
+    // (decoder postfilter bug, fixed separately).
     let cases = [
-        (8000, 1, 32320, 0xfe1a_ece4_b3c6_6609, 0x1f0b_b71a_9a0f_94d5),
-        (8000, 2, 64640, 0x8c9c_1989_b44e_b19c, 0xad40_ffef_c957_d024),
+        (8000, 1, 32320, 0x4286_8c3b_66fc_a6bb, 0x3f5b_2757_dfae_9db3),
+        (8000, 2, 64640, 0x98a5_4c35_03de_50f1, 0x9bd0_6bba_6dc1_227f),
         (
             12000,
             1,
             48480,
-            0xe444_674e_075b_7ac3,
-            0x6110_792b_a23d_a59f,
+            0xa682_3480_5405_3920,
+            0x1460_30ef_e9f6_fffb,
         ),
         (
             12000,
             2,
             96960,
-            0x1335_4cb9_c2f5_9ff2,
-            0xc763_9328_23f3_ddb2,
+            0xfa24_efe9_9939_076f,
+            0x01fc_6302_6810_25b4,
         ),
         (
             16000,
             1,
             64640,
-            0xad0d_69c3_1dc1_246a,
-            0x951b_ec00_2b85_4aff,
+            0xe700_6059_7131_8eb3,
+            0xaa24_0f41_b071_7d15,
         ),
         (
             16000,
             2,
             129_280,
-            0x4f04_430e_7860_f5d9,
-            0x7a34_bdbb_344a_57d8,
+            0xb3aa_2ba7_efcc_55cf,
+            0x2f25_4655_f0a4_e5d5,
         ),
         (
             24000,
             1,
             96960,
-            0x0181_1d55_e121_19da,
-            0x04ad_8f13_c6b2_189f,
+            0x7b6e_2499_6bb2_0cff,
+            0xbfc7_cda2_c959_b5c2,
         ),
         (
             24000,
             2,
             193_920,
-            0x231a_9f7f_8a27_6a50,
-            0x740e_7cb9_04bc_b953,
+            0xf9c2_07aa_2ba8_5e6a,
+            0xe197_d440_fed1_2861,
         ),
         (
             48000,
             1,
             193_920,
-            0x5073_5a9c_56eb_bbfa,
-            0xd5cf_0493_a361_ad5e,
+            0x086d_aebe_4307_4ac3,
+            0xd754_0f2f_0afa_f0a3,
         ),
         (
             48000,
             2,
             387_840,
-            0x84bf_5b3a_5528_c281,
-            0x5b5c_28f6_9296_0822,
+            0xe080_f6c3_91ac_c046,
+            0x2b72_7f65_ae65_bd22,
         ),
     ];
     let directory = Directory::new();
@@ -243,12 +253,12 @@ fn two_minute_stream_matches_common_native_packet_and_pcm_baselines() {
         &directory.0,
         "celt-48000-2-6000",
         "packets",
-        (1_464_244, 0x6548_b3bd_2fb5_d76f),
+        (1_464_244, 0x352b_25c5_5d49_f361),
     );
     check(
         &directory.0,
         "celt-48000-2-6000",
         "pcm",
-        (23_043_840, 0x9632_58fe_c447_783c),
+        (23_043_840, 0x3aae_852c_8d4f_69bd),
     );
 }
