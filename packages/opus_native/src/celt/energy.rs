@@ -213,12 +213,15 @@ fn exp2_fraction_q24(x: i32) -> i32 {
 }
 
 impl CeltDecoder {
+    /// libopus `anti_collapse`: bands outer, channels inner, so stereo
+    /// draws the shared noise seed in the reference order (band 0 left,
+    /// band 0 right, band 1 left, ...). A mono stream compares against the
+    /// louder of both channels' previous energies, as the reference does.
     pub(super) fn apply_anti_collapse_q24(
         &mut self,
-        bands: &mut [Vec<CeltNorm>],
+        channels: &mut [Vec<Vec<CeltNorm>>],
         current_energy: &[i32],
-        channel: usize,
-        collapse_masks: &[u8],
+        collapse_masks: &[Vec<u8>],
         pulses: &[u16; CELT_NUM_BANDS],
         anti_collapse_on: bool,
     ) -> Result<()> {
@@ -230,143 +233,87 @@ impl CeltDecoder {
 
         let lm = self.compute_lm();
         let num_mdcts = 1_usize << lm; // 2^LM MDCTs per band
-
-        log::trace!("apply_anti_collapse: lm={lm}, num_mdcts={num_mdcts}");
+        let count = channels.len();
 
         // Process only coded bands [start_band, end_band)
-        for band_idx in self.start_band..self.end_band {
-            if band_idx >= CELT_NUM_BANDS {
-                break;
-            }
-
-            let band = &mut bands[band_idx];
-            if band.is_empty() {
-                continue;
-            }
-
-            // N0 = bins per single MDCT (from bins_per_band table)
-            // libopus: N0 = m->eBands[i+1] - m->eBands[i]
+        for band_idx in self.start_band..self.end_band.min(CELT_NUM_BANDS) {
+            // N0 = bins per single MDCT (libopus: m->eBands[i+1] - m->eBands[i])
             let n0 = usize::from(crate::celt::constants::CELT_BINS_2_5MS[band_idx]);
 
-            // Total band size must be N0 << LM
-            let expected_size = n0 << lm;
-            if band.len() != expected_size {
-                return Err(Error::CeltDecoder(format!(
-                    "Band {} size mismatch: expected {} (N0={} << LM={}), got {}",
-                    band_idx,
-                    expected_size,
-                    n0,
-                    lm,
-                    band.len()
-                )));
-            }
-
-            let collapse_mask = collapse_masks[band_idx];
-
-            // Compute depth: (1 + pulses[i]) / N0 >> LM
-            // libopus bands.c:301: depth = celt_udiv(1+pulses[i], N0)>>LM
+            // depth = celt_udiv(1+pulses[i], N0)>>LM (bands.c)
             let depth = ((1 + u32::from(pulses[band_idx])) / (n0 as u32)) >> lm;
-
-            // Threshold computation (libopus bands.c:304-305 FIXED_POINT path)
             // thresh32 = SHR32(celt_exp2(-SHL16(depth, 10-BITRES)),1)
-            // BITRES=3, so depth/8 in the Q10 exponent.
             #[allow(clippy::cast_possible_truncation)]
             let depth_scaled = -(depth as i16).wrapping_shl(7); // BITRES=3, Q10 input
             let thresh32 = shr32(exp2_q10(depth_scaled), 1);
-
             // thresh = MULT16_32_Q15(QCONST16(0.5f, 15), MIN32(32767,thresh32))
-            let half_q15 = qconst16(0.5, 15);
-            let thresh32_clamped = thresh32.min(32767);
-            let thresh = mult16_32_q15(half_q15, thresh32_clamped) as i16;
+            let thresh = mult16_32_q15(qconst16(0.5, 15), thresh32.min(32767)) as i16;
 
-            // Compute sqrt_1 = 1/sqrt(N0<<LM) (libopus bands.c:307-312)
+            // sqrt_1 = 1/sqrt(N0<<LM)
             let t = (n0 << lm) as i32;
             let shift = i32::from(crate::celt::fixed_point::celt_ilog2(t) >> 1);
             let t_scaled = shl32(t, (7 - shift) << 1);
             let sqrt_1 = super::residual::residual_rsqrt_norm(t_scaled);
 
-            log::trace!(
-                "Band {band_idx}: depth={depth}, thresh={thresh}, sqrt_1={sqrt_1}, shift={shift}"
-            );
-
-            // Get previous energies (Q24 format)
-            let prev1 = self.energy_q24.log[channel * CELT_NUM_BANDS + band_idx];
-            let prev2 = self.energy_q24.log2[channel * CELT_NUM_BANDS + band_idx];
-
-            // Energy difference: current - MIN(prev1, prev2)
-            // libopus bands.c:333: Ediff = logE[c*m->nbEBands+i]-MING(prev1,prev2)
-            let current_q24 = current_energy[channel * CELT_NUM_BANDS + band_idx];
-            let min_prev_q24 = prev1.min(prev2);
-            let ediff_q24 = current_q24 - min_prev_q24;
-            let ediff_q24 = ediff_q24.max(0); // libopus bands.c:334: MAX32(0, Ediff)
-
-            // Compute r (libopus bands.c:336-347 FIXED_POINT path)
-            let r = if ediff_q24 < 16 * ONE {
-                // r32 = SHR32(celt_exp2_db(-Ediff),1)
-                let exponent = ((-ediff_q24 + (1 << 13)) >> 14) as i16;
-                let r32 = shr32(exp2_q10(exponent), 1);
-                // r = 2*MIN16(16383,r32)
-                let mut r_val = 2 * (r32 as i16).min(16383);
-
-                // if (LM==3) r = MULT16_16_Q14(23170, MIN32(23169, r))
-                // 23170 in Q14 = sqrt(2), 23169 is just below that
-                if lm == 3 {
-                    let sqrt2_q14 = 23170_i16;
-                    let r_clamped = r_val.min(23169);
-                    // MULT16_16_Q14: (a * b) >> 14
-                    r_val = ((i32::from(sqrt2_q14) * i32::from(r_clamped)) >> 14) as i16;
+            for (channel, bands) in channels.iter_mut().enumerate() {
+                let band = &mut bands[band_idx];
+                if band.is_empty() {
+                    continue;
                 }
+                let expected_size = n0 << lm;
+                if band.len() != expected_size {
+                    return Err(Error::CeltDecoder(format!(
+                        "Band {band_idx} size mismatch: expected {expected_size} (N0={n0} << LM={lm}), got {}",
+                        band.len()
+                    )));
+                }
+                let collapse_mask = collapse_masks[channel][band_idx];
 
-                // r = SHR16(MIN16(thresh, r),1)
-                r_val = shr16(r_val.min(thresh), 1);
+                let index = channel * CELT_NUM_BANDS + band_idx;
+                let mut prev1 = self.energy_q24.log[index];
+                let mut prev2 = self.energy_q24.log2[index];
+                if count == 1 {
+                    prev1 = prev1.max(self.energy_q24.log[CELT_NUM_BANDS + band_idx]);
+                    prev2 = prev2.max(self.energy_q24.log2[CELT_NUM_BANDS + band_idx]);
+                }
+                // Ediff = MAX32(0, logE - MING(prev1, prev2))
+                let ediff_q24 = (current_energy[index] - prev1.min(prev2)).max(0);
 
-                // r = SHR32(MULT16_16_Q15(sqrt_1, r),shift)
-                let r_scaled = mult16_16(sqrt_1, r_val) >> 15;
-                shr32(r_scaled, shift) as i16
-            } else {
-                0 // Energy difference too large, no injection
-            };
-
-            log::trace!("Band {band_idx}: ediff_q24={ediff_q24}, r={r}");
-
-            let mut renormalize = false;
-
-            // RFC line 6717: "For each band of each MDCT"
-            // libopus bands.c:358-371: for (k=0;k<1<<LM;k++)
-            for k in 0..num_mdcts {
-                // Check bit k of collapse mask
-                // libopus bands.c:361: if (!(collapse_masks[i*C+c]&1<<k))
-                if (collapse_mask & (1_u8 << k)) == 0 {
-                    // MDCT k collapsed - inject pseudo-random noise
-                    log::trace!("Band {band_idx}, MDCT {k}: collapsed, injecting noise");
-
-                    // Fill only this MDCT with noise
-                    // libopus bands.c:364-368: for (j=0;j<N0;j++) X[(j<<LM)+k] = ...
-                    for j in 0..n0 {
-                        // Interleaved index: (j<<LM) + k
-                        let idx = (j << lm) + k;
-
-                        // Use anti-collapse PRNG
-                        let random = self.state.anti_collapse_state.next_random();
-
-                        // libopus bands.c:367: X[(j<<LM)+k] = (seed & 0x8000 ? r : -r)
-                        band[idx] = if (random & 0x8000) != 0 { r } else { -r };
+                let r = if ediff_q24 < 16 * ONE {
+                    // r32 = SHR32(celt_exp2_db(-Ediff),1); r = 2*MIN16(16383,r32)
+                    let exponent = ((-ediff_q24 + (1 << 13)) >> 14) as i16;
+                    let r32 = shr32(exp2_q10(exponent), 1);
+                    let mut r_val = 2 * (r32 as i16).min(16383);
+                    // if (LM==3) r = MULT16_16_Q14(23170, MIN32(23169, r))
+                    if lm == 3 {
+                        r_val = ((i32::from(23170_i16) * i32::from(r_val.min(23169))) >> 14) as i16;
                     }
+                    // r = SHR16(MIN16(thresh, r),1); r = SHR32(MULT16_16_Q15(sqrt_1, r),shift)
+                    r_val = shr16(r_val.min(thresh), 1);
+                    shr32(mult16_16(sqrt_1, r_val) >> 15, shift) as i16
+                } else {
+                    0
+                };
 
-                    renormalize = true;
+                let mut renormalize = false;
+                for k in 0..num_mdcts {
+                    // Collapsed MDCT k: fill X[(j<<LM)+k] with +/-r noise.
+                    if (collapse_mask & (1_u8 << k)) == 0 {
+                        for j in 0..n0 {
+                            let random = self.state.anti_collapse_state.next_random();
+                            band[(j << lm) + k] = if (random & 0x8000) != 0 { r } else { -r };
+                        }
+                        renormalize = true;
+                    }
                 }
-            }
-
-            // Renormalize band to preserve total energy
-            // libopus bands.c:374: if (renormalize) renormalise_vector(X, N0<<LM, Q31ONE, arch)
-            // Note: LibOpus passes Q31ONE but operates on Q15 data - the gain is in Q31 for precision
-            if renormalize {
-                log::trace!("Band {band_idx}: renormalizing after anti-collapse");
-                let energy = 1 + band
-                    .iter()
-                    .map(|&v| i32::from(v) * i32::from(v))
-                    .sum::<i32>();
-                super::mono::normalize(band, energy, 0x7FFF_FFFF);
+                // renormalise_vector(X, N0<<LM, Q31ONE, arch)
+                if renormalize {
+                    let energy = 1 + band
+                        .iter()
+                        .map(|&v| i32::from(v) * i32::from(v))
+                        .sum::<i32>();
+                    super::mono::normalize(band, energy, 0x7FFF_FFFF);
+                }
             }
         }
 

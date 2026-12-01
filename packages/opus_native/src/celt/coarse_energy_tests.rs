@@ -866,7 +866,13 @@ fn persistent_corpus_mono_residual_and_tdac_match_reference() {
         let masks: Vec<u8> = trace.iter().map(|entry| entry.mask as u8).collect();
         let pulses = allocation.shape_bits.map(|v| u16::try_from(v).unwrap());
         decoder
-            .apply_anti_collapse_q24(&mut shapes, &energy, 0, &masks, &pulses, anti)
+            .apply_anti_collapse_q24(
+                std::slice::from_mut(&mut shapes),
+                &energy,
+                &[masks],
+                &pulses,
+                anti,
+            )
             .unwrap();
         for (j, (&actual, &expected)) in shapes
             .concat()

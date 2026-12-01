@@ -2742,20 +2742,19 @@ impl CeltDecoder {
         let pulses = allocation
             .shape_bits
             .map(|v| u16::try_from(v.max(0)).unwrap_or(u16::MAX));
+        let mut channel_shapes = channel_shapes;
+        self.apply_anti_collapse_q24(
+            &mut channel_shapes[..channels],
+            &energy,
+            &collapse_by_channel,
+            &pulses,
+            anti_collapse_on,
+        )?;
         let mut frequency_channels = Vec::with_capacity(channels);
-        for channel in 0..channels {
-            let mut channel_shapes = channel_shapes[channel].clone();
-            self.apply_anti_collapse_q24(
-                &mut channel_shapes,
-                &energy,
-                channel,
-                &collapse_by_channel[channel],
-                &pulses,
-                anti_collapse_on,
-            )?;
+        for (channel, channel_shapes) in channel_shapes.iter().take(channels).enumerate() {
             let mut spectrum = vec![0_i16; self.frame_size];
             let mut offset = 0;
-            for shape in &channel_shapes {
+            for shape in channel_shapes {
                 let count = shape.len().min(spectrum.len().saturating_sub(offset));
                 for (dst, &src) in spectrum[offset..offset + count].iter_mut().zip(shape) {
                     // Residual reconstruction now supplies libopus Q14 coefficients.
