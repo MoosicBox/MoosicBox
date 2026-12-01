@@ -84,6 +84,10 @@ fn scan_slow(
 }
 
 /// The `W` bytes at `at`, which the caller checked are in `haystack`.
+#[cfg(any(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    all(target_arch = "x86_64", target_feature = "sse2")
+))]
 #[inline]
 fn window<const W: usize>(haystack: &[u8], at: usize) -> &[u8; W] {
     haystack
@@ -639,6 +643,144 @@ mod imp {
                 ))
             }),
         }
+    }
+
+    pub type Vector = __m128i;
+
+    /// Mask bits per lane, and one lane's bits.
+    pub const STRIDE: usize = 1;
+    pub const LANE: u64 = 1;
+
+    /// A probe's offsets and its bytes broadcast to every lane.
+    #[derive(Clone, Copy)]
+    pub struct Prepared {
+        first_at: usize,
+        second_at: usize,
+        first: [Vector; 3],
+        second: [Vector; 3],
+    }
+
+    impl Prepared {
+        #[inline]
+        pub fn new(probe: &Probe) -> Self {
+            // SAFETY: SSE2 is enabled for this target (the cfg on this module); broadcasting
+            // only writes registers.
+            let splat =
+                |bytes: [u8; 3]| bytes.map(|b| unsafe { _mm_set1_epi8(i8::from_ne_bytes([b])) });
+            Self {
+                first_at: probe.first_at,
+                second_at: probe.second_at,
+                first: splat(probe.first),
+                second: splat(probe.second),
+            }
+        }
+
+        /// Lanes `p..p + 16` where the probe hits.
+        #[inline]
+        pub fn hits<const SINGLE: bool>(&self, haystack: &[u8], p: usize) -> Vector {
+            let first = any_of::<SINGLE>(load(haystack, p + self.first_at), self.first);
+            let second = any_of::<SINGLE>(load(haystack, p + self.second_at), self.second);
+            // SAFETY: a register-only SSE2 intrinsic on an SSE2 target.
+            unsafe { _mm_and_si128(first, second) }
+        }
+
+        /// Lanes `p..p + 64` where the probe hits, sixteen per vector.
+        #[inline]
+        pub fn hits_wide<const SINGLE: bool>(&self, haystack: &[u8], p: usize) -> [Vector; 4] {
+            let first = window::<WIDE>(haystack, p + self.first_at);
+            let second = window::<WIDE>(haystack, p + self.second_at);
+            [0, 1, 2, 3].map(|i| {
+                let a = any_of::<SINGLE>(load(first, i * LANES), self.first);
+                let b = any_of::<SINGLE>(load(second, i * LANES), self.second);
+                // SAFETY: a register-only SSE2 intrinsic on an SSE2 target.
+                unsafe { _mm_and_si128(a, b) }
+            })
+        }
+    }
+
+    /// Byte ranges as each range's start and width broadcast to every lane.
+    #[derive(Clone, Copy)]
+    pub struct PreparedRanges {
+        start: [Vector; 3],
+        width: [Vector; 3],
+    }
+
+    impl PreparedRanges {
+        #[inline]
+        pub fn new(ranges: [(u8, u8); 3]) -> Self {
+            // SAFETY: SSE2 is enabled for this target (the cfg on this module); broadcasting
+            // only writes registers.
+            let splat = |f: fn((u8, u8)) -> u8| {
+                ranges.map(|r| unsafe { _mm_set1_epi8(i8::from_ne_bytes([f(r)])) })
+            };
+            Self {
+                start: splat(|(a, _)| a),
+                width: splat(|(a, b)| b - a),
+            }
+        }
+
+        /// Lanes `p..p + 16` whose byte is in a range.
+        #[inline]
+        pub fn hits(&self, haystack: &[u8], p: usize) -> Vector {
+            let x = load(haystack, p);
+            // SAFETY: register-only SSE2 intrinsics on an SSE2 target. `x - start` saturating
+            // past `width` is zero exactly when the byte is within the range.
+            unsafe {
+                let zero = _mm_setzero_si128();
+                let within = |i: usize| {
+                    _mm_cmpeq_epi8(
+                        _mm_subs_epu8(_mm_sub_epi8(x, self.start[i]), self.width[i]),
+                        zero,
+                    )
+                };
+                _mm_or_si128(_mm_or_si128(within(0), within(1)), within(2))
+            }
+        }
+    }
+
+    #[inline]
+    fn load(haystack: &[u8], at: usize) -> Vector {
+        let bytes = window::<LANES>(haystack, at);
+        // SAFETY: `bytes` is sixteen readable bytes; `loadu` has no alignment requirement.
+        unsafe { _mm_loadu_si128(bytes.as_ptr().cast()) }
+    }
+
+    #[inline]
+    fn any_of<const SINGLE: bool>(x: Vector, bytes: [Vector; 3]) -> Vector {
+        // SAFETY: register-only SSE2 intrinsics on an SSE2 target.
+        unsafe {
+            if SINGLE {
+                return _mm_cmpeq_epi8(x, bytes[0]);
+            }
+            _mm_or_si128(
+                _mm_or_si128(_mm_cmpeq_epi8(x, bytes[0]), _mm_cmpeq_epi8(x, bytes[1])),
+                _mm_cmpeq_epi8(x, bytes[2]),
+            )
+        }
+    }
+
+    #[inline]
+    pub fn zero() -> Vector {
+        // SAFETY: a register-only SSE2 intrinsic on an SSE2 target.
+        unsafe { _mm_setzero_si128() }
+    }
+
+    #[inline]
+    pub fn or(a: Vector, b: Vector) -> Vector {
+        // SAFETY: a register-only SSE2 intrinsic on an SSE2 target.
+        unsafe { _mm_or_si128(a, b) }
+    }
+
+    #[inline]
+    pub fn any(v: Vector) -> bool {
+        mask(v) != 0
+    }
+
+    /// One bit per lane.
+    #[inline]
+    pub fn mask(v: Vector) -> u64 {
+        // SAFETY: a register-only SSE2 intrinsic on an SSE2 target.
+        u64::from(unsafe { _mm_movemask_epi8(v) }.cast_unsigned())
     }
 }
 
