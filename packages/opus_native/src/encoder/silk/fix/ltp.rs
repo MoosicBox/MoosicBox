@@ -94,7 +94,8 @@ fn corr_matrix(x: &[i16], l: usize, order: usize, xx: &mut [i32]) -> (i32, i32) 
             xx[(lag + j) * order + j] = energy;
             xx[j * order + lag + j] = energy;
         }
-        base2 -= 1;
+        // C steps `ptr2` one past the start after the last lag; the value is unused.
+        base2 = base2.wrapping_sub(1);
     }
     (nrg, rshifts)
 }

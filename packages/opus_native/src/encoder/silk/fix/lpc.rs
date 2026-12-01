@@ -249,9 +249,9 @@ pub(super) fn burg_modified(
         }
         for k in 0..=n + 1 {
             let tmp1 = caf[k];
-            let tmp2 = cab[n - k + 1];
+            let tmp2 = cab[n + 1 - k];
             caf[k] = tmp1.wrapping_add(lshift(smmul(tmp2, rc_q31), 1));
-            cab[n - k + 1] = tmp2.wrapping_add(lshift(smmul(tmp1, rc_q31), 1));
+            cab[n + 1 - k] = tmp2.wrapping_add(lshift(smmul(tmp1, rc_q31), 1));
         }
     }
 
