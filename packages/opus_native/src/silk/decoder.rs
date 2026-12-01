@@ -4423,8 +4423,9 @@ impl SilkDecoder {
         // Compute deltas for linear interpolation
         // silk_SMULBB: cast both difference and denom_q16 to i16 before multiply
         let denom_q16 = ((1_i64 << 16) / i64::from(STEREO_INTERP_LEN_MS * fs_khz)) as i32;
-        let diff0 = pred_q13[0] - state.pred_prev_q13[0];
-        let diff1 = pred_q13[1] - state.pred_prev_q13[1];
+        // C subtracts in int; silk_SMULBB then keeps the low 16 bits, which wraps.
+        let diff0 = pred_q13[0].wrapping_sub(state.pred_prev_q13[0]);
+        let diff1 = pred_q13[1].wrapping_sub(state.pred_prev_q13[1]);
         let delta0_q13 = ((i32::from(diff0) * i32::from(denom_q16 as i16)) + (1 << 15)) >> 16;
         let delta1_q13 = ((i32::from(diff1) * i32::from(denom_q16 as i16)) + (1 << 15)) >> 16;
 
