@@ -98,11 +98,24 @@ fn oracle() -> PathBuf {
         ),
     ] {
         // Hash from stdin: with a path argument, sha256sum escapes Windows
-        // backslashes and prefixes the digest with `\`.
-        let output = Command::new("sha256sum")
-            .stdin(std::fs::File::open(source.join("celt").join(name)).unwrap())
-            .output()
+        // backslashes and prefixes the digest with `\`. The pinned sources use
+        // LF line endings; a checkout with `core.autocrlf` (the Windows default)
+        // writes CRLF, which `git diff` treats as unchanged, so hash the
+        // LF-normalized text.
+        let text = std::fs::read(source.join("celt").join(name)).unwrap();
+        let mut normalized = Vec::with_capacity(text.len());
+        for (index, &byte) in text.iter().enumerate() {
+            if byte != b'\r' || text.get(index + 1) != Some(&b'\n') {
+                normalized.push(byte);
+            }
+        }
+        let mut child = Command::new("sha256sum")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
             .unwrap();
+        child.stdin.take().unwrap().write_all(&normalized).unwrap();
+        let output = child.wait_with_output().unwrap();
         assert!(output.status.success());
         assert_eq!(
             String::from_utf8(output.stdout)
@@ -117,9 +130,15 @@ fn oracle() -> PathBuf {
         std::env::temp_dir().join(format!("moosicbox-range-oracle-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let driver = directory.join("oracle.c");
-    let executable = directory.join("oracle");
+    let executable = directory.join(format!("oracle{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&driver, ORACLE).unwrap();
-    let output = Command::new("cc")
+    // MinGW on Windows provides `gcc` but not always `cc`.
+    let compiler = if Command::new("cc").arg("--version").output().is_ok() {
+        "cc"
+    } else {
+        "gcc"
+    };
+    let output = Command::new(compiler)
         .args(["-std=c99", "-O2", "-DFIXED_POINT", "-DOPUS_BUILD"])
         .arg("-I")
         .arg(source.join("include"))
