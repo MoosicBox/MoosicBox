@@ -9,6 +9,9 @@
 //! starts once a forward search has found where it ends.
 
 use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
+
+use crate::dfa::FxHasher;
 
 use crate::class::{ByteClass, UnicodeClass};
 use crate::hir::{Class, Hir, Look};
@@ -578,47 +581,45 @@ impl Compiler {
         }
         if self.reverse {
             for seq in &mut sequences {
-                seq.reverse();
+                seq.ranges[..usize::from(seq.len)].reverse();
             }
         }
         // A trie of the sequences with equal subtries merged: shared prefixes and shared
         // suffixes (continuation bytes, mostly) compile once.
         let end = self.empty()?;
-        let root = self.trie(&sequences, end, &mut HashMap::new())?;
+        sequences.sort_unstable_by_key(Sequence::key);
+        sequences.dedup();
+        let root = self.trie(&sequences, 0, end, &mut Built::default())?;
         Ok(Fragment { start: root, end })
     }
 
-    /// States matching any of `sequences` (all non-empty), each ending at `end`.
+    /// States matching any of `sequences` from position `depth` on (all longer than `depth`,
+    /// sorted by their ranges from `depth` on), each ending at `end`.
     fn trie(
         &mut self,
         sequences: &[Sequence],
+        depth: usize,
         end: StateId,
-        built: &mut HashMap<Vec<Transition>, StateId>,
+        built: &mut Built,
     ) -> Result<StateId, TooBig> {
-        // Group the sequences by their first range, keeping first-seen order.
-        let mut groups: Vec<((u8, u8), Vec<Sequence>)> = Vec::new();
-        for seq in sequences {
-            let (first, rest) = (seq[0], seq[1..].to_vec());
-            match groups.iter_mut().find(|(range, _)| *range == first) {
-                Some((_, tails)) => tails.push(rest),
-                None => groups.push((first, vec![rest])),
-            }
-        }
-        let mut transitions = Vec::with_capacity(groups.len());
-        for ((start, stop), tails) in &groups {
-            let nonempty: Vec<_> = tails.iter().filter(|t| !t.is_empty()).cloned().collect();
-            let next = if nonempty.is_empty() {
+        // The sequences sharing a range at `depth` are adjacent; those ending there come first
+        // (an ended sequence sorts before its extensions).
+        let mut transitions = Vec::new();
+        for group in sequences.chunk_by(|a, b| a.ranges[depth] == b.ranges[depth]) {
+            let (start, stop) = group[0].ranges[depth];
+            let ended = group.partition_point(|t| usize::from(t.len) == depth + 1);
+            let next = if ended == group.len() {
                 end
-            } else if nonempty.len() == tails.len() {
-                self.trie(&nonempty, end, built)?
+            } else if ended == 0 {
+                self.trie(group, depth + 1, end, built)?
             } else {
                 // One sequence ends where another goes on.
-                let rest = self.trie(&nonempty, end, built)?;
+                let rest = self.trie(&group[ended..], depth + 1, end, built)?;
                 self.add(Building::Union(vec![end, rest]))?
             };
             transitions.push(Transition {
-                start: *start,
-                end: *stop,
+                start,
+                end: stop,
                 next,
             });
         }
@@ -748,8 +749,41 @@ fn ascii(c: char) -> u8 {
     u8::try_from(c).unwrap_or(0x7F)
 }
 
-/// The byte ranges of one UTF-8 encoding length's sequences, in order.
-type Sequence = Vec<(u8, u8)>;
+/// The byte ranges of one UTF-8 encoding length's sequences, in order (`len` of them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Sequence {
+    ranges: [(u8, u8); 4],
+    len: u8,
+}
+
+impl Sequence {
+    /// The order the trie builder groups by: ranges position by position, a sequence before
+    /// its extensions.
+    fn key(&self) -> [(u8, u8, u8); 4] {
+        let mut key = [(0, 0, 0); 4];
+        for (i, slot) in key.iter_mut().enumerate() {
+            if let Some(&(a, b)) = self.ranges[..usize::from(self.len)].get(i) {
+                *slot = (1, a, b);
+            }
+        }
+        key
+    }
+
+    fn new(ranges: impl IntoIterator<Item = (u8, u8)>) -> Self {
+        let mut seq = Self {
+            ranges: [(0, 0); 4],
+            len: 0,
+        };
+        for (slot, range) in seq.ranges.iter_mut().zip(ranges) {
+            *slot = range;
+            seq.len += 1;
+        }
+        seq
+    }
+}
+
+/// Byte states already built for a UTF-8 trie, by their transitions.
+type Built = HashMap<Vec<Transition>, StateId, BuildHasherDefault<FxHasher>>;
 
 /// Appends the UTF-8 byte-range sequences matching exactly the scalar values `start..=end`.
 fn utf8_sequences(start: u32, end: u32, out: &mut Vec<Sequence>) {
@@ -777,7 +811,7 @@ fn utf8_sequences(start: u32, end: u32, out: &mut Vec<Sequence>) {
             }
         }
         if e <= 0x7F {
-            out.push(vec![(byte(s), byte(e))]);
+            out.push(Sequence::new([(byte(s), byte(e))]));
             continue;
         }
         // Split until every continuation byte position spans either one value or all of them.
@@ -800,7 +834,7 @@ fn utf8_sequences(start: u32, end: u32, out: &mut Vec<Sequence>) {
         let sa = char::from_u32(s).map_or(&[][..], |c| c.encode_utf8(&mut a).as_bytes());
         let sb = char::from_u32(e).map_or(&[][..], |c| c.encode_utf8(&mut b).as_bytes());
         debug_assert_eq!(sa.len(), sb.len());
-        out.push(sa.iter().zip(sb).map(|(&x, &y)| (x, y)).collect());
+        out.push(Sequence::new(sa.iter().zip(sb).map(|(&x, &y)| (x, y))));
     }
 }
 

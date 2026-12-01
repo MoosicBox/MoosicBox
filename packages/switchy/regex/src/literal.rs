@@ -325,13 +325,26 @@ fn class_lits(class: &Class) -> Option<Vec<Lit>> {
                         .collect(),
                 );
             }
-            let encoded: Vec<Vec<u8>> = chars.map(|ch| ch.to_string().into_bytes()).collect();
-            let len = encoded[0].len();
-            if encoded.iter().any(|e| e.len() != len) {
+            // Ranges ascend, so every character encodes to one length when the first and the
+            // last do.
+            let len = c.ranges().first()?.0.len_utf8();
+            if c.ranges().last()?.1.len_utf8() != len {
                 return None;
             }
-            let sets = (0..len)
-                .map(|i| ByteSet::new(encoded.iter().map(|e| e[i])))
+            let mut members = [[0_u64; 4]; 4];
+            for ch in chars {
+                let mut buf = [0; 4];
+                for (member, &b) in members.iter_mut().zip(ch.encode_utf8(&mut buf).as_bytes()) {
+                    member[usize::from(b / 64)] |= 1 << (b % 64);
+                }
+            }
+            let sets = members[..len]
+                .iter()
+                .map(|member| {
+                    ByteSet::new(
+                        (0..=255_u8).filter(|&b| member[usize::from(b / 64)] >> (b % 64) & 1 != 0),
+                    )
+                })
                 .collect::<Option<Vec<_>>>()?;
             Some(vec![Lit { sets, exact: false }])
         }

@@ -105,8 +105,9 @@ const MAX_CLEARS: usize = 3;
 /// Bytes per state below which a search that keeps clearing the cache gives up.
 const MIN_BYTES_PER_STATE: usize = 10;
 
+/// A fast hasher for small keys (states, transition lists): one multiply per word.
 #[derive(Default)]
-struct FxHasher(u64);
+pub struct FxHasher(u64);
 
 impl Hasher for FxHasher {
     fn finish(&self) -> u64 {
