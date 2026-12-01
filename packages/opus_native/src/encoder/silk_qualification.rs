@@ -284,9 +284,13 @@ pub(super) fn reference_packets(config: EncoderConfig, input: &[f32]) -> Vec<Vec
     let rate = config.sample_rate as u32;
     let delay = (rate / 400 + rate / 250) as usize;
     let length = input.len() / channels;
+    // Forced SILK, CBR, at most wideband (OPUS_SET_MAX_BANDWIDTH): libopus
+    // codes 24/48 kHz forced SILK above wideband as hybrid; capped, it codes
+    // wideband SILK from the resampled input, as native explicit SILK does.
+    // Input at 8/12/16 kHz is wideband or narrower anyway.
     let mut request = format!(
         "{{\"op\":\"encoder\",\"rate\":{rate},\"channels\":{channels}}}\n\
-         {{\"op\":\"configure\",\"controls\":[[11002,1000],[4002,{}],[4006,0]]}}\n\
+         {{\"op\":\"configure\",\"controls\":[[11002,1000],[4002,{}],[4006,0],[4004,1103]]}}\n\
          {{\"op\":\"decoder\",\"rate\":{rate},\"channels\":{channels}}}\n",
         config.bitrate
     );

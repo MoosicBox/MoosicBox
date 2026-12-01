@@ -537,17 +537,19 @@ fn qualify_public_case(config: EncoderConfig, kind: &str, speech: Option<&[i16]>
 #[ignore = "requires explicit pinned C oracle; same-rate SILK must match libopus packets"]
 fn public_silk_core_packets_match_c() {
     // The native SILK core reproduces pinned libopus's SILK encoder (forced
-    // SILK, CBR, audio application) bit for bit wherever no native deviation
-    // applies: same-rate mono input that is not digital silence, and stereo
-    // above libopus's mono-stream threshold, at rates where libopus keeps the
-    // full internal bandwidth (it narrows 12/16 kHz input below about 10
-    // kbit/s). Flush packets and media are covered by
-    // `public_silk_core_media_packets_match_c`.
+    // SILK, CBR, audio application, at most wideband) bit for bit wherever no
+    // native deviation applies, including 24/48 kHz input it resamples: mono
+    // input that is not digital silence, and stereo above libopus's
+    // mono-stream threshold, at rates where libopus keeps the full internal
+    // bandwidth (it narrows 12/16 kHz input below about 10 kbit/s). Flush
+    // packets and media are covered by `public_silk_core_media_packets_match_c`.
     let mut failures = Vec::new();
     for (rate, sample_rate) in [
         (8000_usize, SampleRate::Hz8000),
         (12000, SampleRate::Hz12000),
         (16000, SampleRate::Hz16000),
+        (24000, SampleRate::Hz24000),
+        (48000, SampleRate::Hz48000),
     ] {
         for (channels, bitrates) in [
             (crate::Channels::Mono, &[16_000_u32, 32_000][..]),
@@ -657,8 +659,9 @@ fn core_and_reference_stream(config: EncoderConfig, input: &[f32]) -> CoreStream
 #[ignore = "requires explicit pinned C oracle and reviewed media; same-rate SILK must match libopus packets"]
 #[allow(clippy::too_many_lines)] // One table of oracle cases.
 fn public_silk_core_media_packets_match_c() {
-    // Two seconds of reviewed speech and music, flush packets included, at
-    // 10/20/40/60 ms; a 60 ms rate that is not a whole number of 3-byte steps
+    // Two seconds of reviewed speech and music at 8/12/16 kHz and, resampled
+    // by the core as silk_Encode resamples, 24/48 kHz, flush packets included,
+    // at 10/20/40/60 ms; a 60 ms rate that is not a whole number of 3-byte steps
     // (21 kbit/s, also at 120 ms); 80/100/120 ms packets; stereo below
     // libopus's mono-stream threshold; and rates near the lowest at which
     // libopus keeps the full internal bandwidth. (10 ms 12/16 kHz stereo
@@ -667,7 +670,7 @@ fn public_silk_core_media_packets_match_c() {
     // stereo stream where libopus codes mono (an approved deviation): such
     // a stream is compared up to its first packet the encoder reports as
     // ranked stereo, and exactly the streams in `EXPECTED_RANKED` may rank.
-    const EXPECTED_RANKED: [&str; 11] = [
+    const EXPECTED_RANKED: [&str; 17] = [
         "music/8000/2/10/16000",
         "music/8000/2/10/18000",
         "music/8000/2/20/16000",
@@ -679,6 +682,12 @@ fn public_silk_core_media_packets_match_c() {
         "music/16000/2/20/16000",
         "music/16000/2/40/16000",
         "music/16000/2/60/16000",
+        "music/24000/2/20/16000",
+        "music/24000/2/40/16000",
+        "music/24000/2/60/16000",
+        "music/48000/2/20/16000",
+        "music/48000/2/40/16000",
+        "music/48000/2/60/16000",
     ];
     let directory = std::env::var("MOOSICBOX_OPUS_QUALIFICATION_MEDIA").unwrap();
     let mut failures = Vec::new();
@@ -686,7 +695,7 @@ fn public_silk_core_media_packets_match_c() {
     let mut ranked = Vec::new();
     for kind in ["speech", "music"] {
         let source = reviewed_media(&directory, kind);
-        for rate in [8000_usize, 12000, 16000] {
+        for rate in [8000_usize, 12000, 16000, 24000, 48000] {
             for channels in [crate::Channels::Mono, crate::Channels::Stereo] {
                 let count = super::super::channel_count(channels);
                 let converted = candidate_media(
@@ -779,10 +788,9 @@ fn public_silk_core_media_packets_match_c() {
 /// Part of [`public_silk_core_media_packets_match_c`]: the streams differing
 /// from pinned C among requests where libopus narrows SILK below the input
 /// rate (8 kHz internal for 12/16 kHz input near the floors) and 24/48 kHz
-/// input that libopus codes as SILK (resampled to 8/16 kHz): one second of
-/// reviewed speech and music, flush packets included. Stereo streams compare
-/// up to their first packet the encoder reports as a departure; requests libopus codes as hybrid
-/// are not coded by the core and are skipped.
+/// input (resampled to 8/16 kHz): one second of reviewed speech and music,
+/// flush packets included. Stereo streams compare up to their first packet
+/// the encoder reports as a departure.
 fn narrowed_and_resampled_core_failures(directory: &str) -> Vec<String> {
     let mut failures = Vec::new();
     let mut compared = Vec::new();
@@ -864,6 +872,8 @@ fn public_silk_core_stereo_tone_into_silence_matches_c() {
     for (rate, sample_rate) in [
         (8000_usize, SampleRate::Hz8000),
         (16000, SampleRate::Hz16000),
+        (24000, SampleRate::Hz24000),
+        (48000, SampleRate::Hz48000),
     ] {
         for milliseconds in [10, 20, 60] {
             let config = EncoderConfig {

@@ -638,8 +638,11 @@ impl SilkEncoder {
     /// core codes it at libopus's internal rate (see [`libopus_silk_rate`]),
     /// and the encoder takes `api` as its configuration.
     ///
-    /// Returns whether the core was enabled. The search path keeps 24/48 kHz
-    /// input that libopus codes as hybrid.
+    /// Returns whether the core was enabled: explicit SILK is coded as
+    /// libopus codes the same forced-SILK request capped at wideband, except
+    /// 10 ms 24/48 kHz stereo below libopus's stereo threshold, which keeps
+    /// the search path (the narrowed regime below is tuned for 12/16 kHz
+    /// input; resampled 24/48 kHz unequal stereo loses up to 2.5 dB on it).
     ///
     /// Native departure: 10 ms stereo below libopus's stereo threshold at a
     /// 12/16 kHz internal rate is coded at an 8 kHz internal rate. There
@@ -661,15 +664,15 @@ impl SilkEncoder {
             constituent_budget(api.bitrate, rate, api.frame_size, unit, 0)
         };
         let channels = super::channel_count(api.channels);
-        let Some(internal_rate) =
-            libopus_silk_rate(rate, channels, api.bitrate, api.frame_size, unit, budget)
-        else {
-            return Ok(false);
-        };
+        let internal_rate =
+            libopus_silk_rate(rate, channels, api.bitrate, api.frame_size, unit, budget);
         let narrowed = channels == 2
             && payload_ms == 10
             && internal_rate >= 12_000
             && libopus_mono_stream(api.bitrate, 100, false);
+        if narrowed && rate > 16_000 {
+            return Ok(false);
+        }
         // The stream starts at libopus's internal rate; the narrowband encoder
         // is the narrowed regime's alternative.
         let other = narrowed
@@ -759,6 +762,21 @@ impl SilkEncoder {
         }
         if core.narrowed {
             return Self::encode_core_narrowed(&self.config, core, &samples, stream, to_mono);
+        }
+        // 24/48 kHz input whose channels are equal in this packet keeps
+        // libopus's (lossless) downmix: a full-width stream cannot reconstruct
+        // it better, and ranking such packets by their lagged reconstruction
+        // only adds layout switches.
+        if core.api_rate > 16_000
+            && samples
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|frame| frame[0] == frame[1])
+        {
+            let packet = Self::encode_core_libopus(&self.config, core, &samples, stream, to_mono)?;
+            Self::advance_core_reference(core, &samples, &packet)?;
+            return Ok(packet);
         }
         let mut stereo = core.clone();
         // A full-width stream may not fit a small packet: then it is no
@@ -2787,15 +2805,16 @@ const fn layout_score([left, right, energy_left, energy_right]: [i128; 4]) -> i1
 /// packet.
 type CoreCandidate = (Option<i128>, Box<CoreStream>, Vec<u8>);
 
-/// libopus's SILK internal rate for a constant CBR request, or `None` where
-/// libopus codes the input as hybrid (`opus_encode_native`'s automatic
-/// bandwidth on its first frame, which a constant request keeps, then
-/// `opus_encode_frame_native`'s internal-rate limits and
-/// `silk_control_audio_bandwidth`): `compute_equiv_rate` for the stream's
-/// channels (CBR, complexity 10, no loss, SILK mode), the AUDIO-application
-/// thresholds without signal analysis (voice estimate 48; mediumband is not
-/// chosen automatically), at most wideband below a 15 kbit/s packet rate,
-/// capped by the input rate. `frame_size` is the packet's duration and
+/// libopus's SILK internal rate for a constant CBR forced-SILK request capped
+/// at wideband (`OPUS_SET_MAX_BANDWIDTH`; uncapped, libopus codes 24/48 kHz
+/// requests above wideband as hybrid, which explicit SILK never does):
+/// `opus_encode_native`'s automatic bandwidth on its first frame, which a
+/// constant request keeps, then `opus_encode_frame_native`'s internal-rate
+/// limits and `silk_control_audio_bandwidth`. That is `compute_equiv_rate`
+/// for the stream's channels (CBR, complexity 10, no loss, SILK mode), the
+/// AUDIO-application thresholds without signal analysis (voice estimate 48;
+/// mediumband is not chosen automatically), at most wideband, capped by the
+/// input rate. `frame_size` is the packet's duration and
 /// `unit`/`unit_bytes` its (first) SILK frame's duration and byte budget.
 fn libopus_silk_rate(
     rate: usize,
@@ -2804,12 +2823,10 @@ fn libopus_silk_rate(
     frame_size: usize,
     unit: usize,
     unit_bytes: usize,
-) -> Option<usize> {
+) -> usize {
     const NB: u8 = 0;
     const MB: u8 = 1;
     const WB: u8 = 2;
-    const SWB: u8 = 3;
-    const FB: u8 = 4;
     let frame_rate = (rate / frame_size) as i64;
     let stream_channels: i64 =
         if channels == 2 && !libopus_mono_stream(bitrate, frame_rate as u32, false) {
@@ -2822,35 +2839,23 @@ fn libopus_silk_rate(
         equiv -= (40 * stream_channels + 20) * (frame_rate - 50);
     }
     equiv -= equiv / 12;
-    // music + voice_est^2 * (voice - music) >> 14 at voice estimate 48.
-    let interpolate = |music: i64, voice: i64| music + ((48 * 48 * (voice - music)) >> 14);
-    let mut bandwidth = if equiv >= interpolate(12_000, 14_000) {
-        FB
-    } else if equiv >= interpolate(11_000, 13_500) {
-        SWB
-    } else if equiv >= 9000 {
+    // The cap turns superwideband and fullband into wideband.
+    let mut bandwidth = if equiv >= 9000 {
         // The NB<->MB and MB<->WB thresholds are equal, and libopus codes
         // an automatic mediumband as wideband.
         WB
     } else {
         NB
     };
-    let packet_bytes = super::packet::cbr_bytes(bitrate, frame_size * 48_000 / rate) as i64;
-    if frame_rate * packet_bytes * 8 < 15_000 {
-        bandwidth = bandwidth.min(WB);
-    }
     bandwidth = bandwidth.min(match rate {
         8000 => NB,
         12000 => MB,
-        16000 => WB,
-        24000 => SWB,
-        _ => FB,
+        _ => WB,
     });
     let mut desired = match bandwidth {
         NB => 8000,
         MB => 12000,
-        WB => 16000,
-        _ => return None,
+        _ => 16000,
     };
     let unit_rate = (rate / unit) as i64;
     let mut effective_max_rate = unit_rate * unit_bytes as i64 * 8;
@@ -2863,7 +2868,7 @@ fn libopus_silk_rate(
     if effective_max_rate < 7000 {
         desired = desired.min(8000);
     }
-    Some(desired.min(rate))
+    desired.min(rate)
 }
 
 /// Whether libopus's mono downmix `(L + R) / 2` of interleaved stereo

@@ -336,7 +336,7 @@ adaptive Auto engine are removed.
 
 ## SILK encoder core and its native deviations
 
-`Encoder::new_silk` codes input that libopus codes as SILK with a port of pinned
+`Encoder::new_silk` codes 8..48 kHz input with a port of pinned
 libopus's fixed-point SILK encoder (`src/encoder/silk/fix`: `silk_Encode` with its
 input resampler (copy, or AR2 + FIR down to the internal rate), mid/side prediction, VAD, bit reservoir, 10..60 ms SILK packets with
 conditional coding, and `silk_encode_frame_FIX` with pitch, noise shaping, LPC/NLSF,
@@ -350,10 +350,14 @@ with `encode_multiframe_packet`'s per-frame budgets). `public_silk_core_packets_
 `public_silk_core_media_packets_match_c` (two seconds of reviewed speech and music
 with flush packets at 20..120 ms, 21 kbit/s 60/120 ms, stereo below libopus's
 mono-stream threshold, rates near the full-bandwidth floor, and one second of 12/16 kHz
-input narrowed to 8 kHz near the floors and of 24/48 kHz input libopus codes as SILK,
-at 10..120 ms) and `public_silk_core_stereo_tone_into_silence_matches_c` check that its Opus packets
-equal pinned C's byte for byte wherever no deviation below applies. Approved native
-deviations:
+input narrowed to 8 kHz near the floors and of resampled 24/48 kHz input, at
+10..120 ms) and `public_silk_core_stereo_tone_into_silence_matches_c` check that its
+Opus packets equal pinned C's byte for byte wherever no deviation below applies, at
+every input rate. The reference is forced SILK, CBR, capped at wideband
+(`OPUS_SET_MAX_BANDWIDTH`). The cap exists only because libopus would otherwise
+widen forced SILK at 24/48 kHz input to Hybrid; explicit native SILK never changes
+mode. The native encoder's output bandwidth for 24/48 kHz SILK is wideband (16 kHz
+internal rate), the same as the capped C reference's. Approved native deviations:
 
 * **Digital silence.** A frame whose coded window is digital silence (its input and
   the previous frame's input are all zero; the coded frame lags the input by the
@@ -366,12 +370,15 @@ deviations:
   that does not fit is no candidate; every other frame that busts its budget
   becomes libopus's concealment frame, as in libopus. The encoder reports which
   packets took the ranked stereo stream; `public_silk_core_media_packets_match_c`
-  requires exactly the eleven expected music streams to rank. After a ranked
+  requires exactly the seventeen expected music streams (16 kbit/s stereo at 20..60
+  ms at every input rate, and 10 ms at 8 kHz) to rank. After a ranked
   stereo packet the stream returns to mono through libopus's transition (a
   zero-width stereo frame, or in an 80/100/120 ms packet full-width frames as
   `encode_multiframe_packet` codes them),
   but libopus's multi-frame path then pins its stream to mono for good
   (`force_channels = 1`), while native keeps applying its rate rule and ranking.
+  At 24/48 kHz a packet whose two input channels are equal keeps libopus's
+  (lossless) downmix without ranking.
 * **10 ms low-rate stereo.** Below libopus's stereo threshold, 10 ms stereo that
   libopus codes at a 12/16 kHz internal rate keeps libopus's mono stream while the
   input's channels are alike (the downmix keeps 3 dB on both). Where they differ,
@@ -383,8 +390,11 @@ deviations:
   every packet and resets like the decoder (`silk_decoder_set_fs`) when the stream
   switches to it. Offset speech at 16 kbit/s reaches 4.1..5.3 dB per channel (under
   3 dB for the downmix or any one fixed layout).
-* **Search path kept.** 24/48 kHz requests that libopus codes as hybrid stay on the
-  native search encoder.
+* **Search path kept.** 10 ms 24/48 kHz stereo below libopus's stereo threshold
+  stays on the native search encoder with its own conversion (on the 10 ms
+  low-rate stereo regime, tuned for 12/16 kHz input, resampled unequal stereo
+  loses up to 2.5 dB). The synthetic matrix gates it against uncapped C (see the
+  C-relative gate), an exception that ends with the search path.
 
 ## Exact 192-case SILK command and serial shards
 

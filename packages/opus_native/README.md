@@ -93,9 +93,11 @@ Passing unit tests do not establish end-to-end waveform correctness.
     libopus's 5 kbit/s per channel minimum target (5–128 kbit/s mono,
     10–128 kbit/s stereo) from 20 ms; 10 ms packets need 7.2 kbit/s mono or
     10.4 kbit/s stereo to always hold a native SILK frame. Native quality at
-    these floors is below libopus's in several cells. Packets above 20 ms
-    carry 20 ms SILK frames (code 3); libopus uses one 40/60 ms SILK frame,
-    or two for 80/120 ms, so only 100 ms packets have libopus's frame count.
+    these floors is below libopus's in several cells. A port of libopus's
+    fixed-point SILK encoder codes every input rate at libopus's internal
+    rate (resampling as libopus does; at most wideband) and its packets equal
+    libopus's forced-SILK, at-most-wideband packets byte for byte, apart from
+    the deviations listed in `test_runner/QUALIFICATION.md`.
   * Hybrid: 24/48 kHz, mono/stereo, 10–120 ms, up to 300 kbit/s per channel.
     libopus codes forced hybrid as SILK below a 15 kbit/s packet rate; lower
     requests are raised to that floor (24 kbit/s for 10 ms stereo, the

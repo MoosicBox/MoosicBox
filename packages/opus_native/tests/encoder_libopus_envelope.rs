@@ -681,10 +681,11 @@ fn multiframe_packets_have_libopus_frame_counts_and_cbr_sizes() {
         let (packets, _) = encode(case, &input);
         for packet in &packets {
             assert_eq!(toc_mode(packet), case.toc, "{case:?}");
-            // Native SILK at its own rate frames packets as libopus does: one
-            // SILK packet up to 60 ms, 80 ms as 2 x 40, 100 ms as 5 x 20 and
-            // 120 ms as 2 x 60. Every other constituent frame is 20 ms.
-            let constituent = if case.toc == SILK && case.rate <= 16000 {
+            // Native SILK (the libopus core, at every input rate) frames
+            // packets as libopus does: one SILK packet up to 60 ms, 80 ms as
+            // 2 x 40, 100 ms as 5 x 20 and 120 ms as 2 x 60. Every other
+            // constituent frame is 20 ms.
+            let constituent = if case.toc == SILK {
                 match case.tenths {
                     400 | 800 => 400,
                     600 | 1200 => 600,

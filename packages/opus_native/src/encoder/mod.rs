@@ -220,9 +220,11 @@ impl Encoder {
     /// bound is 128,000 bits/s; the lower bound is libopus's 5,000 bits/s per
     /// channel from 20 ms, and for 10 ms the lowest rate at which native SILK
     /// fits every frame (7,200 bits/s mono, 10,400 stereo). As in libopus,
-    /// CBR packets are padded to exactly their size. Packets above 20 ms
-    /// carry 20 ms SILK frames (libopus uses one 40/60 ms SILK frame, or two
-    /// for 80/120 ms).
+    /// CBR packets are padded to exactly their size. Apart from 10 ms stereo
+    /// below libopus's stereo threshold, the libopus SILK encoder core codes
+    /// the input at libopus's internal rate, at most wideband (24/48 kHz
+    /// resampled as `silk_Encode` resamples it), with libopus's framing (one
+    /// 40/60 ms SILK frame, two for 80/120 ms).
     ///
     /// # Errors
     /// * Returns `InvalidArgument` for a zero bitrate or an illegal duration.
@@ -270,9 +272,9 @@ impl Encoder {
         let mut silk = silk::SilkEncoder::new(internal)?;
         let libopus = config.sample_rate as usize / 400 + config.sample_rate as usize / 250;
         let mut encoder = Self::shell(config);
-        // Input that libopus codes as SILK is coded by the libopus SILK core
-        // (see `SilkEncoder::enable_core`), whose whole path (resampler,
-        // encoder and decoder) has libopus's delay.
+        // The libopus SILK core (see `SilkEncoder::enable_core`) codes the
+        // input at libopus's internal rate, capped at wideband; its whole path
+        // (resampler, encoder and decoder) has libopus's delay.
         let core = silk.enable_core(config)?;
         if core {
             encoder.silk_core_delay = libopus;
@@ -283,8 +285,8 @@ impl Encoder {
         encoder.packet_bytes = packet::cbr_bytes(config.bitrate, size);
         encoder.silk = Some(silk);
         if converted && !core {
-            // libopus codes this request as hybrid; the search path keeps its
-            // native conversion.
+            // 10 ms stereo below libopus's stereo threshold: the search path
+            // keeps its native conversion.
             let input = resample::SilkInput::new(
                 channel_count(config.channels),
                 config.sample_rate as u32,

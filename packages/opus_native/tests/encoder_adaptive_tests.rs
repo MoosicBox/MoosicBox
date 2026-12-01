@@ -230,8 +230,14 @@ fn reference_silk_high_rate_input_preserves_alignment_and_tail() {
                     .min_by(|a, b| a.1.total_cmp(&b.1))
                     .unwrap()
                     .0;
+                // At most 83 us: 2 samples at 24 kHz, 4 at 48 kHz. The libopus
+                // SILK core's packets equal pinned C's (capped at wideband) on
+                // this input, and C's own reconstruction is best aligned at -3
+                // samples at 48 kHz 10 ms (-2 at 20 ms, -1 at 24 kHz): the
+                // encoder resampler's group delay, not a native offset.
+                let tolerance = 2 * rate as i32 / 24_000;
                 assert!(
-                    best.abs() <= 2,
+                    best.abs() <= tolerance,
                     "SILK {rate} {channels:?} {duration}ms delay mismatch={best}"
                 );
             }
