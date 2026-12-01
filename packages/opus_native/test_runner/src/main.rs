@@ -491,17 +491,14 @@ fn run(options: Options) -> Result<bool> {
     let mut corpus = Sha256::new();
     corpus.update(read(&root.join("inventory.json"))?);
     corpus.update(read(&root.join("provenance.json"))?);
-    let missing_from_current = previous
-        .as_ref()
-        .map(|previous| {
-            previous
-                .records
-                .keys()
-                .filter(|id| !entries.contains_key(*id))
-                .cloned()
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let missing_from_current = previous.as_ref().map_or_default(|previous| {
+        previous
+            .records
+            .keys()
+            .filter(|id| !entries.contains_key(*id))
+            .cloned()
+            .collect::<Vec<_>>()
+    });
     for (id, entry) in entries {
         let mut record = isolation::run(&root, &id, &entry, &snapshot);
         if let Some(previous) = &previous {

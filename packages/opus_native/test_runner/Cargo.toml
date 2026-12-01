@@ -11,6 +11,10 @@ version     = { workspace = true }
 [package.metadata]
 examples = false
 
+[[example]]
+name              = "native_oracle"
+required-features = ["hybrid"]
+
 [dependencies]
 moosicbox_opus_native              = { workspace = true }
 moosicbox_opus_native_test_vectors = { workspace = true }
