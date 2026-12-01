@@ -208,6 +208,17 @@ fn shard(executable: &std::ffi::OsStr, index: usize, shards: usize) -> (Vec<Stri
 /// * `silk_fec_concealment_follows_signal_type_12k`: SILK 40 ms with in-band
 ///   FEC; concealment attenuation follows the decoder's `prevSignalType`
 ///   rather than a separately kept (stale) voicing flag.
+/// * `celt_plc_end_band_after_silk_redundancy_48k`: SILK NB 100 ms ending in
+///   SILK-to-CELT redundancy, a loss concealed by CELT, then SILK MB. Every
+///   frame (SILK-only included) sets the CELT end band, so the noise PLC of
+///   the CELT-to-SILK transition stops at band 13, not 21.
+/// * `celt_plc_end_band_after_redundancy_loss_16k`: SILK NB 120 ms with
+///   SILK-to-CELT redundancy, then a loss whose CELT noise PLC uses the
+///   narrowband end band.
+/// * `silk_fec_after_celt_concealment_12k`: empty SILK constituents after
+///   CELT are concealed by CELT, then an FEC request for a SILK packet.
+///   FEC gates on the last packet's mode (`st->mode`), not the concealment
+///   mode; it then resets SILK and fades in from CELT concealment.
 const FIXTURES: &[(&str, &[u8])] = &[
     (
         "silk_side_lbrr_ltp_scaling_8k",
@@ -256,6 +267,18 @@ const FIXTURES: &[(&str, &[u8])] = &[
     (
         "silk_fec_concealment_follows_signal_type_12k",
         include_bytes!("fixtures/decoder_sweep/silk_fec_concealment_follows_signal_type_12k.bin"),
+    ),
+    (
+        "celt_plc_end_band_after_silk_redundancy_48k",
+        include_bytes!("fixtures/decoder_sweep/celt_plc_end_band_after_silk_redundancy_48k.bin"),
+    ),
+    (
+        "celt_plc_end_band_after_redundancy_loss_16k",
+        include_bytes!("fixtures/decoder_sweep/celt_plc_end_band_after_redundancy_loss_16k.bin"),
+    ),
+    (
+        "silk_fec_after_celt_concealment_12k",
+        include_bytes!("fixtures/decoder_sweep/silk_fec_after_celt_concealment_12k.bin"),
     ),
 ];
 

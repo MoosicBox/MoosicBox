@@ -173,6 +173,10 @@ pub struct Decoder {
 
     #[allow(dead_code)]
     prev_mode: Option<OpusMode>,
+    /// Mode of the last accepted packet (the reference `st->mode`), which
+    /// unlike `prev_mode` is not changed by PLC/DTX constituents.
+    #[cfg_attr(not(feature = "silk"), allow(dead_code))]
+    packet_mode: Option<OpusMode>,
     #[cfg(feature = "celt")]
     prev_redundancy: bool,
     #[cfg(all(feature = "silk", feature = "celt"))]
@@ -240,6 +244,7 @@ impl Decoder {
             celt_packet_channels: None,
 
             prev_mode: None,
+            packet_mode: None,
             #[cfg(feature = "celt")]
             prev_redundancy: false,
             #[cfg(all(feature = "silk", feature = "celt"))]
@@ -386,6 +391,7 @@ impl Decoder {
                     frames = frames.len(),
                 )));
             }
+            self.packet_mode = Some(config.mode);
 
             let mut current_output_offset = 0;
 
@@ -701,6 +707,7 @@ impl Decoder {
     }
 
     #[cfg(feature = "silk")]
+    #[allow(clippy::too_many_lines)] // Reference FEC ordering: prefix PLC, SILK, CELT layer, transition.
     fn decode_fec_frame(&mut self, packet: &[u8], output: &mut [i16]) -> Result<usize> {
         let Some(&byte) = packet.first() else {
             return Err(Error::InvalidPacket("empty FEC packet".into()));
@@ -717,10 +724,11 @@ impl Decoder {
             return Err(Error::InvalidPacket("invalid FEC duration".into()));
         }
         let samples = Self::calculate_samples(config.frame_size, self.sample_rate as u32);
-        // The reference conceals the whole request when either endpoint is CELT
-        // or the requested interval cannot contain this packet's FEC duration.
+        // The reference conceals the whole request when this packet or the last
+        // accepted one (`st->mode`, not the concealment mode) is CELT, or when
+        // the requested interval cannot contain this packet's FEC duration.
         if config.mode == OpusMode::CeltOnly
-            || self.prev_mode == Some(OpusMode::CeltOnly)
+            || self.packet_mode == Some(OpusMode::CeltOnly)
             || requested < samples
         {
             return self.decode_loss_inner(output, requested);
@@ -729,6 +737,7 @@ impl Decoder {
         if prefix > 0 {
             self.decode_loss_inner(output, prefix)?;
         }
+        self.packet_mode = Some(config.mode);
         let offset = prefix * self.channels as usize;
         if frames[0].len() <= 1 {
             // opus_decode_frame treats a short FEC payload as PLC/DTX in
@@ -740,6 +749,14 @@ impl Decoder {
             )?;
             self.last_packet_samples = requested;
             return Ok(requested);
+        }
+        // An FEC frame is a decoded frame: after CELT (including CELT
+        // concealment of empty constituents) SILK restarts from reset.
+        let from_celt = self.prev_mode == Some(OpusMode::CeltOnly);
+        if from_celt {
+            self.silk.reset_decoder_state();
+            self.silk_resamplers.clear();
+            self.silk_resampler_input_rate = 0;
         }
         self.decode_silk_payload_inner(
             &mut range::RangeDecoder::new(frames[0])?,
@@ -755,6 +772,17 @@ impl Decoder {
             &mut output[offset..offset + samples * self.channels as usize],
             true,
         )?;
+        // ... and fades in from 5 ms of CELT concealment, then sets the CELT
+        // end band from the packet's bandwidth, as opus_decode_frame does.
+        #[cfg(feature = "celt")]
+        let transition = if from_celt {
+            Some(self.celt_transition_pcm()?)
+        } else {
+            None
+        };
+        #[cfg(feature = "celt")]
+        self.celt
+            .set_end_band(Self::celt_end_band(config.bandwidth));
         #[cfg(feature = "celt")]
         if config.mode == OpusMode::Hybrid {
             if self.prev_mode.is_some_and(|mode| mode != OpusMode::Hybrid) && !self.prev_redundancy
@@ -766,14 +794,6 @@ impl Decoder {
             self.celt.configure_synthesis_channels(self.channels);
             self.celt.set_output_rate(self.sample_rate)?;
             self.celt.set_start_band(17);
-            // opus_decode_frame sets the end band from the FEC packet's
-            // bandwidth before concealing the CELT layer.
-            self.celt
-                .set_end_band(if config.bandwidth == Bandwidth::SuperWideband {
-                    19
-                } else {
-                    21
-                });
             let decoded = self
                 .celt
                 .conceal(samples * 48000 / self.sample_rate as usize)?;
@@ -794,6 +814,13 @@ impl Decoder {
                 self.channels as usize,
                 self.sample_rate as u32,
                 &mut output[offset..],
+            )?;
+        }
+        #[cfg(feature = "celt")]
+        if let Some(old) = transition {
+            self.fade_transition_head(
+                &old,
+                &mut output[offset..offset + samples * self.channels as usize],
             )?;
         }
         self.prev_mode = Some(config.mode);
@@ -1377,12 +1404,8 @@ impl Decoder {
         self.celt.set_output_rate(self.sample_rate)?;
         self.celt.set_frame_size(internal_samples)?;
         self.celt.set_start_band(0);
-        self.celt.set_end_band(match config.bandwidth {
-            Bandwidth::Narrowband => 13,
-            Bandwidth::Mediumband | Bandwidth::Wideband => 17,
-            Bandwidth::SuperWideband => 19,
-            Bandwidth::Fullband => 21,
-        });
+        self.celt
+            .set_end_band(Self::celt_end_band(config.bandwidth));
         let synthesis_channels = self.channels;
         self.celt.configure_synthesis_channels(synthesis_channels);
         let decoded_frame = self.celt.decode_celt_frame(&mut ec, frame_data.len())?;
@@ -1479,9 +1502,7 @@ impl Decoder {
         };
         self.frame_redundancy = direction.is_some();
         let transition = if self.prev_mode == Some(OpusMode::CeltOnly) && direction.is_none() {
-            let mut old = vec![0; self.sample_rate as usize / 200 * self.channels as usize];
-            self.conceal_celt(&mut old, self.sample_rate as usize / 200)?;
-            Some(old)
+            Some(self.celt_transition_pcm()?)
         } else {
             None
         };
@@ -1490,12 +1511,12 @@ impl Decoder {
         self.celt_packet_channels = Some(channels);
         self.celt.configure_synthesis_channels(synthesis);
         self.celt.set_output_rate(self.sample_rate)?;
-        let end_band = match config.bandwidth {
-            Bandwidth::Narrowband => 13,
-            Bandwidth::Mediumband | Bandwidth::Wideband => 17,
-            Bandwidth::SuperWideband => 19,
-            Bandwidth::Fullband => 21,
-        };
+        let end_band = Self::celt_end_band(config.bandwidth);
+        // opus_decode_frame sets the CELT end band from every frame's bandwidth,
+        // SILK-only frames included, after any transition concealment. It
+        // persists into later CELT concealment (e.g. after SILK-to-CELT
+        // redundancy), which bounds the noise-based PLC.
+        self.celt.set_end_band(end_band);
         let redundant = if direction == Some(true) {
             Some(self.decode_redundant_pcm(&frame_data[bytes..], end_band)?)
         } else {
@@ -1572,6 +1593,25 @@ impl Decoder {
             &mut pcm,
         )?;
         Ok(pcm)
+    }
+
+    /// The CELT end band coded for a frame of the given bandwidth.
+    #[cfg(feature = "celt")]
+    const fn celt_end_band(bandwidth: Bandwidth) -> usize {
+        match bandwidth {
+            Bandwidth::Narrowband => 13,
+            Bandwidth::Mediumband | Bandwidth::Wideband => 17,
+            Bandwidth::SuperWideband => 19,
+            Bandwidth::Fullband => 21,
+        }
+    }
+
+    /// 5 ms of CELT concealment that a CELT-to-SILK/hybrid frame fades from.
+    #[cfg(all(feature = "silk", feature = "celt"))]
+    fn celt_transition_pcm(&mut self) -> Result<Vec<i16>> {
+        let mut old = vec![0; self.sample_rate as usize / 200 * self.channels as usize];
+        self.conceal_celt(&mut old, self.sample_rate as usize / 200)?;
+        Ok(old)
     }
 
     #[cfg(all(feature = "silk", feature = "celt"))]
