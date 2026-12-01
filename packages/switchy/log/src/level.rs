@@ -7,20 +7,32 @@ use std::str::FromStr;
 ///
 /// Ordered by verbosity: `TRACE > DEBUG > INFO > WARN > ERROR`, so a [`LevelFilter`] admits
 /// every level at or below it.
+///
+/// The constants cover every level, so a `match` on them is exhaustive.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Level(u8);
+pub struct Level(Verbosity);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(u8)]
+enum Verbosity {
+    Error = 1,
+    Warn,
+    Info,
+    Debug,
+    Trace,
+}
 
 impl Level {
     /// Something failed.
-    pub const ERROR: Self = Self(1);
+    pub const ERROR: Self = Self(Verbosity::Error);
     /// Something may need attention.
-    pub const WARN: Self = Self(2);
+    pub const WARN: Self = Self(Verbosity::Warn);
     /// Normal operation worth recording.
-    pub const INFO: Self = Self(3);
+    pub const INFO: Self = Self(Verbosity::Info);
     /// Detail for diagnosing problems.
-    pub const DEBUG: Self = Self(4);
+    pub const DEBUG: Self = Self(Verbosity::Debug);
     /// Very verbose detail.
-    pub const TRACE: Self = Self(5);
+    pub const TRACE: Self = Self(Verbosity::Trace);
 
     /// Every level, least verbose first.
     pub const ALL: [Self; 5] = [
@@ -35,18 +47,18 @@ impl Level {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self.0 {
-            1 => "ERROR",
-            2 => "WARN",
-            3 => "INFO",
-            4 => "DEBUG",
-            _ => "TRACE",
+            Verbosity::Error => "ERROR",
+            Verbosity::Warn => "WARN",
+            Verbosity::Info => "INFO",
+            Verbosity::Debug => "DEBUG",
+            Verbosity::Trace => "TRACE",
         }
     }
 
     /// 1 (`ERROR`) to 5 (`TRACE`).
     #[must_use]
     pub const fn verbosity(self) -> u8 {
-        self.0
+        self.0 as u8
     }
 }
 
@@ -120,16 +132,19 @@ impl LevelFilter {
     /// The filter admitting `level` and everything less verbose.
     #[must_use]
     pub const fn from_level(level: Level) -> Self {
-        Self(level.0)
+        Self(level.verbosity())
     }
 
     /// The most verbose level admitted, or `None` for [`OFF`](Self::OFF).
     #[must_use]
     pub const fn into_level(self) -> Option<Level> {
-        if self.0 == 0 {
-            None
-        } else {
-            Some(Level(self.0))
+        match self.0 {
+            0 => None,
+            1 => Some(Level::ERROR),
+            2 => Some(Level::WARN),
+            3 => Some(Level::INFO),
+            4 => Some(Level::DEBUG),
+            _ => Some(Level::TRACE),
         }
     }
 
@@ -137,7 +152,7 @@ impl LevelFilter {
     #[must_use]
     #[inline]
     pub const fn admits(self, level: Level) -> bool {
-        level.0 <= self.0
+        level.verbosity() <= self.0
     }
 
     /// 0 (`OFF`) to 5 (`TRACE`).
@@ -149,7 +164,7 @@ impl LevelFilter {
     /// The filter with this verbosity; anything above 5 is `TRACE`.
     #[must_use]
     pub const fn from_verbosity(verbosity: u8) -> Self {
-        if verbosity > Level::TRACE.0 {
+        if verbosity > Level::TRACE.verbosity() {
             Self::TRACE
         } else {
             Self(verbosity)
@@ -198,7 +213,7 @@ impl FromStr for LevelFilter {
         if let Ok(number) = text.parse::<usize>() {
             return u8::try_from(number)
                 .ok()
-                .filter(|&number| number <= Level::TRACE.0)
+                .filter(|&number| number <= Level::TRACE.verbosity())
                 .map(Self)
                 .ok_or(ParseLevelFilterError);
         }
