@@ -133,7 +133,9 @@ fn transition_payload_and_silence_match_public_reference() {
 }
 
 const FADE_ORACLE: &str = r#"
-import json,sys,pathlib,subprocess,tempfile,re,shlex
+import json,sys,pathlib,subprocess,tempfile,re
+sys.path.insert(0,sys.argv[2])
+from oracle import compile_probe
 m=json.loads(subprocess.check_output([sys.argv[1],'provenance']))
 assert m['fixed_point'] and not m['res24'] and m['tracked_clean']
 root=pathlib.Path(m['source'])
@@ -152,11 +154,10 @@ int main(void) {
  }
 }
 '''
-compiler=shlex.split(m['compile_commands'][0]['command'])[0]
 with tempfile.TemporaryDirectory(prefix='opus-fade-') as d:
- src=pathlib.Path(d)/'fade.c';exe=pathlib.Path(d)/'fade'
+ src=pathlib.Path(d)/'fade.c'
  src.write_text(program)
- subprocess.run([compiler,'-std=c99','-DFIXED_POINT=1','-DVAR_ARRAYS=1','-I'+str(root/'include'),'-I'+str(root/'celt'),str(src),'-o',str(exe)],check=True)
+ exe=compile_probe(m['compile_commands'][0]['command'],[src],pathlib.Path(d)/'fade',defines=['FIXED_POINT=1','VAR_ARRAYS=1'],includes=[root/'include',root/'celt'])
  sys.stdout.buffer.write(subprocess.check_output([str(exe)]))
 "#;
 
@@ -169,6 +170,7 @@ fn smooth_fade_matches_pinned_c_arithmetic() {
     let result = Command::new("python3")
         .args(["-B", "-c", FADE_ORACLE])
         .arg(executable)
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/libopus/src"))
         .output()
         .unwrap();
     assert!(
@@ -209,7 +211,9 @@ fn smooth_fade_matches_pinned_c_arithmetic() {
 mod output;
 
 const ACCUM_ORACLE: &str = r#"
-import json,sys,pathlib,subprocess,tempfile,shlex,hashlib,re
+import json,sys,pathlib,subprocess,tempfile,hashlib,re
+sys.path.insert(0,sys.argv[2])
+from oracle import compile_probe
 m=json.loads(subprocess.check_output([sys.argv[1],'provenance']))
 assert m['fixed_point'] and not m['res24'] and m['tracked_clean']
 archive=pathlib.Path(m['archive']);assert hashlib.sha256(archive.read_bytes()).hexdigest()==m['archive_sha256']
@@ -235,10 +239,9 @@ int main(void) {
  }
 }
 '''
-compiler=shlex.split(m['compile_commands'][0]['command'])[0]
 with tempfile.TemporaryDirectory(prefix='opus-accum-') as d:
- src=pathlib.Path(d)/'accum.c';exe=pathlib.Path(d)/'accum';src.write_text(program)
- subprocess.run([compiler,'-std=c99','-DFIXED_POINT=1','-DVAR_ARRAYS=1','-I'+str(root/'include'),'-I'+str(root/'celt'),str(src),str(archive),'-lm','-o',str(exe)],check=True)
+ src=pathlib.Path(d)/'accum.c';src.write_text(program)
+ exe=compile_probe(m['compile_commands'][0]['command'],[src],pathlib.Path(d)/'accum',defines=['FIXED_POINT=1','VAR_ARRAYS=1'],includes=[root/'include',root/'celt'],archive=archive,math_library=True)
  sys.stdout.buffer.write(subprocess.check_output([str(exe)]))
 "#;
 
@@ -251,6 +254,7 @@ fn accumulation_matches_qualified_c_deemphasis() {
     let result = Command::new("python3")
         .args(["-B", "-c", ACCUM_ORACLE])
         .arg(executable)
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/libopus/src"))
         .output()
         .unwrap();
     assert!(

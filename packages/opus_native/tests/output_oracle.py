@@ -9,7 +9,6 @@ Internal probes compile temporary executables, never shared libraries.
 """
 import os
 import pathlib
-import shlex
 import struct
 import subprocess
 import sys
@@ -17,7 +16,7 @@ import tempfile
 
 root = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "libopus/src"))
-from oracle import Oracle
+from oracle import Oracle, compile_probe
 
 executable = os.environ.get("MOOSICBOX_OPUS_REFERENCE_ORACLE")
 if not executable:
@@ -52,31 +51,22 @@ with Oracle(executable) as oracle:
 source = pathlib.Path(manifest["source"])
 archive = pathlib.Path(manifest["archive"])
 # Use the exact qualified compiler command, not a guessed PATH compiler.
-compiler = shlex.split(manifest["compile_commands"][0]["command"])[0]
+compile_command = manifest["compile_commands"][0]["command"]
 
 
 def run_probe(program, raw=b"", arguments=(), link_archive=False):
     with tempfile.TemporaryDirectory(prefix="opus-output-oracle-") as directory:
         c = pathlib.Path(directory) / "oracle.c"
-        binary = pathlib.Path(directory) / (
-            "oracle.exe" if os.name == "nt" else "oracle"
-        )
         c.write_text(program)
-        command = [
-            compiler,
-            "-std=c99",
-            "-O2",
-            "-I",
-            str(source / "include"),
-            "-I",
-            str(source / "celt"),
-            str(c),
-        ]
-        if link_archive:
-            command.append(str(archive))
-            if os.name != "nt":
-                command.append("-lm")
-        subprocess.run(command + ["-o", str(binary)], check=True)
+        binary = compile_probe(
+            compile_command,
+            [c],
+            pathlib.Path(directory) / "oracle",
+            includes=[source / "include", source / "celt"],
+            archive=archive if link_archive else None,
+            optimize=True,
+            math_library=link_archive,
+        )
         subprocess.run(
             [str(binary), *map(str, arguments)],
             input=raw,
@@ -135,8 +125,18 @@ static int16_t sig2res(int32_t x) { x=(x+2048)>>12; return x>32767?32767:(x< -32
 #define ADD_RES(a,b) ((a)+(b))
 #define VARDECL(t,n) t *n
 #define SAVE_STACK
+#ifdef _MSC_VER
+/* MSVC has no variable-length arrays. */
+#include <malloc.h>
+#define ALLOC(n,size,t) n=(t*)_alloca(sizeof(t)*(size))
+#else
 #define ALLOC(n,size,t) t storage[size]; n=storage
+#endif
 #define RESTORE_STACK
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 """
 channels, rate = map(int, sys.argv[1:])
 raw = sys.stdin.buffer.read()
@@ -153,6 +153,10 @@ static int read_i32(int32_t *value) {
 }
 int main(int argc, char **argv) {
   if(argc!=4) return 2;
+#ifdef _WIN32
+  /* Binary transport: no newline translation or Ctrl-Z end of file. */
+  _setmode(_fileno(stdin),_O_BINARY); _setmode(_fileno(stdout),_O_BINARY);
+#endif
   int channels=atoi(argv[1]), rate=atoi(argv[2]), n=atoi(argv[3]);
   celt_sig *inputs[2];
   for(int ch=0;ch<channels;ch++) { inputs[ch]=calloc((size_t)n,sizeof(celt_sig)); if(!inputs[ch]) return 3; }
