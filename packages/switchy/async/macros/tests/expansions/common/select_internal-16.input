@@ -1,0 +1,34 @@
+// bmux/packages/tui-runtime/src/runtime.rs
+@ path = :: switchy_async ;
+biased ;
+delivery = std :: future :: poll_fn (| cx | self . presenter . poll_present (cx , & mut self . program)) , if self . pending_presentation . is_some () => {
+    if let Some ((started , scheduled)) = self . pending_presentation . take () && let Err (error) = self . complete_presentation (delivery , started , scheduled) {
+        return Err (LoopError :: Presenter (error)) ;
+    }
+}
+terminal = self . terminal_rx . recv () , if ! self . exiting => {
+    if let Some (event) = terminal && let Err (error) = self . apply_admitted (event , QueueSource :: TerminalFifo , RuntimeEvent :: Terminal) {
+        return Err (LoopError :: Program (error)) ;
+    }
+}
+reliable = self . reliable_rx . recv () , if ! self . exiting => {
+    if let Some (message) = reliable && let Err (error) = self . apply_admitted (message , QueueSource :: ApplicationFifo , RuntimeEvent :: Message) {
+        return Err (LoopError :: Program (error)) ;
+    }
+}
+completion = self . commands . next_completion () , if ! self . exiting && ! self . commands . is_empty () => {
+    if let Some (message) = completion . and_then (| completion | completion . message) && let Err (error) = self . apply_event (RuntimeEvent :: Message (message)) {
+        return Err (LoopError :: Program (error)) ;
+    }
+}
+subscription = self . subscription_rx . recv () , if ! self . exiting => {
+    if let Some (message) = subscription && let Err (error) = self . apply_admitted (message , QueueSource :: Subscription , RuntimeEvent :: Message) {
+        return Err (LoopError :: Program (error)) ;
+    }
+}
+() = self . subscriptions . next_completion () , if ! self . subscriptions . is_empty () => {}
+() = self . terminal_latest_rx . notified () => {}
+() = self . latest_rx . notified () => {}
+() = self . control . notify . notified () => {}
+() = & mut sleep => {}
+

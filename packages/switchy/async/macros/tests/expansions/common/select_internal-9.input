@@ -1,0 +1,3 @@
+// bmux/packages/cli/src/runtime/bare_terminal.rs
+@ path = :: switchy_async ;
+r = input => r , r = output => r , _ = terminate . recv () => Ok (143) , _ = hangup . recv () => Ok (129) ,

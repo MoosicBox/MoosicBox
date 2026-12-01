@@ -1,0 +1,3 @@
+// bmux/packages/bterm/src/runtime_launch/tests.rs
+@ path = :: switchy_async ;
+ensure_runtime (& spec , probe) , ensure_runtime (& spec , probe)

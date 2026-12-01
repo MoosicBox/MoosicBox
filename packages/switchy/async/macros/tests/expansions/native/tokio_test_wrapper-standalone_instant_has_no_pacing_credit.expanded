@@ -1,0 +1,15 @@
+# [:: core :: prelude :: v1 :: test] fn standalone_instant_has_no_pacing_credit () {
+    let rt = {
+        let mut builder = :: switchy_async :: Builder :: new () ;
+        builder . start_paused (true) ;
+        builder . build ()
+    }
+    . expect ("Failed to build runtime") ;
+    rt . block_on (async move {
+        let credit = AtomicU64 :: new (0) ;
+        wait (None , PlaybackSpeed :: Instant , false , & credit) . await . unwrap () ;
+        assert_eq ! (overhead (& credit) , Duration :: ZERO) ;
+    }
+    )
+}
+

@@ -1,0 +1,13 @@
+# [:: core :: prelude :: v1 :: test] fn an_explicit_current_thread_runtime () -> Result < () , String > {
+    let rt = {
+        let mut builder = :: switchy_async :: Builder :: new () ;
+        builder . build ()
+    }
+    . expect ("Failed to build runtime") ;
+    rt . block_on (async move {
+        let flavor = switchy_async :: runtime :: Handle :: current () . runtime_flavor () ;
+        (flavor == RuntimeFlavor :: CurrentThread) . then_some (()) . ok_or_else (| | format ! ("{flavor:?}"))
+    }
+    )
+}
+

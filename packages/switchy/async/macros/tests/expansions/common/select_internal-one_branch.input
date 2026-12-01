@@ -1,0 +1,5 @@
+@ path = $ crate ;
+v = rx . recv () => match v {
+    Some (v) => v , None => 0
+}
+

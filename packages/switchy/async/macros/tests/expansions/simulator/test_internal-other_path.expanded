@@ -1,0 +1,12 @@
+# [:: core :: prelude :: v1 :: test] fn t () {
+    my :: rt :: time :: simulator :: with_real_time (|| {
+        my :: rt :: fs :: simulator :: with_real_fs (|| {
+            let rt = my :: rt :: Builder :: new () . build () . unwrap () ;
+            rt . block_on (async move {}
+            )
+        }
+        )
+    }
+    )
+}
+

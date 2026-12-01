@@ -1,0 +1,55 @@
+{
+    let mut __switchy_join_fut_0 = :: core :: pin :: pin ! (async {
+        Ok :: < _ , & str > (1)
+    }
+    ) ;
+    let mut __switchy_join_fut_1 = :: core :: pin :: pin ! (async {
+        Ok :: < _ , & str > (2)
+    }
+    ) ;
+    let mut __switchy_join_out_0 = :: core :: option :: Option :: None ;
+    let mut __switchy_join_out_1 = :: core :: option :: Option :: None ;
+    :: core :: future :: poll_fn (| __switchy_cx | {
+        let mut __switchy_pending = false ;
+        if __switchy_join_out_0 . is_none () {
+            match :: core :: future :: Future :: poll (__switchy_join_fut_0 . as_mut () , __switchy_cx) {
+                :: core :: task :: Poll :: Ready (__switchy_value) => {
+                    match __switchy_value {
+                        :: core :: result :: Result :: Ok (__switchy_ok) => {
+                            __switchy_join_out_0 = :: core :: option :: Option :: Some (__switchy_ok) ;
+                        }
+                        :: core :: result :: Result :: Err (__switchy_err) => {
+                            return :: core :: task :: Poll :: Ready (:: core :: result :: Result :: Err (__switchy_err)) ;
+                        }
+                    }
+                }
+                :: core :: task :: Poll :: Pending => {
+                    __switchy_pending = true ;
+                }
+            }
+        }
+        if __switchy_join_out_1 . is_none () {
+            match :: core :: future :: Future :: poll (__switchy_join_fut_1 . as_mut () , __switchy_cx) {
+                :: core :: task :: Poll :: Ready (__switchy_value) => {
+                    match __switchy_value {
+                        :: core :: result :: Result :: Ok (__switchy_ok) => {
+                            __switchy_join_out_1 = :: core :: option :: Option :: Some (__switchy_ok) ;
+                        }
+                        :: core :: result :: Result :: Err (__switchy_err) => {
+                            return :: core :: task :: Poll :: Ready (:: core :: result :: Result :: Err (__switchy_err)) ;
+                        }
+                    }
+                }
+                :: core :: task :: Poll :: Pending => {
+                    __switchy_pending = true ;
+                }
+            }
+        }
+        if __switchy_pending {
+            return :: core :: task :: Poll :: Pending ;
+        }
+        :: core :: task :: Poll :: Ready (:: core :: result :: Result :: Ok ((__switchy_join_out_0 . take () . expect ("joined future completed") , __switchy_join_out_1 . take () . expect ("joined future completed") ,)))
+    }
+    ) . await
+}
+

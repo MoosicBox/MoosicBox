@@ -1,0 +1,10 @@
+pub fn main () -> Result < () , Box < dyn std :: error :: Error > > {
+    let rt = :: switchy_async :: Builder :: new () . build () . expect ("Failed to build runtime") ;
+    let result = rt . block_on (async move {
+        Ok (())
+    }
+    ) ;
+    rt . wait () . expect ("Runtime wait failed") ;
+    result
+}
+

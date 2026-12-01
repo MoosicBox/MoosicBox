@@ -116,6 +116,7 @@ Selected package and example directories. This is a navigation aid, not a count 
 - **[moosicbox_mdns](mdns)** - mDNS service discovery and scanning
 - **[switchy_tcp](switchy/tcp)** - Generic TCP networking abstraction
 - **[switchy_upnp](switchy/upnp)** - UPnP device discovery and communication
+- **[switchy_macro_toolkit](switchy/macro_toolkit)** - Token trees, parsing helpers and code templates for procedural macros, on `proc_macro` alone
 - **[switchy_mdns](switchy/mdns)** - mDNS service registration and discovery
 - **[switchy_p2p](switchy/p2p)** - Peer-to-peer networking utilities
 - **[moosicbox_load_balancer](load_balancer)** - Load balancing utilities

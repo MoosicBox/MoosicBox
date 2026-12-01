@@ -1,0 +1,153 @@
+{
+    # [allow (dead_code , non_camel_case_types)] enum __SwitchySelectOut < T0 , T1 > {
+        _0 (T0) , _1 (T1) , Disabled ,
+    }
+    # [allow (unreachable_code , unreachable_patterns , unused_braces , clippy :: match_single_binding , clippy :: significant_drop_in_scrutinee)] let __switchy_select_output = match {
+        # [allow (non_camel_case_types)] struct __SwitchySelect < '__switchy , T0 : :: core :: future :: Future , T1 : :: core :: future :: Future , C0 , C1 > {
+            start : usize , __switchy_select_fut_0 : :: core :: pin :: Pin < & '__switchy mut T0 > , __switchy_select_fut_1 : :: core :: pin :: Pin < & '__switchy mut T1 > , __switchy_select_enabled_0 : bool , __switchy_select_enabled_1 : bool , __switchy_select_check_0 : C0 , __switchy_select_check_1 : C1 ,
+        }
+        impl < '__switchy , T0 : :: core :: future :: Future , T1 : :: core :: future :: Future , C0 : :: core :: ops :: FnMut (& < T0 as :: core :: future :: Future > :: Output) -> bool + :: core :: marker :: Unpin , C1 : :: core :: ops :: FnMut (& < T1 as :: core :: future :: Future > :: Output) -> bool + :: core :: marker :: Unpin > :: core :: future :: Future for __SwitchySelect < '__switchy , T0 , T1 , C0 , C1 > {
+            type Output = __SwitchySelectOut < < T0 as :: core :: future :: Future > :: Output , < T1 as :: core :: future :: Future > :: Output > ;
+            # [allow (clippy :: too_many_lines , unused_mut)] fn poll (self : :: core :: pin :: Pin < & mut Self > , __switchy_cx : & mut :: core :: task :: Context < '_ > ,) -> :: core :: task :: Poll < Self :: Output > {
+                let __switchy_this = self . get_mut () ;
+                let mut __switchy_pending = false ;
+                for __switchy_i in 0 .. 2usize {
+                    # [allow (clippy :: modulo_one)] let __switchy_branch = (__switchy_this . start + __switchy_i) % 2usize ;
+                    match __switchy_branch {
+                        0usize => {
+                            if ! __switchy_this . __switchy_select_enabled_0 {
+                                continue ;
+                            }
+                            match :: core :: future :: Future :: poll (__switchy_this . __switchy_select_fut_0 . as_mut () , __switchy_cx) {
+                                :: core :: task :: Poll :: Ready (__switchy_out) => {
+                                    __switchy_this . __switchy_select_enabled_0 = false ;
+                                    if ! (__switchy_this . __switchy_select_check_0) (& __switchy_out) {
+                                        continue ;
+                                    }
+                                    return :: core :: task :: Poll :: Ready (__SwitchySelectOut :: _0 (__switchy_out)) ;
+                                }
+                                :: core :: task :: Poll :: Pending => {
+                                    __switchy_pending = true ;
+                                }
+                            }
+                        }
+                        1usize => {
+                            if ! __switchy_this . __switchy_select_enabled_1 {
+                                continue ;
+                            }
+                            match :: core :: future :: Future :: poll (__switchy_this . __switchy_select_fut_1 . as_mut () , __switchy_cx) {
+                                :: core :: task :: Poll :: Ready (__switchy_out) => {
+                                    __switchy_this . __switchy_select_enabled_1 = false ;
+                                    if ! (__switchy_this . __switchy_select_check_1) (& __switchy_out) {
+                                        continue ;
+                                    }
+                                    return :: core :: task :: Poll :: Ready (__SwitchySelectOut :: _1 (__switchy_out)) ;
+                                }
+                                :: core :: task :: Poll :: Pending => {
+                                    __switchy_pending = true ;
+                                }
+                            }
+                        }
+                        _ => :: core :: unreachable ! ("select branch index") ,
+                    }
+                }
+                if __switchy_pending {
+                    :: core :: task :: Poll :: Pending
+                }
+                else {
+                    :: core :: task :: Poll :: Ready (__SwitchySelectOut :: Disabled)
+                }
+            }
+        }
+        let __switchy_start : usize = 0_usize ;
+        let __switchy_select_enabled_0 : bool = true ;
+        let __switchy_select_enabled_1 : bool = true ;
+        let mut __switchy_select_fut_0 = :: core :: pin :: pin ! (session . next_event ()) ;
+        let mut __switchy_select_fut_1 = :: core :: pin :: pin ! (terminal . next_event ()) ;
+        # [allow (unused_variables , clippy :: redundant_pattern_matching)] let __switchy_select_check_0 = :: switchy_async :: __private_select_check (& __switchy_select_fut_0 , | __switchy_out | :: core :: matches ! (__switchy_out , event) ,) ;
+        # [allow (unused_variables , clippy :: redundant_pattern_matching)] let __switchy_select_check_1 = :: switchy_async :: __private_select_check (& __switchy_select_fut_1 , | __switchy_out | :: core :: matches ! (__switchy_out , event) ,) ;
+        __SwitchySelect {
+            start : __switchy_start , __switchy_select_fut_0 : __switchy_select_fut_0 , __switchy_select_fut_1 : __switchy_select_fut_1 , __switchy_select_enabled_0 : __switchy_select_enabled_0 , __switchy_select_enabled_1 : __switchy_select_enabled_1 , __switchy_select_check_0 : __switchy_select_check_0 , __switchy_select_check_1 : __switchy_select_check_1 ,
+        }
+        . await
+    }
+    {
+        __SwitchySelectOut :: _0 (event) => {
+            {
+                let event = match event {
+                    Ok (event) => event , Err (error) => {
+                        warn ! (% error , "attach provider event stream ended") ;
+                        let finished = | exit_reason | AttachRunOutcome {
+                            status_code : attach_exit_status_code (exit_reason) , exit_reason , resume : None , attached_session_id : None ,
+                        }
+                        ;
+                        break match NativeEventFailure :: of (& error) {
+                            NativeEventFailure :: Detached => {
+                                NativeSessionEnd :: Finished (finished (AttachExitReason :: StreamClosed))
+                            }
+                            NativeEventFailure :: TransportLost => NativeSessionEnd :: Lost {
+                                resume : Some (continuity . resume_state ()) , retry_after : None , otherwise : Ok (finished (AttachExitReason :: ConnectionLost)) ,
+                            }
+                            , NativeEventFailure :: Continuity => NativeSessionEnd :: Lost {
+                                resume : None , retry_after : None , otherwise : Err (bmux_error :: err ! ("attach provider event failed: {error}")) ,
+                            }
+                            ,
+                        }
+                        ;
+                    }
+                }
+                ;
+                if let Some (event_end) = handle_native_provider_event (terminal , & mut continuity , & mut scene , & mut pane_buffers , & mut terminal_graphics_cache , & mut focused_stream , event ,) ? {
+                    break event_end ;
+                }
+            }
+        }
+        __SwitchySelectOut :: _1 (event) => {
+            {
+                let mut burst = ProviderInputBurst :: default () ;
+                let mut next = event ? ;
+                let mut drained = 0_usize ;
+                let mut exit = loop {
+                    let Some (event) = next else {
+                        break Some (AttachExitReason :: Quit) ;
+                    }
+                    ;
+                    command_sequence = command_sequence . saturating_add (1) ;
+                    match handle_native_provider_terminal_event (session , & continuity , & mut controls , & scene , & pane_buffers , input_processor , focused_stream . as_ref () , command_sequence , keyboard_enhanced , & mut burst , event ,) . await {
+                        Ok (true) => break Some (AttachExitReason :: Detached) , Ok (false) => {}
+                        Err (error) => {
+                            if let Some (exit_reason) = native_provider_request_failure (& error) {
+                                break Some (exit_reason) ;
+                            }
+                        }
+                    }
+                    drained += 1 ;
+                    if burst . provider_changed || drained >= MAX_PROVIDER_INPUT_BURST {
+                        break None ;
+                    }
+                    match switchy_async :: future :: FutureExt :: now_or_never (terminal . next_event ()) {
+                        Some (event) => next = event ? , None => break None ,
+                    }
+                }
+                ;
+                if let Err (error) = flush_native_provider_input (session , & mut burst) . await && let Some (exit_reason) = native_provider_request_failure (& error) {
+                    exit = exit . or (Some (exit_reason)) ;
+                }
+                if let Some (exit_reason) = exit {
+                    break NativeSessionEnd :: Finished (AttachRunOutcome {
+                        status_code : 0 , exit_reason , resume : None , attached_session_id : None ,
+                    }
+                    ) ;
+                }
+            }
+        }
+        __SwitchySelectOut :: Disabled => {
+            :: core :: panic ! ("all branches are disabled and there is no else branch")
+        }
+        # [allow (unreachable_patterns)] _ => :: core :: unreachable ! ("select! output did not match its branch pattern") ,
+    }
+    ;
+    # [allow (unreachable_code)] let () = :: switchy_async :: task :: maybe_yield () . await ;
+    # [allow (unreachable_code)] __switchy_select_output
+}
+

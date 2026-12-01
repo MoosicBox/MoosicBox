@@ -1,0 +1,14 @@
+# [:: core :: prelude :: v1 :: test] fn test_cli_version_command () {
+    let rt = {
+        let mut builder = :: switchy_async :: Builder :: new () ;
+        builder . build ()
+    }
+    . expect ("Failed to build runtime") ;
+    rt . block_on (async move {
+        let mut cmd = cargo_bin_cmd ! ("switchy-migrate") ;
+        cmd . arg ("--version") ;
+        cmd . assert () . success () . stdout (predicate :: str :: contains ("switchy-migrate")) ;
+    }
+    )
+}
+

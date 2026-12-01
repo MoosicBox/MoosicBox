@@ -1,0 +1,12 @@
+# [cfg (all (feature = "macros" , feature = "time"))] # [:: core :: prelude :: v1 :: test] fn join_single_future () {
+    let rt = :: switchy_async :: Builder :: new () . build () . unwrap () ;
+    rt . block_on (async move {
+        let (result ,) = switchy_async :: join ! (async {
+            42
+        }
+        ) ;
+        assert_eq ! (result , 42) ;
+    }
+    )
+}
+

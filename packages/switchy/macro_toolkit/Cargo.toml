@@ -1,0 +1,21 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools::procedural-macro-helpers"]
+description = "Token trees, parsing helpers and code templates for switchy's procedural macros, built on proc_macro alone"
+edition     = { workspace = true }
+keywords    = ["macro", "proc-macro", "tokens"]
+license     = { workspace = true }
+name        = "switchy_macro_toolkit"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.5.0"
+
+[package.metadata.workspaces]
+group = "switchy"
+
+[dependencies]
+
+[features]
+default = []
+
+fail-on-warnings = []

@@ -1,0 +1,10 @@
+# [:: core :: prelude :: v1 :: test] fn test_clipper_env_variants () {
+    let rt = {
+        let mut builder = :: switchy_async :: Builder :: new () ;
+        builder . build ()
+    }
+    . expect ("Failed to build runtime") ;
+    rt . block_on (async move {}
+    )
+}
+

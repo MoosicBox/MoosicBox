@@ -1,0 +1,3 @@
+// bmux/packages/cli/src/runtime/attach/frontend_bindings.rs
+@ path = :: switchy_async ;
+installed = self . installs . recv () , if ! self . installs . is_closed () || ! self . installs . is_empty () => InboxWake :: Installed (installed) , event = pending . next () , if ! pending . is_empty () => InboxWake :: Event (event) , else => std :: future :: pending () . await ,

@@ -1,0 +1,4 @@
+// bmux/packages/bterm/src/runtime_launch/tests.rs
+@ path = :: switchy_async ;
+result = & mut launch => panic ! ("startup unexpectedly settled: {result:?}") , () = await_file (& root , "launched") => {}
+

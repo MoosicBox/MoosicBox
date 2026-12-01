@@ -1,0 +1,32 @@
+// moosicbox/packages/tunnel_server/src/main.rs
+@ path = :: switchy_async ;
+async move {
+    let resp = http_server . await ;
+    log :: debug ! ("Cancelling token...") ;
+    CANCELLATION_TOKEN . cancel () ;
+    log :: debug ! ("Shutting down ws server...") ;
+    WS_SERVER_HANDLE . write () . await . take () ;
+    log :: debug ! ("Shutting down db client...") ;
+    db :: DB . lock () . await . take () ;
+    # [cfg (feature = "postgres-raw")] {
+        let mut db = db :: DB . lock () . await ;
+        if let Some (db_connection_handle) = db . as_mut () {
+            log :: debug ! ("Shutting down db connection...") ;
+            if let Err (e) = db_connection_handle . close () . await {
+                log :: error ! ("Failed to close database connection: {e:?}") ;
+            }
+            log :: debug ! ("Database connection closed") ;
+        }
+        else {
+            log :: debug ! ("No database connection") ;
+        }
+    }
+    log :: trace ! ("Connections closed") ;
+    resp
+}
+, async move {
+    let resp = ws_service . await . expect ("Failed to shut down ws server") . map_err (std :: io :: Error :: other) ;
+    log :: debug ! ("WsServer connection closed") ;
+    resp
+}
+,

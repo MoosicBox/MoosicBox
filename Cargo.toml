@@ -147,6 +147,7 @@ default-members = [
     "packages/switchy/http/examples/simple_get",
     "packages/switchy/http/models",
     "packages/switchy/http/wire",
+    "packages/switchy/macro_toolkit",
     "packages/switchy/mdns",
     "packages/switchy/network",
     "packages/switchy/p2p",
@@ -346,6 +347,7 @@ members = [
     "packages/switchy/http/examples/simple_get",
     "packages/switchy/http/models",
     "packages/switchy/http/wire",
+    "packages/switchy/macro_toolkit",
     "packages/switchy/mdns",
     "packages/switchy/network",
     "packages/switchy/p2p",
@@ -535,6 +537,7 @@ switchy_fs                  = { version = "0.5.0", default-features = false, pat
 switchy_http                = { version = "0.5.0", default-features = false, path = "packages/switchy/http" }
 switchy_http_models         = { version = "0.5.0", default-features = false, path = "packages/switchy/http/models" }
 switchy_http_wire           = { version = "0.5.0", default-features = false, path = "packages/switchy/http/wire" }
+switchy_macro_toolkit       = { version = "0.5.0", default-features = false, path = "packages/switchy/macro_toolkit" }
 switchy_mdns                = { version = "0.5.0", default-features = false, path = "packages/switchy/mdns" }
 switchy_network             = { version = "0.5.0", default-features = false, path = "packages/switchy/network" }
 switchy_p2p                 = { version = "0.5.0", default-features = false, path = "packages/switchy/p2p" }

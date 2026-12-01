@@ -1,0 +1,45 @@
+// bmux/plugins/theme-plugin/src/lib.rs
+@ path = :: switchy_async ;
+biased ;
+event = event_rx . recv () , if events_open => {
+    let Some (event) = event else {
+        events_open = false ;
+        continue ;
+    }
+    ;
+    if let PromptEvent :: SelectionChanged {
+        value , ..
+    }
+    = event && let Some (selection) = ThemeSelection :: from_picker_value (& value) {
+        if preview_token . is_none () {
+            match control_contract :: theme_control_v1 :: client :: begin_preview (& mut control , current . revision) . await {
+                Ok (Ok (token)) => {
+                    preview_token = Some (token) ;
+                    preview_guard . token = Some (token) ;
+                }
+                , error => {
+                    warn ! (? error , "cannot begin theme preview") ;
+                    break None ;
+                }
+            }
+        }
+        let token = preview_token . expect ("preview acquired") ;
+        let result = control_contract :: theme_control_v1 :: client :: preview (& mut control , token , selection) . await ;
+        if ! matches ! (result , Ok (Ok (()))) {
+            report_picker_error (format ! ("Preview failed: {result:?}")) ;
+            break None ;
+        }
+    }
+}
+response = & mut response_rx => {
+    break match response {
+        Ok (PromptResponse :: Submitted (PromptValue :: Single (name))) => Some (name) , Ok (PromptResponse :: Cancelled | PromptResponse :: RejectedBusy | PromptResponse :: Submitted (_)) | Err (_) => None ,
+    }
+    ;
+}
+_ = heartbeat . tick () => {
+    if let Some (token) = preview_token && ! matches ! (control_contract :: theme_control_v1 :: client :: renew_preview (& mut control , token) . await , Ok (Ok (()))) {
+        break None ;
+    }
+}
+

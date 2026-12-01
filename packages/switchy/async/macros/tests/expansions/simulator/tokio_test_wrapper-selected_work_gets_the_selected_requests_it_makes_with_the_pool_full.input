@@ -1,0 +1,17 @@
+// bmux/packages/cli/src/runtime/plugin_kernel.rs
+async fn selected_work_gets_the_selected_requests_it_makes_with_the_pool_full () {
+    let directory = private_scope_directory () ;
+    let server = chained_server (& directory) ;
+    let held = hold_selected_slots (1) ;
+    let authority = AuthenticatedServiceInvocation :: new (server . host_service_context ()) ;
+    let response = switchy_async :: task :: spawn_blocking (move | | {
+        authority . execute_response (& service_request ("test.chain" , "chain/v1"))
+    }
+    ) . await . unwrap () ;
+    drop (held) ;
+    assert ! (matches ! (response , Ok (bmux_ipc :: ResponsePayload :: ServiceInvoked {
+        ref payload
+    }
+    ) if payload == & [5]) , "{response:?}") ;
+}
+

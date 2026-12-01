@@ -1,0 +1,13 @@
+// bmux/packages/cli/src/runtime/attach/observer_transport.rs
+@ path = :: switchy_async ;
+result = & mut attach => return result . map (| outcome | outcome . status_code) , () = & mut disconnected , if ! stopping => {
+    viewport . close () ;
+    stopping = true ;
+    deadline . as_mut () . reset (switchy_async :: time :: Instant :: now () + IO_DEADLINE) ;
+}
+result = & mut output => return result . map (| () | 0) , () = & mut shutdown , if ! stopping => {
+    viewport . close () ;
+    stopping = true ;
+    deadline . as_mut () . reset (switchy_async :: time :: Instant :: now () + IO_DEADLINE) ;
+}
+() = & mut deadline , if stopping => return Ok (0) ,

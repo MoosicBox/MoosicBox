@@ -1,0 +1,27 @@
+async fn f () -> Result < () , E > {
+    g (h () . await) . await ;
+    a . await . b () . await ?. c () ;
+    x . 0 . await ;
+    x . 0.1 . await ;
+    self . inner . lock () . await . value ;
+    let v = Self :: build ::< u8 > (1) . await ;
+    let w = < T as Trait >:: make () . await ;
+    let t = collect ::< Vec < _ >> () . await ;
+    let z = items . iter () . map (| i | i + 1) . collect ::< Vec < Box < dyn Fn () -> u8 >>> () . into_future () . await ;
+    let q = crate :: m :: f () ?. await ;
+    let r = (a , b) . 0 . await ;
+    let s = [fut] [0] . await ;
+    let u = :: std :: future :: ready (1) . await ;
+    * p . await ;
+    - n . await ;
+    ! b . await ;
+    & mut m . await ;
+    x = y . await + z . await * w . await ;
+    if a . await && b . await || c . await {}
+    for i in it . await {}
+    let k = 1 .. r . await ;
+    let cast = fut . await as u64 ;
+    let lit = "a" . len () ;
+    Ok (())
+}
+

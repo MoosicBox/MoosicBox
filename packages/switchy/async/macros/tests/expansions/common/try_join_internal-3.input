@@ -1,0 +1,12 @@
+// moosicbox/packages/switchy/async/tests/join_integration.rs
+@ path = :: switchy_async ;
+async {
+    Ok ::< _ , & str > (1)
+}
+, async {
+    Ok ::< _ , & str > ("hello")
+}
+, async {
+    Ok ::< _ , & str > (true)
+}
+

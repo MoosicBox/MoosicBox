@@ -1,0 +1,8 @@
+# [cfg (feature = "async")] # [:: core :: prelude :: v1 :: test] fn unsync_join_empty () {
+    let rt = :: switchy :: unsync :: Builder :: new () . build () . unwrap () ;
+    rt . block_on (async move {
+        switchy :: unsync :: join ! () ;
+    }
+    )
+}
+

@@ -1,0 +1,5 @@
+@ path = :: switchy_async ;
+a ::< u8 , u16 > () , async {
+    b () . await
+}
+, HashMap ::< K , V >:: new () . len ()

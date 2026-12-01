@@ -1,0 +1,69 @@
+mod m {
+    # [inject_yields] async fn a () {
+        x . await
+    }
+    # [switchy_async :: inject_yields] impl S {
+        async fn b (& self) {
+            y . await
+        }
+    }
+    impl S {
+        # [inject_yields] async fn c (& self) {
+            z . await
+        }
+        async fn d (& self) {
+            :: switchy_async :: task :: yield_after (w) . await
+        }
+        # [inject_yields] const C : u8 = {
+            1
+        }
+        ;
+        const D : () = {
+            async {
+                :: switchy_async :: task :: yield_after (v) . await
+            }
+            ;
+        }
+        ;
+    }
+    trait T {
+        # [inject_yields] async fn e (& self) {
+            u . await
+        }
+        async fn f (& self) ;
+        # [inject_yields] fn g (& self) ;
+        async fn h (& self) {
+            :: switchy_async :: task :: yield_after (t) . await
+        }
+    }
+    # [inject_yields] pub (crate) mod inner {
+        async fn i () {
+            s . await
+        }
+    }
+    # [inject_yields] static S : () = {
+        async {
+            r . await
+        }
+        ;
+    }
+    ;
+    # [doc = "x"] # [inject_yields] pub async unsafe fn j < T : Fn () -> U > (t : T) -> impl Future < Output = () > where T : Send {
+        q . await
+    }
+    # [inject_yields] struct NotSkipped {
+        f : [u8 ;
+        {
+            async {
+                :: switchy_async :: task :: yield_after (p) . await
+            }
+            ;
+            1
+        }
+        ]
+    }
+    fn k () {
+        :: switchy_async :: task :: yield_after (o) . await
+    }
+}
+

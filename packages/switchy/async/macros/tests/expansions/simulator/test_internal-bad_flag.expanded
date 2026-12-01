@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "Expected 'real_time', 'real_fs', or 'no_simulator'"
+}
+

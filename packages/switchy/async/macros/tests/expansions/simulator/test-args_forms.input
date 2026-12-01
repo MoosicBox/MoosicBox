@@ -1,0 +1,4 @@
+# [doc = " doc"] # [ignore] # [serial] pub (crate) async fn t (x : u8 ,) -> Result < () , E > where E : Send {
+    Ok (())
+}
+

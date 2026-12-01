@@ -1,0 +1,10 @@
+// moosicbox/packages/app/native/src/routes.rs
+async fn music_api_settings_fragment_keeps_a_single_target_identity () {
+    fn count (container : & Container) -> usize {
+        usize :: from (container . str_id . as_deref () == Some ("settings-music-api-settings-section")) + container . children . iter () . map (count) . sum :: < usize > ()
+    }
+    let state = moosicbox_app_native_ui :: state :: State :: default () ;
+    let container = settings_music_api_settings_markup (& state) . await . unwrap () ;
+    assert_eq ! (count (& container) , 1) ;
+}
+

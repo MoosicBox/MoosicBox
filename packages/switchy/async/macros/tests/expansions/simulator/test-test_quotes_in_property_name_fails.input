@@ -1,0 +1,6 @@
+// moosicbox/packages/clippier/tests/tokenizer_edge_cases_tests.rs
+# [ignore] async fn test_quotes_in_property_name_fails () {
+    let result = tokenize (r#""name"=test"#) ;
+    assert ! (result . is_err ()) ;
+}
+

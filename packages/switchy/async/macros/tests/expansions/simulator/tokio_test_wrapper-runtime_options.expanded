@@ -1,0 +1,15 @@
+# [:: core :: prelude :: v1 :: test] fn t () -> Result < () , E > {
+    let rt = {
+        let mut builder = :: switchy_async :: Builder :: new () ;
+        builder . flavor (:: switchy_async :: RuntimeFlavor :: MultiThread) ;
+        builder . worker_threads (4usize) ;
+        builder . start_paused (true) ;
+        builder . build ()
+    }
+    . expect ("Failed to build runtime") ;
+    rt . block_on (async move {
+        Ok (())
+    }
+    )
+}
+

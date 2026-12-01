@@ -1,0 +1,7 @@
+// bmux/packages/playbook/src/pacing.rs
+async fn standalone_instant_has_no_pacing_credit () {
+    let credit = AtomicU64 :: new (0) ;
+    wait (None , PlaybackSpeed :: Instant , false , & credit) . await . unwrap () ;
+    assert_eq ! (overhead (& credit) , Duration :: ZERO) ;
+}
+

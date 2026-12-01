@@ -1,0 +1,8 @@
+# [:: core :: prelude :: v1 :: test] fn dynamic_tcp_round_trips_with_host_wakers () {
+    let rt = :: switchy_async :: Builder :: new () . build () . unwrap () ;
+    rt . block_on (async move {
+        dynamic_tcp (false) . await ;
+    }
+    )
+}
+

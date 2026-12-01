@@ -1,0 +1,11 @@
+# [:: core :: prelude :: v1 :: test] fn test_full_cycle_with_test_utils () -> std :: result :: Result < () , TestError > {
+    let rt = :: switchy_async :: Builder :: new () . build () . unwrap () ;
+    rt . block_on (async move {
+        let db = create_empty_in_memory () . await ? ;
+        let migrations : Vec < Arc < dyn Migration < 'static > + 'static > > = vec ! [Arc :: new (CreateUsersTable) , Arc :: new (AddUsersStatusColumn) , Arc :: new (CreatePostsTable) ,] ;
+        verify_migrations_full_cycle (db . as_ref () , migrations) . await ? ;
+        Ok (())
+    }
+    )
+}
+

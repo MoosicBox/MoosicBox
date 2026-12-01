@@ -1,0 +1,2 @@
+@ path = :: switchy_async ;
+x = a () => x , else => 0 ,

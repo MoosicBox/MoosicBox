@@ -1,0 +1,13 @@
+fn main () {
+    let rt = :: switchy_async :: Builder :: new () . build () . expect ("Failed to build runtime") ;
+    let result = rt . block_on (async move {
+        if let Err (error) = run () . await {
+            eprintln ! ("Error: {error}") ;
+            std :: process :: exit (1) ;
+        }
+    }
+    ) ;
+    rt . wait () . expect ("Runtime wait failed") ;
+    result
+}
+

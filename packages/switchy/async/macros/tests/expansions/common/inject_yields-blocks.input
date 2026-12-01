@@ -1,0 +1,57 @@
+async fn f () {
+    let a = async {
+        1
+    }
+    . await ;
+    let b = async move {
+        2
+    }
+    . await ;
+    let c = unsafe {
+        fut ()
+    }
+    . await ;
+    let d = {
+        make ()
+    }
+    . await ;
+    let e = match x {
+        _ => fut ()
+    }
+    . await ;
+    let f = if c {
+        one ()
+    }
+    else {
+        two ()
+    }
+    . await ;
+    let g = if c {
+        one ()
+    }
+    else if d {
+        two ()
+    }
+    else {
+        three ()
+    }
+    . await ;
+    let h = Wrapper {
+        inner : fut ()
+    }
+    . await ;
+    let i = path :: Wrapper {
+        inner : fut ()
+    }
+    . await ;
+    let j = loop {
+        break fut ()
+    }
+    . await ;
+    let k = m ! (x) . await ;
+    let l = a :: b ! {
+        y
+    }
+    . await ;
+}
+

@@ -1,0 +1,8 @@
+// moosicbox/packages/switchy/schema/examples/basic_migration_test/src/main.rs
+async fn test_full_cycle_with_test_utils () -> std :: result :: Result < () , TestError > {
+    let db = create_empty_in_memory () . await ? ;
+    let migrations : Vec < Arc < dyn Migration < 'static > + 'static > > = vec ! [Arc :: new (CreateUsersTable) , Arc :: new (AddUsersStatusColumn) , Arc :: new (CreatePostsTable) ,] ;
+    verify_migrations_full_cycle (db . as_ref () , migrations) . await ? ;
+    Ok (())
+}
+

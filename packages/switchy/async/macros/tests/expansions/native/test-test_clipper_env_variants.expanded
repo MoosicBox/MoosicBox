@@ -1,0 +1,6 @@
+# [:: core :: prelude :: v1 :: test] fn test_clipper_env_variants () {
+    let rt = :: switchy_async :: Builder :: new () . build () . unwrap () ;
+    rt . block_on (async move {}
+    )
+}
+

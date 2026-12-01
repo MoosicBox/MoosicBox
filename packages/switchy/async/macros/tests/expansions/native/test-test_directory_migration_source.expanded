@@ -1,0 +1,14 @@
+# [:: core :: prelude :: v1 :: test] fn test_directory_migration_source () {
+    let rt = :: switchy_async :: Builder :: new () . build () . unwrap () ;
+    rt . block_on (async move {
+        let test_dir = Path :: new (env ! ("CARGO_MANIFEST_DIR")) . join ("test_migrations_dir") ;
+        let source = DirectoryMigrationSource :: from_path (test_dir) ;
+        let migrations = source . migrations () . await . unwrap () ;
+        assert_eq ! (migrations . len () , 3) ;
+        assert_eq ! (migrations [0] . id () , "001_create_users") ;
+        assert_eq ! (migrations [1] . id () , "002_add_indexes") ;
+        assert_eq ! (migrations [2] . id () , "003_empty_migration") ;
+    }
+    )
+}
+

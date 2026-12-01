@@ -1,0 +1,3 @@
+// bmux/packages/cli/tests/personal_view_management.rs
+@ path = :: switchy_async ;
+run_native_with_client (client_a , & target , config . clone () , host_a) , run_native_with_client (client_c , & target , config . clone () , host_c) , run_native_with_client (client_b , & target , config . clone () , host_b) , controller ,

@@ -1,0 +1,9 @@
+// moosicbox/packages/switchy/async/tests/join_integration.rs
+# [cfg (all (feature = "macros" , feature = "time"))] async fn join_single_future () {
+    let (result ,) = switchy_async :: join ! (async {
+        42
+    }
+    ) ;
+    assert_eq ! (result , 42) ;
+}
+

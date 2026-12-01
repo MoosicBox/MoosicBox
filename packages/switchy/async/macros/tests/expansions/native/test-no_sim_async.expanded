@@ -1,0 +1,8 @@
+# [parallel] # [:: core :: prelude :: v1 :: test] fn t () {
+    let rt = :: switchy_async :: Builder :: new () . build () . unwrap () ;
+    rt . block_on (async move {
+        a . await
+    }
+    )
+}
+

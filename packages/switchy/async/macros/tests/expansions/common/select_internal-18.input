@@ -1,0 +1,15 @@
+// bmux/plugins/presenter-plugin/src/commands.rs
+@ path = :: switchy_async ;
+_ = switchy_async :: signal :: ctrl_c () => {
+    let _ = shutdown . send (true) ;
+    break ;
+}
+() = switchy_async :: time :: sleep (Duration :: from_millis (300)) , if reload => {
+    let next = std :: fs :: metadata (& reload_source) . and_then (| m | m . modified ()) . ok () ;
+    if next != modified {
+        match crate :: source :: loaded (& reload_source) . and_then (| loaded | reload_host . lock () . map_err (| _ | bmux_error :: err ! ("host poisoned")) . and_then (| mut host | crate :: services :: reload (& mut host , loaded))) {
+            Ok (()) => modified = next , Err (error) => eprintln ! ("reload rejected; last valid deck retained: {error}") ,
+        }
+    }
+}
+

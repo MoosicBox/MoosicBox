@@ -1,0 +1,19 @@
+// bmux/packages/playbook/src/interactive.rs
+@ path = :: switchy_async ;
+() = async {
+    if let Some (dl) = deadline {
+        switchy_async :: time :: sleep_until (switchy_async :: time :: Instant :: from_std (dl)) . await ;
+    }
+    else {
+        std :: future :: pending ::< () > () . await ;
+    }
+}
+=> ReplLoopEvent :: Timeout , message = input_lines . next_line () => {
+    match message {
+        Ok (Some (line)) => ReplLoopEvent :: InputLine (line) , Ok (None) => ReplLoopEvent :: InputEof , Err (error) => ReplLoopEvent :: InputError (error . to_string ()) ,
+    }
+}
+event = server_event_rx . recv () , if subscription . active => {
+    event . map_or (ReplLoopEvent :: ServerEventClosed , ReplLoopEvent :: ServerEvent)
+}
+

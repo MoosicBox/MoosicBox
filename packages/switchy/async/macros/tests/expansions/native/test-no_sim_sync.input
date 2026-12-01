@@ -1,0 +1,4 @@
+# [serial] # [test] fn t () -> u8 {
+    1
+}
+

@@ -1,0 +1,9 @@
+# [:: core :: prelude :: v1 :: test] fn an_explicit_current_thread_runtime () -> Result < () , String > {
+    let rt = :: switchy_async :: Builder :: new () . build () . unwrap () ;
+    rt . block_on (async move {
+        let flavor = switchy_async :: runtime :: Handle :: current () . runtime_flavor () ;
+        (flavor == RuntimeFlavor :: CurrentThread) . then_some (()) . ok_or_else (| | format ! ("{flavor:?}"))
+    }
+    )
+}
+

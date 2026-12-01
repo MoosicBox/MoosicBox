@@ -1,0 +1,3 @@
+// bmux/packages/bterm/tests/managed_startup_subprocess.rs
+@ path = :: switchy_async ;
+first , second , allow

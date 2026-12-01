@@ -1,0 +1,9 @@
+# [:: core :: prelude :: v1 :: test] fn t () {
+    switchy :: time :: simulator :: with_real_time (|| {
+        let rt = :: switchy :: unsync :: Builder :: new () . build () . unwrap () ;
+        rt . block_on (async move {}
+        )
+    }
+    )
+}
+

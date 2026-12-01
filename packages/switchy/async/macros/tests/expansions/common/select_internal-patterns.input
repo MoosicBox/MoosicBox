@@ -1,0 +1,16 @@
+@ path = :: switchy_async ;
+Some (mut v) = a () => v , Ok (ref x) = b () => {
+    x . len ()
+}
+(ref mut p , mut q) = c () => {}
+, & mut r = d () => {}
+, Foo {
+    ref mut s , t : mut u , ..
+}
+= e () => {}
+, v @ Some (_) = f () => {}
+, m ! (mut w) = g () => {}
+, < T as Tr >:: C = h () => {}
+, 1 ..= 5 = i () => {}
+, Enum ::< u8 >:: V (x) = j () => {}
+,

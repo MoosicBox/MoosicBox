@@ -1,0 +1,5 @@
+// bmux/packages/plugin-runtime/src/rt/io_tests.rs
+async fn dynamic_tcp_round_trips_with_host_wakers () {
+    dynamic_tcp (false) . await ;
+}
+

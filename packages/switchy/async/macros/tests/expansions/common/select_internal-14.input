@@ -1,0 +1,55 @@
+// bmux/packages/server/src/lib.rs
+@ path = :: switchy_async ;
+changed = shutdown_rx . changed () => {
+    if changed . is_ok () && * shutdown_rx . borrow () {
+        info ! ("bmux server shutdown requested") ;
+        break "graceful_shutdown_requested" ;
+    }
+    if changed . is_err () {
+        break "shutdown_channel_closed" ;
+    }
+}
+Some (result) = connections . join_next () , if ! connections . is_empty () => {
+    if let Err (error) = result {
+        warn ! (% error , "connection task panicked") ;
+    }
+}
+Some (admitted) = admitted_ingress . recv () => {
+    let AdmittedConnection {
+        stream , binding , slot
+    }
+    = admitted ;
+    let state = Arc :: clone (& self . state) ;
+    let shutdown_tx = self . shutdown_tx . clone () ;
+    connections . spawn (async move {
+        if let Err (error) = handle_connection (state , shutdown_tx , stream , Some (binding) , Arc :: new (slot)) . await {
+            warn ! ("admitted connection handler failed: {error:#}") ;
+        }
+    }
+    ) ;
+}
+accepted = listener . accept () => {
+    match accepted {
+        Ok (stream) => {
+            let Some (slot) = ConnectionSlot :: try_acquire (& transport_admission) else {
+                warn ! ("transport admission exhausted; rejecting connection") ;
+                continue ;
+            }
+            ;
+            let slot = Arc :: new (slot) ;
+            let state = Arc :: clone (& self . state) ;
+            let shutdown_tx = self . shutdown_tx . clone () ;
+            connections . spawn (async move {
+                if let Err (error) = handle_connection (state , shutdown_tx , stream . into () , None , slot) . await {
+                    warn ! ("connection handler failed: {error:#}") ;
+                }
+            }
+            ) ;
+        }
+        Err (error) => {
+            warn ! ("bmux server listener accept failed on {:?}: {error:#}" , self . endpoint) ;
+            return Err (error) . context ("accept loop failed") ;
+        }
+    }
+}
+

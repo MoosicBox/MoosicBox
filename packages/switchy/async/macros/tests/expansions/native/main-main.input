@@ -1,0 +1,8 @@
+// bmux/packages/tui-runtime/examples/pointer_controls.rs
+async fn main () -> io :: Result < () > {
+    let size = terminal_size () ? ;
+    let mut guard = TerminalGuard :: enter (io :: stdout ()) ? ;
+    let result = run (guard . writer_mut () . expect ("guard owns stdout") , size) . await ;
+    combine (result , guard . leave () . map (| _ | ()))
+}
+

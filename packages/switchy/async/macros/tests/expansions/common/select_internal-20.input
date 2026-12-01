@@ -1,0 +1,4 @@
+// moosicbox/packages/switchy/async/src/simulator/mod.rs
+@ path = :: switchy_async ;
+() = super :: time :: sleep (Duration :: from_millis (10)) => {}
+,

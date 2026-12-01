@@ -1,0 +1,14 @@
+# [test_log :: test] # [serial] # [:: core :: prelude :: v1 :: test] fn tcp_listener_can_bind () {
+    let rt = {
+        let mut builder = :: switchy_async :: Builder :: new () ;
+        builder . build ()
+    }
+    . expect ("Failed to build runtime") ;
+    rt . block_on (async move {
+        let addr = SocketAddr :: new (Ipv4Addr :: LOCALHOST . into () , 8080) ;
+        let listener = TcpListener :: bind (addr . to_string ()) . await ;
+        assert ! (listener . is_ok () , "Failed to bind TcpListener: {:?}" , listener . err ()) ;
+    }
+    )
+}
+

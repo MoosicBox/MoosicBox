@@ -1,0 +1,14 @@
+# [doc = " doc"] # [ignore] # [serial] # [:: core :: prelude :: v1 :: test] pub (crate) fn t (x : u8 ,) -> Result < () , E > {
+    switchy_time :: simulator :: with_real_time (|| {
+        switchy_fs :: simulator :: with_real_fs (|| {
+            let rt = :: switchy_async :: Builder :: new () . build () . unwrap () ;
+            rt . block_on (async move {
+                Ok (())
+            }
+            )
+        }
+        )
+    }
+    )
+}
+

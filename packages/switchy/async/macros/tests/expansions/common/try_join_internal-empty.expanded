@@ -1,0 +1,11 @@
+{
+    :: core :: future :: poll_fn (| __switchy_cx | {
+        let mut __switchy_pending = false ;
+        if __switchy_pending {
+            return :: core :: task :: Poll :: Pending ;
+        }
+        :: core :: task :: Poll :: Ready (:: core :: result :: Result :: Ok (()))
+    }
+    ) . await
+}
+

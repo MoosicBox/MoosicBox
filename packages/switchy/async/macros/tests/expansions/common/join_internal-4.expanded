@@ -1,0 +1,57 @@
+{
+    let mut __switchy_join_fut_0 = :: core :: pin :: pin ! (async {
+        let result = run_native_with_client (client_a , & session_target , config . clone () , host_a) . await ;
+        eprintln ! ("attach A settled: {result:?}") ;
+        result
+    }
+    ) ;
+    let mut __switchy_join_fut_1 = :: core :: pin :: pin ! (async {
+        let result = run_native_with_client (client_b , & session_target , config . clone () , host_b) . await ;
+        eprintln ! ("attach B settled: {result:?}") ;
+        result
+    }
+    ) ;
+    let mut __switchy_join_fut_2 = :: core :: pin :: pin ! (controller) ;
+    let mut __switchy_join_out_0 = :: core :: option :: Option :: None ;
+    let mut __switchy_join_out_1 = :: core :: option :: Option :: None ;
+    let mut __switchy_join_out_2 = :: core :: option :: Option :: None ;
+    :: core :: future :: poll_fn (| __switchy_cx | {
+        let mut __switchy_pending = false ;
+        if __switchy_join_out_0 . is_none () {
+            match :: core :: future :: Future :: poll (__switchy_join_fut_0 . as_mut () , __switchy_cx) {
+                :: core :: task :: Poll :: Ready (__switchy_value) => {
+                    __switchy_join_out_0 = :: core :: option :: Option :: Some (__switchy_value) ;
+                }
+                :: core :: task :: Poll :: Pending => {
+                    __switchy_pending = true ;
+                }
+            }
+        }
+        if __switchy_join_out_1 . is_none () {
+            match :: core :: future :: Future :: poll (__switchy_join_fut_1 . as_mut () , __switchy_cx) {
+                :: core :: task :: Poll :: Ready (__switchy_value) => {
+                    __switchy_join_out_1 = :: core :: option :: Option :: Some (__switchy_value) ;
+                }
+                :: core :: task :: Poll :: Pending => {
+                    __switchy_pending = true ;
+                }
+            }
+        }
+        if __switchy_join_out_2 . is_none () {
+            match :: core :: future :: Future :: poll (__switchy_join_fut_2 . as_mut () , __switchy_cx) {
+                :: core :: task :: Poll :: Ready (__switchy_value) => {
+                    __switchy_join_out_2 = :: core :: option :: Option :: Some (__switchy_value) ;
+                }
+                :: core :: task :: Poll :: Pending => {
+                    __switchy_pending = true ;
+                }
+            }
+        }
+        if __switchy_pending {
+            return :: core :: task :: Poll :: Pending ;
+        }
+        :: core :: task :: Poll :: Ready ((__switchy_join_out_0 . take () . expect ("joined future completed") , __switchy_join_out_1 . take () . expect ("joined future completed") , __switchy_join_out_2 . take () . expect ("joined future completed") ,))
+    }
+    ) . await
+}
+

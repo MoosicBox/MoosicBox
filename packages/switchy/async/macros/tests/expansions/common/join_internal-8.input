@@ -1,0 +1,3 @@
+// moosicbox/packages/switchy/tests/unsync_join.rs
+@ path = :: switchy_async ;
+

@@ -1,0 +1,487 @@
+// bmux/packages/cli/src/runtime/attach/runtime.rs
+@ path = :: switchy_async ;
+_ = producer_barrier_tick . tick () => {
+    let _ = attach_try ! ('attach_loop , view_state , exit_reason , AttachOp :: InputBarriers , sync_input_producer_barriers (& mut client , terminal , & mut producer_fences , & mut attach_input_processor , keyboard_enhanced ,) . await) ;
+}
+() = async {
+    match resync_due {
+        Some (at) => switchy_async :: time :: sleep_until (at . into ()) . await , None => std :: future :: pending () . await ,
+    }
+}
+=> {
+    if view_state . input_suspended {
+        view_state . link . cancel_resync () ;
+    }
+    else {
+        match attach_try ! ('attach_loop , view_state , exit_reason , AttachOp :: Resync , resync_attach_view (& mut client , & mut view_state) . await) {
+            Some (()) => view_state . link . resync_succeeded () , None => view_state . link . resync_failed (Instant :: now ()) ,
+        }
+    }
+}
+_ = publication_tick . tick () , if view_state . committed_source . is_some () => {
+    let snapshot = super :: committed_source :: latest (& view_state) ;
+    if let Some (source) = view_state . committed_source . as_mut () {
+        source . poll (& mut client , snapshot . as_deref ()) . await ;
+    }
+}
+() = async {
+    match status_expires {
+        Some (at) => switchy_async :: time :: sleep_until (at . into ()) . await , None => std :: future :: pending () . await ,
+    }
+}
+=> {}
+() = async {
+    match capture_deadline {
+        Some (deadline) => switchy_async :: time :: sleep_until (deadline . into ()) . await , None => std :: future :: pending () . await ,
+    }
+}
+=> {}
+() = async {
+    match output_caught_up . as_ref () {
+        Some (caught_up) if output_backlogged => caught_up . notified () . await , _ => std :: future :: pending () . await ,
+    }
+}
+=> {}
+() = async {
+    match sync_deadline {
+        Some (deadline) => switchy_async :: time :: sleep_until (deadline . into ()) . await , None => std :: future :: pending () . await ,
+    }
+}
+=> {
+    let now = Instant :: now () ;
+    let expired : Vec < Uuid > = view_state . pane_buffers . iter_mut () . filter_map (| (pane_id , buffer) | buffer . expire_sync_update (now) . then_some (* pane_id)) . collect () ;
+    for pane_id in expired {
+        view_state . dirty . mark_pane_dirty (pane_id , AttachDirtySource :: PaneOutput) ;
+    }
+}
+() = alert_wake . notified () => {
+    let posted = attach_alerts . write () . map (| mut alerts | alerts . take ()) . unwrap_or_default () ;
+    let admitted = alert_gate . admit (posted , Instant :: now ()) ;
+    if ! admitted . is_empty () && let Err (error) = terminal . alert (& admitted) {
+        tracing :: warn ! (% error , "attach alert failed") ;
+    }
+}
+event = client . event_receiver () . recv () => {
+    let Some (server_event) = event else {
+        exit_reason = AttachExitReason :: ConnectionLost ;
+        break ;
+    }
+    ;
+    perf_window . record_wake (AttachWakeSource :: Server) ;
+    if let Some (handling) = attach_try ! ('attach_loop , view_state , exit_reason , AttachOp :: ServerEvent , handle_attach_stream_server_event (server_event , & mut client , & mut attach_input_processor , follow_target_id , self_client_id , global , & attach_help_lines , & mut view_state , & mut display_capture , kernel_client_factory . as_ref () , & attach_config , & mut perf_emitter , & mut pane_output_pending ,) . await) {
+        if handling . image_fetch_requested {
+            # [cfg (any (feature = "image-sixel" , feature = "image-kitty" , feature = "image-iterm2"))] {
+                image_fetch_pending = true ;
+            }
+        }
+        match handling . control {
+            AttachLoopControl :: Continue => {}
+            AttachLoopControl :: Break (reason) => {
+                exit_reason = reason ;
+                break ;
+            }
+        }
+    }
+}
+terminal_result = terminal . next_event () , if producer_fences . is_empty () => {
+    'host_input : {
+        let Some (result) = terminal_result ? else {
+            exit_reason = if terminal . presentation_only () {
+                AttachExitReason :: Detached
+            }
+            else {
+                AttachExitReason :: StreamClosed
+            }
+            ;
+            break 'attach_loop ;
+        }
+        ;
+        if let Some (banner) = view_state . link . banner () . filter (super :: connection_banner :: ConnectionBanner :: modal) {
+            match banner_input (& result) {
+                BannerInput :: Key (key) => {
+                    match banner . action_for (key) {
+                        Some (super :: connection_banner :: BannerAction :: Retry) => {
+                            view_state . link . retry_stalled () ;
+                        }
+                        Some (action) => {
+                            if let Some (reason) = super :: reconnect :: banner_exit (action) {
+                                exit_reason = reason ;
+                                break 'attach_loop ;
+                            }
+                        }
+                        None => {}
+                    }
+                    break 'host_input ;
+                }
+                BannerInput :: Drop => break 'host_input , BannerInput :: Repaint | BannerInput :: Close | BannerInput :: Other => {}
+            }
+        }
+        view_state . pane_zoom . shared_pointer_root = None ;
+        let result = match result {
+            AttachHostEvent :: Native (NativeAttachEvent :: PointerAt {
+                identity , point , event
+            }
+            ) => {
+                if ! native_identity_is_current (& view_state , terminal , identity) {
+                    break 'host_input ;
+                }
+                let Some (event) = super :: pane_zoom_native :: expand_pointer (identity , point , event) else {
+                    break 'host_input ;
+                }
+                ;
+                view_state . pane_zoom . shared_pointer_root = Some (point) ;
+                AttachHostEvent :: Native (event)
+            }
+            event => event ,
+        }
+        ;
+        let result = match result {
+            AttachHostEvent :: Terminal (event) => event , AttachHostEvent :: Native (NativeAttachEvent :: PasteFromClipboard) => {
+                let Some (event) = native_clipboard_paste (& mut view_state) else {
+                    break 'host_input ;
+                }
+                ;
+                event
+            }
+            AttachHostEvent :: Native (NativeAttachEvent :: RetryPresentation {
+                viewport_generation
+            }
+            ) => {
+                request_native_presentation_retry (& mut view_state , terminal . viewport_generation () , viewport_generation) ;
+                break 'host_input ;
+            }
+            AttachHostEvent :: Native (NativeAttachEvent :: Close) => {
+                exit_reason = AttachExitReason :: Detached ;
+                break 'attach_loop ;
+            }
+            AttachHostEvent :: Native (NativeAttachEvent :: Suspend {
+                viewport_generation
+            }
+            ) => {
+                if Some (viewport_generation) != terminal . viewport_generation () {
+                    break 'host_input ;
+                }
+                clear_native_preedit (& mut view_state) ;
+                view_state . mouse . last_position = None ;
+                view_state . mouse . clear_pointer_gestures () ;
+                let _ = view_state . plugin_pointer_router . release_capture () ;
+                view_state . pointer_shape = None ;
+                view_state . last_pointer_shape = None ;
+                if let Some (observer) = & mut view_state . observer {
+                    observer . set_prepared_viewport_generation (viewport_generation) ?;
+                }
+                break 'host_input ;
+            }
+            AttachHostEvent :: Native (NativeAttachEvent :: Resize {
+                columns , rows , viewport_generation
+            }
+            ) => {
+                if Some (viewport_generation) != terminal . viewport_generation () {
+                    break 'host_input ;
+                }
+                terminal . native_resize (columns , rows , viewport_generation) ?;
+                clear_native_preedit (& mut view_state) ;
+                if let Some (observer) = & mut view_state . observer {
+                    observer . set_prepared_viewport_generation (viewport_generation) ?;
+                }
+                Event :: Resize (columns , rows)
+            }
+            AttachHostEvent :: Native (NativeAttachEvent :: SetPaneZoomTracked {
+                target , scale_millis , settlement
+            }
+            ) => {
+                let accepted = if native_identity_is_current (& view_state , terminal , target . identity) {
+                    match super :: pane_zoom_native :: set_target (& mut view_state , & mut client , target , scale_millis) . await {
+                        Ok (accepted) => accepted , Err (error) => {
+                            tracing :: warn ! (% error , "local pane zoom request rejected") ;
+                            false
+                        }
+                    }
+                }
+                else {
+                    false
+                }
+                ;
+                settlement . settle (accepted) ;
+                break 'host_input ;
+            }
+            AttachHostEvent :: Native (NativeAttachEvent :: SetPaneZoom {
+                target , scale_millis
+            }
+            ) => {
+                let accepted = if native_identity_is_current (& view_state , terminal , target . identity) {
+                    match super :: pane_zoom_native :: set_target (& mut view_state , & mut client , target , scale_millis) . await {
+                        Ok (accepted) => accepted , Err (error) => {
+                            tracing :: warn ! (% error , "local pane zoom request rejected") ;
+                            false
+                        }
+                    }
+                }
+                else {
+                    false
+                }
+                ;
+                if ! accepted {
+                    super :: pane_zoom_native :: settle_dequeue (& view_state) ;
+                }
+                break 'host_input ;
+            }
+            AttachHostEvent :: Native (NativeAttachEvent :: Accessibility {
+                epoch , attached_id , viewport_generation , revision , semantic_id , action
+            }
+            ) => {
+                let expected = bmux_frontend_runtime :: presentation :: PresentationIdentity {
+                    epoch , revision , attached_id , viewport_generation
+                }
+                ;
+                if ! native_identity_is_current (& view_state , terminal , expected) {
+                    continue 'attach_loop ;
+                }
+                let Some (event) = native_accessibility_event (& mut view_state , & semantic_id , action) else {
+                    break 'host_input ;
+                }
+                ;
+                if let Event :: Mouse (mouse) = & event && let MouseEventKind :: Down (button) = mouse . kind {
+                    let button = match button {
+                        MouseButton :: Left => bmux_frontend_runtime :: input :: PointerButton :: Left , MouseButton :: Middle => bmux_frontend_runtime :: input :: PointerButton :: Middle , MouseButton :: Right => bmux_frontend_runtime :: input :: PointerButton :: Right
+                    }
+                    ;
+                    terminal . queue_native_event (NativeAttachEvent :: Mouse {
+                        identity : expected , column : mouse . column , row : mouse . row , button , phase : bmux_frontend_runtime :: input :: KeyPhase :: Release , modifiers : bmux_frontend_runtime :: input :: Modifiers :: default ()
+                    }
+                    ) ;
+                }
+                event
+            }
+            AttachHostEvent :: Native (event) => {
+                let text_passthrough = native_text_passthrough (& attach_config , attach_input_processor . active_mode_id ()) ;
+                let pointer_is_current = native_pointer_event_is_current (& event , & view_state , terminal) ;
+                let Some (Some (event)) = attach_try ! ('attach_loop , view_state , exit_reason , AttachOp :: Input , native_attach_input (event , & mut client , & mut view_state , pointer_is_current , text_passthrough) . await) else {
+                    break 'host_input ;
+                }
+                ;
+                event
+            }
+        }
+        ;
+        let terminal_event = AttachTerminalEvent :: from_terminal (result , SystemAttachClock . now () , terminal . geometry ()) ;
+        perf_window . record_wake (AttachWakeSource :: Terminal) ;
+        if let Some (TerminalInputEvent :: Resize {
+            cols , rows
+        }
+        ) = & terminal_event . normalized {
+            display_capture . record_resize (* cols , * rows) ;
+        }
+        let handled = if let Some (action) = terminal . take_owned_action () {
+            attach_try ! ('attach_loop , view_state , exit_reason , AttachOp :: Action , handle_attach_action_dispatch (& mut client , bmux_plugin_sdk :: ActionDispatchRequest :: new (action) , & mut view_state , kernel_client_factory . as_ref () , true ,) . await)
+        }
+        else {
+            attach_try ! ('attach_loop , view_state , exit_reason , AttachOp :: Action , handle_attach_loop_event (AttachLoopEvent :: Terminal (terminal_event) , & mut client , & mut attach_input_processor , follow_target_id , Some (self_client_id) , global , & attach_help_lines , & mut view_state , & mut display_capture , kernel_client_factory . as_ref () ,) . await)
+        }
+        ;
+        let Some (control) = handled else {
+            break 'host_input ;
+        }
+        ;
+        match control {
+            AttachLoopControl :: Continue => {}
+            AttachLoopControl :: Break (reason) => {
+                exit_reason = reason ;
+                break 'attach_loop ;
+            }
+        }
+    }
+}
+history = async {
+    match view_state . scrollback_fetch . as_mut () {
+        Some (fetch) => (& mut fetch . task) . await , None => std :: future :: pending () . await ,
+    }
+}
+=> {
+    let fetch = view_state . scrollback_fetch . take () . expect ("active history fetch") ;
+    let request = fetch . request ;
+    let current = view_state . scrollback_for (request . pane) ;
+    let valid = ! fetch . prefetch && view_state . scroll_boundary . get (& request . pane) . copied () == request . boundary && view_state . attached_id == request . session && current . is_some_and (| view | view . pin == request . pin && view_state . requested_scroll_offset (request . pane) == Some (request . offset)) && attach_pane_inner_size (& view_state , request . pane) == Some ((request . width , request . rows)) ;
+    let succeeded = matches ! (& history , Ok (super :: scrollback_fetch :: Outcome :: Ready (_))) ;
+    if valid {
+        match history {
+            Ok (super :: scrollback_fetch :: Outcome :: Ready (window)) => {
+                if let Some (total) = request . total {
+                    view_state . scrollback_cache . advance (request . pane , total , window . total_scrolled_rows) ;
+                }
+                view_state . history_prefetch = request . warm_range (& window) . into () ;
+                publish_scrollback_window (& mut view_state , request . pane , window) ;
+                view_state . dirty . mark_pane_dirty (request . pane , AttachDirtySource :: PaneOutput) ;
+            }
+            result => {
+                let error = match result {
+                    Ok (super :: scrollback_fetch :: Outcome :: Failed (error)) => error , Ok (super :: scrollback_fetch :: Outcome :: Unavailable) => "capture viewport unavailable; previous view retained" . into () , Err (error) => error . to_string () , Ok (super :: scrollback_fetch :: Outcome :: Ready (_)) => unreachable ! () ,
+                }
+                ;
+                view_state . scroll_started . remove (& request . pane) ;
+                view_state . pending_scroll . remove (& request . pane) ;
+                view_state . scroll_boundary . remove (& request . pane) ;
+                view_state . set_transient_status (format ! ("history fetch failed: {error}") , Instant :: now () , ATTACH_TRANSIENT_STATUS_TTL) ;
+            }
+        }
+    }
+    else if request . reusable_capture (view_state . attached_id , current . and_then (| view | view . pin) , attach_pane_inner_size (& view_state , request . pane) ,) && let Ok (super :: scrollback_fetch :: Outcome :: Ready (window)) = history {
+        view_state . scrollback_cache . insert (request . pane , request . pin , & window) ;
+    }
+    if ! valid || succeeded {
+        let _ = attach_try ! ('attach_loop , view_state , exit_reason , AttachOp :: Scrollback , ensure_pane_scrollback_windows (& mut client , & mut view_state , false)) ;
+    }
+}
+Some ((permit , mut request)) = async {
+    let permit = async_service_slots . clone () . acquire_owned () . await . expect ("service semaphore open") ;
+    async_service_rx . recv () . await . map (| request | (permit , request))
+}
+=> {
+    if ! request . is_cancelled () {
+        let response = client . start_request (bmux_ipc :: Request :: InvokeService {
+            capability : request . capability . clone () , kind : request . kind , interface_id : request . interface_id . clone () , operation : request . operation . clone () , payload : std :: mem :: take (& mut request . payload) ,
+        }
+        ) . await ;
+        switchy_async :: task :: spawn (async move {
+            let _permit = permit ;
+            let result = match response {
+                Ok (response) => response . await , Err (error) => Err (error) ,
+            }
+            . map_err (| error | error . to_string ()) . and_then (| response | {
+                match response {
+                    bmux_ipc :: Response :: Ok (bmux_ipc :: ResponsePayload :: ServiceInvoked {
+                        payload
+                    }
+                    ) => Ok (payload) , other => Err (format ! ("unexpected async service response: {other:?}")) ,
+                }
+            }
+            ) ;
+            let _ = request . respond (result) ;
+        }
+        ) ;
+    }
+}
+frontend_event = async {
+    match frontend_bindings . as_mut () {
+        Some (bindings) => bindings . next () . await , None => std :: future :: pending () . await ,
+    }
+}
+=> {
+    match frontend_event ? {
+        super :: frontend_bindings :: FrontendEvent :: Prompt (prompt) => {
+            perf_window . record_wake (AttachWakeSource :: Prompt) ;
+            view_state . prompt . enqueue_scoped (prompt) ;
+            view_state . dirty . mark_overlay_dirty (AttachDirtySource :: PromptOverlay) ;
+        }
+        super :: frontend_bindings :: FrontendEvent :: Action (admitted) => {
+            perf_window . record_wake (AttachWakeSource :: ActionDispatch) ;
+            let action = action_dispatch :: ActionDispatchRequest :: new (admitted . action . clone ()) ;
+            match attach_try ! ('attach_loop , view_state , exit_reason , AttachOp :: Action , handle_attach_loop_event (AttachLoopEvent :: ActionDispatch (action) , & mut client , & mut attach_input_processor , follow_target_id , Some (self_client_id) , global , & attach_help_lines , & mut view_state , & mut display_capture , kernel_client_factory . as_ref () ,) . await) {
+                Some (AttachLoopControl :: Continue) | None => {}
+                Some (AttachLoopControl :: Break (reason)) => {
+                    exit_reason = reason ;
+                    break ;
+                }
+            }
+            drop (admitted) ;
+        }
+        super :: frontend_bindings :: FrontendEvent :: OwnerClosed (_) => {
+            view_state . prompt . discard_cancelled_scoped () ;
+            view_state . dirty . mark_overlay_dirty (AttachDirtySource :: PromptOverlay) ;
+        }
+    }
+}
+prompt_request = async {
+    if prompt_host_open {
+        prompt_host_rx . recv () . await
+    }
+    else {
+        std :: future :: pending () . await
+    }
+}
+=> {
+    if let Some (prompt_request) = prompt_request {
+        perf_window . record_wake (AttachWakeSource :: Prompt) ;
+        view_state . mouse . clear_pointer_gestures () ;
+        view_state . prompt . enqueue_external (prompt_request) ;
+        view_state . dirty . mark_overlay_dirty (AttachDirtySource :: PromptOverlay) ;
+    }
+    else {
+        prompt_host_open = false ;
+    }
+}
+dispatch_request = async {
+    if action_dispatch_open {
+        action_dispatch_rx . recv () . await
+    }
+    else {
+        std :: future :: pending () . await
+    }
+}
+=> {
+    if let Some (dispatch_request) = dispatch_request {
+        perf_window . record_wake (AttachWakeSource :: ActionDispatch) ;
+        match attach_try ! ('attach_loop , view_state , exit_reason , AttachOp :: Action , handle_attach_loop_event (AttachLoopEvent :: ActionDispatch (dispatch_request) , & mut client , & mut attach_input_processor , follow_target_id , Some (self_client_id) , global , & attach_help_lines , & mut view_state , & mut display_capture , kernel_client_factory . as_ref () ,) . await) {
+            Some (AttachLoopControl :: Continue) | None => {}
+            Some (AttachLoopControl :: Break (reason)) => {
+                exit_reason = reason ;
+                break ;
+            }
+        }
+    }
+    else {
+        action_dispatch_open = false ;
+    }
+}
+appearance_result = async {
+    match & mut appearance_rx {
+        Some (rx) => rx . changed () . await . ok () . map (| () | rx . borrow () . clone ()) , None => std :: future :: pending () . await ,
+    }
+}
+=> {
+    if let Some (appearance) = appearance_result {
+        perf_window . record_wake (AttachWakeSource :: Appearance) ;
+        if runtime_appearance != * appearance {
+            runtime_appearance = (* appearance) . clone () ;
+            view_state . dirty . mark_full_frame (AttachDirtySource :: AppearanceChanged) ;
+            view_state . dirty . mark_overlay_dirty (AttachDirtySource :: AppearanceChanged) ;
+        }
+    }
+    else {
+        appearance_rx = None ;
+    }
+}
+, surface_revision_result = surface_revision_rx . changed () => {
+    if surface_revision_result . is_err () {
+        tracing :: warn ! ("plugin surface revision channel closed") ;
+        continue ;
+    }
+    view_state . dirty . mark_retained_surfaces_dirty (AttachDirtySource :: SceneChanged) ;
+}
+layout_revision_result = layout_revision_rx . changed () => {
+    if layout_revision_result . is_err () {
+        tracing :: warn ! ("plugin layout revision channel closed") ;
+        continue ;
+    }
+    let _ = attach_try ! ('attach_loop , view_state , exit_reason , AttachOp :: Resize , update_attach_viewport_with_geometry (& mut client , & view_state , terminal . geometry ()) . await) ;
+    view_state . dirty . mark_layout_frame_dirty (AttachDirtySource :: SceneChanged) ;
+    view_state . dirty . mark_retained_surfaces_dirty (AttachDirtySource :: SceneChanged) ;
+}
+window_list_result = async {
+    match & mut window_list_rx {
+        Some (rx) => rx . changed () . await . ok () . map (| () | rx . borrow () . clone ()) , None => std :: future :: pending () . await ,
+    }
+}
+=> {
+    if let Some (snapshot) = window_list_result {
+        perf_window . record_wake (AttachWakeSource :: TabList) ;
+        if snapshot . revision != last_window_list_revision {
+            last_window_list_revision = snapshot . revision ;
+            view_state . cached_tab_list = Some (snapshot) ;
+        }
+    }
+    else {
+        window_list_rx = None ;
+    }
+}
+

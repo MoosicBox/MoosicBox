@@ -1,0 +1,16 @@
+// bmux/packages/cli/src/runtime/bootstrap.rs
+@ path = :: switchy_async ;
+result = single_terminal => {
+    let _ = plugin_bridge_shutdown_tx . send (true) ;
+    result
+}
+() = & mut managed_idle => unreachable ! ("idle watcher remains pending after shutdown request") , result = & mut server_loop => {
+    let _ = plugin_bridge_shutdown_tx . send (true) ;
+    result
+}
+result = & mut plugin_bridge => {
+    let _ = plugin_bridge_shutdown_tx . send (true) ;
+    result ?;
+    Ok (())
+}
+

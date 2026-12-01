@@ -1,0 +1,8 @@
+// moosicbox/packages/clippier/src/main.rs
+async fn main () {
+    if let Err (error) = run () . await {
+        eprintln ! ("Error: {error}") ;
+        std :: process :: exit (1) ;
+    }
+}
+

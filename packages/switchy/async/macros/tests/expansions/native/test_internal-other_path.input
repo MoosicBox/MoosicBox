@@ -1,0 +1,5 @@
+@ path = my :: rt ;
+real_time ;
+real_fs ;
+async fn t () {}
+

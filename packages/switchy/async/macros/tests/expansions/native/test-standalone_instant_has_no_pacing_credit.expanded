@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "Unknown test attribute: 'start_paused'. Valid attributes are: 'real_time', 'real_fs', 'no_simulator'"
+}
+

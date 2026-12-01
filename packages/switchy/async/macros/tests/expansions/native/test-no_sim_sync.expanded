@@ -1,0 +1,8 @@
+# [serial] # [:: core :: prelude :: v1 :: test] fn t () -> u8 {
+    let rt = :: switchy_async :: Builder :: new () . build () . unwrap () ;
+    rt . block_on (async move {
+        1
+    }
+    )
+}
+

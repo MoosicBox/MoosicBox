@@ -1,0 +1,6 @@
+// moosicbox/packages/switchy/async/tests/test_attributes.rs
+async fn an_explicit_current_thread_runtime () -> Result < () , String > {
+    let flavor = switchy_async :: runtime :: Handle :: current () . runtime_flavor () ;
+    (flavor == RuntimeFlavor :: CurrentThread) . then_some (()) . ok_or_else (| | format ! ("{flavor:?}"))
+}
+

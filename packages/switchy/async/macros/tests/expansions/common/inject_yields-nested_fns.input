@@ -1,0 +1,19 @@
+fn outer () {
+    async fn inner () {
+        a . await
+    }
+    # [inject_yields] async fn own () {
+        b . await
+    }
+    let _ = async {
+        c . await
+    }
+    ;
+    struct S ;
+    impl S {
+        async fn m (& self) {
+            d . await
+        }
+    }
+}
+

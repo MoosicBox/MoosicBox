@@ -1,0 +1,13 @@
+# [ignore] # [:: core :: prelude :: v1 :: test] fn test_quotes_in_property_name_fails () {
+    let rt = {
+        let mut builder = :: switchy_async :: Builder :: new () ;
+        builder . build ()
+    }
+    . expect ("Failed to build runtime") ;
+    rt . block_on (async move {
+        let result = tokenize (r#""name"=test"#) ;
+        assert ! (result . is_err ()) ;
+    }
+    )
+}
+

@@ -1,0 +1,38 @@
+// bmux/packages/cli/src/runtime/attach/provider.rs
+async fn open_preserves_existing_connected_client_and_target () {
+    let root = switchy_fs :: standard :: temp_dir :: tempdir () . expect ("tempdir") ;
+    let paths = bmux_config :: ConfigPaths :: new (root . path () . join ("config") , root . path () . join ("runtime") , root . path () . join ("data") , root . path () . join ("state") ,) ;
+    let server = Arc :: new (bmux_server :: BmuxServer :: from_config_paths (& paths)) ;
+    let running = Arc :: clone (& server) ;
+    let task = switchy_async :: task :: spawn (async move {
+        running . run () . await
+    }
+    ) ;
+    let client = switchy_async :: time :: timeout (std :: time :: Duration :: from_secs (5) , async {
+        loop {
+            match BmuxClient :: connect_with_paths (& paths , "attach-provider-test") . await {
+                Ok (client) => break client , Err (error) => {
+                    assert ! (! task . is_finished () , "server stopped before readiness: {error}") ;
+                    switchy_async :: time :: sleep (std :: time :: Duration :: from_millis (10)) . await ;
+                }
+            }
+        }
+    }
+    ) . await . expect ("server did not accept a client before the readiness deadline") ;
+    let principal_id = client . principal_id () ;
+    let provider = PaneRuntimeAttachProvider ;
+    let resolved = provider . resolve (& AttachTarget :: parse ("main")) . unwrap () ;
+    let session = provider . open (resolved , None , bmux_client :: AttachProviderOpenContext {
+        fallback_client : Some (client) , endpoint_connector : None , viewport : None ,
+    }
+    ,) . await . expect ("open default provider") ;
+    assert_eq ! (session . target . as_deref () , Some ("main")) ;
+    let AttachProviderBackend :: Legacy (client) = session . backend else {
+        panic ! ("pane-runtime provider must preserve the legacy backend") ;
+    }
+    ;
+    assert_eq ! (client . principal_id () , principal_id) ;
+    server . request_shutdown () ;
+    task . await . expect ("server join") . expect ("server run") ;
+}
+

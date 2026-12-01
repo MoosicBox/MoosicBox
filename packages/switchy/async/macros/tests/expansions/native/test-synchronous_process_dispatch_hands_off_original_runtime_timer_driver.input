@@ -1,0 +1,21 @@
+// bmux/plugins/recording-plugin/src/process_read_tests.rs
+async fn synchronous_process_dispatch_hands_off_original_runtime_timer_driver () {
+    let owner = switchy_async :: runtime :: Handle :: current () ;
+    switchy_async :: task :: spawn (async move {
+        let progressed = drive_process_operation (move | | async move {
+            let (sender , receiver) = switchy_async :: sync :: oneshot :: channel () ;
+            let timer = owner . spawn (async move {
+                switchy_async :: time :: sleep (std :: time :: Duration :: from_millis (20)) . await ;
+                let _ = sender . send (()) ;
+            }
+            ) ;
+            let progressed = switchy_async :: time :: timeout (std :: time :: Duration :: from_secs (2) , receiver) . await . is_ok_and (| result | result . is_ok ()) ;
+            timer . abort () ;
+            progressed
+        }
+        ) . unwrap () ;
+        assert ! (progressed , "original runtime timer starved by synchronous dispatch") ;
+    }
+    ) . await . unwrap () ;
+}
+

@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "unknown flavor 'other': expected multi_thread or current_thread"
+}
+

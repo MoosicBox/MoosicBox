@@ -1,0 +1,27 @@
+async fn f () -> Result < () , E > {
+    :: switchy_async :: task :: yield_after (g (:: switchy_async :: task :: yield_after (h ()) . await)) . await ;
+    :: switchy_async :: task :: yield_after (:: switchy_async :: task :: yield_after (a) . await . b ()) . await ? . c () ;
+    :: switchy_async :: task :: yield_after (x . 0) . await ;
+    :: switchy_async :: task :: yield_after (x . 0 . 1) . await ;
+    :: switchy_async :: task :: yield_after (self . inner . lock ()) . await . value ;
+    let v = :: switchy_async :: task :: yield_after (Self :: build :: < u8 > (1)) . await ;
+    let w = :: switchy_async :: task :: yield_after (< T as Trait > :: make ()) . await ;
+    let t = :: switchy_async :: task :: yield_after (collect :: < Vec < _ > > ()) . await ;
+    let z = :: switchy_async :: task :: yield_after (items . iter () . map (| i | i + 1) . collect :: < Vec < Box < dyn Fn () -> u8 > > > () . into_future ()) . await ;
+    let q = :: switchy_async :: task :: yield_after (crate :: m :: f () ?) . await ;
+    let r = :: switchy_async :: task :: yield_after ((a , b) . 0) . await ;
+    let s = :: switchy_async :: task :: yield_after ([fut] [0]) . await ;
+    let u = :: switchy_async :: task :: yield_after (:: std :: future :: ready (1)) . await ;
+    * :: switchy_async :: task :: yield_after (p) . await ;
+    - :: switchy_async :: task :: yield_after (n) . await ;
+    ! :: switchy_async :: task :: yield_after (b) . await ;
+    & mut :: switchy_async :: task :: yield_after (m) . await ;
+    x = :: switchy_async :: task :: yield_after (y) . await + :: switchy_async :: task :: yield_after (z) . await * :: switchy_async :: task :: yield_after (w) . await ;
+    if :: switchy_async :: task :: yield_after (a) . await && :: switchy_async :: task :: yield_after (b) . await || :: switchy_async :: task :: yield_after (c) . await {}
+    for i in :: switchy_async :: task :: yield_after (it) . await {}
+    let k = 1 .. :: switchy_async :: task :: yield_after (r) . await ;
+    let cast = :: switchy_async :: task :: yield_after (fut) . await as u64 ;
+    let lit = "a" . len () ;
+    Ok (())
+}
+

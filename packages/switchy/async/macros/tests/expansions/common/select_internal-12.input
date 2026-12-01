@@ -1,0 +1,33 @@
+// bmux/packages/mobile-core/src/remote_bridge.rs
+@ path = :: switchy_async ;
+maybe_command = command_rx . recv () => {
+    let Some (command) = maybe_command else {
+        break ;
+    }
+    ;
+    if ! handle_session_command (& mut client , & mut state , session_id , command , & actor_state ,) . await {
+        return ;
+    }
+}
+maybe_event = client . event_receiver () . recv () , if event_stream_open => {
+    let Some (event) = maybe_event else {
+        event_stream_open = false ;
+        let reason = client . disconnect_reason () . unwrap_or_else (|| {
+            "terminal session stream closed by remote peer" . to_string ()
+        }
+        ) ;
+        set_session_terminated_reason (& actor_state , reason ,) ;
+        continue ;
+    }
+    ;
+    if let Err (error) = handle_session_event (& mut client , & mut state , session_id , event) . await {
+        set_session_terminated_reason (& actor_state , error . to_string ()) ;
+    }
+}
+_ = keepalive . tick () , if event_stream_open => {
+    if let Err (error) = client . ping () . await {
+        event_stream_open = false ;
+        set_session_terminated_reason (& actor_state , format ! ("keepalive ping failed: {error}") ,) ;
+    }
+}
+

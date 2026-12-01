@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "unknown test attribute 'wat': expected flavor, worker_threads, start_paused, real_time, real_fs or no_simulator"
+}
+

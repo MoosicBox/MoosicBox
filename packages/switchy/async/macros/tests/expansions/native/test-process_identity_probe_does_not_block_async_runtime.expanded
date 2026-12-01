@@ -1,0 +1,18 @@
+# [:: core :: prelude :: v1 :: test] fn process_identity_probe_does_not_block_async_runtime () {
+    let rt = :: switchy_async :: Builder :: new () . build () . unwrap () ;
+    rt . block_on (async move {
+        let (release , blocked) = switchy_thread :: sync :: mpsc :: channel () ;
+        let (started , ready) = oneshot :: channel () ;
+        let query = switchy_async :: task :: spawn (bounded_start_identity_probe (move | | {
+            started . send (()) . unwrap () ;
+            blocked . recv () . unwrap () ;
+            Some (ProcessStartIdentity (42 , 0))
+        }
+        )) ;
+        ready . await . unwrap () ;
+        release . send (()) . unwrap () ;
+        assert_eq ! (query . await . unwrap () , Some (ProcessStartIdentity (42 , 0))) ;
+    }
+    )
+}
+

@@ -1,0 +1,9 @@
+// bmux/examples/prompt-plugin-showcase/src/main.rs
+async fn main () -> Result < () > {
+    let sandbox = SandboxHarness :: start () . await . context ("failed to start sandbox harness") ? ;
+    let run_result = run_showcase (& sandbox) . await ;
+    let shutdown_result = sandbox . shutdown (false) . await . context ("failed shutting down sandbox harness") ;
+    run_result ? ;
+    shutdown_result
+}
+

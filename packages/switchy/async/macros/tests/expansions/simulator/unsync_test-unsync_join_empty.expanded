@@ -1,0 +1,11 @@
+# [cfg (feature = "async")] # [:: core :: prelude :: v1 :: test] fn unsync_join_empty () {
+    switchy :: time :: simulator :: with_real_time (|| {
+        let rt = :: switchy :: unsync :: Builder :: new () . build () . unwrap () ;
+        rt . block_on (async move {
+            switchy :: unsync :: join ! () ;
+        }
+        )
+    }
+    )
+}
+

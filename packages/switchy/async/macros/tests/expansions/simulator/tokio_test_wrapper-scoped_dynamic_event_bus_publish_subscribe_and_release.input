@@ -1,0 +1,5 @@
+// bmux/packages/plugin/tests/shared_plugin_scoped_loader.rs
+# [ignore = "requires explicitly built native fixture; run during integration with BMUX_ACCEPTANCE_NATIVE_ARTIFACT"] async fn scoped_dynamic_event_bus_publish_subscribe_and_release () {
+    event_parity (dynamic_artifact ()) . await ;
+}
+

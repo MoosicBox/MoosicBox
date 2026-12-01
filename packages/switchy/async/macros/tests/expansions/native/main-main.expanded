@@ -1,0 +1,13 @@
+fn main () -> io :: Result < () > {
+    let rt = :: switchy_async :: Builder :: new () . build () . expect ("Failed to build runtime") ;
+    let result = rt . block_on (async move {
+        let size = terminal_size () ? ;
+        let mut guard = TerminalGuard :: enter (io :: stdout ()) ? ;
+        let result = run (guard . writer_mut () . expect ("guard owns stdout") , size) . await ;
+        combine (result , guard . leave () . map (| _ | ()))
+    }
+    ) ;
+    rt . wait () . expect ("Runtime wait failed") ;
+    result
+}
+

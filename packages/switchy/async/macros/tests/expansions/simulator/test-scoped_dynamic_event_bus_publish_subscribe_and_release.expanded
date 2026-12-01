@@ -1,0 +1,8 @@
+# [ignore = "requires explicitly built native fixture; run during integration with BMUX_ACCEPTANCE_NATIVE_ARTIFACT"] # [:: core :: prelude :: v1 :: test] fn scoped_dynamic_event_bus_publish_subscribe_and_release () {
+    let rt = :: switchy_async :: Builder :: new () . build () . unwrap () ;
+    rt . block_on (async move {
+        event_parity (dynamic_artifact ()) . await ;
+    }
+    )
+}
+

@@ -1,0 +1,57 @@
+async fn f () {
+    let a = :: switchy_async :: task :: yield_after (async {
+        1
+    }
+    ) . await ;
+    let b = :: switchy_async :: task :: yield_after (async move {
+        2
+    }
+    ) . await ;
+    let c = :: switchy_async :: task :: yield_after (unsafe {
+        fut ()
+    }
+    ) . await ;
+    let d = :: switchy_async :: task :: yield_after ({
+        make ()
+    }
+    ) . await ;
+    let e = :: switchy_async :: task :: yield_after (match x {
+        _ => fut ()
+    }
+    ) . await ;
+    let f = :: switchy_async :: task :: yield_after (if c {
+        one ()
+    }
+    else {
+        two ()
+    }
+    ) . await ;
+    let g = :: switchy_async :: task :: yield_after (if c {
+        one ()
+    }
+    else if d {
+        two ()
+    }
+    else {
+        three ()
+    }
+    ) . await ;
+    let h = :: switchy_async :: task :: yield_after (Wrapper {
+        inner : fut ()
+    }
+    ) . await ;
+    let i = :: switchy_async :: task :: yield_after (path :: Wrapper {
+        inner : fut ()
+    }
+    ) . await ;
+    let j = :: switchy_async :: task :: yield_after (loop {
+        break fut ()
+    }
+    ) . await ;
+    let k = :: switchy_async :: task :: yield_after (m ! (x)) . await ;
+    let l = :: switchy_async :: task :: yield_after (a :: b ! {
+        y
+    }
+    ) . await ;
+}
+

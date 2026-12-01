@@ -1,0 +1,6 @@
+# [:: core :: prelude :: v1 :: test] fn t () {
+    let rt = crate :: Builder :: new () . build () . unwrap () ;
+    rt . block_on (async move {}
+    )
+}
+

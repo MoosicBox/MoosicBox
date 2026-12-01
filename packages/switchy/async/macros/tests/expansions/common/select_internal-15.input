@@ -1,0 +1,21 @@
+// bmux/packages/server/src/lib.rs
+@ path = :: switchy_async ;
+biased ;
+() = & mut revoked => {
+    lease_revoked = true ;
+    break ;
+}
+Some (finished) = lanes . in_flight . join_next () , if ! lanes . in_flight . is_empty () => {
+    finished_request (finished) ?;
+    continue ;
+}
+received = envelope_rx . recv () , if lanes . has_room () => match received {
+    Some (received) => received , None => break ,
+}
+, _ = & mut writer_done_rx => break , changed = connection_shutdown . changed () => {
+    if changed . is_err () || * connection_shutdown . borrow () {
+        break ;
+    }
+    continue ;
+}
+

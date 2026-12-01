@@ -1,0 +1,14 @@
+# [:: core :: prelude :: v1 :: test] fn dynamic_tcp_round_trips_with_host_wakers () {
+    let rt = {
+        let mut builder = :: switchy_async :: Builder :: new () ;
+        builder . flavor (:: switchy_async :: RuntimeFlavor :: MultiThread) ;
+        builder . worker_threads (2usize) ;
+        builder . build ()
+    }
+    . expect ("Failed to build runtime") ;
+    rt . block_on (async move {
+        dynamic_tcp (false) . await ;
+    }
+    )
+}
+

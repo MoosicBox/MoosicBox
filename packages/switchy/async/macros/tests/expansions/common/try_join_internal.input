@@ -1,0 +1,130 @@
+// moosicbox/packages/server/src/lib.rs
+@ path = :: switchy_async ;
+async move {
+    let resp = http_server . await . map_err (std :: io :: Error :: other) . and_then (| result | result) ;
+    # [cfg (feature = "player")] {
+        fn drain_btreemap < K : Ord , V > (map : & mut std :: collections :: BTreeMap < K , V >,) -> Vec < (K , V) > {
+            let mut values = Vec :: new () ;
+            while let Some ((key , value)) = map . pop_first () {
+                values . push ((key , value)) ;
+            }
+            values
+        }
+        log :: debug ! ("Shutting down server players...") ;
+        let players = drain_btreemap (& mut * players :: local :: SERVER_PLAYERS . write () . await) ;
+        for (id , (_ , mut player)) in players {
+            log :: debug ! ("Shutting down player id={id}") ;
+            if let Err (err) = player . update_playback (true , None , Some (true) , None , None , None , None , None , None , None , None , None , true , None ,) . await {
+                log :: error ! ("Failed to stop player id={id}: {err:?}") ;
+            }
+            else {
+                log :: debug ! ("Successfully shut down player id={id}") ;
+            }
+        }
+    }
+    # [cfg (feature = "upnp")] {
+        log :: debug ! ("Shutting down UPnP players...") ;
+        let players = {
+            let mut binding = players :: upnp :: UPNP_PLAYERS . write () . await ;
+            binding . drain (..) . collect ::< Vec < _ >> ()
+        }
+        ;
+        for (_output , upnp_player , mut player) in players {
+            log :: debug ! ("Shutting down player id={}" , upnp_player . id) ;
+            if let Err (err) = player . update_playback (true , None , Some (true) , None , None , None , None , None , None , None , None , None , true , None ,) . await {
+                log :: error ! ("Failed to stop player id={}: {err:?}" , upnp_player . id) ;
+            }
+            else {
+                log :: debug ! ("Successfully shut down player id={}" , upnp_player . id) ;
+            }
+        }
+    }
+    log :: debug ! ("Shutting down ws server...") ;
+    let server = WS_SERVER_HANDLE . write () . await . take () ;
+    if let Some (x) = server {
+        x . shutdown () ;
+    }
+    log :: debug ! ("Cancelling scan...") ;
+    # [cfg (feature = "scan")] moosicbox_scan :: cancel () ;
+    CANCELLATION_TOKEN . cancel () ;
+    # [cfg (feature = "tunnel")] if let Some (handle) = tunnel_handle {
+        log :: debug ! ("Closing tunnel connection...") ;
+        handle . close () ;
+    }
+    # [cfg (feature = "tunnel")] if let Some (handle) = tunnel_join_handle {
+        log :: debug ! ("Closing tunnel join handle connection...") ;
+        handle . await . unwrap () ;
+    }
+    else {
+        log :: trace ! ("No tunnel handle connection to close") ;
+    }
+    {
+        log :: debug ! ("Closing config database connection...") ;
+        if let Err (e) = config_db . close () . await {
+            log :: error ! ("Failed to shut down database connection: {e:?}") ;
+        }
+    }
+    {
+        for profile in PROFILES . names () {
+            if let Some (library_db) = PROFILES . get (& profile) {
+                log :: debug ! ("Closing library database connection...") ;
+                if let Err (e) = library_db . close () . await {
+                    log :: error ! ("Failed to shut down database connection: {e:?}") ;
+                }
+            }
+        }
+    }
+    # [cfg (feature = "player")] if let Some (playback_event_handle) = playback_event_handle {
+        use crate :: events :: playback_event :: service :: Commander as _ ;
+        log :: debug ! ("Shutting down PlaybackEventHandler...") ;
+        if let Err (e) = playback_event_handle . shutdown () {
+            log :: error ! ("Failed to shut down PlaybackEventHandler: {e:?}") ;
+        }
+    }
+    log :: debug ! ("Shutting down TrackPool...") ;
+    if let Err (e) = track_pool_handle . shutdown () {
+        log :: error ! ("Failed to shut down TrackPool: {e:?}") ;
+    }
+    # [cfg (feature = "upnp")] if let Some (upnp_service_handle) = upnp_service_handle {
+        use moosicbox_upnp :: listener :: Commander as _ ;
+        log :: debug ! ("Shutting down UpnpListener...") ;
+        if let Err (e) = upnp_service_handle . shutdown () {
+            log :: error ! ("Failed to shut down UpnpListener: {e:?}") ;
+        }
+    }
+    log :: trace ! ("Connections closed") ;
+    resp
+}
+, async move {
+    let resp = ws_server_handle . await . expect ("Failed to shut down ws server") ;
+    log :: debug ! ("Ws server connection closed") ;
+    resp
+}
+, async move {
+    # [cfg (feature = "player")] if let Some (playback_join_handle) = playback_join_handle {
+        let resp = playback_join_handle . await . expect ("Failed to shut down playback event handler") . map_err (std :: io :: Error :: other) ;
+        log :: debug ! ("PlaybackEventHandler connection closed") ;
+        resp
+    }
+    else {
+        Ok (())
+    }
+    # [cfg (not (feature = "player"))] Ok (())
+}
+, async move {
+    let resp = track_pool_join_handle . await . expect ("Failed to shut down track_pool event handler") . map_err (std :: io :: Error :: other) ;
+    log :: debug ! ("PlaybackEventHandler connection closed") ;
+    resp
+}
+, async move {
+    # [cfg (feature = "upnp")] if let Some (join_upnp_service) = join_upnp_service {
+        let resp = join_upnp_service . await . expect ("Failed to shut down UPnP service") . map_err (std :: io :: Error :: other) ;
+        log :: debug ! ("UPnP service closed") ;
+        resp
+    }
+    else {
+        Ok (())
+    }
+    # [cfg (not (feature = "upnp"))] Ok (())
+}
+,

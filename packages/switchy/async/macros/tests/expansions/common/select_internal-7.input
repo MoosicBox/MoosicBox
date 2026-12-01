@@ -1,0 +1,69 @@
+// bmux/packages/cli/src/runtime/attach/runtime.rs
+@ path = :: switchy_async ;
+biased ;
+event = session . next_event () => {
+    let event = match event {
+        Ok (event) => event , Err (error) => {
+            warn ! (% error , "attach provider event stream ended") ;
+            let finished = | exit_reason | AttachRunOutcome {
+                status_code : attach_exit_status_code (exit_reason) , exit_reason , resume : None , attached_session_id : None ,
+            }
+            ;
+            break match NativeEventFailure :: of (& error) {
+                NativeEventFailure :: Detached => {
+                    NativeSessionEnd :: Finished (finished (AttachExitReason :: StreamClosed))
+                }
+                NativeEventFailure :: TransportLost => NativeSessionEnd :: Lost {
+                    resume : Some (continuity . resume_state ()) , retry_after : None , otherwise : Ok (finished (AttachExitReason :: ConnectionLost)) ,
+                }
+                , NativeEventFailure :: Continuity => NativeSessionEnd :: Lost {
+                    resume : None , retry_after : None , otherwise : Err (bmux_error :: err ! ("attach provider event failed: {error}")) ,
+                }
+                ,
+            }
+            ;
+        }
+    }
+    ;
+    if let Some (event_end) = handle_native_provider_event (terminal , & mut continuity , & mut scene , & mut pane_buffers , & mut terminal_graphics_cache , & mut focused_stream , event ,) ? {
+        break event_end ;
+    }
+}
+event = terminal . next_event () => {
+    let mut burst = ProviderInputBurst :: default () ;
+    let mut next = event ?;
+    let mut drained = 0_usize ;
+    let mut exit = loop {
+        let Some (event) = next else {
+            break Some (AttachExitReason :: Quit) ;
+        }
+        ;
+        command_sequence = command_sequence . saturating_add (1) ;
+        match handle_native_provider_terminal_event (session , & continuity , & mut controls , & scene , & pane_buffers , input_processor , focused_stream . as_ref () , command_sequence , keyboard_enhanced , & mut burst , event ,) . await {
+            Ok (true) => break Some (AttachExitReason :: Detached) , Ok (false) => {}
+            Err (error) => {
+                if let Some (exit_reason) = native_provider_request_failure (& error) {
+                    break Some (exit_reason) ;
+                }
+            }
+        }
+        drained += 1 ;
+        if burst . provider_changed || drained >= MAX_PROVIDER_INPUT_BURST {
+            break None ;
+        }
+        match switchy_async :: future :: FutureExt :: now_or_never (terminal . next_event ()) {
+            Some (event) => next = event ?, None => break None ,
+        }
+    }
+    ;
+    if let Err (error) = flush_native_provider_input (session , & mut burst) . await && let Some (exit_reason) = native_provider_request_failure (& error) {
+        exit = exit . or (Some (exit_reason)) ;
+    }
+    if let Some (exit_reason) = exit {
+        break NativeSessionEnd :: Finished (AttachRunOutcome {
+            status_code : 0 , exit_reason , resume : None , attached_session_id : None ,
+        }
+        ) ;
+    }
+}
+

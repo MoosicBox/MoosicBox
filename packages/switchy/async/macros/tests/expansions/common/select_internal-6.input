@@ -1,0 +1,4 @@
+// bmux/packages/cli/src/runtime/attach/observer_transport.rs
+@ path = :: switchy_async ;
+result = & mut output => panic ! ("premature output completion: {result:?}") , () = & mut input => {}
+() = switchy_async :: time :: sleep (IO_DEADLINE) => panic ! ("coalesced delivery stalled") ,

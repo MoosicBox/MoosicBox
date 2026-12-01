@@ -1,0 +1,3 @@
+// bmux/packages/bterm/src/runtime_launch/tests.rs
+@ path = :: switchy_async ;
+wait_for_reconciliation_claim (& waiter , startup_deadline , Duration :: from_millis (2)) , release ,

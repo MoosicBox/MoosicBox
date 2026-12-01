@@ -1,0 +1,4 @@
+// bmux/packages/cli/src/runtime/bootstrap.rs
+@ path = :: switchy_async ;
+biased ;
+result = single_terminal => result , () = & mut managed_idle => unreachable ! ("idle watcher remains pending after shutdown request") , result = & mut server_loop => result ,

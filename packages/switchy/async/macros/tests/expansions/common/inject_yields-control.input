@@ -1,0 +1,42 @@
+async fn f () {
+    match j () . await {
+        _ => {}
+    }
+    while let Some (y) = k () . await {}
+    loop {
+        if l () . await {
+            break
+        }
+    }
+    let Some (x) = i () . await else {
+        return
+    }
+    ;
+    return x . await ;
+    break 'a v . await ;
+    let c = async | x | x . await ;
+    let d = || async {
+        b . await
+    }
+    ;
+    let e = move || async move {
+        b . await
+    }
+    ;
+    spawn (async move {
+        a . await
+    }
+    ) ;
+    # [allow (unused)] let at = t . await ;
+    let attr = # [cfg (x)] a . await ;
+    println ! ("{}" , x . await) ;
+    m ! {
+        y . await
+    }
+    macro_rules ! mm {
+        () => {
+            z . await
+        }
+    }
+}
+

@@ -1,0 +1,4 @@
+# [test] async fn t () -> Result < () , E > {
+    Ok (())
+}
+

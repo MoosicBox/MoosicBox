@@ -39,243 +39,47 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
+extern crate proc_macro;
+
 use std::path::PathBuf;
 
 use proc_macro::TokenStream;
+use switchy_macro_toolkit::{Result, TokenTree};
 
-use proc_macro2::TokenStream as TokenStream2;
-use quote::quote;
-use syn::{Item, ItemMod, parse_macro_input};
+use crate::runtime::Facade;
 
+mod runtime;
 #[cfg(feature = "select")]
 mod simulator;
 mod yields;
 
-fn parse_path_tokens(input: syn::parse::ParseStream) -> syn::Result<TokenStream2> {
-    let mut tokens = TokenStream2::new();
-    while !input.peek(syn::Token![;]) {
-        let token: proc_macro2::TokenTree = input.parse()?;
-        tokens.extend([token]);
-    }
-    Ok(tokens)
+/// Input the macros read from a token slice.
+trait Parse: Sized {
+    fn parse(input: &[TokenTree]) -> Result<Self>;
 }
 
-/// Represents the parsed input to a test macro with crate path.
-///
-/// This struct captures the complete configuration for a simulator test,
-/// including the runtime path and optional flags for real-time, real-fs,
-/// and simulator disabling.
-struct TestWithPathInput {
-    crate_path: TokenStream2,
-    use_real_time: bool,
-    use_real_fs: bool,
-    no_simulator: bool,
-    function: syn::ItemFn,
+/// Run `f` over the macro input, reporting its error as `compile_error!`.
+fn expand(
+    input: TokenStream,
+    f: impl FnOnce(&switchy_macro_toolkit::TokenStream) -> Result<switchy_macro_toolkit::TokenStream>,
+) -> TokenStream {
+    let input = switchy_macro_toolkit::TokenStream::from(input);
+    f(&input)
+        .unwrap_or_else(|error| error.to_compile_error())
+        .into()
 }
 
-impl syn::parse::Parse for TestWithPathInput {
-    fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
-        use syn::Token;
-
-        // Parse: (@path ::some::path [; real_time] [; real_fs]) function_definition
-        let _: Token![@] = input.parse()?;
-        let _path_ident: syn::Ident = input.parse()?; // Should be "path"
-        let _: Token![=] = input.parse()?;
-        let crate_path = parse_path_tokens(input)?;
-        let _: Token![;] = input.parse()?;
-
-        // Check for optional real_time, real_fs, and no_simulator parameters
-        let mut use_real_time = false;
-        let mut use_real_fs = false;
-        let mut no_simulator = false;
-
-        while input.peek(syn::Ident) {
-            let ident: syn::Ident = input.parse()?;
-            if ident == "real_time" {
-                use_real_time = true;
-            } else if ident == "real_fs" {
-                use_real_fs = true;
-            } else if ident == "no_simulator" {
-                no_simulator = true;
-            } else {
-                return Err(syn::Error::new_spanned(
-                    ident,
-                    "Expected 'real_time', 'real_fs', or 'no_simulator'",
-                ));
-            }
-            let _: Token![;] = input.parse()?;
-        }
-
-        let function: syn::ItemFn = input.parse()?;
-
-        Ok(Self {
-            crate_path,
-            use_real_time,
-            use_real_fs,
-            no_simulator,
-            function,
-        })
-    }
-}
-
-/// Represents the parsed arguments for test attributes.
-///
-/// These arguments control the runtime behavior of simulator tests,
-/// allowing tests to opt into real resources or disable simulation.
-struct TestArgs {
-    real_time: bool,
-    real_fs: bool,
-    no_simulator: bool,
-}
-
-impl syn::parse::Parse for TestArgs {
-    fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
-        let mut real_time = false;
-        let mut real_fs = false;
-        let mut no_simulator = false;
-
-        // Parse comma-separated identifiers
-        while !input.is_empty() {
-            let ident: syn::Ident = input.parse()?;
-            match ident.to_string().as_str() {
-                "real_time" => real_time = true,
-                "real_fs" => real_fs = true,
-                "no_simulator" => no_simulator = true,
-                // tokio's runtime options: the simulator has one deterministic executor.
-                "flavor" | "worker_threads" => {
-                    let _: syn::Token![=] = input.parse()?;
-                    let _: syn::Lit = input.parse()?;
-                }
-                _ => {
-                    return Err(syn::Error::new_spanned(
-                        &ident,
-                        format!(
-                            "Unknown test attribute: '{ident}'. Valid attributes are: 'real_time', 'real_fs', 'no_simulator'"
-                        ),
-                    ));
-                }
-            }
-
-            // Check for comma (optional for last argument)
-            if !input.is_empty() {
-                let _: syn::Token![,] = input.parse()?;
-            }
-        }
-
-        Ok(Self {
-            real_time,
-            real_fs,
-            no_simulator,
-        })
-    }
-}
-
-/// tokio's runtime options for a test (`flavor = "multi_thread"`, `worker_threads = 2`), and
-/// the simulator's options, which a native test ignores.
-#[derive(Default)]
-struct RuntimeOptions {
-    multi_thread: bool,
-    worker_threads: Option<usize>,
-    start_paused: bool,
-}
-
-impl syn::parse::Parse for RuntimeOptions {
-    fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
-        let mut options = Self::default();
-        while !input.is_empty() {
-            let ident: syn::Ident = input.parse()?;
-            match ident.to_string().as_str() {
-                "flavor" => {
-                    let _: syn::Token![=] = input.parse()?;
-                    let flavor: syn::LitStr = input.parse()?;
-                    options.multi_thread = match flavor.value().as_str() {
-                        "multi_thread" => true,
-                        "current_thread" => false,
-                        other => {
-                            return Err(syn::Error::new_spanned(
-                                &flavor,
-                                format!(
-                                    "unknown flavor '{other}': expected multi_thread or current_thread"
-                                ),
-                            ));
-                        }
-                    };
-                }
-                "worker_threads" => {
-                    let _: syn::Token![=] = input.parse()?;
-                    let threads: syn::LitInt = input.parse()?;
-                    options.worker_threads = Some(threads.base10_parse()?);
-                }
-                "start_paused" => {
-                    let _: syn::Token![=] = input.parse()?;
-                    let value: syn::LitBool = input.parse()?;
-                    options.start_paused = value.value;
-                }
-                "real_time" | "real_fs" | "no_simulator" => {}
-                _ => {
-                    return Err(syn::Error::new_spanned(
-                        &ident,
-                        format!(
-                            "unknown test attribute '{ident}': expected flavor, worker_threads, start_paused, real_time, real_fs or no_simulator"
-                        ),
-                    ));
-                }
-            }
-            if !input.is_empty() {
-                let _: syn::Token![,] = input.parse()?;
-            }
-        }
-        Ok(options)
-    }
-}
-
-/// The crate a macro is exported for, which fixes the path its expansion names the runtime by.
-///
-/// Each macro is reached through one facade (`switchy_async::test`, `switchy::unsync::main`),
-/// whose crate the caller depends on directly, so the path is a property of the macro, not of
-/// the caller's manifest.
-#[derive(Clone, Copy)]
-enum Facade {
-    /// `switchy_async`: `test`, `main`, `inject_yields`, `inject_yields_mod` and the Tokio
-    /// wrappers.
-    Async,
-    /// The umbrella's `switchy::unsync`: `unsync_test` and `unsync_main`.
-    Unsync,
-}
-
-impl Facade {
-    fn path(self) -> TokenStream2 {
-        match self {
-            Self::Async => quote!(::switchy_async),
-            Self::Unsync => quote!(::switchy::unsync),
-        }
-    }
-}
-
-/// Helper function to convert `TestArgs` to the internal token format.
-///
-/// Constructs the token stream that will be passed to `test_internal`,
-/// combining the crate path, test arguments, and function tokens.
-#[must_use]
-fn build_test_tokens(
-    crate_path: &TokenStream2,
-    args: &TestArgs,
-    item_tokens: &TokenStream2,
-) -> TokenStream2 {
-    let mut tokens = quote! { @path = #crate_path; };
-
-    if args.real_time {
-        tokens.extend(quote! { real_time; });
-    }
-    if args.real_fs {
-        tokens.extend(quote! { real_fs; });
-    }
-    if args.no_simulator {
-        tokens.extend(quote! { no_simulator; });
-    }
-
-    tokens.extend(quote! { #item_tokens });
-    tokens
+/// [`expand`] for an attribute macro's arguments and item.
+fn expand_attribute(
+    args: TokenStream,
+    item: TokenStream,
+    f: impl FnOnce(
+        &switchy_macro_toolkit::TokenStream,
+        &switchy_macro_toolkit::TokenStream,
+    ) -> Result<switchy_macro_toolkit::TokenStream>,
+) -> TokenStream {
+    let args = switchy_macro_toolkit::TokenStream::from(args);
+    expand(item, |item| f(&args, item))
 }
 
 /// Internal select! macro that accepts a crate path parameter.
@@ -305,7 +109,7 @@ fn build_test_tokens(
 #[cfg(feature = "select")]
 #[proc_macro]
 pub fn select_internal(input: TokenStream) -> TokenStream {
-    simulator::select_internal(input)
+    expand(input, simulator::select_internal)
 }
 
 /// Internal join! macro that accepts a crate path parameter.
@@ -334,7 +138,7 @@ pub fn select_internal(input: TokenStream) -> TokenStream {
 #[cfg(feature = "select")]
 #[proc_macro]
 pub fn join_internal(input: TokenStream) -> TokenStream {
-    simulator::join_internal(input)
+    expand(input, simulator::join_internal)
 }
 
 /// Internal `try_join!` macro that accepts a crate path parameter.
@@ -366,7 +170,7 @@ pub fn join_internal(input: TokenStream) -> TokenStream {
 #[cfg(feature = "select")]
 #[proc_macro]
 pub fn try_join_internal(input: TokenStream) -> TokenStream {
-    simulator::try_join_internal(input)
+    expand(input, simulator::try_join_internal)
 }
 
 /// Injects a seeded yield point after every `.await` in the item, when the `simulator` feature
@@ -406,14 +210,12 @@ pub fn inject_yields(_attr: TokenStream, item: TokenStream) -> TokenStream {
     }
 
     #[allow(unreachable_code)]
-    {
-        let mut ast = parse_macro_input!(item as Item);
-        let mut injector = yields::YieldInjector {
+    expand(item, |item| {
+        let injector = yields::YieldInjector {
             yield_path: Facade::Async.path(),
         };
-        injector.inject_item(&mut ast);
-        TokenStream::from(quote!(#ast))
-    }
+        Ok(injector.inject_item(item))
+    })
 }
 
 /// Internal test attribute macro that accepts a crate path parameter.
@@ -452,159 +254,7 @@ pub fn inject_yields(_attr: TokenStream, item: TokenStream) -> TokenStream {
 #[allow(clippy::too_many_lines)]
 #[proc_macro]
 pub fn test_internal(input: TokenStream) -> TokenStream {
-    // Whether the expansion is for the simulator, fixed when this crate is compiled.
-    const SIMULATOR_ENABLED: bool = cfg!(feature = "simulator");
-
-    let input = parse_macro_input!(input as TestWithPathInput);
-    let crate_path = input.crate_path;
-    // Without the simulator, time and the file system are already real.
-    let use_real_time = input.use_real_time && SIMULATOR_ENABLED;
-    let use_real_fs = input.use_real_fs && SIMULATOR_ENABLED;
-    let no_simulator = input.no_simulator;
-    let input_fn = input.function;
-
-    let fn_name = &input_fn.sig.ident;
-    let fn_block = &input_fn.block;
-    let fn_vis = &input_fn.vis;
-    let fn_attrs = &input_fn.attrs;
-    let fn_inputs = &input_fn.sig.inputs;
-    let fn_output = &input_fn.sig.output;
-
-    // Extract any existing attributes except #[test]
-    let filtered_attrs: Vec<_> = fn_attrs
-        .iter()
-        .filter(|attr| !attr.path().is_ident("test"))
-        .collect();
-
-    // If no_simulator is set and the macro was compiled with simulator enabled,
-    // generate a function without the test attribute to skip it
-    if no_simulator {
-        if SIMULATOR_ENABLED {
-            // Skip the test by generating a non-test function - preserve async if present.
-            // Filter out test-related attributes like #[serial] and #[parallel] from serial_test
-            // since this function won't be a test. Keeping them would cause issues like
-            // `future_not_send` warnings because #[serial] generates synchronization code
-            // that expects the future to be Send.
-            let skip_attrs: Vec<_> = fn_attrs
-                .iter()
-                .filter(|attr| {
-                    let path = attr.path();
-                    !path.is_ident("test") && !path.is_ident("serial") && !path.is_ident("parallel")
-                })
-                .collect();
-            let async_token = &input_fn.sig.asyncness;
-            let result = quote! {
-                #(#skip_attrs)*
-                #[allow(dead_code)]
-                #fn_vis #async_token fn #fn_name(#fn_inputs) #fn_output #fn_block
-            };
-            return result.into();
-        }
-
-        // Generate a normal test function - handle async properly
-        let result = if input_fn.sig.asyncness.is_some() {
-            // Input is async - use body directly in block_on without extra async move wrapper
-            quote! {
-                #(#filtered_attrs)*
-                #[::core::prelude::v1::test]
-                #fn_vis fn #fn_name() {
-                    let rt = #crate_path::Builder::new().build().unwrap();
-                    rt.block_on(async move #fn_block)
-                    // Don't call rt.wait() as it can hang in tests
-                }
-            }
-        } else {
-            // Input is sync - wrap in async move as before
-            quote! {
-                #(#filtered_attrs)*
-                #[::core::prelude::v1::test]
-                #fn_vis fn #fn_name(#fn_inputs) #fn_output {
-                    let rt = #crate_path::Builder::new().build().unwrap();
-                    rt.block_on(async move #fn_block)
-                    // Don't call rt.wait() as it can hang in tests
-                }
-            }
-        };
-
-        return result.into();
-    }
-
-    // Determine the correct paths for fs and time modules based on crate_path
-    let crate_path_string = crate_path.to_string();
-    let (fs_path, time_path) = if crate_path_string == "switchy_async"
-        || crate_path_string == ":: switchy_async"
-        || crate_path_string == "crate"
-    {
-        // Direct invocation from switchy_async or internal tests
-        // Try to use direct fs/time crate access for packages that only depend on switchy_async.
-        (quote!(switchy_fs), quote!(switchy_time))
-    } else if crate_path_string == "switchy :: unsync"
-        || crate_path_string == ":: switchy :: unsync"
-    {
-        // Any path starting with switchy (like switchy::unsync)
-        // We need to use switchy::fs, not switchy::unsync::fs
-        (quote!(switchy::fs), quote!(switchy::time))
-    } else {
-        // Some other crate that might have its own fs/time modules
-        (quote!(#crate_path::fs), quote!(#crate_path::time))
-    };
-
-    let result = match (use_real_time, use_real_fs) {
-        (true, true) => {
-            quote! {
-                #(#filtered_attrs)*
-                #[::core::prelude::v1::test]
-                #fn_vis fn #fn_name(#fn_inputs) #fn_output {
-                    #time_path::simulator::with_real_time(|| {
-                        #fs_path::simulator::with_real_fs(|| {
-                            let rt = #crate_path::Builder::new().build().unwrap();
-                            rt.block_on(async move #fn_block)
-                            // Don't call rt.wait() as it can hang in tests
-                        })
-                    })
-                }
-            }
-        }
-        (true, false) => {
-            quote! {
-                #(#filtered_attrs)*
-                #[::core::prelude::v1::test]
-                #fn_vis fn #fn_name(#fn_inputs) #fn_output {
-                    #time_path::simulator::with_real_time(|| {
-                        let rt = #crate_path::Builder::new().build().unwrap();
-                        rt.block_on(async move #fn_block)
-                        // Don't call rt.wait() as it can hang in tests
-                    })
-                }
-            }
-        }
-        (false, true) => {
-            quote! {
-                #(#filtered_attrs)*
-                #[::core::prelude::v1::test]
-                #fn_vis fn #fn_name(#fn_inputs) #fn_output {
-                    #fs_path::simulator::with_real_fs(|| {
-                        let rt = #crate_path::Builder::new().build().unwrap();
-                        rt.block_on(async move #fn_block)
-                        // Don't call rt.wait() as it can hang in tests
-                    })
-                }
-            }
-        }
-        (false, false) => {
-            quote! {
-                #(#filtered_attrs)*
-                #[::core::prelude::v1::test]
-                #fn_vis fn #fn_name(#fn_inputs) #fn_output {
-                    let rt = #crate_path::Builder::new().build().unwrap();
-                    rt.block_on(async move #fn_block)
-                    // Don't call rt.wait() as it can hang in tests
-                }
-            }
-        }
-    };
-
-    result.into()
+    expand(input, runtime::test_internal)
 }
 
 /// Internal test attribute macro for `switchy_async` - uses crate path for internal usage.
@@ -644,23 +294,9 @@ pub fn test_internal(input: TokenStream) -> TokenStream {
 ///   construction fails.
 #[proc_macro_attribute]
 pub fn internal_test(args: TokenStream, item: TokenStream) -> TokenStream {
-    let test_args = if args.is_empty() {
-        TestArgs {
-            real_time: false,
-            real_fs: false,
-            no_simulator: false,
-        }
-    } else {
-        match syn::parse::<TestArgs>(args) {
-            Ok(args) => args,
-            Err(e) => return e.to_compile_error().into(),
-        }
-    };
-
-    let item_tokens: TokenStream2 = item.into();
-    let input_tokens = build_test_tokens(&quote!(crate), &test_args, &item_tokens);
-
-    test_internal(input_tokens.into())
+    expand_attribute(args, item, |args, item| {
+        runtime::test(Facade::Internal, args, item)
+    })
 }
 
 /// Test attribute macro for `switchy_async` runtime tests.
@@ -702,23 +338,9 @@ pub fn internal_test(args: TokenStream, item: TokenStream) -> TokenStream {
 ///   construction fails.
 #[proc_macro_attribute]
 pub fn test(args: TokenStream, item: TokenStream) -> TokenStream {
-    let test_args = if args.is_empty() {
-        TestArgs {
-            real_time: false,
-            real_fs: false,
-            no_simulator: false,
-        }
-    } else {
-        match syn::parse::<TestArgs>(args) {
-            Ok(args) => args,
-            Err(e) => return e.to_compile_error().into(),
-        }
-    };
-
-    let item_tokens: TokenStream2 = item.into();
-    let input_tokens = build_test_tokens(&Facade::Async.path(), &test_args, &item_tokens);
-
-    test_internal(input_tokens.into())
+    expand_attribute(args, item, |args, item| {
+        runtime::test(Facade::Async, args, item)
+    })
 }
 
 /// Test attribute macro for `switchy::unsync` runtime tests.
@@ -759,23 +381,9 @@ pub fn test(args: TokenStream, item: TokenStream) -> TokenStream {
 ///   construction fails.
 #[proc_macro_attribute]
 pub fn unsync_test(args: TokenStream, item: TokenStream) -> TokenStream {
-    let test_args = if args.is_empty() {
-        TestArgs {
-            real_time: false,
-            real_fs: false,
-            no_simulator: false,
-        }
-    } else {
-        match syn::parse::<TestArgs>(args) {
-            Ok(args) => args,
-            Err(e) => return e.to_compile_error().into(),
-        }
-    };
-
-    let item_tokens: TokenStream2 = item.into();
-    let input_tokens = build_test_tokens(&Facade::Unsync.path(), &test_args, &item_tokens);
-
-    test_internal(input_tokens.into())
+    expand_attribute(args, item, |args, item| {
+        runtime::test(Facade::Unsync, args, item)
+    })
 }
 
 /// Tokio-compatible test attribute macro (always available).
@@ -815,114 +423,7 @@ pub fn unsync_test(args: TokenStream, item: TokenStream) -> TokenStream {
 ///   construction fails.
 #[proc_macro_attribute]
 pub fn tokio_test_wrapper(args: TokenStream, item: TokenStream) -> TokenStream {
-    let runtime_options = match syn::parse::<RuntimeOptions>(args) {
-        Ok(options) => options,
-        Err(error) => return error.to_compile_error().into(),
-    };
-    let input_fn = parse_macro_input!(item as syn::ItemFn);
-
-    let fn_name = &input_fn.sig.ident;
-    let fn_block = &input_fn.block;
-    let fn_vis = &input_fn.vis;
-    let fn_attrs = &input_fn.attrs;
-    let fn_output = &input_fn.sig.output;
-
-    // Extract any existing attributes except #[test]
-    let filtered_attrs: Vec<_> = fn_attrs
-        .iter()
-        .filter(|attr| !attr.path().is_ident("test"))
-        .collect();
-
-    let runtime_path = Facade::Async.path();
-    let flavor = runtime_options.multi_thread.then(|| {
-        quote! { builder.flavor(#runtime_path::RuntimeFlavor::MultiThread); }
-    });
-    let workers = runtime_options
-        .worker_threads
-        .map(|threads| quote! { builder.worker_threads(#threads); });
-    let paused = runtime_options
-        .start_paused
-        .then(|| quote! { builder.start_paused(true); });
-
-    let result = quote! {
-        #(#filtered_attrs)*
-        #[::core::prelude::v1::test]
-        #fn_vis fn #fn_name() #fn_output {
-            let rt = {
-                let mut builder = #runtime_path::Builder::new();
-                #flavor
-                #workers
-                #paused
-                builder.build()
-            }
-            .expect("Failed to build runtime");
-            rt.block_on(async move #fn_block)
-            // Don't call rt.wait() as it can hang in tests
-        }
-    };
-
-    result.into()
-}
-
-// ============================================================================
-// main macro implementation
-// ============================================================================
-
-/// Represents the parsed input to a main macro with crate path.
-///
-/// This struct captures the complete configuration for a runtime main function,
-/// including the runtime path and optional configuration parameters.
-struct MainWithPathInput {
-    crate_path: TokenStream2,
-    function: syn::ItemFn,
-}
-
-impl syn::parse::Parse for MainWithPathInput {
-    fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
-        use syn::Token;
-
-        // Parse: @path = ::some::path; async fn main() { ... }
-        let _: Token![@] = input.parse()?;
-        let _path_ident: syn::Ident = input.parse()?; // Should be "path"
-        let _: Token![=] = input.parse()?;
-        let crate_path = parse_path_tokens(input)?;
-        let _: Token![;] = input.parse()?;
-
-        let function: syn::ItemFn = input.parse()?;
-
-        Ok(Self {
-            crate_path,
-            function,
-        })
-    }
-}
-
-/// Represents the parsed arguments for main attributes.
-///
-/// Currently empty as we don't support any configuration parameters,
-/// but this structure allows for future extensibility.
-struct MainArgs;
-
-impl syn::parse::Parse for MainArgs {
-    fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
-        // Currently we don't support any parameters for main
-        // Just consume and ignore any tokens for forward compatibility
-        while !input.is_empty() {
-            let _: proc_macro2::TokenTree = input.parse()?;
-        }
-        Ok(Self)
-    }
-}
-
-/// Helper function to convert `MainArgs` to the internal token format.
-///
-/// Constructs the token stream that will be passed to `main_internal`,
-/// combining the crate path and function tokens.
-#[must_use]
-fn build_main_tokens(crate_path: &TokenStream2, item_tokens: &TokenStream2) -> TokenStream2 {
-    let mut result = quote! { @path = #crate_path; };
-    result.extend(quote! { #item_tokens });
-    result
+    expand_attribute(args, item, runtime::tokio_test_wrapper)
 }
 
 /// Internal main attribute macro that accepts a crate path parameter.
@@ -958,33 +459,7 @@ fn build_main_tokens(crate_path: &TokenStream2, item_tokens: &TokenStream2) -> T
 ///   runtime shutdown fails.
 #[proc_macro]
 pub fn main_internal(input: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(input as MainWithPathInput);
-    let crate_path = input.crate_path;
-    let input_fn = input.function;
-
-    let fn_name = &input_fn.sig.ident;
-    let fn_block = &input_fn.block;
-    let fn_vis = &input_fn.vis;
-    let fn_attrs = &input_fn.attrs;
-    let fn_output = &input_fn.sig.output;
-
-    // Extract any existing attributes except #[main]
-    let filtered_attrs: Vec<_> = fn_attrs
-        .iter()
-        .filter(|attr| !attr.path().is_ident("main"))
-        .collect();
-
-    let result = quote! {
-        #(#filtered_attrs)*
-        #fn_vis fn #fn_name() #fn_output {
-            let rt = #crate_path::Builder::new().build().expect("Failed to build runtime");
-            let result = rt.block_on(async move #fn_block);
-            rt.wait().expect("Runtime wait failed");
-            result
-        }
-    };
-
-    result.into()
+    expand(input, runtime::main_internal)
 }
 
 /// Internal main attribute macro for `switchy_async` - uses crate path for internal usage.
@@ -1014,16 +489,8 @@ pub fn main_internal(input: TokenStream) -> TokenStream {
 /// * Generated runtime wrappers call `rt.wait().expect(...)` and panic if waiting for
 ///   runtime shutdown fails.
 #[proc_macro_attribute]
-pub fn internal_main(args: TokenStream, item: TokenStream) -> TokenStream {
-    // Parse and ignore args for forward compatibility
-    if !args.is_empty() {
-        let _ = syn::parse::<MainArgs>(args);
-    }
-
-    let item_tokens: TokenStream2 = item.into();
-    let input_tokens = build_main_tokens(&quote!(crate), &item_tokens);
-
-    main_internal(input_tokens.into())
+pub fn internal_main(_args: TokenStream, item: TokenStream) -> TokenStream {
+    expand(item, |item| runtime::main(Facade::Internal, item))
 }
 
 /// Main attribute macro for `switchy_async` runtime.
@@ -1059,16 +526,8 @@ pub fn internal_main(args: TokenStream, item: TokenStream) -> TokenStream {
 /// * Generated runtime wrappers call `rt.wait().expect(...)` and panic if waiting for
 ///   runtime shutdown fails.
 #[proc_macro_attribute]
-pub fn main(args: TokenStream, item: TokenStream) -> TokenStream {
-    // Parse and ignore args for forward compatibility
-    if !args.is_empty() {
-        let _ = syn::parse::<MainArgs>(args);
-    }
-
-    let item_tokens: TokenStream2 = item.into();
-    let input_tokens = build_main_tokens(&Facade::Async.path(), &item_tokens);
-
-    main_internal(input_tokens.into())
+pub fn main(_args: TokenStream, item: TokenStream) -> TokenStream {
+    expand(item, |item| runtime::main(Facade::Async, item))
 }
 
 /// Main attribute macro for `switchy::unsync` runtime.
@@ -1105,16 +564,8 @@ pub fn main(args: TokenStream, item: TokenStream) -> TokenStream {
 /// * Generated runtime wrappers call `rt.wait().expect(...)` and panic if waiting for
 ///   runtime shutdown fails.
 #[proc_macro_attribute]
-pub fn unsync_main(args: TokenStream, item: TokenStream) -> TokenStream {
-    // Parse and ignore args for forward compatibility
-    if !args.is_empty() {
-        let _ = syn::parse::<MainArgs>(args);
-    }
-
-    let item_tokens: TokenStream2 = item.into();
-    let input_tokens = build_main_tokens(&Facade::Unsync.path(), &item_tokens);
-
-    main_internal(input_tokens.into())
+pub fn unsync_main(_args: TokenStream, item: TokenStream) -> TokenStream {
+    expand(item, |item| runtime::main(Facade::Unsync, item))
 }
 
 /// Tokio-compatible main attribute macro (always available).
@@ -1153,33 +604,7 @@ pub fn unsync_main(args: TokenStream, item: TokenStream) -> TokenStream {
 ///   runtime shutdown fails.
 #[proc_macro_attribute]
 pub fn tokio_main_wrapper(_args: TokenStream, item: TokenStream) -> TokenStream {
-    let input_fn = parse_macro_input!(item as syn::ItemFn);
-
-    let fn_name = &input_fn.sig.ident;
-    let fn_block = &input_fn.block;
-    let fn_vis = &input_fn.vis;
-    let fn_attrs = &input_fn.attrs;
-    let fn_output = &input_fn.sig.output;
-
-    // Extract any existing attributes except #[main]
-    let filtered_attrs: Vec<_> = fn_attrs
-        .iter()
-        .filter(|attr| !attr.path().is_ident("main"))
-        .collect();
-
-    let runtime_path = Facade::Async.path();
-
-    let result = quote! {
-        #(#filtered_attrs)*
-        #fn_vis fn #fn_name() #fn_output {
-            let rt = #runtime_path::Builder::new().build().expect("Failed to build runtime");
-            let result = rt.block_on(async move #fn_block);
-            rt.wait().expect("Runtime wait failed");
-            result
-        }
-    };
-
-    result.into()
+    expand(item, runtime::tokio_main_wrapper)
 }
 
 /// Injects yield points into an entire module, its files included.
@@ -1205,8 +630,7 @@ pub fn inject_yields_mod(input: TokenStream) -> TokenStream {
     }
 
     #[allow(unreachable_code)]
-    {
-        let mut module: ItemMod = parse_macro_input!(input as ItemMod);
+    expand(input, |input| {
         let invoking_file = proc_macro::Span::call_site()
             .local_file()
             .map(|file| {
@@ -1218,38 +642,20 @@ pub fn inject_yields_mod(input: TokenStream) -> TokenStream {
                 std::env::var_os("CARGO_MANIFEST_DIR")
                     .map(|dir| PathBuf::from(dir).join("src").join("lib.rs"))
             });
-        let Some(invoking_file) = invoking_file else {
-            return syn::Error::new(
-                module.ident.span(),
-                "inject_yields_mod!: cannot tell which file declares the module",
-            )
-            .to_compile_error()
-            .into();
-        };
-        let mut loader = yields::ModuleLoader::new();
-        if let Err(message) = loader.load_declared_in(&mut module, &invoking_file) {
-            return syn::Error::new(module.ident.span(), message)
-                .to_compile_error()
-                .into();
-        }
-        let mut item = Item::Mod(module);
-        let mut injector = yields::YieldInjector {
-            yield_path: Facade::Async.path(),
-        };
-        injector.inject_item(&mut item);
-        if let Item::Mod(module) = &mut item
-            && let Some((_, items)) = &mut module.content
-        {
-            items.extend(yields::include_files(&loader.files));
-        }
-        quote!(#item).into()
-    }
+        yields::inject_yields_mod(input, invoking_file, Facade::Async.path())
+    })
 }
-
 #[cfg(test)]
 mod tests {
+    use switchy_macro_toolkit::item::ItemFn;
+    use switchy_macro_toolkit::{TokenStream, lex};
+
+    use super::runtime::*;
     use super::*;
-    use quote::quote;
+
+    fn toks(text: &str) -> TokenStream {
+        lex(text).unwrap()
+    }
 
     // ============================================================================
     // TestArgs parsing tests
@@ -1258,8 +664,9 @@ mod tests {
     /// Tests parsing of empty `TestArgs` (no flags).
     #[::core::prelude::v1::test]
     fn test_args_empty() {
-        let input = quote! {};
-        let args: TestArgs = syn::parse2(input).expect("Failed to parse empty TestArgs");
+        let input = toks("");
+        let args: TestArgs =
+            TestArgs::parse(input.trees()).expect("Failed to parse empty TestArgs");
 
         assert!(!args.real_time, "real_time should be false");
         assert!(!args.real_fs, "real_fs should be false");
@@ -1269,8 +676,9 @@ mod tests {
     /// Tests parsing of `TestArgs` with single `real_time` flag.
     #[::core::prelude::v1::test]
     fn test_args_real_time_only() {
-        let input = quote! { real_time };
-        let args: TestArgs = syn::parse2(input).expect("Failed to parse TestArgs with real_time");
+        let input = toks("real_time");
+        let args: TestArgs =
+            TestArgs::parse(input.trees()).expect("Failed to parse TestArgs with real_time");
 
         assert!(args.real_time, "real_time should be true");
         assert!(!args.real_fs, "real_fs should be false");
@@ -1280,8 +688,9 @@ mod tests {
     /// Tests parsing of `TestArgs` with single `real_fs` flag.
     #[::core::prelude::v1::test]
     fn test_args_real_fs_only() {
-        let input = quote! { real_fs };
-        let args: TestArgs = syn::parse2(input).expect("Failed to parse TestArgs with real_fs");
+        let input = toks("real_fs");
+        let args: TestArgs =
+            TestArgs::parse(input.trees()).expect("Failed to parse TestArgs with real_fs");
 
         assert!(!args.real_time, "real_time should be false");
         assert!(args.real_fs, "real_fs should be true");
@@ -1291,9 +700,9 @@ mod tests {
     /// Tests parsing of `TestArgs` with single `no_simulator` flag.
     #[::core::prelude::v1::test]
     fn test_args_no_simulator_only() {
-        let input = quote! { no_simulator };
+        let input = toks("no_simulator");
         let args: TestArgs =
-            syn::parse2(input).expect("Failed to parse TestArgs with no_simulator");
+            TestArgs::parse(input.trees()).expect("Failed to parse TestArgs with no_simulator");
 
         assert!(!args.real_time, "real_time should be false");
         assert!(!args.real_fs, "real_fs should be false");
@@ -1303,9 +712,9 @@ mod tests {
     /// Tests parsing of `TestArgs` with multiple comma-separated flags.
     #[::core::prelude::v1::test]
     fn test_args_multiple_flags() {
-        let input = quote! { real_time, real_fs };
+        let input = toks("real_time, real_fs");
         let args: TestArgs =
-            syn::parse2(input).expect("Failed to parse TestArgs with multiple flags");
+            TestArgs::parse(input.trees()).expect("Failed to parse TestArgs with multiple flags");
 
         assert!(args.real_time, "real_time should be true");
         assert!(args.real_fs, "real_fs should be true");
@@ -1315,8 +724,9 @@ mod tests {
     /// Tests parsing of `TestArgs` with all flags enabled.
     #[::core::prelude::v1::test]
     fn test_args_all_flags() {
-        let input = quote! { real_time, real_fs, no_simulator };
-        let args: TestArgs = syn::parse2(input).expect("Failed to parse TestArgs with all flags");
+        let input = toks("real_time, real_fs, no_simulator");
+        let args: TestArgs =
+            TestArgs::parse(input.trees()).expect("Failed to parse TestArgs with all flags");
 
         assert!(args.real_time, "real_time should be true");
         assert!(args.real_fs, "real_fs should be true");
@@ -1326,9 +736,9 @@ mod tests {
     /// Tests parsing of `TestArgs` with trailing comma.
     #[::core::prelude::v1::test]
     fn test_args_trailing_comma() {
-        let input = quote! { real_time, };
+        let input = toks("real_time,");
         let args: TestArgs =
-            syn::parse2(input).expect("Failed to parse TestArgs with trailing comma");
+            TestArgs::parse(input.trees()).expect("Failed to parse TestArgs with trailing comma");
 
         assert!(args.real_time, "real_time should be true");
     }
@@ -1336,8 +746,8 @@ mod tests {
     /// Tests that unknown attributes produce an error.
     #[::core::prelude::v1::test]
     fn test_args_unknown_attribute() {
-        let input = quote! { unknown_flag };
-        let result = syn::parse2::<TestArgs>(input);
+        let input = toks("unknown_flag");
+        let result = TestArgs::parse(input.trees());
 
         assert!(result.is_err(), "Unknown attribute should produce an error");
         // Verify error message contains expected text
@@ -1355,30 +765,37 @@ mod tests {
     /// Tests parsing of `TestWithPathInput` with minimal valid input.
     #[::core::prelude::v1::test]
     fn test_with_path_input_basic() {
-        let input = quote! {
-            @path = crate;
-            async fn my_test() {}
-        };
-        let parsed: TestWithPathInput =
-            syn::parse2(input).expect("Failed to parse basic TestWithPathInput");
+        let input = toks(
+            "@path = crate;
+            async fn my_test() {}",
+        );
+        let parsed: TestWithPathInput = TestWithPathInput::parse(input.trees())
+            .expect("Failed to parse basic TestWithPathInput");
 
         assert_eq!(parsed.crate_path.to_string(), "crate");
         assert!(!parsed.use_real_time, "real_time should be false");
         assert!(!parsed.use_real_fs, "real_fs should be false");
         assert!(!parsed.no_simulator, "no_simulator should be false");
-        assert_eq!(parsed.function.sig.ident.to_string(), "my_test");
+        assert_eq!(
+            ItemFn::parse(parsed.function.trees())
+                .unwrap()
+                .sig
+                .ident
+                .name,
+            "my_test"
+        );
     }
 
     /// Tests parsing of `TestWithPathInput` with `real_time` flag.
     #[::core::prelude::v1::test]
     fn test_with_path_input_real_time() {
-        let input = quote! {
-            @path = switchy_async;
+        let input = toks(
+            "@path = switchy_async;
             real_time;
-            async fn test_with_real_time() {}
-        };
-        let parsed: TestWithPathInput =
-            syn::parse2(input).expect("Failed to parse TestWithPathInput with real_time");
+            async fn test_with_real_time() {}",
+        );
+        let parsed: TestWithPathInput = TestWithPathInput::parse(input.trees())
+            .expect("Failed to parse TestWithPathInput with real_time");
 
         assert!(parsed.use_real_time, "real_time should be true");
         assert!(!parsed.use_real_fs, "real_fs should be false");
@@ -1388,13 +805,13 @@ mod tests {
     /// Tests parsing of `TestWithPathInput` with `real_fs` flag.
     #[::core::prelude::v1::test]
     fn test_with_path_input_real_fs() {
-        let input = quote! {
-            @path = switchy::unsync;
+        let input = toks(
+            "@path = switchy::unsync;
             real_fs;
-            async fn test_with_real_fs() {}
-        };
-        let parsed: TestWithPathInput =
-            syn::parse2(input).expect("Failed to parse TestWithPathInput with real_fs");
+            async fn test_with_real_fs() {}",
+        );
+        let parsed: TestWithPathInput = TestWithPathInput::parse(input.trees())
+            .expect("Failed to parse TestWithPathInput with real_fs");
 
         assert!(!parsed.use_real_time, "real_time should be false");
         assert!(parsed.use_real_fs, "real_fs should be true");
@@ -1404,13 +821,13 @@ mod tests {
     /// Tests parsing of `TestWithPathInput` with `no_simulator` flag.
     #[::core::prelude::v1::test]
     fn test_with_path_input_no_simulator() {
-        let input = quote! {
-            @path = my_crate;
+        let input = toks(
+            "@path = my_crate;
             no_simulator;
-            async fn test_no_sim() {}
-        };
-        let parsed: TestWithPathInput =
-            syn::parse2(input).expect("Failed to parse TestWithPathInput with no_simulator");
+            async fn test_no_sim() {}",
+        );
+        let parsed: TestWithPathInput = TestWithPathInput::parse(input.trees())
+            .expect("Failed to parse TestWithPathInput with no_simulator");
 
         assert!(!parsed.use_real_time, "real_time should be false");
         assert!(!parsed.use_real_fs, "real_fs should be false");
@@ -1420,15 +837,15 @@ mod tests {
     /// Tests parsing of `TestWithPathInput` with multiple flags.
     #[::core::prelude::v1::test]
     fn test_with_path_input_multiple_flags() {
-        let input = quote! {
-            @path = switchy_async;
+        let input = toks(
+            "@path = switchy_async;
             real_time;
             real_fs;
             no_simulator;
-            async fn test_all_flags() {}
-        };
-        let parsed: TestWithPathInput =
-            syn::parse2(input).expect("Failed to parse TestWithPathInput with all flags");
+            async fn test_all_flags() {}",
+        );
+        let parsed: TestWithPathInput = TestWithPathInput::parse(input.trees())
+            .expect("Failed to parse TestWithPathInput with all flags");
 
         assert!(parsed.use_real_time, "real_time should be true");
         assert!(parsed.use_real_fs, "real_fs should be true");
@@ -1438,12 +855,12 @@ mod tests {
     /// Tests parsing of `TestWithPathInput` with qualified crate path.
     #[::core::prelude::v1::test]
     fn test_with_path_input_qualified_path() {
-        let input = quote! {
-            @path = switchy::unsync::runtime;
-            async fn my_test() {}
-        };
-        let parsed: TestWithPathInput =
-            syn::parse2(input).expect("Failed to parse TestWithPathInput with qualified path");
+        let input = toks(
+            "@path = switchy::unsync::runtime;
+            async fn my_test() {}",
+        );
+        let parsed: TestWithPathInput = TestWithPathInput::parse(input.trees())
+            .expect("Failed to parse TestWithPathInput with qualified path");
 
         assert_eq!(
             parsed.crate_path.to_string(),
@@ -1454,12 +871,12 @@ mod tests {
     /// Tests that invalid flag in `TestWithPathInput` produces error.
     #[::core::prelude::v1::test]
     fn test_with_path_input_invalid_flag() {
-        let input = quote! {
-            @path = crate;
+        let input = toks(
+            "@path = crate;
             invalid_flag;
-            async fn my_test() {}
-        };
-        let result = syn::parse2::<TestWithPathInput>(input);
+            async fn my_test() {}",
+        );
+        let result = TestWithPathInput::parse(input.trees());
 
         assert!(result.is_err(), "Invalid flag should produce an error");
     }
@@ -1467,15 +884,15 @@ mod tests {
     /// Tests that `TestWithPathInput` correctly parses flags in reverse order.
     #[::core::prelude::v1::test]
     fn test_with_path_input_flags_reverse_order() {
-        let input = quote! {
-            @path = switchy_async;
+        let input = toks(
+            "@path = switchy_async;
             no_simulator;
             real_fs;
             real_time;
-            async fn test_reverse_order() {}
-        };
-        let parsed: TestWithPathInput =
-            syn::parse2(input).expect("Failed to parse TestWithPathInput with reverse flag order");
+            async fn test_reverse_order() {}",
+        );
+        let parsed: TestWithPathInput = TestWithPathInput::parse(input.trees())
+            .expect("Failed to parse TestWithPathInput with reverse flag order");
 
         assert!(parsed.use_real_time, "real_time should be true");
         assert!(parsed.use_real_fs, "real_fs should be true");
@@ -1485,14 +902,14 @@ mod tests {
     /// Tests that `TestWithPathInput` handles only middle flags.
     #[::core::prelude::v1::test]
     fn test_with_path_input_real_fs_and_no_simulator() {
-        let input = quote! {
-            @path = crate;
+        let input = toks(
+            "@path = crate;
             real_fs;
             no_simulator;
-            async fn test_partial_flags() {}
-        };
-        let parsed: TestWithPathInput =
-            syn::parse2(input).expect("Failed to parse TestWithPathInput with partial flags");
+            async fn test_partial_flags() {}",
+        );
+        let parsed: TestWithPathInput = TestWithPathInput::parse(input.trees())
+            .expect("Failed to parse TestWithPathInput with partial flags");
 
         assert!(!parsed.use_real_time, "real_time should be false");
         assert!(parsed.use_real_fs, "real_fs should be true");
@@ -1511,9 +928,9 @@ mod tests {
             real_fs: false,
             no_simulator: false,
         };
-        let item_tokens = quote! { async fn my_test() {} };
+        let item_tokens = toks("async fn my_test() {}");
 
-        let tokens = build_test_tokens(&quote!(crate), &args, &item_tokens);
+        let tokens = build_test_tokens(&toks("crate"), &args, &item_tokens);
         let output = tokens.to_string();
 
         assert!(
@@ -1530,9 +947,9 @@ mod tests {
             real_fs: false,
             no_simulator: false,
         };
-        let item_tokens = quote! { async fn my_test() {} };
+        let item_tokens = toks("async fn my_test() {}");
 
-        let tokens = build_test_tokens(&quote!(switchy_async), &args, &item_tokens);
+        let tokens = build_test_tokens(&toks("switchy_async"), &args, &item_tokens);
         let output = tokens.to_string();
 
         assert!(
@@ -1549,9 +966,9 @@ mod tests {
             real_fs: false,
             no_simulator: false,
         };
-        let item_tokens = quote! { async fn my_test() {} };
+        let item_tokens = toks("async fn my_test() {}");
 
-        let tokens = build_test_tokens(&quote!(crate), &args, &item_tokens);
+        let tokens = build_test_tokens(&toks("crate"), &args, &item_tokens);
         let output = tokens.to_string();
 
         assert!(
@@ -1568,9 +985,9 @@ mod tests {
             real_fs: true,
             no_simulator: false,
         };
-        let item_tokens = quote! { async fn my_test() {} };
+        let item_tokens = toks("async fn my_test() {}");
 
-        let tokens = build_test_tokens(&quote!(crate), &args, &item_tokens);
+        let tokens = build_test_tokens(&toks("crate"), &args, &item_tokens);
         let output = tokens.to_string();
 
         assert!(
@@ -1587,9 +1004,9 @@ mod tests {
             real_fs: false,
             no_simulator: true,
         };
-        let item_tokens = quote! { async fn my_test() {} };
+        let item_tokens = toks("async fn my_test() {}");
 
-        let tokens = build_test_tokens(&quote!(crate), &args, &item_tokens);
+        let tokens = build_test_tokens(&toks("crate"), &args, &item_tokens);
         let output = tokens.to_string();
 
         assert!(
@@ -1606,9 +1023,9 @@ mod tests {
             real_fs: true,
             no_simulator: true,
         };
-        let item_tokens = quote! { async fn my_test() {} };
+        let item_tokens = toks("async fn my_test() {}");
 
-        let tokens = build_test_tokens(&quote!(switchy::unsync), &args, &item_tokens);
+        let tokens = build_test_tokens(&toks("switchy::unsync"), &args, &item_tokens);
         let output = tokens.to_string();
 
         assert!(
@@ -1633,26 +1050,33 @@ mod tests {
     /// Tests parsing of `MainWithPathInput` with minimal valid input.
     #[::core::prelude::v1::test]
     fn main_with_path_input_basic() {
-        let input = quote! {
-            @path = crate;
-            async fn main() {}
-        };
-        let parsed: MainWithPathInput =
-            syn::parse2(input).expect("Failed to parse basic MainWithPathInput");
+        let input = toks(
+            "@path = crate;
+            async fn main() {}",
+        );
+        let parsed: MainWithPathInput = MainWithPathInput::parse(input.trees())
+            .expect("Failed to parse basic MainWithPathInput");
 
         assert_eq!(parsed.crate_path.to_string(), "crate");
-        assert_eq!(parsed.function.sig.ident.to_string(), "main");
+        assert_eq!(
+            ItemFn::parse(parsed.function.trees())
+                .unwrap()
+                .sig
+                .ident
+                .name,
+            "main"
+        );
     }
 
     /// Tests parsing of `MainWithPathInput` with external crate path.
     #[::core::prelude::v1::test]
     fn main_with_path_input_external_path() {
-        let input = quote! {
-            @path = switchy_async;
-            async fn main() {}
-        };
-        let parsed: MainWithPathInput =
-            syn::parse2(input).expect("Failed to parse MainWithPathInput with external path");
+        let input = toks(
+            "@path = switchy_async;
+            async fn main() {}",
+        );
+        let parsed: MainWithPathInput = MainWithPathInput::parse(input.trees())
+            .expect("Failed to parse MainWithPathInput with external path");
 
         assert_eq!(parsed.crate_path.to_string(), "switchy_async");
     }
@@ -1660,12 +1084,12 @@ mod tests {
     /// Tests parsing of `MainWithPathInput` with qualified crate path.
     #[::core::prelude::v1::test]
     fn main_with_path_input_qualified_path() {
-        let input = quote! {
-            @path = switchy::unsync;
-            async fn main() {}
-        };
-        let parsed: MainWithPathInput =
-            syn::parse2(input).expect("Failed to parse MainWithPathInput with qualified path");
+        let input = toks(
+            "@path = switchy::unsync;
+            async fn main() {}",
+        );
+        let parsed: MainWithPathInput = MainWithPathInput::parse(input.trees())
+            .expect("Failed to parse MainWithPathInput with qualified path");
 
         assert_eq!(parsed.crate_path.to_string(), "switchy :: unsync");
     }
@@ -1673,15 +1097,19 @@ mod tests {
     /// Tests parsing of `MainWithPathInput` with return type.
     #[::core::prelude::v1::test]
     fn main_with_path_input_with_return_type() {
-        let input = quote! {
-            @path = crate;
-            async fn main() -> Result<(), Box<dyn std::error::Error>> {}
-        };
-        let parsed: MainWithPathInput =
-            syn::parse2(input).expect("Failed to parse MainWithPathInput with return type");
+        let input = toks(
+            "@path = crate;
+            async fn main() -> Result<(), Box<dyn std::error::Error>> {}",
+        );
+        let parsed: MainWithPathInput = MainWithPathInput::parse(input.trees())
+            .expect("Failed to parse MainWithPathInput with return type");
 
         assert!(
-            matches!(parsed.function.sig.output, syn::ReturnType::Type(_, _)),
+            !ItemFn::parse(parsed.function.trees())
+                .unwrap()
+                .sig
+                .output
+                .is_empty(),
             "Should have a return type"
         );
     }
@@ -1693,9 +1121,9 @@ mod tests {
     /// Tests that `build_main_tokens` generates correct tokens for "crate" path.
     #[::core::prelude::v1::test]
     fn build_main_tokens_crate_path() {
-        let item_tokens = quote! { async fn main() {} };
+        let item_tokens = toks("async fn main() {}");
 
-        let tokens = build_main_tokens(&quote!(crate), &item_tokens);
+        let tokens = build_main_tokens(&toks("crate"), &item_tokens);
         let output = tokens.to_string();
 
         assert!(
@@ -1707,9 +1135,9 @@ mod tests {
     /// Tests that `build_main_tokens` generates correct tokens for external crate path.
     #[::core::prelude::v1::test]
     fn build_main_tokens_external_path() {
-        let item_tokens = quote! { async fn main() {} };
+        let item_tokens = toks("async fn main() {}");
 
-        let tokens = build_main_tokens(&quote!(switchy_async), &item_tokens);
+        let tokens = build_main_tokens(&toks("switchy_async"), &item_tokens);
         let output = tokens.to_string();
 
         assert!(
@@ -1721,9 +1149,9 @@ mod tests {
     /// Tests that `build_main_tokens` generates correct tokens for qualified path.
     #[::core::prelude::v1::test]
     fn build_main_tokens_qualified_path() {
-        let item_tokens = quote! { async fn main() {} };
+        let item_tokens = toks("async fn main() {}");
 
-        let tokens = build_main_tokens(&quote!(switchy::unsync), &item_tokens);
+        let tokens = build_main_tokens(&toks("switchy::unsync"), &item_tokens);
         let output = tokens.to_string();
 
         assert!(
@@ -1731,5 +1159,75 @@ mod tests {
             "Should contain switchy: {output}"
         );
         assert!(output.contains("unsync"), "Should contain unsync: {output}");
+    }
+}
+
+/// Every expansion form in `tests/expansions` must expand to the same tokens: they were
+/// recorded from the `syn`-based implementation this crate had before, over the invocations
+/// in this repository and in bmux, and over hand-written edge cases.
+#[cfg(test)]
+mod expansions {
+    use std::path::{Path, PathBuf};
+
+    use switchy_macro_toolkit::TokenStream;
+    use switchy_macro_toolkit::testing::{Case, check_cases};
+
+    use crate::runtime::{self, Facade};
+
+    fn dir(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/expansions")
+            .join(name)
+    }
+
+    fn expand(case: &Case) -> TokenStream {
+        let (args, input) = (case.args_tokens(), case.input_tokens());
+        let kind = case.name.split('-').next().unwrap();
+        let result = match kind {
+            "test" => runtime::test(Facade::Async, &args, &input),
+            "unsync_test" => runtime::test(Facade::Unsync, &args, &input),
+            "internal_test" => runtime::test(Facade::Internal, &args, &input),
+            "tokio_test_wrapper" => runtime::tokio_test_wrapper(&args, &input),
+            "test_internal" => runtime::test_internal(&input),
+            "main" => runtime::main(Facade::Async, &input),
+            "unsync_main" => runtime::main(Facade::Unsync, &input),
+            "internal_main" => runtime::main(Facade::Internal, &input),
+            "tokio_main_wrapper" => runtime::tokio_main_wrapper(&input),
+            "main_internal" => runtime::main_internal(&input),
+            #[cfg(feature = "select")]
+            "select_internal" => crate::simulator::select_internal(&input),
+            #[cfg(feature = "select")]
+            "join_internal" => crate::simulator::join_internal(&input),
+            #[cfg(feature = "select")]
+            "try_join_internal" => crate::simulator::try_join_internal(&input),
+            "inject_yields" => Ok(crate::yields::YieldInjector {
+                yield_path: Facade::Async.path(),
+            }
+            .inject_item(&input)),
+            other => panic!("{}: unknown macro {other}", case.name),
+        };
+        result.unwrap_or_else(|error| error.to_compile_error())
+    }
+
+    fn check(name: &str) {
+        check_cases(&dir(name), str::to_owned, str::to_owned, expand);
+    }
+
+    #[cfg(feature = "select")]
+    #[::core::prelude::v1::test]
+    fn select_join_and_yield_injection() {
+        check("common");
+    }
+
+    #[cfg(feature = "simulator")]
+    #[::core::prelude::v1::test]
+    fn test_and_main_attributes_for_the_simulator() {
+        check("simulator");
+    }
+
+    #[cfg(not(feature = "simulator"))]
+    #[::core::prelude::v1::test]
+    fn test_and_main_attributes_without_the_simulator() {
+        check("native");
     }
 }

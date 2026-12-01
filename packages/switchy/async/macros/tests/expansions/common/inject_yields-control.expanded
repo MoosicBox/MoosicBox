@@ -1,0 +1,42 @@
+async fn f () {
+    match :: switchy_async :: task :: yield_after (j ()) . await {
+        _ => {}
+    }
+    while let Some (y) = :: switchy_async :: task :: yield_after (k ()) . await {}
+    loop {
+        if :: switchy_async :: task :: yield_after (l ()) . await {
+            break
+        }
+    }
+    let Some (x) = :: switchy_async :: task :: yield_after (i ()) . await else {
+        return
+    }
+    ;
+    return :: switchy_async :: task :: yield_after (x) . await ;
+    break 'a :: switchy_async :: task :: yield_after (v) . await ;
+    let c = async | x | :: switchy_async :: task :: yield_after (x) . await ;
+    let d = | | async {
+        :: switchy_async :: task :: yield_after (b) . await
+    }
+    ;
+    let e = move | | async move {
+        :: switchy_async :: task :: yield_after (b) . await
+    }
+    ;
+    spawn (async move {
+        :: switchy_async :: task :: yield_after (a) . await
+    }
+    ) ;
+    # [allow (unused)] let at = :: switchy_async :: task :: yield_after (t) . await ;
+    let attr = # [cfg (x)] :: switchy_async :: task :: yield_after (a) . await ;
+    println ! ("{}" , x . await) ;
+    m ! {
+        y . await
+    }
+    macro_rules ! mm {
+        () => {
+            z . await
+        }
+    }
+}
+

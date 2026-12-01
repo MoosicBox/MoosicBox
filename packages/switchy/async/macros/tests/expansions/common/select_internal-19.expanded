@@ -1,0 +1,151 @@
+{
+    # [allow (dead_code , non_camel_case_types)] enum __SwitchySelectOut < T0 , T1 , T2 > {
+        _0 (T0) , _1 (T1) , _2 (T2) , Disabled ,
+    }
+    # [allow (unreachable_code , unreachable_patterns , unused_braces , clippy :: match_single_binding , clippy :: significant_drop_in_scrutinee)] let __switchy_select_output = match {
+        # [allow (non_camel_case_types)] struct __SwitchySelect < '__switchy , T0 : :: core :: future :: Future , T1 : :: core :: future :: Future , T2 : :: core :: future :: Future , C0 , C1 , C2 > {
+            start : usize , __switchy_select_fut_0 : :: core :: pin :: Pin < & '__switchy mut T0 > , __switchy_select_fut_1 : :: core :: pin :: Pin < & '__switchy mut T1 > , __switchy_select_fut_2 : :: core :: pin :: Pin < & '__switchy mut T2 > , __switchy_select_enabled_0 : bool , __switchy_select_enabled_1 : bool , __switchy_select_enabled_2 : bool , __switchy_select_check_0 : C0 , __switchy_select_check_1 : C1 , __switchy_select_check_2 : C2 ,
+        }
+        impl < '__switchy , T0 : :: core :: future :: Future , T1 : :: core :: future :: Future , T2 : :: core :: future :: Future , C0 : :: core :: ops :: FnMut (& < T0 as :: core :: future :: Future > :: Output) -> bool + :: core :: marker :: Unpin , C1 : :: core :: ops :: FnMut (& < T1 as :: core :: future :: Future > :: Output) -> bool + :: core :: marker :: Unpin , C2 : :: core :: ops :: FnMut (& < T2 as :: core :: future :: Future > :: Output) -> bool + :: core :: marker :: Unpin > :: core :: future :: Future for __SwitchySelect < '__switchy , T0 , T1 , T2 , C0 , C1 , C2 > {
+            type Output = __SwitchySelectOut < < T0 as :: core :: future :: Future > :: Output , < T1 as :: core :: future :: Future > :: Output , < T2 as :: core :: future :: Future > :: Output > ;
+            # [allow (clippy :: too_many_lines , unused_mut)] fn poll (self : :: core :: pin :: Pin < & mut Self > , __switchy_cx : & mut :: core :: task :: Context < '_ > ,) -> :: core :: task :: Poll < Self :: Output > {
+                let __switchy_this = self . get_mut () ;
+                let mut __switchy_pending = false ;
+                for __switchy_i in 0 .. 3usize {
+                    # [allow (clippy :: modulo_one)] let __switchy_branch = (__switchy_this . start + __switchy_i) % 3usize ;
+                    match __switchy_branch {
+                        0usize => {
+                            if ! __switchy_this . __switchy_select_enabled_0 {
+                                continue ;
+                            }
+                            match :: core :: future :: Future :: poll (__switchy_this . __switchy_select_fut_0 . as_mut () , __switchy_cx) {
+                                :: core :: task :: Poll :: Ready (__switchy_out) => {
+                                    __switchy_this . __switchy_select_enabled_0 = false ;
+                                    if ! (__switchy_this . __switchy_select_check_0) (& __switchy_out) {
+                                        continue ;
+                                    }
+                                    return :: core :: task :: Poll :: Ready (__SwitchySelectOut :: _0 (__switchy_out)) ;
+                                }
+                                :: core :: task :: Poll :: Pending => {
+                                    __switchy_pending = true ;
+                                }
+                            }
+                        }
+                        1usize => {
+                            if ! __switchy_this . __switchy_select_enabled_1 {
+                                continue ;
+                            }
+                            match :: core :: future :: Future :: poll (__switchy_this . __switchy_select_fut_1 . as_mut () , __switchy_cx) {
+                                :: core :: task :: Poll :: Ready (__switchy_out) => {
+                                    __switchy_this . __switchy_select_enabled_1 = false ;
+                                    if ! (__switchy_this . __switchy_select_check_1) (& __switchy_out) {
+                                        continue ;
+                                    }
+                                    return :: core :: task :: Poll :: Ready (__SwitchySelectOut :: _1 (__switchy_out)) ;
+                                }
+                                :: core :: task :: Poll :: Pending => {
+                                    __switchy_pending = true ;
+                                }
+                            }
+                        }
+                        2usize => {
+                            if ! __switchy_this . __switchy_select_enabled_2 {
+                                continue ;
+                            }
+                            match :: core :: future :: Future :: poll (__switchy_this . __switchy_select_fut_2 . as_mut () , __switchy_cx) {
+                                :: core :: task :: Poll :: Ready (__switchy_out) => {
+                                    __switchy_this . __switchy_select_enabled_2 = false ;
+                                    if ! (__switchy_this . __switchy_select_check_2) (& __switchy_out) {
+                                        continue ;
+                                    }
+                                    return :: core :: task :: Poll :: Ready (__SwitchySelectOut :: _2 (__switchy_out)) ;
+                                }
+                                :: core :: task :: Poll :: Pending => {
+                                    __switchy_pending = true ;
+                                }
+                            }
+                        }
+                        _ => :: core :: unreachable ! ("select branch index") ,
+                    }
+                }
+                if __switchy_pending {
+                    :: core :: task :: Poll :: Pending
+                }
+                else {
+                    :: core :: task :: Poll :: Ready (__SwitchySelectOut :: Disabled)
+                }
+            }
+        }
+        let __switchy_start : usize = 0_usize ;
+        let __switchy_select_enabled_0 : bool = events_open ;
+        let __switchy_select_enabled_1 : bool = true ;
+        let __switchy_select_enabled_2 : bool = true ;
+        let mut __switchy_select_fut_0 = :: core :: pin :: pin ! (event_rx . recv ()) ;
+        let mut __switchy_select_fut_1 = :: core :: pin :: pin ! (& mut response_rx) ;
+        let mut __switchy_select_fut_2 = :: core :: pin :: pin ! (heartbeat . tick ()) ;
+        # [allow (unused_variables , clippy :: redundant_pattern_matching)] let __switchy_select_check_0 = :: switchy_async :: __private_select_check (& __switchy_select_fut_0 , | __switchy_out | :: core :: matches ! (__switchy_out , event) ,) ;
+        # [allow (unused_variables , clippy :: redundant_pattern_matching)] let __switchy_select_check_1 = :: switchy_async :: __private_select_check (& __switchy_select_fut_1 , | __switchy_out | :: core :: matches ! (__switchy_out , response) ,) ;
+        # [allow (unused_variables , clippy :: redundant_pattern_matching)] let __switchy_select_check_2 = :: switchy_async :: __private_select_check (& __switchy_select_fut_2 , | __switchy_out | :: core :: matches ! (__switchy_out , _) ,) ;
+        __SwitchySelect {
+            start : __switchy_start , __switchy_select_fut_0 : __switchy_select_fut_0 , __switchy_select_fut_1 : __switchy_select_fut_1 , __switchy_select_fut_2 : __switchy_select_fut_2 , __switchy_select_enabled_0 : __switchy_select_enabled_0 , __switchy_select_enabled_1 : __switchy_select_enabled_1 , __switchy_select_enabled_2 : __switchy_select_enabled_2 , __switchy_select_check_0 : __switchy_select_check_0 , __switchy_select_check_1 : __switchy_select_check_1 , __switchy_select_check_2 : __switchy_select_check_2 ,
+        }
+        . await
+    }
+    {
+        __SwitchySelectOut :: _0 (event) => {
+            {
+                let Some (event) = event else {
+                    events_open = false ;
+                    continue ;
+                }
+                ;
+                if let PromptEvent :: SelectionChanged {
+                    value , ..
+                }
+                = event && let Some (selection) = ThemeSelection :: from_picker_value (& value) {
+                    if preview_token . is_none () {
+                        match control_contract :: theme_control_v1 :: client :: begin_preview (& mut control , current . revision) . await {
+                            Ok (Ok (token)) => {
+                                preview_token = Some (token) ;
+                                preview_guard . token = Some (token) ;
+                            }
+                            , error => {
+                                warn ! (? error , "cannot begin theme preview") ;
+                                break None ;
+                            }
+                        }
+                    }
+                    let token = preview_token . expect ("preview acquired") ;
+                    let result = control_contract :: theme_control_v1 :: client :: preview (& mut control , token , selection) . await ;
+                    if ! matches ! (result , Ok (Ok (()))) {
+                        report_picker_error (format ! ("Preview failed: {result:?}")) ;
+                        break None ;
+                    }
+                }
+            }
+        }
+        __SwitchySelectOut :: _1 (response) => {
+            {
+                break match response {
+                    Ok (PromptResponse :: Submitted (PromptValue :: Single (name))) => Some (name) , Ok (PromptResponse :: Cancelled | PromptResponse :: RejectedBusy | PromptResponse :: Submitted (_)) | Err (_) => None ,
+                }
+                ;
+            }
+        }
+        __SwitchySelectOut :: _2 (_) => {
+            {
+                if let Some (token) = preview_token && ! matches ! (control_contract :: theme_control_v1 :: client :: renew_preview (& mut control , token) . await , Ok (Ok (()))) {
+                    break None ;
+                }
+            }
+        }
+        __SwitchySelectOut :: Disabled => {
+            :: core :: panic ! ("all branches are disabled and there is no else branch")
+        }
+        # [allow (unreachable_patterns)] _ => :: core :: unreachable ! ("select! output did not match its branch pattern") ,
+    }
+    ;
+    # [allow (unreachable_code)] let () = :: switchy_async :: task :: maybe_yield () . await ;
+    # [allow (unreachable_code)] __switchy_select_output
+}
+

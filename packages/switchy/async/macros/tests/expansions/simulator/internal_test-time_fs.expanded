@@ -1,0 +1,12 @@
+# [:: core :: prelude :: v1 :: test] fn t () {
+    switchy_time :: simulator :: with_real_time (|| {
+        switchy_fs :: simulator :: with_real_fs (|| {
+            let rt = crate :: Builder :: new () . build () . unwrap () ;
+            rt . block_on (async move {}
+            )
+        }
+        )
+    }
+    )
+}
+

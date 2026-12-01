@@ -1,0 +1,5 @@
+// moosicbox/packages/switchy/tests/unsync_join.rs
+# [cfg (feature = "async")] async fn unsync_join_empty () {
+    switchy :: unsync :: join ! () ;
+}
+

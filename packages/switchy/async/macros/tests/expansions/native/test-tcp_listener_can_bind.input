@@ -1,0 +1,7 @@
+// moosicbox/packages/switchy/tcp/src/simulator.rs
+# [test_log :: test] # [serial] async fn tcp_listener_can_bind () {
+    let addr = SocketAddr :: new (Ipv4Addr :: LOCALHOST . into () , 8080) ;
+    let listener = TcpListener :: bind (addr . to_string ()) . await ;
+    assert ! (listener . is_ok () , "Failed to bind TcpListener: {:?}" , listener . err ()) ;
+}
+

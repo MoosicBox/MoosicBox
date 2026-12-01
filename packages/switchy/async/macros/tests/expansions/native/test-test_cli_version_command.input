@@ -1,0 +1,7 @@
+// moosicbox/packages/switchy/schema/cli/tests/integration_tests.rs
+async fn test_cli_version_command () {
+    let mut cmd = cargo_bin_cmd ! ("switchy-migrate") ;
+    cmd . arg ("--version") ;
+    cmd . assert () . success () . stdout (predicate :: str :: contains ("switchy-migrate")) ;
+}
+

@@ -1,0 +1,12 @@
+@ path = :: switchy_async ;
+biased ;
+a = Vec ::< (u8 , u8) >:: new () . into_future () , if cond (1 , 2) => a , b = async {
+    x . await
+}
+, if x > y => {
+    b
+}
+c = < T as Default >:: default () => c . 0 , d = f (| a , b | a + b) => d , else => {
+    panic ! ()
+}
+

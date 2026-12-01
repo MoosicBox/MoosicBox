@@ -1,0 +1,8 @@
+// bmux/packages/bterm/src/runtime_launch/native_preparation.rs
+@ path = :: switchy_async ;
+biased ;
+lease = & mut self . task => {
+    lease . context ("native preparation task failed") ??;
+    attach . await
+}
+result = & mut attach => result ,
