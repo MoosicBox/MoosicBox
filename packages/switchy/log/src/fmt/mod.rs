@@ -41,6 +41,17 @@ impl MakeWriter for Stderr {
     }
 }
 
+/// Standard output through `print!`, which the test harness captures per test.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TestWriter;
+
+impl MakeWriter for TestWriter {
+    fn write_record(&self, record: &[u8]) -> io::Result<()> {
+        print!("{}", String::from_utf8_lossy(record));
+        Ok(())
+    }
+}
+
 /// A function making a writer per record.
 impl<F, W> MakeWriter for F
 where
