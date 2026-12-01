@@ -619,11 +619,12 @@ fn core_and_reference_packets(
     (packets, reference)
 }
 
-/// Native packets, C packets and the native ranked-stereo flags.
+/// Native packets, C packets and the native departure flags.
 type CoreStreamComparison = (Vec<Vec<u8>>, Vec<Vec<u8>>, Option<Vec<bool>>);
 
-/// [`core_and_reference_packets`], with whether each native packet is the
-/// ranked full-width stereo stream (the stereo-ranking deviation); `None`
+/// [`core_and_reference_packets`], with whether each native packet left
+/// libopus's coding by an approved departure (the ranked full-width stereo
+/// stream, or the 10 ms low-rate stereo regime's other candidates); `None`
 /// when the configuration is not coded by the libopus core.
 fn core_and_reference_stream(config: EncoderConfig, input: &[f32]) -> CoreStreamComparison {
     let count = super::super::channel_count(config.channels);
@@ -639,7 +640,7 @@ fn core_and_reference_stream(config: EncoderConfig, input: &[f32]) -> CoreStream
             .silk
             .as_ref()
             .and_then(|silk| silk.core.as_ref())
-            .map(|core| core.force_stereo)
+            .map(|core| core.force_stereo || core.departed)
     };
     let enabled = core(&encoder).is_some();
     let mut ranked = Vec::new();
@@ -779,7 +780,7 @@ fn public_silk_core_media_packets_match_c() {
 /// rate (8 kHz internal for 12/16 kHz input near the floors) and 24/48 kHz
 /// input that libopus codes as SILK (resampled to 8/16 kHz): one second of
 /// reviewed speech and music, flush packets included. Stereo streams compare
-/// up to their first ranked stereo packet; requests libopus codes as hybrid
+/// up to their first packet the encoder reports as a departure; requests libopus codes as hybrid
 /// are not coded by the core and are skipped.
 fn narrowed_and_resampled_core_failures(directory: &str) -> Vec<String> {
     let mut failures = Vec::new();
@@ -831,7 +832,7 @@ fn narrowed_and_resampled_core_failures(directory: &str) -> Vec<String> {
                             .iter()
                             .zip(&reference)
                             .position(|(packet, expected)| packet != expected)
-                            && !(ranked[index] && packets[index][0] & 4 != 0)
+                            && !ranked[index]
                         {
                             failures.push(format!("{case} packet {index}"));
                         }

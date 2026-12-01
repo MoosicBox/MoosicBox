@@ -346,9 +346,20 @@ deviations:
   80/100/120 ms packet full-width frames as `encode_multiframe_packet` codes them),
   but libopus's multi-frame path then pins its stream to mono for good
   (`force_channels = 1`), while native keeps applying its rate rule and ranking.
-* **Search path kept.** 10 ms stereo coded at a 12/16 kHz internal rate below
-  libopus's stereo threshold, and 24/48 kHz requests that libopus codes as hybrid,
-  stay on the native search encoder.
+* **10 ms low-rate stereo.** Below libopus's stereo threshold, 10 ms stereo that
+  libopus codes at a 12/16 kHz internal rate keeps libopus's mono stream while the
+  input's channels are alike (the downmix keeps 3 dB on both). Where they differ,
+  libopus's downmix loses both channels and a full-width stream at 12/16 kHz rarely
+  fits the packet, so each packet is coded several ways and the one with the least
+  total decoded error is sent: at libopus's rate, the mono stream with and without
+  noise shaping and a full-width stream with and without it where it fits; and
+  narrowband, a full-width stream with and without noise shaping whose NLSFs weigh
+  rate twice as much. The encoder at the rate not sent keeps coding every packet and
+  resets like the decoder (`silk_decoder_set_fs`) when the stream switches to it.
+  Offset speech at 16 kbit/s reaches 4.6..5.4 dB per channel (under 3 dB for the
+  downmix or any one fixed layout).
+* **Search path kept.** 24/48 kHz requests that libopus codes as hybrid stay on the
+  native search encoder.
 
 ## Exact 192-case SILK command and serial shards
 

@@ -995,6 +995,9 @@ impl ChannelEncoder {
         if self.nb_subfr == 2 {
             nlsf_mu_q20 += nlsf_mu_q20 >> 1;
         }
+        if self.cheap_nlsf {
+            nlsf_mu_q20 *= 2;
+        }
         let mut w_qw = [0_i16; MAX_LPC_ORDER];
         nlsf_vq_weights_laroia(&mut w_qw, nlsf_q15, order);
         let interp = i32::from(self.indices.nlsf_interp_coef_q2);

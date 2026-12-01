@@ -1088,6 +1088,8 @@ impl OpusEncoder {
                 to_mono: self.to_mono,
                 opus_vad_active: true,
                 force_stereo: false,
+                unshaped: false,
+                cheap_nlsf: false,
             };
             let silence = self.silk_silence;
             let new_core = |fs_khz| {

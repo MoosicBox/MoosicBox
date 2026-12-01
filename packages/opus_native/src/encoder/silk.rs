@@ -143,6 +143,7 @@ pub(super) struct SilkEncoder {
 /// The libopus SILK core and the packet-level decisions libopus makes
 /// around it.
 #[derive(Clone)]
+#[allow(clippy::struct_excessive_bools)] // Independent libopus and native flags.
 struct CoreStream {
     encoder: fix::CoreEncoder,
     /// Input (API) rate and libopus's SILK internal rate, in Hz.
@@ -162,6 +163,23 @@ struct CoreStream {
     packet_stream: Option<(usize, bool)>,
     /// Whether the last packet was the ranked full-width stereo stream.
     force_stereo: bool,
+    /// Native departure: 10 ms stereo below libopus's stereo threshold at a
+    /// 12/16 kHz internal rate is coded narrowband (see
+    /// [`SilkEncoder::enable_core`] and [`SilkEncoder::encode_core`]).
+    narrowed: bool,
+    /// Whether the next packet is quantized without noise shaping (one of
+    /// the narrowed regime's candidates).
+    unshaped: bool,
+    /// Whether the last packet left libopus's coding in the narrowed regime
+    /// (another layout, rate or quantization than libopus's mono stream).
+    departed: bool,
+    /// The narrowed regime's encoder at the other internal rate (libopus's,
+    /// while `encoder` codes narrowband, or the reverse), which codes every
+    /// packet but sends only those it wins.
+    other: Option<Box<(fix::CoreEncoder, usize)>>,
+    /// Whether the next packet's NLSFs weigh rate twice as much (the
+    /// narrowed regime's narrowband candidates).
+    cheap_nlsf: bool,
     /// libopus's packet bitrate and byte budget for the next constituent of
     /// a long packet (`encode_multiframe_packet`); `None` codes a packet of
     /// its own.
@@ -687,12 +705,14 @@ impl SilkEncoder {
     /// core codes it at libopus's internal rate (see [`libopus_silk_rate`]),
     /// and the encoder takes `api` as its configuration.
     ///
-    /// Returns whether the core was enabled. The search path keeps:
-    /// * 24/48 kHz input that libopus codes as hybrid, and
-    /// * 10 ms 12/16 kHz internal-rate stereo below libopus's stereo
-    ///   threshold, where libopus codes a downmix that loses both channels
-    ///   of input whose channels differ and its full-width stereo stream does
-    ///   not fit.
+    /// Returns whether the core was enabled. The search path keeps 24/48 kHz
+    /// input that libopus codes as hybrid.
+    ///
+    /// Native departure: 10 ms stereo below libopus's stereo threshold at a
+    /// 12/16 kHz internal rate is coded at an 8 kHz internal rate. There
+    /// libopus codes a downmix that loses both channels of input whose
+    /// channels differ (such as offset speech), and a full-width stereo
+    /// stream at its internal rate does not fit the packet.
     pub(super) fn enable_core(&mut self, api: EncoderConfig) -> Result<bool> {
         let rate = api.sample_rate as usize;
         let payload_ms = match api.frame_size * 1000 / rate {
@@ -713,13 +733,14 @@ impl SilkEncoder {
         else {
             return Ok(false);
         };
-        if channels == 2
+        let narrowed = channels == 2
             && payload_ms == 10
             && internal_rate >= 12_000
-            && libopus_mono_stream(api.bitrate, 100, false)
-        {
-            return Ok(false);
-        }
+            && libopus_mono_stream(api.bitrate, 100, false);
+        // The stream starts at libopus's internal rate; the narrowband encoder
+        // is the narrowed regime's alternative.
+        let other = narrowed
+            .then(|| Box::new((fix::CoreEncoder::new(rate / 1000, 8, payload_ms, 10), 8000)));
         self.config = api;
         self.core = Some(Box::new(CoreStream {
             encoder: fix::CoreEncoder::new(rate / 1000, internal_rate / 1000, payload_ms, 10),
@@ -739,6 +760,11 @@ impl SilkEncoder {
             history: vec![0; (rate / 400 + rate / 250) * channels],
             packet_stream: None,
             force_stereo: false,
+            narrowed,
+            unshaped: false,
+            departed: false,
+            other,
+            cheap_nlsf: false,
             budget: None,
         }));
         Ok(true)
@@ -798,6 +824,9 @@ impl SilkEncoder {
             Self::advance_core_reference(core, &samples, &packet)?;
             return Ok(packet);
         }
+        if core.narrowed {
+            return Self::encode_core_narrowed(&self.config, core, &samples, stream, to_mono);
+        }
         let mut stereo = core.clone();
         // A full-width stream may not fit a small packet: then it is no
         // candidate.
@@ -821,6 +850,109 @@ impl SilkEncoder {
             return Ok(stereo_packet);
         }
         Ok(mono_packet)
+    }
+
+    /// Native departure for the narrowed regime (10 ms stereo below
+    /// libopus's stereo threshold at a 12/16 kHz internal rate). Where the
+    /// input's channels are alike (libopus's downmix keeps 3 dB on both),
+    /// the packet is libopus's own mono stream. Where they differ, the packet
+    /// is coded several ways and the one whose decoded channels have the
+    /// least total error is sent:
+    /// * at libopus's internal rate: libopus's mono stream with and without
+    ///   noise shaping, and a full-width stereo stream with and without noise
+    ///   shaping where it fits;
+    /// * narrowband: a full-width stereo stream with and without noise
+    ///   shaping, with the NLSF quantizer weighing rate twice as much.
+    ///
+    /// The encoder at the rate not sent still codes every packet, so its
+    /// analysis stays current, and is brought back in step with the decoder
+    /// when the stream switches to it
+    /// ([`fix::CoreEncoder::reset_for_rate_switch`]). At 16 kbit/s offset
+    /// speech reaches 4.6..5.4 dB per channel this way, against under 3 dB
+    /// for libopus's downmix or for any single fixed layout.
+    fn encode_core_narrowed(
+        config: &EncoderConfig,
+        core: &mut Box<CoreStream>,
+        samples: &[i16],
+        stream: usize,
+        to_mono: bool,
+    ) -> Result<Vec<u8>> {
+        let departures = downmix_misses(samples);
+        // Best candidate per rate (stay, switch); ineligible candidates
+        // (`None` errors) only keep that rate's encoder current.
+        let mut best: [Option<CoreCandidate>; 2] = [None, None];
+        for (slot, switch) in [false, true].into_iter().enumerate() {
+            let mut base = core.clone();
+            if switch {
+                let other = base
+                    .other
+                    .as_mut()
+                    .expect("narrowed streams keep two encoders");
+                std::mem::swap(&mut base.encoder, &mut other.0);
+                std::mem::swap(&mut base.internal_rate, &mut other.1);
+                base.encoder.reset_for_rate_switch(&core.encoder);
+            }
+            let narrowband = base.internal_rate == 8000;
+            base.cheap_nlsf = narrowband;
+            for (full_width, unshaped) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let libopus = !full_width && !unshaped;
+                let eligible = if narrowband {
+                    departures && full_width
+                } else {
+                    libopus || departures
+                };
+                // Narrowband's mono stream only keeps that encoder current.
+                let keep_current = narrowband && libopus;
+                if !(eligible || keep_current) {
+                    continue;
+                }
+                let mut candidate = base.clone();
+                candidate.unshaped = unshaped;
+                candidate.departed = !libopus || narrowband;
+                let packet = if full_width {
+                    // A full-width stream may not fit: then it is no
+                    // candidate.
+                    Self::encode_core_stream(config, &mut candidate, samples, 2, false, true, false)
+                } else {
+                    Self::encode_core_libopus(config, &mut candidate, samples, stream, to_mono)
+                };
+                let Ok(packet) = packet else {
+                    continue;
+                };
+                let errors = Self::advance_core_reference(&mut candidate, samples, &packet)?;
+                let error = eligible.then_some(errors[0] + errors[1]);
+                let better = match (&best[slot], error) {
+                    (Some((Some(previous), _, _)), Some(error)) => error < *previous,
+                    (Some(_), None) => false,
+                    _ => true,
+                };
+                if better {
+                    best[slot] = Some((error, candidate, packet));
+                }
+            }
+        }
+        let [stay, switch] = best;
+        let (stay, switch) = (
+            stay.expect("every rate codes a candidate"),
+            switch.expect("every rate codes a candidate"),
+        );
+        let (mut winner, loser) = match (stay.0, switch.0) {
+            (Some(a), Some(b)) if b < a => (switch, stay),
+            (None, Some(_)) => (switch, stay),
+            _ => (stay, switch),
+        };
+        // The other rate's encoder keeps its analysis of this packet.
+        let other = winner
+            .1
+            .other
+            .as_mut()
+            .expect("narrowed streams keep two encoders");
+        other.0 = loser.1.encoder;
+        other.1 = loser.1.internal_rate;
+        *core = winner.1;
+        Ok(winner.2)
     }
 
     /// libopus's stream decision, falling back to a mono stream where two
@@ -894,6 +1026,8 @@ impl SilkEncoder {
             to_mono,
             opus_vad_active: true,
             force_stereo,
+            unshaped: core.unshaped,
+            cheap_nlsf: core.cheap_nlsf,
         };
         let mut enc =
             RangeEncoder::new(max_data_bytes.saturating_sub(1).max(1)).map_err(entropy)?;
@@ -2905,6 +3039,11 @@ const fn layout_score([left, right, energy_left, energy_right]: [i128; 4]) -> i1
     left * energy_right + right * energy_left
 }
 
+/// A coded packet candidate: its total decoded error (`None` where it only
+/// keeps its rate's encoder current), the stream state after it, and the
+/// packet.
+type CoreCandidate = (Option<i128>, Box<CoreStream>, Vec<u8>);
+
 /// libopus's SILK internal rate for a constant CBR request, or `None` where
 /// libopus codes the input as hybrid (`opus_encode_native`'s automatic
 /// bandwidth on its first frame, which a constant request keeps, then
@@ -2982,6 +3121,22 @@ fn libopus_silk_rate(
         desired = desired.min(8000);
     }
     Some(desired.min(rate))
+}
+
+/// Whether libopus's mono downmix `(L + R) / 2` of interleaved stereo
+/// `samples` misses 3 dB of waveform SNR on a channel: its error on each
+/// channel is the side signal `(L - R) / 2`.
+fn downmix_misses(samples: &[i16]) -> bool {
+    let mut energy = [0_i64; 3];
+    for frame in samples.as_chunks::<2>().0 {
+        let (left, right) = (i64::from(frame[0]), i64::from(frame[1]));
+        let side = left - right;
+        energy[0] += left * left;
+        energy[1] += right * right;
+        energy[2] += side * side;
+    }
+    // side^2 = energy[2] / 4 misses 3 dB when 2 * side^2 >= a channel's energy.
+    energy[2] > 0 && (energy[2] >= 2 * energy[0] || energy[2] >= 2 * energy[1])
 }
 
 /// libopus's rate-only stream-channel decision for stereo input

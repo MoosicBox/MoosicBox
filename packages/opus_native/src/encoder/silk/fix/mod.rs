@@ -200,6 +200,13 @@ pub(super) struct ChannelEncoder {
     /// the previous input frame are all zero), whose gain may fall at once so
     /// silence decodes within one LSB.
     silent: bool,
+    /// Native departure (10 ms low-rate stereo, see `SilkEncoder::encode_core`):
+    /// the noise shaping filters are disabled, which gives white quantization
+    /// noise and the most waveform SNR.
+    unshaped: bool,
+    /// Native departure (same regime): the NLSF quantizer weighs rate twice
+    /// as much, leaving more of a tiny frame budget for the excitation.
+    cheap_nlsf: bool,
     indices: SideInfoIndices,
     pulses: Vec<i8>,
 }
@@ -254,6 +261,8 @@ impl ChannelEncoder {
             no_speech_counter: 0,
             in_dtx: false,
             silent: false,
+            unshaped: false,
+            cheap_nlsf: false,
             indices: SideInfoIndices::default(),
             pulses: vec![0; MAX_FRAME_LENGTH + 16],
         };
@@ -581,6 +590,12 @@ impl ChannelEncoder {
         self.find_pitch_lags(&mut ctrl, &mut res_pitch);
         let x_buf = self.x_buf.clone();
         self.noise_shape_analysis(&mut ctrl, &res_pitch[self.ltp_mem_length..], &x_buf, frame);
+        if self.unshaped {
+            ctrl.ar_q13.fill(0);
+            ctrl.harm_shape_gain_q14.fill(0);
+            ctrl.tilt_q14.fill(0);
+            ctrl.lf_shp_q14.fill(0);
+        }
         self.find_pred_coefs(
             &mut ctrl,
             &res_pitch,
@@ -816,6 +831,26 @@ impl ChannelEncoder {
     }
 }
 
+impl CoreEncoder {
+    /// Native departure: bring an encoder whose packets the decoder has not
+    /// been receiving (another internal rate) back in step with the decoder
+    /// when the stream switches to it. The decoder resets its SILK state on
+    /// an internal-rate change (`silk_decoder_set_fs`: first frame after
+    /// reset, lag 100, gain index 10, no voice activity, cleared LPC and
+    /// output history); every channel resets the same way here, and the
+    /// stereo and mid-only state follow `active`, the encoder whose packets
+    /// the decoder last decoded.
+    pub(super) fn reset_for_rate_switch(&mut self, active: &Self) {
+        for channel in &mut self.channels {
+            channel.reset_side();
+        }
+        self.stereo = active.stereo.clone();
+        self.n_channels_internal = active.n_channels_internal;
+        self.n_prev_channels_internal = active.n_prev_channels_internal;
+        self.prev_decode_only_middle = active.prev_decode_only_middle;
+    }
+}
+
 /// `silk_Encode` for one SILK packet of 10, 20, 40 or 60 ms (one, or two or
 /// three 20 ms frames with conditional coding) at the API rate: the input
 /// resampler (API to internal rate, with its delay), mid/side conversion,
@@ -889,6 +924,12 @@ pub(in crate::encoder) struct PacketControl {
     pub opus_vad_active: bool,
     /// Native deviation: code both stereo channels at full width.
     pub force_stereo: bool,
+    /// Native departure: quantize without perceptual noise shaping (see
+    /// `ChannelEncoder::unshaped`).
+    pub unshaped: bool,
+    /// Native departure: double the NLSF quantizer's rate weight (see
+    /// `ChannelEncoder::cheap_nlsf`).
+    pub cheap_nlsf: bool,
 }
 
 impl CoreEncoder {
@@ -1211,6 +1252,8 @@ impl CoreEncoder {
                     // `silk_control_encoder` keeps the packet-level CBR flag.
                     channel.use_cbr = control.use_cbr;
                     channel.silent = silent;
+                    channel.unshaped = control.unshaped;
+                    channel.cheap_nlsf = control.cheap_nlsf;
                     channel.control_snr(channel_rate);
                     let frame = self.input_buf[n][1..=frame_length].to_vec();
                     channel.encode_frame(&frame, enc, cond_coding, max_bits, use_cbr);
@@ -1288,6 +1331,8 @@ mod prefill_tests {
                 to_mono: false,
                 opus_vad_active: true,
                 force_stereo: false,
+                unshaped: false,
+                cheap_nlsf: false,
             };
             let mut position = 0_u32;
             for packet in -1..6 {
