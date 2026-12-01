@@ -160,6 +160,7 @@ fn oracle_decode(packets: &[Vec<u8>], channels: usize, rate: usize) -> Vec<i16> 
 
 /// Pinned C's own forced-SILK CBR encoding of `input` (interleaved f32),
 /// decoded by pinned C, starting at libopus's lookahead.
+#[cfg(feature = "silk")]
 fn oracle_silk_reconstruction(
     input: &[f32],
     channels: usize,

@@ -308,9 +308,9 @@ class SelectionTests(unittest.TestCase):
         self.assertIn("internal_practical_floor_media_matrix",ci.DEVELOPMENT_ONLY)
         self.assertIn("packages/opus_native/src/encoder/silk/bounded.rs",ci.sources())
 
-    def test_source_identity_includes_scored_and_product_tests(self):
+    def test_source_identity_includes_encoder_and_product_tests(self):
         source = ci.sources()
-        self.assertIn("packages/opus_native/src/encoder/silk_scored.rs", source)
+        self.assertIn("packages/opus_native/src/encoder/silk_public.rs", source)
         self.assertIn("packages/audio_encoder/tests/opus_public_acceptance.rs", source)
         self.assertIn("packages/player/tests/opus_encode_modes.rs", source)
 

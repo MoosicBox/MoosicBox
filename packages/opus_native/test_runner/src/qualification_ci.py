@@ -238,16 +238,12 @@ LIVE_INTEGRATION = {
 }
 LIVE_LIBRARY = (
     HYBRID_TEST,
-    "encoder::hybrid::cache_key_tests::native_prefix_scorer_cost_profile",
     LAYOUT_TEST,
     "encoder::silk::public::standalone_reviewed_first_frame_search_parity",
     "encoder::silk::public::standalone_reviewed_pulse_kernel_parity",
     PUBLIC_MEDIA_TEST,
     "encoder::silk::public::public_extended_floor_media_matrix",
     "encoder::silk::public::reviewed_stereo_search_optimization_parity",
-    "encoder::hybrid::cache_key_tests::canonical_typed_channel_boundary_proof",
-    "encoder::hybrid::cache_key_tests::channel_component_2x2_proof",
-    "encoder::hybrid::cache_key_tests::practical_cache_lifecycle_packet_state_identity",
     "encoder::silk::public::public_floor_synthetic_matrix",
     "encoder::silk::public::public_floor_real_speech_matrix",
     "encoder::silk::public::public_native_fingerprint_stream_c_parity",
@@ -262,10 +258,6 @@ LIVE_LIBRARY = (
 # those intentionally fail until guards/capability satisfy the acceptance contract.
 # Cold-prefix diagnostics require independent captured state, not fabricated input.
 DEVELOPMENT_ONLY = {
-    "prototype_pool48_first_screen": "prototype candidate screening",
-    "prototype_pool48_reviewed_music_screen": "prototype candidate screening on reviewed music",
-    "typed_full_search_timing": "component timing, not the realtime gate",
-    "channel_reuse_full_search_timing": "component timing, not the realtime gate",
     "standalone_high_rate_clipping_root": "clipping root-cause diagnostic",
     "stereo_low_budget_first_infeasible_model": "first infeasible model diagnostic",
     "internal_practical_floor_media_matrix": "internal low-rate candidate; public floor equivalents remain required acceptance gates",

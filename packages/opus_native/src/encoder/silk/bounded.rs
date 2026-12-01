@@ -1,19 +1,17 @@
 //! Bounded stereo native-RD search with transactional scoring.
+#[cfg(test)]
+use super::encode_parameters;
 use super::{
     BTreeMap, BTreeSet, Bandwidth, FrameParameters, Model, PacketCandidate, PrefixCandidateScorer,
     QuantizerInput, RangeEncoder, Result, SharedQuantizedFrame, SilkDecoder, SilkEncoder,
     encode_header, encode_parameters_gains, encode_pulses, gains, quantize_levels,
     quantize_scheduled,
 };
-#[cfg(test)]
-use super::{EncoderConfig, Error, SampleRate, encode_parameters};
 
 use std::rc::Rc;
 
 type ProgramVariants = Vec<(SharedQuantizedFrame, Rc<super::SilkProgram>)>;
 type Choice = [(i32, u32, bool); 2];
-#[cfg(test)]
-type ComponentBeam = Vec<(i128, (i32, u32, bool))>;
 
 struct Search<'a> {
     encoder: &'a SilkEncoder,
@@ -33,10 +31,6 @@ struct Search<'a> {
     // pulse sequence instead of rebuilding it under each equivalent choice.
     unique_programs: BTreeMap<(usize, i32), ProgramVariants>,
     left_prefixes: BTreeMap<(i32, u32, bool), (RangeEncoder, bool)>,
-    #[cfg(test)]
-    proposals: Vec<(i128, usize, Choice)>,
-    #[cfg(test)]
-    scoring_pool: bool,
     visited: BTreeSet<Choice>,
     legal: Vec<(i128, Choice)>,
     feasibility: Vec<(u64, i128, Choice)>,
@@ -48,255 +42,6 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
-    #[cfg(test)]
-    #[allow(clippy::too_many_lines)] // Bounded prototype proposal domains and native shortlist are kept in one audit.
-    fn prototype_pool(&mut self) -> Result<()> {
-        // Four native evaluations per model, four models per allocation,
-        // three allocations per frame. Proposal generation is independently
-        // bounded to 64; there is no hidden exhaustive feasibility fallback.
-        let rms: Vec<i32> = self
-            .inputs
-            .iter()
-            .map(|input| {
-                let energy =
-                    input.iter().map(|&x| i128::from(x).pow(2)).sum::<i128>() / input.len() as i128;
-                (0..64)
-                    .min_by_key(|&index| {
-                        let gain = i128::from(SilkDecoder::dequantize_gain(index));
-                        (gain * gain / (1_i128 << 32) - energy).abs()
-                    })
-                    .unwrap()
-            })
-            .collect();
-        // The full-search diagnostic identifies unshaped, independently
-        // pressured channels as a missing domain, not a score approximation.
-        for offset in [-4, 0, 4] {
-            for pressure in [2, 3, 5, 6, 8, 9, 11, 12] {
-                for unshaped in [false, true] {
-                    for (left, right) in
-                        [(offset, offset), (offset, offset + 2), (offset + 2, offset)]
-                    {
-                        for (mid_pressure, side_pressure) in [
-                            (pressure, pressure),
-                            ((pressure + 1).min(12), pressure),
-                            (pressure, (pressure + 1).min(12)),
-                        ] {
-                            self.evaluate([
-                                (rms[0] + left, mid_pressure, unshaped),
-                                (rms[1] + right, side_pressure, unshaped),
-                            ])?;
-                        }
-                    }
-                }
-            }
-        }
-        // Preserve predictive-history scale when the current input RMS drops
-        // to zero: delayed API-clock target still contains the previous tail.
-        let history_rms: Vec<i32> = self
-            .encoder
-            .pcm_history
-            .iter()
-            .take(2)
-            .map(|history| {
-                let energy = history.iter().map(|&x| i128::from(x).pow(2)).sum::<i128>()
-                    / history.len().max(1) as i128;
-                (0..64)
-                    .min_by_key(|&index| {
-                        let gain = i128::from(SilkDecoder::dequantize_gain(index));
-                        (gain * gain / (1_i128 << 32) - energy).abs()
-                    })
-                    .unwrap()
-            })
-            .collect();
-        for offset in [-16, -8, 0] {
-            for pressure in [3, 6, 9, 12] {
-                self.evaluate([
-                    (history_rms[0] + offset, pressure, false),
-                    (history_rms[1] + offset, pressure, false),
-                ])?;
-            }
-        }
-        for offset in [-2, -1, 0, 1, 2] {
-            for pressure in [2, 4, 8, 12] {
-                for unshaped in [false, true] {
-                    self.evaluate([
-                        (self.encoder.previous_index[0] + offset, pressure, unshaped),
-                        (self.encoder.previous_index[1] + offset, pressure, unshaped),
-                    ])?;
-                }
-            }
-        }
-        for pressure in [0, 3, 6, 9, 12] {
-            self.evaluate([
-                (self.encoder.previous_index[0], pressure, true),
-                (self.encoder.previous_index[1], pressure, true),
-            ])?;
-        }
-        // Form independent channel beams from already reconstructed proposals.
-        // This admits mixed shaping and non-neighbor pressures without a full
-        // Cartesian native search. Raw SSE only proposes; native SSE selects.
-        let mut beams: [ComponentBeam; 2] = std::array::from_fn(|_| Vec::new());
-        for (channel, beam) in beams.iter_mut().enumerate() {
-            for (&(c, index, pressure, unshaped), frame) in &self.quantized {
-                if c != channel {
-                    continue;
-                }
-                let zeros = vec![0_i16; frame.2.len()];
-                let error = if channel == 0 {
-                    self.scorer
-                        .proposal_score(self.encoder.config, &frame.2, &zeros)?
-                } else {
-                    self.scorer
-                        .proposal_score(self.encoder.config, &zeros, &frame.2)?
-                }
-                .unwrap_or_else(|| {
-                    self.inputs[channel]
-                        .iter()
-                        .zip(&frame.2)
-                        .map(|(&x, &y)| (i128::from(x) - i128::from(y)).pow(2))
-                        .sum()
-                });
-                beam.push((error, (index, pressure, unshaped)));
-            }
-            beam.sort_unstable();
-            let mut diverse = Vec::new();
-            for unshaped in [false, true] {
-                diverse.extend(
-                    beam.iter()
-                        .filter(|entry| entry.1.2 == unshaped)
-                        .take(4)
-                        .copied(),
-                );
-            }
-            *beam = diverse;
-        }
-        for left in &beams[0] {
-            for right in &beams[1] {
-                self.evaluate([left.1, right.1])?;
-            }
-        }
-        self.evaluate([(0, 13, false); 2])?;
-        self.proposals.sort_by_key(|entry| (entry.0, entry.1));
-        self.scoring_pool = true;
-        // Seeds are selected in the actual incoming API-clock domain. Shaping
-        // diversity is retained in component proposals, not forced over a
-        // better projected mixed-channel candidate at the final shortlist.
-        let seeds: Vec<_> = self.proposals.iter().take(1).map(|entry| entry.2).collect();
-        for choice in seeds {
-            self.visited.remove(&choice);
-            self.evaluate(choice)?;
-        }
-        let refinement_start = self.visited.len();
-        for step in [32, 16, 8] {
-            if let Some(mut choice) = self.winner {
-                let difference = choice[0].0 - choice[1].0;
-                if difference.abs() < 12 {
-                    // Refine the native winner, not the raw-RMS seed. Full
-                    // diagnostics found 1/2-index and independent-pressure
-                    // winners missing from the coarse component lattice.
-                    self.scoring_pool = false;
-                    for channel in 0..2 {
-                        let coordinate_begin = self.proposals.len();
-                        for delta in [-2, -1, 1, 2] {
-                            let mut proposal = choice;
-                            proposal[channel].0 += delta;
-                            self.evaluate(proposal)?;
-                        }
-                        for delta in [-1_i32, 1] {
-                            let mut proposal = choice;
-                            proposal[channel].1 =
-                                (proposal[channel].1 as i32 + delta).clamp(0, 12) as u32;
-                            self.evaluate(proposal)?;
-                        }
-                        let mut proposal = choice;
-                        proposal[channel].2 = !proposal[channel].2;
-                        self.evaluate(proposal)?;
-                        for delta in [-1, 1] {
-                            let mut proposal = choice;
-                            proposal[channel].0 += delta;
-                            proposal[channel].2 = !proposal[channel].2;
-                            self.evaluate(proposal)?;
-                        }
-                        if let Some(entry) = self.proposals[coordinate_begin..]
-                            .iter()
-                            .min_by_key(|entry| (entry.0, entry.1))
-                        {
-                            let current = self
-                                .proposals
-                                .iter()
-                                .find(|entry| entry.2 == choice)
-                                .map_or(i128::MAX, |entry| entry.0);
-                            if entry.0 < current {
-                                choice = entry.2;
-                            }
-                        }
-                    }
-                    for left_pressure in [-1_i32, 0, 1] {
-                        for right_gain in [-1, 0, 1] {
-                            for right_shape in [false, true] {
-                                let mut proposal = choice;
-                                proposal[0].1 =
-                                    (proposal[0].1 as i32 + left_pressure).clamp(0, 12) as u32;
-                                proposal[1].0 += right_gain;
-                                if right_shape {
-                                    proposal[1].2 = !proposal[1].2;
-                                }
-                                self.evaluate(proposal)?;
-                                let mut mirrored = choice;
-                                mirrored[1].1 =
-                                    (mirrored[1].1 as i32 + left_pressure).clamp(0, 12) as u32;
-                                mirrored[0].0 += right_gain;
-                                if right_shape {
-                                    mirrored[0].2 = !mirrored[0].2;
-                                }
-                                self.evaluate(mirrored)?;
-                            }
-                        }
-                    }
-                    for left_gain in [-1, 0, 1] {
-                        for right_gain in [-1, 0, 1] {
-                            for left_pressure in [-1_i32, 0, 1] {
-                                for right_pressure in [-1_i32, 0, 1] {
-                                    let mut proposal = choice;
-                                    proposal[0].0 += left_gain;
-                                    proposal[1].0 += right_gain;
-                                    proposal[0].1 =
-                                        (proposal[0].1 as i32 + left_pressure).clamp(0, 12) as u32;
-                                    proposal[1].1 =
-                                        (proposal[1].1 as i32 + right_pressure).clamp(0, 12) as u32;
-                                    self.evaluate(proposal)?;
-                                }
-                            }
-                        }
-                    }
-                    self.scoring_pool = true;
-                    self.proposals.sort_by_key(|entry| (entry.0, entry.1));
-                    if let Some(entry) = self
-                        .proposals
-                        .iter()
-                        .find(|entry| !self.legal.iter().any(|legal| legal.1 == entry.2))
-                    {
-                        choice = entry.2;
-                    }
-                } else {
-                    for (channel, entry) in choice.iter_mut().enumerate() {
-                        if (difference > 0 && channel == 0) || (difference < 0 && channel == 1) {
-                            entry.0 = (entry.0 - step).max(0);
-                        }
-                    }
-                }
-                self.visited.remove(&choice);
-                self.evaluate(choice)?;
-            }
-        }
-        eprintln!(
-            "POOL_REFINEMENT proposals_before={refinement_start} proposals_after={} native_calls={}",
-            self.visited.len(),
-            self.callbacks
-        );
-        Ok(())
-    }
-
     fn anchor(&self, feasibility: bool) -> Choice {
         if feasibility && let Some(entry) = self.feasibility.first() {
             return entry.2;
@@ -523,22 +268,6 @@ impl Search<'_> {
             return Ok(());
         }
         #[cfg(test)]
-        if super::super::hybrid::POOL48.get() && !self.scoring_pool {
-            let proposed = self
-                .scorer
-                .proposal_score(config, &frames[0].2, &frames[1].2)?
-                .unwrap_or_else(raw);
-            self.proposals
-                .push((proposed, self.proposals.len(), choice));
-            return Ok(());
-        }
-        #[cfg(test)]
-        if super::super::hybrid::POOL48.get() {
-            let calls = super::super::hybrid::POOL48_EVALUATIONS.get();
-            assert!(calls < 48, "frame-global native evaluation cap");
-            super::super::hybrid::POOL48_EVALUATIONS.set(calls + 1);
-        }
-        #[cfg(test)]
         let phase = std::time::Instant::now();
         let replay = super::replay::encode(encode)?;
         #[cfg(test)]
@@ -548,17 +277,6 @@ impl Search<'_> {
         #[cfg(test)]
         let phase = std::time::Instant::now();
         let score = self.scorer.score(config, &replay)?;
-        #[cfg(test)]
-        if super::super::hybrid::POOL48.get() && super::super::hybrid::POOL_DIAGNOSE.get() > 0 {
-            let projected = self
-                .scorer
-                .proposal_score(config, &frames[0].2, &frames[1].2)?;
-            let raw = raw();
-            eprintln!(
-                "POOL_NATIVE choice={choice:?} raw={raw} projected={projected:?} actual={score} bits={bits} previous={:?}",
-                self.encoder.previous_index
-            );
-        }
         #[cfg(test)]
         {
             self.phases[3] += phase.elapsed().as_nanos();
@@ -791,33 +509,6 @@ impl SilkEncoder {
         shared_cache: &mut super::QuantizerCache,
     ) -> Result<Option<PacketCandidate>> {
         #[cfg(test)]
-        let skip_diagnostic = super::super::hybrid::POOL_DIAGNOSE_SKIP.get();
-        #[cfg(test)]
-        if skip_diagnostic > 0 {
-            super::super::hybrid::POOL_DIAGNOSE_SKIP.set(skip_diagnostic - 1);
-        }
-        #[cfg(test)]
-        let reference = if super::super::hybrid::POOL48.get()
-            && skip_diagnostic == 0
-            && super::super::hybrid::POOL_DIAGNOSE.get() > 0
-        {
-            super::super::hybrid::POOL_DIAGNOSE.set(super::super::hybrid::POOL_DIAGNOSE.get() - 1);
-            let mut fork = scorer.diagnostic_fork().expect("native diagnostic scorer");
-            super::super::hybrid::POOL48.set(false);
-            let full = self.bounded_stereo_search(
-                inputs,
-                models,
-                plans,
-                incoming,
-                fork.as_mut(),
-                &mut super::QuantizerCache::default(),
-            );
-            super::super::hybrid::POOL48.set(true);
-            full?
-        } else {
-            None
-        };
-        #[cfg(test)]
         let started = std::time::Instant::now();
         let model_ids = std::array::from_fn(|channel| {
             shared_cache.model_id(channel, &models[channel].lpc, None)
@@ -835,10 +526,6 @@ impl SilkEncoder {
             pulse_programs: BTreeMap::new(),
             unique_programs: BTreeMap::new(),
             left_prefixes: BTreeMap::new(),
-            #[cfg(test)]
-            proposals: Vec::new(),
-            #[cfg(test)]
-            scoring_pool: false,
             visited: BTreeSet::new(),
             legal: Vec::new(),
             feasibility: Vec::new(),
@@ -848,33 +535,6 @@ impl SilkEncoder {
             phases: [0; 4],
             winner: None,
         };
-        #[cfg(test)]
-        if super::super::hybrid::POOL48.get() {
-            search.prototype_pool()?;
-            if let Some(reference) = reference {
-                eprintln!(
-                    "POOL_COMPARE bitrate={} size={} model_stages={:?} full_indices={:?} full_score={} pool_indices={:?} pool_score={:?}",
-                    self.config.bitrate,
-                    self.config.frame_size,
-                    models.iter().map(|m| m.stage1).collect::<Vec<_>>(),
-                    reference.indices,
-                    reference.distortion,
-                    search.best.as_ref().map(|p| &p.indices),
-                    search.best.as_ref().map(|p| p.distortion)
-                );
-                for (rank, (raw, _, choice)) in search.proposals.iter().enumerate() {
-                    eprintln!("POOL_PROPOSAL rank={rank} raw={raw} choice={choice:?}");
-                }
-            }
-            return search
-                .best
-                .ok_or_else(|| {
-                    Error::Unsupported(
-                        "pool48 has no legal proposal; no exhaustive fallback".into(),
-                    )
-                })
-                .map(Some);
-        }
         if self.prefix_search == super::PrefixSearch::History {
             // The incoming gain indices follow the committed quantized predictor.
             // Test a few correlated steps, not an independent mid/side grid.
@@ -933,106 +593,4 @@ impl SilkEncoder {
         );
         Ok(search.best)
     }
-}
-
-#[test]
-fn bounded_stereo_native_transaction() {
-    use crate::encoder::hybrid::{NativePrefixScore, NativeScoreCache};
-    let config = EncoderConfig {
-        sample_rate: SampleRate::Hz16000,
-        channels: crate::Channels::Stereo,
-        frame_size: 160,
-        bitrate: 24000,
-    };
-    let input: Vec<_> = (0..160)
-        .flat_map(|i| {
-            let x = (std::f32::consts::TAU * 143.0 * i as f32 / 16000.0).sin() * 0.1;
-            [x, -0.7 * x]
-        })
-        .collect();
-    let mut encoder = SilkEncoder::new(config).unwrap();
-    encoder.bounded_prefix_search = true;
-    let mut score = NativePrefixScore {
-        incoming: crate::Decoder::new(SampleRate::Hz48000, config.channels).unwrap(),
-        target: vec![0; 960],
-        best: None,
-        cache: NativeScoreCache::default(),
-    };
-    let mut range = RangeEncoder::new(256).unwrap();
-    let initial = range.tell();
-    encoder
-        .encode_prefix_scored(&input, &mut range, &mut score)
-        .unwrap();
-    assert!(range.tell() - initial <= 232);
-    score.verify(&range.finish().unwrap()).unwrap();
-    eprintln!("BOUNDED_NATIVE score={}", score.best.unwrap().0);
-}
-
-#[test]
-fn bounded_scorer_error_is_atomic() {
-    struct Reject;
-    impl PrefixCandidateScorer for Reject {
-        fn score(&mut self, _: EncoderConfig, _: &[u8]) -> Result<i128> {
-            Err(Error::Unsupported("bounded sentinel".into()))
-        }
-    }
-    let config = EncoderConfig {
-        sample_rate: SampleRate::Hz16000,
-        channels: crate::Channels::Stereo,
-        frame_size: 160,
-        bitrate: 24000,
-    };
-    let mut encoder = SilkEncoder::new(config).unwrap();
-    encoder.bounded_prefix_search = true;
-    let original = encoder.clone();
-    let mut range = RangeEncoder::new(256).unwrap();
-    let before = range.clone().finish().unwrap();
-    let result = encoder.encode_prefix_scored(&[0.0; 320], &mut range, &mut Reject);
-    assert!(matches!(result, Err(Error::Unsupported(message)) if message == "bounded sentinel"));
-    assert_eq!(range.finish().unwrap(), before);
-    assert_eq!(encoder.history, original.history);
-    assert_eq!(encoder.gain, original.gain);
-    assert_eq!(encoder.previous_index, original.previous_index);
-    assert_eq!(encoder.pcm_history, original.pcm_history);
-}
-
-// Replay programs and direct pulse entropy must visit/select the same
-// candidates from identical predictor/range state.
-#[cfg(test)]
-#[test]
-fn bounded_program_search_is_direct_exact() {
-    struct Raw;
-    impl PrefixCandidateScorer for Raw {
-        fn score(&mut self, _: EncoderConfig, replay: &[u8]) -> Result<i128> {
-            // Stable observational objective; all syntax bytes contribute.
-            Ok(replay
-                .iter()
-                .enumerate()
-                .map(|(i, &x)| (i as i128 + 1) * i128::from(x))
-                .sum())
-        }
-    }
-    let config = EncoderConfig {
-        sample_rate: SampleRate::Hz16000,
-        channels: crate::Channels::Stereo,
-        frame_size: 160,
-        bitrate: 24000,
-    };
-    let mut a = SilkEncoder::new(config).unwrap();
-    let mut b = a.clone();
-    let input: Vec<f32> = (0..320)
-        .map(|i| ((i * 113 % 997) as f32 - 498.0) / 32768.0)
-        .collect();
-    let mut x = RangeEncoder::new(256).unwrap();
-    let mut y = x.clone();
-    a.encode_prefix_scored(&input, &mut x, &mut Raw).unwrap();
-    super::REFERENCE_PAIRS.set(true);
-    let result = b.encode_prefix_scored(&input, &mut y, &mut Raw);
-    super::REFERENCE_PAIRS.set(false);
-    result.unwrap();
-    assert_eq!(x.finish().unwrap(), y.finish().unwrap());
-    assert_eq!(a.history, b.history);
-    assert_eq!(a.gain, b.gain);
-    assert_eq!(a.previous_index, b.previous_index);
-    assert_eq!(a.pcm_history, b.pcm_history);
 }

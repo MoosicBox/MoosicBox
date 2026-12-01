@@ -8,9 +8,6 @@ mod prediction;
 mod pulse;
 #[path = "silk/replay.rs"]
 mod replay;
-#[cfg(all(test, feature = "hybrid"))]
-#[path = "silk/replay_tests.rs"]
-mod replay_tests;
 #[path = "silk/stereo.rs"]
 mod stereo;
 use super::{EncoderConfig, entropy};
@@ -39,26 +36,14 @@ mod public;
 #[cfg(test)]
 #[path = "silk_qualification.rs"]
 mod qualification;
-#[cfg(test)]
-#[path = "silk_scored.rs"]
-mod scored;
 
 /// Observational candidate scorer. Replay is a terminated SILK payload without
 /// TOC, encoded from the same parameters/pulses as the shared prefix. Config
 /// specifies internal rate, channels and samples/channel. Clone incoming decode
 /// and resampler state per call; never advance live synthesis state here.
 /// Scoring errors abort the transaction and are propagated unchanged.
-#[cfg_attr(not(test), allow(dead_code))] // Opt-in integration is wired separately.
 pub(super) trait PrefixCandidateScorer {
     fn score(&mut self, config: EncoderConfig, replay: &[u8]) -> Result<i128>;
-    #[cfg(test)]
-    fn proposal_score(&mut self, _: EncoderConfig, _: &[i16], _: &[i16]) -> Result<Option<i128>> {
-        Ok(None)
-    }
-    #[cfg(test)]
-    fn diagnostic_fork(&self) -> Option<Box<dyn PrefixCandidateScorer>> {
-        None
-    }
 }
 
 struct PrefixScoring<'a> {
@@ -375,10 +360,6 @@ fn record_semantic(value: SemanticFixture) {
             }
         });
     }
-}
-#[cfg(test)]
-pub(super) fn take_semantic_channels() -> Vec<SemanticFixture> {
-    SEMANTIC_CHANNELS.with_borrow_mut(std::mem::take)
 }
 
 #[derive(Default)]
@@ -1789,77 +1770,6 @@ impl SilkEncoder {
         candidate.stereo.push_input(&mid, &side);
         *self = candidate;
         Ok(packet)
-    }
-
-    /// Fits 16 kHz 10/20 ms prefixes with an observational synthesis score.
-    /// Mono scores every fitting trial. Stereo preserves each model's raw-search
-    /// baseline, then performs two native-score coordinate passes through cached
-    /// gain/pressure/shaping candidates; it is not globally pair-optimal.
-    /// Errors leave encoder and incoming entropy state unchanged.
-    #[cfg_attr(not(test), allow(dead_code))] // Opt-in owner integration follows.
-    pub(super) fn encode_prefix_scored(
-        &mut self,
-        pcm: &[f32],
-        shared: &mut RangeEncoder,
-        scorer: &mut dyn PrefixCandidateScorer,
-    ) -> Result<()> {
-        self.encode_prefix_cached(pcm, shared, scorer, &mut QuantizerCache::default())
-    }
-
-    pub(super) fn encode_prefix_cached(
-        &mut self,
-        pcm: &[f32],
-        shared: &mut RangeEncoder,
-        scorer: &mut dyn PrefixCandidateScorer,
-        cache: &mut QuantizerCache,
-    ) -> Result<()> {
-        if self.config.sample_rate != SampleRate::Hz16000
-            || ![160, 320].contains(&self.config.frame_size)
-            || pcm.len() != self.config.frame_size * super::channel_count(self.config.channels)
-        {
-            return Err(Error::Unsupported(
-                "scored SILK prefix requires 16 kHz 10/20 ms".into(),
-            ));
-        }
-        let mut best = None;
-        let masks: &[u8] = if self.config.channels == crate::Channels::Mono {
-            &[0, 1, 4, 5]
-        } else if matches!(
-            self.prefix_search,
-            PrefixSearch::Rate | PrefixSearch::History
-        ) {
-            &[0]
-        } else if self.config.frame_size == 320 {
-            &[0, 3]
-        } else {
-            &[0, 1, 2, 3]
-        };
-        for &mask in masks {
-            let mut candidate = self.clone();
-            let mut range = shared.clone();
-            let mut scoring = PrefixScoring {
-                scorer,
-                winner: i128::MAX,
-            };
-            candidate.encode_search(
-                pcm,
-                Some(&mut range),
-                true,
-                mask,
-                cache,
-                Some(&mut scoring),
-            )?;
-            if best
-                .as_ref()
-                .is_none_or(|(error, _, _)| scoring.winner < *error)
-            {
-                best = Some((scoring.winner, candidate, range));
-            }
-        }
-        let (_, candidate, range) = best.expect("nonempty scored model set");
-        *self = candidate;
-        *shared = range;
-        Ok(())
     }
 
     // Every spectral combination starts from the identical committed predictor
@@ -4114,98 +4024,6 @@ fn bounded_entropy_replay_matches_complete_budget_decision() {
 
 #[cfg(test)]
 pub(super) type SemanticFixture = (u8, Vec<i8>, i32, Vec<i16>);
-
-#[cfg(test)]
-pub(super) fn component_reuse_fixture(frame_size: usize, scale: f32) -> Vec<Vec<u8>> {
-    component_semantic_fixture(frame_size, scale).0
-}
-
-#[cfg(test)]
-pub(super) fn component_semantic_fixture(
-    frame_size: usize,
-    scale: f32,
-) -> (Vec<Vec<u8>>, Vec<Vec<SemanticFixture>>) {
-    let config = EncoderConfig {
-        sample_rate: SampleRate::Hz16000,
-        channels: crate::Channels::Stereo,
-        bitrate: 64000,
-        frame_size,
-    };
-    let state = SilkEncoder::new(config).unwrap();
-    let mut programs = Vec::new();
-    let mut semantic_channels = Vec::new();
-    for channel in 0..2 {
-        let mut choices = Vec::new();
-        let mut semantics = Vec::new();
-        for choice in 0..2 {
-            let input: Vec<i32> = (0..frame_size)
-                .map(|i| {
-                    ((std::f32::consts::TAU * (173 + channel * 113) as f32 * i as f32 / 16000.0)
-                        .sin()
-                        * scale
-                        * 32768.0) as i32
-                })
-                .collect();
-            let model = analyze_rate(&input, Bandwidth::Wideband, 32000).unwrap();
-            let index = 35 + choice * 4;
-            let quantized = quantize(QuantizerInput {
-                input: &input,
-                lpc: &model.lpc,
-                history: &state.history[channel],
-                old_gain: state.gain[channel],
-                gain: SilkDecoder::dequantize_gain(index),
-                pitch: None,
-                previous_pcm: &[],
-                rate: 16000,
-                bitrate: 32000,
-                rate_pressure: choice as u32 * 3,
-                optimize_pulse_cost: true,
-                unshaped: choice != 0,
-                high_offset: false,
-            });
-            let mut program = SilkProgram::default();
-            encode_parameters(
-                &mut program,
-                FrameParameters {
-                    model: &model,
-                    gain: index,
-                    previous_gain: 10,
-                    long: frame_size == 320,
-                    bandwidth: Bandwidth::Wideband,
-                    pitch: None,
-                    rate: 16000,
-                },
-            )
-            .unwrap();
-            encode_pulses(&mut program, &quantized.0, false).unwrap();
-            choices.push(program);
-            semantics.push((
-                model.stage1,
-                model.residual.clone(),
-                index,
-                quantized.0.clone(),
-            ));
-        }
-        programs.push(choices);
-        semantic_channels.push(semantics);
-    }
-    let mut packets = Vec::new();
-    let mut semantic_packets = Vec::new();
-    for mid in 0..2 {
-        for side in 0..2 {
-            let mut coder = RangeEncoder::new(512).unwrap();
-            encode_header(&mut coder, 2).unwrap();
-            programs[0][mid].replay(&mut coder).unwrap();
-            programs[1][side].replay(&mut coder).unwrap();
-            packets.push(coder.finish().unwrap());
-            semantic_packets.push(vec![
-                semantic_channels[0][mid].clone(),
-                semantic_channels[1][side].clone(),
-            ]);
-        }
-    }
-    (packets, semantic_packets)
-}
 
 #[cfg(test)]
 #[test]
