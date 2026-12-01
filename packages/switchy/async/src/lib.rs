@@ -358,7 +358,7 @@ pub enum RuntimeFlavor {
 }
 
 /// Errors that can occur when using the async runtime.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, switchy_error_derive::Error)]
 pub enum Error {
     /// An I/O error occurred.
     #[error(transparent)]

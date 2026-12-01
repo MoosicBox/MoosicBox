@@ -405,7 +405,7 @@ fault was drawn and fired in the run.
 
 Core dependencies:
 
-- **thiserror**: Error handling
+- **switchy_error_derive**: Error types
 - **pin-project-lite**: Pin projection utilities
 - **scoped-tls**: Scoped thread-local storage
 - **log**: Logging facade

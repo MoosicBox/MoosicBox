@@ -39,7 +39,7 @@ pub struct Sender<T> {
 }
 
 /// Error returned when receiving from a channel fails.
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, Clone, switchy_error_derive::Error)]
 pub enum RecvError {
     /// All senders have been dropped.
     #[error("Disconnected")]
@@ -47,7 +47,7 @@ pub enum RecvError {
 }
 
 /// Error returned when trying to receive from a channel without blocking.
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, Clone, switchy_error_derive::Error)]
 pub enum TryRecvError {
     /// The channel is currently empty.
     #[error("Empty")]
@@ -58,7 +58,7 @@ pub enum TryRecvError {
 }
 
 /// Error returned when receiving from a channel with a timeout.
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, Clone, switchy_error_derive::Error)]
 pub enum RecvTimeoutError {
     /// The timeout expired before a value was received.
     #[error("Timeout")]
@@ -192,7 +192,7 @@ impl<T> Receiver<T> {
 // }
 
 /// Error returned when sending to a channel fails.
-#[derive(thiserror::Error)]
+#[derive(switchy_error_derive::Error)]
 pub enum SendError<T> {
     /// The receiver has been dropped.
     #[error("Disconnected")]
@@ -216,7 +216,7 @@ impl<T> From<mpsc::error::SendError<T>> for SendError<T> {
 }
 
 /// Error returned when trying to send to a channel without blocking.
-#[derive(thiserror::Error)]
+#[derive(switchy_error_derive::Error)]
 pub enum TrySendError<T> {
     /// The channel is full.
     #[error("Full")]

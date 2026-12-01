@@ -11347,11 +11347,11 @@ dependencies = [
 name = "moosicbox_log_runtime"
 version = "0.5.0"
 dependencies = [
+ "switchy_error_derive",
  "switchy_fs",
  "switchy_log",
  "switchy_time",
  "tempfile",
- "thiserror 2.0.21",
  "tracing",
  "tracing-log",
  "tracing-subscriber",
@@ -18451,13 +18451,13 @@ dependencies = [
  "libc",
  "pretty_assertions",
  "switchy_async_macros",
+ "switchy_error_derive",
  "switchy_log",
  "switchy_random",
  "switchy_simulation",
  "switchy_thread",
  "switchy_time",
  "test-log",
- "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "windows-sys 0.61.2",
@@ -18479,9 +18479,7 @@ dependencies = [
 name = "switchy_async_macros"
 version = "0.5.0"
 dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.9",
+ "switchy_macro_toolkit",
 ]
 
 [[package]]
@@ -18592,6 +18590,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchy_error_derive"
+version = "0.5.0"
+dependencies = [
+ "switchy_macro_toolkit",
+]
+
+[[package]]
 name = "switchy_fs"
 version = "0.5.0"
 dependencies = [
@@ -18656,6 +18661,10 @@ dependencies = [
  "tracing",
  "tracing-core",
 ]
+
+[[package]]
+name = "switchy_macro_toolkit"
+version = "0.5.0"
 
 [[package]]
 name = "switchy_mdns"

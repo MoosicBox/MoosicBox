@@ -51,7 +51,7 @@ impl<'a> InitConfig<'a> {
 }
 
 /// Errors that can occur while initializing runtime logging.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, switchy_error_derive::Error)]
 pub enum InitError {
     /// Creating one of the required runtime directories failed.
     #[error("failed ensuring log directories")]

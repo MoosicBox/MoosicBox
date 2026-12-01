@@ -282,7 +282,7 @@ impl Handle {
 }
 
 /// No simulator runtime is active on the calling thread.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, switchy_error_derive::Error)]
 #[error("no simulator runtime is active on this thread")]
 pub struct TryCurrentError;
 

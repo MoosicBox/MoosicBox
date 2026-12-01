@@ -21,7 +21,7 @@ pub fn block_in_place<F: FnOnce() -> R, R>(f: F) -> R {
 /// In the simulator a task fails to join only when it is cancelled: aborted, or dropped with
 /// its runtime. A panicking task is not caught; the panic unwinds through the executor and
 /// fails the run (where `tokio` would report it as a [`JoinError`] with `is_panic`).
-#[derive(Debug, Clone, thiserror::Error, Default)]
+#[derive(Debug, Clone, switchy_error_derive::Error, Default)]
 pub struct JoinError;
 
 impl JoinError {

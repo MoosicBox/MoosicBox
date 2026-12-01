@@ -84,7 +84,7 @@ impl<T> Receiver<T> {
 }
 
 /// Error returned when sending to a channel fails.
-#[derive(thiserror::Error)]
+#[derive(switchy_error_derive::Error)]
 pub enum SendError<T> {
     /// The receiver has been dropped.
     #[error("Disconnected")]
@@ -108,7 +108,7 @@ impl<T> From<mpmc::SendError<T>> for SendError<T> {
 }
 
 /// Error returned when trying to send to a channel without blocking.
-#[derive(thiserror::Error)]
+#[derive(switchy_error_derive::Error)]
 pub enum TrySendError<T> {
     /// The channel is full.
     #[error("Full")]

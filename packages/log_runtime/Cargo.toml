@@ -11,12 +11,11 @@ repository  = { workspace = true }
 version     = "0.5.0"
 
 [dependencies]
-switchy_fs   = { workspace = true, features = ["native-directories"] }
-switchy_time = { workspace = true, optional = true }
+switchy_error_derive = { workspace = true }
+switchy_fs           = { workspace = true, features = ["native-directories"] }
+switchy_log          = { workspace = true, optional = true, features = ["fmt"] }
+switchy_time         = { workspace = true, optional = true }
 
-switchy_log = { workspace = true, optional = true, features = ["fmt"] }
-
-thiserror          = { workspace = true }
 tracing-log        = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
 
@@ -27,6 +26,7 @@ tracing  = { workspace = true }
 [features]
 default          = []
 fail-on-warnings = [
+    "switchy_error_derive/fail-on-warnings",
     "switchy_fs/fail-on-warnings",
     "switchy_log?/fail-on-warnings",
     "switchy_time?/fail-on-warnings",
