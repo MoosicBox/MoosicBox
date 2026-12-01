@@ -859,16 +859,19 @@ impl SilkEncoder {
     /// is coded several ways and the one whose decoded channels have the
     /// least total error is sent:
     /// * at libopus's internal rate: libopus's mono stream with and without
-    ///   noise shaping, and a full-width stereo stream with and without noise
-    ///   shaping where it fits;
+    ///   noise shaping;
     /// * narrowband: a full-width stereo stream with and without noise
     ///   shaping, with the NLSF quantizer weighing rate twice as much.
+    ///
+    /// (A full-width stream at libopus's rate rarely fits the packet; it won
+    /// 3..9% of offset-speech packets, and leaving it out keeps every gate
+    /// while coding four streams per packet instead of seven.)
     ///
     /// The encoder at the rate not sent still codes every packet, so its
     /// analysis stays current, and is brought back in step with the decoder
     /// when the stream switches to it
     /// ([`fix::CoreEncoder::reset_for_rate_switch`]). At 16 kbit/s offset
-    /// speech reaches 4.6..5.4 dB per channel this way, against under 3 dB
+    /// speech reaches 4.1..5.3 dB per channel this way, against under 3 dB
     /// for libopus's downmix or for any single fixed layout.
     fn encode_core_narrowed(
         config: &EncoderConfig,
@@ -894,20 +897,24 @@ impl SilkEncoder {
             }
             let narrowband = base.internal_rate == 8000;
             base.cheap_nlsf = narrowband;
-            for (full_width, unshaped) in
-                [(false, false), (false, true), (true, false), (true, true)]
+            // (full width, unshaped) per candidate. Narrowband's mono stream
+            // is coded only to keep that encoder current when it codes
+            // nothing else; it is never sent.
+            let candidates: &[(bool, bool)] = match (narrowband, departures) {
+                (false, false) => &[(false, false)],
+                (false, true) => &[(false, false), (false, true)],
+                (true, false) => &[],
+                (true, true) => &[(true, false), (true, true)],
+            };
+            let keep_current = [(false, false)];
+            for (index, &(full_width, unshaped)) in
+                candidates.iter().chain(&keep_current).enumerate()
             {
-                let libopus = !full_width && !unshaped;
-                let eligible = if narrowband {
-                    departures && full_width
-                } else {
-                    libopus || departures
-                };
-                // Narrowband's mono stream only keeps that encoder current.
-                let keep_current = narrowband && libopus;
-                if !(eligible || keep_current) {
-                    continue;
+                let eligible = index < candidates.len();
+                if !eligible && best[slot].is_some() {
+                    break;
                 }
+                let libopus = !full_width && !unshaped;
                 let mut candidate = base.clone();
                 candidate.unshaped = unshaped;
                 candidate.departed = !libopus || narrowband;

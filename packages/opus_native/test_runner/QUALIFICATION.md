@@ -352,12 +352,11 @@ deviations:
   libopus's downmix loses both channels and a full-width stream at 12/16 kHz rarely
   fits the packet, so each packet is coded several ways and the one with the least
   total decoded error is sent: at libopus's rate, the mono stream with and without
-  noise shaping and a full-width stream with and without it where it fits; and
-  narrowband, a full-width stream with and without noise shaping whose NLSFs weigh
-  rate twice as much. The encoder at the rate not sent keeps coding every packet and
-  resets like the decoder (`silk_decoder_set_fs`) when the stream switches to it.
-  Offset speech at 16 kbit/s reaches 4.6..5.4 dB per channel (under 3 dB for the
-  downmix or any one fixed layout).
+  noise shaping; and narrowband, a full-width stream with and without noise shaping
+  whose NLSFs weigh rate twice as much. The encoder at the rate not sent keeps coding
+  every packet and resets like the decoder (`silk_decoder_set_fs`) when the stream
+  switches to it. Offset speech at 16 kbit/s reaches 4.1..5.3 dB per channel (under
+  3 dB for the downmix or any one fixed layout).
 * **Search path kept.** 24/48 kHz requests that libopus codes as hybrid stay on the
   native search encoder.
 
