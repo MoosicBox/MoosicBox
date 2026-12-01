@@ -27,6 +27,13 @@ that resolves paths.
 - `init`: enables `init` module and tracing subscriber initialization APIs
 - `file`: implies `init`, including exact and UTC daily file output. Both use the
   package-owned bounded [`writer`](src/writer.rs). See [migration and validation](WRITER-MIGRATION.md).
+- `writer`: the bounded background writer and the sink configuration (`sinks`) alone,
+  without any subscriber.
+- `switchy-log`: enables `switchy_init`, the same sinks and filter directives through
+  `switchy_log` instead of `tracing` (identical output); `switchy_init::install` installs a
+  hand-built `switchy_log` registry.
+- `log-bridge` / `tracing-bridge`: with `switchy-log`, records of the `log` and `tracing`
+  crates (third-party dependencies) reach the same sinks.
 
 ## Installation
 

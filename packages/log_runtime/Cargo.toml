@@ -14,8 +14,10 @@ version     = "0.5.0"
 switchy_fs   = { workspace = true, features = ["native-directories"] }
 switchy_time = { workspace = true, optional = true }
 
+switchy_log = { workspace = true, optional = true, features = ["fmt"] }
+
 thiserror          = { workspace = true }
-tracing-log        = { workspace = true }
+tracing-log        = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -26,6 +28,7 @@ tracing  = { workspace = true }
 default          = []
 fail-on-warnings = [
     "switchy_fs/fail-on-warnings",
+    "switchy_log?/fail-on-warnings",
     "switchy_time?/fail-on-warnings",
 ]
 simulator        = ["switchy_fs/simulator"]
@@ -33,12 +36,23 @@ simulator        = ["switchy_fs/simulator"]
 env-filter = ["init"]
 file = ["init"]
 init = [
-    "dep:switchy_time",
+    "dep:tracing-log",
     "dep:tracing-subscriber",
     "tracing-subscriber/env-filter",
     "tracing-subscriber/fmt",
     "tracing-subscriber/registry",
     "tracing-subscriber/std",
+    "writer",
 ]
 layer-ext = ["init", "tracing-subscriber/registry"]
 log-compat = ["init"]
+
+# The bounded background writer and daily files, without any subscriber.
+writer = ["dep:switchy_time"]
+
+# `switchy_init`: the same sinks and directives through switchy_log instead of tracing.
+switchy-log = ["dep:switchy_log", "writer"]
+# With `switchy-log`: the log crate's records reach the sinks.
+log-bridge = ["switchy-log", "switchy_log/log"]
+# With `switchy-log`: the tracing crate's events and spans reach the sinks.
+tracing-bridge = ["switchy-log", "switchy_log/tracing"]

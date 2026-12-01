@@ -11348,6 +11348,7 @@ name = "moosicbox_log_runtime"
 version = "0.5.0"
 dependencies = [
  "switchy_fs",
+ "switchy_log",
  "switchy_time",
  "tempfile",
  "thiserror 2.0.21",

@@ -1,4 +1,4 @@
-#![cfg(feature = "init")]
+#![cfg(feature = "writer")]
 
 use moosicbox_log_runtime::writer::non_blocking;
 use std::io::{self, Write};

@@ -1,4 +1,4 @@
-//! Bounded, lossy background writes for tracing file sinks.
+//! Bounded, lossy background writes for log file sinks.
 
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -29,13 +29,20 @@ impl NonBlocking {
     }
 }
 
-impl Write for NonBlocking {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+impl NonBlocking {
+    /// Queues `buf` whole, or counts it dropped.
+    fn send(&self, buf: &[u8]) {
         if self.sender.try_send(Message::Bytes(buf.to_vec())).is_err() {
             let _ = self
                 .dropped
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1));
         }
+    }
+}
+
+impl Write for NonBlocking {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.send(buf);
         Ok(buf.len())
     }
 
@@ -48,10 +55,19 @@ impl Write for NonBlocking {
     }
 }
 
+#[cfg(feature = "init")]
 impl tracing_subscriber::fmt::MakeWriter<'_> for NonBlocking {
     type Writer = Self;
     fn make_writer(&self) -> Self {
         self.clone()
+    }
+}
+
+#[cfg(feature = "switchy-log")]
+impl switchy_log::fmt::MakeWriter for NonBlocking {
+    fn write_record(&self, record: &[u8]) -> io::Result<()> {
+        self.send(record);
+        Ok(())
     }
 }
 

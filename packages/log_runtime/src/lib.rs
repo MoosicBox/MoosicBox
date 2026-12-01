@@ -141,10 +141,15 @@ fn resolve_log_dir(
     }
 }
 
-#[cfg(feature = "init")]
+#[cfg(feature = "writer")]
 mod daily;
-#[cfg(feature = "init")]
+#[cfg(feature = "writer")]
+pub mod sinks;
+#[cfg(feature = "writer")]
 pub mod writer;
+
+#[cfg(feature = "switchy-log")]
+pub mod switchy_init;
 
 #[cfg(feature = "layer-ext")]
 pub type DynLayer =
@@ -160,38 +165,14 @@ pub mod init {
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
 
+    pub use crate::sinks::{FileMode, FileSinkConfig, SinkConfig};
+
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub enum SourceMode {
         LogOnly,
         TracingOnly,
         #[default]
         Both,
-    }
-
-    #[derive(Debug, Clone)]
-    pub enum FileMode<'a> {
-        Exact(&'a str),
-        RollingDaily(&'a str),
-    }
-
-    #[derive(Debug, Clone)]
-    pub struct FileSinkConfig<'a> {
-        pub mode: FileMode<'a>,
-    }
-
-    #[derive(Debug, Clone)]
-    pub struct SinkConfig<'a> {
-        pub stderr: bool,
-        pub file: Option<FileSinkConfig<'a>>,
-    }
-
-    impl Default for SinkConfig<'_> {
-        fn default() -> Self {
-            Self {
-                stderr: true,
-                file: None,
-            }
-        }
     }
 
     pub struct InitConfig<'a> {
@@ -245,6 +226,15 @@ pub mod init {
         Subscriber(#[source] tracing_subscriber::util::TryInitError),
     }
 
+    impl From<crate::sinks::FileSinkError> for InitError {
+        fn from(error: crate::sinks::FileSinkError) -> Self {
+            match error {
+                crate::sinks::FileSinkError::CreateLogDir(error) => Self::CreateLogDir(error),
+                crate::sinks::FileSinkError::CreateLogFile(error) => Self::CreateLogFile(error),
+            }
+        }
+    }
+
     /// Handle that keeps logging resources alive for process lifetime.
     #[derive(Debug)]
     pub struct LoggingHandle {
@@ -264,7 +254,12 @@ pub mod init {
     #[cfg_attr(not(feature = "layer-ext"), allow(clippy::needless_pass_by_value))]
     pub fn init(config: InitConfig<'_>) -> Result<LoggingHandle, InitError> {
         ensure_paths(config.paths).map_err(InitError::EnsurePaths)?;
-        let filter = resolve_filter(&config);
+        let filter = tracing_subscriber::EnvFilter::new(crate::sinks::filter_directives(
+            config.env_filter.clone(),
+            config.use_moosicbox_log_env,
+            config.use_rust_log_env,
+            config.default_env_filter.clone(),
+        ));
 
         let mut guards = Vec::new();
         let mut layers: Vec<
@@ -280,22 +275,7 @@ pub mod init {
         }
 
         if let Some(file_sink) = &config.sinks.file {
-            std::fs::create_dir_all(&config.paths.log_dir).map_err(InitError::CreateLogDir)?;
-            let (writer, guard) = match &file_sink.mode {
-                FileMode::Exact(name) => {
-                    let file_path = config.paths.log_dir.join(name);
-                    let file = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(file_path)
-                        .map_err(InitError::CreateLogFile)?;
-                    crate::writer::non_blocking(file)
-                }
-                FileMode::RollingDaily(prefix) => {
-                    let file_appender = crate::daily::DailyFile::new(&config.paths.log_dir, prefix);
-                    crate::writer::non_blocking(file_appender)
-                }
-            };
+            let (writer, guard) = crate::sinks::open_file_sink(config.paths, file_sink)?;
             guards.push(guard);
             let layer = tracing_subscriber::fmt::layer()
                 .with_ansi(false)
@@ -312,40 +292,5 @@ pub mod init {
         let subscriber = tracing_subscriber::registry().with(layers).with(filter);
         subscriber.try_init().map_err(InitError::Subscriber)?;
         Ok(LoggingHandle { _guards: guards })
-    }
-
-    fn resolve_filter(config: &InitConfig<'_>) -> tracing_subscriber::EnvFilter {
-        let directive = config
-            .env_filter
-            .clone()
-            .or_else(|| {
-                if config.use_moosicbox_log_env {
-                    std::env::var("MOOSICBOX_LOG").ok()
-                } else {
-                    None
-                }
-            })
-            .or_else(|| {
-                if config.use_rust_log_env {
-                    std::env::var("RUST_LOG").ok()
-                } else {
-                    None
-                }
-            })
-            .or_else(|| config.default_env_filter.clone())
-            .unwrap_or_else(default_env_filter);
-
-        tracing_subscriber::EnvFilter::new(directive)
-    }
-
-    fn default_env_filter() -> String {
-        #[cfg(debug_assertions)]
-        {
-            "moosicbox=trace".to_string()
-        }
-        #[cfg(not(debug_assertions))]
-        {
-            "moosicbox=info".to_string()
-        }
     }
 }
