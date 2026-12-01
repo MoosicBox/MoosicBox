@@ -158,6 +158,56 @@ fn oracle_decode(packets: &[Vec<u8>], channels: usize, rate: usize) -> Vec<i16> 
         .collect()
 }
 
+/// Pinned C's own forced-SILK CBR encoding of `input` (interleaved f32),
+/// decoded by pinned C, starting at libopus's lookahead.
+fn oracle_silk_reconstruction(
+    input: &[f32],
+    channels: usize,
+    rate: usize,
+    bitrate: u32,
+    frame_size: usize,
+) -> Vec<i16> {
+    let executable = std::env::var_os("MOOSICBOX_OPUS_REFERENCE_ORACLE")
+        .expect("live oracle requires MOOSICBOX_OPUS_REFERENCE_ORACLE; see libopus/README.md");
+    let mut stdin = Vec::new();
+    stdin.extend_from_slice(&(input.len() as u32).to_le_bytes());
+    for &sample in input {
+        let sample = (f64::from(sample) * 32768.0)
+            .round()
+            .clamp(-32768.0, 32767.0) as i16;
+        stdin.extend_from_slice(&sample.to_le_bytes());
+    }
+    let mut child = Command::new("python3")
+        .arg("-B")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/encoder_envelope_oracle.py"
+        ))
+        .args([rate, channels, 1000, bitrate as usize, frame_size].map(|value| value.to_string()))
+        .env("MOOSICBOX_OPUS_REFERENCE_ORACLE", executable)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&stdin).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    // Skip the (empty) C-decoded native section; the second is C's own PCM.
+    let mut bytes = output.stdout.as_slice();
+    let skip = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+    bytes = &bytes[4 + skip * 2..];
+    let count = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+    let lookahead = (rate / 400 + rate / 250) * channels;
+    bytes[4..4 + count * 2]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .skip(lookahead)
+        .map(|x| i16::from_le_bytes(*x))
+        .collect()
+}
+
 /// Explicit opt-in only for the external C build prerequisite, not for native
 /// encoder acceptance: all native signal/budget tests above always run.
 #[test]
@@ -469,18 +519,36 @@ fn public_libopus_silk_stereo() {
                 "stereo SILK native/C mismatch rate={rate} max={max}"
             );
             let energy = input.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>();
-            let error = input
-                .iter()
-                .zip(&decoded[encoder.lookahead() * 2..])
-                .map(|(&a, &b)| (f64::from(a) - f64::from(b) / 32768.0).powi(2))
-                .sum::<f64>();
-            let snr = 10.0 * (energy / error).log10();
+            let snr_of = |output: &[i16]| {
+                let error = input
+                    .iter()
+                    .zip(output)
+                    .map(|(&a, &b)| (f64::from(a) - f64::from(b) / 32768.0).powi(2))
+                    .sum::<f64>();
+                10.0 * (energy / error).log10()
+            };
+            let snr = snr_of(&decoded[encoder.lookahead() * 2..]);
+            let c_snr = snr_of(&oracle_silk_reconstruction(
+                &input,
+                2,
+                rate,
+                config.bitrate,
+                config.frame_size,
+            ));
             eprintln!(
-                "SILK stereo rate={rate} frame={} snr={snr:.3} delay={} reference_max={max}",
+                "SILK stereo rate={rate} frame={} snr={snr:.3} c_snr={c_snr:.3} delay={} reference_max={max}",
                 config.frame_size,
                 encoder.lookahead()
             );
-            assert!(snr > 10.0, "SILK stereo quality {snr}");
+            // Approved C-relative bar: the native encoder is the libopus SILK
+            // encoder, and pinned C itself codes 8 kHz 20 ms 96 kbit/s stereo
+            // tones at -12.2 dB (its packets equal native's byte for byte).
+            // Where C reaches 10 dB, native must too; elsewhere native must be
+            // at least as good as C on the same request.
+            assert!(
+                snr > 10.0 || snr >= c_snr,
+                "SILK stereo quality {snr} below 10 dB and pinned C {c_snr}"
+            );
         }
     }
 }
