@@ -3,55 +3,56 @@
 
 use super::celt::fix::tests::sample;
 use super::fix::{
-    APPLICATION_AUDIO as AUD, APPLICATION_RESTRICTED_LOWDELAY as RLD, BANDWIDTH_SUPERWIDEBAND,
-    MODE_CELT_ONLY as CELT, OPUS_AUTO as AUTO, OpusEncoder,
+    APPLICATION_AUDIO as AUD, APPLICATION_RESTRICTED_LOWDELAY as RLD, BANDWIDTH_FULLBAND as FB,
+    BANDWIDTH_SUPERWIDEBAND, BANDWIDTH_WIDEBAND as WB, MODE_CELT_ONLY as CELT, MODE_HYBRID as HYB,
+    MODE_SILK_ONLY as SILK, OPUS_AUTO as AUTO, OpusEncoder,
 };
 
 /// `(application, rate, channels, frame, frames, bitrate, vbr, cvbr,
-/// complexity, force_mode, bandwidth, max_bytes)` as in `fix_oracle.c`.
-type Case = (
-    i32,
-    i32,
-    i32,
-    usize,
-    usize,
-    i32,
-    bool,
-    bool,
-    i32,
-    i32,
-    i32,
-    usize,
-);
+/// complexity, force_mode, bandwidth, max_bytes, switch_every)` as in
+/// `fix_oracle.c`.
+#[rustfmt::skip]
+type Case = (i32, i32, i32, usize, usize, i32, bool, bool, i32, i32, i32, usize, usize);
 
 const SWB: i32 = BANDWIDTH_SUPERWIDEBAND;
 
 #[rustfmt::skip]
-const CASES: [Case; 16] = [
-    (RLD, 48000, 2, 960, 30, 64000, false, false, 10, AUTO, AUTO, 1500),
-    (RLD, 48000, 1, 480, 40, 32000, true, true, 9, AUTO, AUTO, 1500),
-    (AUD, 48000, 2, 960, 30, 128_000, false, false, 9, CELT, AUTO, 1500),
-    (AUD, 48000, 2, 960, 40, 20000, false, false, 9, CELT, AUTO, 1500),
-    (AUD, 48000, 2, 1920, 20, 48000, false, false, 9, CELT, AUTO, 4000),
-    (AUD, 48000, 1, 2880, 12, 40000, true, true, 9, CELT, AUTO, 4000),
-    (AUD, 16000, 1, 320, 30, 24000, false, false, 9, CELT, AUTO, 1500),
-    (AUD, 24000, 2, 120, 120, 96000, false, false, 9, CELT, AUTO, 1500),
-    (AUD, 48000, 2, 960, 30, 96000, false, false, 9, AUTO, AUTO, 1500),
-    (AUD, 48000, 1, 120, 120, 64000, true, true, 10, CELT, AUTO, 1500),
-    (AUD, 48000, 2, 480, 40, 48000, false, false, 9, CELT, SWB, 1500),
-    (AUD, 48000, 1, 960, 10, 1000, false, false, 9, CELT, AUTO, 1500),
-    (AUD, 48000, 1, 5760, 6, 1000, false, false, 9, CELT, AUTO, 1500),
-    (AUD, 48000, 2, 5760, 8, 64000, false, false, 9, CELT, AUTO, 4000),
-    (AUD, 48000, 2, 960, 30, 14000, true, false, 5, CELT, AUTO, 1500),
-    (AUD, 8000, 2, 160, 30, 32000, false, false, 9, CELT, AUTO, 1500),
+const CASES: [Case; 27] = [
+    (RLD, 48000, 2, 960, 30, 64000, false, false, 10, AUTO, AUTO, 1500, 0),
+    (RLD, 48000, 1, 480, 40, 32000, true, true, 9, AUTO, AUTO, 1500, 0),
+    (AUD, 48000, 2, 960, 30, 128_000, false, false, 9, CELT, AUTO, 1500, 0),
+    (AUD, 48000, 2, 960, 40, 20000, false, false, 9, CELT, AUTO, 1500, 0),
+    (AUD, 48000, 2, 1920, 20, 48000, false, false, 9, CELT, AUTO, 4000, 0),
+    (AUD, 48000, 1, 2880, 12, 40000, true, true, 9, CELT, AUTO, 4000, 0),
+    (AUD, 16000, 1, 320, 30, 24000, false, false, 9, CELT, AUTO, 1500, 0),
+    (AUD, 24000, 2, 120, 120, 96000, false, false, 9, CELT, AUTO, 1500, 0),
+    (AUD, 48000, 2, 960, 30, 96000, false, false, 9, AUTO, AUTO, 1500, 0),
+    (AUD, 48000, 1, 120, 120, 64000, true, true, 10, CELT, AUTO, 1500, 0),
+    (AUD, 48000, 2, 480, 40, 48000, false, false, 9, CELT, SWB, 1500, 0),
+    (AUD, 48000, 1, 960, 10, 1000, false, false, 9, CELT, AUTO, 1500, 0),
+    (AUD, 48000, 1, 5760, 6, 1000, false, false, 9, CELT, AUTO, 1500, 0),
+    (AUD, 48000, 2, 5760, 8, 64000, false, false, 9, CELT, AUTO, 4000, 0),
+    (AUD, 48000, 2, 960, 30, 14000, true, false, 5, CELT, AUTO, 1500, 0),
+    (AUD, 8000, 2, 160, 30, 32000, false, false, 9, CELT, AUTO, 1500, 0),
+    (AUD, 48000, 1, 960, 30, 32000, false, false, 9, HYB, FB, 1500, 0),
+    (AUD, 48000, 2, 960, 30, 64000, false, false, 10, HYB, FB, 1500, 0),
+    (AUD, 48000, 2, 480, 40, 32000, false, false, 9, HYB, SWB, 1500, 0),
+    (AUD, 24000, 1, 480, 40, 24000, true, true, 9, HYB, SWB, 1500, 0),
+    (AUD, 48000, 2, 960, 30, 48000, true, false, 9, HYB, FB, 1500, 0),
+    (AUD, 48000, 2, 960, 32, 64000, false, false, 9, HYB, FB, 1500, 4),
+    (AUD, 48000, 1, 480, 40, 32000, false, false, 9, HYB, SWB, 1500, 5),
+    (AUD, 48000, 2, 1920, 16, 64000, false, false, 9, HYB, FB, 4000, 0),
+    (AUD, 16000, 1, 320, 30, 20000, false, false, 9, SILK, WB, 1500, 0),
+    (AUD, 48000, 2, 960, 30, 24000, false, false, 9, SILK, WB, 1500, 0),
+    (AUD, 48000, 1, 960, 32, 32000, false, false, 9, SILK, WB, 1500, 4),
 ];
 
 #[test]
-fn opus_encoder_celt_matches_pinned_c() {
+fn opus_encoder_matches_pinned_c() {
     let reference = include_bytes!("reference/opus.bin");
     let mut pos = 0;
     let mut mismatches = Vec::new();
-    for (ci, &(app, rate, ch, frame, frames, bitrate, vbr, cvbr, cx, mode, bw, max_bytes)) in
+    for (ci, &(app, rate, ch, frame, frames, bitrate, vbr, cvbr, cx, mode, bw, max_bytes, every)) in
         CASES.iter().enumerate()
     {
         let mut st = OpusEncoder::new(rate, ch, app).unwrap();
@@ -64,6 +65,9 @@ fn opus_encoder_celt_matches_pinned_c() {
         let seg_len = (2400 * rate / 48000) as u32;
         let channels = ch as usize;
         for f in 0..frames {
+            if let Some(block) = f.checked_div(every) {
+                st.set_force_mode(if block & 1 == 1 { CELT } else { mode });
+            }
             let mut pcm = vec![0_i16; frame * channels];
             for i in 0..frame {
                 for c in 0..channels {

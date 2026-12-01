@@ -127,6 +127,11 @@ pub(super) struct MidSide {
 }
 
 impl StereoState {
+    /// The smoothed stereo width (`smth_width_Q14`).
+    pub(super) const fn smth_width_q14(&self) -> i16 {
+        self.smth_width_q14
+    }
+
     /// Reset for a mono-to-stereo transition (`silk_Encode`).
     pub(super) const fn reset_for_stereo(&mut self) {
         self.pred_prev_q13 = [0; 2];

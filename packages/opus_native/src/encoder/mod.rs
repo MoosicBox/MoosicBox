@@ -28,8 +28,9 @@ std::thread_local! {
 }
 mod analysis;
 mod celt;
+#[cfg(feature = "silk")]
 mod fix;
-#[cfg(test)]
+#[cfg(all(test, feature = "silk"))]
 mod fix_tests;
 #[cfg(feature = "hybrid")]
 mod hybrid;

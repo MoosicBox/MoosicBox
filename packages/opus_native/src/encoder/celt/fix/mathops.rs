@@ -195,7 +195,7 @@ const fn celt_exp2_frac(x: i32) -> i32 {
 }
 
 /// `celt_exp2`: 2^x (Q10 input as `opus_val16`, Q16 output).
-pub(super) const fn celt_exp2(x: i32) -> i32 {
+pub const fn celt_exp2(x: i32) -> i32 {
     let x = extract16(x);
     let integer = x >> 10;
     if integer > 14 {

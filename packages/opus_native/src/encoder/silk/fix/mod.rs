@@ -753,8 +753,6 @@ impl ChannelEncoder {
     /// `silk_encode_frame_FIX` with `prefillFlag` set: advance the frame
     /// counter and pass the frame through the input buffer, without analysis
     /// or coding.
-    // Called by the hybrid SILK layer's entry from CELT.
-    #[allow(dead_code)]
     fn prefill_frame(&mut self, input: &[i16]) {
         self.indices.seed = (self.frame_counter & 3) as i8;
         self.frame_counter += 1;
@@ -771,8 +769,6 @@ impl ChannelEncoder {
     /// `silk_control_encoder` after a prefill: `silk_setup_fs` for a changed
     /// packet size (which keeps the coding state) and
     /// `silk_setup_complexity`.
-    // Called by the hybrid SILK layer's entry from CELT.
-    #[allow(dead_code)]
     fn reconfigure(&mut self, packet_size_ms: usize, complexity: usize) {
         let packet_size = if self.nb_subfr == MAX_NB_SUBFR {
             self.n_frames_per_packet * 20
@@ -826,7 +822,7 @@ impl ChannelEncoder {
 /// VAD, bit reservoir and the per-channel frame coding. No LBRR, DTX or
 /// prefill.
 #[derive(Clone, Debug)]
-pub(super) struct CoreEncoder {
+pub(in crate::encoder) struct CoreEncoder {
     channels: Vec<ChannelEncoder>,
     resamplers: [resampler::Resampler; 2],
     input_buf: [Vec<i16>; 2],
@@ -842,11 +838,48 @@ pub(super) struct CoreEncoder {
     prev_decode_only_middle: bool,
     /// Whether the previous frame's input was digital silence.
     prev_input_zero: bool,
+    /// Whether digital silence takes the native silent-frame coding (see
+    /// `ChannelEncoder::silent`); off codes it as libopus does.
+    silence_coding: SilenceCoding,
+    /// Consecutive digitally silent frames.
+    silent_run: u32,
+    /// `allowBandwidthSwitch` and `timeSinceSwitchAllowed_ms`.
+    allow_bandwidth_switch: bool,
+    time_since_switch_allowed_ms: i32,
+}
+
+/// The `silk_EncControlStruct` outputs of the last packet.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::encoder) struct CoreStatus {
+    /// `signalType` of the last coded frame of the first channel.
+    pub signal_type: i32,
+    /// `offset`: its quantization offset (Q10).
+    pub offset: i32,
+    /// `stereoWidth_Q14` (zero while `toMono`).
+    pub stereo_width_q14: i32,
+    /// `allowBandwidthSwitch`.
+    pub allow_bandwidth_switch: bool,
+    /// `internalSampleRate` in kHz.
+    pub internal_khz: usize,
+}
+
+/// Coding of digitally silent frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::encoder) enum SilenceCoding {
+    /// The native departure: drop the gain at once, stereo as mid-only.
+    Native,
+    /// Drop the gain at once, but code stereo as mid-only only from the
+    /// second silent frame: a single silent frame keeps libopus's stereo
+    /// decision, so the stereo state stays where libopus's decoder expects
+    /// it when the input turns near-silent.
+    GainOnly,
+    /// As libopus codes any other frame.
+    Libopus,
 }
 
 /// Per-packet controls (the `silk_EncControlStruct` fields used here).
 #[derive(Clone, Copy, Debug)]
-pub(super) struct PacketControl {
+pub(in crate::encoder) struct PacketControl {
     pub channels_api: usize,
     pub channels_internal: usize,
     pub bit_rate: i32,
@@ -862,7 +895,12 @@ impl CoreEncoder {
     /// Input at the API rate `api_khz` (8, 12, 16, 24 or 48), coded at the
     /// internal rate `fs_khz` (8, 12 or 16, at most the API rate).
     #[must_use]
-    pub(super) fn new(api_khz: usize, fs_khz: usize, payload_ms: usize, complexity: usize) -> Self {
+    pub(in crate::encoder) fn new(
+        api_khz: usize,
+        fs_khz: usize,
+        payload_ms: usize,
+        complexity: usize,
+    ) -> Self {
         let channel = ChannelEncoder::new(fs_khz, payload_ms, complexity);
         let length = channel.frame_length + 2;
         let resampler = resampler::Resampler::new(api_khz * 1000, fs_khz * 1000);
@@ -873,6 +911,10 @@ impl CoreEncoder {
             stereo: stereo::StereoState::default(),
             n_bits_exceeded: 0,
             prev_input_zero: true,
+            silence_coding: SilenceCoding::Native,
+            silent_run: 0,
+            allow_bandwidth_switch: false,
+            time_since_switch_allowed_ms: 0,
             payload_ms,
             api_khz,
             fs_khz,
@@ -880,6 +922,36 @@ impl CoreEncoder {
             n_channels_internal: 1,
             n_prev_channels_internal: 0,
             prev_decode_only_middle: false,
+        }
+    }
+
+    /// Code digitally silent frames as `coding` says.
+    pub(in crate::encoder) const fn set_silence_coding(&mut self, coding: SilenceCoding) {
+        self.silence_coding = coding;
+    }
+
+    /// The packet duration in ms.
+    pub(in crate::encoder) const fn payload_ms(&self) -> usize {
+        self.payload_ms
+    }
+
+    /// The control outputs of the last packet; `to_mono` is that packet's
+    /// `toMono` control.
+    pub(in crate::encoder) fn status(&self, to_mono: bool) -> CoreStatus {
+        let indices = &self.channels[0].indices;
+        CoreStatus {
+            signal_type: i32::from(indices.signal_type),
+            offset: i32::from(
+                tables::QUANTIZATION_OFFSETS_Q10
+                    [(indices.signal_type >> 1) as usize * 2 + indices.quant_offset_type as usize],
+            ),
+            stereo_width_q14: if to_mono {
+                0
+            } else {
+                i32::from(self.stereo.smth_width_q14())
+            },
+            allow_bandwidth_switch: self.allow_bandwidth_switch,
+            internal_khz: self.fs_khz,
         }
     }
 
@@ -929,9 +1001,7 @@ impl CoreEncoder {
     /// stereo conversion, VAD and input buffers at complexity 0, coding
     /// nothing. The next [`Self::encode`] codes at the configured packet
     /// size and complexity again.
-    // Called by the hybrid SILK layer's entry from CELT.
-    #[allow(dead_code)]
-    pub(super) fn prefill(&mut self, pcm: &[i16], control: PacketControl) {
+    pub(in crate::encoder) fn prefill(&mut self, pcm: &[i16], control: PacketControl) {
         let channels_internal = control.channels_internal;
         if channels_internal > self.n_channels_internal {
             self.stereo.reset_for_stereo();
@@ -945,7 +1015,12 @@ impl CoreEncoder {
         let frame_length = self.channels[0].frame_length;
 
         let input_zero = pcm.iter().all(|&sample| sample == 0);
-        let silent = input_zero && self.prev_input_zero;
+        let silent =
+            input_zero && self.prev_input_zero && self.silence_coding != SilenceCoding::Libopus;
+        self.silent_run = if silent { self.silent_run + 1 } else { 0 };
+        let stereo_silent = silent
+            && (self.silence_coding == SilenceCoding::Native
+                || (self.silence_coding == SilenceCoding::GainOnly && self.silent_run > 1));
         self.prev_input_zero = input_zero;
         self.buffer_frame(pcm, control, true);
 
@@ -965,7 +1040,7 @@ impl CoreEncoder {
                 target_rate_bps,
                 prev_speech,
                 control.to_mono,
-                silent,
+                stereo_silent,
                 control.force_stereo,
                 self.fs_khz,
                 frame_length,
@@ -1010,7 +1085,12 @@ impl CoreEncoder {
 
     /// Encode one packet (`payload_ms` of input per API channel,
     /// interleaved) into `enc`, which must be empty on entry.
-    pub(super) fn encode(&mut self, pcm: &[i16], enc: &mut RangeEncoder, control: PacketControl) {
+    pub(in crate::encoder) fn encode(
+        &mut self,
+        pcm: &[i16],
+        enc: &mut RangeEncoder,
+        control: PacketControl,
+    ) {
         let frame_length = self.channels[0].frame_length;
         let api_frame_length = frame_length * self.api_khz / self.fs_khz;
         let n_frames = self.channels[0].n_frames_per_packet;
@@ -1034,7 +1114,12 @@ impl CoreEncoder {
             // and stereo delays, together less than a frame), so it is silent
             // only when this frame's input and the previous frame's are.
             let input_zero = input.iter().all(|&sample| sample == 0);
-            let silent = input_zero && self.prev_input_zero;
+            let silent =
+                input_zero && self.prev_input_zero && self.silence_coding != SilenceCoding::Libopus;
+            self.silent_run = if silent { self.silent_run + 1 } else { 0 };
+            let stereo_silent = silent
+                && (self.silence_coding == SilenceCoding::Native
+                    || (self.silence_coding == SilenceCoding::GainOnly && self.silent_run > 1));
             self.prev_input_zero = input_zero;
             self.buffer_frame(input, control, frame_index == 0);
             if frame_index == 0 {
@@ -1068,7 +1153,7 @@ impl CoreEncoder {
                     target_rate_bps,
                     prev_speech,
                     control.to_mono,
-                    silent,
+                    stereo_silent,
                     control.force_stereo,
                     self.fs_khz,
                     frame_length,
@@ -1146,6 +1231,19 @@ impl CoreEncoder {
         self.n_bits_exceeded += bytes * 8;
         self.n_bits_exceeded -= control.bit_rate * self.payload_ms as i32 / 1000;
         self.n_bits_exceeded = macros::limit(self.n_bits_exceeded, 0, 10000);
+        // Update the flag indicating whether bandwidth switching is allowed.
+        let speech_act_thr_for_switch_q8 = smlawb(
+            fix_const_f32(0.05, 8),
+            fix_const_f32(0.95 / 5000.0, 16 + 8),
+            self.time_since_switch_allowed_ms,
+        );
+        if self.channels[0].speech_activity_q8 < speech_act_thr_for_switch_q8 {
+            self.allow_bandwidth_switch = true;
+            self.time_since_switch_allowed_ms = 0;
+        } else {
+            self.allow_bandwidth_switch = false;
+            self.time_since_switch_allowed_ms += self.payload_ms as i32;
+        }
         self.n_prev_channels_internal = channels_internal;
     }
 }

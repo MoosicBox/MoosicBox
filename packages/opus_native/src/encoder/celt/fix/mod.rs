@@ -66,7 +66,8 @@ use macros::{
     mult16_16_q15, mult16_32_q15, qconst16, qconst32, shl32,
 };
 use mathops::celt_rcp;
-pub use mathops::{celt_sqrt, frac_div32};
+#[cfg(feature = "silk")]
+pub use mathops::{celt_exp2, celt_sqrt, frac_div32};
 use pitch::{pitch_downsample, pitch_search, remove_doubling};
 use quant_bands::{amp2log2, quant_coarse_energy, quant_energy_finalise, quant_fine_energy};
 use rate::clt_compute_allocation;

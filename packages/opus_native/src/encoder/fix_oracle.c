@@ -57,32 +57,48 @@ static short sample(unsigned int n, int ch, unsigned int seg_len) {
 
 typedef struct {
     int application, rate, channels, frame_size, frames;
-    int bitrate, vbr, cvbr, complexity, force_mode, bandwidth, max_bytes;
+    int bitrate, vbr, cvbr, complexity, force_mode, bandwidth, max_bytes, switch_every;
 } Case;
 
 #define RLD OPUS_APPLICATION_RESTRICTED_LOWDELAY
 #define AUD OPUS_APPLICATION_AUDIO
 #define CELT 1002
+#define HYB 1001
+#define SILK 1000
+#define FB OPUS_BANDWIDTH_FULLBAND
+#define SWB OPUS_BANDWIDTH_SUPERWIDEBAND
+#define WB OPUS_BANDWIDTH_WIDEBAND
 #define AUTO OPUS_AUTO
 
 static const Case cases[] = {
-    /* app rate ch frame frames bitrate vbr cvbr cx mode bandwidth max_bytes */
-    {RLD, 48000, 2, 960, 30, 64000, 0, 0, 10, AUTO, AUTO, 1500},
-    {RLD, 48000, 1, 480, 40, 32000, 1, 1, 9, AUTO, AUTO, 1500},
-    {AUD, 48000, 2, 960, 30, 128000, 0, 0, 9, CELT, AUTO, 1500},
-    {AUD, 48000, 2, 960, 40, 20000, 0, 0, 9, CELT, AUTO, 1500},
-    {AUD, 48000, 2, 1920, 20, 48000, 0, 0, 9, CELT, AUTO, 4000},
-    {AUD, 48000, 1, 2880, 12, 40000, 1, 1, 9, CELT, AUTO, 4000},
-    {AUD, 16000, 1, 320, 30, 24000, 0, 0, 9, CELT, AUTO, 1500},
-    {AUD, 24000, 2, 120, 120, 96000, 0, 0, 9, CELT, AUTO, 1500},
-    {AUD, 48000, 2, 960, 30, 96000, 0, 0, 9, AUTO, AUTO, 1500},
-    {AUD, 48000, 1, 120, 120, 64000, 1, 1, 10, CELT, AUTO, 1500},
-    {AUD, 48000, 2, 480, 40, 48000, 0, 0, 9, CELT, OPUS_BANDWIDTH_SUPERWIDEBAND, 1500},
-    {AUD, 48000, 1, 960, 10, 1000, 0, 0, 9, CELT, AUTO, 1500},
-    {AUD, 48000, 1, 5760, 6, 1000, 0, 0, 9, CELT, AUTO, 1500},
-    {AUD, 48000, 2, 5760, 8, 64000, 0, 0, 9, CELT, AUTO, 4000},
-    {AUD, 48000, 2, 960, 30, 14000, 1, 0, 5, CELT, AUTO, 1500},
-    {AUD, 8000, 2, 160, 30, 32000, 0, 0, 9, CELT, AUTO, 1500},
+    /* app rate ch frame frames bitrate vbr cvbr cx mode bandwidth max_bytes switch */
+    {RLD, 48000, 2, 960, 30, 64000, 0, 0, 10, AUTO, AUTO, 1500, 0},
+    {RLD, 48000, 1, 480, 40, 32000, 1, 1, 9, AUTO, AUTO, 1500, 0},
+    {AUD, 48000, 2, 960, 30, 128000, 0, 0, 9, CELT, AUTO, 1500, 0},
+    {AUD, 48000, 2, 960, 40, 20000, 0, 0, 9, CELT, AUTO, 1500, 0},
+    {AUD, 48000, 2, 1920, 20, 48000, 0, 0, 9, CELT, AUTO, 4000, 0},
+    {AUD, 48000, 1, 2880, 12, 40000, 1, 1, 9, CELT, AUTO, 4000, 0},
+    {AUD, 16000, 1, 320, 30, 24000, 0, 0, 9, CELT, AUTO, 1500, 0},
+    {AUD, 24000, 2, 120, 120, 96000, 0, 0, 9, CELT, AUTO, 1500, 0},
+    {AUD, 48000, 2, 960, 30, 96000, 0, 0, 9, AUTO, AUTO, 1500, 0},
+    {AUD, 48000, 1, 120, 120, 64000, 1, 1, 10, CELT, AUTO, 1500, 0},
+    {AUD, 48000, 2, 480, 40, 48000, 0, 0, 9, CELT, OPUS_BANDWIDTH_SUPERWIDEBAND, 1500, 0},
+    {AUD, 48000, 1, 960, 10, 1000, 0, 0, 9, CELT, AUTO, 1500, 0},
+    {AUD, 48000, 1, 5760, 6, 1000, 0, 0, 9, CELT, AUTO, 1500, 0},
+    {AUD, 48000, 2, 5760, 8, 64000, 0, 0, 9, CELT, AUTO, 4000, 0},
+    {AUD, 48000, 2, 960, 30, 14000, 1, 0, 5, CELT, AUTO, 1500, 0},
+    {AUD, 8000, 2, 160, 30, 32000, 0, 0, 9, CELT, AUTO, 1500, 0},
+    {AUD, 48000, 1, 960, 30, 32000, 0, 0, 9, HYB, FB, 1500, 0},
+    {AUD, 48000, 2, 960, 30, 64000, 0, 0, 10, HYB, FB, 1500, 0},
+    {AUD, 48000, 2, 480, 40, 32000, 0, 0, 9, HYB, SWB, 1500, 0},
+    {AUD, 24000, 1, 480, 40, 24000, 1, 1, 9, HYB, SWB, 1500, 0},
+    {AUD, 48000, 2, 960, 30, 48000, 1, 0, 9, HYB, FB, 1500, 0},
+    {AUD, 48000, 2, 960, 32, 64000, 0, 0, 9, HYB, FB, 1500, 4},
+    {AUD, 48000, 1, 480, 40, 32000, 0, 0, 9, HYB, SWB, 1500, 5},
+    {AUD, 48000, 2, 1920, 16, 64000, 0, 0, 9, HYB, FB, 4000, 0},
+    {AUD, 16000, 1, 320, 30, 20000, 0, 0, 9, SILK, WB, 1500, 0},
+    {AUD, 48000, 2, 960, 30, 24000, 0, 0, 9, SILK, WB, 1500, 0},
+    {AUD, 48000, 1, 960, 32, 32000, 0, 0, 9, SILK, WB, 1500, 4},
 };
 
 int main(void) {
@@ -101,6 +117,8 @@ int main(void) {
         short *pcm = malloc(sizeof(short) * c->frame_size * c->channels);
         unsigned char *buf = malloc(c->max_bytes);
         for (int f = 0; f < c->frames; f++) {
+            if (c->switch_every)
+                opus_encoder_ctl(st, OPUS_SET_FORCE_MODE((f / c->switch_every) & 1 ? CELT : c->force_mode));
             for (int i = 0; i < c->frame_size; i++)
                 for (int ch = 0; ch < c->channels; ch++)
                     pcm[i * c->channels + ch] = sample((unsigned int)(f * c->frame_size + i), ch, seg_len);
