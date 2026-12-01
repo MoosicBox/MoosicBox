@@ -43,6 +43,7 @@ mod look;
 mod nfa;
 mod parse;
 mod pikevm;
+mod pool;
 mod program;
 mod simd;
 mod unicode;

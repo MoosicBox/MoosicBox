@@ -20,6 +20,10 @@ fn main() {
         ["bench", rules] => bench::run(Path::new(rules)),
         ["bench-patterns", rules] => bench::per_pattern(Path::new(rules)),
         ["limits"] => limits(),
+        ["per-call"] => bench::per_call(None),
+        ["per-call", name, side, calls] => {
+            bench::per_call(Some((name, side.parse().unwrap(), calls.parse().unwrap())));
+        }
         _ => {
             eprintln!(
                 "usage: regex-reference tables <regex-syntax src/unicode_tables> <out dir>\n       \

@@ -81,6 +81,8 @@ pub struct Needle {
     /// The rarest position that can be scanned for and the next rarest (the rarest twice when
     /// there is no other): a candidate has both, which rules out most false ones.
     probe: Probe,
+    /// Whether both of the probe's positions take one byte.
+    single: bool,
 }
 
 impl Needle {
@@ -99,7 +101,11 @@ impl Needle {
             second_at: pair,
             second: bytes(pair),
         };
-        Some(Self { sets, probe })
+        Some(Self {
+            sets,
+            probe,
+            single: probe.single(),
+        })
     }
 
     pub const fn len(&self) -> usize {
@@ -118,7 +124,7 @@ impl Needle {
     /// Where the needle first occurs at or after `start`.
     pub fn find(&self, haystack: &[u8], start: usize) -> Option<usize> {
         let last = haystack.len().checked_sub(self.sets.len())?;
-        simd::find(&[self.probe], haystack, start, last, |at| {
+        simd::find(&[self.probe], self.single, haystack, start, last, |at| {
             self.matches_at(haystack, at)
         })
     }
@@ -139,9 +145,11 @@ impl Needle {
 /// Needles any of which marks where a match may be.
 #[derive(Clone, Debug)]
 pub struct Needles {
-    needles: Vec<Needle>,
+    each: Vec<Needle>,
     /// Every needle's probe, tested together in one pass.
     probes: Vec<Probe>,
+    /// Whether every probe's positions take one byte.
+    single: bool,
 }
 
 impl Needles {
@@ -156,26 +164,28 @@ impl Needles {
             kept.push(needle);
         }
         let probes = kept.iter().map(|n| n.probe).collect();
+        let single = kept.iter().all(|n| n.single);
         (!kept.is_empty()).then_some(Self {
-            needles: kept,
+            each: kept,
             probes,
+            single,
         })
     }
 
     /// The earliest position at or after `start` where one of the needles occurs.
     pub fn find(&self, haystack: &[u8], start: usize) -> Option<usize> {
-        if let [one] = self.needles.as_slice() {
+        if let [one] = self.each.as_slice() {
             return one.find(haystack, start);
         }
         let last = haystack.len().checked_sub(self.shortest())?;
-        simd::find(&self.probes, haystack, start, last, |at| {
-            self.needles.iter().any(|n| n.matches_at(haystack, at))
+        simd::find(&self.probes, self.single, haystack, start, last, |at| {
+            self.each.iter().any(|n| n.matches_at(haystack, at))
         })
     }
 
     /// The single needle, if there is exactly one.
     pub const fn single(&self) -> Option<&Needle> {
-        match self.needles.as_slice() {
+        match self.each.as_slice() {
             [one] => Some(one),
             _ => None,
         }
@@ -183,7 +193,7 @@ impl Needles {
 
     /// The shortest needle's length.
     fn shortest(&self) -> usize {
-        self.needles.iter().map(Needle::len).min().unwrap_or(0)
+        self.each.iter().map(Needle::len).min().unwrap_or(0)
     }
 }
 
@@ -405,7 +415,7 @@ fn required_needles(hir: &Hir) -> Option<Needles> {
         Hir::Alternation(subs) => {
             let mut all = Vec::new();
             for sub in subs {
-                all.extend(required_needles(sub)?.needles);
+                all.extend(required_needles(sub)?.each);
             }
             if all.len() > MAX_NEEDLES {
                 return None;
@@ -443,7 +453,7 @@ fn required_needles(hir: &Hir) -> Option<Needles> {
 
 /// How much searching for `needles` narrows a search: long and few is best.
 fn score(needles: &Needles) -> (usize, std::cmp::Reverse<usize>) {
-    (needles.shortest(), std::cmp::Reverse(needles.needles.len()))
+    (needles.shortest(), std::cmp::Reverse(needles.each.len()))
 }
 
 /// How common `b` is in text and code: lower is rarer.

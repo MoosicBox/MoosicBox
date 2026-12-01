@@ -1,17 +1,18 @@
 //! A compiled pattern and the searches over it, on bytes. [`crate::Regex`] and
 //! [`crate::bytes::Regex`] are views of this.
 
-use std::sync::{Arc, Mutex, PoisonError, TryLockError};
+use std::sync::Arc;
 
 use crate::backtrack;
 use crate::dfa::{self, Kind};
 use crate::error::Error;
-use crate::hir::{self, Flags, Hir, Look};
+use crate::hir::{self, Class, Flags, Hir, Look};
 use crate::literal::{self, Needle, Needles, Prefilter};
 use crate::look::is_char_boundary;
 use crate::nfa::{self, Nfa};
 use crate::parse;
 use crate::pikevm::{self, NONE};
+use crate::pool::Pool;
 
 /// The default limit on a compiled pattern's size, as in regex 1.x.
 pub const DEFAULT_SIZE_LIMIT: usize = 10 * (1 << 20);
@@ -44,10 +45,8 @@ pub struct Program {
     /// character.
     utf8: bool,
     shape: Shape,
-    /// The caches searches use; a search that finds them busy (another thread searching with
-    /// this program) takes a spare.
-    caches: Mutex<Caches>,
-    spares: Mutex<Vec<Caches>>,
+    /// The caches searches use: the first searching thread's without a lock, spares for others.
+    caches: Pool<Caches>,
 }
 
 /// What the pattern's form lets a search skip.
@@ -62,6 +61,8 @@ struct Shape {
     prefixes: Option<Prefilter>,
     /// Every match contains one of these.
     required: Option<Needles>,
+    /// The fewest bytes a match spans.
+    min_len: usize,
 }
 
 impl Shape {
@@ -84,7 +85,34 @@ impl Shape {
             exact,
             prefixes,
             required: literal::required(hir),
+            min_len: min_len(hir),
         }
+    }
+}
+
+/// The fewest bytes a match of `hir` spans (`usize::MAX` when it never matches).
+fn min_len(hir: &Hir) -> usize {
+    match hir {
+        Hir::Empty | Hir::Look(_) | Hir::Repetition { min: 0, .. } => 0,
+        Hir::Literal(bytes) => bytes.len(),
+        Hir::Class(Class::Bytes(class)) => {
+            if class.ranges().is_empty() {
+                usize::MAX
+            } else {
+                1
+            }
+        }
+        // Ranges ascend, so the first character is the shortest to encode.
+        Hir::Class(Class::Unicode(class)) => class
+            .ranges()
+            .first()
+            .map_or(usize::MAX, |&(first, _)| first.len_utf8()),
+        Hir::Capture { sub, .. } => min_len(sub),
+        Hir::Repetition { min, sub, .. } => min_len(sub).saturating_mul(*min as usize),
+        Hir::Concat(subs) => subs
+            .iter()
+            .fold(0, |total, sub| total.saturating_add(min_len(sub))),
+        Hir::Alternation(subs) => subs.iter().map(min_len).min().unwrap_or(usize::MAX),
     }
 }
 
@@ -130,7 +158,6 @@ impl Program {
         let mut names = vec![None; forward.slots / 2];
         collect_names(&hir, &mut names);
         let shape = Shape::of(&hir, names.len(), &forward);
-        let caches = Caches::new(&forward, &reverse, &shape);
         Ok(Arc::new(Self {
             pattern: pattern.to_string(),
             forward,
@@ -138,31 +165,14 @@ impl Program {
             names,
             utf8,
             shape,
-            caches: Mutex::new(caches),
-            spares: Mutex::new(Vec::new()),
+            caches: Pool::new(),
         }))
     }
 
     /// Runs `f` with a set of caches no other search is using.
     fn with_caches<T>(&self, f: impl FnOnce(&mut Caches) -> T) -> T {
-        match self.caches.try_lock() {
-            Ok(mut caches) => return f(&mut caches),
-            Err(TryLockError::Poisoned(poisoned)) => return f(&mut poisoned.into_inner()),
-            Err(TryLockError::WouldBlock) => {}
-        }
-        let spare = self
-            .spares
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop();
-        let mut caches =
-            spare.unwrap_or_else(|| Caches::new(&self.forward, &self.reverse, &self.shape));
-        let out = f(&mut caches);
-        self.spares
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(caches);
-        out
+        self.caches
+            .with(|| Caches::new(&self.forward, &self.reverse, &self.shape), f)
     }
 
     /// Whether an empty match could land inside a character and must be skipped.
@@ -173,6 +183,9 @@ impl Program {
     /// Whether the pattern's form rules out any match at or after `start`. (A search anchored at
     /// either end is short already; scanning for a required literal would only add to it.)
     fn ruled_out(&self, haystack: &[u8], start: usize) -> bool {
+        if haystack.len().saturating_sub(start) < self.shape.min_len {
+            return true;
+        }
         if self.shape.anchored_start {
             return start > 0;
         }

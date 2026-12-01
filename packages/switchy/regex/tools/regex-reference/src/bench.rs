@@ -400,3 +400,106 @@ pub fn run(rules_dir: &Path) {
         }),
     );
 }
+
+/// Nanoseconds per call of one small search, ours and regex's, alternating (for finding fixed
+/// per-call costs). With `only` (a case name, a side 0 regex or 1 ours, and a call count), runs
+/// just that, for counting instructions from outside.
+pub fn per_call(only: Option<(&str, usize, u32)>) {
+    let line = "2026-12-01T07:12:33.001221Z  INFO server::accept: session=3 pane=7 bytes=4242 \
+                elapsed_ms=133 message=\"frame forwarded\"";
+    let row = "user@host:~/src/project$ cargo test -p crate_12 -- --nocapture   ok 12";
+    let mut screen = format!("{row}\n").repeat(25);
+    screen.push_str("hello_world_test   \n$ ");
+    let kv = "key12=12\n";
+    let cases: [(&str, &str, bool, &str, u8); 12] = [
+        ("anchored x", r"^[0-9-]+T[0-9:.]+Z +WARN ", false, "x", 0),
+        (
+            "anchored 12",
+            r"^[0-9-]+T[0-9:.]+Z +WARN ",
+            false,
+            "2026-12-01Tx",
+            0,
+        ),
+        ("alternation x", "timeout|refused|denied", false, "x", 0),
+        ("captures kv find", r"(?m)^(\w+)=(\d+)$", true, kv, 1),
+        ("literal line", "refused", false, line, 0),
+        ("literal row find_iter", "cargo", true, row, 1),
+        ("alternation line", "timeout|refused|denied", false, line, 0),
+        (
+            "anchored line",
+            r"^[0-9-]+T[0-9:.]+Z +WARN ",
+            false,
+            line,
+            0,
+        ),
+        (
+            "class+repeat line",
+            r"pane=1[0-2] bytes=\d{4,}",
+            false,
+            line,
+            0,
+        ),
+        ("aws row find_iter", "AKIA[0-9A-Z]{16}", true, row, 1),
+        (
+            "wait-for screen",
+            r"(?m)^hello_world_test *$",
+            true,
+            &screen,
+            0,
+        ),
+        ("captures kv", r"(?m)^(\w+)=(\d+)$", true, kv, 2),
+    ];
+    for (name, pattern, unicode, hay, kind) in cases {
+        let t = regex::RegexBuilder::new(pattern)
+            .unicode(unicode)
+            .build()
+            .unwrap();
+        let o = switchy_regex::RegexBuilder::new(pattern)
+            .unicode(unicode)
+            .build()
+            .unwrap();
+        if let Some((only, side, calls)) = only {
+            if only != name {
+                continue;
+            }
+            for _ in 0..calls {
+                let hay = black_box(hay);
+                black_box(match (side, kind) {
+                    (0, 0) => usize::from(t.is_match(hay)),
+                    (0, 1) => t.find_iter(hay).count(),
+                    (0, _) => t.captures(hay).map_or(0, |c| c.len()),
+                    (_, 0) => usize::from(o.is_match(hay)),
+                    (_, 1) => o.find_iter(hay).count(),
+                    (_, _) => o.captures(hay).map_or(0, |c| c.len()),
+                });
+            }
+            return;
+        }
+        let calls = 2_000_000_u32;
+        let mut best = [Duration::MAX; 2];
+        for round in 0..6 {
+            for side in [round % 2, 1 - round % 2] {
+                let start = Instant::now();
+                for _ in 0..calls {
+                    let hay = black_box(hay);
+                    black_box(match (side, kind) {
+                        (0, 0) => usize::from(t.is_match(hay)),
+                        (0, 1) => t.find_iter(hay).count(),
+                        (0, _) => t.captures(hay).map_or(0, |c| c.len()),
+                        (_, 0) => usize::from(o.is_match(hay)),
+                        (_, 1) => o.find_iter(hay).count(),
+                        (_, _) => o.captures(hay).map_or(0, |c| c.len()),
+                    });
+                }
+                best[side] = best[side].min(start.elapsed());
+            }
+        }
+        let ns = |d: Duration| d.as_secs_f64() * 1e9 / f64::from(calls);
+        println!(
+            "{name:<24} regex {:>7.1}ns ours {:>7.1}ns ratio {:.2}",
+            ns(best[0]),
+            ns(best[1]),
+            ns(best[1]) / ns(best[0])
+        );
+    }
+}

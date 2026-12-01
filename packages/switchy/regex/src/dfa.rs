@@ -230,12 +230,19 @@ fn needs_characters(look: Look, before: Option<u8>, after: Option<u8>) -> bool {
         && (before.is_some_and(|b| b >= 0x80) || after.is_some_and(|b| b >= 0x80))
 }
 
+#[inline]
 fn start_state(nfa: &Nfa, cache: &mut Cache, before: Option<u8>, anchored: bool) -> u32 {
     let side = side_for(nfa, before);
     let slot = side as usize + if anchored { Side::COUNT } else { 0 };
-    if cache.starts[slot] != UNKNOWN {
-        return cache.starts[slot];
+    match cache.starts[slot] {
+        UNKNOWN => build_start(nfa, cache, side, slot, anchored),
+        id => id,
     }
+}
+
+#[cold]
+#[inline(never)]
+fn build_start(nfa: &Nfa, cache: &mut Cache, side: Side, slot: usize, anchored: bool) -> u32 {
     let key = Key {
         side,
         seeding: !anchored,
@@ -395,17 +402,23 @@ struct Stopped {
     id: u32,
 }
 
-/// Follows untagged transitions over `bytes` from `id`, four lookups per round; stops at the
-/// end, or before the byte whose transition is tagged (returned with it).
-fn fast_forward(
+/// Follows transitions over `bytes` from `id`, four lookups per round; stops at the end, or
+/// before the byte whose transition has a tag in `stop_on` (returned with it). `UNTAGGED`: the
+/// fast path stops on every tag, so the ids it carries on with have none to strip.
+fn fast_forward<const UNTAGGED: bool>(
     table: &[u32],
     classes: &[u8; 256],
-    mut id: u32,
+    id: u32,
     bytes: &[u8],
     stop_on: u32,
 ) -> (Stopped, Option<u32>) {
-    let step =
-        |id: u32, byte: u8| table[(id & !TAGS) as usize + usize::from(classes[usize::from(byte)])];
+    debug_assert!(!UNTAGGED || stop_on == TAGS);
+    let step = |id: u32, byte: u8| {
+        let row = if UNTAGGED { id } else { id & !TAGS };
+        table[row as usize + usize::from(classes[usize::from(byte)])]
+    };
+    // Only the first id can carry a tag on the untagged path.
+    let mut id = id & !TAGS;
     let (quads, rest) = bytes.as_chunks::<4>();
     for (i, quad) in quads.iter().enumerate() {
         for (j, &byte) in quad.iter().enumerate() {
@@ -495,13 +508,16 @@ pub fn find_end(
             }
         }
         // The fast path: one lookup per byte until a state with a tag.
-        let (stopped, next) = fast_forward(
+        let (table, classes, bytes) = (
             &cache.transitions,
             &nfa.byte_classes.map,
-            id,
             &haystack[at..end],
-            stop,
         );
+        let (stopped, next) = if stop == TAGS {
+            fast_forward::<true>(table, classes, id, bytes, stop)
+        } else {
+            fast_forward::<false>(table, classes, id, bytes, stop)
+        };
         at += stopped.consumed;
         id = stopped.id;
         let Some(next) = next else {

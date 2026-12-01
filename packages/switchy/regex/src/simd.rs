@@ -24,7 +24,7 @@ impl Probe {
     }
 
     /// Whether both positions take one byte each.
-    fn single(&self) -> bool {
+    pub fn single(&self) -> bool {
         self.first.iter().all(|&b| b == self.first[0])
             && self.second.iter().all(|&b| b == self.second[0])
     }
@@ -43,17 +43,19 @@ const LANES: usize = 16;
 const WIDE: usize = 4 * LANES;
 
 /// Offers `accept` every candidate start in `start..=last`, in order, at which some probe's
-/// bytes show; the first it accepts. At most four probes.
+/// bytes show; the first it accepts. At most four probes. `single`: every probe's positions take
+/// one byte each ([`Probe::single`], worked out once by the caller).
 pub fn find(
     probes: &[Probe],
+    single: bool,
     haystack: &[u8],
     start: usize,
     last: usize,
     accept: impl FnMut(usize) -> bool,
 ) -> Option<usize> {
+    debug_assert_eq!(single, probes.iter().all(Probe::single));
     // One instantiation per probe count and per kind of probe (single bytes compare once per
     // lane, sets of up to three thrice): the probes' vectors stay in registers.
-    let single = probes.iter().all(Probe::single);
     match (probes, single) {
         (&[a], true) => scan::<1, true>([a], haystack, start, last, accept),
         (&[a], false) => scan::<1, false>([a], haystack, start, last, accept),
@@ -78,6 +80,15 @@ fn scan_slow(
     (start..=last).find(|&q| probes.iter().any(|probe| probe.hits(haystack, q)) && accept(q))
 }
 
+/// The `W` bytes at `at`, which the caller checked are in `haystack`.
+#[inline]
+fn window<const W: usize>(haystack: &[u8], at: usize) -> &[u8; W] {
+    haystack
+        .get(at..)
+        .and_then(<[u8]>::first_chunk)
+        .unwrap_or_else(|| unreachable!("a checked window is inside the haystack"))
+}
+
 fn scan<const N: usize, const SINGLE: bool>(
     probes: [Probe; N],
     haystack: &[u8],
@@ -86,9 +97,10 @@ fn scan<const N: usize, const SINGLE: bool>(
     mut accept: impl FnMut(usize) -> bool,
 ) -> Option<usize> {
     let reach = probes.iter().map(Probe::reach).max().unwrap_or(0);
+    // A block of candidates `p..p + width` fits when `p + width <= limit`: every candidate is
+    // one, and every probe's bytes are in the haystack.
+    let limit = (last + 1).min(haystack.len().saturating_sub(reach));
     let prepared = probes.map(|probe| imp::Prepared::new(&probe));
-    let fits =
-        |p: usize, width: usize| p + width <= last + 1 && p + reach + width <= haystack.len();
     let block = |p: usize| {
         let mut found = imp::zero();
         for probe in &prepared {
@@ -108,8 +120,14 @@ fn scan<const N: usize, const SINGLE: bool>(
         None
     };
     let mut p = start;
-    while fits(p, WIDE) {
-        let blocks = [0, 1, 2, 3].map(|i| block(p + i * LANES));
+    while p + WIDE <= limit {
+        let mut blocks = [imp::zero(); 4];
+        for probe in &prepared {
+            let hits = probe.hits_wide::<SINGLE>(haystack, p);
+            for (block, hit) in blocks.iter_mut().zip(hits) {
+                *block = imp::or(*block, hit);
+            }
+        }
         let any = imp::or(imp::or(blocks[0], blocks[1]), imp::or(blocks[2], blocks[3]));
         if imp::any(any) {
             for (i, found) in blocks.into_iter().enumerate() {
@@ -120,22 +138,21 @@ fn scan<const N: usize, const SINGLE: bool>(
         }
         p += WIDE;
     }
-    while fits(p, LANES) {
+    while p + LANES <= limit {
         if let Some(at) = offer(p, block(p), p) {
             return Some(at);
         }
         p += LANES;
     }
-    if p > last {
-        return None;
+    // The rest of the blocks: one ending at the limit, its lanes before `p` already seen.
+    if p < limit && limit >= LANES {
+        let base = limit - LANES;
+        if let Some(at) = offer(base, block(base), p) {
+            return Some(at);
+        }
+        p = limit;
     }
-    // The rest: one block ending at the last candidate, its lanes before `p` already seen.
-    if let Some(base) = (last + 1).checked_sub(LANES)
-        && base <= p
-        && fits(base, LANES)
-    {
-        return offer(base, block(base), p);
-    }
+    // Candidates whose probes reach past the end of a block (or a haystack under a block).
     (p..=last).find(|&q| probes.iter().any(|probe| probe.hits(haystack, q)) && accept(q))
 }
 
@@ -225,7 +242,7 @@ mod imp {
         vorrq_u8, vreinterpret_u64_u8, vreinterpretq_u16_u8, vshrn_n_u16, vsubq_u8,
     };
 
-    use super::{LANES, Probe};
+    use super::{LANES, Probe, WIDE, window};
 
     pub type Vector = uint8x16_t;
 
@@ -264,6 +281,19 @@ mod imp {
             // SAFETY: a register-only NEON intrinsic on a NEON target.
             unsafe { vandq_u8(first, second) }
         }
+
+        /// Lanes `p..p + 64` where the probe hits, sixteen per vector.
+        #[inline]
+        pub fn hits_wide<const SINGLE: bool>(&self, haystack: &[u8], p: usize) -> [Vector; 4] {
+            let first = window::<WIDE>(haystack, p + self.first_at);
+            let second = window::<WIDE>(haystack, p + self.second_at);
+            [0, 1, 2, 3].map(|i| {
+                let a = any_of::<SINGLE>(load_at(first, i), self.first);
+                let b = any_of::<SINGLE>(load_at(second, i), self.second);
+                // SAFETY: a register-only NEON intrinsic on a NEON target.
+                unsafe { vandq_u8(a, b) }
+            })
+        }
     }
 
     /// Byte ranges as each range's start and width broadcast to every lane.
@@ -299,11 +329,15 @@ mod imp {
 
     #[inline]
     fn load(haystack: &[u8], at: usize) -> Vector {
-        let bytes: &[u8; LANES] = haystack[at..at + LANES]
-            .try_into()
-            .unwrap_or_else(|_| unreachable!("a sixteen-byte range is sixteen bytes"));
+        let bytes = window::<LANES>(haystack, at);
         // SAFETY: `bytes` is sixteen readable bytes; the load has no alignment requirement.
         unsafe { vld1q_u8(bytes.as_ptr()) }
+    }
+
+    /// The `i`th sixteen bytes of a wide window.
+    #[inline]
+    fn load_at(bytes: &[u8; WIDE], i: usize) -> Vector {
+        load(bytes, i * LANES)
     }
 
     #[inline]
@@ -357,7 +391,7 @@ mod imp {
         _mm_set1_epi8, _mm_setzero_si128, _mm_sub_epi8, _mm_subs_epu8,
     };
 
-    use super::{LANES, Probe};
+    use super::{LANES, Probe, WIDE, window};
 
     pub type Vector = __m128i;
 
@@ -396,6 +430,19 @@ mod imp {
             let second = any_of::<SINGLE>(load(haystack, p + self.second_at), self.second);
             // SAFETY: a register-only SSE2 intrinsic on an SSE2 target.
             unsafe { _mm_and_si128(first, second) }
+        }
+
+        /// Lanes `p..p + 64` where the probe hits, sixteen per vector.
+        #[inline]
+        pub fn hits_wide<const SINGLE: bool>(&self, haystack: &[u8], p: usize) -> [Vector; 4] {
+            let first = window::<WIDE>(haystack, p + self.first_at);
+            let second = window::<WIDE>(haystack, p + self.second_at);
+            [0, 1, 2, 3].map(|i| {
+                let a = any_of::<SINGLE>(load(first, i * LANES), self.first);
+                let b = any_of::<SINGLE>(load(second, i * LANES), self.second);
+                // SAFETY: a register-only SSE2 intrinsic on an SSE2 target.
+                unsafe { _mm_and_si128(a, b) }
+            })
         }
     }
 
@@ -441,9 +488,7 @@ mod imp {
 
     #[inline]
     fn load(haystack: &[u8], at: usize) -> Vector {
-        let bytes: &[u8; LANES] = haystack[at..at + LANES]
-            .try_into()
-            .unwrap_or_else(|_| unreachable!("a sixteen-byte range is sixteen bytes"));
+        let bytes = window::<LANES>(haystack, at);
         // SAFETY: `bytes` is sixteen readable bytes; `loadu` has no alignment requirement.
         unsafe { _mm_loadu_si128(bytes.as_ptr().cast()) }
     }
@@ -538,6 +583,11 @@ mod imp {
                 })
                 .fold(0, |mask, lane| mask | (1 << lane))
         }
+
+        /// Lanes `p..p + 64` where the probe hits, sixteen per vector.
+        pub fn hits_wide<const SINGLE: bool>(&self, haystack: &[u8], p: usize) -> [Vector; 4] {
+            [0, 1, 2, 3].map(|i| self.hits::<SINGLE>(haystack, p + i * LANES))
+        }
     }
 
     pub const fn zero() -> Vector {
@@ -585,7 +635,8 @@ mod tests {
 
     fn all(probes: &[Probe], haystack: &[u8], start: usize, last: usize) -> Vec<usize> {
         let mut seen = Vec::new();
-        find(probes, haystack, start, last, |p| {
+        let single = probes.iter().all(Probe::single);
+        find(probes, single, haystack, start, last, |p| {
             seen.push(p);
             false
         });
@@ -658,8 +709,8 @@ mod tests {
             second: [b'a'; 3],
         }];
         let last = haystack.len() - 1;
-        assert_eq!(find(&probe, haystack, 3, last, |p| p > 30), Some(31));
-        assert_eq!(find(&probe, haystack, 0, last, |_| false), None);
+        assert_eq!(find(&probe, true, haystack, 3, last, |p| p > 30), Some(31));
+        assert_eq!(find(&probe, true, haystack, 0, last, |_| false), None);
     }
 
     #[test]
