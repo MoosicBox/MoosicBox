@@ -26,6 +26,7 @@ impl From<proc_macro::TokenTree> for TokenTree {
                     proc_macro::Delimiter::None => Delimiter::None,
                 },
                 span: group.span().into(),
+                close: group.span_close().into(),
                 stream: group.stream().into(),
             }),
             proc_macro::TokenTree::Ident(ident) => Self::Ident(Ident {

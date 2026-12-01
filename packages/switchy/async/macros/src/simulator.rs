@@ -5,7 +5,8 @@
 //! with their tokio counterparts while integrating with the simulator runtime.
 
 use switchy_macro_toolkit::{
-    Cursor, Delimiter, Ident, Result, Span, TokenStream, TokenTree, render, separated, tokens,
+    Cursor, Delimiter, Error, Ident, Result, Span, TokenStream, TokenTree, render, separated,
+    tokens,
 };
 
 use crate::Parse;
@@ -500,6 +501,17 @@ impl SelectBranch {
                 None
             };
 
+        if !cursor.peek_op("=>") {
+            // A block after a call (`fut() {}`) is where the `=>` belongs.
+            let expression = guard.as_ref().unwrap_or(&future);
+            if let [.., TokenTree::Group(call), TokenTree::Group(block)] = expression.trees()
+                && block.delimiter == Delimiter::Brace
+                && call.delimiter == Delimiter::Parenthesis
+                && cursor.is_empty()
+            {
+                return Err(Error::new(block.span, "expected `=>`"));
+            }
+        }
         cursor.expect_op("=>")?;
 
         Ok(Self {

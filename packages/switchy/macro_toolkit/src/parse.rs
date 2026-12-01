@@ -46,7 +46,7 @@ impl<'a> Cursor<'a> {
         Self {
             trees: group.stream.trees(),
             pos: 0,
-            scope: group.span,
+            scope: group.close,
         }
     }
 
@@ -313,7 +313,7 @@ impl<'a> Cursor<'a> {
         let start = *self;
         let mut depth = 0_usize;
         while let Some(tree) = self.peek() {
-            if depth == 0 && stop(self) {
+            if depth == 0 && (stop(self) || self.second_operand(start.pos)) {
                 break;
             }
             match tree {
@@ -341,6 +341,40 @@ impl<'a> Cursor<'a> {
             self.pos += 1;
         }
         self.since(&start)
+    }
+
+    /// Whether the next tree starts a second operand right after one ended (`a b`, `f() x`),
+    /// which no expression or pattern allows: the expression before it is complete.
+    fn second_operand(&self, start: usize) -> bool {
+        let operand_word = |ident: &Ident| {
+            !is_keyword(&ident.name)
+                || matches!(
+                    ident.name.as_str(),
+                    "self" | "Self" | "super" | "crate" | "true" | "false"
+                )
+        };
+        let starts = match self.peek() {
+            Some(TokenTree::Ident(ident)) => operand_word(ident),
+            Some(TokenTree::Literal(_)) => true,
+            _ => false,
+        };
+        if !starts || self.pos <= start {
+            return false;
+        }
+        let previous = self.pos - 1;
+        let after = |ch: char| previous > start && self.trees[previous - 1].is_punct(ch);
+        match &self.trees[previous] {
+            // Not a lifetime or label (`'a x`).
+            TokenTree::Ident(ident) => operand_word(ident) && !after('\''),
+            TokenTree::Literal(_) => true,
+            TokenTree::Group(group) => match group.delimiter {
+                Delimiter::Parenthesis => true,
+                // Not an attribute (`#[attr] x`).
+                Delimiter::Bracket => !after('#'),
+                Delimiter::Brace | Delimiter::None => false,
+            },
+            TokenTree::Punct(_) => false,
+        }
     }
 
     /// Advance past `count` trees.
@@ -507,6 +541,23 @@ mod tests {
         assert_eq!(cursor.expect_lit_str().unwrap().0, "text");
         assert_eq!(cursor.expect_ident().unwrap().name, "name");
         assert!(cursor.is_empty());
+    }
+
+    #[test]
+    fn ends_an_expression_before_a_second_operand() {
+        for (text, expression) in [
+            ("a b", "a"),
+            ("f() x, y", "f ()"),
+            ("x as T, y", "x as T"),
+            ("&'a T, y", "& 'a T"),
+            ("#[attr] x, y", "# [attr] x"),
+            ("async move { x }, y", "async move { x }"),
+        ] {
+            let tokens = crate::lex(text).unwrap();
+            let mut cursor = Cursor::new(tokens.trees());
+            let taken = cursor.take_expr(|cursor| cursor.peek_op(","));
+            assert_eq!(TokenStream::from(taken).to_string(), expression, "{text}");
+        }
     }
 
     #[test]

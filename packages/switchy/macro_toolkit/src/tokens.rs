@@ -88,6 +88,8 @@ pub struct Group {
     pub delimiter: Delimiter,
     pub stream: TokenStream,
     pub span: Span,
+    /// The closing delimiter's span, where an error about missing contents points.
+    pub close: Span,
 }
 
 /// An identifier or keyword; raw identifiers keep their `r#` prefix in `name`.
@@ -133,6 +135,7 @@ impl Group {
             delimiter,
             stream,
             span: Span::call_site(),
+            close: Span::call_site(),
         }
     }
 }
