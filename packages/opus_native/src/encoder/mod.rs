@@ -27,6 +27,7 @@ std::thread_local! {
     static RD_VERIFY_CANDIDATES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 mod analysis;
+mod celt;
 #[cfg(feature = "hybrid")]
 mod hybrid;
 mod packet;

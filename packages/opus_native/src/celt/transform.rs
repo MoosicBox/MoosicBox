@@ -6,7 +6,7 @@
 )]
 // Fixed-width conversions follow the reference macros; transform sizes are mode bounded.
 #[path = "transform_tables.rs"]
-mod tables;
+pub mod tables;
 use tables::{FFT_TWIDDLES, MDCT_TWIDDLES960, WINDOW120};
 pub(super) const fn window(index: usize) -> i16 {
     WINDOW120[index]
@@ -52,7 +52,7 @@ fn downshift(x: &mut [Complex], remaining: &mut u32, step: u32) {
 }
 
 #[allow(clippy::too_many_lines)]
-fn fft(x: &mut [Complex], shift: usize, mut down: u32) {
+pub fn fft(x: &mut [Complex], shift: usize, mut down: u32) {
     let factors: &[(usize, usize)] = match shift {
         0 => &[(5, 96), (3, 32), (4, 8), (2, 4), (4, 1)],
         1 => &[(5, 48), (3, 16), (4, 4), (4, 1)],

@@ -331,6 +331,25 @@ impl RangeEncoder {
         (self.nbits_total << 3) - u64::from((log << 3) + fraction)
     }
 
+    /// Reference `ec_enc_shrink`: reduce the packet budget to `size` bytes,
+    /// moving the raw bits already written at the end.
+    ///
+    /// # Panics
+    /// * If `size` cannot hold the bytes written so far from both ends.
+    pub fn shrink(&mut self, size: usize) {
+        assert!(self.offs + self.end_offs <= size, "shrink below coded data");
+        let storage = self.buffer.len();
+        self.buffer
+            .copy_within(storage - self.end_offs..storage, size - self.end_offs);
+        self.buffer.truncate(size);
+    }
+
+    /// Account `bits` extra coded bits without writing them, as CELT does
+    /// (`enc->nbits_total += ...`) when it pads a silent frame with zeros.
+    pub const fn skip_bits(&mut self, bits: u64) {
+        self.nbits_total += bits;
+    }
+
     /// Configured packet budget in bytes.
     #[must_use]
     pub const fn storage(&self) -> usize {

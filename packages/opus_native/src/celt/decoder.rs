@@ -4997,7 +4997,7 @@ mod allocation;
 mod mono;
 
 #[path = "transform.rs"]
-mod transform;
+pub(super) mod transform;
 
 #[path = "plc.rs"]
 mod plc;
