@@ -5,8 +5,7 @@
 //! SILK outputs audio at 8 kHz (NB), 12 kHz (MB), or 16 kHz (WB).
 //! [`crate::Decoder`] converts it to the output rate with the fixed-point port
 //! of libopus's SILK resampler ([`super::resampler::SilkResampler`]), as libopus
-//! does. [`SilkDecoder::resample`] (feature `resampling`) is a separate,
-//! optional floating-point helper that the decoder does not use.
+//! does.
 //!
 //! ## Reset Behavior
 //!
@@ -20,13 +19,6 @@ use crate::util::ilog;
 use crate::{Bandwidth, Channels, SampleRate};
 
 use super::frame::{FrameType, QuantizationOffsetType};
-
-#[cfg(feature = "resampling")]
-use moosicbox_resampler::Resampler;
-#[cfg(feature = "resampling")]
-use symphonia::core::audio::Position;
-#[cfg(feature = "resampling")]
-use symphonia::core::audio::{AudioBuffer, AudioMut, AudioSpec};
 
 // ============================================================================
 // PDF to ICDF Conversion Notice
@@ -3644,88 +3636,6 @@ impl SilkDecoder {
         }
     }
 
-    /// Resample SILK output to target sample rate
-    ///
-    /// RFC 6716 lines 5726-5734: Resampling is NON-NORMATIVE.
-    /// Any resampling method is allowed. This uses `moosicbox_resampler`.
-    ///
-    /// # Errors
-    ///
-    /// * Returns error if `num_channels` is not 1 or 2
-    /// * Returns error if resampling fails
-    #[cfg(feature = "resampling")]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    pub fn resample(
-        &self,
-        samples: &[f32],
-        input_rate: u32,
-        output_rate: u32,
-        num_channels: usize,
-    ) -> Result<Vec<f32>> {
-        if !matches!(num_channels, 1 | 2) || !samples.len().is_multiple_of(num_channels) {
-            return Err(Error::SilkDecoder(
-                "Invalid interleaved resampler channels/length".into(),
-            ));
-        }
-        if input_rate == output_rate {
-            return Ok(samples.to_vec());
-        }
-
-        let samples_per_channel = samples.len() / num_channels;
-
-        let channels = match num_channels {
-            1 => Position::FRONT_LEFT,
-            2 => Position::FRONT_LEFT | Position::FRONT_RIGHT,
-            _ => {
-                return Err(Error::SilkDecoder(format!(
-                    "unsupported channel count: {num_channels}"
-                )));
-            }
-        };
-
-        let spec = AudioSpec::new(input_rate, channels.into());
-
-        let mut audio_buffer = AudioBuffer::new(spec.clone(), samples_per_channel);
-        audio_buffer.render_uninit(Some(samples_per_channel));
-
-        for ch in 0..num_channels {
-            let channel_buf = audio_buffer
-                .plane_mut(ch)
-                .ok_or_else(|| Error::SilkDecoder("Missing resampler channel plane".into()))?;
-            for (i, sample) in samples.iter().skip(ch).step_by(num_channels).enumerate() {
-                channel_buf[i] = *sample;
-            }
-        }
-
-        let mut resampler = Resampler::new(spec, output_rate as usize, samples_per_channel as u64);
-
-        let output = resampler
-            .resample(&audio_buffer)
-            .ok_or_else(|| Error::SilkDecoder("resampling failed".to_string()))?;
-
-        Ok(output.to_vec())
-    }
-
-    /// Resample without resampling feature - returns error
-    ///
-    /// RFC 6716 line 5732: Resampling is optional and non-normative
-    ///
-    /// # Errors
-    ///
-    /// * Always returns error indicating resampling feature is not enabled
-    #[cfg(not(feature = "resampling"))]
-    pub fn resample(
-        &self,
-        _samples: &[f32],
-        _input_rate: u32,
-        _output_rate: u32,
-        _num_channels: usize,
-    ) -> Result<Vec<f32>> {
-        Err(Error::SilkDecoder(
-            "Resampling not available - enable 'resampling' feature in Cargo.toml".to_string(),
-        ))
-    }
-
     /// Convert log-scale value to linear scale using RFC 6716 algorithm
     ///
     /// Implements `silk_log2lin()` per RFC 6716 lines 2558-2563.
@@ -5847,42 +5757,6 @@ mod tests {
         if let Some(state) = &decoder.stereo_state {
             assert_eq!(state.pred_prev_q13[0], 1000);
             assert_eq!(state.pred_prev_q13[1], 500);
-        }
-    }
-
-    #[cfg(feature = "resampling")]
-    #[test]
-    fn test_resampling_same_rate() {
-        let decoder = SilkDecoder::new(SampleRate::Hz16000, Channels::Mono, 20).unwrap();
-
-        let samples = vec![0.5_f32; 320];
-        let resampled = decoder.resample(&samples, 16000, 16000, 1).unwrap();
-
-        assert_eq!(resampled.len(), samples.len());
-        assert_eq!(resampled, samples);
-    }
-
-    #[cfg(feature = "resampling")]
-    #[test]
-    fn test_resampling_16khz_to_48khz() {
-        let decoder = SilkDecoder::new(SampleRate::Hz16000, Channels::Mono, 20).unwrap();
-
-        let samples = vec![0.5_f32; 320];
-        let resampled = decoder.resample(&samples, 16000, 48000, 1).unwrap();
-
-        assert!(resampled.len() > 900 && resampled.len() < 1000);
-    }
-
-    #[cfg(not(feature = "resampling"))]
-    #[test]
-    fn test_resampling_without_feature_errors() {
-        let decoder = SilkDecoder::new(SampleRate::Hz16000, Channels::Mono, 20).unwrap();
-        let result = decoder.resample(&[0.0; 160], 16000, 48000, 1);
-        assert!(result.is_err());
-
-        if let Err(e) = result {
-            let msg = format!("{e:?}");
-            assert!(msg.contains("Resampling not available"));
         }
     }
 

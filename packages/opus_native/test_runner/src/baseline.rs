@@ -75,8 +75,8 @@ fn header(value: &Value) -> Result<()> {
         .as_object()
         .ok_or("baseline features missing")?;
     require(
-        features.len() == 4
-            && ["silk", "celt", "hybrid", "resampling"]
+        features.len() == 3
+            && ["silk", "celt", "hybrid"]
                 .iter()
                 .all(|key| features.get(*key).is_some_and(Value::is_boolean)),
         "invalid features",

@@ -10,8 +10,6 @@
 //! * `silk` - SILK codec for voice (Narrowband/Mediumband/Wideband)
 //! * `celt` - CELT codec for full-spectrum audio (all bandwidths)
 //! * `hybrid` - Hybrid mode (SILK low frequencies + CELT high frequencies)
-//! * `resampling` - Compatibility feature; raw SILK output uses the integer
-//!   normative converter regardless of this flag.
 //!
 //! # Examples
 //!

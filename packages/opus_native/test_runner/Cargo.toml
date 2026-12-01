@@ -25,7 +25,6 @@ fail-on-warnings = [
     "moosicbox_opus_native_test_vectors/fail-on-warnings",
 ]
 
-celt       = ["moosicbox_opus_native/celt"]
-hybrid     = ["celt", "moosicbox_opus_native/hybrid", "silk"]
-resampling = ["moosicbox_opus_native/resampling"]
-silk       = ["moosicbox_opus_native/silk"]
+celt   = ["moosicbox_opus_native/celt"]
+hybrid = ["celt", "moosicbox_opus_native/hybrid", "silk"]
+silk   = ["moosicbox_opus_native/silk"]

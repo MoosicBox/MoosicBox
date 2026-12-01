@@ -10,13 +10,7 @@ moosicbox_opus_native = "0.5.0"
 ```
 
 The decoder converts SILK output to the output rate itself, with libopus's
-fixed-point resampler. Enable `resampling` only if you want the separate
-floating-point `SilkDecoder::resample` helper, which the decoder does not use:
-
-```toml
-[dependencies]
-moosicbox_opus_native = { version = "0.5.0", features = ["resampling"] }
-```
+fixed-point resampler.
 
 ## Usage
 
@@ -43,7 +37,6 @@ Critical public API notes:
 - `silk` (default): SILK decoder for speech/narrowband content
 - `celt` (default): CELT decoder for music/wideband content
 - `hybrid` (default): Combined SILK+CELT decoder mode
-- `resampling`: the optional floating-point `SilkDecoder::resample` helper (enables `silk`; requires moosicbox_resampler and symphonia); not used by the decoder
 
 ## Reference Implementation
 

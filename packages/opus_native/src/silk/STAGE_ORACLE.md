@@ -74,9 +74,9 @@ identities. Reproduce without changing expectations:
 python3 packages/opus_native/src/silk/resampler_oracle.py \
   --build target/debug/build/moosicbox_opus_native_libopus-f3d2ff998a04d366/out/build
 CARGO_BUILD_JOBS=2 cargo test --offline -p moosicbox_opus_native --lib \
-  --no-default-features --features silk,resampling silk::
+  --no-default-features --features silk silk::
 CARGO_BUILD_JOBS=2 cargo clippy --offline -p moosicbox_opus_native --lib \
-  --no-default-features --features silk,resampling -- -D warnings
+  --no-default-features --features silk -- -D warnings
 ```
 
 A5 results: 202 tests passed, including all 15×3 C trace comparisons, whole-block
@@ -180,7 +180,7 @@ module). Build explicit binaries against that archive and the freshly built
 native library, then run without `--create` to preserve stored packets:
 
 ```sh
-CARGO_BUILD_JOBS=2 cargo build --locked --offline -p moosicbox_opus_native --no-default-features --features silk,resampling
+CARGO_BUILD_JOBS=2 cargo build --locked --offline -p moosicbox_opus_native --no-default-features --features silk
 rustc --edition=2024 packages/opus_native/src/silk/matrix_native.rs --extern moosicbox_opus_native=target/debug/libmoosicbox_opus_native.rlib -L dependency=target/debug/deps -o /tmp/a10-native
 python3 packages/opus_native/src/silk/matrix.py --native /tmp/a10-native --generate /tmp/a10-generate --reference /tmp/a10-cdecode --archive target/debug/build/moosicbox_opus_native_libopus-4d7c577870a89d38/out/build/libopus.a --streams packages/opus_native/src/silk/reference/a10
 ```
@@ -245,7 +245,7 @@ A10 encoded streams and reference hashes**:
   checked in the persistent regression, then replayed on fresh decoders: 400
   exact packet decodes per test invocation. Expected blobs come only from C.
 * **211 focused SILK tests pass**, including the new localization assertion.
-* Strict library Clippy (`--locked --offline`, `silk,resampling`, `-D warnings`)
+* Strict library Clippy (`--locked --offline`, `silk`, `-D warnings`)
   and owned Rust formatting pass.
 * Diagnostic still has **19/19 mandatory SILK passes**, unchanged corpus hash
   `2204e845c74304ba6cead4a19c5052094a0336ad9cc11c5777e714adb7fcfd44`.
@@ -255,8 +255,8 @@ A10 encoded streams and reference hashes**:
 Validation commands use `CARGO_BUILD_JOBS=2`:
 
 ```sh
-cargo test --locked --offline -p moosicbox_opus_native --lib --no-default-features --features silk,resampling silk::
-cargo clippy --locked --offline -p moosicbox_opus_native --lib --no-default-features --features silk,resampling -- -D warnings
+cargo test --locked --offline -p moosicbox_opus_native --lib --no-default-features --features silk silk::
+cargo clippy --locked --offline -p moosicbox_opus_native --lib --no-default-features --features silk -- -D warnings
 cargo run --locked --offline -p moosicbox_opus_native_test_runner -- --diagnostic
 ```
 

@@ -485,7 +485,7 @@ fn run(options: Options) -> Result<bool> {
         "reference_provenance": provenance,
         "legacy_compensated_checks": "not_exercised_not_full_pcm_parity",
         "coverage": "single_packet_and_persistent_sequence_decode; encode, PLC, FEC not exercised",
-        "features": {"silk": cfg!(feature="silk"), "celt": cfg!(feature="celt"), "hybrid": cfg!(feature="hybrid"), "resampling": cfg!(feature="resampling")}});
+        "features": {"silk": cfg!(feature="silk"), "celt": cfg!(feature="celt"), "hybrid": cfg!(feature="hybrid")}});
     println!("{header}");
     let mut statuses = BTreeMap::<String, usize>::new();
     let mut corpus = Sha256::new();

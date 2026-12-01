@@ -11591,8 +11591,6 @@ name = "moosicbox_opus_native"
 version = "0.5.0"
 dependencies = [
  "log 0.4.34",
- "moosicbox_resampler",
- "symphonia",
  "test-case",
  "test-log",
  "thiserror 2.0.21",
