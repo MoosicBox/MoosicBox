@@ -65,9 +65,10 @@ fn rfc3339_parsing_matches_the_fixture() {
     assert!(accepted > 1_000);
 }
 
-/// Every day of 20,001 years against a calendar that counts one day at a time.
-#[test]
-fn every_day_from_year_minus_10000_to_10000() {
+/// Checks every day from `first` to `last` (inclusive) against a calendar that counts one
+/// day at a time: its year, month and day both ways, its text, and (for the years RFC 3339
+/// can write) parsing that text back. Returns how many days apart the ends are.
+fn check_every_day(first: i64, last: i64) -> i64 {
     const fn days_in_month(year: i64, month: u8) -> u8 {
         let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
         match month {
@@ -78,13 +79,20 @@ fn every_day_from_year_minus_10000_to_10000() {
         }
     }
 
-    let start = Date::from_ymd(-10_000, 1, 1).unwrap();
-    let end = Date::from_ymd(10_000, 12, 31).unwrap();
-    let (mut year, mut month, mut day) = (-10_000_i64, 1_u8, 1_u8);
+    let start = Date::from_ymd(first, 1, 1).unwrap();
+    let end = Date::from_ymd(last, 12, 31).unwrap();
+    let (mut year, mut month, mut day) = (first, 1_u8, 1_u8);
     let mut date = start;
     loop {
         assert_eq!(date.ymd(), (year, month, day));
         assert_eq!(Date::from_ymd(year, month, day), Some(date));
+        let sign = if year < 0 { "-" } else { "" };
+        let text = format!("{sign}{:04}-{month:02}-{day:02}", year.unsigned_abs());
+        assert_eq!(date.to_string(), text);
+        if (0..=9999).contains(&year) {
+            let midnight = UtcDateTime::parse_rfc3339(&format!("{text}T00:00:00Z"));
+            assert_eq!(midnight.map(UtcDateTime::date), Ok(date), "{text}");
+        }
         if date == end {
             break;
         }
@@ -99,7 +107,20 @@ fn every_day_from_year_minus_10000_to_10000() {
             }
         }
     }
-    assert_eq!(end.days_since_epoch() - start.days_since_epoch(), 7_305_215);
+    end.days_since_epoch() - start.days_since_epoch()
+}
+
+/// Every day of 20,001 years.
+#[test]
+fn every_day_from_year_minus_10000_to_10000() {
+    assert_eq!(check_every_day(-10_000, 10_000), 7_305_215);
+}
+
+/// Every day around 32,800 BC (years -32,799 and earlier as written here), where
+/// splitting days into years, months and days changes method.
+#[test]
+fn every_day_around_year_minus_32800() {
+    assert_eq!(check_every_day(-32_810, -32_790), 7_669);
 }
 
 #[test]

@@ -83,6 +83,38 @@ impl Date {
         Self::from_days_since_epoch(days)
     }
 
+    /// [`Date::from_ymd`] for years 0–9999, the years RFC 3339 can write, in unsigned
+    /// arithmetic: shifted one era later, March-based years never go negative.
+    // `month` is checked to be at most 12 before it narrows to u8; `From` is not const.
+    #[allow(clippy::cast_possible_truncation)]
+    const fn from_four_digit_ymd(year: u32, month: u32, day: u32) -> Option<Self> {
+        if year > 9_999
+            || month == 0
+            || month > 12
+            || day == 0
+            // Every month has 28 days, so only later days need its length.
+            || (day > 28 && day > days_in_month(year as i64, month as u8) as u32)
+        {
+            return None;
+        }
+        // Neri and Schneider's inverse of `neri_schneider_ymd`: years counted from March,
+        // shifted to stay unsigned.
+        let january_or_february = month <= 2;
+        let year = year + 400 * NERI_SCHNEIDER_SHIFT_ERAS - january_or_february as u32;
+        let month = if january_or_february {
+            month + 12
+        } else {
+            month
+        };
+        let century = year / 100;
+        let days_before_year = 1_461 * year / 4 - century + century / 4;
+        let days_before_month = (979 * month - 2_919) / 32;
+        Some(Self {
+            days: (days_before_year + days_before_month + day - 1) as i64
+                - NERI_SCHNEIDER_SHIFT_DAYS,
+        })
+    }
+
     /// This day's year, month (1–12) and day of the month (1–31).
     #[must_use]
     // Month and day are computed in 1..=12 and 1..=31, the day of the era below 146097;
@@ -92,7 +124,12 @@ impl Date {
         clippy::cast_sign_loss,
         clippy::cast_lossless
     )]
+    #[inline]
     pub const fn ymd(self) -> (i64, u8, u8) {
+        let shifted = self.days + NERI_SCHNEIDER_SHIFT_DAYS;
+        if shifted >= 0 && shifted <= u32::MAX as i64 {
+            return neri_schneider_ymd(shifted as u32);
+        }
         let days = self.days + EPOCH_FROM_ERA_START;
         let era = days.div_euclid(DAYS_PER_ERA);
         // Below 146097, so the rest fits in u32.
@@ -118,9 +155,72 @@ impl Date {
     }
 }
 
+/// Eras [`neri_schneider_ymd`] shifts dates by so years from 32,800 BC on stay unsigned.
+const NERI_SCHNEIDER_SHIFT_ERAS: u32 = 82;
+/// Days from that shifted start (March 1st) to the Unix epoch.
+const NERI_SCHNEIDER_SHIFT_DAYS: i64 =
+    EPOCH_FROM_ERA_START + DAYS_PER_ERA * NERI_SCHNEIDER_SHIFT_ERAS as i64;
+
+/// Year, month and day of `shifted` days after the start [`NERI_SCHNEIDER_SHIFT_DAYS`]
+/// names, in multiplications and shifts instead of divisions by era and year lengths
+/// (Neri and Schneider, "Euclidean affine functions and their application to calendar
+/// algorithms", 2022).
+// Every intermediate is bounded by the algorithm: the month is 1–12, the day 1–31.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_lossless
+)]
+const fn neri_schneider_ymd(shifted: u32) -> (i64, u8, u8) {
+    let century_numerator = 4 * shifted as u64 + 3;
+    let century = century_numerator / DAYS_PER_ERA as u64;
+    let day_of_century = (century_numerator % DAYS_PER_ERA as u64) as u32 / 4;
+    let year_numerator = 2_939_745 * (4 * day_of_century as u64 + 3);
+    let year_of_century = year_numerator >> 32;
+    let day_of_year = (year_numerator as u32) / 2_939_745 / 4;
+    let month_numerator = 2_141 * day_of_year + 197_913;
+    let month = month_numerator >> 16;
+    let day = (month_numerator & 0xffff) / 2_141 + 1;
+    let january_or_february = day_of_year >= 306;
+    let year = (100 * century + year_of_century) as i64 - 400 * NERI_SCHNEIDER_SHIFT_ERAS as i64
+        + january_or_february as i64;
+    let month = if january_or_february {
+        month - 12
+    } else {
+        month
+    };
+    (year, month as u8, day as u8)
+}
+
+/// `00` to `99`, so dates format two digits per lookup.
+// Each entry is below 100, so its digits fit in u8.
+#[allow(clippy::cast_possible_truncation)]
+const TWO_DIGITS: [[u8; 2]; 100] = {
+    let mut table = [[0; 2]; 100];
+    let mut value = 0;
+    while value < 100 {
+        table[value] = [b'0' + (value / 10) as u8, b'0' + (value % 10) as u8];
+        value += 1;
+    }
+    table
+};
+
 impl fmt::Display for Date {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (year, month, day) = self.ymd();
+        if let Ok(four_digit_year) = u16::try_from(year)
+            && four_digit_year <= 9_999
+        {
+            let [century, year_of_century] = [four_digit_year / 100, four_digit_year % 100];
+            let [c0, c1] = TWO_DIGITS[usize::from(century)];
+            let [y0, y1] = TWO_DIGITS[usize::from(year_of_century)];
+            let [m0, m1] = TWO_DIGITS[usize::from(month)];
+            let [d0, d1] = TWO_DIGITS[usize::from(day)];
+            let text = [c0, c1, y0, y1, b'-', m0, m1, b'-', d0, d1];
+            // SAFETY: every byte is an ASCII digit from `TWO_DIGITS` or `-`. Checking that
+            // at run time cost half of formatting a date.
+            return f.pad(unsafe { std::str::from_utf8_unchecked(&text) });
+        }
         let mut text = Backwards::default();
         text.digits(u64::from(day), 2);
         text.byte(b'-');
@@ -179,7 +279,10 @@ impl fmt::Debug for Date {
 }
 
 const fn is_leap_year(year: i64) -> bool {
-    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    // Divisible by 4, and not by 100 unless by 400: a multiple of 100 is a multiple of 400
+    // exactly when it is also a multiple of 16. Trailing zeros count the same for negative
+    // years.
+    year.trailing_zeros() >= 2 && (year % 25 != 0 || year.trailing_zeros() >= 4)
 }
 
 /// Days in `month` (1–12) of `year`.
@@ -270,6 +373,7 @@ impl UtcDateTime {
     ///
     /// [`Rfc3339Error`] naming the first part that is missing, malformed or out of range, or
     /// trailing input.
+    #[inline]
     pub fn parse_rfc3339(input: &str) -> Result<Self, Rfc3339Error> {
         let mut input = Cursor(input.as_bytes());
         let year = input.digits::<4>("year")?;
@@ -299,11 +403,7 @@ impl UtcDateTime {
         } else {
             (second, nanos)
         };
-        let date = u8::try_from(month)
-            .ok()
-            .zip(u8::try_from(day).ok())
-            .and_then(|(month, day)| Date::from_ymd(i64::from(year), month, day))
-            .ok_or(Rfc3339Error::new("date"))?;
+        let date = Date::from_four_digit_ymd(year, month, day).ok_or(Rfc3339Error::new("date"))?;
         if hour > 23 || minute > 59 || second > 59 {
             return Err(Rfc3339Error::new("time"));
         }
@@ -456,35 +556,37 @@ impl Cursor<'_> {
     /// One or more digits after the decimal point, as nanoseconds; digits past the ninth
     /// are dropped.
     fn fraction(&mut self) -> Result<u32, Rfc3339Error> {
-        let digits = self
-            .0
-            .iter()
-            .take_while(|byte| byte.is_ascii_digit())
-            .count();
-        if digits == 0 {
+        let mut scale = NANOS_PER_SECOND;
+        let mut nanos = 0;
+        let mut rest = self.0;
+        while let Some((&byte, after)) = rest.split_first() {
+            let digit = byte.wrapping_sub(b'0');
+            if digit >= 10 {
+                break;
+            }
+            scale /= 10;
+            nanos += u32::from(digit) * scale;
+            rest = after;
+        }
+        if rest.len() == self.0.len() {
             return Err(Rfc3339Error::new("subsecond"));
         }
-        let mut nanos = 0;
-        let mut scale = NANOS_PER_SECOND;
-        for &digit in &self.0[..digits.min(9)] {
-            scale /= 10;
-            nanos += u32::from(digit - b'0') * scale;
-        }
-        self.0 = &self.0[digits..];
+        self.0 = rest;
         Ok(nanos)
     }
 
     /// `Z`, `z`, or `±HH:MM` (hours up to 23, minutes up to 59), as seconds east of UTC.
     fn offset(&mut self) -> Result<i64, Rfc3339Error> {
-        if self.literal(b'Z', "offset").is_ok() || self.literal(b'z', "offset").is_ok() {
-            return Ok(0);
-        }
-        let sign = if self.literal(b'+', "offset").is_ok() {
-            1
-        } else {
-            self.literal(b'-', "offset")?;
-            -1
+        let (sign, rest) = match self.0.split_first() {
+            Some((b'Z' | b'z', rest)) => {
+                self.0 = rest;
+                return Ok(0);
+            }
+            Some((b'+', rest)) => (1, rest),
+            Some((b'-', rest)) => (-1, rest),
+            _ => return Err(Rfc3339Error::new("offset")),
         };
+        self.0 = rest;
         let hours = self.digits::<2>("offset hour")?;
         self.literal(b':', "offset minute")?;
         let minutes = self.digits::<2>("offset minute")?;
