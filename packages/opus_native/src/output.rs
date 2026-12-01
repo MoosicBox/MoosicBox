@@ -39,7 +39,7 @@ impl CeltOutput {
     /// * Rejects channels other than 1/2, unsupported output rates, zero or
     ///   non-divisible frame sizes, size overflow, mismatched signal length and
     ///   undersized output. All validation precedes history/output mutation.
-    #[allow(dead_code)] // Core transition integration consumes this additive API.
+    #[cfg_attr(not(feature = "silk"), allow(dead_code))]
     pub fn process_accumulate(
         &mut self,
         signal: &[i32],
@@ -53,7 +53,6 @@ impl CeltOutput {
 
     /// Clear deemphasis history when the owning CELT decoder is reset.
     /// Does not change any packet, channel or output-rate configuration.
-    #[allow(dead_code)] // Core transition integration consumes this additive API.
     pub const fn reset(&mut self) {
         self.memory = [0; 2];
     }

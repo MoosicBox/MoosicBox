@@ -90,9 +90,6 @@ pub struct CeltState {
     /// Matches libopus `oldLogE2` buffer.
     pub prev_prev_energy: [i16; CELT_NUM_BANDS],
 
-    /// Post-filter state (if enabled)
-    pub post_filter_state: Option<PostFilterState>,
-
     /// Previous frame's MDCT output for overlap-add
     ///
     /// For CELT with interleaved short MDCTs, we need M separate overlap buffers
@@ -107,22 +104,6 @@ pub struct CeltState {
 
     /// Anti-collapse processing state
     pub anti_collapse_state: AntiCollapseState,
-}
-
-/// Post-filter state (RFC Section 4.3.7.1)
-#[derive(Debug, Clone)]
-pub struct PostFilterState {
-    /// Previous pitch period
-    #[allow(dead_code)]
-    pub prev_period: u16,
-
-    /// Previous pitch gain
-    #[allow(dead_code)]
-    pub prev_gain: u8,
-
-    /// Filter memory
-    #[allow(dead_code)]
-    pub memory: Vec<f32>,
 }
 
 /// Post-filter parameters decoded from bitstream
@@ -172,21 +153,6 @@ impl AntiCollapseState {
             .wrapping_add(1_013_904_223);
         self.seed
     }
-
-    /// Generate random value in range [-1.0, 1.0]
-    ///
-    /// # Returns
-    ///
-    /// * Uniformly distributed value in [-1.0, 1.0]
-    ///
-    /// # Note
-    /// Only used in tests
-    #[must_use]
-    #[allow(clippy::cast_precision_loss, dead_code)]
-    pub fn next_random_f32(&mut self) -> f32 {
-        let r = self.next_random();
-        (r as f32) / (u32::MAX as f32 / 2.0) - 1.0
-    }
 }
 
 impl CeltState {
@@ -195,7 +161,6 @@ impl CeltState {
         Self {
             prev_energy: [0; CELT_NUM_BANDS],
             prev_prev_energy: [0; CELT_NUM_BANDS],
-            post_filter_state: None,
             overlap_buffers: Vec::new(),
             anti_collapse_state: AntiCollapseState { seed: 0 },
         }
@@ -205,7 +170,6 @@ impl CeltState {
     pub fn reset(&mut self) {
         self.prev_energy.fill(0);
         self.prev_prev_energy.fill(0);
-        self.post_filter_state = None;
         for buffer in &mut self.overlap_buffers {
             buffer.fill(0);
         }
@@ -251,7 +215,6 @@ impl CeltState {
 #[derive(Clone)]
 pub struct CeltDecoder {
     sample_rate: SampleRate,
-    #[allow(dead_code)]
     channels: Channels,
     synthesis_channels: Channels,
     frame_size: usize, // In samples
@@ -298,8 +261,6 @@ pub struct CeltDecoder {
 
     /// Downsampling factor (1 for 48kHz, 2 for 24kHz, 4 for 12kHz, 6 for 8kHz)
     downsample: u32,
-    /// Deemphasis filter memory (per channel)
-    preemph_memd: Vec<f32>,
     postfilter: postfilter::Postfilter,
     loss: plc::LossState,
 }
@@ -312,11 +273,6 @@ impl CeltDecoder {
     /// * Returns an error if `frame_size` is invalid for the given `sample_rate`.
     pub fn new(sample_rate: SampleRate, channels: Channels, frame_size: usize) -> Result<Self> {
         Self::validate_frame_size(sample_rate, frame_size)?;
-
-        let num_channels = match channels {
-            Channels::Mono => 1,
-            Channels::Stereo => 2,
-        };
 
         Ok(Self {
             sample_rate,
@@ -333,7 +289,6 @@ impl CeltDecoder {
             tf_resolution: Vec::new(),
             tf_resolution_signed: Vec::new(),
             downsample: 1,
-            preemph_memd: vec![0.0; num_channels],
             postfilter: postfilter::Postfilter::default(),
             loss: plc::LossState::new(),
         })
@@ -400,11 +355,6 @@ impl CeltDecoder {
         self.energy_q24 = energy::EnergyHistory::new();
         self.postfilter = postfilter::Postfilter::default();
         self.loss = plc::LossState::new();
-        let num_channels = match self.channels {
-            Channels::Mono => 1,
-            Channels::Stereo => 2,
-        };
-        self.preemph_memd = vec![0.0; num_channels];
     }
 
     /// Set output sample rate (determines downsample factor)
@@ -416,7 +366,6 @@ impl CeltDecoder {
     /// # Errors
     ///
     /// Returns error if rate not supported
-    #[allow(dead_code)]
     pub const fn set_output_rate(&mut self, output_rate: SampleRate) -> Result<()> {
         self.downsample = match output_rate {
             SampleRate::Hz48000 => 1,
@@ -433,7 +382,6 @@ impl CeltDecoder {
     /// # Arguments
     ///
     /// * `start_band` - First band to decode (0-20)
-    #[allow(dead_code)]
     pub const fn set_start_band(&mut self, start_band: usize) {
         self.start_band = start_band;
     }
@@ -443,7 +391,6 @@ impl CeltDecoder {
     /// # Arguments
     ///
     /// * `end_band` - One past last band to decode (0-21)
-    #[allow(dead_code)]
     pub const fn set_end_band(&mut self, end_band: usize) {
         self.end_band = end_band;
     }
@@ -730,14 +677,6 @@ impl CeltDecoder {
         }
 
         caps
-    }
-
-    /// Returns frame duration in milliseconds
-    #[must_use]
-    #[allow(clippy::cast_precision_loss)]
-    pub fn frame_duration_ms(&self) -> f32 {
-        let sample_rate_f32 = self.sample_rate as u32 as f32;
-        (self.frame_size as f32 * 1000.0) / sample_rate_f32
     }
 
     /// Returns MDCT bins per band for this frame size
@@ -1523,26 +1462,16 @@ impl CeltDecoder {
     ///
     /// LM value: 0=2.5ms, 1=5ms, 2=10ms, 3=20ms
     #[must_use]
-    fn compute_lm(&self) -> u8 {
+    const fn compute_lm(&self) -> u8 {
         // LM = log2(frame_size / 120) for 48kHz
         match self.frame_size {
             120 => 0, // 2.5ms @ 48kHz
             240 => 1, // 5ms @ 48kHz
             480 => 2, // 10ms @ 48kHz
             960 => 3, // 20ms @ 48kHz
-            _ => {
-                // For other sample rates, compute from duration
-                let duration_ms = self.frame_duration_ms();
-                if (duration_ms - 2.5).abs() < 0.1 {
-                    0
-                } else if (duration_ms - 5.0).abs() < 0.1 {
-                    1
-                } else if (duration_ms - 10.0).abs() < 0.1 {
-                    2
-                } else {
-                    3
-                }
-            }
+            // Other sample rates: the frame duration, from validated sizes.
+            #[allow(clippy::cast_possible_truncation)]
+            _ => self.frame_duration_index() as u8,
         }
     }
 
@@ -1951,11 +1880,7 @@ impl CeltDecoder {
     ///   * Energy comparison: `MAX(energy[ch0], energy[ch1])` for stereo→mono playback
     ///   * Band structure: Support for per-channel bands
     ///   * See `spec/opus-native/future-stereo-work.md` for implementation checklist
-    #[allow(
-        dead_code,
-        clippy::cast_possible_truncation,
-        clippy::cast_possible_wrap
-    )]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
     pub fn apply_anti_collapse(
         &mut self,
         bands: &mut [Vec<CeltNorm>],
@@ -2113,43 +2038,6 @@ impl CeltDecoder {
         Ok(())
     }
 
-    /// Convert energy from Q8 log domain to linear domain
-    ///
-    /// RFC 6716 Section 4.3.6 (lines 6733-6736): "The PVQ decoded vector is
-    /// multiplied by the square root of the decoded energy to produce the final
-    /// frequency-domain coefficients."
-    ///
-    /// Q8 format stores energy as: `energy_q8 = 256 * log2(linear_energy)`
-    ///
-    /// # Arguments
-    ///
-    /// * `energy_q8` - Energy in Q8 log domain
-    ///
-    /// # Returns
-    ///
-    /// Linear energy value (always non-negative)
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// // Q8 value 0 = log energy 0 = linear 1.0
-    /// assert_eq!(energy_q8_to_linear(0), 1.0);
-    ///
-    /// // Q8 value 256 = log energy 1 = linear 2.0
-    /// assert!((energy_q8_to_linear(256) - 2.0).abs() < 1e-5);
-    ///
-    /// // Negative Q8 = very low energy (< 1.0)
-    /// assert!(energy_q8_to_linear(-256) < 1.0);
-    /// ```
-    #[allow(dead_code)]
-    fn energy_q8_to_linear(energy_q8: i16) -> f32 {
-        // Convert Q8 to exponent: energy_q8 / 256.0
-        // Then compute: 2^(energy_q8 / 256.0)
-        #[allow(clippy::cast_precision_loss)]
-        let exponent = f32::from(energy_q8) / 256.0;
-        exponent.exp2()
-    }
-
     /// Denormalize bands and apply frequency-domain bound limiting
     ///
     /// This function performs TWO critical operations:
@@ -2198,7 +2086,6 @@ impl CeltDecoder {
     ///   to support proper frequency-domain bound limiting per RFC 6716 line 500
     /// * **Current Limitation:** Mono only (C=1)
     /// * **Future Work:** Stereo requires per-channel energy indexing `[i*C+c]`
-    #[allow(dead_code)]
     #[must_use]
     pub fn denormalize_bands(
         &self,
@@ -2325,11 +2212,7 @@ impl CeltDecoder {
     /// * **Primary:** Vorbis I specification section 4.3.1 (window formula)
     /// * RFC 6716 Section 4.3.7 lines 6746-6754 (references libopus mdct.c)
     /// * libopus `mdct.c:clt_mdct_backward()` lines 332-348 (TDAC windowing)
-    #[allow(
-        dead_code,
-        clippy::cast_possible_truncation,
-        clippy::cast_possible_wrap
-    )]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
     fn compute_celt_overlap_window(overlap_size: usize) -> Vec<CeltNorm> {
         use super::fixed_point::{celt_sin, mult16_16, shr32};
 
@@ -2356,135 +2239,6 @@ impl CeltDecoder {
                 celt_sin(outer_angle)
             })
             .collect()
-    }
-
-    /// Compute overlap size for CELT MDCT
-    ///
-    /// Based on libopus `modes.c:opus_custom_mode_create()`
-    /// ```c
-    /// mode->overlap = ((mode->shortMdctSize >> 2) << 2);  // N/4 rounded to multiple of 4
-    /// ```
-    ///
-    /// # Returns
-    ///
-    /// Compute overlap size (equals shortMdctSize for CELT)
-    ///
-    /// From libopus modes.c:348: `mode->overlap = ((mode->shortMdctSize>>2)<<2);`
-    ///
-    /// For shortMdctSize=120: ((120>>2)<<2) = ((30)<<2) = 120
-    ///
-    /// This clears the bottom 2 bits to ensure multiple of 4.
-    #[allow(dead_code)]
-    fn compute_overlap_size(&self) -> usize {
-        let lm = self.compute_lm();
-        let short_mdct_size = self.frame_size / (1 << lm);
-
-        // libopus modes.c:348: ((shortMdctSize>>2)<<2)
-        (short_mdct_size >> 2) << 2
-    }
-
-    /// Apply inverse MDCT transform
-    ///
-    /// RFC 6716 Section 4.3.7 (lines 6740-6742): "The inverse MDCT implementation
-    /// has no special characteristics. The input is N frequency-domain samples and
-    /// the output is 2*N time-domain samples, while scaling by 1/2."
-    ///
-    /// # Arguments
-    ///
-    /// * `freq_data` - Frequency-domain coefficients (length N)
-    ///
-    /// # Returns
-    ///
-    /// Time-domain samples (length 2*N) with 1/2 scaling applied
-    ///
-    /// # Implementation
-    ///
-    /// Uses DCT-IV (Type IV Discrete Cosine Transform):
-    /// ```text
-    /// y[n] = Σ(k=0..N-1) X[k] * cos(π/N * (n + 0.5) * (k + 0.5))
-    /// ```
-    ///
-    /// The MDCT inverse is essentially a DCT-IV with 2N output samples from N input samples.
-    /// We use the symmetry properties to compute efficiently.
-    ///
-    /// Reference: libopus `mdct.c:clt_mdct_backward()` lines 193-285
-    /// Inverse MDCT with strided access for interleaved short MDCTs
-    ///
-    /// Matches libopus `mdct.c:clt_mdct_backward()` with stride parameter.
-    ///
-    /// # Arguments
-    ///
-    /// * `freq_data` - Interleaved frequency-domain coefficients
-    /// * `offset` - MDCT index (0 to stride-1)
-    /// * `stride` - Number of interleaved MDCTs (M = 2^LM)
-    /// * `n` - Short MDCT size (number of bins per MDCT)
-    ///
-    /// # Returns
-    ///
-    /// Time-domain samples (length 2*n) for this specific MDCT
-    ///
-    /// # Data Layout
-    ///
-    /// Input is interleaved: [`bin0_mdct0`, `bin0_mdct1`, ..., bin0_mdct(M-1), `bin1_mdct0`, ...]
-    /// This function reads: `freq_data`[offset], `freq_data`[offset+stride], `freq_data`[offset+2*stride], ...
-    ///
-    /// # Reference
-    ///
-    /// libopus `celt_decoder.c:417`: `clt_mdct_backward(&freq[b], ..., stride=B)`
-    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-    #[cfg(test)]
-    #[allow(dead_code)] // Retained legacy transform helper tests pending removal.
-    fn inverse_mdct_strided(
-        freq_data: &[CeltSig],
-        offset: usize,
-        stride: usize,
-        n: usize,
-    ) -> Vec<CeltSig> {
-        use super::fixed_point::celt_cos;
-
-        let n2 = n * 2;
-        let mut output = vec![0; n2];
-
-        log::trace!("inverse_mdct_strided: offset={offset}, stride={stride}, n={n}, n2={n2}");
-
-        // MDCT formula from test_unit_mdct.c:
-        // phase = 2*π*(bin+0.5+0.25*nfft)*(k+0.5)/nfft
-        // where nfft = 2*n (full MDCT size)
-
-        // Pre-compute scaling factors in Q15
-        // angle = 2π * (bin + 0.5 + 0.25*nfft) * (k + 0.5) / nfft
-        //       = π * (bin + 0.5 + 0.25*nfft) * (k + 0.5) / (nfft/2)
-        //       = π * (bin + 0.5 + n/2) * (k + 0.5) / n
-
-        for (bin, output) in output.iter_mut().enumerate().take(n2) {
-            let mut sum: i64 = 0;
-
-            for k in 0..n {
-                let freq_idx = offset + k * stride;
-                if freq_idx < freq_data.len() {
-                    // Compute angle in Q15 format (32768 = π)
-                    // angle = 2π * (bin + 0.5 + n/2) * (k + 0.5) / (2*n)
-                    //       = π * (2*bin + 1 + n) * (2*k + 1) / (2*n)
-                    // In Q15: multiply by 32768/π then by π = 32768
-
-                    let numerator = ((2 * bin + 1 + n) * (2 * k + 1)) as i64;
-                    let angle_q15 = ((numerator * 32768) / (n2 as i64)) as i16;
-
-                    // Get cosine in Q15 format
-                    let cos_val = celt_cos(angle_q15);
-
-                    // Multiply: freq_data (Q12) * cos (Q15) = Q27
-                    // Accumulate in i64 to prevent overflow
-                    let product = i64::from(freq_data[freq_idx]) * i64::from(cos_val);
-                    sum += product;
-                }
-            }
-
-            // Convert Q27 back to Q12: >> 15
-            *output = (sum >> 15) as i32;
-        }
-
-        output
     }
 
     /// Apply CELT low-overlap windowing and overlap-add for indexed short MDCT
@@ -2525,7 +2279,6 @@ impl CeltDecoder {
     ///
     /// This function is for legacy single-MDCT processing. Use `overlap_add_indexed` for proper
     /// support of multiple short MDCTs.
-    #[allow(dead_code)]
     pub fn overlap_add(&mut self, mdct_output: &[CeltSig]) -> Result<Vec<CeltSig>> {
         let n = mdct_output.len() / 2;
 
@@ -2922,57 +2675,6 @@ impl CeltDecoder {
             channels: self.synthesis_channels,
         })
     }
-
-    /// Apply deemphasis filter and time-domain decimation
-    ///
-    /// Matches libopus `celt_decode_lost()` and `opus_decode_frame()` deemphasis path.
-    ///
-    /// # RFC Reference
-    ///
-    /// RFC 6716 lines 498-501: "decimate the MDCT layer **output**"
-    /// * "output" = time-domain samples AFTER IMDCT (NOT frequency coefficients)
-    /// * Decimation happens in time domain by taking every Nth sample
-    ///
-    /// # Arguments
-    ///
-    /// * `pcm` - Time-domain samples at 48 kHz (from IMDCT + overlap-add)
-    /// * `output` - Decimated output buffer (at target rate)
-    ///
-    /// # Algorithm (from libopus `celt/celt_decoder.c` lines 266-342)
-    ///
-    /// 1. Apply deemphasis filter to ALL samples at 48 kHz
-    /// 2. Store filtered samples to scratch buffer
-    /// 3. Time-domain decimation: `output[j] = scratch[j * downsample]`
-    #[allow(dead_code)]
-    fn deemphasis(&mut self, pcm: &[f32], output: &mut [f32]) {
-        let num_channels = match self.channels {
-            Channels::Mono => 1,
-            Channels::Stereo => 2,
-        };
-
-        let frame_size = self.frame_size;
-        let downsample = self.downsample as usize;
-        let output_size = frame_size / downsample;
-
-        for c in 0..num_channels {
-            let mut m = self.preemph_memd[c];
-
-            let mut scratch = Vec::with_capacity(frame_size);
-
-            for j in 0..frame_size {
-                let sample = pcm[j * num_channels + c];
-                let tmp = sample + m;
-                m = 0.85 * tmp;
-                scratch.push(tmp);
-            }
-
-            self.preemph_memd[c] = m;
-
-            for j in 0..output_size {
-                output[j * num_channels + c] = scratch[j * downsample];
-            }
-        }
-    }
 }
 
 /// Renormalize a band to unit energy (L2 norm = 1.0)
@@ -3023,12 +2725,6 @@ mod tests {
     }
 
     #[test]
-    fn test_frame_duration_calculation() {
-        let decoder = CeltDecoder::new(SampleRate::Hz48000, Channels::Mono, 480).unwrap();
-        assert!((decoder.frame_duration_ms() - 10.0).abs() < 0.01);
-    }
-
-    #[test]
     fn test_bins_per_band_10ms() {
         let decoder = CeltDecoder::new(SampleRate::Hz48000, Channels::Mono, 480).unwrap();
         let bins = decoder.bins_per_band();
@@ -3042,7 +2738,6 @@ mod tests {
         assert_eq!(decoder.state.prev_energy.len(), CELT_NUM_BANDS);
         // Overlap buffers are lazily initialized on first decode
         assert_eq!(decoder.state.overlap_buffers.len(), 0);
-        assert!(decoder.state.post_filter_state.is_none());
     }
 
     #[test]
@@ -3072,12 +2767,6 @@ mod tests {
         decoder.state.prev_prev_energy[1] = -456;
         decoder.state.anti_collapse_state.seed = 789;
         decoder.state.overlap_buffers = vec![vec![42; 120]; 4];
-        decoder.state.post_filter_state = Some(PostFilterState {
-            prev_period: 39,
-            prev_gain: 192,
-            memory: vec![1.0; 8],
-        });
-        decoder.preemph_memd[0] = 0.5;
         decoder.set_output_rate(SampleRate::Hz16000).unwrap();
         for size in [120, 240, 480, 960] {
             decoder.set_frame_size(size).unwrap();
@@ -3086,16 +2775,6 @@ mod tests {
             assert_eq!(decoder.state.prev_prev_energy[1], -456);
             assert_eq!(decoder.state.anti_collapse_state.seed, 789);
             assert_eq!(decoder.state.overlap_buffers, vec![vec![42; 120]; 4]);
-            assert_eq!(
-                decoder
-                    .state
-                    .post_filter_state
-                    .as_ref()
-                    .unwrap()
-                    .prev_period,
-                39
-            );
-            assert_eq!(decoder.preemph_memd[0], 0.5);
         }
         for size in [0, 119, 160, 481, 1920, usize::MAX] {
             assert!(decoder.set_frame_size(size).is_err());
@@ -3368,10 +3047,7 @@ mod tests {
             let quanta = (8 * n4).min(48.max(n4));
             assert_eq!(quanta, 32); // min(32, max(48,4)) = min(32,48) = 32
         } else {
-            panic!(
-                "expected duration 10ms, got {}ms",
-                decoder.frame_duration_ms()
-            );
+            panic!("expected 4 bins in band 0 at 10 ms, got {n4}");
         }
     }
 
@@ -3967,36 +3643,6 @@ mod tests {
     }
 
     #[test]
-    fn test_anti_collapse_prng_range() {
-        use super::AntiCollapseState;
-
-        let mut state = AntiCollapseState { seed: 42 };
-
-        // Generate multiple random values and verify range
-        for _ in 0..100 {
-            let val = state.next_random_f32();
-            assert!(
-                (-1.0..=1.0).contains(&val),
-                "Value {val} outside [-1.0, 1.0] range"
-            );
-        }
-    }
-
-    #[test]
-    fn test_anti_collapse_prng_distribution() {
-        use super::AntiCollapseState;
-
-        let mut state = AntiCollapseState { seed: 123 };
-
-        // Verify values are distributed (not all the same)
-        let samples: Vec<f32> = (0..10).map(|_| state.next_random_f32()).collect();
-        let all_same = samples
-            .windows(2)
-            .all(|w| (w[0] - w[1]).abs() < f32::EPSILON);
-        assert!(!all_same, "PRNG should produce varying values");
-    }
-
-    #[test]
     fn test_decode_anti_collapse_bit_with_reservation() {
         let data = vec![0xFF, 0xFF, 0xFF, 0xFF];
         let mut range_decoder = RangeDecoder::new(&data).unwrap();
@@ -4292,42 +3938,6 @@ mod tests {
 
         // Should not crash and should remain zero (integers don't have NaN)
         assert!(band.iter().all(|&x| x == 0));
-    }
-
-    #[test]
-    fn test_energy_q8_to_linear_zero() {
-        let linear = CeltDecoder::energy_q8_to_linear(0);
-        assert!(
-            (linear - 1.0).abs() < 1e-5,
-            "Q8 value 0 should give linear 1.0"
-        );
-    }
-
-    #[test]
-    fn test_energy_q8_to_linear_positive() {
-        let linear = CeltDecoder::energy_q8_to_linear(256);
-        assert!(
-            (linear - 2.0).abs() < 1e-5,
-            "Q8 value 256 (log2=1) should give linear 2.0"
-        );
-    }
-
-    #[test]
-    fn test_energy_q8_to_linear_negative() {
-        let linear = CeltDecoder::energy_q8_to_linear(-256);
-        assert!(
-            (linear - 0.5).abs() < 1e-5,
-            "Q8 value -256 (log2=-1) should give linear 0.5"
-        );
-    }
-
-    #[test]
-    fn test_energy_q8_to_linear_large_positive() {
-        let linear = CeltDecoder::energy_q8_to_linear(512);
-        assert!(
-            (linear - 4.0).abs() < 1e-5,
-            "Q8 value 512 (log2=2) should give linear 4.0"
-        );
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -4646,30 +4256,6 @@ mod tests {
         // For 48kHz, shortMdctSize=120, overlap=120 (from modes.c:348)
         let window = CeltDecoder::compute_celt_overlap_window(120);
         assert_eq!(window.len(), 120);
-    }
-
-    #[test]
-    fn test_overlap_size_48khz() {
-        let decoder = CeltDecoder::new(SampleRate::Hz48000, Channels::Mono, 480).unwrap();
-        let overlap = decoder.compute_overlap_size();
-
-        // For 48kHz, 10ms frame (LM=2): shortMdctSize = 120
-        // libopus modes.c:348: overlap = ((120>>2)<<2) = 120
-        assert_eq!(overlap, 120);
-    }
-
-    #[test]
-    fn test_overlap_size_all_frame_sizes() {
-        // All frame sizes at 48kHz have shortMdctSize = 120
-        for &frame_size in &[120, 240, 480, 960] {
-            let decoder =
-                CeltDecoder::new(SampleRate::Hz48000, Channels::Mono, frame_size).unwrap();
-            let overlap = decoder.compute_overlap_size();
-            assert_eq!(
-                overlap, 120,
-                "Overlap should be 120 for frame_size={frame_size}"
-            );
-        }
     }
 
     #[test]

@@ -157,7 +157,6 @@ impl SampleRate {
 pub struct Decoder {
     #[cfg_attr(not(any(feature = "silk", feature = "celt")), allow(dead_code))]
     sample_rate: SampleRate,
-    #[allow(dead_code)]
     channels: Channels,
     gain_q8: i16,
 
@@ -171,7 +170,6 @@ pub struct Decoder {
     #[cfg(feature = "celt")]
     celt_packet_channels: Option<Channels>,
 
-    #[allow(dead_code)]
     prev_mode: Option<OpusMode>,
     /// Mode of the last accepted packet (the reference `st->mode`), which
     /// unlike `prev_mode` is not changed by PLC/DTX constituents.
@@ -580,6 +578,10 @@ impl Decoder {
         chunks
     }
 
+    #[cfg_attr(
+        not(any(feature = "silk", feature = "celt")),
+        allow(clippy::needless_pass_by_ref_mut)
+    )]
     fn decode_loss_inner(
         &mut self,
         output: &mut [i16],
@@ -1181,8 +1183,8 @@ impl Decoder {
     /// * Returns error if SILK decode fails
     /// * Returns error if bandwidth invalid for SILK-only
     /// * Returns error if resampling fails
-    #[cfg(feature = "silk")]
-    #[allow(dead_code, clippy::too_many_lines)]
+    #[cfg(all(feature = "silk", not(feature = "celt")))]
+    #[allow(clippy::too_many_lines)]
     fn decode_silk_only(
         &mut self,
         frame_data: &[u8],
@@ -1420,7 +1422,6 @@ impl Decoder {
     /// * Returns error if CELT decode fails
     /// * Returns error if decimation fails
     #[cfg(feature = "celt")]
-    #[allow(dead_code)]
     fn decode_celt_only(
         &mut self,
         frame_data: &[u8],
@@ -1486,7 +1487,6 @@ impl Decoder {
     /// * Returns error if SILK or CELT decode fails
     /// * Returns unsupported for redundant transition synthesis
     #[cfg(all(feature = "silk", feature = "celt"))]
-    #[allow(dead_code)]
     #[allow(clippy::too_many_lines)] // Reference transition ordering keeps shared entropy and synthesis scheduling together.
     fn decode_hybrid(
         &mut self,

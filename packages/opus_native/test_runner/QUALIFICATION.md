@@ -426,18 +426,21 @@ internal rate), the same as the capped C reference's. Approved native deviations
 
 The case product is speech/music x 8/12/16 kHz x mono/stereo x 10/20/40/60 ms x
 16/32 kbit/s per channel x scales 1/0.01. Filters are exact strings such as
-`speech/8000/1/10/16000/1`. This executes internal candidates with unchanged
-thresholds; it does not open the public guard or establish perceptual certification.
+`speech/8000/1/10/16000/1`. This executes the public encoder with unchanged
+thresholds; it does not establish perceptual certification. (The internal candidate
+matrix went with the native SILK search encoder; old internal evidence still
+parses, but the command line runs only `--interface public`.)
 
 ```sh
 python3 -B packages/opus_native/test_runner/src/qualification_silk.py \
   --executable "$PREBUILT_RELEASE_UNIT_TEST_IMAGE" --reference "$FIXED_ORACLE" \
   --media-directory "$REVIEWED_MEDIA" --output-directory "$NEW_EVIDENCE_DIR" \
+  --interface public --build-receipt "$RELEASE_UNIT_TEST_RECEIPT" \
   --timeout-seconds 300
 ```
 
 The exact child command is
-`$PREBUILT_RELEASE_UNIT_TEST_IMAGE encoder::silk::public::internal_practical_floor_media_matrix --exact --ignored --nocapture`,
+`$PREBUILT_RELEASE_UNIT_TEST_IMAGE encoder::silk::public::public_practical_floor_media_matrix --exact --ignored --nocapture`,
 with one generated `MOOSICBOX_OPUS_SILK_CASE` and reviewed media/reference env per
 child. No Cargo or implicit image discovery occurs. Source/compiler hashes are
 runtime observations, not retrospective build receipts.
@@ -449,9 +452,9 @@ Do not run shards concurrently in one evidence directory. Focused shards return
 nonzero until all 192 pass; do not suppress that into full acceptance. Resume
 requires identical source/image/reference/media/tool/runner provenance and
 revalidates each saved passing log hash, zero exit, exact single-test execution
-and single internal case marker. Changed source needs a new evidence directory;
+and single case marker. Changed source needs a new evidence directory;
 failures/timeouts retain logs and do not stop later cases. All 192 verified passes
-are required for `complete=true`; that still means internal-case validation only.
+are required for `complete=true`.
 
 ## Producing finish evidence
 

@@ -9,7 +9,9 @@ Pure Rust integer-core Opus audio encoding and decoding (RFC 6716), with explici
 moosicbox_opus_native = "0.5.0"
 ```
 
-Enable `resampling` only if you need SILK sample-rate conversion:
+The decoder converts SILK output to the output rate itself, with libopus's
+fixed-point resampler. Enable `resampling` only if you want the separate
+floating-point `SilkDecoder::resample` helper, which the decoder does not use:
 
 ```toml
 [dependencies]
@@ -41,7 +43,7 @@ Critical public API notes:
 - `silk` (default): SILK decoder for speech/narrowband content
 - `celt` (default): CELT decoder for music/wideband content
 - `hybrid` (default): Combined SILK+CELT decoder mode
-- `resampling`: SILK resampling support (enables `silk`; requires moosicbox_resampler and symphonia)
+- `resampling`: the optional floating-point `SilkDecoder::resample` helper (enables `silk`; requires moosicbox_resampler and symphonia); not used by the decoder
 
 ## Reference Implementation
 

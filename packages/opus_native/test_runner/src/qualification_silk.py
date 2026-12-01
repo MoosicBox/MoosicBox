@@ -23,7 +23,8 @@ import uuid
 from qualification_inputs import MANIFEST, verify_inputs, verify_reference
 
 # The internal candidate matrix went with the native SILK search; the name is
-# kept so old internal evidence still parses, and runs of it fail closed.
+# kept so old internal evidence still parses, and runs of it fail closed. The
+# command line runs only the public matrix.
 TEST = "encoder::silk::public::internal_practical_floor_media_matrix"
 SCHEMA = "moosicbox.opus.silk-candidates.v1"
 PUBLIC_TEST = "encoder::silk::public::public_practical_floor_media_matrix"
@@ -495,7 +496,7 @@ def main():
     parser.add_argument("--timeout-seconds", type=int, default=300)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument(
-        "--interface", choices=("internal", "public"), default="internal"
+        "--interface", choices=("public",), default="public"
     )
     parser.add_argument(
         "--build-receipt",

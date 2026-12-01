@@ -32,7 +32,7 @@ mod macros;
 mod nsq;
 mod pitch;
 /// `silk_resampler_down2`, for deterministic test media conversion.
-#[cfg(test)]
+#[cfg(all(test, feature = "silk"))]
 pub(super) fn resampler_down2(state: &mut [i32; 2], out: &mut [i16], input: &[i16]) {
     pitch::resampler_down2(state, out, input);
 }
@@ -75,7 +75,6 @@ const BITRESERVOIR_DECAY_TIME_MS: i32 = 500;
 pub(super) enum CondCoding {
     Independently,
     /// Independent after skipped side frames; used by multi-frame packets.
-    #[allow(dead_code)]
     IndependentlyNoLtpScaling,
     Conditionally,
 }
@@ -808,7 +807,7 @@ pub(in crate::encoder) struct CoreEncoder {
     n_bits_exceeded: i32,
     /// The controls of [`Self::encode`] and [`Self::prefill`]: a fixed
     /// internal rate, packet duration and complexity.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     fixed: RateControl,
     /// `nChannelsInternal` and `nPrevChannelsInternal`.
     n_channels_internal: usize,
@@ -910,6 +909,7 @@ impl CoreEncoder {
             silent_run: 0,
             allow_bandwidth_switch: false,
             time_since_switch_allowed_ms: 0,
+            #[cfg(test)]
             fixed: RateControl {
                 api_khz,
                 max_internal_khz: 16.min(api_khz),

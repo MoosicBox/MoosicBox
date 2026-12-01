@@ -195,6 +195,7 @@ struct Entry {
 impl OpusEncoder {
     /// Native departure: rank stereo layouts of SILK packets that libopus
     /// codes as a mono stream (see the module documentation).
+    #[cfg_attr(not(feature = "silk"), allow(dead_code))]
     pub fn set_silk_stereo_ranking(&mut self, value: bool) {
         self.departures.ranking = value;
     }
@@ -202,6 +203,7 @@ impl OpusEncoder {
     /// Native departure: the narrowed regime for 10 ms stereo below
     /// libopus's stereo threshold at a 12/16 kHz internal rate (see the
     /// module documentation).
+    #[cfg_attr(not(feature = "silk"), allow(dead_code))]
     pub fn set_silk_narrowed(&mut self, value: bool) {
         self.departures.narrowed = value;
     }
@@ -209,13 +211,14 @@ impl OpusEncoder {
     /// Native departure: weigh a mid-only stereo layout for 24/48 kHz SILK
     /// packets that libopus codes as a stereo stream (see the module
     /// documentation).
+    #[cfg_attr(not(feature = "silk"), allow(dead_code))]
     pub fn set_silk_mid_only(&mut self, value: bool) {
         self.departures.mid_only = value;
     }
 
     /// Whether the last packet left libopus's coding by the stereo ranking
     /// or the narrowed regime (the 24/48 kHz mid-only layout aside).
-    #[cfg(test)]
+    #[cfg(all(test, feature = "silk"))]
     pub(in crate::encoder) const fn silk_departed(&self) -> bool {
         self.departures.departed
     }

@@ -1,29 +1,12 @@
 //! SILK Decoder Implementation
 //!
-//! # Resampling (Optional, Non-Normative)
-//!
-//! RFC 6716 Section 4.2.9 (lines 5724-5795)
+//! # Resampling
 //!
 //! SILK outputs audio at 8 kHz (NB), 12 kHz (MB), or 16 kHz (WB).
-//! To convert to other sample rates (e.g., 48 kHz), resampling is required.
-//!
-//! ## Normative vs Non-Normative
-//!
-//! **NORMATIVE (RFC Table 54):**
-//! * Resampler delays: NB: 0.538ms, MB: 0.692ms, WB: 0.706ms
-//! * These delays MUST be accounted for in encoder/decoder synchronization
-//!
-//! **NON-NORMATIVE (RFC lines 5732-5734):**
-//! * The resampling algorithm itself
-//! * You can use ANY resampling method
-//!
-//! ## Using Resampling
-//!
-//! This implementation provides only the normative delay constants via
-//! `SilkDecoder::resampler_delay_ms()`. For actual resampling, you can:
-//! * Use SILK output directly at 8/12/16 kHz
-//! * Use any resampling library (e.g., `moosicbox_resampler`, `libsamplerate`, `rubato`)
-//! * Implement a custom resampling algorithm
+//! [`crate::Decoder`] converts it to the output rate with the fixed-point port
+//! of libopus's SILK resampler ([`super::resampler::SilkResampler`]), as libopus
+//! does. [`SilkDecoder::resample`] (feature `resampling`) is a separate,
+//! optional floating-point helper that the decoder does not use.
 //!
 //! ## Reset Behavior
 //!
@@ -94,9 +77,7 @@ pub struct HeaderBits {
 ///
 /// Contains all parameters needed for LTP synthesis and excitation generation
 /// for a single SILK subframe (5ms at internal rate).
-// TODO(Section 3.8.2): Remove dead_code when used in LTP synthesis
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct SubframeParams {
     /// LPC (Linear Predictive Coding) coefficients in Q12 format
     pub lpc_coeffs_q12: Vec<i16>,
@@ -139,30 +120,21 @@ impl StereoState {
 
 #[derive(Debug, Clone)]
 struct LtpState {
-    out_buffer: Vec<f32>,
-    lpc_buffer: Vec<f32>,
-    lpc_history_q14: Vec<i32>, // Changed to Q14 fixed-point
+    lpc_history_q14: Vec<i32>,
 }
 
 impl LtpState {
     const fn new() -> Self {
         Self {
-            out_buffer: Vec::new(),
-            lpc_buffer: Vec::new(),
             lpc_history_q14: Vec::new(),
         }
     }
 
     fn init(&mut self) {
-        self.out_buffer = vec![0.0; 306];
-        self.lpc_buffer = vec![0.0; 256];
         self.lpc_history_q14 = vec![0; 16]; // Q14 format
     }
 
-    #[allow(dead_code)]
     fn reset(&mut self) {
-        self.out_buffer.fill(0.0);
-        self.lpc_buffer.fill(0.0);
         self.lpc_history_q14.fill(0);
     }
 }
@@ -240,44 +212,28 @@ impl CoefficientMemo {
 #[allow(clippy::struct_excessive_bools)] // Reference reset/channel flags.
 pub struct SilkDecoder {
     coefficient_memo: Option<std::sync::Arc<std::sync::Mutex<CoefficientMemo>>>,
-    #[allow(dead_code)]
     sample_rate: SampleRate,
-    #[allow(dead_code)]
     channels: Channels,
-    #[allow(dead_code)]
     frame_size_ms: u8,
-    #[allow(dead_code)]
     num_silk_frames: usize,
-    #[allow(dead_code)]
     previous_stereo_weights: Option<(i16, i16)>,
-    #[allow(dead_code)]
     previous_gain_indices: [Option<u8>; 2],
-    #[allow(dead_code)]
     previous_lsf_nb: Option<[i16; 10]>,
-    #[allow(dead_code)]
     previous_lsf_wb: Option<[i16; 16]>,
     // Side-channel state is never shared with the mid/mono interpolation history.
     side_lsf_nb: Option<[i16; 10]>,
     side_lsf_wb: Option<[i16; 16]>,
     side_decoder_reset: bool,
     prev_decode_only_middle: bool,
-    #[allow(dead_code)]
     decoder_reset: bool,
-    #[allow(dead_code)]
     uncoded_side_channel: bool,
-    // TODO(Section 3.7+): Remove dead_code when used in LTP decoding
     // RFC 6716 Section 4.2.7.6.1 (lines 4130-4147):
     // Pitch lag is coded relative to "prior frame in the same channel"
     // Index 0: mid channel, Index 1: side channel
-    #[allow(dead_code)]
     previous_pitch_lag: [Option<i16>; 2],
     previous_frame_voiced: [bool; 2],
-    // TODO(Section 3.7.7): Remove dead_code when used in noise injection
-    #[allow(dead_code)]
     lcg_seed: u32,
-    #[allow(dead_code)]
     ltp_state: [LtpState; 2], // Per-channel state [mid, side]
-    #[allow(dead_code)]
     stereo_state: Option<StereoState>,
     voiced_history: [super::voiced::VoicedHistory; 2],
     mono_history: i16,
@@ -2026,11 +1982,7 @@ impl SilkDecoder {
     /// # Errors
     ///
     /// * Returns error if bandwidth is invalid
-    #[allow(
-        dead_code,
-        clippy::cast_possible_truncation,
-        clippy::cast_possible_wrap
-    )]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
     fn dequantize_lsf_residuals(
         stage1_index: u8,
         stage2_indices: &[i8],
@@ -2092,7 +2044,7 @@ impl SilkDecoder {
     /// # Errors
     ///
     /// * Returns error if bandwidth is invalid
-    #[allow(dead_code, clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+    #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
     fn compute_ihmw_weights(stage1_index: u8, bandwidth: Bandwidth) -> Result<Vec<u16>> {
         use super::lsf_constants::{LSF_CODEBOOK_NB, LSF_CODEBOOK_WB};
 
@@ -2135,7 +2087,7 @@ impl SilkDecoder {
     ///
     /// * Returns error if bandwidth is invalid
     /// * Returns error if computation fails
-    #[allow(dead_code, clippy::cast_sign_loss)]
+    #[allow(clippy::cast_sign_loss)]
     pub(crate) fn reconstruct_lsf(
         stage1_index: u8,
         stage2_indices: &[i8],
@@ -2178,7 +2130,6 @@ impl SilkDecoder {
     ///
     /// * Returns error if bandwidth is invalid
     #[allow(
-        dead_code,
         clippy::cast_sign_loss,
         clippy::cast_possible_wrap,
         clippy::cast_possible_truncation,
@@ -2266,114 +2217,6 @@ impl SilkDecoder {
         Ok(nlsf_q15)
     }
 
-    /// Decodes and applies LSF interpolation for 20ms frames (RFC 6716 Section 4.2.7.5.5, lines 3591-3626).
-    ///
-    /// # Arguments
-    /// * `range_decoder` - Range decoder for reading interpolation weight
-    /// * `n2_q15` - Current frame's normalized LSF coefficients (Q15)
-    /// * `bandwidth` - Audio bandwidth (determines which previous LSFs to use)
-    ///
-    /// # Returns
-    /// * `Ok(Some(n1_q15))` - Interpolated LSFs for first half of 20ms frame
-    /// * `Ok(None)` - No interpolation (10ms frame or first frame)
-    ///
-    /// # Errors
-    /// * Returns error if range decoder fails
-    // TODO(Section 3.5+): Remove dead_code annotation when integrated into full LSF decode pipeline
-    #[allow(dead_code, clippy::cast_possible_truncation)]
-    fn interpolate_lsf(
-        &mut self,
-        range_decoder: &mut RangeDecoder,
-        n2_q15: &[i16],
-        bandwidth: Bandwidth,
-    ) -> Result<Option<Vec<i16>>> {
-        use super::lsf_constants::LSF_INTERP_PDF;
-
-        // Only interpolate for 20ms frames (RFC line 3593-3607)
-        if self.frame_size_ms != 20 {
-            return Ok(None);
-        }
-
-        // Decode interpolation weight (Q2 format, 0-4)
-        let w_q2 = range_decoder.ec_dec_icdf(LSF_INTERP_PDF, 8)? as i16;
-
-        // RFC lines 3601-3607: Override w_Q2 to 4 in special cases
-        // After either:
-        //   1. An uncoded regular SILK frame in the side channel, or
-        //   2. A decoder reset
-        // The decoder still decodes the factor but ignores its value and uses 4 instead
-        let effective_w_q2 = if self.decoder_reset || self.uncoded_side_channel {
-            4 // Force to 4 (means use n2 directly, full interpolation to current frame)
-        } else {
-            w_q2
-        };
-
-        // Clear reset flag after first use
-        if self.decoder_reset {
-            self.decoder_reset = false;
-        }
-
-        // Clear uncoded side channel flag (one-shot flag)
-        if self.uncoded_side_channel {
-            self.uncoded_side_channel = false;
-        }
-
-        // Get previous frame LSFs based on bandwidth
-        let n0_q15 = match bandwidth {
-            Bandwidth::Narrowband | Bandwidth::Mediumband => {
-                self.previous_lsf_nb.as_ref().map(<[i16; 10]>::as_slice)
-            }
-            Bandwidth::Wideband => self.previous_lsf_wb.as_ref().map(<[i16; 16]>::as_slice),
-            _ => {
-                return Err(Error::SilkDecoder(
-                    "invalid bandwidth for LSF interpolation".to_string(),
-                ));
-            }
-        };
-
-        n0_q15.map_or(Ok(None), |n0| {
-            // RFC line 3623: n1_Q15[k] = n0_Q15[k] + (w_Q2*(n2_Q15[k] - n0_Q15[k]) >> 2)
-            // Use effective_w_q2 (may be overridden to 4)
-            let n1_q15: Vec<i16> = n0
-                .iter()
-                .zip(n2_q15.iter())
-                .map(|(&n0_val, &n2_val)| {
-                    let diff = i32::from(n2_val) - i32::from(n0_val);
-                    let weighted = (i32::from(effective_w_q2) * diff) >> 2;
-                    (i32::from(n0_val) + weighted) as i16
-                })
-                .collect();
-            Ok(Some(n1_q15))
-        })
-    }
-
-    /// Stores current frame's LSFs as previous for next frame's interpolation.
-    // TODO(Section 3.5+): Remove dead_code annotation when integrated into full LSF decode pipeline
-    #[allow(dead_code)]
-    fn store_previous_lsf(&mut self, nlsf_q15: &[i16], bandwidth: Bandwidth) {
-        match bandwidth {
-            Bandwidth::Narrowband | Bandwidth::Mediumband if nlsf_q15.len() >= 10 => {
-                let mut arr = [0_i16; 10];
-                arr.copy_from_slice(&nlsf_q15[..10]);
-                self.previous_lsf_nb = Some(arr);
-            }
-            Bandwidth::Wideband if nlsf_q15.len() >= 16 => {
-                let mut arr = [0_i16; 16];
-                arr.copy_from_slice(&nlsf_q15[..16]);
-                self.previous_lsf_wb = Some(arr);
-            }
-            _ => {}
-        }
-    }
-
-    /// Marks that an uncoded side channel frame was encountered.
-    /// This will cause the next interpolation to use `w_Q2=4` (RFC lines 3601-3607).
-    // TODO(Section 3.5+): Remove dead_code annotation when integrated into full LSF decode pipeline
-    #[allow(dead_code)]
-    const fn mark_uncoded_side_channel(&mut self) {
-        self.uncoded_side_channel = true;
-    }
-
     /// Resets decoder state for mode transitions.
     ///
     /// RFC 6716 Section 4.5.2 (lines 7088-7102): SILK state must be reset when
@@ -2433,9 +2276,7 @@ impl SilkDecoder {
     ///
     /// # Errors
     /// * Returns error if bandwidth is invalid
-    // TODO(Section 3.5): Remove dead_code annotation when called by LPC coefficient limiting
     #[allow(
-        dead_code,
         clippy::cast_possible_truncation,
         clippy::cast_possible_wrap,
         clippy::cast_sign_loss
@@ -2552,8 +2393,6 @@ impl SilkDecoder {
     /// * Returns error if bandwidth is invalid
     ///
     /// RFC 6716 lines 3893-4120
-    // TODO(Section 3.6+): Remove dead_code annotation when integrated into full decoder pipeline
-    #[allow(dead_code)]
     pub fn limit_lpc_coefficients(nlsf_q15: &[i16], bandwidth: Bandwidth) -> Result<Vec<i16>> {
         // Step 1: Convert LSF to LPC (from Section 3.4)
         let mut a32_q17 = Self::lsf_to_lpc(nlsf_q15, bandwidth)?;
@@ -2782,8 +2621,6 @@ impl SilkDecoder {
     /// # Panics
     ///
     /// Panics if integer conversions cannot be performed.
-    // TODO(Section 3.7+): Remove dead_code when integrated into frame decoder
-    #[allow(dead_code)]
     fn decode_primary_pitch_lag(
         &mut self,
         range_decoder: &mut RangeDecoder,
@@ -2836,8 +2673,6 @@ impl SilkDecoder {
     /// # Errors
     ///
     /// * Returns error if range decoder fails or parameters invalid
-    // TODO(Section 3.7+): Remove dead_code when integrated into frame decoder
-    #[allow(dead_code)]
     fn decode_pitch_contour(
         &self,
         range_decoder: &mut RangeDecoder,
@@ -2928,8 +2763,6 @@ impl SilkDecoder {
     /// # Errors
     ///
     /// * Returns error if range decoder fails
-    // TODO(Section 3.7+): Remove dead_code when integrated into frame decoder
-    #[allow(dead_code)]
     fn decode_ltp_filter_coefficients(
         &self,
         range_decoder: &mut RangeDecoder,
@@ -3001,8 +2834,6 @@ impl SilkDecoder {
     /// # Errors
     ///
     /// * Returns error if range decoder fails
-    // TODO(Section 3.7+): Remove dead_code when integrated into frame decoder
-    #[allow(dead_code)]
     fn decode_ltp_scaling(range_decoder: &mut RangeDecoder, should_decode: bool) -> Result<u16> {
         use super::ltp_constants::{LTP_SCALING_PDF, ltp_scaling_factor_q14};
 
@@ -3019,8 +2850,6 @@ impl SilkDecoder {
     /// # Errors
     ///
     /// * Returns error if range decoder fails
-    // TODO(Section 3.7.7): Remove dead_code when used in noise injection
-    #[allow(dead_code)]
     pub fn decode_lcg_seed(&mut self, range_decoder: &mut RangeDecoder) -> Result<u32> {
         use super::excitation_constants::LCG_SEED_PDF;
 
@@ -3034,8 +2863,6 @@ impl SilkDecoder {
     /// # Errors
     ///
     /// * Returns error if bandwidth/frame size combination is invalid
-    // TODO(Section 3.7.4): Remove dead_code when used in pulse location decoding
-    #[allow(dead_code)]
     pub fn get_shell_block_count(bandwidth: Bandwidth, frame_size_ms: u8) -> Result<usize> {
         use super::excitation_constants::get_shell_block_count;
 
@@ -3054,8 +2881,6 @@ impl SilkDecoder {
     /// # Errors
     ///
     /// * Returns error if range decoder fails
-    // TODO(Section 3.7.4): Remove dead_code when used in pulse location decoding
-    #[allow(dead_code)]
     pub fn decode_rate_level(
         &self,
         range_decoder: &mut RangeDecoder,
@@ -3078,8 +2903,6 @@ impl SilkDecoder {
     ///
     /// * Returns error if range decoder fails
     /// * Returns error if rate level is invalid
-    // TODO(Section 3.7.4): Remove dead_code when used in pulse location decoding
-    #[allow(dead_code)]
     pub fn decode_pulse_count(
         &self,
         range_decoder: &mut RangeDecoder,
@@ -3139,8 +2962,6 @@ impl SilkDecoder {
     ///
     /// * Returns error if range decoder fails
     /// * Returns error if invalid partition size/pulse count combination
-    // TODO(Section 3.7.5): Remove dead_code when used in LSB decoding
-    #[allow(dead_code)]
     pub fn decode_pulse_locations(
         &self,
         range_decoder: &mut RangeDecoder,
@@ -3229,8 +3050,6 @@ impl SilkDecoder {
     /// # Errors
     ///
     /// * Returns error if range decoder fails
-    // TODO(Section 3.7.6): Remove dead_code when used in sign decoding
-    #[allow(dead_code)]
     #[allow(clippy::cast_possible_truncation)]
     pub fn decode_lsbs(
         &self,
@@ -3526,232 +3345,7 @@ impl SilkDecoder {
         e_q14
     }
 
-    // TODO(Section 3.8.2): Remove dead_code when used in LTP synthesis
-    #[allow(dead_code, clippy::too_many_arguments)]
-    fn select_subframe_params(
-        subframe_index: usize,
-        frame_size_ms: u8,
-        w_q2: u8,
-        lpc_n1_q15: Option<&[i16]>,
-        lpc_n2_q15: &[i16],
-        gains_q16: &[i32],
-        pitch_lags: &[i16],
-        ltp_filters_q7: &[[i8; 5]],
-        ltp_scale_q14: i16,
-        bandwidth: Bandwidth,
-    ) -> Result<SubframeParams> {
-        let use_interpolated =
-            frame_size_ms == 20 && (subframe_index == 0 || subframe_index == 1) && w_q2 < 4;
-
-        let lpc_coeffs_q12 = if use_interpolated && let Some(lpc_n1_q15) = lpc_n1_q15 {
-            Self::limit_lpc_coefficients(lpc_n1_q15, bandwidth)?
-        } else {
-            Self::limit_lpc_coefficients(lpc_n2_q15, bandwidth)?
-        };
-
-        let adjusted_ltp_scale_q14 =
-            if frame_size_ms == 20 && (subframe_index == 2 || subframe_index == 3) && w_q2 < 4 {
-                16384
-            } else {
-                ltp_scale_q14
-            };
-
-        Ok(SubframeParams {
-            lpc_coeffs_q12,
-            gain_q16: gains_q16[subframe_index],
-            pitch_lag: pitch_lags[subframe_index],
-            ltp_filter_q7: ltp_filters_q7[subframe_index],
-            ltp_scale_q14: adjusted_ltp_scale_q14,
-        })
-    }
-
-    #[allow(dead_code, clippy::cast_precision_loss)]
-    fn ltp_synthesis_unvoiced(excitation_q14: &[i32]) -> Vec<i32> {
-        // For unvoiced frames, residual = excitation (no LTP filtering)
-        // Return as-is in Q14 format
-        excitation_q14.to_vec()
-    }
-
     #[allow(
-        dead_code,
-        clippy::too_many_lines,
-        clippy::cast_precision_loss,
-        clippy::cast_sign_loss,
-        clippy::cast_possible_wrap,
-        clippy::unnecessary_wraps,
-        clippy::similar_names,
-        clippy::needless_pass_by_ref_mut
-    )]
-    fn ltp_synthesis_voiced(
-        excitation_q14: &[i32],
-        params: &SubframeParams,
-        _subframe_index: usize,
-        bandwidth: Bandwidth,
-    ) -> Result<Vec<i32>> {
-        let n = Self::samples_per_subframe(bandwidth);
-        let pitch_lag = params.pitch_lag as usize;
-
-        if excitation_q14.len() != n {
-            return Err(Error::SilkDecoder(format!(
-                "excitation length {} doesn't match subframe size {}",
-                excitation_q14.len(),
-                n
-            )));
-        }
-
-        // Initialize LTP history buffer with zeros (16 samples max for 5-tap filter)
-        let ltp_buf_size = pitch_lag + 5;
-        let mut ltp_buf_q14 = vec![0_i32; ltp_buf_size];
-
-        // TODO: Copy history from previous subframe when state management is implemented
-
-        let mut residual_q14 = Vec::with_capacity(n);
-
-        for (i, value) in excitation_q14.iter().enumerate().take(n) {
-            // Apply 5-tap LTP filter to compute prediction
-            // Matches libopus NSQ.c line 225: LTP_pred_Q13 = sum(b_Q7[k] * sLTP[i-lag+2-k]) >> 7
-            let mut ltp_pred_q14 = 0_i64;
-
-            for (k, &b_q7) in params.ltp_filter_q7.iter().enumerate() {
-                let tap_idx = if i + 2 >= k + pitch_lag {
-                    i + 2 - k - pitch_lag
-                } else {
-                    // Access history buffer
-                    ltp_buf_size - (pitch_lag + k - i - 2)
-                };
-
-                let ltp_val = if tap_idx < ltp_buf_q14.len() {
-                    ltp_buf_q14[tap_idx]
-                } else {
-                    0
-                };
-
-                // ltp_val is Q14, b_q7 is Q7, product is Q21, >> 7 gives Q14
-                ltp_pred_q14 += (i64::from(ltp_val) * i64::from(b_q7)) >> 7;
-            }
-
-            // Add excitation to LTP prediction: residual = excitation + LTP_pred
-            #[allow(clippy::cast_possible_truncation)]
-            let res_val_q14 = value.saturating_add(ltp_pred_q14 as i32);
-
-            // Store in LTP buffer for next samples
-            ltp_buf_q14.push(res_val_q14);
-
-            residual_q14.push(res_val_q14);
-        }
-
-        Ok(residual_q14)
-    }
-
-    // Preserve separate product and accumulation rounding in this legacy floating-point
-    // reference path. Fused multiply-add would change sample values relative to it.
-    #[allow(
-        dead_code,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss,
-        clippy::suboptimal_flops
-    )]
-    fn ltp_synthesis_voiced_old(
-        &self,
-        excitation_q23: &[i32],
-        params: &SubframeParams,
-        subframe_index: usize,
-        bandwidth: Bandwidth,
-        channel_idx: usize,
-    ) -> Vec<f32> {
-        let n = Self::samples_per_subframe(bandwidth);
-        let j = Self::subframe_start_index(subframe_index, n);
-        let pitch_lag = params.pitch_lag as usize;
-
-        let mut res = Vec::new();
-
-        let out_end = if params.ltp_scale_q14 == 16384 {
-            j.saturating_sub(subframe_index.saturating_sub(2) * n)
-        } else {
-            j.saturating_sub(subframe_index * n)
-        };
-
-        let out_start = j.saturating_sub(pitch_lag + 2);
-
-        for i in out_start..out_end {
-            let out_val = self.ltp_state[channel_idx]
-                .out_buffer
-                .get(i)
-                .copied()
-                .unwrap_or(0.0);
-
-            let mut lpc_sum = 0.0_f32;
-            for (k, &a_q12) in params.lpc_coeffs_q12.iter().enumerate() {
-                let idx = i.saturating_sub(k + 1);
-                let out_prev = self.ltp_state[channel_idx]
-                    .out_buffer
-                    .get(idx)
-                    .copied()
-                    .unwrap_or(0.0);
-                lpc_sum += out_prev * (f32::from(a_q12) / 4096.0);
-            }
-
-            let whitened = out_val - lpc_sum;
-            let clamped = whitened.clamp(-1.0, 1.0);
-            let scale = (4.0 * f32::from(params.ltp_scale_q14)) / params.gain_q16 as f32;
-            let res_val = scale * clamped;
-
-            res.push(res_val);
-        }
-
-        for i in out_end..j {
-            let lpc_val = self.ltp_state[channel_idx]
-                .lpc_buffer
-                .get(i)
-                .copied()
-                .unwrap_or(0.0);
-
-            let mut lpc_sum = 0.0_f32;
-            for (k, &a_q12) in params.lpc_coeffs_q12.iter().enumerate() {
-                let idx = i.saturating_sub(k + 1);
-                let lpc_prev = self.ltp_state[channel_idx]
-                    .lpc_buffer
-                    .get(idx)
-                    .copied()
-                    .unwrap_or(0.0);
-                lpc_sum += lpc_prev * (f32::from(a_q12) / 4096.0);
-            }
-
-            let whitened = lpc_val - lpc_sum;
-            let scale = 65536.0 / params.gain_q16 as f32;
-            let res_val = scale * whitened;
-
-            res.push(res_val);
-        }
-
-        let res_base_offset = res.len();
-
-        for (i, &e_val) in excitation_q23.iter().enumerate() {
-            let e_normalized = e_val as f32 / (1_i32 << 23) as f32;
-
-            let mut ltp_sum = 0.0_f32;
-            for (k, &b_q7) in params.ltp_filter_q7.iter().enumerate() {
-                let global_idx = j + i;
-                let target_idx = global_idx
-                    .saturating_sub(pitch_lag)
-                    .saturating_add(2)
-                    .saturating_sub(k);
-                let res_idx = target_idx.saturating_sub(out_start);
-
-                let res_prev = res.get(res_idx).copied().unwrap_or(0.0);
-
-                ltp_sum += res_prev * (f32::from(b_q7) / 128.0);
-            }
-
-            let res_val = e_normalized + ltp_sum;
-            res.push(res_val);
-        }
-
-        res[res_base_offset..].to_vec()
-    }
-
-    #[allow(
-        dead_code,
         clippy::too_many_lines,
         clippy::cast_possible_truncation,
         clippy::cast_possible_wrap
@@ -3856,35 +3450,7 @@ impl SilkDecoder {
         Ok(output)
     }
 
-    #[allow(dead_code)]
-    fn update_ltp_buffers(
-        &mut self,
-        unclamped_lpc: &[f32],
-        output: &[f32],
-        subframe_index: usize,
-        bandwidth: Bandwidth,
-        channel_idx: usize,
-    ) {
-        let n = Self::samples_per_subframe(bandwidth);
-        let j = Self::subframe_start_index(subframe_index, n);
-
-        for (offset, &val) in output.iter().enumerate() {
-            let idx = j + offset;
-            if idx < self.ltp_state[channel_idx].out_buffer.len() {
-                self.ltp_state[channel_idx].out_buffer[idx] = val;
-            }
-        }
-
-        for (offset, &val) in unclamped_lpc.iter().enumerate() {
-            let idx = j + offset;
-            if idx < self.ltp_state[channel_idx].lpc_buffer.len() {
-                self.ltp_state[channel_idx].lpc_buffer[idx] = val;
-            }
-        }
-    }
-
     #[allow(
-        dead_code,
         clippy::too_many_lines,
         clippy::similar_names,
         clippy::cast_sign_loss,
@@ -4069,75 +3635,12 @@ impl SilkDecoder {
         Ok(())
     }
 
-    #[allow(dead_code)]
-    fn apply_mono_delay(&mut self, samples: &[i16]) -> Vec<i16> {
-        let mut delayed = Vec::with_capacity(samples.len());
-
-        if let Some(state) = &self.stereo_state {
-            delayed.push(state.s_mid[1]);
-        } else {
-            delayed.push(0);
-        }
-
-        if !samples.is_empty() {
-            delayed.extend_from_slice(&samples[0..samples.len().saturating_sub(1)]);
-        }
-
-        if let Some(state) = &mut self.stereo_state
-            && !samples.is_empty()
-        {
-            state.s_mid[1] = samples[samples.len() - 1];
-        }
-
-        delayed
-    }
-
-    // TODO(Section 3.8.2): Remove dead_code when used in LTP synthesis
-    #[allow(dead_code)]
     const fn samples_per_subframe(bandwidth: Bandwidth) -> usize {
         match bandwidth {
             Bandwidth::Narrowband => 40,
             Bandwidth::Mediumband => 60,
             Bandwidth::Wideband => 80,
             _ => unreachable!(),
-        }
-    }
-
-    // TODO(Section 3.8.2): Remove dead_code when used in LTP synthesis
-    #[allow(dead_code)]
-    const fn num_subframes(frame_size_ms: u8) -> usize {
-        match frame_size_ms {
-            10 => 2,
-            20 => 4,
-            _ => unreachable!(),
-        }
-    }
-
-    // TODO(Section 3.8.2): Remove dead_code when used in LTP synthesis
-    #[allow(dead_code)]
-    const fn subframe_start_index(subframe_index: usize, samples_per_subframe: usize) -> usize {
-        subframe_index * samples_per_subframe
-    }
-
-    /// Returns normative resampler delay in milliseconds for a given bandwidth.
-    ///
-    /// These delay values are specified in RFC 6716 Table 54 (lines 5766-5775).
-    /// The delays are normative and must be accounted for in decoder implementations.
-    ///
-    /// # Arguments
-    ///
-    /// * `bandwidth` - SILK bandwidth (Narrowband/Mediumband/Wideband)
-    ///
-    /// # Returns
-    ///
-    /// Resampler delay in milliseconds (0.0 for unsupported bandwidths)
-    #[must_use]
-    pub const fn resampler_delay_ms(bandwidth: Bandwidth) -> f32 {
-        match bandwidth {
-            Bandwidth::Narrowband => 0.538,
-            Bandwidth::Mediumband => 0.692,
-            Bandwidth::Wideband => 0.706,
-            _ => 0.0,
         }
     }
 
@@ -4760,84 +4263,6 @@ mod tests {
     }
 
     #[test]
-    fn test_lsf_interpolation_20ms_nb() {
-        let data = vec![0xFF; 50];
-        let mut range_decoder = RangeDecoder::new(&data).unwrap();
-        let mut decoder = SilkDecoder::new(SampleRate::Hz8000, Channels::Mono, 20).unwrap();
-
-        decoder.previous_lsf_nb = Some([100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]);
-        decoder.decoder_reset = false; // Normal operation
-
-        let n2_q15 = vec![150, 250, 350, 450, 550, 650, 750, 850, 950, 1050];
-        let result = decoder.interpolate_lsf(&mut range_decoder, &n2_q15, Bandwidth::Narrowband);
-
-        assert!(result.is_ok());
-        let interpolated = result.unwrap();
-        assert!(interpolated.is_some());
-        assert_eq!(interpolated.unwrap().len(), 10);
-    }
-
-    #[test]
-    fn test_lsf_interpolation_decoder_reset_forces_w_q2_4() {
-        // RFC lines 3601-3607: After decoder reset, w_Q2 must be forced to 4
-        let data = vec![0x00; 50]; // Will decode w_Q2 = 0
-        let mut range_decoder = RangeDecoder::new(&data).unwrap();
-        let mut decoder = SilkDecoder::new(SampleRate::Hz8000, Channels::Mono, 20).unwrap();
-
-        decoder.previous_lsf_nb = Some([100; 10]);
-        decoder.decoder_reset = true; // Reset flag set
-
-        let n2_q15 = vec![200; 10];
-        let result = decoder.interpolate_lsf(&mut range_decoder, &n2_q15, Bandwidth::Narrowband);
-
-        assert!(result.is_ok());
-        let interpolated = result.unwrap();
-        assert!(interpolated.is_some());
-
-        // With w_Q2=4, interpolation should give n2 (full interpolation)
-        let n1 = interpolated.unwrap();
-        assert_eq!(n1[0], 200); // Should be n2, not interpolated with n0
-
-        // Verify reset flag was cleared
-        assert!(!decoder.decoder_reset);
-    }
-
-    #[test]
-    fn test_lsf_interpolation_uncoded_side_channel_forces_w_q2_4() {
-        // RFC lines 3601-3607: After uncoded side channel, w_Q2 must be forced to 4
-        let data = vec![0x00; 50]; // Will decode w_Q2 = 0
-        let mut range_decoder = RangeDecoder::new(&data).unwrap();
-        let mut decoder = SilkDecoder::new(SampleRate::Hz8000, Channels::Mono, 20).unwrap();
-
-        decoder.previous_lsf_nb = Some([100; 10]);
-        decoder.decoder_reset = false;
-        decoder.uncoded_side_channel = true; // Uncoded side channel flag set
-
-        let n2_q15 = vec![200; 10];
-        let result = decoder.interpolate_lsf(&mut range_decoder, &n2_q15, Bandwidth::Narrowband);
-
-        assert!(result.is_ok());
-        let interpolated = result.unwrap();
-        assert!(interpolated.is_some());
-
-        // With w_Q2=4, should get full interpolation to n2
-        let n1 = interpolated.unwrap();
-        assert_eq!(n1[0], 200);
-
-        // Verify flag was cleared
-        assert!(!decoder.uncoded_side_channel);
-    }
-
-    #[test]
-    fn test_mark_uncoded_side_channel() {
-        let mut decoder = SilkDecoder::new(SampleRate::Hz8000, Channels::Mono, 20).unwrap();
-
-        assert!(!decoder.uncoded_side_channel);
-        decoder.mark_uncoded_side_channel();
-        assert!(decoder.uncoded_side_channel);
-    }
-
-    #[test]
     fn test_reset_decoder_state() {
         let mut decoder = SilkDecoder::new(SampleRate::Hz8000, Channels::Mono, 20).unwrap();
 
@@ -4850,76 +4275,6 @@ mod tests {
 
         assert!(decoder.decoder_reset);
         assert!(decoder.previous_lsf_nb.is_none());
-    }
-
-    #[test]
-    fn test_lsf_interpolation_10ms_returns_none() {
-        let data = vec![0xFF; 50];
-        let mut range_decoder = RangeDecoder::new(&data).unwrap();
-        let mut decoder = SilkDecoder::new(SampleRate::Hz8000, Channels::Mono, 10).unwrap();
-
-        let n2_q15 = vec![100; 10];
-        let result = decoder.interpolate_lsf(&mut range_decoder, &n2_q15, Bandwidth::Narrowband);
-
-        assert!(result.is_ok());
-        assert!(result.unwrap().is_none());
-    }
-
-    #[test]
-    fn test_lsf_interpolation_no_previous_returns_none() {
-        let data = vec![0xFF; 50];
-        let mut range_decoder = RangeDecoder::new(&data).unwrap();
-        let mut decoder = SilkDecoder::new(SampleRate::Hz8000, Channels::Mono, 20).unwrap();
-        decoder.decoder_reset = false; // Clear initial reset flag
-
-        let n2_q15 = vec![100; 10];
-        let result = decoder.interpolate_lsf(&mut range_decoder, &n2_q15, Bandwidth::Narrowband);
-
-        assert!(result.is_ok());
-        assert!(result.unwrap().is_none());
-    }
-
-    #[test]
-    fn test_lsf_interpolation_wb() {
-        let data = vec![0xFF; 50];
-        let mut range_decoder = RangeDecoder::new(&data).unwrap();
-        let mut decoder = SilkDecoder::new(SampleRate::Hz16000, Channels::Mono, 20).unwrap();
-
-        decoder.previous_lsf_wb = Some([100; 16]);
-        decoder.decoder_reset = false;
-        let n2_q15 = vec![200; 16];
-        let result = decoder.interpolate_lsf(&mut range_decoder, &n2_q15, Bandwidth::Wideband);
-
-        assert!(result.is_ok());
-        assert!(result.unwrap().is_some());
-    }
-
-    #[test]
-    fn test_store_previous_lsf_nb() {
-        let mut decoder = SilkDecoder::new(SampleRate::Hz8000, Channels::Mono, 20).unwrap();
-        let nlsf = vec![10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
-
-        decoder.store_previous_lsf(&nlsf, Bandwidth::Narrowband);
-
-        assert!(decoder.previous_lsf_nb.is_some());
-        assert_eq!(
-            decoder.previous_lsf_nb.unwrap(),
-            [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
-        );
-    }
-
-    #[test]
-    fn test_store_previous_lsf_wb() {
-        let mut decoder = SilkDecoder::new(SampleRate::Hz16000, Channels::Mono, 20).unwrap();
-        let nlsf = vec![
-            10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160,
-        ];
-
-        decoder.store_previous_lsf(&nlsf, Bandwidth::Wideband);
-
-        assert!(decoder.previous_lsf_wb.is_some());
-        assert_eq!(decoder.previous_lsf_wb.unwrap()[0], 10);
-        assert_eq!(decoder.previous_lsf_wb.unwrap()[15], 160);
     }
 
     #[test]
@@ -6079,239 +5434,6 @@ mod tests {
     }
 
     #[test]
-    fn test_subframe_params_interpolated_lpc() {
-        let n1_q15 = vec![100_i16; 16];
-        let n2_q15 = vec![200_i16; 16];
-        let gains = vec![65536_i32; 4];
-        let pitch_lags = vec![100_i16; 4];
-        let ltp_filters = vec![[10_i8; 5]; 4];
-        let params = SilkDecoder::select_subframe_params(
-            0,
-            20,
-            3,
-            Some(&n1_q15),
-            &n2_q15,
-            &gains,
-            &pitch_lags,
-            &ltp_filters,
-            14000,
-            Bandwidth::Wideband,
-        )
-        .unwrap();
-        assert_eq!(params.lpc_coeffs_q12.len(), 16);
-        assert_eq!(params.ltp_scale_q14, 14000);
-    }
-
-    #[test]
-    fn test_subframe_params_interpolated_lpc_subframe1() {
-        let n1_q15 = vec![100_i16; 16];
-        let n2_q15 = vec![200_i16; 16];
-        let gains = vec![65536_i32; 4];
-        let pitch_lags = vec![100_i16; 4];
-        let ltp_filters = vec![[10_i8; 5]; 4];
-        let params = SilkDecoder::select_subframe_params(
-            1,
-            20,
-            3,
-            Some(&n1_q15),
-            &n2_q15,
-            &gains,
-            &pitch_lags,
-            &ltp_filters,
-            14000,
-            Bandwidth::Wideband,
-        )
-        .unwrap();
-        assert_eq!(params.lpc_coeffs_q12.len(), 16);
-    }
-
-    #[test]
-    fn test_subframe_params_normal_lpc_w_q2_ge_4() {
-        let n1_q15 = vec![100_i16; 16];
-        let n2_q15 = vec![200_i16; 16];
-        let gains = vec![65536_i32; 4];
-        let pitch_lags = vec![100_i16; 4];
-        let ltp_filters = vec![[10_i8; 5]; 4];
-        let params = SilkDecoder::select_subframe_params(
-            0,
-            20,
-            4,
-            Some(&n1_q15),
-            &n2_q15,
-            &gains,
-            &pitch_lags,
-            &ltp_filters,
-            14000,
-            Bandwidth::Wideband,
-        )
-        .unwrap();
-        assert_eq!(params.lpc_coeffs_q12.len(), 16);
-    }
-
-    #[test]
-    fn test_subframe_params_normal_lpc_subframe2() {
-        let n2_q15 = vec![200_i16; 16];
-        let gains = vec![65536_i32; 4];
-        let pitch_lags = vec![100_i16; 4];
-        let ltp_filters = vec![[10_i8; 5]; 4];
-        let params = SilkDecoder::select_subframe_params(
-            2,
-            20,
-            3,
-            None,
-            &n2_q15,
-            &gains,
-            &pitch_lags,
-            &ltp_filters,
-            14000,
-            Bandwidth::Wideband,
-        )
-        .unwrap();
-        assert_eq!(params.lpc_coeffs_q12.len(), 16);
-    }
-
-    #[test]
-    fn test_subframe_params_ltp_scale_adjustment_subframe2() {
-        let n2_q15 = vec![200_i16; 16];
-        let gains = vec![65536_i32; 4];
-        let pitch_lags = vec![100_i16; 4];
-        let ltp_filters = vec![[10_i8; 5]; 4];
-        let params = SilkDecoder::select_subframe_params(
-            2,
-            20,
-            3,
-            None,
-            &n2_q15,
-            &gains,
-            &pitch_lags,
-            &ltp_filters,
-            14000,
-            Bandwidth::Wideband,
-        )
-        .unwrap();
-        assert_eq!(params.ltp_scale_q14, 16384);
-    }
-
-    #[test]
-    fn test_subframe_params_ltp_scale_adjustment_subframe3() {
-        let n2_q15 = vec![200_i16; 16];
-        let gains = vec![65536_i32; 4];
-        let pitch_lags = vec![100_i16; 4];
-        let ltp_filters = vec![[10_i8; 5]; 4];
-        let params = SilkDecoder::select_subframe_params(
-            3,
-            20,
-            3,
-            None,
-            &n2_q15,
-            &gains,
-            &pitch_lags,
-            &ltp_filters,
-            14000,
-            Bandwidth::Wideband,
-        )
-        .unwrap();
-        assert_eq!(params.ltp_scale_q14, 16384);
-    }
-
-    #[test]
-    fn test_subframe_params_ltp_scale_normal_w_q2_ge_4() {
-        let n2_q15 = vec![200_i16; 16];
-        let gains = vec![65536_i32; 4];
-        let pitch_lags = vec![100_i16; 4];
-        let ltp_filters = vec![[10_i8; 5]; 4];
-        let params = SilkDecoder::select_subframe_params(
-            2,
-            20,
-            4,
-            None,
-            &n2_q15,
-            &gains,
-            &pitch_lags,
-            &ltp_filters,
-            14000,
-            Bandwidth::Wideband,
-        )
-        .unwrap();
-        assert_eq!(params.ltp_scale_q14, 14000);
-    }
-
-    #[test]
-    fn test_subframe_params_10ms_frame() {
-        let n2_q15 = vec![200_i16; 16];
-        let gains = vec![65536_i32; 2];
-        let pitch_lags = vec![100_i16; 2];
-        let ltp_filters = vec![[10_i8; 5]; 2];
-        let params = SilkDecoder::select_subframe_params(
-            0,
-            10,
-            3,
-            None,
-            &n2_q15,
-            &gains,
-            &pitch_lags,
-            &ltp_filters,
-            14000,
-            Bandwidth::Wideband,
-        )
-        .unwrap();
-        assert_eq!(params.ltp_scale_q14, 14000);
-    }
-
-    #[test]
-    fn test_subframe_params_nb_bandwidth() {
-        let n2_q15 = vec![200_i16; 10];
-        let gains = vec![65536_i32; 4];
-        let pitch_lags = vec![100_i16; 4];
-        let ltp_filters = vec![[10_i8; 5]; 4];
-        let params = SilkDecoder::select_subframe_params(
-            0,
-            20,
-            3,
-            None,
-            &n2_q15,
-            &gains,
-            &pitch_lags,
-            &ltp_filters,
-            14000,
-            Bandwidth::Narrowband,
-        )
-        .unwrap();
-        assert_eq!(params.lpc_coeffs_q12.len(), 10);
-    }
-
-    #[test]
-    fn test_subframe_params_field_values() {
-        let n2_q15 = vec![200_i16; 16];
-        let gains = vec![10000_i32, 20000, 30000, 40000];
-        let pitch_lags = vec![80_i16, 90, 100, 110];
-        let ltp_filters = vec![
-            [1_i8, 2, 3, 4, 5],
-            [5, 10, 15, 10, 5],
-            [2, 4, 6, 4, 2],
-            [1, 1, 1, 1, 1],
-        ];
-        let params = SilkDecoder::select_subframe_params(
-            1,
-            20,
-            4,
-            None,
-            &n2_q15,
-            &gains,
-            &pitch_lags,
-            &ltp_filters,
-            14000,
-            Bandwidth::Wideband,
-        )
-        .unwrap();
-        assert_eq!(params.gain_q16, 20000);
-        assert_eq!(params.pitch_lag, 90);
-        assert_eq!(params.ltp_filter_q7, [5, 10, 15, 10, 5]);
-        assert_eq!(params.ltp_scale_q14, 14000);
-        assert_eq!(params.lpc_coeffs_q12.len(), 16);
-    }
-
-    #[test]
     fn test_samples_per_subframe_nb() {
         assert_eq!(SilkDecoder::samples_per_subframe(Bandwidth::Narrowband), 40);
     }
@@ -6324,291 +5446,6 @@ mod tests {
     #[test]
     fn test_samples_per_subframe_wb() {
         assert_eq!(SilkDecoder::samples_per_subframe(Bandwidth::Wideband), 80);
-    }
-
-    #[test]
-    fn test_num_subframes_10ms() {
-        assert_eq!(SilkDecoder::num_subframes(10), 2);
-    }
-
-    #[test]
-    fn test_num_subframes_20ms() {
-        assert_eq!(SilkDecoder::num_subframes(20), 4);
-    }
-
-    #[test]
-    fn test_subframe_start_index() {
-        assert_eq!(SilkDecoder::subframe_start_index(0, 80), 0);
-        assert_eq!(SilkDecoder::subframe_start_index(1, 80), 80);
-        assert_eq!(SilkDecoder::subframe_start_index(2, 80), 160);
-        assert_eq!(SilkDecoder::subframe_start_index(3, 80), 240);
-    }
-
-    #[test]
-    fn test_ltp_synthesis_unvoiced_simple() {
-        let excitation_q14 = vec![16384, 8192, -16384, 0];
-
-        let res = SilkDecoder::ltp_synthesis_unvoiced(&excitation_q14);
-
-        assert_eq!(res.len(), 4);
-        assert_eq!(res[0], 16384);
-        assert_eq!(res[1], 8192);
-        assert_eq!(res[2], -16384);
-        assert_eq!(res[3], 0);
-    }
-
-    #[test]
-    fn test_ltp_synthesis_unvoiced_full_subframe() {
-        let excitation_q14 = vec![1000_i32; 80];
-        let res = SilkDecoder::ltp_synthesis_unvoiced(&excitation_q14);
-
-        assert_eq!(res.len(), 80);
-        for &val in &res {
-            assert_eq!(val, 1000);
-        }
-    }
-
-    #[test]
-    #[allow(clippy::float_cmp)]
-    fn test_ltp_state_initialization() {
-        let decoder = SilkDecoder::new(SampleRate::Hz16000, Channels::Mono, 20).unwrap();
-
-        assert_eq!(decoder.ltp_state[0].out_buffer.len(), 306);
-        assert_eq!(decoder.ltp_state[0].lpc_buffer.len(), 256);
-
-        for &val in &decoder.ltp_state[0].out_buffer {
-            assert_eq!(val, 0.0);
-        }
-        for &val in &decoder.ltp_state[0].lpc_buffer {
-            assert_eq!(val, 0.0);
-        }
-    }
-
-    #[test]
-    #[allow(clippy::float_cmp)]
-    fn test_ltp_state_reset() {
-        let mut decoder = SilkDecoder::new(SampleRate::Hz16000, Channels::Mono, 20).unwrap();
-
-        decoder.ltp_state[0].out_buffer[0] = 1.0;
-        decoder.ltp_state[0].lpc_buffer[0] = 2.0;
-
-        decoder.ltp_state[0].reset();
-
-        assert_eq!(decoder.ltp_state[0].out_buffer[0], 0.0);
-        assert_eq!(decoder.ltp_state[0].lpc_buffer[0], 0.0);
-    }
-
-    #[test]
-    fn test_ltp_buffer_sizes() {
-        let decoder = SilkDecoder::new(SampleRate::Hz16000, Channels::Mono, 20).unwrap();
-
-        assert_eq!(decoder.ltp_state[0].out_buffer.len(), 306);
-        assert_eq!(decoder.ltp_state[0].lpc_buffer.len(), 256);
-    }
-
-    #[test]
-    fn test_ltp_synthesis_voiced_zero_excitation() {
-        let excitation = vec![0_i32; 80];
-        let lpc_coeffs = vec![0_i16; 16];
-        let params = SubframeParams {
-            lpc_coeffs_q12: lpc_coeffs,
-            gain_q16: 65536,
-            pitch_lag: 100,
-            ltp_filter_q7: [0; 5],
-            ltp_scale_q14: 16384,
-        };
-
-        let res = SilkDecoder::ltp_synthesis_voiced(&excitation, &params, 0, Bandwidth::Wideband)
-            .unwrap();
-
-        assert_eq!(res.len(), 80);
-        for &val in &res {
-            assert_eq!(val, 0);
-        }
-    }
-
-    #[test]
-    fn test_ltp_synthesis_voiced_out_end_normal() {
-        let excitation_q14 = vec![1000_i32; 80];
-        let lpc_coeffs = vec![0_i16; 16];
-        let params = SubframeParams {
-            lpc_coeffs_q12: lpc_coeffs,
-            gain_q16: 65536,
-            pitch_lag: 100,
-            ltp_filter_q7: [0; 5],
-            ltp_scale_q14: 14000,
-        };
-
-        let res =
-            SilkDecoder::ltp_synthesis_voiced(&excitation_q14, &params, 0, Bandwidth::Wideband)
-                .unwrap();
-
-        assert_eq!(res.len(), 80);
-    }
-
-    #[test]
-    fn test_ltp_synthesis_voiced_out_end_interpolation() {
-        let excitation_q14 = vec![1000_i32; 80];
-        let lpc_coeffs = vec![0_i16; 16];
-        let params = SubframeParams {
-            lpc_coeffs_q12: lpc_coeffs,
-            gain_q16: 65536,
-            pitch_lag: 100,
-            ltp_filter_q7: [0; 5],
-            ltp_scale_q14: 16384,
-        };
-
-        let res =
-            SilkDecoder::ltp_synthesis_voiced(&excitation_q14, &params, 0, Bandwidth::Wideband)
-                .unwrap();
-
-        assert_eq!(res.len(), 80);
-    }
-
-    #[test]
-    fn test_ltp_synthesis_voiced_pitch_lag_short() {
-        let excitation = vec![1_000_000_i32; 40];
-        let lpc_coeffs = vec![0_i16; 10];
-        let params = SubframeParams {
-            lpc_coeffs_q12: lpc_coeffs,
-            gain_q16: 65536,
-            pitch_lag: 32,
-            ltp_filter_q7: [0; 5],
-            ltp_scale_q14: 16384,
-        };
-
-        let res = SilkDecoder::ltp_synthesis_voiced(&excitation, &params, 0, Bandwidth::Narrowband)
-            .unwrap();
-
-        assert_eq!(res.len(), 40);
-    }
-
-    #[test]
-    fn test_ltp_synthesis_voiced_pitch_lag_long() {
-        let excitation_q14 = vec![1000_i32; 80];
-        let lpc_coeffs = vec![0_i16; 16];
-        let params = SubframeParams {
-            lpc_coeffs_q12: lpc_coeffs,
-            gain_q16: 65536,
-            pitch_lag: 288,
-            ltp_filter_q7: [0; 5],
-            ltp_scale_q14: 16384,
-        };
-
-        let res =
-            SilkDecoder::ltp_synthesis_voiced(&excitation_q14, &params, 0, Bandwidth::Wideband)
-                .unwrap();
-
-        assert_eq!(res.len(), 80);
-    }
-
-    #[test]
-    #[allow(clippy::similar_names)]
-    fn test_ltp_synthesis_voiced_all_bandwidths() {
-        let excitation_nb = vec![1_000_000_i32; 40];
-        let output_nb = vec![0_i16; 10];
-        let params_nb = SubframeParams {
-            lpc_coeffs_q12: output_nb,
-            gain_q16: 65536,
-            pitch_lag: 80,
-            ltp_filter_q7: [0; 5],
-            ltp_scale_q14: 16384,
-        };
-
-        let res_nb =
-            SilkDecoder::ltp_synthesis_voiced(&excitation_nb, &params_nb, 0, Bandwidth::Narrowband)
-                .unwrap();
-        assert_eq!(res_nb.len(), 40);
-
-        let excitation_mb = vec![1_000_000_i32; 60];
-        let output_mb = vec![0_i16; 16];
-        let params_mb = SubframeParams {
-            lpc_coeffs_q12: output_mb,
-            gain_q16: 65536,
-            pitch_lag: 120,
-            ltp_filter_q7: [0; 5],
-            ltp_scale_q14: 16384,
-        };
-
-        let res_mb =
-            SilkDecoder::ltp_synthesis_voiced(&excitation_mb, &params_mb, 0, Bandwidth::Mediumband)
-                .unwrap();
-        assert_eq!(res_mb.len(), 60);
-
-        let excitation_wb = vec![1_000_000_i32; 80];
-        let output_wb = vec![0_i16; 16];
-        let params_wb = SubframeParams {
-            lpc_coeffs_q12: output_wb,
-            gain_q16: 65536,
-            pitch_lag: 160,
-            ltp_filter_q7: [0; 5],
-            ltp_scale_q14: 16384,
-        };
-
-        let res_wb =
-            SilkDecoder::ltp_synthesis_voiced(&excitation_wb, &params_wb, 0, Bandwidth::Wideband)
-                .unwrap();
-        assert_eq!(res_wb.len(), 80);
-    }
-
-    #[test]
-    fn test_ltp_synthesis_voiced_5tap_filter() {
-        let excitation_q14 = vec![1000_i32; 80];
-        let lpc_coeffs = vec![0_i16; 16];
-        let params = SubframeParams {
-            lpc_coeffs_q12: lpc_coeffs,
-            gain_q16: 65536,
-            pitch_lag: 100,
-            ltp_filter_q7: [10, 20, 30, 20, 10],
-            ltp_scale_q14: 16384,
-        };
-
-        let res =
-            SilkDecoder::ltp_synthesis_voiced(&excitation_q14, &params, 0, Bandwidth::Wideband)
-                .unwrap();
-
-        assert_eq!(res.len(), 80);
-    }
-
-    #[test]
-    fn test_ltp_synthesis_voiced_nonzero_gain() {
-        let excitation_q14 = vec![1000_i32; 80];
-        let lpc_coeffs = vec![0_i16; 16];
-        let params = SubframeParams {
-            lpc_coeffs_q12: lpc_coeffs,
-            gain_q16: 32768,
-            pitch_lag: 100,
-            ltp_filter_q7: [0; 5],
-            ltp_scale_q14: 16384,
-        };
-
-        let res =
-            SilkDecoder::ltp_synthesis_voiced(&excitation_q14, &params, 0, Bandwidth::Wideband)
-                .unwrap();
-
-        assert_eq!(res.len(), 80);
-    }
-
-    #[test]
-    fn test_ltp_synthesis_voiced_subframe_indices() {
-        let excitation_q14 = vec![1000_i32; 80];
-        let lpc_coeffs = vec![0_i16; 16];
-
-        for s in 0..4 {
-            let params = SubframeParams {
-                lpc_coeffs_q12: lpc_coeffs.clone(),
-                gain_q16: 65536,
-                pitch_lag: 100,
-                ltp_filter_q7: [0; 5],
-                ltp_scale_q14: if s >= 2 { 16384 } else { 14000 },
-            };
-
-            let res =
-                SilkDecoder::ltp_synthesis_voiced(&excitation_q14, &params, s, Bandwidth::Wideband)
-                    .unwrap();
-
-            assert_eq!(res.len(), 80);
-        }
     }
 
     #[test]
@@ -7011,30 +5848,6 @@ mod tests {
             assert_eq!(state.pred_prev_q13[0], 1000);
             assert_eq!(state.pred_prev_q13[1], 500);
         }
-    }
-
-    #[test]
-    fn test_mono_one_sample_delay() {
-        let mut decoder = SilkDecoder::new(SampleRate::Hz16000, Channels::Mono, 20).unwrap();
-
-        let samples = vec![1000_i16, 2000, 3000, 4000, 5000];
-        let delayed = decoder.apply_mono_delay(&samples);
-
-        assert_eq!(delayed.len(), 5);
-        assert_eq!(delayed[0], 0);
-        assert_eq!(delayed[1], 1000);
-        assert_eq!(delayed[2], 2000);
-        assert_eq!(delayed[3], 3000);
-        assert_eq!(delayed[4], 4000);
-    }
-
-    #[test]
-    fn test_resampler_delay_constants() {
-        assert!((SilkDecoder::resampler_delay_ms(Bandwidth::Narrowband) - 0.538).abs() < 1e-6);
-        assert!((SilkDecoder::resampler_delay_ms(Bandwidth::Mediumband) - 0.692).abs() < 1e-6);
-        assert!((SilkDecoder::resampler_delay_ms(Bandwidth::Wideband) - 0.706).abs() < 1e-6);
-        assert!((SilkDecoder::resampler_delay_ms(Bandwidth::SuperWideband) - 0.0).abs() < 1e-6);
-        assert!((SilkDecoder::resampler_delay_ms(Bandwidth::Fullband) - 0.0).abs() < 1e-6);
     }
 
     #[cfg(feature = "resampling")]

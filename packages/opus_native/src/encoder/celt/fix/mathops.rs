@@ -1,29 +1,9 @@
 //! Fixed-point `celt/mathops.{c,h}`.
 
 use super::macros::{
-    DB_SHIFT, add16, celt_ilog2, ec_ilog, extract16, mult16_16_p15, mult16_16_q15, mult16_32_q15,
+    DB_SHIFT, add16, celt_ilog2, extract16, mult16_16_p15, mult16_16_q15, mult16_32_q15,
     mult32_32_q31, pshr32, round16, shl16, shl32, sub16, vshr32,
 };
-
-/// `isqrt32`: `floor(sqrt(val))` for `val > 0`.
-pub(super) const fn isqrt32(mut val: u32) -> u32 {
-    let mut g = 0_u32;
-    let mut bshift = (ec_ilog(val) - 1) >> 1;
-    let mut b = 1_u32 << bshift;
-    loop {
-        let t = ((g << 1) + b) << bshift;
-        if t <= val {
-            g += b;
-            val -= t;
-        }
-        b >>= 1;
-        bshift -= 1;
-        if bshift < 0 {
-            break;
-        }
-    }
-    g
-}
 
 /// `celt_rcp`: reciprocal (Q15 input, Q16 output), `x > 0`.
 pub(super) const fn celt_rcp(x: i32) -> i32 {

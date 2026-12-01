@@ -35,7 +35,6 @@ pub enum FrameType {
 ///
 /// Controls the offset applied during Line Spectral Frequency quantization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum QuantizationOffsetType {
     /// Low offset quantization
     Low,

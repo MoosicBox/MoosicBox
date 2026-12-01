@@ -15,7 +15,6 @@
 //! it can be checked line by line against the C, hence the style allowances
 //! below for the whole module tree.
 #![allow(
-    dead_code,
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
     clippy::cast_sign_loss,
@@ -268,6 +267,7 @@ impl CeltEncoder {
     }
 
     /// `OPUS_SET_PACKET_LOSS_PERC`.
+    #[cfg(test)]
     pub const fn set_packet_loss_perc(&mut self, value: i32) {
         self.loss_rate = value;
     }
@@ -302,6 +302,7 @@ impl CeltEncoder {
     }
 
     /// `OPUS_SET_PHASE_INVERSION_DISABLED`.
+    #[cfg(test)]
     pub const fn set_phase_inversion_disabled(&mut self, value: bool) {
         self.disable_inv = value;
     }

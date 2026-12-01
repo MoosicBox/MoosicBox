@@ -12,7 +12,6 @@
 //! switching (and the redundant CELT frames and prefill that go with it)
 //! and packet-size changes.
 #![allow(
-    dead_code,
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
     clippy::cast_sign_loss,
@@ -72,8 +71,6 @@ pub enum OpusError {
     BufferTooSmall,
     /// `OPUS_INTERNAL_ERROR`.
     Internal,
-    /// A path of `opus_encode_native` not ported yet (SILK or Hybrid).
-    Unimplemented,
 }
 
 /// `StereoWidthState`.
@@ -517,11 +514,13 @@ impl OpusEncoder {
     }
 
     /// `OPUS_SET_VBR_CONSTRAINT`.
+    #[cfg(test)]
     pub const fn set_vbr_constraint(&mut self, value: bool) {
         self.vbr_constraint = value;
     }
 
     /// `OPUS_SET_COMPLEXITY` (0..=10).
+    #[cfg(test)]
     pub fn set_complexity(&mut self, value: i32) {
         self.complexity = value;
         self.celt.set_complexity(value);
@@ -539,6 +538,7 @@ impl OpusEncoder {
     /// wideband cap below 15 kbit/s is skipped too) and forced SILK above
     /// wideband as Hybrid (here capped at wideband), and its TOC-only
     /// packets carry its running mode (here the forced one).
+    #[cfg_attr(not(feature = "silk"), allow(dead_code))]
     pub const fn set_strict_mode(&mut self, value: bool) {
         self.strict = value;
     }
@@ -546,6 +546,7 @@ impl OpusEncoder {
     /// Native departure: code digitally silent frames of SILK-only
     /// (`silk`) and Hybrid (`hybrid`) frames as `SilenceCoding` says
     /// (libopus's coding by default).
+    #[cfg_attr(not(feature = "silk"), allow(dead_code))]
     pub const fn set_silence_coding(&mut self, silk: SilenceCoding, hybrid: SilenceCoding) {
         self.silk_silence = silk;
         self.hybrid_silence = hybrid;
@@ -580,28 +581,8 @@ impl OpusEncoder {
         self.user_bandwidth = value;
     }
 
-    /// `OPUS_SET_MAX_BANDWIDTH`.
-    pub const fn set_max_bandwidth(&mut self, value: i32) {
-        self.max_bandwidth = value;
-    }
-
-    /// `OPUS_SET_SIGNAL`.
-    pub const fn set_signal(&mut self, value: i32) {
-        self.signal_type = value;
-    }
-
-    /// `OPUS_SET_FORCE_CHANNELS`.
-    pub const fn set_force_channels(&mut self, value: i32) {
-        self.force_channels = value;
-    }
-
-    /// `OPUS_SET_PACKET_LOSS_PERC`.
-    pub fn set_packet_loss_perc(&mut self, value: i32) {
-        self.packet_loss_perc = value;
-        self.celt.set_packet_loss_perc(value);
-    }
-
     /// `OPUS_GET_FINAL_RANGE`.
+    #[cfg(test)]
     #[must_use]
     pub const fn final_range(&self) -> u32 {
         self.range_final

@@ -1,9 +1,9 @@
 //! Fixed-point band processing, encoder side (`celt/bands.c`).
 
 use super::macros::{
-    BITRES, EPSILON, NORM_SCALING, Q15ONE, Q31ONE, celt_ilog2, celt_inner_prod, celt_maxabs32,
-    celt_sudiv, celt_zlog2, ec_ilog, extract16, frac_mul16, mac16_16, mult16_16, mult16_16_q15,
-    mult16_32_q15, mult32_32_q31, pshr32, qconst16, shl32, vshr32,
+    BITRES, EPSILON, NORM_SCALING, Q31ONE, celt_ilog2, celt_inner_prod, celt_maxabs32, celt_sudiv,
+    celt_zlog2, ec_ilog, extract16, frac_mul16, mac16_16, mult16_16, mult16_16_q15, mult16_32_q15,
+    mult32_32_q31, pshr32, qconst16, shl32, vshr32,
 };
 use super::mathops::{celt_rcp, celt_rsqrt_norm, celt_sqrt};
 use super::rate::{bits2pulses, get_pulses, pulses2bits};
@@ -1284,9 +1284,4 @@ fn compute_channel_weights(ex: i32, ey: i32) -> [i32; 2] {
     let ey = ey.wrapping_add(min_e / 3);
     let shift = celt_ilog2(EPSILON.wrapping_add(ex.max(ey))) - 14;
     [extract16(vshr32(ex, shift)), extract16(vshr32(ey, shift))]
-}
-
-#[allow(dead_code)]
-const fn unused(_: i32) -> i32 {
-    Q15ONE
 }

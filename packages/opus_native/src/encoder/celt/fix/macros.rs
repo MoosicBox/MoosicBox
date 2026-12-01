@@ -68,17 +68,6 @@ pub(super) const fn saturate(x: i32, a: i32) -> i32 {
 }
 
 #[inline]
-pub(super) const fn sat16(x: i32) -> i32 {
-    if x > 32767 {
-        32767
-    } else if x < -32768 {
-        -32768
-    } else {
-        x
-    }
-}
-
-#[inline]
 pub(super) const fn sround16(x: i32, a: i32) -> i32 {
     extract16(saturate(pshr32(x, a), 32767))
 }
@@ -108,11 +97,6 @@ pub(super) const fn mult16_16(a: i32, b: i32) -> i32 {
 #[inline]
 pub(super) const fn mac16_16(c: i32, a: i32, b: i32) -> i32 {
     c.wrapping_add(mult16_16(a, b))
-}
-
-#[inline]
-pub(super) const fn mult16_16_q13(a: i32, b: i32) -> i32 {
-    mult16_16(a, b) >> 13
 }
 
 #[inline]

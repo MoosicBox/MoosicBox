@@ -583,7 +583,8 @@ fn public_silk_core_media_packets_match_c() {
     // (21 kbit/s, also at 120 ms); 80/100/120 ms packets; stereo below
     // libopus's mono-stream threshold; and rates near the lowest at which
     // libopus keeps the full internal bandwidth. (10 ms 12/16 kHz stereo
-    // below the threshold stays on the search encoder and is not listed.)
+    // below the threshold takes the 10 ms low-rate regime, an approved
+    // deviation, and is not listed.)
     // Below the stereo threshold the native ranking may code a full-width
     // stereo stream where libopus codes mono (an approved deviation): such
     // a stream is compared up to its first packet the encoder reports as
