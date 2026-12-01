@@ -1,0 +1,7 @@
+{
+  "revision": "34bba701ae97c913de719b1f7c10686f62cddb15",
+  "archive_sha256": "9499a9adafe802a889330e600bef986575924e81acb833bef709acf932054a11",
+  "oracle_sha256": "f410702ca2ba40e6602ef26932acf5ccba630be51b5a5064e69c53e0f73e6c65",
+  "packets_sha256": "c406da5798258222f6d85c896b6a43790c46c724d52ddf00869a4391eca72327",
+  "layout": "silk_InitEncoder; silk_Encode prefillFlag 1 on 10 ms; then 6 packets at 48 kHz API / 16 kHz internal, complexity 10, VBR with maxBits: (2 ch, 10 ms, 42800 b/s, 479), (2 ch, 20 ms, 43000, 963), (1 ch, 10 ms, 37700, 441); each packet a LE u16 length then its bytes"
+}

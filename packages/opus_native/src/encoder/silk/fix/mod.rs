@@ -750,6 +750,61 @@ impl ChannelEncoder {
         self.first_frame_after_reset = false;
     }
 
+    /// `silk_encode_frame_FIX` with `prefillFlag` set: advance the frame
+    /// counter and pass the frame through the input buffer, without analysis
+    /// or coding.
+    // Called by the hybrid SILK layer's entry from CELT.
+    #[allow(dead_code)]
+    fn prefill_frame(&mut self, input: &[i16]) {
+        self.indices.seed = (self.frame_counter & 3) as i8;
+        self.frame_counter += 1;
+        let frame = self.ltp_mem_length;
+        let la_shape_offset = LA_SHAPE_MS * self.fs_khz;
+        self.x_buf[frame + la_shape_offset..frame + la_shape_offset + self.frame_length]
+            .copy_from_slice(&input[..self.frame_length]);
+        self.x_buf.copy_within(
+            self.frame_length..self.frame_length + self.ltp_mem_length + la_shape_offset,
+            0,
+        );
+    }
+
+    /// `silk_control_encoder` after a prefill: `silk_setup_fs` for a changed
+    /// packet size (which keeps the coding state) and
+    /// `silk_setup_complexity`.
+    // Called by the hybrid SILK layer's entry from CELT.
+    #[allow(dead_code)]
+    fn reconfigure(&mut self, packet_size_ms: usize, complexity: usize) {
+        let packet_size = if self.nb_subfr == MAX_NB_SUBFR {
+            self.n_frames_per_packet * 20
+        } else {
+            self.nb_subfr * SUB_FRAME_LENGTH_MS
+        };
+        if packet_size_ms != packet_size {
+            if packet_size_ms <= 10 {
+                self.n_frames_per_packet = 1;
+                self.nb_subfr = if packet_size_ms == 10 { 2 } else { 1 };
+                self.pitch_lpc_win_length = FIND_PITCH_LPC_WIN_MS_2_SF * self.fs_khz;
+                self.pitch_contour_icdf = if self.fs_khz == 8 {
+                    &PITCH_CONTOUR_10_MS_NB_I_CDF
+                } else {
+                    &PITCH_CONTOUR_10_MS_I_CDF
+                };
+            } else {
+                self.n_frames_per_packet = packet_size_ms / 20;
+                self.nb_subfr = MAX_NB_SUBFR;
+                self.pitch_lpc_win_length = FIND_PITCH_LPC_WIN_MS * self.fs_khz;
+                self.pitch_contour_icdf = if self.fs_khz == 8 {
+                    &PITCH_CONTOUR_NB_I_CDF
+                } else {
+                    &PITCH_CONTOUR_I_CDF
+                };
+            }
+            self.frame_length = self.subfr_length * self.nb_subfr;
+            self.target_rate_bps = 0;
+        }
+        self.setup_complexity(complexity);
+    }
+
     /// Side channel reset before its first coded frame after mid-only frames
     /// (`silk_Encode`).
     fn reset_side(&mut self) {
@@ -864,6 +919,92 @@ impl CoreEncoder {
             }
         } else {
             self.resample(0, pcm);
+        }
+    }
+
+    /// `silk_Encode` with `prefillFlag` 1, as `opus_encode_native` calls it
+    /// on entering SILK or hybrid coding from CELT (after
+    /// `silk_InitEncoder`): reset the coded channels, then pass 10 ms of
+    /// input (`pcm`, interleaved at the API rate) through the resamplers,
+    /// stereo conversion, VAD and input buffers at complexity 0, coding
+    /// nothing. The next [`Self::encode`] codes at the configured packet
+    /// size and complexity again.
+    // Called by the hybrid SILK layer's entry from CELT.
+    #[allow(dead_code)]
+    pub(super) fn prefill(&mut self, pcm: &[i16], control: PacketControl) {
+        let channels_internal = control.channels_internal;
+        if channels_internal > self.n_channels_internal {
+            self.stereo.reset_for_stereo();
+        }
+        for n in 0..channels_internal {
+            self.channels[n] = ChannelEncoder::new(self.fs_khz, 10, 0);
+            self.resamplers[n] = resampler::Resampler::new(self.api_khz * 1000, self.fs_khz * 1000);
+            self.input_buf[n].fill(0);
+        }
+        self.n_channels_internal = channels_internal;
+        let frame_length = self.channels[0].frame_length;
+
+        let input_zero = pcm.iter().all(|&sample| sample == 0);
+        let silent = input_zero && self.prev_input_zero;
+        self.prev_input_zero = input_zero;
+        self.buffer_frame(pcm, control, true);
+
+        let n_bits = control.bit_rate * 10 / 1000;
+        let mut target_rate_bps = smulbb(n_bits, 100);
+        target_rate_bps -= self.n_bits_exceeded * 1000 / BITRESERVOIR_DECAY_TIME_MS;
+        target_rate_bps = macros::limit(target_rate_bps, control.bit_rate, 5000);
+
+        let mut rates = [target_rate_bps, 0];
+        let mut mid_only = false;
+        if channels_internal == 2 {
+            let [first, second] = &mut self.input_buf;
+            let prev_speech = self.channels[0].speech_activity_q8;
+            let ms = self.stereo.lr_to_ms(
+                first,
+                second,
+                target_rate_bps,
+                prev_speech,
+                control.to_mono,
+                silent,
+                control.force_stereo,
+                self.fs_khz,
+                frame_length,
+            );
+            rates = ms.rates_bps;
+            mid_only = ms.mid_only;
+            if !mid_only {
+                if self.prev_decode_only_middle {
+                    self.channels[1].reset_side();
+                }
+                let frame = self.input_buf[1][1..=frame_length].to_vec();
+                self.channels[1].do_vad(&frame, control.opus_vad_active);
+            }
+        } else {
+            let buf = &mut self.input_buf[0];
+            self.stereo.buffer_mono(buf, frame_length);
+        }
+        let frame = self.input_buf[0][1..=frame_length].to_vec();
+        self.channels[0].do_vad(&frame, control.opus_vad_active);
+
+        for n in 0..channels_internal {
+            let channel_rate = if channels_internal == 1 {
+                target_rate_bps
+            } else {
+                rates[n]
+            };
+            if channel_rate > 0 {
+                let channel = &mut self.channels[n];
+                channel.use_cbr = control.use_cbr;
+                channel.silent = silent;
+                channel.control_snr(channel_rate);
+                let frame = self.input_buf[n][1..=frame_length].to_vec();
+                channel.prefill_frame(&frame);
+            }
+        }
+        self.prev_decode_only_middle = mid_only;
+        self.n_prev_channels_internal = channels_internal;
+        for channel in &mut self.channels[..channels_internal] {
+            channel.reconfigure(self.payload_ms, self.complexity);
         }
     }
 
@@ -1006,5 +1147,79 @@ impl CoreEncoder {
         self.n_bits_exceeded -= control.bit_rate * self.payload_ms as i32 / 1000;
         self.n_bits_exceeded = macros::limit(self.n_bits_exceeded, 0, 10000);
         self.n_prev_channels_internal = channels_internal;
+    }
+}
+
+#[cfg(test)]
+mod prefill_tests {
+    use super::{CoreEncoder, PacketControl};
+    use crate::range::RangeEncoder;
+
+    /// `prefill_oracle.c`'s input: a 300/430 Hz stereo tone pair with LCG
+    /// noise.
+    // C's separate multiply and add, not a fused one.
+    #[allow(clippy::cast_possible_truncation, clippy::suboptimal_flops)]
+    fn sample(n: u32, channel: u32) -> i16 {
+        let v = (n * 2 + channel)
+            .wrapping_mul(1_664_525)
+            .wrapping_add(1_013_904_223);
+        let t = f64::from(n) / 48000.0;
+        let f = if channel == 1 { 430.0 } else { 300.0 };
+        (9000.0 * (std::f64::consts::TAU * f * t).sin() + f64::from((v >> 16) & 1023) - 512.0)
+            as i16
+    }
+
+    /// `silk_Encode` with a 10 ms prefill and then six packets, against the
+    /// pinned C archive (`prefill_oracle.c`, `reference/prefill.bin`).
+    #[test]
+    fn prefill_then_packets_match_pinned_c() {
+        let bytes = include_bytes!("reference/prefill.bin");
+        let mut cursor = 0;
+        for (channels, ms, bit_rate, max_bits) in [
+            (2_usize, 10_usize, 42_800, 479),
+            (2, 20, 43_000, 963),
+            (1, 10, 37_700, 441),
+        ] {
+            let mut core = CoreEncoder::new(48, 16, ms, 10);
+            let control = PacketControl {
+                channels_api: channels,
+                channels_internal: channels,
+                bit_rate,
+                max_bits,
+                use_cbr: false,
+                to_mono: false,
+                opus_vad_active: true,
+                force_stereo: false,
+            };
+            let mut position = 0_u32;
+            for packet in -1..6 {
+                let n = if packet < 0 { 480 } else { 48 * ms };
+                let mut input = Vec::with_capacity(n * channels);
+                for _ in 0..n {
+                    for channel in 0..channels {
+                        input.push(sample(position, channel as u32));
+                    }
+                    position += 1;
+                }
+                if packet < 0 {
+                    core.prefill(&input, control);
+                    continue;
+                }
+                let mut enc = RangeEncoder::new(1275).unwrap();
+                core.encode(&input, &mut enc, control);
+                let length = (enc.tell() as usize).div_ceil(8);
+                let payload = enc.finish().unwrap();
+                let expected_length =
+                    usize::from(u16::from_le_bytes([bytes[cursor], bytes[cursor + 1]]));
+                let expected = &bytes[cursor + 2..cursor + 2 + expected_length];
+                cursor += 2 + expected_length;
+                assert_eq!(
+                    &payload[..length],
+                    expected,
+                    "channels {channels}, {ms} ms, packet {packet}"
+                );
+            }
+        }
+        assert_eq!(cursor, bytes.len());
     }
 }
