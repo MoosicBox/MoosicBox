@@ -15,8 +15,12 @@ pub(super) struct Postfilter {
     old: Params,
     current: Params,
 }
-fn mul(a: i32, b: i32) -> i32 {
-    i32::try_from((i64::from(a) * i64::from(b)) >> 15).expect("bounded CELT filter coefficient")
+/// `MULT16_32_Q15`: `a` is a 16-bit filter coefficient, so the result of the
+/// Q15 product of any 32-bit `b` fits 32 bits and the narrowing is exact.
+#[allow(clippy::cast_possible_truncation)]
+const fn mul(a: i32, b: i32) -> i32 {
+    debug_assert!(a.unsigned_abs() <= 32768);
+    ((a as i64 * b as i64) >> 15) as i32
 }
 fn taps(p: Params) -> [i32; 3] {
     let gains = [[10048, 7112, 4248], [15200, 8784, 0], [26208, 3280, 0]];
@@ -44,47 +48,55 @@ fn comb(x: &mut [i32], offset: usize, n: usize, old: Params, new: Params) {
         x[offset - p1],
         x[offset - p1 + 1],
     ];
-    for i in 0..n {
+    let contribution = |taps: [i32; 3], center: i32, near: i32, far: i32| {
+        mul(taps[0], center)
+            .wrapping_add(mul(taps[1], near))
+            .wrapping_add(mul(taps[2], far))
+    };
+    let overlap = overlap.min(n);
+    for i in 0..overlap {
         let pos = offset + i;
         let next = x[pos - p1 + 2];
-        let contribution = |taps: [i32; 3], center: i32, near: i32, far: i32| {
-            mul(taps[0], center)
-                .wrapping_add(mul(taps[1], near))
-                .wrapping_add(mul(taps[2], far))
-        };
-        if i < overlap {
-            let f = mul(
-                i32::from(transform::window(i)),
-                i32::from(transform::window(i)),
-            );
-            let old_taps = a.map(|v| mul(32767 - f, v));
-            let new_taps = b.map(|v| mul(f, v));
-            let value = x[pos]
-                .wrapping_add(contribution(
-                    old_taps,
-                    x[pos - p0],
-                    x[pos - p0 + 1].wrapping_add(x[pos - p0 - 1]),
-                    x[pos - p0 + 2].wrapping_add(x[pos - p0 - 2]),
-                ))
-                .wrapping_add(contribution(
-                    new_taps,
-                    delayed[2],
-                    delayed[3].wrapping_add(delayed[1]),
-                    next.wrapping_add(delayed[0]),
-                ))
-                .wrapping_sub(3);
-            x[pos] = value.clamp(-536_870_911, 536_870_911);
-        } else if new.gain != 0 {
-            let value = x[pos]
-                .wrapping_add(contribution(
-                    b,
-                    delayed[2],
-                    delayed[3].wrapping_add(delayed[1]),
-                    next.wrapping_add(delayed[0]),
-                ))
-                .wrapping_sub(1);
-            x[pos] = value.clamp(-536_870_911, 536_870_911);
-        }
+        let f = mul(
+            i32::from(transform::window(i)),
+            i32::from(transform::window(i)),
+        );
+        let old_taps = a.map(|v| mul(32767 - f, v));
+        let new_taps = b.map(|v| mul(f, v));
+        let value = x[pos]
+            .wrapping_add(contribution(
+                old_taps,
+                x[pos - p0],
+                x[pos - p0 + 1].wrapping_add(x[pos - p0 - 1]),
+                x[pos - p0 + 2].wrapping_add(x[pos - p0 - 2]),
+            ))
+            .wrapping_add(contribution(
+                new_taps,
+                delayed[2],
+                delayed[3].wrapping_add(delayed[1]),
+                next.wrapping_add(delayed[0]),
+            ))
+            .wrapping_sub(3);
+        x[pos] = value.clamp(-536_870_911, 536_870_911);
+        delayed = [delayed[1], delayed[2], delayed[3], next];
+    }
+    if new.gain == 0 {
+        return;
+    }
+    // Constant filter (comb_filter_const): the window of input samples at
+    // the lag slides along the already-filtered signal.
+    for i in overlap..n {
+        let pos = offset + i;
+        let next = x[pos - p1 + 2];
+        let value = x[pos]
+            .wrapping_add(contribution(
+                b,
+                delayed[2],
+                delayed[3].wrapping_add(delayed[1]),
+                next.wrapping_add(delayed[0]),
+            ))
+            .wrapping_sub(1);
+        x[pos] = value.clamp(-536_870_911, 536_870_911);
         delayed = [delayed[1], delayed[2], delayed[3], next];
     }
 }
