@@ -410,7 +410,12 @@ def heavy_floor_case(name, case):
 
 # Whole-matrix integration tests that compare every framing/cap/rounding cell
 # against pinned C exceed the default bound on hosted runners.
-HEAVY_LIVE_TESTS = frozenset({"framing_caps_floors_and_rounding_against_pinned_c"})
+# Each exceeded 600 s on hosted runners (the decoder sweeps on 2-core Windows).
+HEAVY_LIVE_TESTS = frozenset({
+    "framing_caps_floors_and_rounding_against_pinned_c",
+    "pinned_c_streams_decode_identically_across_modes_rates_and_loss",
+    "native_encoder_streams_decode_identically_in_both_decoders",
+})
 
 
 def floor_timeout(name, case):
