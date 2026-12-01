@@ -196,6 +196,18 @@ fn shard(executable: &std::ffi::OsStr, index: usize, shards: usize) -> (Vec<Stri
 /// * `silk_fec_plc_rate_change_12k`: FEC decoding of a narrowband packet
 ///   (without LBRR) after mediumband frames conceals at the new rate with the
 ///   previous LPC zeroed until a frame decodes, as after any reset.
+/// * `celt_silence_after_plc_fold_24k`: CELT 20 ms; a silence frame after
+///   pitch-based concealment first folds the concealed tail into the overlap
+///   (`prefilter_and_fold`), as every decoded frame does.
+/// * `celt_imdct_saturation_48k`: CELT fullband at 510 kbit/s on a loud
+///   signal; `celt_synthesis` saturates the IMDCT output (not the overlap
+///   tail) to `SIG_SAT` before the postfilter and deemphasis.
+/// * `silk_plc_rate_change_clears_voicing_24k`: SILK NB voiced frames, then
+///   FEC of a hybrid SWB packet without LBRR. The internal-rate change clears
+///   `prevSignalType`, so the concealment attenuates as for unvoiced speech.
+/// * `silk_fec_concealment_follows_signal_type_12k`: SILK 40 ms with in-band
+///   FEC; concealment attenuation follows the decoder's `prevSignalType`
+///   rather than a separately kept (stale) voicing flag.
 const FIXTURES: &[(&str, &[u8])] = &[
     (
         "silk_side_lbrr_ltp_scaling_8k",
@@ -228,6 +240,22 @@ const FIXTURES: &[(&str, &[u8])] = &[
     (
         "silk_stereo_lbrr_side_coding_16k",
         include_bytes!("fixtures/decoder_sweep/silk_stereo_lbrr_side_coding_16k.bin"),
+    ),
+    (
+        "celt_silence_after_plc_fold_24k",
+        include_bytes!("fixtures/decoder_sweep/celt_silence_after_plc_fold_24k.bin"),
+    ),
+    (
+        "celt_imdct_saturation_48k",
+        include_bytes!("fixtures/decoder_sweep/celt_imdct_saturation_48k.bin"),
+    ),
+    (
+        "silk_plc_rate_change_clears_voicing_24k",
+        include_bytes!("fixtures/decoder_sweep/silk_plc_rate_change_clears_voicing_24k.bin"),
+    ),
+    (
+        "silk_fec_concealment_follows_signal_type_12k",
+        include_bytes!("fixtures/decoder_sweep/silk_fec_concealment_follows_signal_type_12k.bin"),
     ),
 ];
 

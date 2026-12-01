@@ -30,7 +30,7 @@ from oracle import Oracle
 VOIP, AUDIO, LOWDELAY = 2048, 2049, 2051
 # Random draws (bitrate, VBR, complexity, content, FEC, loss, DTX, switches)
 # per systematic application/mode/rate/layout/duration cell.
-VARIANTS = int(os.environ.get("MOOSICBOX_OPUS_SWEEP_VARIANTS", "2"))
+VARIANTS = int(os.environ.get("MOOSICBOX_OPUS_SWEEP_VARIANTS", "5"))
 SILK, HYBRID, CELT = 1000, 1001, 1002
 
 

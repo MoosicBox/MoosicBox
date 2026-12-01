@@ -264,6 +264,11 @@ pub(super) fn synthesize(input: &[i32], transient: bool, tail: &mut Vec<i32>) ->
     tail.clear();
     tail.extend_from_slice(&output[n..n + 60]);
     output.truncate(n);
+    // celt_synthesis saturates the frame (not the overlap tail) to SIG_SAT,
+    // so the postfilter and deemphasis cannot overflow.
+    for sample in &mut output {
+        *sample = (*sample).clamp(-536_870_911, 536_870_911);
+    }
     output
 }
 

@@ -14,7 +14,7 @@ pub(super) struct Concealment {
     seed: i32,
     pub(super) random_q14: i16,
     pub(super) losses: usize,
-    voiced: bool,
+    pub(super) voiced: bool,
 }
 
 impl Default for Concealment {

@@ -69,6 +69,16 @@ impl CeltDecoder {
         let channels = self.synthesis_channels as usize;
         let energy = vec![-28 * (1 << 24); coded * super::CELT_NUM_BANDS];
         let lm = (self.frame_size / 120).ilog2() as u8;
+        // As for any decoded frame, a silence frame after pitch-based
+        // concealment first folds the concealed tail (prefilter_and_fold).
+        if self.loss.fold {
+            self.state.overlap_buffers = self
+                .loss
+                .memory
+                .iter()
+                .map(|x| self.postfilter.conceal_tail(x))
+                .collect();
+        }
         let mut signal = Vec::with_capacity(channels);
         for channel in 0..channels {
             while self.state.overlap_buffers.len() <= channel {

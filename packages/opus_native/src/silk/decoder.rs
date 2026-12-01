@@ -890,6 +890,9 @@ impl SilkDecoder {
         if first_frame_after_reset {
             self.concealment[channel].lpc_q12 = [0; 16];
         }
+        // silk_PLC_conceal attenuates by prevSignalType, which an internal-rate
+        // change or side-channel reset clears without touching PLC history.
+        self.concealment[channel].voiced = self.previous_frame_voiced[channel];
         self.ltp_state[channel].lpc_history_q14.resize(16, 0);
         let mut pcm = self.concealment[channel].synthesize(
             &self.saved_excitation[channel],
