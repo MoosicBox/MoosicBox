@@ -66,12 +66,14 @@ fn public_auto_controls_keep_output_clock_and_resampler_guard_transactional() {
     let mut encoder = SelectedOpusEncoder::new(auto).unwrap();
     let mut control = encoder.control().unwrap();
     let mut bytes = encoder.encode(audio(48_000, 960)).unwrap().to_vec();
-    assert_eq!(encoder.active_mode(), Some(EncoderMode::Hybrid));
+    // The native encoder's Auto mode is libopus's mode decision, and libopus
+    // codes this silent fullband stereo input as CELT at every rate below.
+    assert_eq!(encoder.active_mode(), Some(EncoderMode::Celt));
     for (bitrate, frames) in [(64_000, 960), (32_000, 537)] {
         control.bitrate = bitrate;
         encoder.set_control(control).unwrap();
         bytes.extend_from_slice(&encoder.encode(audio(48_000, frames)).unwrap());
-        assert_eq!(encoder.active_mode(), Some(EncoderMode::Hybrid));
+        assert_eq!(encoder.active_mode(), Some(EncoderMode::Celt));
     }
     let before = encoder.control();
     assert!(encoder.set_control(control).is_err());
