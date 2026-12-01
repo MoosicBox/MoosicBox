@@ -76,12 +76,12 @@ impl std::error::Error for PatternError {}
 /// other value's `Debug` form, must match.
 ///
 /// The text matches when the leftmost-first match of the pattern over its bytes ends exactly at
-/// its end. The match may start anywhere (`foo` matches `xfoo`), but nothing may follow it:
-/// `foo` does not match `foobar`, `a|ab` does not match `ab` (the leftmost-first match is `a`),
-/// `a` does not match `aa`, and `x*` matches only text ending in an `x` run that starts the
-/// leftmost match, so not `ab` (the empty match at the start comes first). The match is found
-/// over bytes, so an empty match inside a UTF-8 character counts as the leftmost one
-/// (`(?-u:\B)` does not match `aé`). These are the matches filters have always made.
+/// its end. That match may start anywhere (`foo` matches `xfoo`), but nothing may follow it:
+/// `foo` does not match `foobar`, `a` does not match `aa` (the first `a` is the match),
+/// `a|ab` does not match `ab` (the leftmost-first match is `a`), and `x*` does not match `ab`
+/// (the empty match at the start comes first). The match is found over bytes, so an empty
+/// match inside a UTF-8 character counts as the leftmost one: `(?-u:\B)` does not match `aé`.
+/// These are the matches filters have always made.
 #[derive(Debug, Clone)]
 pub(super) struct Pattern(bytes::Regex);
 
@@ -89,7 +89,8 @@ impl Pattern {
     /// Compiles `pattern`, once per directive.
     ///
     /// Accepted are the patterns a `&str` regex accepts, without a size limit, except those
-    /// asserting Unicode word boundaries.
+    /// asserting Unicode word boundaries. The byte regex compiled from it does the matching, as
+    /// it reports empty matches inside characters where a `&str` regex skips them.
     fn new(pattern: &str) -> Result<Self, PatternError> {
         let checked = RegexBuilder::new(pattern)
             .size_limit(usize::MAX)

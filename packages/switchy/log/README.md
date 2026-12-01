@@ -29,7 +29,8 @@ switchy_log::set_global_default(Registry::new(
 
 ## Features
 
-- `fmt`: `Filter` (`target[span{field=value}]=level` directives), `Registry`, `FmtLayer`
+- `fmt`: `Filter` (`target[span{field=value}]=level` directives; a `value` that is not a
+  boolean or number is a regular expression, compiled by `switchy_regex`), `Registry`, `FmtLayer`
   (`2026-12-01T09:30:00.123456Z  INFO span{a=1}: target: message key=value`).
 - `log`: the `log` crate's records reach the subscriber (`LogBridge`); without a subscriber,
   this crate's events reach the `log` crate's logger.
