@@ -2,6 +2,8 @@
 //! The SILK interpolation filter is dispersive near the band edge. A finite
 //! inverse-response analysis filter aligns its output with CELT, rather than
 //! treating frequency-dependent phase as a constant sample delay.
+// The old Hybrid/Auto paths no longer ship; removed in the next commit.
+#![allow(dead_code)]
 use crate::{Channels, Result};
 
 /// Packet-domain layout shared by main hybrid and redundant CELT coding.

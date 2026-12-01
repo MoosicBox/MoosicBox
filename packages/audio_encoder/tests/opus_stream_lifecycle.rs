@@ -119,15 +119,19 @@ fn public_auto_steady_hybrid_controls_are_transactional_and_keep_exact_tail() {
             .unwrap();
             let mut control = encoder.control().unwrap();
             assert_eq!(control.mode, EncoderMode::Auto);
+            // libopus's Auto codes CELT at 192 kbit/s, so the stream asks for
+            // hybrid explicitly (an Auto stream's runtime mode control).
+            control.mode = EncoderMode::Hybrid;
             for (index, frames) in [frame_size, frame_size, 2457 - 2 * frame_size]
                 .into_iter()
                 .enumerate()
             {
-                if index > 0 {
-                    control.bitrate = if index == 1 { 64_000 } else { 32_000 };
+                {
+                    control.bitrate = [192_000, 64_000, 32_000][index];
                     if reject_controls {
+                        // libopus clamps any positive bitrate; zero is invalid.
                         let mut invalid = control;
-                        invalid.bitrate = 1;
+                        invalid.bitrate = 0;
                         let before = encoder.control();
                         assert!(encoder.set_control(invalid).is_err());
                         assert_eq!(encoder.control(), before);

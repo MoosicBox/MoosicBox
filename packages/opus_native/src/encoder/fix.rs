@@ -124,8 +124,13 @@ pub struct OpusEncoder {
     range_final: u32,
     /// The SILK encoder.
     silk: CoreEncoder,
-    /// SILK digital-silence coding: libopus's, or an approved departure.
+    /// SILK digital-silence coding of SILK-only and Hybrid frames:
+    /// libopus's, or an approved departure.
     silk_silence: SilenceCoding,
+    hybrid_silence: SilenceCoding,
+    /// Native strict mode: a forced mode is never changed (see
+    /// [`OpusEncoder::set_strict_mode`]).
+    strict: bool,
     /// `silk_mode.allowBandwidthSwitch`.
     silk_allow_bandwidth_switch: bool,
     /// `silk_mode.inWBmodeWithoutVariableLP`.
@@ -471,8 +476,10 @@ impl OpusEncoder {
             silk_bw_switch: false,
             nonfinal_frame: false,
             range_final: 0,
-            silk: Self::new_silk(fs, SilenceCoding::Libopus),
+            silk: Self::new_silk(fs),
             silk_silence: SilenceCoding::Libopus,
+            hybrid_silence: SilenceCoding::Libopus,
+            strict: false,
             silk_allow_bandwidth_switch: false,
             silk_in_wb_without_variable_lp: false,
             silk_can_switch: false,
@@ -480,10 +487,8 @@ impl OpusEncoder {
     }
 
     /// `silk_InitEncoder`.
-    fn new_silk(fs: i32, silence: SilenceCoding) -> CoreEncoder {
-        let mut silk = CoreEncoder::init((fs / 1000) as usize);
-        silk.set_silence_coding(silence);
-        silk
+    fn new_silk(fs: i32) -> CoreEncoder {
+        CoreEncoder::init((fs / 1000) as usize)
     }
 
     /// `OPUS_SET_BITRATE` (bits per second, [`OPUS_AUTO`] or
@@ -515,6 +520,49 @@ impl OpusEncoder {
     /// `OPUS_SET_FORCE_MODE` ([`OPUS_AUTO`] or a `MODE_*`).
     pub const fn set_force_mode(&mut self, value: i32) {
         self.user_forced_mode = value;
+    }
+
+    /// Native departure: with a forced mode, never code another one.
+    /// libopus codes forced SILK or Hybrid frames under 10 ms as CELT
+    /// (rejected here with [`OpusError::BadArg`]), forced Hybrid as SILK
+    /// at wideband or below (here coded at superwideband: the packet-rate
+    /// wideband cap below 15 kbit/s is skipped too) and forced SILK above
+    /// wideband as Hybrid (here capped at wideband), and its TOC-only
+    /// packets carry its running mode (here the forced one).
+    pub const fn set_strict_mode(&mut self, value: bool) {
+        self.strict = value;
+    }
+
+    /// Native departure: code digitally silent frames of SILK-only
+    /// (`silk`) and Hybrid (`hybrid`) frames as `SilenceCoding` says
+    /// (libopus's coding by default).
+    pub const fn set_silence_coding(&mut self, silk: SilenceCoding, hybrid: SilenceCoding) {
+        self.silk_silence = silk;
+        self.hybrid_silence = hybrid;
+    }
+
+    /// The mode of the last coded frame (`MODE_*`), or the forced mode (or
+    /// CELT for Auto) before the first.
+    #[must_use]
+    pub const fn last_mode(&self) -> i32 {
+        if self.prev_mode > 0 {
+            self.mode
+        } else if self.user_forced_mode == OPUS_AUTO {
+            MODE_CELT_ONLY
+        } else {
+            self.user_forced_mode
+        }
+    }
+
+    /// Whether strict mode holds a forced SILK or Hybrid mode.
+    const fn strict_mode(&self) -> Option<i32> {
+        if self.strict
+            && (self.user_forced_mode == MODE_SILK_ONLY || self.user_forced_mode == MODE_HYBRID)
+        {
+            Some(self.user_forced_mode)
+        } else {
+            None
+        }
     }
 
     /// `OPUS_SET_BANDWIDTH` ([`OPUS_AUTO`] or a `BANDWIDTH_*`).
@@ -614,6 +662,9 @@ impl OpusEncoder {
         if max_data_bytes == 1 && fs == frame_size * 10 {
             return Err(OpusError::BufferTooSmall);
         }
+        if self.strict_mode().is_some() && frame_size < fs / 100 {
+            return Err(OpusError::BadArg);
+        }
         let lsb_depth = 16.min(self.lsb_depth);
         let stereo_width = if self.channels == 2 && self.force_channels != 1 {
             compute_stereo_width(pcm, frame_size as usize, fs, &mut self.width_mem)
@@ -634,7 +685,7 @@ impl OpusEncoder {
             || self.bitrate_bps < 3 * frame_rate * 8
             || (frame_rate < 50 && (max_data_bytes * frame_rate < 300 || self.bitrate_bps < 2400))
         {
-            let mut tocmode = self.mode;
+            let mut tocmode = self.strict_mode().unwrap_or(self.mode);
             let mut bw = if self.bandwidth == 0 {
                 BANDWIDTH_NARROWBAND
             } else {
@@ -793,7 +844,7 @@ impl OpusEncoder {
         );
         let prefill = self.mode != MODE_CELT_ONLY && self.prev_mode == MODE_CELT_ONLY;
         if prefill {
-            self.silk = Self::new_silk(fs, self.silk_silence);
+            self.silk = Self::new_silk(fs);
         }
         if self.mode == MODE_CELT_ONLY || self.first || self.silk_allow_bandwidth_switch {
             let (voice_t, music_t) = if self.channels == 2 && self.force_channels != 1 {
@@ -851,7 +902,10 @@ impl OpusEncoder {
         if self.user_bandwidth != OPUS_AUTO {
             self.bandwidth = self.user_bandwidth;
         }
-        if self.mode != MODE_CELT_ONLY && max_rate < 15000 {
+        if self.mode != MODE_CELT_ONLY
+            && max_rate < 15000
+            && self.strict_mode() != Some(MODE_HYBRID)
+        {
             self.bandwidth = self.bandwidth.min(BANDWIDTH_WIDEBAND);
         }
         if fs <= 24000 && self.bandwidth > BANDWIDTH_SUPERWIDEBAND {
@@ -869,6 +923,15 @@ impl OpusEncoder {
         self.celt.set_lsb_depth(lsb_depth);
         if self.mode == MODE_CELT_ONLY && self.bandwidth == BANDWIDTH_MEDIUMBAND {
             self.bandwidth = BANDWIDTH_WIDEBAND;
+        }
+        match self.strict_mode() {
+            Some(MODE_SILK_ONLY) if self.mode == MODE_SILK_ONLY => {
+                self.bandwidth = self.bandwidth.min(BANDWIDTH_WIDEBAND);
+            }
+            Some(MODE_HYBRID) if self.mode == MODE_HYBRID => {
+                self.bandwidth = self.bandwidth.max(BANDWIDTH_SUPERWIDEBAND);
+            }
+            _ => {}
         }
         let curr_bandwidth = self.bandwidth;
         if self.mode == MODE_SILK_ONLY && curr_bandwidth > BANDWIDTH_WIDEBAND {
@@ -1111,6 +1174,11 @@ impl OpusEncoder {
                 opus_can_switch: self.silk_can_switch,
                 switch_ready: false,
             };
+            self.silk.set_silence_coding(if self.mode == MODE_HYBRID {
+                self.hybrid_silence
+            } else {
+                self.silk_silence
+            });
             if prefill != 0 {
                 let n4 = (fs / 400) as usize;
                 let prefill_offset = ch * (eb - delay_compensation as usize - n4);

@@ -807,6 +807,10 @@ fn public_auto_controlled_ogg_reenters_player_with_exact_gain_and_seek() {
     };
     let mut encoder = SelectedOpusEncoder::new(config).unwrap();
     let mut control = encoder.control().unwrap();
+    // libopus's Auto codes CELT at 192 kbit/s, so the stream asks for hybrid
+    // explicitly (an Auto stream's runtime mode control).
+    control.mode = EncoderMode::Hybrid;
+    encoder.set_control(control).unwrap();
     let mut bytes = encoder.encode(input(48_000, 2, 960)).unwrap().to_vec();
     assert_eq!(encoder.active_mode(), Some(EncoderMode::Hybrid));
     for (bitrate, frames) in [(64_000, 960), (32_000, 537)] {

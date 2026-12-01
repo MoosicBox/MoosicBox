@@ -167,6 +167,20 @@ fn oracle_silk_reconstruction(
     bitrate: u32,
     frame_size: usize,
 ) -> Vec<i16> {
+    oracle_reconstruction(input, channels, rate, 1000, bitrate, frame_size)
+}
+
+/// Pinned C's own CBR encoding of `input` (interleaved f32) with the mode
+/// forced to `mode` (`MODE_*`, application AUDIO), decoded by pinned C,
+/// starting at libopus's lookahead.
+fn oracle_reconstruction(
+    input: &[f32],
+    channels: usize,
+    rate: usize,
+    mode: usize,
+    bitrate: u32,
+    frame_size: usize,
+) -> Vec<i16> {
     let executable = std::env::var_os("MOOSICBOX_OPUS_REFERENCE_ORACLE")
         .expect("live oracle requires MOOSICBOX_OPUS_REFERENCE_ORACLE; see libopus/README.md");
     let mut stdin = Vec::new();
@@ -183,7 +197,7 @@ fn oracle_silk_reconstruction(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/encoder_envelope_oracle.py"
         ))
-        .args([rate, channels, 1000, bitrate as usize, frame_size].map(|value| value.to_string()))
+        .args([rate, channels, mode, bitrate as usize, frame_size].map(|value| value.to_string()))
         .env("MOOSICBOX_OPUS_REFERENCE_ORACLE", executable)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -617,14 +631,26 @@ fn public_libopus_hybrid_quality() {
                     .map(|(&a, &b)| (f64::from(a) - f64::from(b) / 32768.0).powi(2))
                     .sum::<f64>();
                 let snr = 10.0 * (energy / error).log10();
+                // Pinned C's own forced-hybrid stream of the same input.
+                let reference =
+                    oracle_reconstruction(&input, channels, 48000, 1001, 128000, frame_size);
+                let c_error = input
+                    .iter()
+                    .zip(&reference)
+                    .map(|(&a, &b)| (f64::from(a) - f64::from(b) / 32768.0).powi(2))
+                    .sum::<f64>();
+                let c_snr = 10.0 * (energy / c_error).log10();
                 eprintln!(
-                    "hybrid channels={channels} frame={frame_size} signal={kind} snr={snr:.3} delay={} reference_max={max}",
+                    "hybrid channels={channels} frame={frame_size} signal={kind} snr={snr:.3} c_snr={c_snr:.3} delay={} reference_max={max}",
                     encoder.lookahead()
                 );
                 if kind < 3 {
+                    // The bar, unless pinned C misses it too on the same
+                    // request; then native must be at least as good as C.
+                    let bar = if kind == 1 { 0.0 } else { 10.0 };
                     assert!(
-                        snr > if kind == 1 { 0.0 } else { 10.0 },
-                        "hybrid quality {snr}"
+                        snr > bar || snr >= c_snr,
+                        "hybrid quality {snr}, pinned C {c_snr}"
                     );
                 } else {
                     let rms = (decoded.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>()
@@ -698,7 +724,8 @@ fn hybrid_is_deterministic_and_drains_queried_delay() {
                 };
                 let mut first = Encoder::new_hybrid(config).unwrap();
                 let mut second = Encoder::new_hybrid(config).unwrap();
-                assert_eq!(first.lookahead(), 384);
+                // libopus's 48 kHz lookahead (Fs/400 + delay_compensation).
+                assert_eq!(first.lookahead(), 312);
                 let input = signal(2, channels, 0);
                 let mut decoder = Decoder::new(config.sample_rate, config.channels).unwrap();
                 for frame in input.chunks_exact(frame_size * channels) {

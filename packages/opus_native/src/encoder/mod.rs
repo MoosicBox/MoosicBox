@@ -153,6 +153,11 @@ pub struct Encoder {
     /// mode has been switched to it.
     #[cfg(feature = "silk")]
     opus: Option<Box<fix::OpusEncoder>>,
+    /// The requested controls of a Hybrid or Auto stream coded by the
+    /// Opus layer port, and whether [`Self::set_control`] may change them
+    /// (Auto).
+    #[cfg(feature = "hybrid")]
+    opus_control: Option<(EncoderControl, bool)>,
 }
 
 /// A decoder fed every packet, with the input delayed to its output.
@@ -260,12 +265,14 @@ impl Encoder {
         Ok(())
     }
 
-    /// The packet for one frame from the Opus layer port.
+    /// The packet for one frame from the Opus layer port, on the input
+    /// rounded to 16 bits (nearest, ties away from zero, as the native SILK
+    /// path and the pinned C references convert float PCM).
     #[cfg(feature = "silk")]
     fn encode_opus(opus: &mut fix::OpusEncoder, pcm: &[f32], frame_size: usize) -> Result<Vec<u8>> {
         let samples: Vec<i16> = pcm
             .iter()
-            .map(|&x| (x * 32768.0).round_ties_even().clamp(-32768.0, 32767.0) as i16)
+            .map(|&x| (x * 32768.0).round().clamp(-32768.0, 32767.0) as i16)
             .collect();
         opus.encode(&samples, frame_size, packet::MAX_PACKET_BYTES)
             .map_err(|e| Error::Unsupported(format!("Opus encoder: {e:?}")))
@@ -386,6 +393,8 @@ impl Encoder {
             celt_synthesis: None,
             #[cfg(feature = "silk")]
             opus: None,
+            #[cfg(feature = "hybrid")]
+            opus_control: None,
         };
         let payload = (config.bitrate as usize * size / 384_000).saturating_sub(1);
         let channels = channel_count(config.channels);
@@ -556,7 +565,10 @@ impl Encoder {
         Ok(encoder)
     }
 
-    /// Construct a fullband hybrid encoder with shared SILK/CELT entropy state.
+    /// Construct a hybrid encoder: libopus's `opus_encode` (application
+    /// AUDIO, CBR, complexity 9) with the mode forced to hybrid at libopus's
+    /// automatic bandwidth, at least superwideband (fullband at 48 kHz from
+    /// moderate rates; superwideband at 24 kHz).
     ///
     /// Like libopus, the bitrate is a request rather than a validated range:
     /// it is clamped to 500..=300,000 bits/s per channel and packets have
@@ -564,13 +576,13 @@ impl Encoder {
     /// and larger packets are padded). libopus codes forced hybrid as SILK
     /// when the packet rate is below 15,000 bits/s; requests below that floor
     /// are raised to it, since an explicit native mode never changes its
-    /// coding mode. Ten-millisecond packets coded as a stereo stream (from
-    /// 29 bytes) keep the native 24,000 bits/s floor, the smallest that always
-    /// fits two SILK channels and the CELT suffix. [`Self::bitrate`] reports
-    /// the effective value. Packets of
-    /// 40..=120 ms carry two to six 20 ms hybrid frames, as in libopus.
-    /// As in libopus, stereo input below its stereo threshold (about 17.8
-    /// kbit/s at 20 ms) is coded as a mono stream of the `(L+R)/2` downmix.
+    /// coding mode (nor does any other libopus demotion: see
+    /// `OpusEncoder::set_strict_mode`). [`Self::bitrate`] reports the
+    /// effective value. Packets of 40..=120 ms carry two to six 20 ms hybrid
+    /// frames, as in libopus, and stereo input below libopus's stereo
+    /// threshold is coded as a mono stream, as libopus codes it. Digitally
+    /// silent hybrid frames drop their SILK gain at once (an approved
+    /// departure; stereo turns mid-only from the second silent frame).
     ///
     /// # Errors
     /// * Returns `InvalidArgument` for a zero bitrate or an illegal duration.
@@ -590,34 +602,147 @@ impl Encoder {
                 "native hybrid encoder requires 24/48 kHz and 10..=120 ms frames".into(),
             ));
         }
-        let mut bytes = packet::cbr_bytes(config.bitrate, size).max(hybrid_minimum_bytes(size));
-        let downmix = libopus_codes_mono(config, packet::cbr_bitrate(bytes, size), size);
-        if config.channels == Channels::Stereo && !downmix && size == 480 {
-            // A 10 ms stereo stream above the stereo threshold (29 bytes)
-            // keeps the native 30-byte floor: smaller packets cannot always
-            // hold two native SILK channels and a CELT suffix.
-            bytes = bytes.max(30);
-        }
-        if downmix {
-            config.channels = Channels::Mono;
-        }
-        let mut encoder = if size > 960 {
-            Self::new_multiframe(config, bytes, 960, Self::new_hybrid_frame)?
-        } else {
-            let mut encoder = Self::new_hybrid_frame(EncoderConfig {
-                bitrate: packet::frame_bitrate(bytes.min(packet::MAX_FRAME_BYTES), size),
-                ..config
-            })?;
-            encoder.packet_bytes = bytes;
-            encoder.effective_bitrate = packet::cbr_bitrate(bytes, size);
-            encoder
+        let bytes = packet::cbr_bytes(config.bitrate, size).max(hybrid_minimum_bytes(size));
+        config.bitrate = packet::cbr_bitrate(bytes, size);
+        let control = EncoderControl {
+            mode: EncoderMode::Hybrid,
+            bitrate: config.bitrate,
+            bandwidth: crate::Bandwidth::Fullband,
         };
-        encoder.downmix = downmix;
+        Self::new_opus_stream(config, control, false)
+    }
+
+    /// A stream coded by the Opus layer port at application AUDIO, CBR at
+    /// `config.bitrate` (already a CBR packet rate), with `control`'s mode
+    /// and (unless Auto) bandwidth, strict about forced modes and with the
+    /// approved silence departures.
+    #[cfg(feature = "hybrid")]
+    fn new_opus_stream(
+        config: EncoderConfig,
+        control: EncoderControl,
+        controllable: bool,
+    ) -> Result<Self> {
+        let size = frame_size_48k(config)?;
+        let mut encoder = Self::new_native_celt(config)?;
+        encoder.config = config;
+        encoder.downmix = false;
+        encoder.multiframe = None;
+        encoder.plc = false;
+        encoder.effective_bitrate = config.bitrate;
+        encoder.packet_bytes = packet::cbr_bytes(config.bitrate, size);
+        encoder.attach_opus(config, fix::APPLICATION_AUDIO, fix::OPUS_AUTO)?;
+        let opus = encoder
+            .opus
+            .as_mut()
+            .ok_or_else(|| adaptive::unavailable("missing Opus encoder"))?;
+        opus.set_strict_mode(true);
+        opus.set_silence_coding(
+            silk::fix::SilenceCoding::Native,
+            silk::fix::SilenceCoding::GainOnly,
+        );
+        if controllable {
+            Self::apply_opus_control(opus, control);
+        } else if control.mode == EncoderMode::Hybrid {
+            // libopus's automatic bandwidth; strict mode keeps it hybrid.
+            opus.set_force_mode(fix::MODE_HYBRID);
+            opus.set_bitrate(control.bitrate as i32);
+        }
+        encoder.opus_control = Some((control, controllable));
         Ok(encoder)
+    }
+
+    /// Set the Opus layer port's forced mode, bitrate and bandwidth for a
+    /// validated `control` (a SILK request is capped at wideband).
+    #[cfg(feature = "hybrid")]
+    fn apply_opus_control(opus: &mut fix::OpusEncoder, control: EncoderControl) {
+        use crate::Bandwidth;
+        opus.set_force_mode(match control.mode {
+            EncoderMode::Auto => fix::OPUS_AUTO,
+            EncoderMode::Celt => fix::MODE_CELT_ONLY,
+            EncoderMode::Silk => fix::MODE_SILK_ONLY,
+            EncoderMode::Hybrid => fix::MODE_HYBRID,
+        });
+        opus.set_bitrate(control.bitrate as i32);
+        let bandwidth = match control.bandwidth {
+            Bandwidth::SuperWideband | Bandwidth::Fullband if control.mode == EncoderMode::Silk => {
+                Bandwidth::Wideband
+            }
+            bandwidth => bandwidth,
+        };
+        opus.set_bandwidth(fix_bandwidth(bandwidth));
+    }
+
+    /// [`Self::set_control`] for a stream coded by the Opus layer port.
+    #[cfg(feature = "hybrid")]
+    fn set_opus_control(&mut self, control: EncoderControl, controllable: bool) -> Result<()> {
+        if self.finished {
+            return Err(adaptive::unavailable("cannot control a finished encoder"));
+        }
+        if !controllable {
+            return Err(adaptive::unavailable(
+                "explicit constructors keep their controls",
+            ));
+        }
+        let control = self.opus_stream_control(control)?;
+        let opus = self
+            .opus
+            .as_mut()
+            .ok_or_else(|| adaptive::unavailable("missing Opus encoder"))?;
+        Self::apply_opus_control(opus, control);
+        self.config.bitrate = control.bitrate;
+        self.effective_bitrate = control.bitrate;
+        self.packet_bytes = packet::cbr_bytes(control.bitrate, frame_size_48k(self.config)?);
+        self.opus_control = Some((control, true));
+        Ok(())
+    }
+
+    /// Validate an Auto stream's runtime `control` and return it with the
+    /// CBR packet rate it codes at.
+    #[cfg(feature = "hybrid")]
+    fn opus_stream_control(&self, control: EncoderControl) -> Result<EncoderControl> {
+        let config = self.config;
+        let size = frame_size_48k(config)?;
+        let bitrate = requested_bitrate(EncoderConfig {
+            bitrate: control.bitrate,
+            ..config
+        })?;
+        let wide_input = matches!(
+            config.sample_rate,
+            SampleRate::Hz24000 | SampleRate::Hz48000
+        );
+        let minimum_bytes = match control.mode {
+            EncoderMode::Hybrid => {
+                if !wide_input
+                    || size < 480
+                    || !matches!(
+                        control.bandwidth,
+                        crate::Bandwidth::SuperWideband | crate::Bandwidth::Fullband
+                    )
+                {
+                    return Err(adaptive::unavailable(
+                        "hybrid requires 24/48 kHz input, 10..=120 ms frames and a superwideband or fullband request",
+                    ));
+                }
+                hybrid_minimum_bytes(size)
+            }
+            EncoderMode::Silk => {
+                if size < 480 {
+                    return Err(adaptive::unavailable("SILK requires 10..=120 ms frames"));
+                }
+                1
+            }
+            EncoderMode::Celt | EncoderMode::Auto => 1,
+        };
+        let bytes = packet::cbr_bytes(bitrate, size).max(minimum_bytes);
+        Ok(EncoderControl {
+            bitrate: packet::cbr_bitrate(bytes, size),
+            ..control
+        })
     }
 
     /// Hybrid encoder for one 10/20 ms frame coded at exactly `config.bitrate`.
     #[cfg(feature = "hybrid")]
+    #[allow(dead_code)] // Removed with the old Hybrid/Auto paths next.
     fn new_hybrid_frame(config: EncoderConfig) -> Result<Self> {
         let factor = rate_factor(config.sample_rate);
         // Practical rates share the transactional native-scored cold-entry path.
@@ -660,27 +785,20 @@ impl Encoder {
         Ok(encoder)
     }
 
-    /// Construct an encoder whose coding mode is chosen by the encoder.
+    /// Construct an encoder whose coding mode is chosen by the encoder:
+    /// libopus's `opus_encode` (application AUDIO, CBR, complexity 9) with
+    /// automatic mode, bandwidth and stereo decisions at any input rate and
+    /// frame duration. At 8/12/16 kHz low rates code SILK (narrowband to
+    /// wideband) and higher ones band-limited CELT; at 24/48 kHz low rates
+    /// code SILK or hybrid and higher ones CELT, with libopus's hysteresis,
+    /// redundant transition frames and internal-rate switching.
     ///
-    /// Within the adaptive envelope (24/48 kHz input, 10/20 ms frames and at
-    /// least 32,000 bits/s) controls are applied between frames, preserving
-    /// analysis and overlap state, and [`Self::set_control`] may change mode,
-    /// bandwidth and bitrate.
-    ///
-    /// Elsewhere (including 40..=120 ms packets) the mode is chosen once, at
-    /// construction, with libopus's SILK/CELT decision for a CBR audio
-    /// stream: CELT for 2.5/5 ms frames and at rates whose 20 ms-equivalent
-    /// reaches libopus's threshold, otherwise SILK (below the native SILK
-    /// floor, CELT keeps the requested rate). Input at 8/12/16 kHz thus uses narrowband,
-    /// mediumband or wideband SILK at low rates and band-limited CELT above
-    /// them. At 24/48 kHz libopus would widen such SILK streams to hybrid;
-    /// at these rates native wideband SILK measures better than native
-    /// hybrid, so Auto keeps SILK. Such an encoder reports [`EncoderMode::Auto`] from
-    /// [`Self::control`], its actual mode from [`Self::active_mode`], and
-    /// keeps that mode: [`Self::set_control`] rejects changes.
-    ///
-    /// The bitrate is clamped as by the selected mode's constructor;
-    /// [`Self::bitrate`] reports the effective value.
+    /// [`Self::set_control`] may change the mode, bandwidth and bitrate at
+    /// any frame boundary. [`Self::control`] reports the request and
+    /// [`Self::active_mode`] the mode of the last coded frame. Like
+    /// libopus, the bitrate is clamped to 500..=300,000 bits/s per channel
+    /// and rounded to its CBR packet size; [`Self::bitrate`] reports the
+    /// effective value.
     ///
     /// # Errors
     /// * Returns `InvalidArgument` for a zero bitrate or an illegal duration.
@@ -700,44 +818,23 @@ impl Encoder {
     #[cfg(feature = "hybrid")]
     fn new_auto_hybrid(mut config: EncoderConfig) -> Result<Self> {
         let size = frame_size_48k(config)?;
-        config.bitrate = requested_bitrate(config)?;
-        let bytes = packet::cbr_bytes(config.bitrate, size);
-        if matches!(
-            config.sample_rate,
-            SampleRate::Hz24000 | SampleRate::Hz48000
-        ) && matches!(size, 480 | 960)
-            && config.bitrate >= 32_000
-        {
-            let mut encoder = Self::new_auto_layout(
-                EncoderConfig {
-                    bitrate: packet::frame_bitrate(bytes.min(packet::MAX_FRAME_BYTES), size),
-                    ..config
-                },
-                false,
-            )?;
-            encoder.packet_bytes = bytes;
-            encoder.effective_bitrate = packet::cbr_bitrate(bytes, size);
-            return Ok(encoder);
-        }
-        config.bitrate = packet::cbr_bitrate(bytes, size);
-        // Where libopus would code hybrid above wideband at these rates, the
-        // native wideband SILK coder measures better than native hybrid and
-        // is faster, so Auto codes SILK. Below SILK's floor, CELT honours the
-        // requested rate instead of raising it.
-        let mut encoder = if libopus_selects_celt(config, size)
-            || config.bitrate < silk_minimum_bitrate(config.channels, size)
-        {
-            Self::new(config)?
-        } else {
-            Self::new_silk(config)?
+        config.bitrate =
+            packet::cbr_bitrate(packet::cbr_bytes(requested_bitrate(config)?, size), size);
+        let control = EncoderControl {
+            mode: EncoderMode::Auto,
+            bitrate: config.bitrate,
+            bandwidth: crate::Bandwidth::Fullband,
         };
-        encoder.auto_fixed = true;
-        Ok(encoder)
+        Self::new_opus_stream(config, control, false).map(|mut encoder| {
+            encoder.opus_control = Some((control, true));
+            encoder
+        })
     }
 
     // Qualifying is retained for historical test callers; every admitted layout
     // uses the same production synthesis history.
     #[cfg(feature = "hybrid")]
+    #[allow(dead_code)] // Removed with the old Hybrid/Auto paths next.
     fn new_auto_layout(config: EncoderConfig, _qualifying: bool) -> Result<Self> {
         let factor = rate_factor(config.sample_rate);
         if !matches!(
@@ -796,158 +893,42 @@ impl Encoder {
     /// * Rejects controls after finishing or on explicit predictive constructors.
     /// * Rejects unqualified bandwidth, bitrate and mode transitions.
     pub fn set_control(&mut self, control: EncoderControl) -> Result<()> {
-        self.ensure_controllable()?;
-        if self.adaptive.as_ref().map_or_else(
-            || matches!(self.active_mode(), EncoderMode::Silk | EncoderMode::Hybrid),
-            |adaptive| adaptive.fixed_controls,
-        ) {
-            return Err(adaptive::unavailable(
-                "explicit predictive controls are not yet qualified",
-            ));
-        }
-        let internal_size = self.config.frame_size * rate_factor(self.config.sample_rate);
-        let minimum = if self.config.channels == Channels::Mono {
-            (7_680_000 / internal_size).max(32_000) as u32
-        } else {
-            (15_360_000 / internal_size).max(32_000) as u32
-        };
-        adaptive::validate_celt(control, minimum)?;
         #[cfg(feature = "hybrid")]
-        if self.practical.is_some()
-            && hybrid::coding_layout(control.bandwidth, self.config.channels, internal_size).is_ok()
-            && matches!(
-                control.bandwidth,
-                crate::Bandwidth::SuperWideband | crate::Bandwidth::Fullband
-            )
-            && (32_000..=128_000).contains(&control.bitrate)
-            && matches!(
-                control.mode,
-                EncoderMode::Auto | EncoderMode::Hybrid | EncoderMode::Celt
-            )
-        {
-            let control = self.apply_control_bitrate(control);
-            let state = self.adaptive.as_mut().ok_or_else(|| {
-                adaptive::unavailable("practical control requires adaptive state")
-            })?;
-            state.control = control;
-            return Ok(());
+        if let Some((_, controllable)) = self.opus_control {
+            return self.set_opus_control(control, controllable);
         }
-        #[cfg(not(feature = "hybrid"))]
-        if control.mode != EncoderMode::Celt {
-            return Err(adaptive::unavailable(
-                "adaptive transitions require the hybrid feature",
-            ));
-        }
-        if self.adaptive.is_none() && control.mode != EncoderMode::Celt {
-            return Err(adaptive::unavailable(
-                "use new_auto to enable adaptive mode",
-            ));
-        }
-        let steady_hybrid = self.steady_hybrid_control(control);
-        let hybrid_minimum = if self.config.frame_size == 480 {
-            192_000
-        } else {
-            160_000
-        };
-        let silk_target = control.mode == EncoderMode::Silk
-            || (control.mode == EncoderMode::Auto
-                && control.bandwidth == crate::Bandwidth::Wideband);
-        if silk_target {
-            let minimum = if self.config.channels == Channels::Stereo {
-                96_000
-            } else {
-                48_000
-            };
-            if !(minimum..=128_000).contains(&control.bitrate) {
-                return Err(adaptive::unavailable(
-                    "SILK controls retain the validated standalone bitrate limits",
-                ));
-            }
-            if self.active_mode() == EncoderMode::Celt && control.bitrate < 128_000 {
-                return Err(adaptive::unavailable(
-                    "CELT to SILK transition requires 128 kbit/s redundancy budget; lower bitrate after entry",
-                ));
-            }
-        }
-        if self.adaptive.is_some()
-            && (control.mode == EncoderMode::Hybrid || self.active_mode() == EncoderMode::Hybrid)
-            && control.bitrate < hybrid_minimum
-            && !silk_target
-            && !steady_hybrid
-        {
-            return Err(adaptive::unavailable(
-                "hybrid transition requires a reserved redundancy budget; switch to CELT before lowering bitrate",
-            ));
-        }
-        if self.config.frame_size == 480
-            && control.mode == EncoderMode::Auto
-            && control.bandwidth == crate::Bandwidth::Fullband
-            && control.bitrate < 192_000
-            && control.bitrate >= 160_000
-        {
-            return Err(adaptive::unavailable(
-                "10 ms adaptive hybrid requires at least 192 kbit/s",
-            ));
-        }
-        let control = self.apply_control_bitrate(control);
-        if let Some(state) = &mut self.adaptive {
-            state.control = control;
-        }
-        Ok(())
-    }
-
-    /// Round a validated control bitrate to libopus's CBR packet size and
-    /// adopt it, returning the control with the effective rate.
-    fn apply_control_bitrate(&mut self, control: EncoderControl) -> EncoderControl {
-        let size = self.config.frame_size * rate_factor(self.config.sample_rate);
-        let bytes = packet::cbr_bytes(control.bitrate, size);
-        self.config.bitrate = packet::frame_bitrate(bytes.min(packet::MAX_FRAME_BYTES), size);
-        self.effective_bitrate = packet::cbr_bitrate(bytes, size);
-        self.packet_bytes = bytes.max(1);
-        EncoderControl {
-            bitrate: self.config.bitrate,
-            ..control
-        }
-    }
-
-    fn ensure_controllable(&self) -> Result<()> {
         if self.finished {
             return Err(adaptive::unavailable("cannot control a finished encoder"));
         }
-        if self.auto_fixed {
-            return Err(adaptive::unavailable(
-                "Auto outside the adaptive envelope keeps its constructor mode",
-            ));
+        #[cfg(feature = "silk")]
+        if let Some(opus) = self.opus.as_mut() {
+            // Explicit CELT: bitrate and bandwidth controls, as libopus's.
+            if control.mode != EncoderMode::Celt {
+                return Err(adaptive::unavailable(
+                    "explicit constructors keep their mode",
+                ));
+            }
+            let size = frame_size_48k(self.config)?;
+            let bitrate = packet::cbr_bitrate(
+                packet::cbr_bytes(
+                    requested_bitrate(EncoderConfig {
+                        bitrate: control.bitrate,
+                        ..self.config
+                    })?,
+                    size,
+                ),
+                size,
+            );
+            opus.set_bitrate(bitrate as i32);
+            opus.set_bandwidth(fix_bandwidth(control.bandwidth));
+            self.config.bitrate = bitrate;
+            self.effective_bitrate = bitrate;
+            self.packet_bytes = packet::cbr_bytes(bitrate, size);
+            return Ok(());
         }
-        if self.multiframe.is_some() {
-            return Err(adaptive::unavailable(
-                "multi-frame packets keep their constructor controls",
-            ));
-        }
-        if self.downmix {
-            return Err(adaptive::unavailable(
-                "a mono downmix stream keeps its constructor controls",
-            ));
-        }
-        Ok(())
-    }
-
-    /// Whether a practical-rate control keeps the current hybrid stream, with
-    /// neither a mode boundary nor a pending redundant CELT departure.
-    fn steady_hybrid_control(&self, control: EncoderControl) -> bool {
-        matches!(
-            self.config.sample_rate,
-            SampleRate::Hz24000 | SampleRate::Hz48000
-        ) && matches!(
-            self.config.frame_size * rate_factor(self.config.sample_rate),
-            480 | 960
-        ) && (32_000..=128_000).contains(&control.bitrate)
-            && control.bandwidth == crate::Bandwidth::Fullband
-            && matches!(control.mode, EncoderMode::Auto | EncoderMode::Hybrid)
-            && self
-                .adaptive
-                .as_ref()
-                .is_some_and(|state| state.active == EncoderMode::Hybrid && !state.next_celt)
+        Err(adaptive::unavailable(
+            "explicit SILK keeps its constructor controls",
+        ))
     }
 
     /// The mode a practical (adaptive) encoder codes for its current request:
@@ -967,6 +948,10 @@ impl Encoder {
     /// Requested runtime controls. Explicit constructors report their fixed mode.
     #[must_use]
     pub fn control(&self) -> EncoderControl {
+        #[cfg(feature = "hybrid")]
+        if let Some((control, _)) = self.opus_control {
+            return control;
+        }
         let control = self.multiframe.as_ref().map_or_else(
             || self.single_frame_control(),
             |inner| EncoderControl {
@@ -1003,6 +988,14 @@ impl Encoder {
     /// Actual coding mode of the most recently encoded frame (or initial mode).
     #[must_use]
     pub const fn active_mode(&self) -> EncoderMode {
+        #[cfg(feature = "silk")]
+        if let Some(opus) = &self.opus {
+            return match opus.last_mode() {
+                fix::MODE_SILK_ONLY => EncoderMode::Silk,
+                fix::MODE_HYBRID => EncoderMode::Hybrid,
+                _ => EncoderMode::Celt,
+            };
+        }
         if let Some(inner) = &self.multiframe {
             return inner.active_mode();
         }
@@ -3120,6 +3113,7 @@ fn libopus_equivalent_rate(config: EncoderConfig, frame_size_48k: usize) -> i64 
 /// stereo threshold additionally depends on measured stereo width; zero
 /// width (the mono threshold) is used before any audio is seen.
 #[cfg(feature = "hybrid")]
+#[allow(dead_code)] // Removed with the old Hybrid/Auto paths next.
 fn libopus_selects_celt(config: EncoderConfig, frame_size_48k: usize) -> bool {
     let floor = if frame_size_48k < 960 { 9_000 } else { 6_000 };
     frame_size_48k < 480
@@ -3203,6 +3197,18 @@ const fn celt_end_band(bandwidth: crate::Bandwidth) -> usize {
         crate::Bandwidth::Mediumband | crate::Bandwidth::Wideband => 17,
         crate::Bandwidth::SuperWideband => 19,
         crate::Bandwidth::Fullband => 21,
+    }
+}
+
+/// The Opus layer port's `BANDWIDTH_*` for `bandwidth`.
+#[cfg(feature = "silk")]
+const fn fix_bandwidth(bandwidth: crate::Bandwidth) -> i32 {
+    match bandwidth {
+        crate::Bandwidth::Narrowband => fix::BANDWIDTH_NARROWBAND,
+        crate::Bandwidth::Mediumband => fix::BANDWIDTH_MEDIUMBAND,
+        crate::Bandwidth::Wideband => fix::BANDWIDTH_WIDEBAND,
+        crate::Bandwidth::SuperWideband => fix::BANDWIDTH_SUPERWIDEBAND,
+        crate::Bandwidth::Fullband => fix::BANDWIDTH_FULLBAND,
     }
 }
 

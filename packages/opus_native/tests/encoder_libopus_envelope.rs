@@ -72,13 +72,9 @@ fn cases() -> Vec<Case> {
         case(16000, 2, AUTO, 32_000, 20, CELT),
         case(16000, 2, AUTO, 64_000, 20, CELT),
         case(16000, 2, AUTO, 128_000, 20, CELT),
-        // 16 kbit/s, 20 ms.
-        // libopus widens this SILK decision to hybrid; native SILK measures
-        // better than native hybrid at this rate, so Auto keeps SILK.
-        Case {
-            c_same_mode: false,
-            ..case(48000, 1, AUTO, 16_000, 20, SILK)
-        },
+        // 16 kbit/s, 20 ms: libopus widens this SILK decision to hybrid,
+        // and so does Auto, which codes as libopus does.
+        case(48000, 1, AUTO, 16_000, 20, HYBRID),
         case(48000, 1, HYBRID, 16_000, 20, HYBRID),
         case(48000, 1, CELT, 16_000, 20, CELT),
         case(8000, 1, CELT, 16_000, 20, CELT),
@@ -256,13 +252,15 @@ fn formerly_rejected_configurations_construct_and_choose_libopus_modes() {
 }
 
 #[test]
-fn auto_outside_the_adaptive_envelope_reports_auto_and_keeps_its_mode() {
+fn auto_reports_auto_and_follows_libopus_modes() {
     for (rate, frame_size, bitrate, mode) in [
         (SampleRate::Hz8000, 160, 16_000, EncoderMode::Silk),
         (SampleRate::Hz12000, 240, 16_000, EncoderMode::Silk),
         (SampleRate::Hz16000, 320, 16_000, EncoderMode::Silk),
         (SampleRate::Hz16000, 320, 64_000, EncoderMode::Celt),
-        (SampleRate::Hz48000, 960, 16_000, EncoderMode::Silk),
+        // libopus widens SILK to hybrid at 24/48 kHz where the bandwidth
+        // allows it.
+        (SampleRate::Hz48000, 960, 16_000, EncoderMode::Hybrid),
         // libopus codes 7 kbit/s as SILK; below the 6 kbit/s native SILK
         // floor (and libopus's 15-byte SILK minimum) both code CELT.
         (SampleRate::Hz48000, 960, 7_200, EncoderMode::Silk),
@@ -285,21 +283,26 @@ fn auto_outside_the_adaptive_envelope_reports_auto_and_keeps_its_mode() {
         assert_eq!(encoder.active_mode(), mode, "{rate:?} {bitrate}");
         assert_eq!(encoder.control().mode, EncoderMode::Auto);
         assert_eq!(encoder.bitrate(), bitrate);
-        let before = encoder.control();
-        assert!(
-            encoder
-                .set_control(EncoderControl {
-                    bitrate: 64_000,
-                    bandwidth: Bandwidth::Fullband,
-                    mode: EncoderMode::Celt,
-                })
-                .is_err()
+        // Like libopus's controls, runtime controls apply at any rate and
+        // frame duration.
+        let request = EncoderControl {
+            bitrate: 64_000,
+            bandwidth: Bandwidth::Fullband,
+            mode: EncoderMode::Celt,
+        };
+        encoder.set_control(request).unwrap();
+        assert_eq!(encoder.control().mode, EncoderMode::Celt);
+        encoder.encode(&vec![0.0; frame_size]).unwrap();
+        encoder.encode(&vec![0.0; frame_size]).unwrap();
+        assert_eq!(
+            encoder.active_mode(),
+            EncoderMode::Celt,
+            "{rate:?} {bitrate}"
         );
-        assert_eq!(encoder.control(), before);
     }
-    // The adaptive envelope keeps its established construction.
+    // libopus's lookahead at 48 kHz (Fs/400 + delay_compensation).
     let encoder = Encoder::new_auto(EncoderConfig::default()).unwrap();
-    assert_eq!(encoder.lookahead(), 384);
+    assert_eq!(encoder.lookahead(), 312);
     assert_eq!(encoder.active_mode(), EncoderMode::Celt);
 }
 
@@ -783,7 +786,8 @@ fn bitrate_caps_and_floors_follow_libopus() {
     // libopus codes forced hybrid as SILK below a 15 kbit/s packet rate
     // (integer frame rate times CBR bits); the native floor is that packet.
     // Stereo input there is a mono stream, as in libopus, with the same
-    // floor. 10 ms stereo streams (from 29 bytes) keep the native 30 bytes.
+    // floor. 10 ms stereo streams have libopus's CBR size (the former
+    // native 30-byte floor came from the native SILK search).
     for (ms, bytes) in [
         (10, 19),
         (20, 38),
@@ -807,7 +811,7 @@ fn bitrate_caps_and_floors_follow_libopus() {
             decoded_duration(case, &packets, true);
         }
     }
-    for (bitrate, bytes) in [(22_400, 28), (22_800, 30)] {
+    for (bitrate, bytes) in [(22_400, 28), (22_800, 29)] {
         let case = timed(48000, 2, HYBRID, bitrate, 10, HYBRID);
         assert_eq!(encoder(case).bitrate(), cbr_bitrate(bytes, 100), "{case:?}");
         let (packets, _) = encode(case, &speech(48000, 2, 0.3));

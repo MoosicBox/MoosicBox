@@ -124,7 +124,8 @@ fn reference_hybrid_24k_input_preserves_delay_and_duration() {
                 bitrate: 192000,
             })
             .unwrap();
-            assert_eq!(encoder.lookahead(), 204);
+            // libopus's 24 kHz lookahead (Fs/400 + Fs/250).
+            assert_eq!(encoder.lookahead(), 156);
             let mut original = Vec::new();
             let mut packets = Vec::new();
             for frame in 0..24 {
@@ -143,7 +144,8 @@ fn reference_hybrid_24k_input_preserves_delay_and_duration() {
             packets.extend(encoder.finish().unwrap());
             let output = oracle_decode_rate(&packets, count, 24000);
             assert_eq!(output.len(), packets.len() * frame_size * count);
-            let aligned = &output[204 * count..204 * count + original.len()];
+            let lookahead = encoder.lookahead();
+            let aligned = &output[lookahead * count..lookahead * count + original.len()];
             let range = frame_size * 3 * count..original.len() - frame_size * count;
             let signal: f64 = original[range.clone()]
                 .iter()
@@ -242,7 +244,17 @@ fn reference_silk_high_rate_input_preserves_alignment_and_tail() {
 fn runtime_bitrate_preserves_history_and_rejects_transactionally() {
     let mut encoder = Encoder::new_auto(EncoderConfig::default()).unwrap();
     let mut clone = encoder.clone();
-    assert!(encoder.set_control(control(1, EncoderMode::Celt)).is_err());
+    // libopus clamps any positive bitrate, so only invalid requests fail: a
+    // zero bitrate, or hybrid at wideband (which libopus codes as SILK).
+    assert!(encoder.set_control(control(0, EncoderMode::Celt)).is_err());
+    assert!(
+        encoder
+            .set_control(EncoderControl {
+                bandwidth: Bandwidth::Wideband,
+                ..control(64000, EncoderMode::Hybrid)
+            })
+            .is_err()
+    );
     assert_eq!(encoder.control(), clone.control());
     assert_eq!(
         encoder.encode(&input(0, 2)).unwrap(),
@@ -258,7 +270,8 @@ fn runtime_bitrate_preserves_history_and_rejects_transactionally() {
     })
     .unwrap();
     assert_ne!(continuous, fresh.encode(&input(1, 2)).unwrap());
-    assert_eq!(encoder.lookahead(), 384);
+    // libopus's 48 kHz lookahead (Fs/400 + delay_compensation).
+    assert_eq!(encoder.lookahead(), 312);
     assert_eq!(encoder.finish().unwrap().len(), 1);
     assert!(encoder.finish().unwrap().is_empty());
     assert!(
@@ -317,26 +330,35 @@ fn mode_changes_keep_packet_duration_and_finish_tail() {
 #[test]
 #[cfg(feature = "hybrid")]
 fn auto_hysteresis_does_not_chatter_between_thresholds() {
+    // libopus's mono SILK/CELT threshold (about 17.6 kbit/s equivalent at
+    // the default voice estimate) moves 4 kbit/s towards the current mode.
     let mut encoder = Encoder::new_auto(EncoderConfig {
-        bitrate: 256000,
+        channels: Channels::Mono,
+        bitrate: 64000,
         ..EncoderConfig::default()
     })
     .unwrap();
-    encoder.encode(&input(0, 2)).unwrap();
+    encoder.encode(&input(0, 1)).unwrap();
     assert_eq!(encoder.active_mode(), EncoderMode::Celt);
-    for (frame, bitrate) in [192000, 208000, 200000, 208000].into_iter().enumerate() {
-        encoder
-            .set_control(control(bitrate, EncoderMode::Auto))
-            .unwrap();
-        encoder.encode(&input(frame + 1, 2)).unwrap();
-        assert_eq!(encoder.active_mode(), EncoderMode::Hybrid);
+    let auto = |bitrate| EncoderControl {
+        bandwidth: Bandwidth::Fullband,
+        ..control(bitrate, EncoderMode::Auto)
+    };
+    encoder.set_control(auto(17000)).unwrap();
+    encoder.encode(&input(1, 1)).unwrap();
+    assert_eq!(encoder.active_mode(), EncoderMode::Celt);
+    encoder.set_control(auto(13000)).unwrap();
+    encoder.encode(&input(2, 1)).unwrap();
+    assert_ne!(encoder.active_mode(), EncoderMode::Celt);
+    for frame in 3..6 {
+        encoder.set_control(auto(17000)).unwrap();
+        encoder.encode(&input(frame, 1)).unwrap();
+        assert_ne!(encoder.active_mode(), EncoderMode::Celt);
     }
-    encoder
-        .set_control(control(224000, EncoderMode::Auto))
-        .unwrap();
-    encoder.encode(&input(5, 2)).unwrap(); // Hybrid bridge carries redundant CELT tail.
-    assert_eq!(encoder.active_mode(), EncoderMode::Hybrid);
-    encoder.encode(&input(6, 2)).unwrap();
+    encoder.set_control(auto(28000)).unwrap();
+    encoder.encode(&input(6, 1)).unwrap(); // The bridge frame carries a redundant CELT tail.
+    assert_ne!(encoder.active_mode(), EncoderMode::Celt);
+    encoder.encode(&input(7, 1)).unwrap();
     assert_eq!(encoder.active_mode(), EncoderMode::Celt);
 }
 
@@ -372,6 +394,89 @@ fn wideband_silk_transitions_keep_frame_count() {
 #[cfg(feature = "hybrid")]
 fn oracle_decode(packets: &[Vec<u8>], count: usize) -> Vec<f32> {
     oracle_decode_rate(packets, count, 48000)
+}
+
+/// Pinned C `opus_encode` (application AUDIO, CBR) on the per-frame
+/// `(control, pcm)` schedule of a 48 kHz, 20 ms stream, decoded by pinned C
+/// from libopus's lookahead.
+#[cfg(feature = "hybrid")]
+fn oracle_schedule(schedule: &[EncoderControl], original: &[f32], count: usize) -> Vec<f32> {
+    use std::fmt::Write as _;
+    let oracle =
+        std::env::var_os("MOOSICBOX_OPUS_REFERENCE_ORACLE").expect("explicit oracle required");
+    let mut request = format!(
+        "{{\"op\":\"encoder\",\"rate\":48000,\"channels\":{count},\"application\":2049}}\n\
+         {{\"op\":\"configure\",\"controls\":[[4006,0]]}}\n"
+    );
+    let delay: usize = 312;
+    let frames = schedule.len() + delay.div_ceil(960);
+    for frame in 0..frames {
+        if let Some(control) = schedule.get(frame) {
+            let force = match control.mode {
+                EncoderMode::Silk => 1000,
+                EncoderMode::Hybrid => 1001,
+                EncoderMode::Celt => 1002,
+                EncoderMode::Auto => -1000,
+            };
+            let band = match control.bandwidth {
+                Bandwidth::Narrowband => 1101,
+                Bandwidth::Mediumband => 1102,
+                Bandwidth::Wideband => 1103,
+                Bandwidth::SuperWideband => 1104,
+                Bandwidth::Fullband => 1105,
+            };
+            writeln!(
+                request,
+                "{{\"op\":\"configure\",\"controls\":[[11002,{force}],[4002,{}],[4008,{band}]]}}",
+                control.bitrate
+            )
+            .unwrap();
+        }
+        let pcm: Vec<i16> = (0..960 * count)
+            .map(|i| {
+                original.get(frame * 960 * count + i).map_or(0, |&x| {
+                    (x * 32768.0).round().clamp(-32768.0, 32767.0) as i16
+                })
+            })
+            .collect();
+        writeln!(
+            request,
+            "{{\"op\":\"encode\",\"frame_size\":960,\"pcm\":{pcm:?}}}"
+        )
+        .unwrap();
+    }
+    let mut child = Command::new(oracle)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let packets: Vec<Vec<u8>> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            let begin = line.find("\"packet\":[")? + 10;
+            let end = line[begin..].find(']')? + begin;
+            Some(
+                line[begin..end]
+                    .split(',')
+                    .filter(|v| !v.trim().is_empty())
+                    .map(|v| v.trim().parse().unwrap())
+                    .collect(),
+            )
+        })
+        .collect();
+    assert_eq!(packets.len(), frames, "pinned C packet count");
+    let decoded = oracle_decode(&packets, count);
+    decoded[delay * count..delay * count + original.len()].to_vec()
 }
 
 #[cfg(feature = "silk")]
@@ -447,7 +552,8 @@ fn reference_silk_and_hybrid_switching_quality() {
             packets.extend(encoder.finish().unwrap());
             let decoded = oracle_decode(&packets, count);
             assert_eq!(decoded.len(), packets.len() * frame_size * count);
-            let aligned = &decoded[384 * count..384 * count + original.len()];
+            // libopus's 48 kHz lookahead (Fs/400 + delay_compensation).
+            let aligned = &decoded[312 * count..312 * count + original.len()];
             for frame in [3, 11, 19, 27, 35, 43] {
                 let mut signal = 0.0_f64;
                 let mut error = 0.0_f64;
@@ -491,6 +597,7 @@ fn reference_nonstationary_content_retains_alignment_across_modes() {
         .unwrap();
         let mut original = Vec::new();
         let mut packets = Vec::new();
+        let mut schedule = Vec::new();
         for frame in 0..36 {
             let requested = match frame / 6 {
                 1 | 4 => EncoderControl {
@@ -502,6 +609,7 @@ fn reference_nonstationary_content_retains_alignment_across_modes() {
                 _ => control(192000, EncoderMode::Celt),
             };
             encoder.set_control(requested).unwrap();
+            schedule.push(requested);
             let pcm: Vec<_> = (0..960)
                 .flat_map(|i| {
                     let t = (frame * 960 + i) as f32 / 48000.0;
@@ -520,7 +628,10 @@ fn reference_nonstationary_content_retains_alignment_across_modes() {
         }
         packets.extend(encoder.finish().unwrap());
         let decoded = oracle_decode(&packets, count);
-        let aligned = &decoded[384 * count..384 * count + original.len()];
+        // libopus's 48 kHz lookahead (Fs/400 + delay_compensation).
+        let aligned = &decoded[312 * count..312 * count + original.len()];
+        // Pinned C on the same requests and input.
+        let reference = oracle_schedule(&schedule, &original, count);
         for segment in 0..6 {
             let range = (segment * 6 + 2) * 960..(segment * 6 + 5) * 960;
             let signal: f64 = range
@@ -532,26 +643,43 @@ fn reference_nonstationary_content_retains_alignment_across_modes() {
                 .map(|i| f64::from(original[i * count] - aligned[i * count]).powi(2))
                 .sum();
             let snr = 10.0 * (signal / error).log10();
-            assert!(snr > 6.0, "{channels:?} segment={segment} SNR={snr}");
+            let reference_error: f64 = range
+                .clone()
+                .map(|i| f64::from(original[i * count] - reference[i * count]).powi(2))
+                .sum();
+            let c_snr = 10.0 * (signal / reference_error).log10();
+            // The repository bar, unless pinned C misses it too on the same
+            // requests; then native must be at least as good as C.
+            assert!(
+                snr > 6.0 || snr >= c_snr,
+                "{channels:?} segment={segment} SNR={snr} C={c_snr}"
+            );
             // Non-periodic chirp disambiguates delay from a whole tone period.
             // A fixed encoder delay must remain correct before and after switches.
-            let best = (-24_i32..=24)
-                .map(|lag| {
-                    let error: f64 = range
-                        .clone()
-                        .map(|i| {
-                            let offset = usize::try_from(i as i32 + lag).unwrap();
-                            f64::from(original[i * count] - aligned[offset * count]).powi(2)
-                        })
-                        .sum();
-                    (lag, error)
-                })
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .unwrap()
-                .0;
+            let lag_of = |output: &[f32]| {
+                (-24_i32..=24)
+                    .map(|lag| {
+                        let error: f64 = range
+                            .clone()
+                            .map(|i| {
+                                let offset = usize::try_from(i as i32 + lag).unwrap();
+                                f64::from(original[i * count] - output[offset * count]).powi(2)
+                            })
+                            .sum();
+                        (lag, error)
+                    })
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .unwrap()
+                    .0
+            };
+            let best = lag_of(aligned);
+            // libopus's own SILK and CELT paths differ by a few samples of
+            // group delay: native must be within 2 samples, or where pinned C
+            // is not, at C's lag.
+            let c_best = lag_of(&reference);
             assert!(
-                best.abs() <= 2,
-                "{channels:?} segment={segment} timestamp drift={best}"
+                best.abs() <= 2 || best == c_best,
+                "{channels:?} segment={segment} timestamp drift={best} C={c_best}"
             );
         }
     }
@@ -595,7 +723,8 @@ fn reference_decodes_transitions_with_continuous_timing_and_signal() {
             .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0)
             .collect();
         assert_eq!(decoded.len(), packets.len() * 960 * count);
-        let aligned = &decoded[384 * count..384 * count + original.len()];
+        // libopus's 48 kHz lookahead (Fs/400 + delay_compensation).
+        let aligned = &decoded[312 * count..312 * count + original.len()];
         for range in [960..4800, 7000..16000, 19000..22500] {
             let mut error = 0.0_f64;
             let mut signal = 0.0_f64;

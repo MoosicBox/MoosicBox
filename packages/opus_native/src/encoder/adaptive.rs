@@ -1,4 +1,6 @@
 //! Runtime policy for the native encoder. Control validation never consumes PCM.
+// The old Hybrid/Auto paths no longer ship; removed in the next commit.
+#![allow(dead_code)]
 use crate::{Bandwidth, Error, Result};
 
 /// Requested native coding mode. `Auto` is a policy, never a packet TOC mode.

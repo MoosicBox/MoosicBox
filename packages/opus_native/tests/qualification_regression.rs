@@ -241,17 +241,23 @@ fn silk_stream_matches_common_native_regression_baseline() {
 fn hybrid_stream_matches_common_native_regression_baseline() {
     let directory = Directory::new();
     probe::stream(&directory.0, "hybrid", 48000, 2, 100).unwrap();
+    // Approved 2026-12-01: explicit hybrid now codes through the ported
+    // libopus Opus layer (encoder::fix: AUDIO, CBR, forced hybrid at
+    // fullband, complexity 9). All 101 packets are byte-identical to pinned
+    // C opus_encode on the same input and settings, and the native decoder
+    // output equals pinned C's (0 LSB). The lookahead is libopus's 312
+    // samples; probe-input SNR 19.08 dB, equal to pinned C's.
     check(
         &directory.0,
         "hybrid-48000-2-100",
         "packets",
-        (48884, 0xa940_1071_980a_272d),
+        (48884, 0xb202_2341_ecef_9418),
     );
     check(
         &directory.0,
         "hybrid-48000-2-100",
         "pcm",
-        (387_840, 0xc6dd_981a_260f_7c78),
+        (387_840, 0x1c8e_02b1_e1d4_414d),
     );
 }
 
