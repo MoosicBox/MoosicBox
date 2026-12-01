@@ -503,3 +503,28 @@ pub fn per_call(only: Option<(&str, usize, u32)>) {
         );
     }
 }
+
+/// Compiles every rule pattern `rounds` times, one side only (0 regex, 1 ours), for profiling
+/// compilation from outside.
+pub fn compile_loop(rules_dir: &Path, side: usize, rounds: usize) {
+    let (regex, line) = rule_patterns(rules_dir);
+    for _ in 0..rounds {
+        for p in regex.iter().chain(&line) {
+            if side == 0 {
+                black_box(
+                    regex::RegexBuilder::new(p)
+                        .size_limit(1 << 20)
+                        .build()
+                        .unwrap(),
+                );
+            } else {
+                black_box(
+                    switchy_regex::RegexBuilder::new(p)
+                        .size_limit(1 << 20)
+                        .build()
+                        .unwrap(),
+                );
+            }
+        }
+    }
+}

@@ -1,7 +1,7 @@
 //! A compiled pattern and the searches over it, on bytes. [`crate::Regex`] and
 //! [`crate::bytes::Regex`] are views of this.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::backtrack;
 use crate::dfa::{self, Kind};
@@ -10,6 +10,7 @@ use crate::hir::{self, Class, Flags, Hir, Look};
 use crate::literal::{self, Needle, Needles, Prefilter};
 use crate::look::is_char_boundary;
 use crate::nfa::{self, Nfa};
+use crate::onepass::{self, OnePass};
 use crate::parse;
 use crate::pikevm::{self, NONE};
 use crate::pool::Pool;
@@ -47,6 +48,9 @@ pub struct Program {
     shape: Shape,
     /// The caches searches use: the first searching thread's without a lock, spares for others.
     caches: Pool<Caches>,
+    /// The one-pass DFA that places groups, built at the first search for them (`None` when
+    /// the pattern is not one-pass).
+    onepass: OnceLock<Option<OnePass>>,
 }
 
 /// What the pattern's form lets a search skip.
@@ -166,6 +170,7 @@ impl Program {
             utf8,
             shape,
             caches: Pool::new(),
+            onepass: OnceLock::new(),
         }))
     }
 
@@ -348,6 +353,16 @@ impl Program {
     pub fn captures(&self, haystack: &[u8], start: usize) -> Option<Vec<usize>> {
         let (found_start, found_end) = self.find(haystack, start)?;
         let mut slots = vec![NONE; self.forward.slots];
+        if let Some(onepass) = self.onepass.get_or_init(|| onepass::build(&self.forward)) {
+            let matched = onepass.search(haystack, found_start, found_end, &mut slots);
+            debug_assert!(
+                matched,
+                "the match found is found again by the one-pass DFA: {:?} {:?} {found_start}..{found_end}",
+                self.pattern,
+                String::from_utf8_lossy(haystack)
+            );
+            return matched.then_some(slots);
+        }
         // The match is known; the groups only have to be placed inside it: by backtracking
         // when the span is short enough, else by the NFA simulation (the same answer).
         let matched = self.with_caches(|caches| {

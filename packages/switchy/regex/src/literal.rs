@@ -5,7 +5,7 @@
 //! position and then checking the rest.
 
 use crate::hir::{Class, Hir};
-use crate::simd::{self, Probe, Ranges};
+use crate::simd::{self, Fingerprint, Probe, Ranges};
 
 /// The most bytes one needle position may match.
 const MAX_SET: usize = 3;
@@ -150,6 +150,11 @@ pub struct Needles {
     probes: Vec<Probe>,
     /// Whether every probe's positions take one byte.
     single: bool,
+    /// The needles' first positions together, when there are several and this CPU can scan
+    /// for them that way.
+    fingerprint: Option<Fingerprint>,
+    /// The shortest needle's length.
+    shortest: usize,
 }
 
 impl Needles {
@@ -165,11 +170,33 @@ impl Needles {
         }
         let probes = kept.iter().map(|n| n.probe).collect();
         let single = kept.iter().all(|n| n.single);
+        let fingerprint = Self::fingerprint(&kept);
+        let shortest = kept.iter().map(Needle::len).min().unwrap_or(0);
         (!kept.is_empty()).then_some(Self {
+            shortest,
             each: kept,
             probes,
             single,
+            fingerprint,
         })
+    }
+
+    /// A fingerprint of several needles' first (up to three) positions, when each of those
+    /// positions takes few bytes (wide ones would make most positions candidates).
+    fn fingerprint(needles: &[Needle]) -> Option<Fingerprint> {
+        let len = needles.iter().map(Needle::len).min()?.min(3);
+        if needles.len() < 2
+            || needles
+                .iter()
+                .any(|n| n.sets[..len].iter().any(|set| set.scan.is_none()))
+        {
+            return None;
+        }
+        let positions: Vec<Vec<[u64; 4]>> = needles
+            .iter()
+            .map(|n| n.sets[..len].iter().map(|set| set.member).collect())
+            .collect();
+        Fingerprint::new(&positions)
     }
 
     /// The earliest position at or after `start` where one of the needles occurs.
@@ -178,9 +205,11 @@ impl Needles {
             return one.find(haystack, start);
         }
         let last = haystack.len().checked_sub(self.shortest())?;
-        simd::find(&self.probes, self.single, haystack, start, last, |at| {
-            self.each.iter().any(|n| n.matches_at(haystack, at))
-        })
+        let accept = |at| self.each.iter().any(|n| n.matches_at(haystack, at));
+        if let Some(fingerprint) = &self.fingerprint {
+            return fingerprint.find(haystack, start, last, accept);
+        }
+        simd::find(&self.probes, self.single, haystack, start, last, accept)
     }
 
     /// The single needle, if there is exactly one.
@@ -192,8 +221,8 @@ impl Needles {
     }
 
     /// The shortest needle's length.
-    fn shortest(&self) -> usize {
-        self.each.iter().map(Needle::len).min().unwrap_or(0)
+    const fn shortest(&self) -> usize {
+        self.shortest
     }
 }
 
@@ -452,7 +481,7 @@ fn required_needles(hir: &Hir) -> Option<Needles> {
 }
 
 /// How much searching for `needles` narrows a search: long and few is best.
-fn score(needles: &Needles) -> (usize, std::cmp::Reverse<usize>) {
+const fn score(needles: &Needles) -> (usize, std::cmp::Reverse<usize>) {
     (needles.shortest(), std::cmp::Reverse(needles.each.len()))
 }
 

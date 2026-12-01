@@ -21,6 +21,10 @@ impl LookSet {
         self.0 |= Self::bit(look);
     }
 
+    pub const fn contains(self, look: Look) -> bool {
+        self.0 & Self::bit(look) != 0
+    }
+
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }

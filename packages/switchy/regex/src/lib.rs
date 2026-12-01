@@ -41,6 +41,7 @@ mod hir;
 mod literal;
 mod look;
 mod nfa;
+mod onepass;
 mod parse;
 mod pikevm;
 mod pool;

@@ -18,6 +18,11 @@ fn main() {
         ["fixtures", testdata, out] => fixtures::run(Path::new(testdata), Path::new(out)),
         ["probe", pattern, haystacks @ ..] => probe(pattern, haystacks),
         ["bench", rules] => bench::run(Path::new(rules)),
+        ["compile-loop", rules, side, rounds] => bench::compile_loop(
+            Path::new(rules),
+            side.parse().unwrap(),
+            rounds.parse().unwrap(),
+        ),
         ["bench-patterns", rules] => bench::per_pattern(Path::new(rules)),
         ["limits"] => limits(),
         ["per-call"] => bench::per_call(None),

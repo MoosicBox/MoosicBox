@@ -39,6 +39,28 @@ pub enum Look {
 }
 
 impl Look {
+    /// Every assertion, in declaration order (`ALL[l as usize] == l`).
+    pub const ALL: [Self; 18] = [
+        Self::Start,
+        Self::End,
+        Self::StartLf,
+        Self::EndLf,
+        Self::StartCrlf,
+        Self::EndCrlf,
+        Self::WordAscii,
+        Self::WordAsciiNegate,
+        Self::WordUnicode,
+        Self::WordUnicodeNegate,
+        Self::WordStartAscii,
+        Self::WordEndAscii,
+        Self::WordStartUnicode,
+        Self::WordEndUnicode,
+        Self::WordStartHalfAscii,
+        Self::WordEndHalfAscii,
+        Self::WordStartHalfUnicode,
+        Self::WordEndHalfUnicode,
+    ];
+
     /// Whether this assertion looks at Unicode word characters.
     pub const fn is_unicode_word(self) -> bool {
         matches!(
