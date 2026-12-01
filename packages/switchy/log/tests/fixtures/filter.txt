@@ -1,0 +1,712 @@
+=== ""
+max level Some(LevelFilter::ERROR)
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z ERROR pro: pro error
+2026-12-01T00:00:00.000000Z ERROR bmux_cli::runtime: bmux_cli::runtime error
+2026-12-01T00:00:00.000000Z ERROR :  error
+2026-12-01T00:00:00.000000Z ERROR inside: inside error
+=== "trace"
+parse "trace" ok
+max level Some(LevelFilter::TRACE)
+2026-12-01T00:00:00.000000Z TRACE probe: probe trace
+2026-12-01T00:00:00.000000Z DEBUG probe: probe debug
+2026-12-01T00:00:00.000000Z  INFO probe: probe info
+2026-12-01T00:00:00.000000Z  WARN probe: probe warn
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z TRACE probe.a: probe.a trace
+2026-12-01T00:00:00.000000Z DEBUG probe.a: probe.a debug
+2026-12-01T00:00:00.000000Z  INFO probe.a: probe.a info
+2026-12-01T00:00:00.000000Z  WARN probe.a: probe.a warn
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z TRACE probe.a.deep: probe.a.deep trace
+2026-12-01T00:00:00.000000Z DEBUG probe.a.deep: probe.a.deep debug
+2026-12-01T00:00:00.000000Z  INFO probe.a.deep: probe.a.deep info
+2026-12-01T00:00:00.000000Z  WARN probe.a.deep: probe.a.deep warn
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z TRACE probe::module: probe::module trace
+2026-12-01T00:00:00.000000Z DEBUG probe::module: probe::module debug
+2026-12-01T00:00:00.000000Z  INFO probe::module: probe::module info
+2026-12-01T00:00:00.000000Z  WARN probe::module: probe::module warn
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z TRACE probex: probex trace
+2026-12-01T00:00:00.000000Z DEBUG probex: probex debug
+2026-12-01T00:00:00.000000Z  INFO probex: probex info
+2026-12-01T00:00:00.000000Z  WARN probex: probex warn
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z TRACE pro: pro trace
+2026-12-01T00:00:00.000000Z DEBUG pro: pro debug
+2026-12-01T00:00:00.000000Z  INFO pro: pro info
+2026-12-01T00:00:00.000000Z  WARN pro: pro warn
+2026-12-01T00:00:00.000000Z ERROR pro: pro error
+2026-12-01T00:00:00.000000Z TRACE bmux_cli::runtime: bmux_cli::runtime trace
+2026-12-01T00:00:00.000000Z DEBUG bmux_cli::runtime: bmux_cli::runtime debug
+2026-12-01T00:00:00.000000Z  INFO bmux_cli::runtime: bmux_cli::runtime info
+2026-12-01T00:00:00.000000Z  WARN bmux_cli::runtime: bmux_cli::runtime warn
+2026-12-01T00:00:00.000000Z ERROR bmux_cli::runtime: bmux_cli::runtime error
+2026-12-01T00:00:00.000000Z TRACE :  trace
+2026-12-01T00:00:00.000000Z DEBUG :  debug
+2026-12-01T00:00:00.000000Z  INFO :  info
+2026-12-01T00:00:00.000000Z  WARN :  warn
+2026-12-01T00:00:00.000000Z ERROR :  error
+2026-12-01T00:00:00.000000Z DEBUG probe: probe debug with key key=1
+2026-12-01T00:00:00.000000Z TRACE probe: probe trace with other other=1
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: default target info
+2026-12-01T00:00:00.000000Z DEBUG fixtures::scenarios: default target debug
+2026-12-01T00:00:00.000000Z TRACE holder{selector=7 name="wanted" flag=true}: inside: inside trace
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: inside: inside debug
+2026-12-01T00:00:00.000000Z  INFO holder{selector=7 name="wanted" flag=true}: inside: inside info
+2026-12-01T00:00:00.000000Z  WARN holder{selector=7 name="wanted" flag=true}: inside: inside warn
+2026-12-01T00:00:00.000000Z ERROR holder{selector=7 name="wanted" flag=true}: inside: inside error
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: probe: probe debug inside holder
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=8 name="other" flag=false}: inside: inside debug in other holder
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7}: inside: inside debug after late record
+=== "info"
+parse "info" ok
+max level Some(LevelFilter::INFO)
+2026-12-01T00:00:00.000000Z  INFO probe: probe info
+2026-12-01T00:00:00.000000Z  WARN probe: probe warn
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z  INFO probe.a: probe.a info
+2026-12-01T00:00:00.000000Z  WARN probe.a: probe.a warn
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z  INFO probe.a.deep: probe.a.deep info
+2026-12-01T00:00:00.000000Z  WARN probe.a.deep: probe.a.deep warn
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z  INFO probe::module: probe::module info
+2026-12-01T00:00:00.000000Z  WARN probe::module: probe::module warn
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z  INFO probex: probex info
+2026-12-01T00:00:00.000000Z  WARN probex: probex warn
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z  INFO pro: pro info
+2026-12-01T00:00:00.000000Z  WARN pro: pro warn
+2026-12-01T00:00:00.000000Z ERROR pro: pro error
+2026-12-01T00:00:00.000000Z  INFO bmux_cli::runtime: bmux_cli::runtime info
+2026-12-01T00:00:00.000000Z  WARN bmux_cli::runtime: bmux_cli::runtime warn
+2026-12-01T00:00:00.000000Z ERROR bmux_cli::runtime: bmux_cli::runtime error
+2026-12-01T00:00:00.000000Z  INFO :  info
+2026-12-01T00:00:00.000000Z  WARN :  warn
+2026-12-01T00:00:00.000000Z ERROR :  error
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: default target info
+2026-12-01T00:00:00.000000Z  INFO holder{selector=7 name="wanted" flag=true}: inside: inside info
+2026-12-01T00:00:00.000000Z  WARN holder{selector=7 name="wanted" flag=true}: inside: inside warn
+2026-12-01T00:00:00.000000Z ERROR holder{selector=7 name="wanted" flag=true}: inside: inside error
+=== "INFO"
+parse "INFO" ok
+max level Some(LevelFilter::INFO)
+2026-12-01T00:00:00.000000Z  INFO probe: probe info
+2026-12-01T00:00:00.000000Z  WARN probe: probe warn
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z  INFO probe.a: probe.a info
+2026-12-01T00:00:00.000000Z  WARN probe.a: probe.a warn
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z  INFO probe.a.deep: probe.a.deep info
+2026-12-01T00:00:00.000000Z  WARN probe.a.deep: probe.a.deep warn
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z  INFO probe::module: probe::module info
+2026-12-01T00:00:00.000000Z  WARN probe::module: probe::module warn
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z  INFO probex: probex info
+2026-12-01T00:00:00.000000Z  WARN probex: probex warn
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z  INFO pro: pro info
+2026-12-01T00:00:00.000000Z  WARN pro: pro warn
+2026-12-01T00:00:00.000000Z ERROR pro: pro error
+2026-12-01T00:00:00.000000Z  INFO bmux_cli::runtime: bmux_cli::runtime info
+2026-12-01T00:00:00.000000Z  WARN bmux_cli::runtime: bmux_cli::runtime warn
+2026-12-01T00:00:00.000000Z ERROR bmux_cli::runtime: bmux_cli::runtime error
+2026-12-01T00:00:00.000000Z  INFO :  info
+2026-12-01T00:00:00.000000Z  WARN :  warn
+2026-12-01T00:00:00.000000Z ERROR :  error
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: default target info
+2026-12-01T00:00:00.000000Z  INFO holder{selector=7 name="wanted" flag=true}: inside: inside info
+2026-12-01T00:00:00.000000Z  WARN holder{selector=7 name="wanted" flag=true}: inside: inside warn
+2026-12-01T00:00:00.000000Z ERROR holder{selector=7 name="wanted" flag=true}: inside: inside error
+=== "Warn"
+parse "Warn" ok
+max level Some(LevelFilter::WARN)
+2026-12-01T00:00:00.000000Z  WARN probe: probe warn
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z  WARN probe.a: probe.a warn
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z  WARN probe.a.deep: probe.a.deep warn
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z  WARN probe::module: probe::module warn
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z  WARN probex: probex warn
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z  WARN pro: pro warn
+2026-12-01T00:00:00.000000Z ERROR pro: pro error
+2026-12-01T00:00:00.000000Z  WARN bmux_cli::runtime: bmux_cli::runtime warn
+2026-12-01T00:00:00.000000Z ERROR bmux_cli::runtime: bmux_cli::runtime error
+2026-12-01T00:00:00.000000Z  WARN :  warn
+2026-12-01T00:00:00.000000Z ERROR :  error
+2026-12-01T00:00:00.000000Z  WARN inside: inside warn
+2026-12-01T00:00:00.000000Z ERROR inside: inside error
+=== "off"
+parse "off" ok
+max level Some(LevelFilter::OFF)
+=== "3"
+parse "3" ok
+max level Some(LevelFilter::INFO)
+2026-12-01T00:00:00.000000Z  INFO probe: probe info
+2026-12-01T00:00:00.000000Z  WARN probe: probe warn
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z  INFO probe.a: probe.a info
+2026-12-01T00:00:00.000000Z  WARN probe.a: probe.a warn
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z  INFO probe.a.deep: probe.a.deep info
+2026-12-01T00:00:00.000000Z  WARN probe.a.deep: probe.a.deep warn
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z  INFO probe::module: probe::module info
+2026-12-01T00:00:00.000000Z  WARN probe::module: probe::module warn
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z  INFO probex: probex info
+2026-12-01T00:00:00.000000Z  WARN probex: probex warn
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z  INFO pro: pro info
+2026-12-01T00:00:00.000000Z  WARN pro: pro warn
+2026-12-01T00:00:00.000000Z ERROR pro: pro error
+2026-12-01T00:00:00.000000Z  INFO bmux_cli::runtime: bmux_cli::runtime info
+2026-12-01T00:00:00.000000Z  WARN bmux_cli::runtime: bmux_cli::runtime warn
+2026-12-01T00:00:00.000000Z ERROR bmux_cli::runtime: bmux_cli::runtime error
+2026-12-01T00:00:00.000000Z  INFO :  info
+2026-12-01T00:00:00.000000Z  WARN :  warn
+2026-12-01T00:00:00.000000Z ERROR :  error
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: default target info
+2026-12-01T00:00:00.000000Z  INFO holder{selector=7 name="wanted" flag=true}: inside: inside info
+2026-12-01T00:00:00.000000Z  WARN holder{selector=7 name="wanted" flag=true}: inside: inside warn
+2026-12-01T00:00:00.000000Z ERROR holder{selector=7 name="wanted" flag=true}: inside: inside error
+=== "0"
+parse "0" ok
+max level Some(LevelFilter::OFF)
+=== "5"
+parse "5" ok
+max level Some(LevelFilter::TRACE)
+2026-12-01T00:00:00.000000Z TRACE probe: probe trace
+2026-12-01T00:00:00.000000Z DEBUG probe: probe debug
+2026-12-01T00:00:00.000000Z  INFO probe: probe info
+2026-12-01T00:00:00.000000Z  WARN probe: probe warn
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z TRACE probe.a: probe.a trace
+2026-12-01T00:00:00.000000Z DEBUG probe.a: probe.a debug
+2026-12-01T00:00:00.000000Z  INFO probe.a: probe.a info
+2026-12-01T00:00:00.000000Z  WARN probe.a: probe.a warn
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z TRACE probe.a.deep: probe.a.deep trace
+2026-12-01T00:00:00.000000Z DEBUG probe.a.deep: probe.a.deep debug
+2026-12-01T00:00:00.000000Z  INFO probe.a.deep: probe.a.deep info
+2026-12-01T00:00:00.000000Z  WARN probe.a.deep: probe.a.deep warn
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z TRACE probe::module: probe::module trace
+2026-12-01T00:00:00.000000Z DEBUG probe::module: probe::module debug
+2026-12-01T00:00:00.000000Z  INFO probe::module: probe::module info
+2026-12-01T00:00:00.000000Z  WARN probe::module: probe::module warn
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z TRACE probex: probex trace
+2026-12-01T00:00:00.000000Z DEBUG probex: probex debug
+2026-12-01T00:00:00.000000Z  INFO probex: probex info
+2026-12-01T00:00:00.000000Z  WARN probex: probex warn
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z TRACE pro: pro trace
+2026-12-01T00:00:00.000000Z DEBUG pro: pro debug
+2026-12-01T00:00:00.000000Z  INFO pro: pro info
+2026-12-01T00:00:00.000000Z  WARN pro: pro warn
+2026-12-01T00:00:00.000000Z ERROR pro: pro error
+2026-12-01T00:00:00.000000Z TRACE bmux_cli::runtime: bmux_cli::runtime trace
+2026-12-01T00:00:00.000000Z DEBUG bmux_cli::runtime: bmux_cli::runtime debug
+2026-12-01T00:00:00.000000Z  INFO bmux_cli::runtime: bmux_cli::runtime info
+2026-12-01T00:00:00.000000Z  WARN bmux_cli::runtime: bmux_cli::runtime warn
+2026-12-01T00:00:00.000000Z ERROR bmux_cli::runtime: bmux_cli::runtime error
+2026-12-01T00:00:00.000000Z TRACE :  trace
+2026-12-01T00:00:00.000000Z DEBUG :  debug
+2026-12-01T00:00:00.000000Z  INFO :  info
+2026-12-01T00:00:00.000000Z  WARN :  warn
+2026-12-01T00:00:00.000000Z ERROR :  error
+2026-12-01T00:00:00.000000Z DEBUG probe: probe debug with key key=1
+2026-12-01T00:00:00.000000Z TRACE probe: probe trace with other other=1
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: default target info
+2026-12-01T00:00:00.000000Z DEBUG fixtures::scenarios: default target debug
+2026-12-01T00:00:00.000000Z TRACE holder{selector=7 name="wanted" flag=true}: inside: inside trace
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: inside: inside debug
+2026-12-01T00:00:00.000000Z  INFO holder{selector=7 name="wanted" flag=true}: inside: inside info
+2026-12-01T00:00:00.000000Z  WARN holder{selector=7 name="wanted" flag=true}: inside: inside warn
+2026-12-01T00:00:00.000000Z ERROR holder{selector=7 name="wanted" flag=true}: inside: inside error
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: probe: probe debug inside holder
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=8 name="other" flag=false}: inside: inside debug in other holder
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7}: inside: inside debug after late record
+=== "fixtures=info"
+parse "fixtures=info" ok
+max level Some(LevelFilter::INFO)
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: default target info
+=== "fixtures=debug,info"
+parse "fixtures=debug" ok
+parse "info" ok
+max level Some(LevelFilter::DEBUG)
+2026-12-01T00:00:00.000000Z  INFO probe: probe info
+2026-12-01T00:00:00.000000Z  WARN probe: probe warn
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z  INFO probe.a: probe.a info
+2026-12-01T00:00:00.000000Z  WARN probe.a: probe.a warn
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z  INFO probe.a.deep: probe.a.deep info
+2026-12-01T00:00:00.000000Z  WARN probe.a.deep: probe.a.deep warn
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z  INFO probe::module: probe::module info
+2026-12-01T00:00:00.000000Z  WARN probe::module: probe::module warn
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z  INFO probex: probex info
+2026-12-01T00:00:00.000000Z  WARN probex: probex warn
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z  INFO pro: pro info
+2026-12-01T00:00:00.000000Z  WARN pro: pro warn
+2026-12-01T00:00:00.000000Z ERROR pro: pro error
+2026-12-01T00:00:00.000000Z  INFO bmux_cli::runtime: bmux_cli::runtime info
+2026-12-01T00:00:00.000000Z  WARN bmux_cli::runtime: bmux_cli::runtime warn
+2026-12-01T00:00:00.000000Z ERROR bmux_cli::runtime: bmux_cli::runtime error
+2026-12-01T00:00:00.000000Z  INFO :  info
+2026-12-01T00:00:00.000000Z  WARN :  warn
+2026-12-01T00:00:00.000000Z ERROR :  error
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: default target info
+2026-12-01T00:00:00.000000Z DEBUG fixtures::scenarios: default target debug
+2026-12-01T00:00:00.000000Z  INFO holder{selector=7 name="wanted" flag=true}: inside: inside info
+2026-12-01T00:00:00.000000Z  WARN holder{selector=7 name="wanted" flag=true}: inside: inside warn
+2026-12-01T00:00:00.000000Z ERROR holder{selector=7 name="wanted" flag=true}: inside: inside error
+=== "fixtures"
+parse "fixtures" ok
+max level Some(LevelFilter::TRACE)
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: default target info
+2026-12-01T00:00:00.000000Z DEBUG fixtures::scenarios: default target debug
+=== "fixtures="
+parse "fixtures=" ok
+max level Some(LevelFilter::TRACE)
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: default target info
+2026-12-01T00:00:00.000000Z DEBUG fixtures::scenarios: default target debug
+=== "=info"
+parse "=info" err invalid filter directive
+max level Some(LevelFilter::ERROR)
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z ERROR pro: pro error
+2026-12-01T00:00:00.000000Z ERROR bmux_cli::runtime: bmux_cli::runtime error
+2026-12-01T00:00:00.000000Z ERROR :  error
+2026-12-01T00:00:00.000000Z ERROR inside: inside error
+=== "probe=warn"
+parse "probe=warn" ok
+max level Some(LevelFilter::WARN)
+2026-12-01T00:00:00.000000Z  WARN probe: probe warn
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z  WARN probe.a: probe.a warn
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z  WARN probe.a.deep: probe.a.deep warn
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z  WARN probe::module: probe::module warn
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z  WARN probex: probex warn
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+=== "probe.a=trace,probe=error"
+parse "probe.a=trace" ok
+parse "probe=error" ok
+max level Some(LevelFilter::TRACE)
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z TRACE probe.a: probe.a trace
+2026-12-01T00:00:00.000000Z DEBUG probe.a: probe.a debug
+2026-12-01T00:00:00.000000Z  INFO probe.a: probe.a info
+2026-12-01T00:00:00.000000Z  WARN probe.a: probe.a warn
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z TRACE probe.a.deep: probe.a.deep trace
+2026-12-01T00:00:00.000000Z DEBUG probe.a.deep: probe.a.deep debug
+2026-12-01T00:00:00.000000Z  INFO probe.a.deep: probe.a.deep info
+2026-12-01T00:00:00.000000Z  WARN probe.a.deep: probe.a.deep warn
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+=== "probe=error,probe.a=trace"
+parse "probe=error" ok
+parse "probe.a=trace" ok
+max level Some(LevelFilter::TRACE)
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z TRACE probe.a: probe.a trace
+2026-12-01T00:00:00.000000Z DEBUG probe.a: probe.a debug
+2026-12-01T00:00:00.000000Z  INFO probe.a: probe.a info
+2026-12-01T00:00:00.000000Z  WARN probe.a: probe.a warn
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z TRACE probe.a.deep: probe.a.deep trace
+2026-12-01T00:00:00.000000Z DEBUG probe.a.deep: probe.a.deep debug
+2026-12-01T00:00:00.000000Z  INFO probe.a.deep: probe.a.deep info
+2026-12-01T00:00:00.000000Z  WARN probe.a.deep: probe.a.deep warn
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+=== "probe.a.deep=off,probe=trace"
+parse "probe.a.deep=off" ok
+parse "probe=trace" ok
+max level Some(LevelFilter::TRACE)
+2026-12-01T00:00:00.000000Z TRACE probe: probe trace
+2026-12-01T00:00:00.000000Z DEBUG probe: probe debug
+2026-12-01T00:00:00.000000Z  INFO probe: probe info
+2026-12-01T00:00:00.000000Z  WARN probe: probe warn
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z TRACE probe.a: probe.a trace
+2026-12-01T00:00:00.000000Z DEBUG probe.a: probe.a debug
+2026-12-01T00:00:00.000000Z  INFO probe.a: probe.a info
+2026-12-01T00:00:00.000000Z  WARN probe.a: probe.a warn
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z TRACE probe::module: probe::module trace
+2026-12-01T00:00:00.000000Z DEBUG probe::module: probe::module debug
+2026-12-01T00:00:00.000000Z  INFO probe::module: probe::module info
+2026-12-01T00:00:00.000000Z  WARN probe::module: probe::module warn
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z TRACE probex: probex trace
+2026-12-01T00:00:00.000000Z DEBUG probex: probex debug
+2026-12-01T00:00:00.000000Z  INFO probex: probex info
+2026-12-01T00:00:00.000000Z  WARN probex: probex warn
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z DEBUG probe: probe debug with key key=1
+2026-12-01T00:00:00.000000Z TRACE probe: probe trace with other other=1
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: probe: probe debug inside holder
+=== "probe=info,probe=debug"
+parse "probe=info" ok
+parse "probe=debug" ok
+max level Some(LevelFilter::DEBUG)
+2026-12-01T00:00:00.000000Z DEBUG probe: probe debug
+2026-12-01T00:00:00.000000Z  INFO probe: probe info
+2026-12-01T00:00:00.000000Z  WARN probe: probe warn
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z DEBUG probe.a: probe.a debug
+2026-12-01T00:00:00.000000Z  INFO probe.a: probe.a info
+2026-12-01T00:00:00.000000Z  WARN probe.a: probe.a warn
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z DEBUG probe.a.deep: probe.a.deep debug
+2026-12-01T00:00:00.000000Z  INFO probe.a.deep: probe.a.deep info
+2026-12-01T00:00:00.000000Z  WARN probe.a.deep: probe.a.deep warn
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z DEBUG probe::module: probe::module debug
+2026-12-01T00:00:00.000000Z  INFO probe::module: probe::module info
+2026-12-01T00:00:00.000000Z  WARN probe::module: probe::module warn
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z DEBUG probex: probex debug
+2026-12-01T00:00:00.000000Z  INFO probex: probex info
+2026-12-01T00:00:00.000000Z  WARN probex: probex warn
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z DEBUG probe: probe debug with key key=1
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: probe: probe debug inside holder
+=== "probe::module=debug"
+parse "probe::module=debug" ok
+max level Some(LevelFilter::DEBUG)
+2026-12-01T00:00:00.000000Z DEBUG probe::module: probe::module debug
+2026-12-01T00:00:00.000000Z  INFO probe::module: probe::module info
+2026-12-01T00:00:00.000000Z  WARN probe::module: probe::module warn
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+=== "probe::=trace"
+parse "probe::=trace" ok
+max level Some(LevelFilter::TRACE)
+2026-12-01T00:00:00.000000Z TRACE probe::module: probe::module trace
+2026-12-01T00:00:00.000000Z DEBUG probe::module: probe::module debug
+2026-12-01T00:00:00.000000Z  INFO probe::module: probe::module info
+2026-12-01T00:00:00.000000Z  WARN probe::module: probe::module warn
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+=== " probe=warn "
+parse " probe=warn " err error parsing level filter: expected one of "off", "error", "warn", "info", "debug", "trace", or a number 0-5
+max level Some(LevelFilter::ERROR)
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z ERROR pro: pro error
+2026-12-01T00:00:00.000000Z ERROR bmux_cli::runtime: bmux_cli::runtime error
+2026-12-01T00:00:00.000000Z ERROR :  error
+2026-12-01T00:00:00.000000Z ERROR inside: inside error
+=== "probe=warn,,error"
+parse "probe=warn" ok
+parse "error" ok
+max level Some(LevelFilter::WARN)
+2026-12-01T00:00:00.000000Z  WARN probe: probe warn
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z  WARN probe.a: probe.a warn
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z  WARN probe.a.deep: probe.a.deep warn
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z  WARN probe::module: probe::module warn
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z  WARN probex: probex warn
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z ERROR pro: pro error
+2026-12-01T00:00:00.000000Z ERROR bmux_cli::runtime: bmux_cli::runtime error
+2026-12-01T00:00:00.000000Z ERROR :  error
+2026-12-01T00:00:00.000000Z ERROR inside: inside error
+=== "probe=bogus"
+parse "probe=bogus" err error parsing level filter: expected one of "off", "error", "warn", "info", "debug", "trace", or a number 0-5
+max level Some(LevelFilter::ERROR)
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z ERROR pro: pro error
+2026-12-01T00:00:00.000000Z ERROR bmux_cli::runtime: bmux_cli::runtime error
+2026-12-01T00:00:00.000000Z ERROR :  error
+2026-12-01T00:00:00.000000Z ERROR inside: inside error
+=== "probe=warn=info"
+parse "probe=warn=info" err error parsing level filter: expected one of "off", "error", "warn", "info", "debug", "trace", or a number 0-5
+max level Some(LevelFilter::ERROR)
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z ERROR pro: pro error
+2026-12-01T00:00:00.000000Z ERROR bmux_cli::runtime: bmux_cli::runtime error
+2026-12-01T00:00:00.000000Z ERROR :  error
+2026-12-01T00:00:00.000000Z ERROR inside: inside error
+=== "probe=6"
+parse "probe=6" err error parsing level filter: expected one of "off", "error", "warn", "info", "debug", "trace", or a number 0-5
+max level Some(LevelFilter::ERROR)
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z ERROR pro: pro error
+2026-12-01T00:00:00.000000Z ERROR bmux_cli::runtime: bmux_cli::runtime error
+2026-12-01T00:00:00.000000Z ERROR :  error
+2026-12-01T00:00:00.000000Z ERROR inside: inside error
+=== "probe=-1"
+parse "probe=-1" err error parsing level filter: expected one of "off", "error", "warn", "info", "debug", "trace", or a number 0-5
+max level Some(LevelFilter::ERROR)
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z ERROR pro: pro error
+2026-12-01T00:00:00.000000Z ERROR bmux_cli::runtime: bmux_cli::runtime error
+2026-12-01T00:00:00.000000Z ERROR :  error
+2026-12-01T00:00:00.000000Z ERROR inside: inside error
+=== "pro=info"
+parse "pro=info" ok
+max level Some(LevelFilter::INFO)
+2026-12-01T00:00:00.000000Z  INFO probe: probe info
+2026-12-01T00:00:00.000000Z  WARN probe: probe warn
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z  INFO probe.a: probe.a info
+2026-12-01T00:00:00.000000Z  WARN probe.a: probe.a warn
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z  INFO probe.a.deep: probe.a.deep info
+2026-12-01T00:00:00.000000Z  WARN probe.a.deep: probe.a.deep warn
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z  INFO probe::module: probe::module info
+2026-12-01T00:00:00.000000Z  WARN probe::module: probe::module warn
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z  INFO probex: probex info
+2026-12-01T00:00:00.000000Z  WARN probex: probex warn
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z  INFO pro: pro info
+2026-12-01T00:00:00.000000Z  WARN pro: pro warn
+2026-12-01T00:00:00.000000Z ERROR pro: pro error
+=== "bmux=info"
+parse "bmux=info" ok
+max level Some(LevelFilter::INFO)
+2026-12-01T00:00:00.000000Z  INFO bmux_cli::runtime: bmux_cli::runtime info
+2026-12-01T00:00:00.000000Z  WARN bmux_cli::runtime: bmux_cli::runtime warn
+2026-12-01T00:00:00.000000Z ERROR bmux_cli::runtime: bmux_cli::runtime error
+=== "probe[{key}]=trace"
+parse "probe[{key}]=trace" ok
+max level Some(LevelFilter::TRACE)
+2026-12-01T00:00:00.000000Z DEBUG probe: probe debug with key key=1
+=== "probe[{key}]=trace,probe=warn"
+parse "probe[{key}]=trace" ok
+parse "probe=warn" ok
+max level Some(LevelFilter::TRACE)
+2026-12-01T00:00:00.000000Z  WARN probe: probe warn
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z  WARN probe.a: probe.a warn
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z  WARN probe.a.deep: probe.a.deep warn
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z  WARN probe::module: probe::module warn
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z  WARN probex: probex warn
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z DEBUG probe: probe debug with key key=1
+=== "[{other}]=info"
+parse "[{other}]=info" ok
+max level Some(LevelFilter::INFO)
+=== "[holder]=trace"
+parse "[holder]=trace" ok
+max level Some(LevelFilter::TRACE)
+2026-12-01T00:00:00.000000Z TRACE holder{selector=7 name="wanted" flag=true}: inside: inside trace
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: inside: inside debug
+2026-12-01T00:00:00.000000Z  INFO holder{selector=7 name="wanted" flag=true}: inside: inside info
+2026-12-01T00:00:00.000000Z  WARN holder{selector=7 name="wanted" flag=true}: inside: inside warn
+2026-12-01T00:00:00.000000Z ERROR holder{selector=7 name="wanted" flag=true}: inside: inside error
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: probe: probe debug inside holder
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=8 name="other" flag=false}: inside: inside debug in other holder
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7}: inside: inside debug after late record
+=== "probe[holder]=trace,warn"
+parse "probe[holder]=trace" ok
+parse "warn" ok
+max level Some(LevelFilter::TRACE)
+2026-12-01T00:00:00.000000Z  WARN probe: probe warn
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z  WARN probe.a: probe.a warn
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z  WARN probe.a.deep: probe.a.deep warn
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z  WARN probe::module: probe::module warn
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z  WARN probex: probex warn
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z  WARN pro: pro warn
+2026-12-01T00:00:00.000000Z ERROR pro: pro error
+2026-12-01T00:00:00.000000Z  WARN bmux_cli::runtime: bmux_cli::runtime warn
+2026-12-01T00:00:00.000000Z ERROR bmux_cli::runtime: bmux_cli::runtime error
+2026-12-01T00:00:00.000000Z  WARN :  warn
+2026-12-01T00:00:00.000000Z ERROR :  error
+2026-12-01T00:00:00.000000Z TRACE holder{selector=7 name="wanted" flag=true}: inside: inside trace
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: inside: inside debug
+2026-12-01T00:00:00.000000Z  INFO holder{selector=7 name="wanted" flag=true}: inside: inside info
+2026-12-01T00:00:00.000000Z  WARN holder{selector=7 name="wanted" flag=true}: inside: inside warn
+2026-12-01T00:00:00.000000Z ERROR holder{selector=7 name="wanted" flag=true}: inside: inside error
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: probe: probe debug inside holder
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=8 name="other" flag=false}: inside: inside debug in other holder
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7}: inside: inside debug after late record
+=== "[holder{selector=7}]=trace"
+parse "[holder{selector=7}]=trace" ok
+max level Some(LevelFilter::TRACE)
+2026-12-01T00:00:00.000000Z TRACE holder{selector=7 name="wanted" flag=true}: inside: inside trace
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: inside: inside debug
+2026-12-01T00:00:00.000000Z  INFO holder{selector=7 name="wanted" flag=true}: inside: inside info
+2026-12-01T00:00:00.000000Z  WARN holder{selector=7 name="wanted" flag=true}: inside: inside warn
+2026-12-01T00:00:00.000000Z ERROR holder{selector=7 name="wanted" flag=true}: inside: inside error
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: probe: probe debug inside holder
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7}: inside: inside debug after late record
+=== "[holder{selector=8}]=trace"
+parse "[holder{selector=8}]=trace" ok
+max level Some(LevelFilter::TRACE)
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=8 name="other" flag=false}: inside: inside debug in other holder
+=== "[holder{name=\"wanted\"}]=debug"
+parse "[holder{name=\"wanted\"}]=debug" ok
+max level Some(LevelFilter::TRACE)
+=== "[holder{name=wanted}]=debug"
+parse "[holder{name=wanted}]=debug" ok
+max level Some(LevelFilter::TRACE)
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: inside: inside debug
+2026-12-01T00:00:00.000000Z  INFO holder{selector=7 name="wanted" flag=true}: inside: inside info
+2026-12-01T00:00:00.000000Z  WARN holder{selector=7 name="wanted" flag=true}: inside: inside warn
+2026-12-01T00:00:00.000000Z ERROR holder{selector=7 name="wanted" flag=true}: inside: inside error
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: probe: probe debug inside holder
+=== "[holder{flag=true}]=trace"
+parse "[holder{flag=true}]=trace" ok
+max level Some(LevelFilter::TRACE)
+2026-12-01T00:00:00.000000Z TRACE holder{selector=7 name="wanted" flag=true}: inside: inside trace
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: inside: inside debug
+2026-12-01T00:00:00.000000Z  INFO holder{selector=7 name="wanted" flag=true}: inside: inside info
+2026-12-01T00:00:00.000000Z  WARN holder{selector=7 name="wanted" flag=true}: inside: inside warn
+2026-12-01T00:00:00.000000Z ERROR holder{selector=7 name="wanted" flag=true}: inside: inside error
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: probe: probe debug inside holder
+=== "[{selector=7}]=debug"
+parse "[{selector=7}]=debug" ok
+max level Some(LevelFilter::TRACE)
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: inside: inside debug
+2026-12-01T00:00:00.000000Z  INFO holder{selector=7 name="wanted" flag=true}: inside: inside info
+2026-12-01T00:00:00.000000Z  WARN holder{selector=7 name="wanted" flag=true}: inside: inside warn
+2026-12-01T00:00:00.000000Z ERROR holder{selector=7 name="wanted" flag=true}: inside: inside error
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: probe: probe debug inside holder
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7}: inside: inside debug after late record
+=== "[holder]"
+parse "[holder]" ok
+max level Some(LevelFilter::TRACE)
+2026-12-01T00:00:00.000000Z TRACE holder{selector=7 name="wanted" flag=true}: inside: inside trace
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: inside: inside debug
+2026-12-01T00:00:00.000000Z  INFO holder{selector=7 name="wanted" flag=true}: inside: inside info
+2026-12-01T00:00:00.000000Z  WARN holder{selector=7 name="wanted" flag=true}: inside: inside warn
+2026-12-01T00:00:00.000000Z ERROR holder{selector=7 name="wanted" flag=true}: inside: inside error
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: probe: probe debug inside holder
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=8 name="other" flag=false}: inside: inside debug in other holder
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7}: inside: inside debug after late record
+=== "probe["
+parse "probe[" err invalid filter directive
+max level Some(LevelFilter::ERROR)
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z ERROR pro: pro error
+2026-12-01T00:00:00.000000Z ERROR bmux_cli::runtime: bmux_cli::runtime error
+2026-12-01T00:00:00.000000Z ERROR :  error
+2026-12-01T00:00:00.000000Z ERROR inside: inside error
+=== "probe]=info"
+parse "probe]=info" ok
+max level Some(LevelFilter::INFO)
+=== "[holder{}]=info"
+parse "[holder{}]=info" err invalid filter directive
+max level Some(LevelFilter::ERROR)
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z ERROR pro: pro error
+2026-12-01T00:00:00.000000Z ERROR bmux_cli::runtime: bmux_cli::runtime error
+2026-12-01T00:00:00.000000Z ERROR :  error
+2026-12-01T00:00:00.000000Z ERROR inside: inside error
+=== "probe[holder{selector}]=trace"
+parse "probe[holder{selector}]=trace" ok
+max level Some(LevelFilter::TRACE)
+2026-12-01T00:00:00.000000Z TRACE holder{selector=7 name="wanted" flag=true}: inside: inside trace
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: inside: inside debug
+2026-12-01T00:00:00.000000Z  INFO holder{selector=7 name="wanted" flag=true}: inside: inside info
+2026-12-01T00:00:00.000000Z  WARN holder{selector=7 name="wanted" flag=true}: inside: inside warn
+2026-12-01T00:00:00.000000Z ERROR holder{selector=7 name="wanted" flag=true}: inside: inside error
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7 name="wanted" flag=true}: probe: probe debug inside holder
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=8 name="other" flag=false}: inside: inside debug in other holder
+2026-12-01T00:00:00.000000Z DEBUG holder{selector=7}: inside: inside debug after late record
+=== "probe=info,[holder]=error"
+parse "probe=info" ok
+parse "[holder]=error" ok
+max level Some(LevelFilter::INFO)
+2026-12-01T00:00:00.000000Z  INFO probe: probe info
+2026-12-01T00:00:00.000000Z  WARN probe: probe warn
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z  INFO probe.a: probe.a info
+2026-12-01T00:00:00.000000Z  WARN probe.a: probe.a warn
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z  INFO probe.a.deep: probe.a.deep info
+2026-12-01T00:00:00.000000Z  WARN probe.a.deep: probe.a.deep warn
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z  INFO probe::module: probe::module info
+2026-12-01T00:00:00.000000Z  WARN probe::module: probe::module warn
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z  INFO probex: probex info
+2026-12-01T00:00:00.000000Z  WARN probex: probex warn
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z ERROR holder{selector=7 name="wanted" flag=true}: inside: inside error
+=== "!bad=info"
+parse "!bad=info" err invalid filter directive
+max level Some(LevelFilter::ERROR)
+2026-12-01T00:00:00.000000Z ERROR probe: probe error
+2026-12-01T00:00:00.000000Z ERROR probe.a: probe.a error
+2026-12-01T00:00:00.000000Z ERROR probe.a.deep: probe.a.deep error
+2026-12-01T00:00:00.000000Z ERROR probe::module: probe::module error
+2026-12-01T00:00:00.000000Z ERROR probex: probex error
+2026-12-01T00:00:00.000000Z ERROR pro: pro error
+2026-12-01T00:00:00.000000Z ERROR bmux_cli::runtime: bmux_cli::runtime error
+2026-12-01T00:00:00.000000Z ERROR :  error
+2026-12-01T00:00:00.000000Z ERROR inside: inside error
+=== "probe:x=info"
+parse "probe:x=info" ok
+max level Some(LevelFilter::INFO)
+=== "probe-x=info,probe_y=debug"
+parse "probe-x=info" ok
+parse "probe_y=debug" ok
+max level Some(LevelFilter::DEBUG)

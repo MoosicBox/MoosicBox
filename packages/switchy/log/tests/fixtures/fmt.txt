@@ -1,0 +1,530 @@
+=== plain / out
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: plain message
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: formatted 1 and "two"
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: captured inline {braces}
+2026-12-01T00:00:00.000000Z ERROR fixtures::scenarios: control \x1b[31m red \x07 bell \x08 bs \x0c ff \u{85} c1 \x7f del 
+ newline 	 tab
+2026-12-01T00:00:00.000000Z DEBUG fixtures::scenarios: numbers and flags signed=42 unsigned=7 negative=-3 byte=5 size=9 wide=1267650600228229401496703205376 wide_negative=-1267650600228229401496703205376 float=1.5 whole=2.0 single=0.10000000149011612 tiny=1e-7 huge=1e21 not_a_number=NaN infinite=inf flag=true
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: strings literal="quoted \"str\" \u{1b} esc" owned="owned\nline" borrowed="borrowed"
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: sigils shown=display  text debugged="debug text" nested=Some([1, 2]) padded=padded
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: shorthand local=5 other=x listed=["a", "b"]
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: dotted names a.b=1 a.b.c="nested"
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: raw name type="keyword"
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: options present=3
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: empty field after=1
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: error value error=outer \x1b failure error.sources=[middle, root cause]
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: error without sources error=leaf
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: error displayed error=outer  failure
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: error debugged error=Failure { message: "leaf", source: None }
+2026-12-01T00:00:00.000000Z  INFO custom.target: custom target
+2026-12-01T00:00:00.000000Z  INFO custom.target: custom target with fields key=1
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: only=1 fields="here"
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: message as a field after=2
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: event macro
+2026-12-01T00:00:00.000000Z ERROR custom.event: event macro with target key=true
+2026-12-01T00:00:00.000000Z TRACE fixtures::scenarios: trace level
+2026-12-01T00:00:00.000000Z DEBUG fixtures::scenarios: debug level
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: info level
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: warn level
+2026-12-01T00:00:00.000000Z ERROR fixtures::scenarios: error level
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: log-prefixed field kept=1
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}: fixtures::scenarios: in outer
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}:inner{z=two}: fixtures::scenarios: in inner k=1
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}:inner{z=two late=5}: fixtures::scenarios: after record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:inner{z=two late=5 late="again"}: fixtures::scenarios: after second record
+2026-12-01T00:00:00.000000Z TRACE outer{id=1 name="o"}:inner{z=two late=5 late="again"}: fixtures::scenarios: trace in inner
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:no_fields: fixtures::scenarios: in no_fields
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:traced{t=1}: fixtures::scenarios: in traced span
+2026-12-01T00:00:00.000000Z TRACE outer{id=1 name="o"}:traced{t=1}: fixtures::scenarios: trace in traced span
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:unset: fixtures::scenarios: before record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:unset{late=shown}: fixtures::scenarios: after record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:unset{late=shown late="debugged"}: fixtures::scenarios: after debug record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:filtered_out{q=1}: fixtures::scenarios: inside a span the directives drop
+2026-12-01T00:00:00.000000Z ERROR outer{id=1 name="o"}:warned{a.b=[1, 2] type="t"}: fixtures::scenarios: in warned span
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: outer exited
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}:created_in_outer: fixtures::scenarios: parent is where it was created
+2026-12-01T00:00:00.000000Z  INFO reentered{n=1}:between: fixtures::scenarios: re-entered
+2026-12-01T00:00:00.000000Z  INFO future{step=1}: fixtures::scenarios: polled in future
+2026-12-01T00:00:00.000000Z  INFO future{step=1}: fixtures::scenarios: polled again
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: future done
+2026-12-01T00:00:00.000000Z  INFO error_level_span:child_of_error: fixtures::scenarios: two levels
+2026-12-01T00:00:00.000000Z  INFO fixtures::log_scenarios: log info 1
+2026-12-01T00:00:00.000000Z DEBUG custom.log: log with target
+2026-12-01T00:00:00.000000Z TRACE fixtures::log_scenarios: log trace
+2026-12-01T00:00:00.000000Z  WARN fixtures::log_scenarios: log warn \x1b escape
+2026-12-01T00:00:00.000000Z ERROR around_log{n=1}: fixtures::log_scenarios: log inside span
+=== ansi / out
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m plain message
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m formatted 1 and "two"
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m captured inline {braces}
+[2m2026-12-01T00:00:00.000000Z[0m [31mERROR[0m [2mfixtures::scenarios[0m[2m:[0m control \x1b[31m red \x07 bell \x08 bs \x0c ff \u{85} c1 \x7f del 
+ newline 	 tab
+[2m2026-12-01T00:00:00.000000Z[0m [34mDEBUG[0m [2mfixtures::scenarios[0m[2m:[0m numbers and flags [3msigned[0m[2m=[0m42 [3munsigned[0m[2m=[0m7 [3mnegative[0m[2m=[0m-3 [3mbyte[0m[2m=[0m5 [3msize[0m[2m=[0m9 [3mwide[0m[2m=[0m1267650600228229401496703205376 [3mwide_negative[0m[2m=[0m-1267650600228229401496703205376 [3mfloat[0m[2m=[0m1.5 [3mwhole[0m[2m=[0m2.0 [3msingle[0m[2m=[0m0.10000000149011612 [3mtiny[0m[2m=[0m1e-7 [3mhuge[0m[2m=[0m1e21 [3mnot_a_number[0m[2m=[0mNaN [3minfinite[0m[2m=[0minf [3mflag[0m[2m=[0mtrue
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m strings [3mliteral[0m[2m=[0m"quoted \"str\" \u{1b} esc" [3mowned[0m[2m=[0m"owned\nline" [3mborrowed[0m[2m=[0m"borrowed"
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m sigils [3mshown[0m[2m=[0mdisplay  text [3mdebugged[0m[2m=[0m"debug text" [3mnested[0m[2m=[0mSome([1, 2]) [3mpadded[0m[2m=[0mpadded
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m shorthand [3mlocal[0m[2m=[0m5 [3mother[0m[2m=[0mx [3mlisted[0m[2m=[0m["a", "b"]
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m dotted names [3ma.b[0m[2m=[0m1 [3ma.b.c[0m[2m=[0m"nested"
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m raw name [3mtype[0m[2m=[0m"keyword"
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m options [3mpresent[0m[2m=[0m3
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m empty field [3mafter[0m[2m=[0m1
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m error value [3merror[0m[2m=[0mouter \x1b failure [3merror[0m[3m.sources[0m[2m=[0m[middle, root cause]
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m error without sources [3merror[0m[2m=[0mleaf
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m error displayed [3merror[0m[2m=[0mouter  failure
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m error debugged [3merror[0m[2m=[0mFailure { message: "leaf", source: None }
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mcustom.target[0m[2m:[0m custom target
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mcustom.target[0m[2m:[0m custom target with fields [3mkey[0m[2m=[0m1
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m [3monly[0m[2m=[0m1 [3mfields[0m[2m=[0m"here"
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m message as a field [3mafter[0m[2m=[0m2
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m event macro
+[2m2026-12-01T00:00:00.000000Z[0m [31mERROR[0m [2mcustom.event[0m[2m:[0m event macro with target [3mkey[0m[2m=[0mtrue
+[2m2026-12-01T00:00:00.000000Z[0m [35mTRACE[0m [2mfixtures::scenarios[0m[2m:[0m trace level
+[2m2026-12-01T00:00:00.000000Z[0m [34mDEBUG[0m [2mfixtures::scenarios[0m[2m:[0m debug level
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m info level
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m warn level
+[2m2026-12-01T00:00:00.000000Z[0m [31mERROR[0m [2mfixtures::scenarios[0m[2m:[0m error level
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m log-prefixed field [3mkept[0m[2m=[0m1
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m in outer
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1minner[0m[1m{[0m[3mz[0m[2m=[0mtwo[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m in inner [3mk[0m[2m=[0m1
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1minner[0m[1m{[0m[3mz[0m[2m=[0mtwo [3mlate[0m[2m=[0m5[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m after record
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1minner[0m[1m{[0m[3mz[0m[2m=[0mtwo [3mlate[0m[2m=[0m5 [3mlate[0m[2m=[0m"again"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m after second record
+[2m2026-12-01T00:00:00.000000Z[0m [35mTRACE[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1minner[0m[1m{[0m[3mz[0m[2m=[0mtwo [3mlate[0m[2m=[0m5 [3mlate[0m[2m=[0m"again"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m trace in inner
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1mno_fields[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m in no_fields
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1mtraced[0m[1m{[0m[3mt[0m[2m=[0m1[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m in traced span
+[2m2026-12-01T00:00:00.000000Z[0m [35mTRACE[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1mtraced[0m[1m{[0m[3mt[0m[2m=[0m1[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m trace in traced span
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1munset[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m before record
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1munset[0m[1m{[0m[3mlate[0m[2m=[0mshown[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m after record
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1munset[0m[1m{[0m[3mlate[0m[2m=[0mshown [3mlate[0m[2m=[0m"debugged"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m after debug record
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1mfiltered_out[0m[1m{[0m[3mq[0m[2m=[0m1[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m inside a span the directives drop
+[2m2026-12-01T00:00:00.000000Z[0m [31mERROR[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1mwarned[0m[1m{[0m[3ma.b[0m[2m=[0m[1, 2] [3mtype[0m[2m=[0m"t"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m in warned span
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m outer exited
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1mcreated_in_outer[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m parent is where it was created
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mreentered[0m[1m{[0m[3mn[0m[2m=[0m1[1m}[0m[2m:[0m[1mbetween[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m re-entered
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mfuture[0m[1m{[0m[3mstep[0m[2m=[0m1[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m polled in future
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mfuture[0m[1m{[0m[3mstep[0m[2m=[0m1[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m polled again
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m future done
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1merror_level_span[0m[2m:[0m[1mchild_of_error[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m two levels
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::log_scenarios[0m[2m:[0m log info 1
+[2m2026-12-01T00:00:00.000000Z[0m [34mDEBUG[0m [2mcustom.log[0m[2m:[0m log with target
+[2m2026-12-01T00:00:00.000000Z[0m [35mTRACE[0m [2mfixtures::log_scenarios[0m[2m:[0m log trace
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::log_scenarios[0m[2m:[0m log warn \x1b escape
+[2m2026-12-01T00:00:00.000000Z[0m [31mERROR[0m [1maround_log[0m[1m{[0m[3mn[0m[2m=[0m1[1m}[0m[2m:[0m [2mfixtures::log_scenarios[0m[2m:[0m log inside span
+=== file-only / file
+2026-12-01T00:00:00.000000Z  INFO plain message
+2026-12-01T00:00:00.000000Z  WARN formatted 1 and "two"
+2026-12-01T00:00:00.000000Z  INFO captured inline {braces}
+2026-12-01T00:00:00.000000Z ERROR control \x1b[31m red \x07 bell \x08 bs \x0c ff \u{85} c1 \x7f del 
+ newline 	 tab
+2026-12-01T00:00:00.000000Z DEBUG numbers and flags signed=42 unsigned=7 negative=-3 byte=5 size=9 wide=1267650600228229401496703205376 wide_negative=-1267650600228229401496703205376 float=1.5 whole=2.0 single=0.10000000149011612 tiny=1e-7 huge=1e21 not_a_number=NaN infinite=inf flag=true
+2026-12-01T00:00:00.000000Z  INFO strings literal="quoted \"str\" \u{1b} esc" owned="owned\nline" borrowed="borrowed"
+2026-12-01T00:00:00.000000Z  INFO sigils shown=display  text debugged="debug text" nested=Some([1, 2]) padded=padded
+2026-12-01T00:00:00.000000Z  INFO shorthand local=5 other=x listed=["a", "b"]
+2026-12-01T00:00:00.000000Z  INFO dotted names a.b=1 a.b.c="nested"
+2026-12-01T00:00:00.000000Z  INFO raw name type="keyword"
+2026-12-01T00:00:00.000000Z  INFO options present=3
+2026-12-01T00:00:00.000000Z  INFO empty field after=1
+2026-12-01T00:00:00.000000Z  WARN error value error=outer \x1b failure error.sources=[middle, root cause]
+2026-12-01T00:00:00.000000Z  WARN error without sources error=leaf
+2026-12-01T00:00:00.000000Z  WARN error displayed error=outer  failure
+2026-12-01T00:00:00.000000Z  WARN error debugged error=Failure { message: "leaf", source: None }
+2026-12-01T00:00:00.000000Z  INFO only=1 fields="here"
+2026-12-01T00:00:00.000000Z  INFO message as a field after=2
+2026-12-01T00:00:00.000000Z  WARN event macro
+2026-12-01T00:00:00.000000Z DEBUG debug level
+2026-12-01T00:00:00.000000Z  INFO info level
+2026-12-01T00:00:00.000000Z  WARN warn level
+2026-12-01T00:00:00.000000Z ERROR error level
+2026-12-01T00:00:00.000000Z  INFO log-prefixed field kept=1
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}: in outer
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}:inner{z=two}: in inner k=1
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}:inner{z=two late=5}: after record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:inner{z=two late=5 late="again"}: after second record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:no_fields: in no_fields
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}: in traced span
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:unset: before record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:unset{late=shown}: after record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:unset{late=shown late="debugged"}: after debug record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}: inside a span the directives drop
+2026-12-01T00:00:00.000000Z ERROR outer{id=1 name="o"}:warned{a.b=[1, 2] type="t"}: in warned span
+2026-12-01T00:00:00.000000Z  INFO outer exited
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}:created_in_outer: parent is where it was created
+2026-12-01T00:00:00.000000Z  INFO reentered{n=1}:between: re-entered
+2026-12-01T00:00:00.000000Z  INFO future{step=1}: polled in future
+2026-12-01T00:00:00.000000Z  INFO future{step=1}: polled again
+2026-12-01T00:00:00.000000Z  INFO future done
+2026-12-01T00:00:00.000000Z  INFO error_level_span:child_of_error: two levels
+2026-12-01T00:00:00.000000Z  INFO log info 1
+2026-12-01T00:00:00.000000Z  WARN log warn \x1b escape
+2026-12-01T00:00:00.000000Z ERROR around_log{n=1}: log inside span
+=== file-and-stderr / file
+2026-12-01T00:00:00.000000Z  INFO plain message
+2026-12-01T00:00:00.000000Z  WARN formatted 1 and "two"
+2026-12-01T00:00:00.000000Z  INFO captured inline {braces}
+2026-12-01T00:00:00.000000Z ERROR control \x1b[31m red \x07 bell \x08 bs \x0c ff \u{85} c1 \x7f del 
+ newline 	 tab
+2026-12-01T00:00:00.000000Z DEBUG numbers and flags signed=42 unsigned=7 negative=-3 byte=5 size=9 wide=1267650600228229401496703205376 wide_negative=-1267650600228229401496703205376 float=1.5 whole=2.0 single=0.10000000149011612 tiny=1e-7 huge=1e21 not_a_number=NaN infinite=inf flag=true
+2026-12-01T00:00:00.000000Z  INFO strings literal="quoted \"str\" \u{1b} esc" owned="owned\nline" borrowed="borrowed"
+2026-12-01T00:00:00.000000Z  INFO sigils shown=display  text debugged="debug text" nested=Some([1, 2]) padded=padded
+2026-12-01T00:00:00.000000Z  INFO shorthand local=5 other=x listed=["a", "b"]
+2026-12-01T00:00:00.000000Z  INFO dotted names a.b=1 a.b.c="nested"
+2026-12-01T00:00:00.000000Z  INFO raw name type="keyword"
+2026-12-01T00:00:00.000000Z  INFO options present=3
+2026-12-01T00:00:00.000000Z  INFO empty field after=1
+2026-12-01T00:00:00.000000Z  WARN error value error=outer \x1b failure error.sources=[middle, root cause]
+2026-12-01T00:00:00.000000Z  WARN error without sources error=leaf
+2026-12-01T00:00:00.000000Z  WARN error displayed error=outer  failure
+2026-12-01T00:00:00.000000Z  WARN error debugged error=Failure { message: "leaf", source: None }
+2026-12-01T00:00:00.000000Z  INFO only=1 fields="here"
+2026-12-01T00:00:00.000000Z  INFO message as a field after=2
+2026-12-01T00:00:00.000000Z  WARN event macro
+2026-12-01T00:00:00.000000Z TRACE trace level
+2026-12-01T00:00:00.000000Z DEBUG debug level
+2026-12-01T00:00:00.000000Z  INFO info level
+2026-12-01T00:00:00.000000Z  WARN warn level
+2026-12-01T00:00:00.000000Z ERROR error level
+2026-12-01T00:00:00.000000Z  INFO log-prefixed field kept=1
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}: in outer
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}:inner{z=two}: in inner k=1
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}:inner{z=two late=5}: after record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:inner{z=two late=5 late="again"}: after second record
+2026-12-01T00:00:00.000000Z TRACE outer{id=1 name="o"}:inner{z=two late=5 late="again"}: trace in inner
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:no_fields: in no_fields
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:traced{t=1}: in traced span
+2026-12-01T00:00:00.000000Z TRACE outer{id=1 name="o"}:traced{t=1}: trace in traced span
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:unset: before record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:unset{late=shown}: after record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:unset{late=shown late="debugged"}: after debug record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}: inside a span the directives drop
+2026-12-01T00:00:00.000000Z ERROR outer{id=1 name="o"}:warned{a.b=[1, 2] type="t"}: in warned span
+2026-12-01T00:00:00.000000Z  INFO outer exited
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}:created_in_outer: parent is where it was created
+2026-12-01T00:00:00.000000Z  INFO reentered{n=1}:between: re-entered
+2026-12-01T00:00:00.000000Z  INFO future{step=1}: polled in future
+2026-12-01T00:00:00.000000Z  INFO future{step=1}: polled again
+2026-12-01T00:00:00.000000Z  INFO future done
+2026-12-01T00:00:00.000000Z  INFO error_level_span:child_of_error: two levels
+2026-12-01T00:00:00.000000Z  INFO log info 1
+2026-12-01T00:00:00.000000Z TRACE log trace
+2026-12-01T00:00:00.000000Z  WARN log warn \x1b escape
+2026-12-01T00:00:00.000000Z ERROR around_log{n=1}: log inside span
+=== file-and-stderr / stderr
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: formatted 1 and "two"
+2026-12-01T00:00:00.000000Z ERROR fixtures::scenarios: control \x1b[31m red \x07 bell \x08 bs \x0c ff \u{85} c1 \x7f del 
+ newline 	 tab
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: error value error=outer \x1b failure error.sources=[middle, root cause]
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: error without sources error=leaf
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: error displayed error=outer  failure
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: error debugged error=Failure { message: "leaf", source: None }
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: event macro
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: warn level
+2026-12-01T00:00:00.000000Z ERROR fixtures::scenarios: error level
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: after second record
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: in no_fields
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: in traced span
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: before record
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: after record
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: after debug record
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: inside a span the directives drop
+2026-12-01T00:00:00.000000Z ERROR warned{a.b=[1, 2] type="t"}: fixtures::scenarios: in warned span
+2026-12-01T00:00:00.000000Z  WARN fixtures::log_scenarios: log warn \x1b escape
+2026-12-01T00:00:00.000000Z ERROR fixtures::log_scenarios: log inside span
+=== file-and-terminal / file
+2026-12-01T00:00:00.000000Z  INFO plain message
+2026-12-01T00:00:00.000000Z  WARN formatted 1 and "two"
+2026-12-01T00:00:00.000000Z  INFO captured inline {braces}
+2026-12-01T00:00:00.000000Z ERROR control \x1b[31m red \x07 bell \x08 bs \x0c ff \u{85} c1 \x7f del 
+ newline 	 tab
+2026-12-01T00:00:00.000000Z  INFO strings literal="quoted \"str\" \u{1b} esc" owned="owned\nline" borrowed="borrowed"
+2026-12-01T00:00:00.000000Z  INFO sigils shown=display  text debugged="debug text" nested=Some([1, 2]) padded=padded
+2026-12-01T00:00:00.000000Z  INFO shorthand local=5 other=x listed=["a", "b"]
+2026-12-01T00:00:00.000000Z  INFO dotted names a.b=1 a.b.c="nested"
+2026-12-01T00:00:00.000000Z  INFO raw name type="keyword"
+2026-12-01T00:00:00.000000Z  INFO options present=3
+2026-12-01T00:00:00.000000Z  INFO empty field after=1
+2026-12-01T00:00:00.000000Z  WARN error value error=outer \x1b failure error.sources=[middle, root cause]
+2026-12-01T00:00:00.000000Z  WARN error without sources error=leaf
+2026-12-01T00:00:00.000000Z  WARN error displayed error=outer  failure
+2026-12-01T00:00:00.000000Z  WARN error debugged error=Failure { message: "leaf", source: None }
+2026-12-01T00:00:00.000000Z  INFO only=1 fields="here"
+2026-12-01T00:00:00.000000Z  INFO message as a field after=2
+2026-12-01T00:00:00.000000Z  WARN event macro
+2026-12-01T00:00:00.000000Z  INFO info level
+2026-12-01T00:00:00.000000Z  WARN warn level
+2026-12-01T00:00:00.000000Z ERROR error level
+2026-12-01T00:00:00.000000Z  INFO log-prefixed field kept=1
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}: in outer
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}: in inner k=1
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}: after record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}: after second record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:no_fields: in no_fields
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}: in traced span
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:unset: before record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:unset{late=shown late=shown}: after record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:unset{late=shown late=shown late="debugged" late="debugged"}: after debug record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}: inside a span the directives drop
+2026-12-01T00:00:00.000000Z ERROR outer{id=1 name="o"}:warned{a.b=[1, 2] type="t"}: in warned span
+2026-12-01T00:00:00.000000Z  INFO outer exited
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}:created_in_outer: parent is where it was created
+2026-12-01T00:00:00.000000Z  INFO reentered{n=1}:between: re-entered
+2026-12-01T00:00:00.000000Z  INFO future{step=1}: polled in future
+2026-12-01T00:00:00.000000Z  INFO future{step=1}: polled again
+2026-12-01T00:00:00.000000Z  INFO future done
+2026-12-01T00:00:00.000000Z  INFO error_level_span:child_of_error: two levels
+2026-12-01T00:00:00.000000Z  INFO log info 1
+2026-12-01T00:00:00.000000Z  WARN log warn \x1b escape
+2026-12-01T00:00:00.000000Z ERROR around_log{n=1}: log inside span
+=== file-and-terminal / stderr
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m plain message
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m formatted 1 and "two"
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m captured inline {braces}
+[2m2026-12-01T00:00:00.000000Z[0m [31mERROR[0m [2mfixtures::scenarios[0m[2m:[0m control \x1b[31m red \x07 bell \x08 bs \x0c ff \u{85} c1 \x7f del 
+ newline 	 tab
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m strings [3mliteral[0m[2m=[0m"quoted \"str\" \u{1b} esc" [3mowned[0m[2m=[0m"owned\nline" [3mborrowed[0m[2m=[0m"borrowed"
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m sigils [3mshown[0m[2m=[0mdisplay  text [3mdebugged[0m[2m=[0m"debug text" [3mnested[0m[2m=[0mSome([1, 2]) [3mpadded[0m[2m=[0mpadded
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m shorthand [3mlocal[0m[2m=[0m5 [3mother[0m[2m=[0mx [3mlisted[0m[2m=[0m["a", "b"]
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m dotted names [3ma.b[0m[2m=[0m1 [3ma.b.c[0m[2m=[0m"nested"
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m raw name [3mtype[0m[2m=[0m"keyword"
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m options [3mpresent[0m[2m=[0m3
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m empty field [3mafter[0m[2m=[0m1
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m error value [3merror[0m[2m=[0mouter \x1b failure [3merror[0m[3m.sources[0m[2m=[0m[middle, root cause]
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m error without sources [3merror[0m[2m=[0mleaf
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m error displayed [3merror[0m[2m=[0mouter  failure
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m error debugged [3merror[0m[2m=[0mFailure { message: "leaf", source: None }
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m [3monly[0m[2m=[0m1 [3mfields[0m[2m=[0m"here"
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m message as a field [3mafter[0m[2m=[0m2
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m event macro
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m info level
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m warn level
+[2m2026-12-01T00:00:00.000000Z[0m [31mERROR[0m [2mfixtures::scenarios[0m[2m:[0m error level
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m log-prefixed field [3mkept[0m[2m=[0m1
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m in outer
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m in inner [3mk[0m[2m=[0m1
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m after record
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m after second record
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m[1mno_fields[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m in no_fields
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m in traced span
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m[1munset[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m before record
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m[1munset[0m[1m{[0mlate=shown late=shown[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m after record
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m[1munset[0m[1m{[0mlate=shown late=shown late="debugged" late="debugged"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m after debug record
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m inside a span the directives drop
+[2m2026-12-01T00:00:00.000000Z[0m [31mERROR[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m[1mwarned[0m[1m{[0ma.b=[1, 2] type="t"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m in warned span
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m outer exited
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m[1mcreated_in_outer[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m parent is where it was created
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mreentered[0m[1m{[0mn=1[1m}[0m[2m:[0m[1mbetween[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m re-entered
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mfuture[0m[1m{[0mstep=1[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m polled in future
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mfuture[0m[1m{[0mstep=1[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m polled again
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m future done
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1merror_level_span[0m[2m:[0m[1mchild_of_error[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m two levels
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::log_scenarios[0m[2m:[0m log info 1
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::log_scenarios[0m[2m:[0m log warn \x1b escape
+[2m2026-12-01T00:00:00.000000Z[0m [31mERROR[0m [1maround_log[0m[1m{[0mn=1[1m}[0m[2m:[0m [2mfixtures::log_scenarios[0m[2m:[0m log inside span
+=== terminal-only / stderr
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m plain message
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m formatted 1 and "two"
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m captured inline {braces}
+[2m2026-12-01T00:00:00.000000Z[0m [31mERROR[0m [2mfixtures::scenarios[0m[2m:[0m control \x1b[31m red \x07 bell \x08 bs \x0c ff \u{85} c1 \x7f del 
+ newline 	 tab
+[2m2026-12-01T00:00:00.000000Z[0m [34mDEBUG[0m [2mfixtures::scenarios[0m[2m:[0m numbers and flags [3msigned[0m[2m=[0m42 [3munsigned[0m[2m=[0m7 [3mnegative[0m[2m=[0m-3 [3mbyte[0m[2m=[0m5 [3msize[0m[2m=[0m9 [3mwide[0m[2m=[0m1267650600228229401496703205376 [3mwide_negative[0m[2m=[0m-1267650600228229401496703205376 [3mfloat[0m[2m=[0m1.5 [3mwhole[0m[2m=[0m2.0 [3msingle[0m[2m=[0m0.10000000149011612 [3mtiny[0m[2m=[0m1e-7 [3mhuge[0m[2m=[0m1e21 [3mnot_a_number[0m[2m=[0mNaN [3minfinite[0m[2m=[0minf [3mflag[0m[2m=[0mtrue
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m strings [3mliteral[0m[2m=[0m"quoted \"str\" \u{1b} esc" [3mowned[0m[2m=[0m"owned\nline" [3mborrowed[0m[2m=[0m"borrowed"
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m sigils [3mshown[0m[2m=[0mdisplay  text [3mdebugged[0m[2m=[0m"debug text" [3mnested[0m[2m=[0mSome([1, 2]) [3mpadded[0m[2m=[0mpadded
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m shorthand [3mlocal[0m[2m=[0m5 [3mother[0m[2m=[0mx [3mlisted[0m[2m=[0m["a", "b"]
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m dotted names [3ma.b[0m[2m=[0m1 [3ma.b.c[0m[2m=[0m"nested"
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m raw name [3mtype[0m[2m=[0m"keyword"
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m options [3mpresent[0m[2m=[0m3
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m empty field [3mafter[0m[2m=[0m1
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m error value [3merror[0m[2m=[0mouter \x1b failure [3merror[0m[3m.sources[0m[2m=[0m[middle, root cause]
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m error without sources [3merror[0m[2m=[0mleaf
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m error displayed [3merror[0m[2m=[0mouter  failure
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m error debugged [3merror[0m[2m=[0mFailure { message: "leaf", source: None }
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m [3monly[0m[2m=[0m1 [3mfields[0m[2m=[0m"here"
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m message as a field [3mafter[0m[2m=[0m2
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m event macro
+[2m2026-12-01T00:00:00.000000Z[0m [34mDEBUG[0m [2mfixtures::scenarios[0m[2m:[0m debug level
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m info level
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m warn level
+[2m2026-12-01T00:00:00.000000Z[0m [31mERROR[0m [2mfixtures::scenarios[0m[2m:[0m error level
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m log-prefixed field [3mkept[0m[2m=[0m1
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m in outer
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1minner[0m[1m{[0m[3mz[0m[2m=[0mtwo[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m in inner [3mk[0m[2m=[0m1
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1minner[0m[1m{[0m[3mz[0m[2m=[0mtwo [3mlate[0m[2m=[0m5[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m after record
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1minner[0m[1m{[0m[3mz[0m[2m=[0mtwo [3mlate[0m[2m=[0m5 [3mlate[0m[2m=[0m"again"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m after second record
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1mno_fields[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m in no_fields
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m in traced span
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1munset[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m before record
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1munset[0m[1m{[0m[3mlate[0m[2m=[0mshown[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m after record
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1munset[0m[1m{[0m[3mlate[0m[2m=[0mshown [3mlate[0m[2m=[0m"debugged"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m after debug record
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m inside a span the directives drop
+[2m2026-12-01T00:00:00.000000Z[0m [31mERROR[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1mwarned[0m[1m{[0m[3ma.b[0m[2m=[0m[1, 2] [3mtype[0m[2m=[0m"t"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m in warned span
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m outer exited
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mouter[0m[1m{[0m[3mid[0m[2m=[0m1 [3mname[0m[2m=[0m"o"[1m}[0m[2m:[0m[1mcreated_in_outer[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m parent is where it was created
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mreentered[0m[1m{[0m[3mn[0m[2m=[0m1[1m}[0m[2m:[0m[1mbetween[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m re-entered
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mfuture[0m[1m{[0m[3mstep[0m[2m=[0m1[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m polled in future
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mfuture[0m[1m{[0m[3mstep[0m[2m=[0m1[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m polled again
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m future done
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1merror_level_span[0m[2m:[0m[1mchild_of_error[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m two levels
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::log_scenarios[0m[2m:[0m log info 1
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::log_scenarios[0m[2m:[0m log warn \x1b escape
+[2m2026-12-01T00:00:00.000000Z[0m [31mERROR[0m [1maround_log[0m[1m{[0m[3mn[0m[2m=[0m1[1m}[0m[2m:[0m [2mfixtures::log_scenarios[0m[2m:[0m log inside span
+=== segmented / file
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: plain message
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: formatted 1 and "two"
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: captured inline {braces}
+2026-12-01T00:00:00.000000Z ERROR fixtures::scenarios: control \x1b[31m red \x07 bell \x08 bs \x0c ff \u{85} c1 \x7f del 
+ newline 	 tab
+2026-12-01T00:00:00.000000Z DEBUG fixtures::scenarios: numbers and flags signed=42 unsigned=7 negative=-3 byte=5 size=9 wide=1267650600228229401496703205376 wide_negative=-1267650600228229401496703205376 float=1.5 whole=2.0 single=0.10000000149011612 tiny=1e-7 huge=1e21 not_a_number=NaN infinite=inf flag=true
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: strings literal="quoted \"str\" \u{1b} esc" owned="owned\nline" borrowed="borrowed"
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: sigils shown=display  text debugged="debug text" nested=Some([1, 2]) padded=padded
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: shorthand local=5 other=x listed=["a", "b"]
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: dotted names a.b=1 a.b.c="nested"
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: raw name type="keyword"
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: options present=3
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: empty field after=1
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: error value error=outer \x1b failure error.sources=[middle, root cause]
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: error without sources error=leaf
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: error displayed error=outer  failure
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: error debugged error=Failure { message: "leaf", source: None }
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: only=1 fields="here"
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: message as a field after=2
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: event macro
+2026-12-01T00:00:00.000000Z TRACE fixtures::scenarios: trace level
+2026-12-01T00:00:00.000000Z DEBUG fixtures::scenarios: debug level
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: info level
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: warn level
+2026-12-01T00:00:00.000000Z ERROR fixtures::scenarios: error level
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: log-prefixed field kept=1
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}: fixtures::scenarios: in outer
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}:inner{z=two}: fixtures::scenarios: in inner k=1
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}:inner{z=two late=5 late=5}: fixtures::scenarios: after record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:inner{z=two late=5 late=5 late="again" late="again"}: fixtures::scenarios: after second record
+2026-12-01T00:00:00.000000Z TRACE outer{id=1 name="o"}:inner{z=two late=5 late=5 late="again" late="again"}: fixtures::scenarios: trace in inner
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:no_fields: fixtures::scenarios: in no_fields
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:traced{t=1}: fixtures::scenarios: in traced span
+2026-12-01T00:00:00.000000Z TRACE outer{id=1 name="o"}:traced{t=1}: fixtures::scenarios: trace in traced span
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:unset: fixtures::scenarios: before record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:unset{late=shown late=shown}: fixtures::scenarios: after record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:unset{late=shown late=shown late="debugged" late="debugged"}: fixtures::scenarios: after debug record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}: fixtures::scenarios: inside a span the directives drop
+2026-12-01T00:00:00.000000Z ERROR outer{id=1 name="o"}:warned{a.b=[1, 2] type="t"}: fixtures::scenarios: in warned span
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: outer exited
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}:created_in_outer: fixtures::scenarios: parent is where it was created
+2026-12-01T00:00:00.000000Z  INFO reentered{n=1}:between: fixtures::scenarios: re-entered
+2026-12-01T00:00:00.000000Z  INFO future{step=1}: fixtures::scenarios: polled in future
+2026-12-01T00:00:00.000000Z  INFO future{step=1}: fixtures::scenarios: polled again
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: future done
+2026-12-01T00:00:00.000000Z  INFO error_level_span:child_of_error: fixtures::scenarios: two levels
+2026-12-01T00:00:00.000000Z  INFO fixtures::log_scenarios: log info 1
+2026-12-01T00:00:00.000000Z TRACE fixtures::log_scenarios: log trace
+2026-12-01T00:00:00.000000Z  WARN fixtures::log_scenarios: log warn \x1b escape
+2026-12-01T00:00:00.000000Z ERROR around_log{n=1}: fixtures::log_scenarios: log inside span
+=== segmented / stderr
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m plain message
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m formatted 1 and "two"
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m captured inline {braces}
+[2m2026-12-01T00:00:00.000000Z[0m [31mERROR[0m [2mfixtures::scenarios[0m[2m:[0m control \x1b[31m red \x07 bell \x08 bs \x0c ff \u{85} c1 \x7f del 
+ newline 	 tab
+[2m2026-12-01T00:00:00.000000Z[0m [34mDEBUG[0m [2mfixtures::scenarios[0m[2m:[0m numbers and flags [3msigned[0m[2m=[0m42 [3munsigned[0m[2m=[0m7 [3mnegative[0m[2m=[0m-3 [3mbyte[0m[2m=[0m5 [3msize[0m[2m=[0m9 [3mwide[0m[2m=[0m1267650600228229401496703205376 [3mwide_negative[0m[2m=[0m-1267650600228229401496703205376 [3mfloat[0m[2m=[0m1.5 [3mwhole[0m[2m=[0m2.0 [3msingle[0m[2m=[0m0.10000000149011612 [3mtiny[0m[2m=[0m1e-7 [3mhuge[0m[2m=[0m1e21 [3mnot_a_number[0m[2m=[0mNaN [3minfinite[0m[2m=[0minf [3mflag[0m[2m=[0mtrue
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m strings [3mliteral[0m[2m=[0m"quoted \"str\" \u{1b} esc" [3mowned[0m[2m=[0m"owned\nline" [3mborrowed[0m[2m=[0m"borrowed"
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m sigils [3mshown[0m[2m=[0mdisplay  text [3mdebugged[0m[2m=[0m"debug text" [3mnested[0m[2m=[0mSome([1, 2]) [3mpadded[0m[2m=[0mpadded
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m shorthand [3mlocal[0m[2m=[0m5 [3mother[0m[2m=[0mx [3mlisted[0m[2m=[0m["a", "b"]
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m dotted names [3ma.b[0m[2m=[0m1 [3ma.b.c[0m[2m=[0m"nested"
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m raw name [3mtype[0m[2m=[0m"keyword"
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m options [3mpresent[0m[2m=[0m3
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m empty field [3mafter[0m[2m=[0m1
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m error value [3merror[0m[2m=[0mouter \x1b failure [3merror[0m[3m.sources[0m[2m=[0m[middle, root cause]
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m error without sources [3merror[0m[2m=[0mleaf
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m error displayed [3merror[0m[2m=[0mouter  failure
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m error debugged [3merror[0m[2m=[0mFailure { message: "leaf", source: None }
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m [3monly[0m[2m=[0m1 [3mfields[0m[2m=[0m"here"
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m message as a field [3mafter[0m[2m=[0m2
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m event macro
+[2m2026-12-01T00:00:00.000000Z[0m [34mDEBUG[0m [2mfixtures::scenarios[0m[2m:[0m debug level
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m info level
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::scenarios[0m[2m:[0m warn level
+[2m2026-12-01T00:00:00.000000Z[0m [31mERROR[0m [2mfixtures::scenarios[0m[2m:[0m error level
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m log-prefixed field [3mkept[0m[2m=[0m1
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m in outer
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m[1minner[0m[1m{[0mz=two[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m in inner [3mk[0m[2m=[0m1
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m[1minner[0m[1m{[0mz=two late=5 late=5[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m after record
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m[1minner[0m[1m{[0mz=two late=5 late=5 late="again" late="again"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m after second record
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m[1mno_fields[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m in no_fields
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m in traced span
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m[1munset[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m before record
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m[1munset[0m[1m{[0mlate=shown late=shown[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m after record
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m[1munset[0m[1m{[0mlate=shown late=shown late="debugged" late="debugged"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m after debug record
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m inside a span the directives drop
+[2m2026-12-01T00:00:00.000000Z[0m [31mERROR[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m[1mwarned[0m[1m{[0ma.b=[1, 2] type="t"[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m in warned span
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m outer exited
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mouter[0m[1m{[0mid=1 name="o"[1m}[0m[2m:[0m[1mcreated_in_outer[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m parent is where it was created
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mreentered[0m[1m{[0mn=1[1m}[0m[2m:[0m[1mbetween[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m re-entered
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mfuture[0m[1m{[0mstep=1[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m polled in future
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1mfuture[0m[1m{[0mstep=1[1m}[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m polled again
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::scenarios[0m[2m:[0m future done
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [1merror_level_span[0m[2m:[0m[1mchild_of_error[0m[2m:[0m [2mfixtures::scenarios[0m[2m:[0m two levels
+[2m2026-12-01T00:00:00.000000Z[0m [32m INFO[0m [2mfixtures::log_scenarios[0m[2m:[0m log info 1
+[2m2026-12-01T00:00:00.000000Z[0m [33m WARN[0m [2mfixtures::log_scenarios[0m[2m:[0m log warn \x1b escape
+[2m2026-12-01T00:00:00.000000Z[0m [31mERROR[0m [1maround_log[0m[1m{[0mn=1[1m}[0m[2m:[0m [2mfixtures::log_scenarios[0m[2m:[0m log inside span
+=== segmented-quiet / file
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: plain message
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: formatted 1 and "two"
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: captured inline {braces}
+2026-12-01T00:00:00.000000Z ERROR fixtures::scenarios: control \x1b[31m red \x07 bell \x08 bs \x0c ff \u{85} c1 \x7f del 
+ newline 	 tab
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: strings literal="quoted \"str\" \u{1b} esc" owned="owned\nline" borrowed="borrowed"
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: sigils shown=display  text debugged="debug text" nested=Some([1, 2]) padded=padded
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: shorthand local=5 other=x listed=["a", "b"]
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: dotted names a.b=1 a.b.c="nested"
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: raw name type="keyword"
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: options present=3
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: empty field after=1
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: error value error=outer \x1b failure error.sources=[middle, root cause]
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: error without sources error=leaf
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: error displayed error=outer  failure
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: error debugged error=Failure { message: "leaf", source: None }
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: only=1 fields="here"
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: message as a field after=2
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: event macro
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: info level
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: warn level
+2026-12-01T00:00:00.000000Z ERROR fixtures::scenarios: error level
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: log-prefixed field kept=1
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}: fixtures::scenarios: in outer
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}: fixtures::scenarios: in inner k=1
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}: fixtures::scenarios: after record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}: fixtures::scenarios: after second record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:no_fields: fixtures::scenarios: in no_fields
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}: fixtures::scenarios: in traced span
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:unset: fixtures::scenarios: before record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:unset{late=shown}: fixtures::scenarios: after record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}:unset{late=shown late="debugged"}: fixtures::scenarios: after debug record
+2026-12-01T00:00:00.000000Z  WARN outer{id=1 name="o"}: fixtures::scenarios: inside a span the directives drop
+2026-12-01T00:00:00.000000Z ERROR outer{id=1 name="o"}:warned{a.b=[1, 2] type="t"}: fixtures::scenarios: in warned span
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: outer exited
+2026-12-01T00:00:00.000000Z  INFO outer{id=1 name="o"}:created_in_outer: fixtures::scenarios: parent is where it was created
+2026-12-01T00:00:00.000000Z  INFO reentered{n=1}:between: fixtures::scenarios: re-entered
+2026-12-01T00:00:00.000000Z  INFO future{step=1}: fixtures::scenarios: polled in future
+2026-12-01T00:00:00.000000Z  INFO future{step=1}: fixtures::scenarios: polled again
+2026-12-01T00:00:00.000000Z  INFO fixtures::scenarios: future done
+2026-12-01T00:00:00.000000Z  INFO error_level_span:child_of_error: fixtures::scenarios: two levels
+2026-12-01T00:00:00.000000Z  INFO fixtures::log_scenarios: log info 1
+2026-12-01T00:00:00.000000Z  WARN fixtures::log_scenarios: log warn \x1b escape
+2026-12-01T00:00:00.000000Z ERROR around_log{n=1}: fixtures::log_scenarios: log inside span
+=== segmented-quiet / stderr
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: formatted 1 and "two"
+2026-12-01T00:00:00.000000Z ERROR fixtures::scenarios: control \x1b[31m red \x07 bell \x08 bs \x0c ff \u{85} c1 \x7f del 
+ newline 	 tab
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: error value error=outer \x1b failure error.sources=[middle, root cause]
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: error without sources error=leaf
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: error displayed error=outer  failure
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: error debugged error=Failure { message: "leaf", source: None }
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: event macro
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: warn level
+2026-12-01T00:00:00.000000Z ERROR fixtures::scenarios: error level
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: after second record
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: in no_fields
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: in traced span
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: before record
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: after record
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: after debug record
+2026-12-01T00:00:00.000000Z  WARN fixtures::scenarios: inside a span the directives drop
+2026-12-01T00:00:00.000000Z ERROR warned{a.b=[1, 2] type="t"}: fixtures::scenarios: in warned span
+2026-12-01T00:00:00.000000Z  WARN fixtures::log_scenarios: log warn \x1b escape
+2026-12-01T00:00:00.000000Z ERROR fixtures::log_scenarios: log inside span
