@@ -365,6 +365,32 @@ fn compute_qn(n: u32, bits: i32, is_stereo: bool) -> u32 {
     ((qn + 1) >> 1) << 1
 }
 
+/// V(N,K) table rows: every band dimension (at most 176 = 22 bins x 8).
+const PVQ_SIZE_ROWS: usize = 177;
+/// V(N,K) table columns: every pulse count (at most `get_pulses(40)` = 128).
+const PVQ_SIZE_COLUMNS: usize = 129;
+
+/// V(N,K) for N < 177, K < 129, by [`compute_pvq_size`]'s saturating
+/// recurrence, so that decoding reads codebook sizes instead of recomputing
+/// each one (which dominated CELT decoding).
+static PVQ_SIZE: [[u32; PVQ_SIZE_COLUMNS]; PVQ_SIZE_ROWS] = {
+    let mut table = [[0_u32; PVQ_SIZE_COLUMNS]; PVQ_SIZE_ROWS];
+    table[0][0] = 1;
+    let mut n = 1;
+    while n < PVQ_SIZE_ROWS {
+        table[n][0] = 1;
+        let mut k = 1;
+        while k < PVQ_SIZE_COLUMNS {
+            table[n][k] = table[n - 1][k]
+                .saturating_add(table[n][k - 1])
+                .saturating_add(table[n - 1][k - 1]);
+            k += 1;
+        }
+        n += 1;
+    }
+    table
+};
+
 /// Computes V(N,K): number of ways to place K pulses in N positions
 ///
 /// This is the core PVQ combinatorial function used to compute codebook sizes.
@@ -390,6 +416,9 @@ fn compute_qn(n: u32, bits: i32, is_stereo: bool) -> u32 {
 /// Reference: <https://gitlab.xiph.org/xiph/opus/-/blob/master/celt/cwrs.c#L151-184>
 #[must_use]
 pub fn compute_pvq_size(n: u32, k: u32) -> u32 {
+    if (n as usize) < PVQ_SIZE_ROWS && (k as usize) < PVQ_SIZE_COLUMNS {
+        return PVQ_SIZE[n as usize][k as usize];
+    }
     // Base cases per RFC lines 6513-6514
     if k == 0 {
         return 1; // V(N,0) = 1
@@ -503,8 +532,28 @@ pub fn decode_pvq_vector(range_decoder: &mut RangeDecoder, n: u32, k: u32) -> Re
         return Ok(x);
     }
 
+    if (n as usize) < PVQ_SIZE_ROWS && (k as usize) < PVQ_SIZE_COLUMNS {
+        // Every V(n' <= n, k' <= k) below is a table entry.
+        let size = |n: u32, k: u32| PVQ_SIZE[n as usize][k as usize];
+        decode_pvq_indices(range_decoder, &mut x, k, size)?;
+    } else {
+        decode_pvq_indices(range_decoder, &mut x, k, compute_pvq_size)?;
+    }
+    Ok(x)
+}
+
+/// The RFC 6716 PVQ index decode (lines 6527-6538) of `x.len()` dimensions
+/// and `k` pulses, with V(N,K) from `size`.
+#[allow(clippy::cast_possible_truncation, clippy::many_single_char_names)]
+fn decode_pvq_indices(
+    range_decoder: &mut RangeDecoder,
+    x: &mut [i32],
+    k: u32,
+    size: impl Fn(u32, u32) -> u32,
+) -> Result<()> {
+    let n = x.len() as u32;
     // Decode uniform integer in range [0, V(N,K)-1]
-    let codebook_size = compute_pvq_size(n, k);
+    let codebook_size = size(n, k);
     if codebook_size == 0 {
         return Err(Error::CeltDecoder("PVQ: invalid codebook size".to_string()));
     }
@@ -518,11 +567,11 @@ pub fn decode_pvq_vector(range_decoder: &mut RangeDecoder, n: u32, k: u32) -> Re
 
         // Step 1: p = (V(N-j-1,k) + V(N-j,k))/2
         let v1 = if n_remaining > 1 {
-            compute_pvq_size(n_remaining - 1, k_remaining)
+            size(n_remaining - 1, k_remaining)
         } else {
             0
         };
-        let v2 = compute_pvq_size(n_remaining, k_remaining);
+        let v2 = size(n_remaining, k_remaining);
         let mut p = v1.midpoint(v2);
 
         // Step 2: Decode sign
@@ -534,14 +583,14 @@ pub fn decode_pvq_vector(range_decoder: &mut RangeDecoder, n: u32, k: u32) -> Re
         // Step 3: Store k0 and adjust p
         let k0 = k_remaining;
         if n_remaining > 1 {
-            p = p.saturating_sub(compute_pvq_size(n_remaining - 1, k_remaining));
+            p = p.saturating_sub(size(n_remaining - 1, k_remaining));
         }
 
         // Step 4: Find pulse count for this position
         while p > i && k_remaining > 0 {
             k_remaining -= 1;
             if n_remaining > 1 {
-                p = p.saturating_sub(compute_pvq_size(n_remaining - 1, k_remaining));
+                p = p.saturating_sub(size(n_remaining - 1, k_remaining));
             }
         }
 
@@ -550,7 +599,7 @@ pub fn decode_pvq_vector(range_decoder: &mut RangeDecoder, n: u32, k: u32) -> Re
         i = i.saturating_sub(p);
     }
 
-    Ok(x)
+    Ok(())
 }
 
 /// Converts bits allocation (in 1/8 bit units) to number of pulses
