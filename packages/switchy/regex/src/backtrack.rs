@@ -73,7 +73,7 @@ pub fn search_anchored(
                     let Some(next) = haystack
                         .get(at)
                         .filter(|_| at < end)
-                        .and_then(|&byte| transitions.iter().find(|t| t.matches(byte)))
+                        .and_then(|&byte| crate::nfa::step(transitions, byte))
                     else {
                         break;
                     };

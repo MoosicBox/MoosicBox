@@ -111,7 +111,7 @@ pub fn search(
                     let Some(&byte) = haystack.get(at).filter(|_| at < end) else {
                         continue;
                     };
-                    if let Some(t) = transitions.iter().find(|t| t.matches(byte)) {
+                    if let Some(t) = crate::nfa::step(transitions, byte) {
                         scratch.copy_from_slice(curr.slots_of(id));
                         closure(nfa, stack, scratch, next, haystack, at + 1, t.next);
                     }

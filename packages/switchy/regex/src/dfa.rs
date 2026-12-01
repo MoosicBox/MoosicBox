@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::hir::Look;
-use crate::literal::Needles;
+use crate::literal::Prefilter;
 use crate::look::{self, is_word_byte};
 use crate::nfa::{Nfa, State, StateId};
 
@@ -96,6 +96,10 @@ const QUIT: u32 = u32::MAX - 1;
 
 /// How much a cache may hold before it is cleared.
 const CAPACITY: usize = 2 * (1 << 20);
+/// Prefilter calls a search makes before judging it, and the bytes each must skip on average
+/// for it to stay.
+const PREFILTER_TRIAL: usize = 8;
+const PREFILTER_MIN_SKIP: usize = 32;
 /// How many times a search may clear the cache before it gives up when it makes little progress.
 const MAX_CLEARS: usize = 3;
 /// Bytes per state below which a search that keeps clearing the cache gives up.
@@ -330,7 +334,7 @@ fn compute(nfa: &Nfa, cache: &mut Cache, id: u32, input: Option<u8>) -> u32 {
             }
             State::Bytes(transitions) => {
                 if let Some(byte) = input
-                    && let Some(t) = transitions.iter().find(|t| t.matches(byte))
+                    && let Some(t) = crate::nfa::step(transitions, byte)
                     && !seeds.contains(&t.next)
                 {
                     seeds.push(t.next);
@@ -398,6 +402,7 @@ fn fast_forward(
     classes: &[u8; 256],
     mut id: u32,
     bytes: &[u8],
+    stop_on: u32,
 ) -> (Stopped, Option<u32>) {
     let step =
         |id: u32, byte: u8| table[(id & !TAGS) as usize + usize::from(classes[usize::from(byte)])];
@@ -405,7 +410,7 @@ fn fast_forward(
     for (i, quad) in quads.iter().enumerate() {
         for (j, &byte) in quad.iter().enumerate() {
             let next = step(id, byte);
-            if next & TAGS != 0 {
+            if next & stop_on != 0 {
                 return (
                     Stopped {
                         consumed: i * 4 + j,
@@ -420,7 +425,7 @@ fn fast_forward(
     let done = quads.len() * 4;
     for (j, &byte) in rest.iter().enumerate() {
         let next = step(id, byte);
-        if next & TAGS != 0 {
+        if next & stop_on != 0 {
             return (
                 Stopped {
                     consumed: done + j,
@@ -452,7 +457,7 @@ pub fn find_end(
     end: usize,
     anchored: bool,
     earliest: bool,
-    prefixes: Option<&Needles>,
+    prefixes: Option<&Prefilter>,
 ) -> Result<Option<usize>, GaveUp> {
     cache.clears = 0;
     let mut progress = start;
@@ -460,18 +465,33 @@ pub fn find_end(
     let mut id = start_state(nfa, cache, before(start), anchored);
     let mut last = None;
     let mut at = start;
+    // A prefilter that keeps landing a few bytes on is dropped for the rest of the search (the
+    // DFA alone is faster there); `stop` then lets idle states through the fast path.
+    let mut prefilter = prefixes;
+    // The caller found `start` with the prefilter already: searching again there finds it.
+    let mut known = prefilter.is_some();
+    let (mut calls, mut skipped) = (0_usize, 0_usize);
+    let mut stop = TAGS;
     loop {
         if id & START != 0
-            && let Some(needles) = prefixes
+            && !std::mem::take(&mut known)
+            && let Some(found) = prefilter
         {
-            // Nothing is in progress: no match starts before the next prefix.
-            match needles.find(&haystack[..end], at) {
+            // Nothing is in progress: no match starts before the next candidate.
+            match found.find(&haystack[..end], at) {
                 None => return Ok(last),
-                Some(next) if next > at => {
-                    at = next;
-                    id = start_state(nfa, cache, before(at), anchored);
+                Some(next) => {
+                    calls += 1;
+                    skipped += next - at;
+                    if next > at {
+                        at = next;
+                        id = start_state(nfa, cache, before(at), anchored);
+                    }
                 }
-                Some(_) => {}
+            }
+            if calls >= PREFILTER_TRIAL && skipped < calls * PREFILTER_MIN_SKIP {
+                prefilter = None;
+                stop = MATCH | DEAD;
             }
         }
         // The fast path: one lookup per byte until a state with a tag.
@@ -480,6 +500,7 @@ pub fn find_end(
             &nfa.byte_classes.map,
             id,
             &haystack[at..end],
+            stop,
         );
         at += stopped.consumed;
         id = stopped.id;

@@ -44,6 +44,7 @@ mod nfa;
 mod parse;
 mod pikevm;
 mod program;
+mod simd;
 mod unicode;
 // Generated data tables, kept as the generator writes them.
 #[rustfmt::skip]

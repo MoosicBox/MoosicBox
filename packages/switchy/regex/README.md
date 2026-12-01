@@ -40,8 +40,10 @@ A pattern is parsed and translated as regex-syntax does, compiled to a Thompson 
 (Unicode classes as UTF-8 sequences), and searched by a lazy DFA built on demand; a reverse DFA
 finds where a match starts. The NFA simulation (Pike VM) places capture groups, and takes over
 when the DFA gives up: a Unicode word boundary next to non-ASCII text, or a cache that keeps
-overflowing. Literal prefixes and required literals let searches skip text; patterns anchored at
-either end search only from that end.
+overflowing. Literal prefixes, required literals and the bytes a match can start with let
+searches skip text, scanned sixteen positions at a time with NEON (aarch64) or SSE2 (x86-64)
+in `src/simd.rs`, the crate's only unsafe code (checked with Miri), or a portable fallback.
+Patterns anchored at either end search only from that end.
 
 ## Evidence
 

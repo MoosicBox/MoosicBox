@@ -7,7 +7,7 @@ use crate::backtrack;
 use crate::dfa::{self, Kind};
 use crate::error::Error;
 use crate::hir::{self, Flags, Hir, Look};
-use crate::literal::{self, Needle, Needles};
+use crate::literal::{self, Needle, Needles, Prefilter};
 use crate::look::is_char_boundary;
 use crate::nfa::{self, Nfa};
 use crate::parse;
@@ -58,20 +58,25 @@ struct Shape {
     anchored_end: bool,
     /// The pattern is exactly this needle (no groups, no assertions): a match is an occurrence.
     exact: Option<Needle>,
-    /// Every match starts with one of these.
-    prefixes: Option<Needles>,
+    /// Every match starts with one of these literals, or with one of these bytes.
+    prefixes: Option<Prefilter>,
     /// Every match contains one of these.
     required: Option<Needles>,
 }
 
 impl Shape {
-    fn of(hir: &Hir, groups: usize) -> Self {
+    fn of(hir: &Hir, groups: usize, forward: &Nfa) -> Self {
         let mut has_looks = false;
         hir.visit_looks(&mut |_| has_looks = true);
         let (prefixes, exact) = match literal::prefixes(hir) {
             Some((needles, true)) if !has_looks && groups == 1 => (None, needles.single().cloned()),
-            Some((needles, _)) => (Some(needles), None),
-            None => (None, None),
+            Some((needles, _)) => (Some(Prefilter::Needles(needles)), None),
+            None => (
+                forward
+                    .first_bytes()
+                    .and_then(|set| Prefilter::starts(&set)),
+                None,
+            ),
         };
         Self {
             anchored_start: anchored(hir, Look::Start, <[Hir]>::first),
@@ -124,7 +129,7 @@ impl Program {
         let reverse = nfa::compile(&hir, true, config.size_limit).map_err(too_big)?;
         let mut names = vec![None; forward.slots / 2];
         collect_names(&hir, &mut names);
-        let shape = Shape::of(&hir, names.len());
+        let shape = Shape::of(&hir, names.len(), &forward);
         let caches = Caches::new(&forward, &reverse, &shape);
         Ok(Arc::new(Self {
             pattern: pattern.to_string(),
@@ -238,7 +243,7 @@ impl Program {
     }
 
     /// The prefixes an unanchored forward search can skip to.
-    fn prefixes(&self) -> Option<&Needles> {
+    fn prefixes(&self) -> Option<&Prefilter> {
         self.shape
             .prefixes
             .as_ref()

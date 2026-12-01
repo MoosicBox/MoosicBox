@@ -30,6 +30,15 @@ impl Transition {
     }
 }
 
+/// The transition of a state's (sorted, disjoint) ranges that `byte` takes, if any.
+pub fn step(transitions: &[Transition], byte: u8) -> Option<&Transition> {
+    if transitions.len() <= 64 {
+        return transitions.iter().find(|t| t.matches(byte));
+    }
+    let i = transitions.partition_point(|t| t.end < byte);
+    transitions.get(i).filter(|t| t.start <= byte)
+}
+
 #[derive(Clone, Debug)]
 pub enum State {
     /// Consumes one byte in one of the (disjoint, sorted) ranges.
@@ -217,6 +226,36 @@ fn reaches_match_without_input(states: &[State], start: StateId) -> bool {
         }
     }
     false
+}
+
+impl Nfa {
+    /// The bytes a match can start with (assertions taken to hold), unless it can be empty.
+    pub fn first_bytes(&self) -> Option<[bool; 256]> {
+        if self.can_be_empty {
+            return None;
+        }
+        let mut set = [false; 256];
+        let mut seen = vec![false; self.states.len()];
+        let mut stack = vec![self.start];
+        while let Some(id) = stack.pop() {
+            if std::mem::replace(&mut seen[id as usize], true) {
+                continue;
+            }
+            match &self.states[id as usize] {
+                State::Bytes(transitions) => {
+                    for t in transitions {
+                        for b in t.start..=t.end {
+                            set[usize::from(b)] = true;
+                        }
+                    }
+                }
+                State::Look { next, .. } | State::Capture { next, .. } => stack.push(*next),
+                State::Union(alternates) => stack.extend(alternates.iter()),
+                State::Match | State::Fail => {}
+            }
+        }
+        Some(set)
+    }
 }
 
 fn max_capture_index(hir: &Hir) -> u32 {
@@ -649,8 +688,60 @@ impl Compiler {
                 Building::Fail => State::Fail,
             })
             .collect();
-        (states, resolve(start))
+        compact(states, resolve(start))
     }
+}
+
+/// Keeps only the states reachable from `start` (dropping the empty states compiling leaves
+/// behind), numbered in the order they are reached.
+fn compact(states: Vec<State>, start: StateId) -> (Vec<State>, StateId) {
+    let unseen = StateId::MAX;
+    let mut renumbered = vec![unseen; states.len()];
+    let mut order = Vec::new();
+    let mut stack = vec![start];
+    while let Some(id) = stack.pop() {
+        if renumbered[id as usize] != unseen {
+            continue;
+        }
+        renumbered[id as usize] = StateId::try_from(order.len()).unwrap_or(unseen);
+        order.push(id);
+        match &states[id as usize] {
+            State::Bytes(transitions) => stack.extend(transitions.iter().map(|t| t.next)),
+            State::Look { next, .. } | State::Capture { next, .. } => stack.push(*next),
+            State::Union(alternates) => stack.extend(alternates.iter().copied()),
+            State::Match | State::Fail => {}
+        }
+    }
+    let map = |id: StateId| renumbered[id as usize];
+    let mut slots: Vec<Option<State>> = states.into_iter().map(Some).collect();
+    let compacted = order
+        .iter()
+        .map(|&id| match slots[id as usize].take() {
+            Some(State::Bytes(transitions)) => State::Bytes(
+                transitions
+                    .iter()
+                    .map(|t| Transition {
+                        next: map(t.next),
+                        ..*t
+                    })
+                    .collect(),
+            ),
+            Some(State::Look { look, next }) => State::Look {
+                look,
+                next: map(next),
+            },
+            Some(State::Capture { slot, next }) => State::Capture {
+                slot,
+                next: map(next),
+            },
+            Some(State::Union(alternates)) => {
+                State::Union(alternates.iter().map(|&a| map(a)).collect())
+            }
+            Some(State::Match) => State::Match,
+            Some(State::Fail) | None => State::Fail,
+        })
+        .collect();
+    (compacted, map(start))
 }
 
 fn ascii(c: char) -> u8 {
