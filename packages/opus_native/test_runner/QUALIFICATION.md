@@ -379,6 +379,23 @@ internal rate), the same as the capped C reference's. Approved native deviations
   (`force_channels = 1`), while native keeps applying its rate rule and ranking.
   At 24/48 kHz a packet whose two input channels are equal keeps libopus's
   (lossless) downmix without ranking.
+* **24/48 kHz mid-only stereo.** For 24/48 kHz stereo input where libopus codes a
+  stereo stream, a packet whose stereo frames code only the mid channel (libopus's
+  mid-only flag; the decoder rebuilds the side from the coded prediction) is coded
+  too. It is kept where it reconstructs no worse on either channel, or where
+  libopus's packet busts its budget; the stream keeps its stereo TOC. At low rates
+  two channels' frame parameters alone can exceed the packet (24 kbit/s 10 ms
+  stereo music busts under 1% of libopus's packets, which the decoder conceals) and
+  the side channel's few bits cost more than they return: libopus's stream leaves
+  `music/24000/2/10/24000/1` at 3.35/2.21 dB and `music/48000/2/10/24000/1` at
+  3.28/2.27 dB, native's at 5.45/5.03 and 5.37/4.95. Streams that differ from
+  pinned C: in `public_silk_core_media_packets_match_c`, exactly the 24/48 kHz
+  stereo speech streams (equal channels) at 48 kbit/s, 10..120 ms, and 10 ms music
+  at 48 kbit/s (`EXPECTED_MID_ONLY`); in the synthetic, speech and media matrices,
+  the 24/48 kHz stereo cells where libopus codes a stereo stream. The oracle tests
+  compare native's own packets with this layout turned off and list the streams
+  that take it. 8/12/16 kHz input and stereo that libopus codes as a mono stream
+  never take it.
 * **10 ms low-rate stereo.** Below libopus's stereo threshold, 10 ms stereo that
   libopus codes at a 12/16 kHz internal rate keeps libopus's mono stream while the
   input's channels are alike (the downmix keeps 3 dB on both). Where they differ,

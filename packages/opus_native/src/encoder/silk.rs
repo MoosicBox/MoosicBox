@@ -157,6 +157,13 @@ struct CoreStream {
     /// Whether the next packet's NLSFs weigh rate twice as much (the
     /// narrowed regime's narrowband candidates).
     cheap_nlsf: bool,
+    /// Whether the packet codes its stereo frames mid-only (the 24/48 kHz
+    /// layout of [`SilkEncoder::encode_core_mid_only_ranked`]); later frames
+    /// of a long packet keep it.
+    mid_only: bool,
+    /// Whether 24/48 kHz stereo packets weigh the mid-only layout (tests
+    /// turn it off to compare libopus's own frames with pinned C).
+    mid_only_ranking: bool,
     /// libopus's packet bitrate and byte budget for the next constituent of
     /// a long packet (`encode_multiframe_packet`); `None` codes a packet of
     /// its own.
@@ -701,6 +708,8 @@ impl SilkEncoder {
             departed: false,
             other,
             cheap_nlsf: false,
+            mid_only: false,
+            mid_only_ranking: true,
             budget: None,
         }));
         Ok(true)
@@ -755,6 +764,10 @@ impl SilkEncoder {
             }
         };
         let (stream, to_mono) = libopus_stream(core);
+        core.mid_only = false;
+        if stream == 2 && !to_mono && core.api_rate > 16_000 && core.mid_only_ranking {
+            return Self::encode_core_mid_only_ranked(&self.config, core, &samples);
+        }
         if !wants_mono || channels == 1 {
             let packet = Self::encode_core_libopus(&self.config, core, &samples, stream, to_mono)?;
             Self::advance_core_reference(core, &samples, &packet)?;
@@ -937,6 +950,66 @@ impl SilkEncoder {
         Ok(packet)
     }
 
+    /// Native deviation for 24/48 kHz stereo input where libopus codes a
+    /// stereo stream: libopus's packet and one whose stereo frames code only
+    /// the mid channel (libopus's mid-only flag; the decoder rebuilds the side
+    /// from its prediction) are both coded, and the mid-only packet is kept
+    /// where it reconstructs no worse on either channel, or where libopus's
+    /// packet busts its budget. The stream keeps its stereo TOC.
+    ///
+    /// At low rates two coded channels' frame parameters alone can exceed a
+    /// packet (24 kbit/s 10 ms stereo music busts under 1% of libopus's
+    /// packets, which the decoder conceals) and the side channel's few bits
+    /// cost more than they return (both channels fall below 3 dB SNR).
+    fn encode_core_mid_only_ranked(
+        config: &EncoderConfig,
+        core: &mut CoreStream,
+        samples: &[i16],
+    ) -> Result<Vec<u8>> {
+        let mut candidates = [false, true].map(|mid_only| {
+            let mut state = core.clone();
+            state.mid_only = mid_only;
+            let coded =
+                Self::encode_core_stream(config, &mut state, samples, 2, false, false, false)
+                    .and_then(|packet| {
+                        let errors = Self::advance_core_reference(&mut state, samples, &packet)?;
+                        Ok((packet, errors))
+                    });
+            (state, coded)
+        });
+        let [(libopus, libopus_coded), (mid, mid_coded)] = &mut candidates;
+        let keep_mid = match (&*libopus_coded, &*mid_coded) {
+            (Ok((_, errors)), Ok((_, mid_errors))) => {
+                (0..2).all(|channel| mid_errors[channel] <= errors[channel])
+            }
+            (Err(_), Ok(_)) => true,
+            (_, Err(_)) => false,
+        };
+        let (state, coded) = if keep_mid {
+            (mid, mid_coded)
+        } else {
+            (libopus, libopus_coded)
+        };
+        if let Ok((packet, _)) = coded {
+            *core = state.clone();
+            return Ok(std::mem::take(packet));
+        }
+        // Both bust: libopus's concealment frame.
+        let packet = Self::encode_core_stream(config, core, samples, 2, false, false, true)?;
+        Self::advance_core_reference(core, samples, &packet)?;
+        Ok(packet)
+    }
+
+    /// Turn off the 24/48 kHz mid-only layout (see
+    /// [`Self::encode_core_mid_only_ranked`]) so that the core codes
+    /// libopus's own frames.
+    #[cfg(test)]
+    pub(super) fn disable_mid_only_ranking(&mut self) {
+        if let Some(core) = self.core.as_mut() {
+            core.mid_only_ranking = false;
+        }
+    }
+
     /// Code `samples` as one core packet with `stream` coded channels.
     ///
     /// A frame that busts its budget fails unless `plc_on_overflow`; then it
@@ -976,6 +1049,7 @@ impl SilkEncoder {
             force_stereo,
             unshaped: core.unshaped,
             cheap_nlsf: core.cheap_nlsf,
+            mid_only: core.mid_only,
         };
         let mut enc =
             RangeEncoder::new(max_data_bytes.saturating_sub(1).max(1)).map_err(entropy)?;

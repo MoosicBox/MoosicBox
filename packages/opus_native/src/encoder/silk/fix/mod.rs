@@ -870,6 +870,9 @@ pub(in crate::encoder) struct PacketControl {
     /// Native departure: double the NLSF quantizer's rate weight (see
     /// `ChannelEncoder::cheap_nlsf`).
     pub cheap_nlsf: bool,
+    /// Native deviation: code every stereo frame mid-only (libopus's
+    /// mid-only flag; the side channel keeps only its prediction from mid).
+    pub mid_only: bool,
 }
 
 /// What `silk_Encode` is asked to do with its input.
@@ -1181,6 +1184,10 @@ impl CoreEncoder {
                 );
                 rates = ms.rates_bps;
                 mid_only = ms.mid_only;
+                if control.mid_only && !mid_only {
+                    mid_only = true;
+                    rates = [target_rate_bps, 0];
+                }
                 if !mid_only {
                     if self.prev_decode_only_middle {
                         self.channels[1].reset_side();
@@ -1320,6 +1327,7 @@ mod prefill_tests {
                 force_stereo: false,
                 unshaped: false,
                 cheap_nlsf: false,
+                mid_only: false,
             };
             let mut position = 0_u32;
             for packet in -1..6 {

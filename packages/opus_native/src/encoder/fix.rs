@@ -1163,6 +1163,7 @@ impl OpusEncoder {
                 force_stereo: false,
                 unshaped: false,
                 cheap_nlsf: false,
+                mid_only: false,
             };
             let mut rate = RateControl {
                 api_khz,

@@ -589,6 +589,7 @@ fn public_silk_core_packets_match_c() {
                         }
                         let reference = qualification::reference_packets(config, &input);
                         let mut encoder = super::super::Encoder::new_silk(config).unwrap();
+                        encoder.silk.as_mut().unwrap().disable_mid_only_ranking();
                         let packets: Vec<Vec<u8>> = input
                             .chunks(config.frame_size * count)
                             .map(|chunk| encoder.encode(chunk).unwrap())
@@ -628,16 +629,34 @@ type CoreStreamComparison = (Vec<Vec<u8>>, Vec<Vec<u8>>, Option<Vec<bool>>);
 /// [`core_and_reference_packets`], with whether each native packet left
 /// libopus's coding by an approved departure (the ranked full-width stereo
 /// stream, or the 10 ms low-rate stereo regime's other candidates); `None`
-/// when the configuration is not coded by the libopus core.
+/// when the configuration is not coded by the libopus core. The native
+/// encoder codes libopus's own stereo frames (its 24/48 kHz mid-only layout
+/// turned off).
 fn core_and_reference_stream(config: EncoderConfig, input: &[f32]) -> CoreStreamComparison {
+    let reference = qualification::reference_packets(config, input);
+    let (packets, departed) = core_stream(config, input, false);
+    (packets, reference, departed)
+}
+
+/// Native packets of `input` with libopus's zero-padded flush packets, with
+/// or without the 24/48 kHz mid-only stereo layout, and whether each packet
+/// left libopus's coding by another approved departure (`None` when the core
+/// does not code the configuration).
+fn core_stream(
+    config: EncoderConfig,
+    input: &[f32],
+    mid_only_ranking: bool,
+) -> (Vec<Vec<u8>>, Option<Vec<bool>>) {
     let count = super::super::channel_count(config.channels);
     let rate = config.sample_rate as usize;
     let length = input.len() / count;
     let frames = (length + rate / 400 + rate / 250).div_ceil(config.frame_size);
-    let reference = qualification::reference_packets(config, input);
     let mut padded = input.to_vec();
     padded.resize(frames * config.frame_size * count, 0.0);
     let mut encoder = super::super::Encoder::new_silk(config).unwrap();
+    if !mid_only_ranking {
+        encoder.silk.as_mut().unwrap().disable_mid_only_ranking();
+    }
     let core = |encoder: &super::super::Encoder| {
         encoder
             .silk
@@ -652,7 +671,7 @@ fn core_and_reference_stream(config: EncoderConfig, input: &[f32]) -> CoreStream
         packets.push(encoder.encode(chunk).unwrap());
         ranked.push(core(&encoder).unwrap_or(false));
     }
-    (packets, reference, enabled.then_some(ranked))
+    (packets, enabled.then_some(ranked))
 }
 
 #[test]
@@ -670,6 +689,9 @@ fn public_silk_core_media_packets_match_c() {
     // stereo stream where libopus codes mono (an approved deviation): such
     // a stream is compared up to its first packet the encoder reports as
     // ranked stereo, and exactly the streams in `EXPECTED_RANKED` may rank.
+    // Native's packets are compared with its 24/48 kHz mid-only stereo layout
+    // turned off; with it on, exactly the streams in `EXPECTED_MID_ONLY`
+    // differ (an approved deviation).
     const EXPECTED_RANKED: [&str; 17] = [
         "music/8000/2/10/16000",
         "music/8000/2/10/18000",
@@ -689,10 +711,30 @@ fn public_silk_core_media_packets_match_c() {
         "music/48000/2/40/16000",
         "music/48000/2/60/16000",
     ];
+    // 24/48 kHz stereo speech (equal channels) and 10 ms music at 48 kbit/s.
+    const EXPECTED_MID_ONLY: [&str; 16] = [
+        "speech/24000/2/10/48000",
+        "speech/24000/2/20/48000",
+        "speech/24000/2/40/48000",
+        "speech/24000/2/60/48000",
+        "speech/24000/2/80/48000",
+        "speech/24000/2/100/48000",
+        "speech/24000/2/120/48000",
+        "speech/48000/2/10/48000",
+        "speech/48000/2/20/48000",
+        "speech/48000/2/40/48000",
+        "speech/48000/2/60/48000",
+        "speech/48000/2/80/48000",
+        "speech/48000/2/100/48000",
+        "speech/48000/2/120/48000",
+        "music/24000/2/10/48000",
+        "music/48000/2/10/48000",
+    ];
     let directory = std::env::var("MOOSICBOX_OPUS_QUALIFICATION_MEDIA").unwrap();
     let mut failures = Vec::new();
     let mut compared = 0;
     let mut ranked = Vec::new();
+    let mut mid_only = Vec::new();
     for kind in ["speech", "music"] {
         let source = reviewed_media(&directory, kind);
         for rate in [8000_usize, 12000, 16000, 24000, 48000] {
@@ -749,6 +791,9 @@ fn public_silk_core_media_packets_match_c() {
                         continue;
                     };
                     compared += 1;
+                    if core_stream(config, &input, true).0 != packets {
+                        mid_only.push(case.clone());
+                    }
                     if packets.len() != reference.len() {
                         failures.push(format!(
                             "{case}: {} packets, C {}",
@@ -772,7 +817,13 @@ fn public_silk_core_media_packets_match_c() {
             }
         }
     }
-    eprintln!("SILK core media: {compared} streams, ranked stereo {ranked:?}");
+    eprintln!(
+        "SILK core media: {compared} streams, ranked stereo {ranked:?}, mid-only stereo {mid_only:?}"
+    );
+    assert_eq!(
+        mid_only, EXPECTED_MID_ONLY,
+        "streams taking the mid-only layout"
+    );
     assert!(
         failures.is_empty(),
         "packets differing from pinned C: {failures:?}"
