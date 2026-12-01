@@ -9,7 +9,9 @@
 //! stream, concealing deterministic losses or recovering them through FEC.
 //! Further streams are decoded at another rate or channel count than they
 //! were encoded with, with decoder gain, through the float output API, or as
-//! multistream streams with remapped decoder layouts.
+//! multistream streams with remapped decoder layouts. Streams the native
+//! encoder codes in every mode (CELT, SILK, Hybrid, and Auto with runtime
+//! switches) are decoded by pinned C and the native decoder alike.
 //! The native decoder must reproduce every decoded sample exactly (0 LSB).
 //!
 //! Streams that once diverged are kept as recorded fixtures (see
@@ -254,6 +256,303 @@ fn shard(executable: &std::ffi::OsStr, index: usize, shards: usize) -> (Vec<Stri
         String::from_utf8_lossy(&output.stderr)
     );
     replay(&output.stdout)
+}
+
+/// Deterministic LCG for the native-encoder streams.
+struct Lcg(u32);
+
+impl Lcg {
+    const fn next(&mut self) -> u32 {
+        self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        self.0
+    }
+
+    const fn below(&mut self, n: u32) -> u32 {
+        (self.next() >> 8) % n
+    }
+
+    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[self.below(u32::try_from(items.len()).unwrap()) as usize]
+    }
+}
+
+/// Normalized interleaved input of `frames` frames for a native-encoder stream.
+// Synthetic test content: float approximations and casts are immaterial.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::suboptimal_flops
+)]
+fn native_content(kind: u32, rate: u32, channels: usize, samples: usize, seed: u32) -> Vec<f32> {
+    let mut rng = Lcg(seed);
+    let rate = rate as f32;
+    let mut phase = [0.0_f32; 2];
+    let mut pcm = Vec::with_capacity(samples * channels);
+    for n in 0..samples {
+        let t = n as f32 / rate;
+        // Switch content every 0.2 s for kind 6.
+        let segment = if kind == 6 {
+            (n * 5 / rate as usize) as u32 % 6
+        } else {
+            kind
+        };
+        for (c, phase) in phase.iter_mut().enumerate().take(channels) {
+            let noise = (rng.next() >> 8) as f32 / 8_388_608.0 - 1.0;
+            let value = match segment {
+                0 => 0.5 * (std::f32::consts::TAU * (440.0 + 110.0 * c as f32) * t).sin(),
+                1 => {
+                    let f = 50.0 + (rate / 2.2 - 50.0) * (n as f32 / samples as f32);
+                    *phase += std::f32::consts::TAU * f / rate;
+                    0.4 * phase.sin()
+                }
+                2 => 0.3 * noise,
+                3 => 0.0,
+                4 => {
+                    let pitch = 120.0 + 30.0 * (std::f32::consts::TAU * 1.7 * t).sin();
+                    *phase += std::f32::consts::TAU * pitch / rate;
+                    let syllable = (std::f32::consts::TAU * 3.1 * t).sin().abs();
+                    let voiced: f32 = (1..12)
+                        .filter(|&h| h as f32 * pitch < rate / 2.2)
+                        .map(|h| (*phase * h as f32).sin() * 0.85_f32.powi(h))
+                        .sum();
+                    0.25 * syllable * voiced + 0.003 * noise
+                }
+                _ => {
+                    let chord = [220.0, 277.18, 329.63, 440.0, 1318.5_f32];
+                    chord
+                        .iter()
+                        .filter(|&&f| f < rate / 2.2)
+                        .map(|f| {
+                            0.12 * (std::f32::consts::TAU * f * (1.0 + 0.002 * c as f32) * t).sin()
+                        })
+                        .sum::<f32>()
+                        + 0.01 * noise
+                }
+            };
+            pcm.push(value.clamp(-1.0, 1.0));
+        }
+    }
+    pcm
+}
+
+/// Native-encoder streams of one shard, in the oracle's decode-mode input
+/// format, and the count of configurations the native encoder rejects.
+#[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
+fn native_streams(index: usize, shards: usize) -> (Vec<u8>, usize, usize) {
+    use moosicbox_opus_native::{Bandwidth, Encoder, EncoderConfig, EncoderControl, EncoderMode};
+    // Native encoding is cheap next to the oracle's: four draws per variant.
+    let variants = 4 * std::env::var("MOOSICBOX_OPUS_SWEEP_VARIANTS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5_usize);
+    let rates = [8000_u32, 12000, 16000, 24000, 48000];
+    let tenths = [25_usize, 50, 100, 200, 400, 600, 800, 1000, 1200];
+    let bitrates = [
+        6000_u32, 8000, 12000, 16000, 24000, 32000, 48000, 64000, 96000, 128_000, 256_000,
+    ];
+    let gains = [0_i16, 0, 0, 256, -1536, 4096, 32767, -32768];
+    let modes = [
+        EncoderMode::Celt,
+        EncoderMode::Silk,
+        EncoderMode::Hybrid,
+        EncoderMode::Auto,
+    ];
+    let mut rng = Lcg(0x0E7C_0DE5);
+    let mut out = Vec::new();
+    let mut count = 0_usize;
+    let mut rejected = 0_usize;
+    let mut stream_index = 0_usize;
+    let filter = std::env::var("MOOSICBOX_OPUS_SWEEP_FILTER").ok();
+    for mode in modes {
+        for rate in rates {
+            for channels in [1_usize, 2] {
+                for _ in 0..variants {
+                    let tenth = rng.pick(&tenths);
+                    let bitrate = rng.pick(&bitrates) * u32::try_from(channels).unwrap();
+                    let kind = rng.below(7);
+                    let loss = rng.below(4) * 5;
+                    let fec = rng.below(2) == 0;
+                    let same = rng.below(3) != 0;
+                    let dec_rate = if same { rate } else { rng.pick(&rates) };
+                    let dec_channels = if same {
+                        channels
+                    } else {
+                        1 + rng.below(2) as usize
+                    };
+                    let gain = rng.pick(&gains);
+                    let float = rng.below(4) == 0;
+                    let seed = rng.next();
+                    let this = stream_index;
+                    stream_index += 1;
+                    let name = format!(
+                        "native{this:04}-{mode:?}-{rate}-{channels}ch-{}ms-{bitrate}-k{kind}-loss{loss}{}-dec{dec_rate}-{dec_channels}ch-gain{gain}{}",
+                        tenth as f32 / 10.0,
+                        if fec { "-fec" } else { "" },
+                        if float { "-float" } else { "" }
+                    );
+                    if this % shards != index
+                        || filter.as_ref().is_some_and(|f| !name.contains(f.as_str()))
+                    {
+                        continue;
+                    }
+                    let frame = rate as usize * tenth / 10_000;
+                    let config = EncoderConfig {
+                        sample_rate: SampleRate::from_hz(rate).unwrap(),
+                        channels: if channels == 1 {
+                            Channels::Mono
+                        } else {
+                            Channels::Stereo
+                        },
+                        bitrate,
+                        frame_size: frame,
+                    };
+                    let encoder = match mode {
+                        EncoderMode::Celt => Encoder::new(config),
+                        EncoderMode::Silk => Encoder::new_silk(config),
+                        EncoderMode::Hybrid => Encoder::new_hybrid(config),
+                        EncoderMode::Auto => Encoder::new_auto(config),
+                    };
+                    let Ok(mut encoder) = encoder else {
+                        rejected += 1;
+                        continue;
+                    };
+                    let frames = (6000 / tenth).clamp(6, 30);
+                    let pcm = native_content(kind, rate, channels, frames * frame, seed);
+                    let mut packets = Vec::new();
+                    let mut controls = Lcg(seed ^ 0x5A5A);
+                    for (i, block) in pcm.chunks_exact(frame * channels).enumerate() {
+                        if mode == EncoderMode::Auto && i % 5 == 4 {
+                            // Runtime switches; unqualified ones are rejected unchanged.
+                            let _ = encoder.set_control(EncoderControl {
+                                bitrate: controls.pick(&bitrates)
+                                    * u32::try_from(channels).unwrap(),
+                                bandwidth: controls.pick(&[
+                                    Bandwidth::Narrowband,
+                                    Bandwidth::Mediumband,
+                                    Bandwidth::Wideband,
+                                    Bandwidth::SuperWideband,
+                                    Bandwidth::Fullband,
+                                ]),
+                                mode: controls.pick(&modes),
+                            });
+                        }
+                        packets.push(encoder.encode(block).unwrap());
+                    }
+                    packets.extend(encoder.finish().unwrap());
+                    let request = frame * dec_rate as usize / rate as usize;
+                    let mut dropped = vec![false; packets.len()];
+                    let mut steps = Vec::new();
+                    for i in 0..packets.len() {
+                        if i > 0
+                            && i + 1 < packets.len()
+                            && !dropped[i - 1]
+                            && controls.below(100) < loss * 2
+                        {
+                            dropped[i] = true;
+                        }
+                        let (kind, request, packet): (u8, usize, &[u8]) = if !dropped[i] {
+                            (0, 5760, &packets[i])
+                        } else if fec && controls.below(2) == 0 {
+                            (2, request, &packets[i + 1])
+                        } else {
+                            (1, request, &[])
+                        };
+                        steps.push((kind, request, packet.to_vec()));
+                    }
+                    let push = |out: &mut Vec<u8>, value: usize| {
+                        out.extend_from_slice(&u32::try_from(value).unwrap().to_le_bytes());
+                    };
+                    push(&mut out, dec_rate as usize);
+                    push(&mut out, dec_channels);
+                    out.extend_from_slice(&i32::from(gain).to_le_bytes());
+                    push(&mut out, usize::from(float));
+                    push(&mut out, name.len());
+                    out.extend_from_slice(name.as_bytes());
+                    push(&mut out, steps.len());
+                    for (kind, request, packet) in steps {
+                        out.push(kind);
+                        push(&mut out, request);
+                        push(&mut out, packet.len());
+                        out.extend_from_slice(&packet);
+                    }
+                    count += 1;
+                }
+            }
+        }
+    }
+    let mut input = u32::try_from(count).unwrap().to_le_bytes().to_vec();
+    input.extend(out);
+    (input, count, rejected)
+}
+
+/// Code one shard natively, decode it with pinned C and replay it natively.
+fn native_shard(
+    executable: &std::ffi::OsStr,
+    index: usize,
+    shards: usize,
+) -> (Vec<String>, usize, usize) {
+    use std::io::Write;
+    let (input, count, rejected) = native_streams(index, shards);
+    let mut child = Command::new("python3")
+        .arg("-B")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/decoder_sweep_oracle.py"
+        ))
+        .arg("decode")
+        .env("MOOSICBOX_OPUS_REFERENCE_ORACLE", executable)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let output = child.wait_with_output().unwrap();
+    writer.join().unwrap().unwrap();
+    assert!(
+        output.status.success(),
+        "native sweep oracle shard {index}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (failures, streams) = replay(&output.stdout);
+    assert_eq!(streams, count);
+    (failures, streams, rejected)
+}
+
+#[test]
+#[ignore = "requires MOOSICBOX_OPUS_REFERENCE_ORACLE qualified Cargo runner"]
+fn native_encoder_streams_decode_identically_in_both_decoders() {
+    let executable = std::env::var_os("MOOSICBOX_OPUS_REFERENCE_ORACLE").expect(
+        "set MOOSICBOX_OPUS_REFERENCE_ORACLE to the qualified reference_oracle; see libopus/README.md",
+    );
+    let shards = std::env::var("MOOSICBOX_OPUS_SWEEP_SHARDS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(4_usize);
+    let results: Vec<_> = std::thread::scope(|scope| {
+        #[allow(clippy::needless_collect)]
+        let handles: Vec<_> = (0..shards)
+            .map(|index| {
+                let executable = executable.clone();
+                scope.spawn(move || native_shard(&executable, index, shards))
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let streams: usize = results.iter().map(|(_, count, _)| count).sum();
+    let rejected: usize = results.iter().map(|(_, _, rejected)| rejected).sum();
+    let failures: Vec<_> = results.into_iter().flat_map(|(f, _, _)| f).collect();
+    println!(
+        "NATIVE ENCODER SWEEP streams={streams} rejected_configurations={rejected} failures={}",
+        failures.len()
+    );
+    for failure in &failures {
+        println!("SWEEP FAIL {failure}");
+    }
+    assert!(streams > 0, "the sweep selected no streams");
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 /// Streams from the sweep that once diverged, recorded with pinned C's

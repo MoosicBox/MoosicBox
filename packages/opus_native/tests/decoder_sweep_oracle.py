@@ -3,7 +3,7 @@
 
 Requires MOOSICBOX_OPUS_REFERENCE_ORACLE pointing to the Cargo-built
 reference_oracle example. Usage: decoder_sweep_oracle.py SHARD SHARDS
-[FILTER]. Pinned C opus_encode codes a deterministic set of streams across
+[FILTER], or decoder_sweep_oracle.py decode < STREAMS. Pinned C opus_encode codes a deterministic set of streams across
 applications, forced modes, rates, layouts, durations, bitrates (CBR, VBR,
 constrained VBR), complexities, in-band FEC, DTX and mid-stream control
 switches, from deterministic synthetic content (tones, sweeps, noise,
@@ -12,6 +12,11 @@ stream, with deterministic packet loss concealed or recovered through FEC.
 Further streams decode at another rate or channel count than they were
 encoded with, apply decoder gain, are replayed through the float API, or are
 multistream streams (with remapped decoder layouts).
+
+In decode mode, pinned C decodes streams coded elsewhere (by the native
+encoder): stdin is u32 stream count, then per stream u32 decode rate, u32
+channels, i32 gain, u32 flags, u32 name length + name, u32 step count and
+per step u8 kind, u32 decode frame size, u32 packet length + packet.
 
 stdout (all little endian): u32 magic "SWP2", u32 stream count, then per
 stream: u32 decode rate, u32 decode channels, i32 decoder gain (Q7.8 dB),
@@ -312,10 +317,42 @@ def header(name, case):
             + struct.pack("<I", len(encoded)) + encoded)
 
 
+def decode_streams(executable, data):
+    """Decode externally coded streams with pinned C; SWP2 output."""
+    def take(count):
+        nonlocal data
+        head, data = data[:count], data[count:]
+        return head
+
+    (count,) = struct.unpack("<I", take(4))
+    output = [struct.pack("<II", MAGIC, count)]
+    with Oracle(executable) as o:
+        for _ in range(count):
+            rate, channels, gain, flags, length = struct.unpack("<IIiII", take(20))
+            name = take(length)
+            (steps,) = struct.unpack("<I", take(4))
+            o.request("decoder", rate=rate, channels=channels)
+            o.request("decoder_configure", controls=[[4034, gain]])
+            output.append(struct.pack("<IIiIIII", rate, channels, gain, flags, 0, 0, 0)
+                          + struct.pack("<I", len(name)) + name + struct.pack("<I", steps))
+            for _ in range(steps):
+                kind, request, length = struct.unpack("<BII", take(9))
+                packet = take(length)
+                out = o.request("decode", frame_size=request,
+                                packet=None if kind == 1 else list(packet), fec=kind == 2)
+                output.append(struct.pack("<BII", kind, request, len(packet)) + packet)
+                output.append(struct.pack("<I", out["samples"])
+                              + struct.pack(f"<{len(out['pcm'])}h", *out["pcm"]))
+    return b"".join(output)
+
+
 def main():
     executable = os.environ.get("MOOSICBOX_OPUS_REFERENCE_ORACLE")
     if not executable:
         raise RuntimeError("Set MOOSICBOX_OPUS_REFERENCE_ORACLE to the reference_oracle executable.")
+    if sys.argv[1] == "decode":
+        sys.stdout.buffer.write(decode_streams(executable, sys.stdin.buffer.read()))
+        return
     shard, shards = int(sys.argv[1]), int(sys.argv[2])
     selected = [c for i, c in enumerate(cases()) if i % shards == shard]
     if len(sys.argv) > 3:
