@@ -431,6 +431,10 @@ impl Decoder {
                         self.decode_loss_inner(&mut old, duration)?;
                     }
                     old.truncate(self.sample_rate as usize / 200 * self.channels as usize);
+                    // The reference decodes transition audio through
+                    // opus_decode_frame, which applies the decoder gain; the
+                    // faded frame then applies it again.
+                    Self::apply_gain(self.gain_q8, &mut old);
                     Some(old)
                 } else {
                     None
@@ -1607,10 +1611,13 @@ impl Decoder {
     }
 
     /// 5 ms of CELT concealment that a CELT-to-SILK/hybrid frame fades from.
+    /// Like any `opus_decode_frame` output it carries the decoder gain, which
+    /// the faded frame applies once more.
     #[cfg(all(feature = "silk", feature = "celt"))]
     fn celt_transition_pcm(&mut self) -> Result<Vec<i16>> {
         let mut old = vec![0; self.sample_rate as usize / 200 * self.channels as usize];
         self.conceal_celt(&mut old, self.sample_rate as usize / 200)?;
+        Self::apply_gain(self.gain_q8, &mut old);
         Ok(old)
     }
 

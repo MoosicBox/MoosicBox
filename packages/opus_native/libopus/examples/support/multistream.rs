@@ -206,6 +206,34 @@ impl Multistream {
                     }
                 })?;
             }
+            "multistream_configure" => {
+                let controls = v["controls"]
+                    .as_array()
+                    .filter(|a| a.len() <= 32)
+                    .ok_or("controls array required")?;
+                let state = self
+                    .encoder
+                    .as_mut()
+                    .ok_or("create multistream encoder first")?;
+                for control in controls {
+                    let pair = control
+                        .as_array()
+                        .filter(|a| a.len() == 2)
+                        .ok_or("control must be [request,value]")?;
+                    let request = i32::try_from(pair[0].as_i64().ok_or("request")?)?;
+                    let value = i32::try_from(pair[1].as_i64().ok_or("value")?)?;
+                    // The elementary oracle's integer encoder controls only.
+                    if ![
+                        4002, 4004, 4006, 4008, 4010, 4012, 4014, 4016, 4020, 4022, 11002,
+                    ]
+                    .contains(&request)
+                    {
+                        return Err("unsupported multistream encoder control".into());
+                    }
+                    // SAFETY: owned encoder; each allowed request takes one opus_int32.
+                    check(unsafe { opus_multistream_encoder_ctl(state.ptr, request, value) })?;
+                }
+            }
             "multistream_gain" => {
                 let gain = i16::try_from(v["gain_q8"].as_i64().ok_or("invalid gain_q8")?)?;
                 let state = self

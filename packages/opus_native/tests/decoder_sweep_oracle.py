@@ -9,9 +9,16 @@ constrained VBR), complexities, in-band FEC, DTX and mid-stream control
 switches, from deterministic synthetic content (tones, sweeps, noise,
 silence, clicks, speech-like and music-like segments). Pinned C decodes each
 stream, with deterministic packet loss concealed or recovered through FEC.
+Further streams decode at another rate or channel count than they were
+encoded with, apply decoder gain, are replayed through the float API, or are
+multistream streams (with remapped decoder layouts).
 
-stdout: u32 stream count, then per stream (all little endian): u32 rate,
-u32 channels, u32 name length + UTF-8 name, u32 step count, then per step:
+stdout (all little endian): u32 magic "SWP2", u32 stream count, then per
+stream: u32 decode rate, u32 decode channels, i32 decoder gain (Q7.8 dB),
+u32 flags (1: also replay through the float output API), u32 multistream
+streams and u32 coupled streams (0 and 0 for an elementary decoder), u32
+mapping length + decoder mapping, u32 name length + UTF-8 name, u32 step
+count, then per step:
 u8 kind (0 packet, 1 loss concealment, 2 FEC decode of the lost frame from
 the next packet), u32 decode frame size (samples per channel requested from
 the decoder: 5760 for packets), u32 packet length + packet, u32 decoded
@@ -55,7 +62,7 @@ def content(kind, rate, channels, count, seed):
     """Interleaved i16 input of `count` samples per channel."""
     rng = Random(seed)
     pcm = []
-    phase = [0.0, 0.0]
+    phase = [0.0] * channels
     for n in range(count):
         t = n / rate
         segment = kind if kind != "switch" else (
@@ -99,6 +106,34 @@ def content(kind, rate, channels, count, seed):
     return pcm
 
 
+# Signed Q7.8 dB decoder gains (OPUS_SET_GAIN), including both extremes.
+GAINS = (0, 0, 0, 256, -256, 1536, -1536, -3072, 4096, 32767, -32768)
+# Multistream (streams, coupled streams, mapping): mono, stereo, dual mono,
+# three channels, 5.1, 7.1, a silent mapped-out channel and two coupled pairs.
+LAYOUTS = (
+    (1, 0, (0,)), (1, 1, (0, 1)), (2, 0, (0, 1)), (2, 1, (0, 1, 2)),
+    (4, 2, (0, 4, 1, 2, 3, 5)), (5, 3, (0, 6, 1, 2, 3, 4, 5, 7)),
+    (2, 1, (2, 0, 1, 255)), (2, 2, (0, 1, 2, 3)),
+)
+
+
+def decode_suffix(case):
+    """Name suffix for decoder settings other than the encode format."""
+    out = ""
+    if case.get("layout"):
+        streams, coupled, _, dec_mapping = case["layout"]
+        out += f"-ms{streams}x{coupled}-map{'.'.join(map(str, dec_mapping))}"
+    if case.get("dec_rate", case["rate"]) != case["rate"]:
+        out += f"-dec{case['dec_rate']}"
+    if case.get("dec_channels", case["channels"]) != case["channels"] and not case.get("layout"):
+        out += f"-dec{case['dec_channels']}ch"
+    if case.get("gain"):
+        out += f"-gain{case['gain']}"
+    if case.get("float"):
+        out += "-float"
+    return out
+
+
 def cases():
     """Deterministic stream list: (name, settings) pairs."""
     rng = Random(0x5EED)
@@ -136,32 +171,96 @@ def cases():
                             tenths=200, bitrate=32000 * channels, vbr=1, complexity=10,
                             kind="switch", fec=True, loss=10, dtx=False, switch=True,
                             seed=rng.next()))
+    # Decode formats other than the encode format: every decode rate and
+    # layout for 48 and 16 kHz encodes, with decoder gain, and a share of
+    # streams also replayed through the float output API.
+    for rate in (48000, 16000):
+        for dec_rate in rates:
+            for channels in (1, 2):
+                for dec_channels in (1, 2):
+                    for mode in (None, SILK, HYBRID, CELT):
+                        for _ in range(VARIANTS):
+                            applications = (VOIP, AUDIO, LOWDELAY) if mode is None else (VOIP, AUDIO)
+                            out.append(dict(
+                                application=applications[rng.below(len(applications))],
+                                mode=mode, rate=rate, channels=channels,
+                                tenths=durations[rng.below(len(durations))],
+                                bitrate=bitrates[rng.below(len(bitrates))] * channels,
+                                vbr=rng.below(3), complexity=rng.below(11),
+                                kind=kinds[rng.below(len(kinds))],
+                                fec=rng.below(3) == 0, loss=rng.below(4) * 5,
+                                dtx=rng.below(6) == 0, switch=rng.below(3) == 0,
+                                seed=rng.next(), dec_rate=dec_rate,
+                                dec_channels=dec_channels,
+                                gain=GAINS[rng.below(len(GAINS))],
+                                float=rng.below(3) == 0))
+    # Multistream layouts, decoded with the encoder's mapping or a remapped,
+    # duplicated, reduced or silenced one, at any decode rate, with loss/FEC.
+    for streams, coupled, mapping in LAYOUTS:
+        for rate in rates:
+            for _ in range(VARIANTS):
+                total = streams + coupled
+                remaps = (list(mapping), list(reversed(mapping)),
+                          [mapping[0]] + list(mapping), list(mapping[:-1]) or [0],
+                          list(mapping) + [255],
+                          [x if x == 255 else total - 1 - x for x in mapping])
+                out.append(dict(
+                    application=(VOIP, AUDIO, LOWDELAY)[rng.below(3)],
+                    mode=(None, None, SILK, HYBRID, CELT)[rng.below(5)], rate=rate,
+                    channels=len(mapping), tenths=durations[rng.below(len(durations))],
+                    bitrate=bitrates[rng.below(len(bitrates))] * streams,
+                    vbr=rng.below(3), complexity=rng.below(11),
+                    kind=kinds[rng.below(len(kinds))],
+                    fec=rng.below(3) == 0, loss=rng.below(4) * 5,
+                    dtx=rng.below(6) == 0, switch=rng.below(3) == 0, seed=rng.next(),
+                    dec_rate=rates[rng.below(len(rates))],
+                    gain=GAINS[rng.below(len(GAINS))],
+                    layout=(streams, coupled, list(mapping),
+                            remaps[rng.below(len(remaps))])))
     names = []
     for index, case in enumerate(out):
         names.append((f"{index:04}-app{case['application']}-m{case['mode']}-{case['rate']}-"
                       f"{case['channels']}ch-{case['tenths'] / 10:g}ms-{case['bitrate']}-"
                       f"vbr{case['vbr']}-c{case['complexity']}-{case['kind']}"
                       f"{'-fec' if case['fec'] else ''}{'-dtx' if case['dtx'] else ''}"
-                      f"{'-switch' if case['switch'] else ''}-loss{case['loss']}", case))
+                      f"{'-switch' if case['switch'] else ''}-loss{case['loss']}"
+                      f"{decode_suffix(case)}", case))
     return names
 
 
 def stream(executable, case):
     rate, channels = case["rate"], case["channels"]
+    dec_rate = case.get("dec_rate", rate)
+    layout = case.get("layout")
+    ms = "multistream_" if layout else ""
     frame = rate * case["tenths"] // 10000
     frames = max(6, min(40, 800 // max(1, case["tenths"] // 10)))
     pcm = content(case["kind"], rate, channels, frames * frame, case["seed"])
     rng = Random(case["seed"] ^ 0xA5A5)
     steps = []
     with Oracle(executable) as o:
-        o.request("encoder", rate=rate, channels=channels, application=case["application"])
+        if layout:
+            streams, coupled, mapping, dec_mapping = layout
+            o.request("multistream_encoder", rate=rate, channels=channels, streams=streams,
+                      coupled_streams=coupled, mapping=mapping,
+                      application=case["application"])
+        else:
+            o.request("encoder", rate=rate, channels=channels, application=case["application"])
         controls = [[4002, case["bitrate"]], [4006, int(case["vbr"] > 0)],
                     [4020, int(case["vbr"] == 2)], [4010, case["complexity"]],
                     [4012, int(case["fec"])], [4014, case["loss"]], [4016, int(case["dtx"])]]
         if case["mode"] in (SILK, HYBRID, CELT):
             controls.append([11002, case["mode"]])
-        o.request("configure", controls=controls)
-        o.request("decoder", rate=rate, channels=channels)
+        o.request(ms + "configure", controls=controls)
+        if layout:
+            o.request("multistream_decoder", rate=dec_rate, channels=len(dec_mapping),
+                      streams=streams, coupled_streams=coupled, mapping=dec_mapping)
+            if case.get("gain"):
+                o.request("multistream_gain", gain_q8=case["gain"])
+        else:
+            o.request("decoder", rate=dec_rate, channels=case.get("dec_channels", channels))
+            if case.get("gain"):
+                o.request("decoder_configure", controls=[[4034, case["gain"]]])
         packets = []
         for index in range(frames):
             if case["switch"] and index % 5 == 4:
@@ -170,11 +269,11 @@ def stream(executable, case):
                            [4008, (-1000, 1101, 1103, 1104, 1105)[rng.below(5)]]]
                 if case["application"] != LOWDELAY:
                     changes.append([11002, (-1000, SILK, HYBRID, CELT)[rng.below(4)]])
-                o.request("configure", controls=changes)
+                o.request(ms + "configure", controls=changes)
             elif case["mode"] == "cycle":
                 o.request("configure", controls=[[11002, (SILK, CELT, HYBRID, CELT, SILK)[index % 5]]])
             block = pcm[index * frame * channels:(index + 1) * frame * channels]
-            packets.append(o.request("encode", frame_size=frame, pcm=block)["packet"])
+            packets.append(o.request(ms + "encode", frame_size=frame, pcm=block)["packet"])
         lost = set()
         if case["loss"]:
             for index in range(1, frames - 1):
@@ -182,16 +281,35 @@ def stream(executable, case):
                     lost.add(index)
         for index, packet in enumerate(packets):
             if index in lost:
+                request = frame * dec_rate // rate
                 if case["fec"] and index + 1 < frames and rng.below(2) == 0:
-                    kind, request, data = 2, frame, packets[index + 1]
+                    kind, data = 2, packets[index + 1]
                 else:
-                    kind, request, data = 1, frame, None
-                out = o.request("decode", frame_size=request, packet=data, fec=kind == 2)
+                    kind, data = 1, None
+                out = o.request(ms + "decode", frame_size=request, packet=data, fec=kind == 2)
             else:
                 kind, request, data = 0, 5760, packet
-                out = o.request("decode", frame_size=request, packet=data)
+                out = o.request(ms + "decode", frame_size=request, packet=data)
             steps.append((kind, request, bytes(data or []), out["samples"], out["pcm"]))
     return steps
+
+
+MAGIC = 0x32505753  # b"SWP2": streams carry decoder settings.
+
+
+def header(name, case):
+    """Stream header: decode rate, channels, gain, flags (1: also replay
+    through the float API), multistream streams/coupled/mapping (empty for
+    an elementary decoder) and name."""
+    layout = case.get("layout")
+    mapping = bytes(layout[3]) if layout else b""
+    channels = len(mapping) if layout else case.get("dec_channels", case["channels"])
+    encoded = name.encode()
+    return (struct.pack("<IIiIII", case.get("dec_rate", case["rate"]), channels,
+                        case.get("gain", 0), int(bool(case.get("float"))),
+                        layout[0] if layout else 0, layout[1] if layout else 0)
+            + struct.pack("<I", len(mapping)) + mapping
+            + struct.pack("<I", len(encoded)) + encoded)
 
 
 def main():
@@ -202,11 +320,10 @@ def main():
     selected = [c for i, c in enumerate(cases()) if i % shards == shard]
     if len(sys.argv) > 3:
         selected = [c for c in selected if sys.argv[3] in c[0]]
-    output = [struct.pack("<I", len(selected))]
+    output = [struct.pack("<II", MAGIC, len(selected))]
     for name, case in selected:
         steps = stream(executable, case)
-        encoded = name.encode()
-        output.append(struct.pack("<III", case["rate"], case["channels"], len(encoded)) + encoded)
+        output.append(header(name, case))
         output.append(struct.pack("<I", len(steps)))
         for kind, request, data, samples, pcm in steps:
             output.append(struct.pack("<BII", kind, request, len(data)) + data)

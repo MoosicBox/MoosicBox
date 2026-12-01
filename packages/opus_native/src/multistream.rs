@@ -302,7 +302,8 @@ impl MultistreamDecoder {
     }
 
     /// Decode interleaved PCM. `samples` is capacity per channel, and the exact
-    /// requested duration for PLC/FEC. Empty packets are errors; use `None` for loss.
+    /// requested duration for PLC/FEC. Like the reference, a request above
+    /// 120 ms is limited to 120 ms. Empty packets are errors; use `None` for loss.
     ///
     /// # Errors
     /// * Rejects malformed/mismatched streams, invalid capacity or loss duration.
@@ -314,12 +315,10 @@ impl MultistreamDecoder {
         samples: usize,
         fec: bool,
     ) -> Result<usize> {
-        if samples == 0
-            || samples > self.rate as usize * 120 / 1000
-            || samples > output.len() / self.layout.channels()
-        {
+        if samples == 0 || samples > output.len() / self.layout.channels() {
             return Err(invalid("invalid multistream output capacity"));
         }
+        let samples = samples.min(self.rate as usize * 120 / 1000);
         let packets = packet
             .map(|p| split_packet(p, self.layout.streams))
             .transpose()?;

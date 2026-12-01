@@ -7,6 +7,9 @@
 //! switches (with their redundant frames), on synthetic tones, sweeps, noise,
 //! silence, clicks, speech- and music-like content. Pinned C decodes each
 //! stream, concealing deterministic losses or recovering them through FEC.
+//! Further streams are decoded at another rate or channel count than they
+//! were encoded with, with decoder gain, through the float output API, or as
+//! multistream streams with remapped decoder layouts.
 //! The native decoder must reproduce every decoded sample exactly (0 LSB).
 //!
 //! Streams that once diverged are kept as recorded fixtures (see
@@ -16,6 +19,7 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
+use moosicbox_opus_native::multistream::{MultistreamDecoder, MultistreamLayout};
 use moosicbox_opus_native::{Channels, Decoder, SampleRate};
 use std::process::Command;
 
@@ -34,6 +38,81 @@ impl Reader<'_> {
 
     const fn u8(&mut self) -> u8 {
         self.bytes(1)[0]
+    }
+}
+
+/// Stream-format magic of streams that carry decoder settings; older
+/// recordings start with the stream count and use the encode format.
+const MAGIC: usize = 0x3250_5753;
+
+/// The native decoder(s) a stream is replayed through.
+enum Native {
+    /// An elementary decoder, and optionally a second one replaying the
+    /// stream through the float API.
+    Elementary(Box<Decoder>, Option<Box<Decoder>>),
+    Multistream(Box<MultistreamDecoder>),
+}
+
+impl Native {
+    fn new(
+        rate: u32,
+        channels: usize,
+        gain: i16,
+        flags: usize,
+        layout: Option<MultistreamLayout>,
+    ) -> Self {
+        let rate = SampleRate::from_hz(rate).unwrap();
+        if let Some(layout) = layout {
+            let mut decoder = MultistreamDecoder::new(rate, layout).unwrap();
+            decoder.set_gain(gain);
+            return Self::Multistream(Box::new(decoder));
+        }
+        let make = || {
+            let mut decoder = Decoder::new(
+                rate,
+                if channels == 1 {
+                    Channels::Mono
+                } else {
+                    Channels::Stereo
+                },
+            )
+            .unwrap();
+            decoder.set_gain(gain);
+            Box::new(decoder)
+        };
+        Self::Elementary(make(), (flags & 1 != 0).then(make))
+    }
+
+    /// Decode one step; a float replay must equal the i16 samples / 32768.
+    fn decode(
+        &mut self,
+        data: Option<&[u8]>,
+        output: &mut [i16],
+        request: usize,
+        fec: bool,
+    ) -> moosicbox_opus_native::Result<usize> {
+        match self {
+            Self::Multistream(decoder) => decoder.decode(data, output, request, fec),
+            Self::Elementary(decoder, float) => {
+                let count = decoder.decode(data, output, fec)?;
+                if let Some(float) = float {
+                    let mut pcm = vec![0.0_f32; output.len()];
+                    let floats = float.decode_float(data, &mut pcm, fec)?;
+                    let channels = output.len() / request;
+                    if floats != count
+                        || pcm[..count * channels]
+                            .iter()
+                            .zip(&*output)
+                            .any(|(&f, &i)| f.to_bits() != (f32::from(i) / 32768.0).to_bits())
+                    {
+                        return Err(moosicbox_opus_native::Error::DecodeFailed(
+                            "float output differs from i16 output / 32768".into(),
+                        ));
+                    }
+                }
+                Ok(count)
+            }
+        }
     }
 }
 
@@ -84,23 +163,33 @@ fn compare(
 /// stream count.
 fn replay(bytes: &[u8]) -> (Vec<String>, usize) {
     let mut reader = Reader(bytes);
-    let streams = reader.u32();
+    let mut streams = reader.u32();
+    let settings = streams == MAGIC;
+    if settings {
+        streams = reader.u32();
+    }
     let mut failures = Vec::new();
     for _ in 0..streams {
         let rate = u32::try_from(reader.u32()).unwrap();
         let channels = reader.u32();
+        let (gain, flags, layout) = if settings {
+            let gain =
+                i16::try_from(i32::from_le_bytes(reader.bytes(4).try_into().unwrap())).unwrap();
+            let flags = reader.u32();
+            let streams = u8::try_from(reader.u32()).unwrap();
+            let coupled = u8::try_from(reader.u32()).unwrap();
+            let length = reader.u32();
+            let mapping = reader.bytes(length).to_vec();
+            let layout =
+                (streams > 0).then(|| MultistreamLayout::new(streams, coupled, mapping).unwrap());
+            (gain, flags, layout)
+        } else {
+            (0, 0, None)
+        };
         let length = reader.u32();
         let name = String::from_utf8(reader.bytes(length).to_vec()).unwrap();
         let step_count = reader.u32();
-        let mut decoder = Decoder::new(
-            SampleRate::from_hz(rate).unwrap(),
-            if channels == 1 {
-                Channels::Mono
-            } else {
-                Channels::Stereo
-            },
-        )
-        .unwrap();
+        let mut decoder = Native::new(rate, channels, gain, flags, layout);
         let mut failure = None;
         for step in 0..step_count {
             let kind = reader.u8();
@@ -121,7 +210,7 @@ fn replay(bytes: &[u8]) -> (Vec<String>, usize) {
             let mut output = vec![0_i16; request * channels];
             let data = (kind != 1).then_some(packet.as_slice());
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                decoder.decode(data, &mut output, kind == 2)
+                decoder.decode(data, &mut output, request, kind == 2)
             }));
             let Ok(result) = outcome else {
                 failure = Some(format!(
@@ -219,6 +308,16 @@ fn shard(executable: &std::ffi::OsStr, index: usize, shards: usize) -> (Vec<Stri
 ///   CELT are concealed by CELT, then an FEC request for a SILK packet.
 ///   FEC gates on the last packet's mode (`st->mode`), not the concealment
 ///   mode; it then resets SILK and fades in from CELT concealment.
+/// * `gain_transition_applied_twice_float_16k_to_8k`: a 16 kHz SILK stream
+///   decoded at 8 kHz with -6 dB gain, also through the float API. The
+///   transition audio of a SILK-to-CELT frame comes from `opus_decode_frame`
+///   with the gain applied, and the faded frame applies it again.
+/// * `gain_celt_to_silk_transition_applied_twice_48k_to_12k`: likewise for
+///   the CELT concealment a CELT-to-SILK frame fades from (48 kHz stereo
+///   decoded at 12 kHz, -1 dB).
+/// * `multistream_request_limited_to_120ms_5_1_24k_to_12k`: 5.1 multistream
+///   decoded at 12 kHz with gain; a request above 120 ms is limited to
+///   120 ms, as `opus_multistream_decode` does, rather than rejected.
 const FIXTURES: &[(&str, &[u8])] = &[
     (
         "silk_side_lbrr_ltp_scaling_8k",
@@ -279,6 +378,22 @@ const FIXTURES: &[(&str, &[u8])] = &[
     (
         "silk_fec_after_celt_concealment_12k",
         include_bytes!("fixtures/decoder_sweep/silk_fec_after_celt_concealment_12k.bin"),
+    ),
+    (
+        "gain_transition_applied_twice_float_16k_to_8k",
+        include_bytes!("fixtures/decoder_sweep/gain_transition_applied_twice_float_16k_to_8k.bin"),
+    ),
+    (
+        "multistream_request_limited_to_120ms_5_1_24k_to_12k",
+        include_bytes!(
+            "fixtures/decoder_sweep/multistream_request_limited_to_120ms_5_1_24k_to_12k.bin"
+        ),
+    ),
+    (
+        "gain_celt_to_silk_transition_applied_twice_48k_to_12k",
+        include_bytes!(
+            "fixtures/decoder_sweep/gain_celt_to_silk_transition_applied_twice_48k_to_12k.bin"
+        ),
     ),
 ];
 
