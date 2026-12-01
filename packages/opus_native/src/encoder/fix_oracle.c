@@ -1,7 +1,9 @@
 /* Pinned C opus_encode oracle for the Opus layer port (encoder/fix.rs).
    Per case: opus_encoder_create, the case's ctls, then `frames` packets of
-   the integer test signal of celt/fix/celt_oracle.c. Each packet is written
-   as a LE u16 length, its bytes, then the LE u32 final range. */
+   the integer test signal of celt/fix/celt_oracle.c. Where alt_every is set,
+   every other block of alt_every packets uses the case's nonzero alt_*
+   frame size, bitrate, bandwidth and forced mode instead. Each packet is
+   written as a LE u16 length, its bytes, then the LE u32 final range. */
 #include "opus.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,6 +60,7 @@ static short sample(unsigned int n, int ch, unsigned int seg_len) {
 typedef struct {
     int application, rate, channels, frame_size, frames;
     int bitrate, vbr, cvbr, complexity, force_mode, bandwidth, max_bytes, switch_every;
+    int alt_every, alt_frame, alt_bitrate, alt_bandwidth, alt_mode;
 } Case;
 
 #define RLD OPUS_APPLICATION_RESTRICTED_LOWDELAY
@@ -68,6 +71,8 @@ typedef struct {
 #define FB OPUS_BANDWIDTH_FULLBAND
 #define SWB OPUS_BANDWIDTH_SUPERWIDEBAND
 #define WB OPUS_BANDWIDTH_WIDEBAND
+#define MB OPUS_BANDWIDTH_MEDIUMBAND
+#define NB OPUS_BANDWIDTH_NARROWBAND
 #define AUTO OPUS_AUTO
 
 static const Case cases[] = {
@@ -99,6 +104,20 @@ static const Case cases[] = {
     {AUD, 16000, 1, 320, 30, 20000, 0, 0, 9, SILK, WB, 1500, 0},
     {AUD, 48000, 2, 960, 30, 24000, 0, 0, 9, SILK, WB, 1500, 0},
     {AUD, 48000, 1, 960, 32, 32000, 0, 0, 9, SILK, WB, 1500, 4},
+    /* SILK internal-rate switching: alt_every alt_frame alt_bitrate alt_bandwidth alt_mode */
+    {AUD, 16000, 1, 160, 640, 24000, 0, 0, 9, SILK, AUTO, 1500, 0, 160, 0, 6000, 0, 0},
+    {AUD, 48000, 2, 960, 450, 32000, 1, 0, 9, SILK, WB, 1500, 0, 150, 0, 0, NB, 0},
+    {AUD, 12000, 1, 240, 540, 20000, 1, 1, 5, SILK, MB, 1500, 0, 180, 0, 0, NB, 0},
+    {AUD, 24000, 1, 480, 300, 40000, 0, 0, 9, HYB, SWB, 1500, 0, 50, 0, 0, WB, 0},
+    /* Packet-size changes */
+    {AUD, 16000, 1, 320, 120, 20000, 0, 0, 9, SILK, WB, 1500, 0, 7, 160, 0, 0, 0},
+    {AUD, 48000, 2, 960, 60, 32000, 0, 0, 9, SILK, WB, 4000, 0, 5, 2880, 0, 0, 0},
+    {AUD, 48000, 1, 1920, 60, 24000, 1, 0, 9, SILK, WB, 4000, 0, 4, 480, 0, 0, 0},
+    {AUD, 48000, 2, 960, 80, 64000, 0, 0, 9, HYB, FB, 1500, 0, 6, 480, 0, 0, 0},
+    /* Auto mode with a changing bitrate */
+    {AUD, 48000, 1, 960, 300, 48000, 0, 0, 9, AUTO, AUTO, 1500, 0, 50, 0, 9000, 0, 0},
+    {AUD, 48000, 2, 960, 300, 80000, 1, 1, 9, AUTO, AUTO, 1500, 0, 40, 0, 14000, 0, 0},
+    {AUD, 16000, 2, 320, 300, 40000, 0, 0, 9, AUTO, AUTO, 1500, 0, 60, 160, 10000, 0, 0},
 };
 
 int main(void) {
@@ -114,15 +133,29 @@ int main(void) {
         opus_encoder_ctl(st, OPUS_SET_FORCE_MODE(c->force_mode));
         opus_encoder_ctl(st, OPUS_SET_BANDWIDTH(c->bandwidth));
         unsigned int seg_len = 2400 * (unsigned int)c->rate / 48000;
-        short *pcm = malloc(sizeof(short) * c->frame_size * c->channels);
+        int max_frame = c->alt_frame > c->frame_size ? c->alt_frame : c->frame_size;
+        short *pcm = malloc(sizeof(short) * max_frame * c->channels);
         unsigned char *buf = malloc(c->max_bytes);
+        unsigned int pos = 0;
         for (int f = 0; f < c->frames; f++) {
+            int frame_size = c->frame_size;
             if (c->switch_every)
                 opus_encoder_ctl(st, OPUS_SET_FORCE_MODE((f / c->switch_every) & 1 ? CELT : c->force_mode));
-            for (int i = 0; i < c->frame_size; i++)
+            if (c->alt_every) {
+                int alt = (f / c->alt_every) & 1;
+                if (alt && c->alt_frame) frame_size = c->alt_frame;
+                if (c->alt_bitrate)
+                    opus_encoder_ctl(st, OPUS_SET_BITRATE(alt ? c->alt_bitrate : c->bitrate));
+                if (c->alt_bandwidth)
+                    opus_encoder_ctl(st, OPUS_SET_BANDWIDTH(alt ? c->alt_bandwidth : c->bandwidth));
+                if (c->alt_mode)
+                    opus_encoder_ctl(st, OPUS_SET_FORCE_MODE(alt ? c->alt_mode : c->force_mode));
+            }
+            for (int i = 0; i < frame_size; i++)
                 for (int ch = 0; ch < c->channels; ch++)
-                    pcm[i * c->channels + ch] = sample((unsigned int)(f * c->frame_size + i), ch, seg_len);
-            int ret = opus_encode(st, pcm, c->frame_size, buf, c->max_bytes);
+                    pcm[i * c->channels + ch] = sample(pos + (unsigned int)i, ch, seg_len);
+            pos += (unsigned int)frame_size;
+            int ret = opus_encode(st, pcm, frame_size, buf, c->max_bytes);
             if (ret < 0) return 2;
             opus_uint32 rng;
             opus_encoder_ctl(st, OPUS_GET_FINAL_RANGE(&rng));

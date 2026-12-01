@@ -1,7 +1,7 @@
 {
   "revision": "34bba701ae97c913de719b1f7c10686f62cddb15",
   "archive_sha256": "61194d725c3c446f94c7ded82e725ed966a58c414bae15fd8b54f7e0ce7bec2d",
-  "oracle_sha256": "e65fe9a38deabab49090e0afbf49ad4d67a89dc4f6dc406505774a1eacd9469f",
-  "packets_sha256": "f3e6f2d247eccc59bb042fea5ed27725a0bf384b0c8d70d6aa8c8898bcd13ee0",
-  "layout": "opus_encoder_create + BITRATE/VBR/VBR_CONSTRAINT/COMPLEXITY/FORCE_MODE/BANDWIDTH (FORCE_MODE alternating with CELT every N frames where switch_every is set), then 6..120 opus_encode packets per case of celt_oracle.c's integer test signal: 27 cases, CELT-only (RESTRICTED_LOWDELAY, AUDIO forced CELT or Auto choosing CELT, 8..48 kHz, 2.5..120 ms, PLC budgets), Hybrid (24/48 kHz SWB/FB, 10/20/40 ms, CBR/VBR/CVBR, CELT<->Hybrid switching with redundancy) and SILK-only WB (16/48 kHz, CELT<->SILK switching); each packet a LE u16 length, its bytes, then the LE u32 final range"
+  "oracle_sha256": "e3b53892deec4df0e1b93812912ec2013a78327535e753c1f95fba2af845b3d1",
+  "packets_sha256": "e765456f4e64a6888a90cf585b34565fc23fbd22cba0b5bc131a19efe255405e",
+  "layout": "opus_encoder_create + BITRATE/VBR/VBR_CONSTRAINT/COMPLEXITY/FORCE_MODE/BANDWIDTH (FORCE_MODE alternating with CELT every N frames where switch_every is set; frame size, bitrate, bandwidth or forced mode alternating every alt_every frames where set), then 6..640 opus_encode packets per case of celt_oracle.c's integer test signal: 38 cases, CELT-only (RESTRICTED_LOWDELAY, AUDIO forced CELT or Auto choosing CELT, 8..48 kHz, 2.5..120 ms, PLC budgets), Hybrid (24/48 kHz SWB/FB, 10/20/40 ms, CBR/VBR/CVBR, CELT<->Hybrid switching with redundancy, Hybrid<->SILK), SILK-only (12/16/48 kHz, CELT<->SILK switching, internal-rate switches with the variable low-pass and redundant frames, busted frames, 10/20/40/60 ms packet-size changes) and Auto with alternating bitrates (mode, bandwidth and channel switching); each packet a LE u16 length, its bytes, then the LE u32 final range"
 }

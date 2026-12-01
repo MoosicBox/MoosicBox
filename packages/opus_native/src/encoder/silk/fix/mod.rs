@@ -940,11 +940,6 @@ impl CoreEncoder {
         encoder
     }
 
-    /// The packet duration in ms of [`Self::encode`].
-    pub(in crate::encoder) const fn payload_ms(&self) -> usize {
-        self.fixed.payload_ms
-    }
-
     /// Code digitally silent frames as `coding` says.
     pub(in crate::encoder) const fn set_silence_coding(&mut self, coding: SilenceCoding) {
         self.silence_coding = coding;
@@ -1014,6 +1009,7 @@ impl CoreEncoder {
     /// `silk_Encode` with `prefillFlag` 1, as `opus_encode_native` calls it
     /// on entering SILK or hybrid coding from CELT (after
     /// `silk_InitEncoder`), at the fixed controls of [`Self::new`].
+    #[cfg(test)]
     pub(in crate::encoder) fn prefill(&mut self, pcm: &[i16], mut control: PacketControl) {
         let mut rate = self.fixed;
         self.prefill_controlled(pcm, &mut control, &mut rate, false);
