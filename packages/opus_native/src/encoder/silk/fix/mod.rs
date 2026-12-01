@@ -776,6 +776,7 @@ impl CoreEncoder {
     /// output history); every channel resets the same way here, and the
     /// stereo and mid-only state follow `active`, the encoder whose packets
     /// the decoder last decoded.
+    #[cfg_attr(not(feature = "silk"), allow(dead_code))]
     pub(super) fn reset_for_rate_switch(&mut self, active: &Self) {
         for channel in &mut self.channels {
             channel.reset_side();
@@ -802,6 +803,7 @@ pub(in crate::encoder) struct CoreEncoder {
     n_bits_exceeded: i32,
     /// The controls of [`Self::encode`] and [`Self::prefill`]: a fixed
     /// internal rate, packet duration and complexity.
+    #[cfg_attr(not(feature = "silk"), allow(dead_code))]
     fixed: RateControl,
     /// `nChannelsInternal` and `nPrevChannelsInternal`.
     n_channels_internal: usize,
@@ -920,6 +922,7 @@ impl CoreEncoder {
     /// [`Self::encode`] at the fixed internal rate `fs_khz` (8, 12 or 16,
     /// at most the API rate), packet duration and complexity.
     #[must_use]
+    #[cfg_attr(not(feature = "silk"), allow(dead_code))]
     pub(in crate::encoder) fn new(
         api_khz: usize,
         fs_khz: usize,
@@ -1039,6 +1042,7 @@ impl CoreEncoder {
     /// Encode one packet (`payload_ms` of input per API channel,
     /// interleaved) into `enc`, which must be empty on entry, at the fixed
     /// controls of [`Self::new`].
+    #[cfg_attr(not(feature = "silk"), allow(dead_code))]
     pub(in crate::encoder) fn encode(
         &mut self,
         pcm: &[i16],

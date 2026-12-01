@@ -2,8 +2,6 @@
 //! The SILK interpolation filter is dispersive near the band edge. A finite
 //! inverse-response analysis filter aligns its output with CELT, rather than
 //! treating frequency-dependent phase as a constant sample delay.
-// The old Hybrid/Auto paths no longer ship; removed in the next commit.
-#![allow(dead_code)]
 use crate::{Channels, Result};
 
 /// Packet-domain layout shared by main hybrid and redundant CELT coding.
@@ -77,168 +75,6 @@ mod layout_tests {
     }
 }
 
-/// Candidate split reserving CELT header/shape space before SILK searches its
-/// excitation budget. This is not a public supported-bitrate declaration.
-#[cfg(test)]
-pub(super) fn candidate_lowband_bitrate(
-    bitrate: u32,
-    channels: Channels,
-    frame_size: usize,
-) -> u32 {
-    let packet_bytes = bitrate as usize * frame_size / 384_000;
-    let reserve = if channels == Channels::Stereo { 12 } else { 8 };
-    let silk_bytes =
-        (packet_bytes.saturating_sub(1) * 2 / 3).min(packet_bytes.saturating_sub(1 + reserve));
-    // SILK's budget includes its own nominal TOC byte, although its shared
-    // prefix has no TOC. Account for that subtraction exactly once.
-    (((silk_bytes + 1) * 384_000 / frame_size) as u32).clamp(8_000, 128_000)
-}
-
-/// Candidate low-band-first allocation for the four-band hybrid CELT suffix.
-/// Reserve CELT's minimum entropy/shape space, then give SILK the remaining
-/// budget: the measured 2/3 split starves low-band reconstruction at 32/64k.
-/// Test-only until independent content qualification establishes a floor.
-#[cfg(test)]
-pub(super) fn candidate_lowband_first_bitrate(bitrate: u32, frame_size: usize) -> u32 {
-    let payload = (bitrate as usize * frame_size / 384_000).saturating_sub(1);
-    let silk_bytes = (payload * 7 / 8).min(payload.saturating_sub(8));
-    (((silk_bytes + 1) * 384_000 / frame_size) as u32).clamp(8_000, 128_000)
-}
-
-/// Experimental short-packet split reclaiming two bytes from the previous
-/// eight-byte suffix reserve. The existing suffix encoder remains responsible
-/// for entropy fit; this is not a minimum legal CELT budget or supported policy.
-#[cfg(test)]
-pub(super) fn candidate_short_prefix_bitrate(bitrate: u32, frame_size: usize) -> u32 {
-    let payload = (bitrate as usize * frame_size / 384_000).saturating_sub(1);
-    let silk_bytes = payload.saturating_sub(6);
-    (((silk_bytes + 1) * 384_000 / frame_size) as u32).clamp(8_000, 128_000)
-}
-
-/// Frame-budget allocation for practical stereo hybrid packets. The low-rate
-/// endpoint preserves the qualified seven-eighths prefix with eight-byte suffix
-/// reserve; the extra prefix share tapers to the established split at 64 kbit/s.
-/// Mono and 128 kbit/s or higher retain their established allocation. This helper
-/// allocates bits only: constructor guards remain responsible for supported rates.
-pub(super) fn packet_lowband_bitrate(
-    bitrate: u32,
-    channels: Channels,
-    frame_size_48k: usize,
-) -> u32 {
-    if bitrate < 32_000 {
-        return low_rate_lowband_bitrate(bitrate, channels);
-    }
-    let established = lowband_bitrate(bitrate, channels);
-    if channels == Channels::Mono || bitrate >= 64_000 {
-        return established;
-    }
-    let payload = (bitrate as usize * frame_size_48k / 384_000).saturating_sub(1);
-    let prefix = (payload * 7 / 8).min(payload.saturating_sub(8));
-    let low_first = (((prefix + 1) * 384_000 / frame_size_48k) as u32).clamp(8_000, 128_000);
-    established + low_first.saturating_sub(established) * (64_000 - bitrate).min(32_000) / 32_000
-}
-
-/// Append the low-band prefix without changing the established high-rate path.
-/// Practical-rate candidates rank fitting reconstructions before committing
-/// either predictive history or entropy operations to the shared packet.
-pub(super) fn encode_lowband_prefix(
-    silk: &mut super::silk::SilkEncoder,
-    pcm: &[f32],
-    encoder: &mut crate::range::RangeEncoder,
-    packet_bitrate: u32,
-) -> Result<()> {
-    if packet_bitrate < 128_000 {
-        silk.encode_prefix_ranked(pcm, encoder)
-    } else {
-        silk.encode_prefix(pcm, encoder)
-    }
-}
-
-/// SILK share of a fullband CBR hybrid packet below 32 kbit/s, following
-/// libopus `compute_silk_rate_for_hybrid` (no FEC; its 10 and 20 ms columns
-/// are identical). At these rates SILK carries most of the signal energy, so
-/// it receives most of the packet; CELT codes only the bands above 8 kHz.
-/// Never below the native SILK encoder's 8 kbit/s minimum.
-const fn low_rate_lowband_bitrate(bitrate: u32, channels: Channels) -> u32 {
-    const TABLE: [(u32, u32); 6] = [
-        (0, 0),
-        (12_000, 10_000),
-        (16_000, 13_500),
-        (20_000, 16_000),
-        (24_000, 18_000),
-        (32_000, 22_000),
-    ];
-    let count = match channels {
-        Channels::Mono => 1,
-        Channels::Stereo => 2,
-    };
-    let rate = bitrate / count;
-    let mut index = 1;
-    while index < TABLE.len() - 1 && TABLE[index].0 <= rate {
-        index += 1;
-    }
-    let (x0, lo) = TABLE[index - 1];
-    let (x1, hi) = TABLE[index];
-    // CBR receives libopus's small SILK boost.
-    let silk = (lo * (x1 - rate) + hi * (rate - x0)) / (x1 - x0) + 100;
-    let total = silk * count;
-    if total < 8_000 { 8_000 } else { total }
-}
-
-pub(super) const fn lowband_bitrate(bitrate: u32, channels: Channels) -> u32 {
-    // The SILK low band is capped at the native SILK maximum; above 256
-    // kbit/s mono (reachable since the libopus 300 kbit/s per-channel cap)
-    // CELT receives the rest.
-    let value = match channels {
-        Channels::Mono => bitrate / 2,
-        Channels::Stereo => bitrate * 3 / 4,
-    };
-    if value > 128_000 { 128_000 } else { value }
-}
-use crate::celt::fixed_point::celt_cos_norm;
-use crate::silk::resampler::SilkResampler;
-
-pub(super) const DELAY: usize = 384;
-const FFT: usize = 1024;
-const TAPS: usize = 769;
-
-#[derive(Clone)]
-pub(super) struct PracticalSynthesis {
-    pub decoder: crate::Decoder,
-    delay: Vec<i16>,
-    #[cfg(test)]
-    pub pending_prefix: Option<Box<(NativePrefixScore, crate::Decoder, crate::Decoder)>>,
-}
-
-impl PracticalSynthesis {
-    #[cfg(test)]
-    pub(super) fn new() -> Result<Self> {
-        Self::with_layout(crate::SampleRate::Hz48000, Channels::Stereo, DELAY)
-    }
-
-    pub(super) fn with_layout(
-        rate: crate::SampleRate,
-        channels: Channels,
-        lookahead: usize,
-    ) -> Result<Self> {
-        Ok(Self {
-            decoder: crate::Decoder::new(rate, channels)?,
-            delay: vec![0; lookahead * super::channel_count(channels)],
-            #[cfg(test)]
-            pending_prefix: None,
-        })
-    }
-
-    /// Advance the fixed 384-sample target delay exactly once per input frame.
-    pub(super) fn target(&mut self, pcm: &[f32]) -> Vec<i16> {
-        self.delay.extend(
-            pcm.iter()
-                .map(|x| (x * 32768.0).round().clamp(-32768.0, 32767.0) as i16),
-        );
-        self.delay.drain(..pcm.len()).collect()
-    }
-}
-
 // One holder represents one immutable incoming synthesis state and target.
 // Configuration is explicit; replay bytes are compared exactly, never hashed.
 // Keys losslessly encode a zero suffix as the ORIGINAL payload length plus
@@ -288,8 +124,6 @@ struct NativeScoreCosts {
 
 #[cfg_attr(not(test), derive(Default))]
 pub(super) struct NativeScoreCache {
-    // Frame-local: allocation trials share immutable input and incoming prediction.
-    pub quantizers: std::collections::BTreeMap<u32, super::silk::QuantizerCache>,
     scores: ReplayScores,
     // Workspace is never semantic cache state. Clone deliberately drops it:
     // encoder speculation must not copy the inactive CELT decoder or PCM buffer.
@@ -308,7 +142,6 @@ pub(super) struct NativeScoreCache {
 impl Clone for NativeScoreCache {
     fn clone(&self) -> Self {
         Self {
-            quantizers: std::collections::BTreeMap::new(),
             scores: self.scores.clone(),
             scratch: None,
             pcm: Vec::new(),
@@ -328,7 +161,6 @@ impl Clone for NativeScoreCache {
 impl Default for NativeScoreCache {
     fn default() -> Self {
         Self {
-            quantizers: std::collections::BTreeMap::new(),
             scores: ReplayScores::new(),
             scratch: None,
             pcm: Vec::new(),
@@ -345,24 +177,6 @@ impl Default for NativeScoreCache {
 
 #[cfg(test)]
 impl NativeScoreCache {
-    #[cfg(test)]
-    pub(super) fn report_costs(&self) {
-        if let Some(decoder) = &self.scratch {
-            eprintln!(
-                "RD_CHANNEL_REUSE calls_hits_syntheses_retained={:?}",
-                decoder.silk.channel_reuse_counts()
-            );
-            eprintln!(
-                "RD_COEFFICIENT hits_misses_retained={:?}",
-                decoder.silk.coefficient_memo_counts()
-            );
-        }
-        eprintln!(
-            "RD_CALLBACK calls={} hits={} costs={:?}",
-            self.calls, self.hits, self.costs
-        );
-    }
-
     pub(super) fn sizes(&self) -> (usize, usize) {
         (
             self.scores
@@ -395,95 +209,7 @@ pub(super) struct NativePrefixScore {
     pub best: Option<(i128, Vec<u8>, super::EncoderConfig)>,
 }
 
-// In a mixed attack/release frame plain SSE is dominated by the loud attack.
-// Preserve digital rests when the analysis target has a sustained zero tail.
-pub(super) fn release_start(target: &[i16]) -> usize {
-    let end = target.iter().rposition(|&v| v != 0).map_or(0, |i| i + 1);
-    if end != 0
-        && target.len() - end >= target.len() / 4
-        && target[..end].iter().any(|v| v.unsigned_abs() > 128)
-    {
-        end
-    } else {
-        target.len()
-    }
-}
-
-pub(super) fn release_error(pcm: &[i16], target: &[i16], split: usize) -> i128 {
-    let sse = |a: &[i16], b: &[i16]| {
-        a.iter()
-            .zip(b)
-            .map(|(&x, &y)| {
-                let e = i64::from(x) - i64::from(y);
-                e * e
-            })
-            .sum::<i64>()
-    };
-    i128::from(sse(&pcm[..split], &target[..split]) + 1024 * sse(&pcm[split..], &target[split..]))
-}
-
-/// Block-energy-weighted squared error of a decoded frame.
-///
-/// Plain SSE over a frame with an attack and its decay is dominated by the
-/// loud attack, so the RD ranking ignores noise in the quiet tail that a
-/// following region then hears on its own. Weight each eighth of the frame
-/// by the frame's mean block energy over its own (floored at 1/64 of the
-/// mean), never below one and at most 64. Frames of even energy keep their
-/// plain SSE.
-pub(super) fn segmental_error(pcm: &[i16], target: &[i16]) -> i128 {
-    const BLOCKS: usize = 8;
-    const CAP: i128 = 64;
-    let size = target.len() / BLOCKS;
-    if size == 0 {
-        return release_error(pcm, target, target.len());
-    }
-    let mut sse = [0_i128; BLOCKS];
-    let mut energy = [0_i128; BLOCKS];
-    for (index, (decoded, wanted)) in pcm.chunks(size).zip(target.chunks(size)).enumerate() {
-        let block = index.min(BLOCKS - 1);
-        for (&x, &y) in decoded.iter().zip(wanted) {
-            let difference = i128::from(x) - i128::from(y);
-            sse[block] += difference * difference;
-            energy[block] += i128::from(y) * i128::from(y);
-        }
-    }
-    let mean = energy.iter().sum::<i128>() / BLOCKS as i128;
-    sse.iter()
-        .zip(&energy)
-        .map(|(&error, &energy)| {
-            let weight = (mean * 16 / (energy + mean / CAP).max(1)).clamp(16, CAP * 16);
-            error * weight / 16
-        })
-        .sum()
-}
-
-/// Whether the frame's second half carries at most a quarter of its first
-/// half's energy (a decay of 6 dB or more inside the frame).
-pub(super) fn decays_within(target: &[i16]) -> bool {
-    let half = target.len() / 2;
-    let energy = |x: &[i16]| {
-        x.iter()
-            .map(|&v| i128::from(v) * i128::from(v))
-            .sum::<i128>()
-    };
-    let first = energy(&target[..half]);
-    first > 0 && first >= 4 * energy(&target[half..])
-}
-
 impl NativePrefixScore {
-    #[cfg(test)]
-    pub(super) fn uncached(incoming: &crate::Decoder, target: &[i16]) -> Box<Self> {
-        Box::new(Self {
-            incoming: incoming.clone(),
-            target: target.to_vec(),
-            cache: NativeScoreCache {
-                disabled: true,
-                ..NativeScoreCache::default()
-            },
-            best: None,
-        })
-    }
-
     #[cfg(test)]
     pub(super) fn decode(
         &self,
@@ -533,18 +259,6 @@ impl NativePrefixScore {
         trial.silk_configured_frame_ms = incoming.silk_configured_frame_ms;
         trial.silk_resamplers.clone_from(&incoming.silk_resamplers);
         trial.silk_resampler_input_rate = incoming.silk_resampler_input_rate;
-    }
-
-    #[cfg(test)]
-    pub fn branches(&self, bytes: &[u8]) -> Result<(crate::Decoder, crate::Decoder)> {
-        let (_, replay, selected) = self.best.as_ref().expect("scored prefix selected");
-        let mut actual = self.incoming.clone();
-        let mut expected = self.incoming.clone();
-        assert_eq!(
-            self.decode(&mut actual, *selected, bytes)?,
-            self.decode(&mut expected, *selected, replay)?
-        );
-        Ok((actual, expected))
     }
 
     #[cfg(test)]
@@ -767,103 +481,6 @@ impl super::silk::PrefixCandidateScorer for NativePrefixScore {
             self.cache.costs.callback_ns += callback_started.elapsed().as_nanos();
         }
         Ok(error)
-    }
-}
-
-#[derive(Clone)]
-pub(super) struct LowBand {
-    history: Vec<Vec<i32>>,
-    coefficients: Vec<i32>,
-    celt_delay: Vec<Vec<f32>>,
-}
-
-fn cosine(phase: i32) -> i64 {
-    i64::from(celt_cos_norm(phase))
-}
-
-impl LowBand {
-    pub(super) fn new(channels: usize) -> Result<Self> {
-        // Characterize the existing integer reference output filter, not a
-        // platform codec. The leading input zero includes SILK's mono/MS delay.
-        let mut resampler = SilkResampler::new(16000, 48000)?;
-        let mut impulse = vec![0_i16; 352];
-        impulse[1] = 16384;
-        let response = resampler.process(&impulse)?;
-        let mut frequencies = Vec::new();
-        for frequency in 0..=FFT / 6 {
-            let (mut real, mut imaginary) = (0_i64, 0_i64);
-            for (i, &sample) in response.iter().take(FFT).enumerate() {
-                let phase = ((frequency * i) % FFT) as i32 * 128;
-                real += i64::from(sample) * cosine(phase);
-                imaginary -= i64::from(sample) * cosine(32768 - phase);
-            }
-            real >>= 15;
-            imaginary >>= 15;
-            let norm =
-                i128::from(real) * i128::from(real) + i128::from(imaginary) * i128::from(imaginary);
-            let taper = if frequency < 164 {
-                32768
-            } else {
-                (FFT / 6 - frequency) as i64 * 32768 / 7
-            };
-            let numerator = 3_i128 * 16384 * i128::from(taper);
-            let inverse_real = (numerator * i128::from(real) / norm.max(1)) as i64;
-            let inverse_imaginary = (-numerator * i128::from(imaginary) / norm.max(1)) as i64;
-            frequencies.push((inverse_real, inverse_imaginary));
-        }
-        let mut coefficients = Vec::with_capacity(TAPS);
-        for tap in 0..TAPS {
-            let mut value = frequencies[0].0;
-            for (frequency, &(real, imaginary)) in frequencies.iter().enumerate().skip(1) {
-                let phase =
-                    ((frequency as i64 * (tap as i64 - DELAY as i64) * 128) % 131_072) as i32;
-                value += 2 * ((real * cosine(phase) - imaginary * cosine(32768 - phase)) >> 15);
-            }
-            coefficients.push((value / FFT as i64) as i32);
-        }
-        let correction = 32768 - coefficients.iter().sum::<i32>();
-        coefficients[DELAY] += correction;
-        Ok(Self {
-            history: vec![vec![0; TAPS]; channels],
-            coefficients,
-            celt_delay: vec![vec![0.0; DELAY - 120]; channels],
-        })
-    }
-
-    pub(super) fn delay_celt(&mut self, pcm: &[f32]) -> Vec<f32> {
-        let channels = self.history.len();
-        let mut output = Vec::with_capacity(pcm.len());
-        for frame in pcm.chunks_exact(channels) {
-            for (channel, &sample) in frame.iter().enumerate() {
-                output.push(self.celt_delay[channel][0]);
-                self.celt_delay[channel].rotate_left(1);
-                self.celt_delay[channel][DELAY - 121] = sample;
-            }
-        }
-        output
-    }
-
-    pub(super) fn process(&mut self, pcm: &[f32]) -> Vec<f32> {
-        let channels = self.history.len();
-        let mut output = Vec::with_capacity(pcm.len() / 3);
-        for (i, frame) in pcm.chunks_exact(channels).enumerate() {
-            for (channel, &sample) in frame.iter().enumerate() {
-                self.history[channel].rotate_right(1);
-                self.history[channel][0] = (f64::from(sample) * 134_217_728.0).round() as i32;
-            }
-            if i % 3 == 0 {
-                for history in &self.history {
-                    let value = (history
-                        .iter()
-                        .zip(&self.coefficients)
-                        .map(|(&x, &c)| i64::from(x) * i64::from(c))
-                        .sum::<i64>()
-                        >> 15) as i32;
-                    output.push((f64::from(value) / 134_217_728.0) as f32);
-                }
-            }
-        }
-        output
     }
 }
 

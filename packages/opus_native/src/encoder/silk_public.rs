@@ -61,6 +61,7 @@ fn practical_floor_media_matrix(public: bool) {
                                         super::super::Encoder::new(EncoderConfig::default())
                                             .unwrap();
                                     encoder.config = config;
+                                    encoder.opus = None;
                                     encoder.silk = Some(SilkEncoder::new(config).unwrap());
                                     encoder
                                 };

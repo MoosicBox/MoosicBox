@@ -135,60 +135,6 @@ fn scored_error_is_atomic() {
 }
 
 #[test]
-fn scored_cold_stereo_replay_matches_shared_prefix() {
-    for frame_size in [160, 320] {
-        let config = EncoderConfig {
-            sample_rate: SampleRate::Hz16000,
-            channels: crate::Channels::Stereo,
-            frame_size,
-            bitrate: 24000,
-        };
-        let input: Vec<_> = (0..frame_size)
-            .flat_map(|i| {
-                let x = if i % 17 < 8 { 0.0001 } else { -0.0001 };
-                [x, -x * 0.7]
-            })
-            .collect();
-        let mut encoder = SilkEncoder::new(config).unwrap();
-        let mut range = RangeEncoder::new(256).unwrap();
-        range.ec_enc_bit_logp(false, 15).unwrap();
-        let initial = range.tell();
-        let mut baseline = encoder.clone();
-        let mut baseline_range = range.clone();
-        baseline
-            .encode_prefix_ranked(&input, &mut baseline_range)
-            .unwrap();
-        let baseline_payload = baseline_range.finish().unwrap();
-        let baseline_pcm = decode_replay(config, &baseline_payload, true);
-        let baseline_error: i128 = resample(&baseline_pcm, 2)
-            .iter()
-            .map(|&x| i128::from(x).pow(2))
-            .sum();
-        let mut scorer = ColdScore {
-            calls: 0,
-            best: None,
-        };
-        encoder
-            .encode_prefix_scored(&input, &mut range, &mut scorer)
-            .unwrap();
-        assert!(range.tell() - initial <= (u64::from(config.bitrate) * frame_size as u64 / 16000));
-        range.ec_enc_uint(7, 19).unwrap();
-        let pcm = decode_replay(config, &range.finish().unwrap(), true);
-        let (error, expected, expected_native) = scorer.best.unwrap();
-        assert_eq!(pcm, expected);
-        assert_eq!(resample(&pcm, 2), expected_native);
-        assert!(
-            error <= baseline_error,
-            "native baseline must never regress"
-        );
-        eprintln!(
-            "SILK_STEREO_SCORED frame_size={frame_size} calls={} baseline={baseline_error} selected={error}",
-            scorer.calls
-        );
-    }
-}
-
-#[test]
 fn scored_stereo_error_is_atomic() {
     struct Reject;
     impl PrefixCandidateScorer for Reject {

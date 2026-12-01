@@ -303,11 +303,31 @@ Hybrid and SILK frames) check the ports against the pinned archive; the probe
 streams of `celt_all_rates_and_channels_match_common_packet_and_pcm_baselines`
 and the 2-minute stream equal pinned C `opus_encode` packet for packet.
 
-Pending deletion once Hybrid and Auto code through the same port: the native
-CELT frame encoder (`Encoder::encode_frame_inner`, `encode_spread_ranked`,
-`encode_coding_frame_prepared`, `encode_celt_suffix`, `celt_packet`, `quantize.rs`,
-`allocation.rs`, `analysis.rs`, `CeltSynthesis`), which Hybrid's CELT layer and
-Auto still use; explicit CELT no longer reaches it.
+## Hybrid and Auto: the libopus encoder with strict modes
+
+`Encoder::new_hybrid` and `Encoder::new_auto` code through the same port at
+`OPUS_APPLICATION_AUDIO`, CBR, complexity 9, with libopus's `Fs/400 + Fs/250`
+lookahead (312 samples at 48 kHz): forced hybrid at fullband (superwideband at
+24 kHz), or libopus's automatic mode, bandwidth, stereo and SILK internal-rate
+decisions (`silk_control_encoder`, with the variable low-pass of internal-rate
+transitions and the redundant frames of mode and bandwidth switches).
+`set_control` on Auto maps to libopus's force-mode, bitrate and bandwidth
+controls. The probe stream of `hybrid_stream_matches_common_native_regression_baseline`
+equals pinned C `opus_encode` packet for packet. `opus_encoder_matches_pinned_c`
+(`fix_oracle.c`, 38 cases) covers SILK internal-rate switches, packet-size
+changes and Auto with changing bitrates.
+
+Approved departures, as hooks in `fix.rs`: strict forced modes
+(`set_strict_mode`: forced hybrid is never demoted to SILK and forced SILK never
+promoted to hybrid or demoted to CELT; the public constructors also keep their
+15 kbit/s hybrid floor), and digital-silence coding per mode
+(`set_silence_coding`: SILK-only frames take the native 1-LSB gate, hybrid
+frames drop their SILK gain on the first silent frame and code stereo mid-only
+from the second). Float input is rounded to 16 bits to nearest, ties away from
+zero, as the native SILK path and the qualification references convert it.
+
+The native CELT frame encoder, the practical hybrid trial grids and the
+adaptive Auto engine are removed.
 
 ## SILK encoder core and its native deviations
 
@@ -390,23 +410,6 @@ revalidates each saved passing log hash, zero exit, exact single-test execution
 and single internal case marker. Changed source needs a new evidence directory;
 failures/timeouts retain logs and do not stop later cases. All 192 verified passes
 are required for `complete=true`; that still means internal-case validation only.
-
-## Local native-prefix scoring evidence
-
-Production Hybrid prefix search now scores legal SILK candidates against an
-unweighted native-clock delayed target using cloned incoming decoder state.
-Mono scores legal trials; stereo preserves each raw-search baseline and performs
-two native-score coordinate passes, without claiming global pair optimality.
-Production selection does not depend on a scorer environment flag or the C oracle.
-
-A frozen production image passed all 40 practical-layout cells without the scorer
-opt-in flag; its 240 quality/error rows matched the preceding test-only version.
-Replay checks included 560 actual following-Hybrid prefix identity checks.
-Subsequent frame-local caching passed three cache-on/off packet/PCM/winner/state
-comparisons and two formerly failing layout cells with unchanged gate metrics.
-Cache keys losslessly represent configuration, original payload length and bytes
-through the last nonzero byte; decoder input is not trimmed. The full40 run
-predates caching and is not current-source full-matrix acceptance.
 
 ## Producing finish evidence
 

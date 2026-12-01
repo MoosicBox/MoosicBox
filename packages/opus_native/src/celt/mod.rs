@@ -19,6 +19,6 @@ pub mod fixed_point;
 mod pvq;
 
 pub use constants::CELT_NUM_BANDS;
-pub(crate) use decoder::residual::{CACHE_BITS50, CACHE_INDEX50, spread_rotation};
+pub(crate) use decoder::residual::{CACHE_BITS50, CACHE_INDEX50};
 pub(crate) use decoder::transform::{fft as kiss_fft, tables as transform_tables};
 pub use decoder::{CeltDecoder, transition::smooth_transition};

@@ -22,7 +22,7 @@ pub(super) fn encode(encode: impl Fn(&mut RangeEncoder) -> Result<()>) -> Result
     let exhausted = coder.has_error()
         && matches!(&encoded,
         Err(crate::Error::Unsupported(message))
-            if message == &format!("CELT encoder entropy coding: {}", RangeEncoderError::BufferTooSmall));
+            if message == &format!("SILK encoder entropy coding: {}", RangeEncoderError::BufferTooSmall));
     let short = match encoded {
         Err(error) if !exhausted => return Err(error),
         Err(_) => None,

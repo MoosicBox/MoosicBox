@@ -1,6 +1,5 @@
 //! SILK encoder with integer LPC/pitch analysis and noise-shaped excitation.
-#[path = "silk/fix/mod.rs"]
-pub(super) mod fix;
+pub(super) use super::silk_fix as fix;
 #[path = "silk/gains.rs"]
 mod gains;
 #[path = "silk_prediction.rs"]
@@ -76,12 +75,6 @@ pub(super) enum PrefixGains {
     Planned,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum SpectralPolicy {
-    Standard,
-    CompareCoarse,
-}
-
 /// Standalone coding of stereo input as a stereo or a mono (downmix) stream.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum StreamPolicy {
@@ -109,7 +102,6 @@ pub(super) enum PrefixSearch {
 #[derive(Clone)]
 pub(super) struct SilkEncoder {
     pub(super) prefix_search: PrefixSearch,
-    spectral_policy: SpectralPolicy,
     config: EncoderConfig,
     history: [[i32; 16]; 2],
     gain: [i32; 2],
@@ -303,10 +295,6 @@ pub(super) struct QuantizerCache {
 }
 
 impl QuantizerCache {
-    pub(super) fn clear_fallback(&mut self) {
-        self.frames = TrialCache::default();
-    }
-
     fn model_id(&mut self, channel: usize, lpc: &[i16], pitch: Option<&Pitch>) -> usize {
         let pitch = pitch.map(|pitch| (pitch.lag, pitch.periodicity, pitch.filters.clone()));
         if let Some(index) =
@@ -624,18 +612,6 @@ struct Model {
 const MIN_BITRATE: u32 = 5_000;
 
 impl SilkEncoder {
-    pub(super) const fn set_compact_prefix(&mut self, compact: bool) {
-        self.spectral_policy = if compact {
-            SpectralPolicy::CompareCoarse
-        } else {
-            SpectralPolicy::Standard
-        };
-    }
-
-    pub(super) const fn compact_prefix(&self) -> bool {
-        matches!(self.spectral_policy, SpectralPolicy::CompareCoarse)
-    }
-
     pub(super) fn new(config: EncoderConfig) -> Result<Self> {
         let rate = sample_rate(config.sample_rate)?;
         // 40..=120 ms packets carry 20 ms SILK frames (see `encode`).
@@ -649,7 +625,6 @@ impl SilkEncoder {
         }
         Ok(Self {
             prefix_search: PrefixSearch::Full,
-            spectral_policy: SpectralPolicy::Standard,
             config,
             history: [[0; 16]; 2],
             gain: [65536; 2],
@@ -671,29 +646,6 @@ impl SilkEncoder {
             #[cfg(test)]
             quantizer_cache_counts: (0, 0),
         })
-    }
-
-    /// Reset predictive state at a decoder-synchronized SILK stream boundary.
-    /// This is not a substitute for Opus transition/redundancy signaling.
-    pub(super) fn reset(&mut self) {
-        self.history = [[0; 16]; 2];
-        self.gain = [65536; 2];
-        self.previous_index = [10; 2];
-        self.pcm_history = [Vec::new(), Vec::new()];
-        self.rate_mono = false;
-        self.stream = StreamPolicy::Ranked;
-        self.stereo = stereo::StereoState::default();
-        self.stereo_weights = None;
-        self.layout = LayoutRanking::Ranked;
-        if self.core.is_some() {
-            self.core = None;
-            // A freshly constructed encoder is always valid here.
-            let _ = self.enable_core(self.config);
-        }
-        #[cfg(test)]
-        {
-            self.transmitted_voiced = 0;
-        }
     }
 
     /// Code standalone frames with the libopus SILK encoder core
@@ -1112,11 +1064,8 @@ impl SilkEncoder {
         Ok(result)
     }
 
-    pub(super) const fn bitrate(&self) -> u32 {
-        self.config.bitrate
-    }
-
     /// Change the excitation budget without discarding LPC/pitch history.
+    #[cfg(test)]
     pub(super) fn set_bitrate(&mut self, bitrate: u32) -> Result<()> {
         if !(MIN_BITRATE..=128_000).contains(&bitrate) {
             return Err(Error::Unsupported(
@@ -1268,117 +1217,6 @@ impl SilkEncoder {
         next.config = original;
         *self = next;
         Ok((packet, errors))
-    }
-
-    #[cfg(feature = "hybrid")]
-    // Ten-millisecond unvoiced release: signal a falling gain across the two
-    // 5 ms subframes. Commit history in the second subframe’s gain domain.
-    pub(super) fn decay_prefix(
-        &mut self,
-        pcm: &[f32],
-        bytes: usize,
-        shift: i32,
-    ) -> Result<RangeEncoder> {
-        let ch = super::channel_count(self.config.channels);
-        let bw = bandwidth(self.config.sample_rate);
-        let mut enc = RangeEncoder::new(bytes).map_err(entropy)?;
-        encode_header(&mut enc, ch)?;
-        let mut frames = Vec::new();
-        let mut gains = Vec::new();
-        let mut ids = Vec::new();
-        for c in 0..ch {
-            let x: Vec<i32> = pcm
-                .chunks_exact(ch)
-                .map(|v| {
-                    let l = (v[0] * 32768.).round() as i32;
-                    if ch == 1 {
-                        l
-                    } else {
-                        let r = (v[1] * 32768.).round() as i32;
-                        if c == 0 { l.midpoint(r) } else { (l - r) / 2 }
-                    }
-                })
-                .collect();
-            let ix =
-                (self.previous_index[c] + shift).clamp((self.previous_index[c] - 16).max(0), 63);
-            let end = (ix - 4).max(0);
-            let g = SilkDecoder::dequantize_gain(ix);
-            let g2 = SilkDecoder::dequantize_gain(end);
-            let model = if x.iter().all(|&x| x == 0) {
-                self.silence_model(&x, c, bw, 16000)?
-            } else {
-                analyze_rate(&x, bw, self.config.bitrate / ch as u32)?
-            };
-            let frame = quantize_decay(
-                QuantizerInput {
-                    input: &x,
-                    lpc: &model.lpc,
-                    history: &self.history[c],
-                    old_gain: self.gain[c],
-                    gain: g,
-                    pitch: None,
-                    previous_pcm: &self.pcm_history[c],
-                    rate: 16000,
-                    bitrate: self.config.bitrate / ch as u32,
-                    rate_pressure: 0,
-                    optimize_pulse_cost: false,
-                    unshaped: true,
-                    high_offset: false,
-                },
-                false,
-                Some(g2),
-            );
-            encode_parameters_delta(
-                &mut enc,
-                FrameParameters {
-                    model: &model,
-                    gain: ix,
-                    previous_gain: self.previous_index[c],
-                    long: false,
-                    bandwidth: bw,
-                    pitch: None,
-                    rate: 16000,
-                },
-                0,
-            )?;
-            encode_pulses(&mut enc, &frame.0, false)?;
-            frames.push(Arc::new(frame));
-            gains.push(g2);
-            ids.push(end);
-        }
-        if enc.tell() as usize + 37 <= bytes * 8 {
-            enc.ec_enc_bit_logp(false, 12).map_err(entropy)?;
-        }
-        self.commit_quantized(&frames, &gains, &ids, 16000);
-        Ok(enc)
-    }
-    #[cfg(feature = "hybrid")]
-    pub(super) fn encode_prefix(&mut self, pcm: &[f32], encoder: &mut RangeEncoder) -> Result<()> {
-        if self.config.frame_size > sample_rate(self.config.sample_rate)? / 50 {
-            return Err(Error::Unsupported(
-                "shared SILK prefix requires 10/20 ms".into(),
-            ));
-        }
-        self.encode_internal(pcm, Some(encoder), false).map(|_| ())
-    }
-
-    /// Rank shared-prefix candidates by reconstructed PCM distortion before
-    /// atomically committing the chosen entropy and predictive state.
-    /// The caller supplies the lowband budget through `set_bitrate` first.
-    #[cfg(feature = "hybrid")]
-    pub(super) fn encode_prefix_ranked(
-        &mut self,
-        pcm: &[f32],
-        encoder: &mut RangeEncoder,
-    ) -> Result<()> {
-        if self.config.frame_size > sample_rate(self.config.sample_rate)? / 50 {
-            return Err(Error::Unsupported(
-                "shared SILK prefix requires 10/20 ms".into(),
-            ));
-        }
-        #[cfg(test)]
-        cold::capture_prefix(self, pcm, encoder);
-        self.encode_internal(pcm, Some(encoder), true).map(|_| ())
     }
 
     // No additive entropy estimate is used. Distortion alone provides an exact
@@ -1986,8 +1824,6 @@ impl SilkEncoder {
         let mut best = None;
         let masks: &[u8] = if self.config.channels == crate::Channels::Mono {
             &[0, 1, 4, 5]
-        } else if self.compact_prefix() {
-            &[16, 19, 0, 3]
         } else if matches!(
             self.prefix_search,
             PrefixSearch::Rate | PrefixSearch::History

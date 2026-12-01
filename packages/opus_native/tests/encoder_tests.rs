@@ -173,6 +173,7 @@ fn oracle_silk_reconstruction(
 /// Pinned C's own CBR encoding of `input` (interleaved f32) with the mode
 /// forced to `mode` (`MODE_*`, application AUDIO), decoded by pinned C,
 /// starting at libopus's lookahead.
+#[cfg_attr(not(feature = "silk"), allow(dead_code))]
 fn oracle_reconstruction(
     input: &[f32],
     channels: usize,

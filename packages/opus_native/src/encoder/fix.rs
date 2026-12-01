@@ -8,7 +8,7 @@
 //! `DISABLE_FLOAT_API` (no tonality analysis), no DRED, FEC or DTX, and
 //! 16-bit input (`opus_encode`). Applications `AUDIO` and
 //! `RESTRICTED_LOWDELAY` are supported. SILK and Hybrid frames code through
-//! the ported SILK core ([`super::silk::fix`]), with its internal-rate
+//! the ported SILK core ([`super::silk_fix`]), with its internal-rate
 //! switching (and the redundant CELT frames and prefill that go with it)
 //! and packet-size changes.
 #![allow(
@@ -31,7 +31,7 @@
 
 use super::celt::fix::{BITRATE_MAX, CeltEncoder, SilkInfo};
 use super::packet;
-use super::silk::fix::{CoreEncoder, PacketControl, RateControl, SilenceCoding};
+use super::silk_fix::{CoreEncoder, PacketControl, RateControl, SilenceCoding};
 use crate::range::RangeEncoder;
 
 pub const MODE_SILK_ONLY: i32 = 1000;

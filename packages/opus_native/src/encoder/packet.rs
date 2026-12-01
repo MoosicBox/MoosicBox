@@ -37,23 +37,9 @@ pub(super) const fn cbr_bitrate(bytes: usize, frame_size_48k: usize) -> u32 {
     (bytes * frame_rate12(frame_size_48k) * 8 / 12) as u32
 }
 
-/// Bitrate whose truncated per-frame size is exactly `bytes`.
-pub(super) const fn frame_bitrate(bytes: usize, frame_size_48k: usize) -> u32 {
-    (bytes * 384_000 / frame_size_48k) as u32
-}
-
-/// Whether libopus emits a TOC-only "PLC" packet because the budget cannot
-/// code anything useful (`opus_encode_native`).
-pub(super) const fn libopus_plc(bytes: usize, frame_size_48k: usize) -> bool {
-    let frame_rate = 48_000 / frame_size_48k;
-    let bitrate = cbr_bitrate(bytes, frame_size_48k) as usize;
-    bytes < 3
-        || bitrate < 3 * frame_rate * 8
-        || (frame_rate < 50 && (bytes * frame_rate < 300 || bitrate < 2400))
-}
-
 /// libopus's `max_rate` (`frame_rate * max_data_bytes * 8`, with the
 /// integer frame rate) for a CBR packet.
+#[cfg(feature = "hybrid")]
 pub(super) const fn libopus_max_rate(bytes: usize, frame_size_48k: usize) -> usize {
     48_000 / frame_size_48k * bytes * 8
 }
@@ -62,6 +48,7 @@ pub(super) const fn libopus_max_rate(bytes: usize, frame_size_48k: usize) -> usi
 /// `encode_multiframe_packet` path: each frame may use the smaller of its
 /// share of the bitrate and an equal share of the packet after the worst-case
 /// framing overhead, and at most one maximal frame.
+#[cfg(any(test, feature = "silk"))]
 pub(super) const fn multiframe_frame_bytes(
     packet_bytes: usize,
     frames: usize,

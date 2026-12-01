@@ -305,7 +305,7 @@ class SelectionTests(unittest.TestCase):
         named_pass(execution)
         with self.assertRaisesRegex(RuntimeError,"partial diagnostic"):
             ci.product_live_tests(execution,Path("reference"))
-        self.assertIn("bounded_reviewed_music_layout",ci.DEVELOPMENT_ONLY)
+        self.assertIn("internal_practical_floor_media_matrix",ci.DEVELOPMENT_ONLY)
         self.assertIn("packages/opus_native/src/encoder/silk/bounded.rs",ci.sources())
 
     def test_source_identity_includes_scored_and_product_tests(self):
@@ -442,24 +442,13 @@ class SelectionTests(unittest.TestCase):
             "internal_practical_floor_media_matrix", [r[2] for r in required]
         )
         self.assertIn("internal_practical_floor_media_matrix", ci.DEVELOPMENT_ONLY)
-        self.assertIn(
-            "encoder::adaptive::tests::reference_public_practical_rd_quality",
-            [r[2] for r in required],
-        )
-        self.assertNotIn("reference_public_practical_rd_quality", ci.DEVELOPMENT_ONLY)
-        self.assertIn(
-            "reference_unredundant_closed_loop_energy_proof", ci.DEVELOPMENT_ONLY
-        )
+        # The public Hybrid/Auto matrix and the public layout matrix are the
+        # required Hybrid/Auto gates; the removed native hybrid search's
+        # internal qualifications no longer exist.
+        self.assertIn(ci.HYBRID_TEST, [r[2] for r in required])
+        self.assertIn(ci.LAYOUT_TEST, [r[2] for r in required])
         self.assertNotIn(
-            "reference_unredundant_closed_loop_energy_proof",
-            [r[2].rsplit("::", 1)[-1] for r in required],
-        )
-        self.assertIn(
-            "encoder::adaptive::tests::reference_practical_unredundant_transition_quality",
-            [r[2] for r in required],
-        )
-        self.assertIn(
-            "encoder::adaptive::tests::reference_practical_auto_steady_quality",
+            "encoder::adaptive::tests::reference_public_practical_rd_quality",
             [r[2] for r in required],
         )
 
