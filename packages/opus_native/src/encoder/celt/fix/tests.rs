@@ -16,7 +16,7 @@ const fn lcg(s: u32) -> u32 {
 }
 
 /// `sample()` of `celt_oracle.c`.
-fn sample(n: u32, ch: u32, seg_len: u32) -> i16 {
+pub fn sample(n: u32, ch: u32, seg_len: u32) -> i16 {
     let seg = (n / seg_len) % 6;
     let k = n % seg_len;
     let noise = lcg(lcg(n.wrapping_mul(2).wrapping_add(ch)) ^ 0x9e37_79b9);

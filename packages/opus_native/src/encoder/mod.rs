@@ -28,6 +28,9 @@ std::thread_local! {
 }
 mod analysis;
 mod celt;
+mod fix;
+#[cfg(test)]
+mod fix_tests;
 #[cfg(feature = "hybrid")]
 mod hybrid;
 mod packet;

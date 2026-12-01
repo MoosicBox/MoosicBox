@@ -1,0 +1,7 @@
+{
+  "revision": "34bba701ae97c913de719b1f7c10686f62cddb15",
+  "archive_sha256": "61194d725c3c446f94c7ded82e725ed966a58c414bae15fd8b54f7e0ce7bec2d",
+  "oracle_sha256": "3fe2cdd21c1216da59f37cac747f13ebff476f247bb2bf2112c31c375dcdca59",
+  "packets_sha256": "8336c8932378ca6af9e33e67f21c05d7cf912b8028a576be3aabed8ff51502e8",
+  "layout": "opus_encoder_create + BITRATE/VBR/VBR_CONSTRAINT/COMPLEXITY/FORCE_MODE/BANDWIDTH, then 6..120 opus_encode packets per case of celt_oracle.c's integer test signal: 16 CELT-only cases (RESTRICTED_LOWDELAY, AUDIO forced CELT or Auto choosing CELT) over 8/16/24/48 kHz, mono/stereo, 2.5..120 ms, CBR/VBR/CVBR, PLC-size budgets; each packet a LE u16 length, its bytes, then the LE u32 final range"
+}

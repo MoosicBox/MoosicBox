@@ -61,7 +61,7 @@ pub(super) const fn frac_div32_q29(a: i32, b: i32) -> i32 {
 }
 
 /// `frac_div32`.
-pub(super) const fn frac_div32(a: i32, b: i32) -> i32 {
+pub const fn frac_div32(a: i32, b: i32) -> i32 {
     let result = frac_div32_q29(a, b);
     if result >= 536_870_912 {
         2_147_483_647
@@ -88,7 +88,7 @@ pub(super) const fn celt_rsqrt_norm(x: i32) -> i32 {
 }
 
 /// `celt_sqrt` (QX input, QX/2 output).
-pub(super) const fn celt_sqrt(x: i32) -> i32 {
+pub const fn celt_sqrt(x: i32) -> i32 {
     const C: [i32; 6] = [23171, 11574, -2901, 1592, -1002, 336];
     if x == 0 {
         return 0;
