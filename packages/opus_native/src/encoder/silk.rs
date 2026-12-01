@@ -895,11 +895,8 @@ impl SilkEncoder {
         Ok(winner.2)
     }
 
-    /// libopus's stream decision, falling back to a mono stream where two
-    /// coded channels do not fit the packet (after the ranking chose stereo
-    /// for packets libopus would not code as stereo). A mono frame that still
-    /// overflows is replaced by libopus's PLC frame (see
-    /// [`Self::encode_core_stream`]).
+    /// libopus's stream decision. A frame that busts its budget is replaced
+    /// by libopus's concealment frame (see [`Self::encode_core_stream`]).
     ///
     /// A stereo-to-mono transition (`to_mono`) in an 80/100/120 ms packet is
     /// coded as libopus's `encode_multiframe_packet` codes it: every frame
@@ -915,18 +912,11 @@ impl SilkEncoder {
         if stream == 1 {
             return Self::encode_core_stream(config, core, samples, 1, to_mono, false, true);
         }
-        let backup = core.clone();
         let coded_to_mono = to_mono && core.budget.is_none();
-        match Self::encode_core_stream(config, core, samples, stream, coded_to_mono, false, false) {
-            Err(_) => {
-                *core = backup;
-                Self::encode_core_stream(config, core, samples, 1, false, false, true)
-            }
-            result => {
-                core.to_mono |= to_mono;
-                result
-            }
-        }
+        let packet =
+            Self::encode_core_stream(config, core, samples, stream, coded_to_mono, false, true)?;
+        core.to_mono |= to_mono;
+        Ok(packet)
     }
 
     /// Code `samples` as one core packet with `stream` coded channels.

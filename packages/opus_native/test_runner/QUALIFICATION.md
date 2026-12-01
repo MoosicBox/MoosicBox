@@ -357,13 +357,14 @@ deviations:
   once, so encoded silence decodes within one LSB (libopus reaches two).
 * **Stereo layout ranking.** Where libopus's rate rule codes stereo input as a mono
   stream, a full-width stereo stream is coded too and kept when the downmix misses
-  3 dB on a channel and stereo is no worse on either channel. A stereo stream that
-  does not fit falls back to mono; a mono frame that still overflows becomes
-  libopus's concealment frame. The encoder reports which packets took the ranked
-  stereo stream; `public_silk_core_media_packets_match_c` requires exactly the eleven
-  expected music streams to rank. After a ranked stereo packet the stream returns
-  to mono through libopus's transition (a zero-width stereo frame, or in an
-  80/100/120 ms packet full-width frames as `encode_multiframe_packet` codes them),
+  3 dB on a channel and stereo is no worse on either channel. A full-width stream
+  that does not fit is no candidate; every other frame that busts its budget
+  becomes libopus's concealment frame, as in libopus. The encoder reports which
+  packets took the ranked stereo stream; `public_silk_core_media_packets_match_c`
+  requires exactly the eleven expected music streams to rank. After a ranked
+  stereo packet the stream returns to mono through libopus's transition (a
+  zero-width stereo frame, or in an 80/100/120 ms packet full-width frames as
+  `encode_multiframe_packet` codes them),
   but libopus's multi-frame path then pins its stream to mono for good
   (`force_channels = 1`), while native keeps applying its rate rule and ranking.
 * **10 ms low-rate stereo.** Below libopus's stereo threshold, 10 ms stereo that
