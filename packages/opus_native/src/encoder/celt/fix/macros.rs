@@ -13,11 +13,17 @@ pub(super) const EPSILON: i32 = 1;
 pub(super) const BITRES: i32 = 3;
 
 /// `QCONST16(x, bits)`.
+// Keep libopus's separate multiply and add: `mul_add` rounds once and can
+// change the constant.
+#[allow(clippy::suboptimal_flops)]
 pub(super) const fn qconst16(x: f64, bits: i32) -> i32 {
     (0.5 + x * (1_i64 << bits) as f64) as i32 as i16 as i32
 }
 
 /// `QCONST32(x, bits)`.
+// Keep libopus's separate multiply and add: `mul_add` rounds once and can
+// change the constant.
+#[allow(clippy::suboptimal_flops)]
 pub(super) const fn qconst32(x: f64, bits: i32) -> i32 {
     (0.5 + x * (1_i64 << bits) as f64) as i64 as i32
 }

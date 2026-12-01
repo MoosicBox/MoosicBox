@@ -707,7 +707,7 @@ fn public_silk_core_media_packets_match_c() {
                             continue;
                         }
                         if ranked_packets[index] && packet[0] & 4 != 0 && expected[0] & 4 == 0 {
-                            ranked.push(case.clone());
+                            ranked.push(case);
                         } else {
                             failures.push(format!("{case} packet {index}"));
                         }

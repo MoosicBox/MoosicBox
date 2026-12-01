@@ -115,6 +115,9 @@ pub(super) fn lpc_analysis_filter(out: &mut [i16], input: &[i16], b: &[i16], len
 }
 
 const QA: i32 = 24;
+// Keep libopus's separate multiply and add: `mul_add` rounds once and can
+// change the constant.
+#[allow(clippy::suboptimal_flops)]
 const A_LIMIT: i32 = (0.99975_f64 * (1_i64 << QA) as f64 + 0.5) as i32;
 
 #[inline]

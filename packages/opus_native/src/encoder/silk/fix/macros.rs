@@ -261,6 +261,9 @@ pub(super) const fn sigm_q15(in_q5: i32) -> i32 {
 }
 
 /// `SILK_FIX_CONST` for a double constant.
+// Keep libopus's separate multiply and add: `mul_add` rounds once and can
+// change the constant.
+#[allow(clippy::suboptimal_flops)]
 pub(super) const fn fix_const(value: f64, q: i32) -> i32 {
     (value * (1_i64 << q) as f64 + 0.5) as i32
 }
