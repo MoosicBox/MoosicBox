@@ -100,7 +100,11 @@ fn encoded_silence_stays_within_one_lsb() {
             channels,
             ..EncoderConfig::default()
         };
+        #[cfg_attr(not(feature = "silk"), allow(unused_mut))]
         let mut cases = vec![("celt", celt, Encoder::new(celt).unwrap())];
+        // Adaptive (auto) encoding chooses among SILK, hybrid and CELT, so it
+        // needs the hybrid feature.
+        #[cfg(feature = "hybrid")]
         cases.push(("auto", celt, Encoder::new_auto(celt).unwrap()));
         #[cfg(feature = "silk")]
         {
