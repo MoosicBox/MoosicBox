@@ -3,11 +3,15 @@
 //! (spec/audio-pipeline Phase 5.3): every case recorded in `characterization.golden`
 //! (fixtures × gapless on/off × a 0.5 s seek) must match, except where a documented
 //! defect fix changes it.
+//!
+//! Opus cases follow `characterization.rs`: they decode natively when
+//! `opus-native` is enabled; a libopus-only build does not compare the sample hash
+//! (it depends on the linked libopus version); a build with no backend skips Opus.
 
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 use moosicbox_audio_decoder::{
-    DecodeOptions,
+    DecodeOptions, OpusDecodeBackend,
     pipeline::{SymphoniaDecoder, SymphoniaDemuxer},
 };
 use moosicbox_audio_pipeline::{
@@ -15,6 +19,25 @@ use moosicbox_audio_pipeline::{
     models::{Epoch, Format, PortKind},
     nodes::{Hasher, NullSink},
 };
+
+/// Whether some Opus backend is compiled in.
+const OPUS_DECODABLE: bool = cfg!(any(feature = "opus-native", feature = "opus-libopus"));
+
+/// Native when available, since its output does not depend on the build environment.
+const OPUS_BACKEND: OpusDecodeBackend = if cfg!(feature = "opus-native") {
+    OpusDecodeBackend::Native
+} else {
+    OpusDecodeBackend::Libopus
+};
+
+/// The compared part of a summary line: a libopus sample hash is not pinned.
+fn comparable(line: &str) -> &str {
+    if line.contains(".opus ") && !cfg!(feature = "opus-native") {
+        line.split_once(" hash=").map_or(line, |(head, _)| head)
+    } else {
+        line
+    }
+}
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../audio_pipeline/test_fixtures")
@@ -38,6 +61,7 @@ fn golden() -> BTreeMap<String, String> {
 fn decode(file: &str, gapless: bool, seek: Option<f64>) -> String {
     let mut options = DecodeOptions::default();
     options.decoder.gapless = gapless;
+    options.opus_backend = OPUS_BACKEND;
     let mut chain = Chain::new(SymphoniaDemuxer::open(fixtures().join(file)).unwrap());
     chain.push(SymphoniaDecoder::new(options));
     let (hasher, totals) = Hasher::new(PortKind::Pcm);
@@ -80,7 +104,7 @@ fn pipeline_decoding_matches_the_legacy_decoder() {
     for (key, expected) in &golden {
         let mut parts = key.split(' ');
         let file = parts.next().unwrap();
-        if file.ends_with(".opus") && !cfg!(feature = "opus-base") {
+        if file.ends_with(".opus") && !OPUS_DECODABLE {
             continue;
         }
         let gapless = parts.next().unwrap() == "gapless=true";
@@ -91,7 +115,7 @@ fn pipeline_decoding_matches_the_legacy_decoder() {
             .and_then(|s| s.parse::<f64>().ok());
         let actual = decode(file, gapless, seek);
         checked += 1;
-        if actual != *expected {
+        if comparable(&actual) != comparable(expected) {
             mismatches.push(format!("expected {expected}\n  actual {actual}"));
         }
     }

@@ -8,8 +8,15 @@
 //! these summaries (Phase 5 parity), except where a documented defect fix changes
 //! them.
 //!
+//! Opus cases decode with the native backend when `opus-native` is enabled. Its
+//! output is pure Rust and pinned bit-exactly. The libopus backend links whatever
+//! libopus the build environment supplies (system library via pkg-config, or the
+//! copy bundled with `audiopus_sys`), and different libopus versions produce
+//! different float output, so a libopus-only build checks rate, channel count and
+//! frame count but not the sample hash. A build with neither backend skips Opus.
+//!
 //! Regenerate the golden file (only when fixtures or symphonia change, and with
-//! `--all-features` so Opus cases are included):
+//! `--all-features` so Opus cases are included and decoded natively):
 //!
 //! ```sh
 //! UPDATE_GOLDEN=1 cargo test -p moosicbox_audio_decoder --all-features --test characterization
@@ -22,7 +29,7 @@ use std::{
 };
 
 use moosicbox_audio_decoder::{
-    AudioDecode, AudioDecodeError, AudioDecodeHandler, DecodeOptions,
+    AudioDecode, AudioDecodeError, AudioDecodeHandler, DecodeOptions, OpusDecodeBackend,
     decode_file_path_str_with_options,
 };
 use symphonia::core::{
@@ -30,6 +37,27 @@ use symphonia::core::{
     formats::Track,
     packet::Packet,
 };
+
+/// Whether some Opus backend is compiled in.
+const OPUS_DECODABLE: bool = cfg!(any(feature = "opus-native", feature = "opus-libopus"));
+
+/// The Opus backend the cases decode with: native when available, since its
+/// output does not depend on the build environment.
+const OPUS_BACKEND: OpusDecodeBackend = if cfg!(feature = "opus-native") {
+    OpusDecodeBackend::Native
+} else {
+    OpusDecodeBackend::Libopus
+};
+
+/// The part of a summary line that is compared: libopus output varies with the
+/// linked libopus version, so its sample hash is not pinned.
+fn comparable(line: &str) -> &str {
+    if line.contains(".opus ") && !cfg!(feature = "opus-native") {
+        line.split_once(" hash=").map_or(line, |(head, _)| head)
+    } else {
+        line
+    }
+}
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -136,7 +164,7 @@ fn cases() -> Vec<Case> {
         "gapless_same_b_44100.flac",
         "gapless_rate_b_48000.flac",
     ];
-    if cfg!(feature = "opus-base") {
+    if OPUS_DECODABLE {
         files.push("sine_48000_stereo.opus");
     }
 
@@ -170,6 +198,7 @@ fn decode(case: &Case) -> Result<(i32, Summary), String> {
 
     let mut options = DecodeOptions::default();
     options.decoder.gapless = case.gapless;
+    options.opus_backend = OPUS_BACKEND;
 
     let path = fixtures_dir().join(case.file);
     let code = decode_file_path_str_with_options(
@@ -217,7 +246,7 @@ fn legacy_decode_matches_golden_summaries() {
             golden.insert(key, line);
         } else {
             match golden.get(&key) {
-                Some(expected) if *expected == line => {}
+                Some(expected) if comparable(expected) == comparable(&line) => {}
                 Some(expected) => mismatches.push(format!("expected {expected}\n  actual {line}")),
                 None => mismatches.push(format!("missing golden entry for {line}")),
             }
