@@ -116,9 +116,14 @@ fn celt_all_rates_and_channels_match_common_packet_and_pcm_baselines() {
     // on the same 16-bit input (0 of 7,011 packets differ); the lookahead is
     // libopus's Fs/400. Probe-input SNR therefore equals pinned C's: 8k 21.82,
     // 21.83; 12k 21.85, 21.32; 16k 26.39, 24.88; 24k 24.61, 22.58; 48k 22.78,
-    // 18.85 dB; 2-minute 18.95 dB. The PCM fingerprints are the native
-    // decoder's output, which differs from pinned C's on the stereo streams
-    // (decoder postfilter bug, fixed separately).
+    // 18.85 dB; 2-minute 18.95 dB.
+    // Approved 2026-12-01: with the decoder's stereo anti-collapse noise now
+    // drawn in libopus's band-outer, channel-inner order, the native decoder's
+    // PCM equals pinned C's for every stream (0 LSB, 2-minute stream
+    // included). The 16 and 24 kHz and both 48 kHz stereo PCM fingerprints
+    // moved (they had recorded up to 227 LSB of native-only difference); the
+    // mono, 8 and 12 kHz fingerprints and every packet fingerprint are
+    // unchanged.
     let cases = [
         (8000, 1, 32320, 0x4286_8c3b_66fc_a6bb, 0x3f5b_2757_dfae_9db3),
         (8000, 2, 64640, 0x98a5_4c35_03de_50f1, 0x9bd0_6bba_6dc1_227f),
@@ -148,7 +153,7 @@ fn celt_all_rates_and_channels_match_common_packet_and_pcm_baselines() {
             2,
             129_280,
             0xb3aa_2ba7_efcc_55cf,
-            0x2f25_4655_f0a4_e5d5,
+            0xa24d_c984_7c67_7bc2,
         ),
         (
             24000,
@@ -162,7 +167,7 @@ fn celt_all_rates_and_channels_match_common_packet_and_pcm_baselines() {
             2,
             193_920,
             0xf9c2_07aa_2ba8_5e6a,
-            0xe197_d440_fed1_2861,
+            0xd829_6f1c_89b3_74d2,
         ),
         (
             48000,
@@ -176,7 +181,7 @@ fn celt_all_rates_and_channels_match_common_packet_and_pcm_baselines() {
             2,
             387_840,
             0xe080_f6c3_91ac_c046,
-            0x2b72_7f65_ae65_bd22,
+            0x76af_1804_4a09_70cc,
         ),
     ];
     let directory = Directory::new();
@@ -259,6 +264,6 @@ fn two_minute_stream_matches_common_native_packet_and_pcm_baselines() {
         &directory.0,
         "celt-48000-2-6000",
         "pcm",
-        (23_043_840, 0x3aae_852c_8d4f_69bd),
+        (23_043_840, 0xb3f9_3e05_42ee_702e),
     );
 }
