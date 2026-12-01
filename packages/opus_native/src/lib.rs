@@ -297,7 +297,19 @@ impl Decoder {
     /// internal predictor state. Reset after a damaged packet if rollback is needed.
     #[allow(clippy::too_many_lines)]
     pub fn decode(&mut self, input: Option<&[u8]>, output: &mut [i16], fec: bool) -> Result<usize> {
-        let mut pcm = vec![0; output.len()];
+        // Staging keeps `output` unchanged on error. A packet decode writes at
+        // most its TOC duration; stage only that (or the whole capacity when
+        // it does not fit, so that capacity validation reports the same error).
+        let capacity = output.len();
+        let staged = match input {
+            Some(packet) if !fec => self
+                .packet_samples(packet)
+                .map(|samples| samples * self.channels as usize)
+                .filter(|&count| count <= capacity)
+                .unwrap_or(capacity),
+            _ => capacity,
+        };
+        let mut pcm = vec![0; staged];
         let samples = self.decode_inner(input, &mut pcm, fec)?;
         let count = samples * self.channels as usize;
         Self::apply_gain(self.gain_q8, &mut pcm[..count]);
@@ -882,6 +894,21 @@ impl Decoder {
         };
 
         ((sample_rate * duration_tenths_ms) / 10000) as usize
+    }
+
+    /// Samples per channel a packet decodes to (TOC duration times frame
+    /// count), when its TOC and frame count byte are present.
+    fn packet_samples(&self, packet: &[u8]) -> Option<usize> {
+        let toc = toc::Toc::parse(*packet.first()?);
+        let frames = match toc.frame_count_code() {
+            0 => 1,
+            1 | 2 => 2,
+            _ => usize::from(packet.get(1)? & 0x3f),
+        };
+        Some(
+            usize::from(toc.frame_duration_tenths_ms()) * self.sample_rate as usize / 10_000
+                * frames,
+        )
     }
 
     /// Calculates SILK algorithmic delay in samples for a given internal rate.
