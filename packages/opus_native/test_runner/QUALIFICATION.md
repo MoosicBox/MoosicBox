@@ -95,7 +95,12 @@ input and controls (`c_relative` records both numbers, the basis and policy).
 In that scope an explicit mode may also emit the TOC mode pinned C emits for the
 same forced request. The Cargo `public_floor_synthetic_matrix` applies the same
 per-channel rule to every non-silence synthetic cell, computing pinned C's SNR
-with the oracle on the same input and forced-SILK CBR settings; its
+with the oracle on the same input and forced-SILK CBR settings (at 24/48 kHz, where
+the native libopus SILK core codes the stream, also capped at wideband with
+`OPUS_SET_MAX_BANDWIDTH`: uncapped, libopus widens forced SILK there to hybrid,
+while the core stays wideband SILK, so the gate compares SILK with SILK; streams
+the native search path codes keep the uncapped reference, an exception that ends
+with the search path); its
 `public SILK C-RELATIVE` lines are audited for every cell channel. Silence keeps
 its 1-LSB bound. Every other absolute gate is unchanged. The finish verifier
 reconstructs every requested cell and recomputes each C-relative verdict.

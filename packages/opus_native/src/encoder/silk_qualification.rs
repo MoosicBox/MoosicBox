@@ -198,17 +198,29 @@ fn noisy_low_rate_mono_stereo_policy(rate: usize, channels: usize) {
 /// Encodes `input` (interleaved, +-1.0 full scale, rounded to i16) with forced
 /// SILK, the requested bitrate and CBR, plus enough trailing silence to cover
 /// libopus's audio-application lookahead, then returns the C-decoded stream
-/// aligned by that lookahead (Fs/400 + Fs/250).
-pub(super) fn reference_reconstruction(config: EncoderConfig, input: &[f32]) -> Vec<i16> {
+/// aligned by that lookahead (Fs/400 + Fs/250). With `wideband_cap`, a 24/48
+/// kHz request is also capped at wideband (`OPUS_SET_MAX_BANDWIDTH`), so C
+/// codes SILK as the native libopus core does instead of widening it to
+/// hybrid.
+pub(super) fn reference_reconstruction(
+    config: EncoderConfig,
+    input: &[f32],
+    wideband_cap: bool,
+) -> Vec<i16> {
     let executable = std::env::var("MOOSICBOX_OPUS_REFERENCE_ORACLE")
         .expect("explicit pinned C oracle required");
     let channels = super::super::channel_count(config.channels);
     let rate = config.sample_rate as u32;
     let delay = (rate / 400 + rate / 250) as usize;
     let length = input.len() / channels;
+    let cap = if wideband_cap && rate > 16_000 {
+        ",[4004,1103]"
+    } else {
+        ""
+    };
     let mut request = format!(
         "{{\"op\":\"encoder\",\"rate\":{rate},\"channels\":{channels}}}\n\
-         {{\"op\":\"configure\",\"controls\":[[11002,1000],[4002,{}],[4006,0]]}}\n\
+         {{\"op\":\"configure\",\"controls\":[[11002,1000],[4002,{}],[4006,0]{cap}]}}\n\
          {{\"op\":\"decoder\",\"rate\":{rate},\"channels\":{channels}}}\n",
         config.bitrate
     );

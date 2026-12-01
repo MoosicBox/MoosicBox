@@ -972,7 +972,15 @@ fn qualify_stream(
     // itself misses the absolute bar on a channel, native passes that channel
     // when it is not worse than C on the same input and configuration. Where C
     // reaches the bar, native must too (native >= C > 3 dB, or native > 3 dB).
-    let reference = c_relative.then(|| qualification::reference_reconstruction(config, input));
+    // At 24/48 kHz C is capped at wideband where the native libopus core codes
+    // the stream, so its SILK is compared with C's SILK. Configurations the
+    // native search path still codes keep the uncapped reference.
+    let search_path = encoder
+        .silk
+        .as_ref()
+        .is_some_and(|silk| silk.core.is_none());
+    let reference =
+        c_relative.then(|| qualification::reference_reconstruction(config, input, !search_path));
     // Per-channel gates prevent a loud channel from hiding a muted quiet one.
     for channel in 0..channels {
         let snr = channel_snr(input, aligned, channels, channel, start);
