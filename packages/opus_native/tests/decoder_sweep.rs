@@ -338,14 +338,14 @@ fn native_content(kind: u32, rate: u32, channels: usize, samples: usize, seed: u
 
 /// Native-encoder streams of one shard, in the oracle's decode-mode input
 /// format, and the count of configurations the native encoder rejects.
+/// `variants` streams are drawn per mode, rate and layout.
 #[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
-fn native_streams(index: usize, shards: usize) -> (Vec<u8>, usize, usize) {
+fn native_streams(
+    (index, shards): (usize, usize),
+    variants: usize,
+    filter: Option<&str>,
+) -> (Vec<u8>, usize, usize) {
     use moosicbox_opus_native::{Bandwidth, Encoder, EncoderConfig, EncoderControl, EncoderMode};
-    // Native encoding is cheap next to the oracle's: four draws per variant.
-    let variants = 4 * std::env::var("MOOSICBOX_OPUS_SWEEP_VARIANTS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(5_usize);
     let rates = [8000_u32, 12000, 16000, 24000, 48000];
     let tenths = [25_usize, 50, 100, 200, 400, 600, 800, 1000, 1200];
     let bitrates = [
@@ -363,7 +363,6 @@ fn native_streams(index: usize, shards: usize) -> (Vec<u8>, usize, usize) {
     let mut count = 0_usize;
     let mut rejected = 0_usize;
     let mut stream_index = 0_usize;
-    let filter = std::env::var("MOOSICBOX_OPUS_SWEEP_FILTER").ok();
     for mode in modes {
         for rate in rates {
             for channels in [1_usize, 2] {
@@ -391,9 +390,7 @@ fn native_streams(index: usize, shards: usize) -> (Vec<u8>, usize, usize) {
                         if fec { "-fec" } else { "" },
                         if float { "-float" } else { "" }
                     );
-                    if this % shards != index
-                        || filter.as_ref().is_some_and(|f| !name.contains(f.as_str()))
-                    {
+                    if this % shards != index || filter.is_some_and(|f| !name.contains(f)) {
                         continue;
                     }
                     let frame = rate as usize * tenth / 10_000;
@@ -493,7 +490,13 @@ fn native_shard(
     shards: usize,
 ) -> (Vec<String>, usize, usize) {
     use std::io::Write;
-    let (input, count, rejected) = native_streams(index, shards);
+    let filter = std::env::var("MOOSICBOX_OPUS_SWEEP_FILTER").ok();
+    // Native encoding is cheap next to the oracle's: four draws per variant.
+    let variants = 4 * std::env::var("MOOSICBOX_OPUS_SWEEP_VARIANTS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5_usize);
+    let (input, count, rejected) = native_streams((index, shards), variants, filter.as_deref());
     let mut child = Command::new("python3")
         .arg("-B")
         .arg(concat!(
@@ -553,6 +556,15 @@ fn native_encoder_streams_decode_identically_in_both_decoders() {
     }
     assert!(streams > 0, "the sweep selected no streams");
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A native-encoder sweep stream whose explicit SILK encoding (24 kHz
+/// stereo, 100 ms, switching content) overflowed a checked LPC prediction
+/// sum in debug builds; the accumulation wraps, as in release builds.
+#[test]
+fn native_sweep_silk_stream_encodes_in_debug_builds() {
+    let (_, count, rejected) = native_streams((0, 1), 20, Some("native0345-Silk-24000-2ch-100ms-"));
+    assert_eq!((count, rejected), (1, 0));
 }
 
 /// Streams from the sweep that once diverged, recorded with pinned C's

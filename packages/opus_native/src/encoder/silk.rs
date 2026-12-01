@@ -3163,13 +3163,14 @@ fn quantize_scheduled(
             current_gain = g;
         }
 
-        let prediction = ((lpc.len() / 2) as i32
-            + lpc
-                .iter()
-                .enumerate()
-                .map(|(j, &a)| ((i64::from(history[15 - j]) * i64::from(a)) >> 16) as i32)
-                .sum::<i32>())
-        .saturating_mul(16);
+        // The accumulation wraps, as release builds (and silk_SMLAWB) do; a
+        // checked sum panicked in debug builds on loud input.
+        let prediction = lpc
+            .iter()
+            .enumerate()
+            .map(|(j, &a)| ((i64::from(history[15 - j]) * i64::from(a)) >> 16) as i32)
+            .fold((lpc.len() / 2) as i32, i32::wrapping_add)
+            .saturating_mul(16);
         let long_prediction = pitch.map_or(0, |pitch| {
             let filter = pitch.coefficients(i / (rate / 200));
             let end = ltp.len();
