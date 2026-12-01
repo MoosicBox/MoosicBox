@@ -1,7 +1,8 @@
 //! switchy_regex against regex 1.x, the crate it replaces: generated patterns (valid and not)
 //! and haystacks, compared on compile errors (their exact text), `is_match`, `find_iter`,
-//! `captures_iter`, group names and counts, for `&str` and byte haystacks and the builder
-//! options callers use. The generator is seeded, so every run checks the same cases.
+//! `captures_iter`, group names and counts, and Unicode word boundaries (against regex-automata's
+//! NFA), for `&str` and byte haystacks and the builder options callers use. The generator is
+//! seeded, so every run checks the same cases.
 
 use std::fmt::Write as _;
 
@@ -354,6 +355,23 @@ fn compare(pattern: &str, ci: bool, unicode: bool, rng: &mut Rng, failures: &mut
                     "{context}: {} groups vs {}",
                     t.captures_len(),
                     o.captures_len()
+                );
+            }
+            let unicode_word = regex_automata::nfa::thompson::NFA::compiler()
+                .syntax(
+                    regex_automata::util::syntax::Config::new()
+                        .case_insensitive(ci)
+                        .unicode(unicode),
+                )
+                .build(pattern)
+                .unwrap()
+                .look_set_any()
+                .contains_word_unicode();
+            if unicode_word != o.has_unicode_word_boundary() {
+                let _ = writeln!(
+                    failures,
+                    "{context}: Unicode word boundary {unicode_word} vs {}",
+                    o.has_unicode_word_boundary()
                 );
             }
             let names_t: Vec<_> = t.capture_names().map(|n| n.map(str::to_string)).collect();

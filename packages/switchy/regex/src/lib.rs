@@ -166,6 +166,23 @@ macro_rules! regex_api {
             pub fn captures_len(&self) -> usize {
                 self.program.names.len()
             }
+
+            /// Whether the pattern asserts a Unicode word boundary: `\b`, `\B`, `\<`, `\>` or
+            /// a `\b{...}` with the `u` flag on. Engines that are DFAs alone cannot run these
+            /// (`regex-automata`'s DFAs refuse to build them), so callers matching what such an
+            /// engine accepts reject them too.
+            ///
+            /// ```
+            /// use switchy_regex::Regex;
+            ///
+            /// assert!(Regex::new(r"\bword").unwrap().has_unicode_word_boundary());
+            /// assert!(!Regex::new(r"(?-u:\b)word").unwrap().has_unicode_word_boundary());
+            /// assert!(!Regex::new(r"word").unwrap().has_unicode_word_boundary());
+            /// ```
+            #[must_use]
+            pub fn has_unicode_word_boundary(&self) -> bool {
+                self.program.has_unicode_word_boundary()
+            }
         }
 
         /// Options for compiling a [`Regex`].

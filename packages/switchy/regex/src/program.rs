@@ -180,6 +180,11 @@ impl Program {
             .with(|| Caches::new(&self.forward, &self.reverse, &self.shape), f)
     }
 
+    /// Whether some assertion looks at Unicode word characters.
+    pub const fn has_unicode_word_boundary(&self) -> bool {
+        self.forward.unicode_word
+    }
+
     /// Whether an empty match could land inside a character and must be skipped.
     const fn skips_splits(&self) -> bool {
         self.utf8 && self.forward.can_be_empty
