@@ -112,8 +112,7 @@ type NoisyCase = (usize, usize, usize, u32, usize);
 /// Cases of [`noisy_low_rate_mono_stereo_policy`] where pinned C misses the
 /// bar itself, with C's SNR on the same input and request: isolated impulses
 /// at 12 kbit/s 10 ms reconstruct at -0.051 dB (native -0.040 dB).
-const PINNED_C_BELOW_BAR: [(NoisyCase, f64); 1] =
-    [((12000, 1, 10, 12000, 2), -0.051)];
+const PINNED_C_BELOW_BAR: [(NoisyCase, f64); 1] = [((12000, 1, 10, 12000, 2), -0.051)];
 
 // Independent configurations can run concurrently under libtest.
 #[test_case::test_case(8000, 1)]
