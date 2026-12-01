@@ -190,7 +190,21 @@ fn shard(executable: &std::ffi::OsStr, index: usize, shards: usize) -> (Vec<Stri
 /// * `silk_plc_recovery_gain_wrap_12k`: SILK MB 60 ms; after concealment the
 ///   recovery gain exceeds unity and `silk_SMULWB`'s result wraps to 16 bits
 ///   (it panicked before).
+/// * `silk_side_lbrr_ltp_scaling_8k`: SILK NB 80 ms stereo whose side channel
+///   alone carries LBRR. A conditionally coded LBRR frame has no LTP scaling
+///   index; the decoder keyed it on the frame index instead.
+/// * `silk_fec_plc_rate_change_12k`: FEC decoding of a narrowband packet
+///   (without LBRR) after mediumband frames conceals at the new rate with the
+///   previous LPC zeroed until a frame decodes, as after any reset.
 const FIXTURES: &[(&str, &[u8])] = &[
+    (
+        "silk_side_lbrr_ltp_scaling_8k",
+        include_bytes!("fixtures/decoder_sweep/silk_side_lbrr_ltp_scaling_8k.bin"),
+    ),
+    (
+        "silk_fec_plc_rate_change_12k",
+        include_bytes!("fixtures/decoder_sweep/silk_fec_plc_rate_change_12k.bin"),
+    ),
     (
         "silk_plc_energy_geometry_12k",
         include_bytes!("fixtures/decoder_sweep/silk_plc_energy_geometry_12k.bin"),

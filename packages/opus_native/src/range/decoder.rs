@@ -377,7 +377,8 @@ impl RangeDecoder {
     ///
     /// # Errors
     ///
-    /// Returns an error if `ft == 0`, decoding fails, or the decoded value is >= `ft` (corrupt frame).
+    /// Returns an error if `ft == 0` or decoding fails. A corrupt frame whose
+    /// decoded value would reach `ft` yields `ft - 1`, as in the reference.
     pub fn ec_dec_uint(&mut self, ft: u32) -> Result<u32> {
         if ft == 0 {
             return Err(Error::RangeDecoder("ft must be positive".to_string()));
@@ -398,13 +399,9 @@ impl RangeDecoder {
             (t_high << (ftb - 8)) | t_low
         };
 
-        if t >= ft {
-            return Err(Error::RangeDecoder(format!(
-                "decoded value {t} >= ft {ft}, frame corrupt"
-            )));
-        }
-
-        Ok(t)
+        // Like entdec.c, a corrupt frame saturates rather than failing: the
+        // reference flags the error and returns ft - 1, and decoding goes on.
+        Ok(t.min(ft - 1))
     }
 
     /// Returns the number of whole bits decoded so far.

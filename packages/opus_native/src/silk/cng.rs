@@ -29,6 +29,21 @@ impl Default for ComfortNoise {
 }
 
 impl ComfortNoise {
+    /// `silk_CNG` begins every call, lost frames included, with
+    /// `silk_CNG_Reset` when the internal rate changed: evenly spaced NLSFs,
+    /// zero gain and the initial seed.
+    fn follow_rate(&mut self, rate: usize, order: usize) {
+        if self.rate != rate {
+            let step = 32767 / i16::try_from(order + 1).expect("SILK LPC order");
+            for (index, value) in self.nlsf_q15.iter_mut().take(order).enumerate() {
+                *value = step * i16::try_from(index + 1).expect("SILK LPC order");
+            }
+            self.gain_q16 = 0;
+            self.seed = 3_176_576;
+            self.rate = rate;
+        }
+    }
+
     pub(super) fn synthesize(
         &mut self,
         samples: &mut [i16],
@@ -39,6 +54,12 @@ impl ComfortNoise {
         let multiply = |a: i32, b: i32| {
             i32::try_from((i64::from(a) * i64::from(b)) >> 16).expect("bounded fixed-point product")
         };
+        let (rate, order) = match bandwidth {
+            crate::Bandwidth::Narrowband => (8000, 10),
+            crate::Bandwidth::Mediumband => (12000, 10),
+            _ => (16000, 16),
+        };
+        self.follow_rate(rate, order);
         let mut gain = multiply(i32::from(plc_random_q14), plc_gain_q16);
         if gain >= 1 << 21 || self.gain_q16 > 1 << 23 {
             gain = (gain >> 16) * (gain >> 16);
@@ -97,15 +118,7 @@ impl ComfortNoise {
         gains: &[i32],
         excitation: &[i32],
     ) {
-        if self.rate != rate {
-            let step = 32767 / i16::try_from(nlsf.len() + 1).expect("SILK LPC order");
-            for (index, value) in self.nlsf_q15.iter_mut().take(nlsf.len()).enumerate() {
-                *value = step * i16::try_from(index + 1).expect("SILK LPC order");
-            }
-            self.gain_q16 = 0;
-            self.seed = 3_176_576;
-            self.rate = rate;
-        }
+        self.follow_rate(rate, nlsf.len());
         self.synthesis_q14[..nlsf.len()].fill(0);
         if !inactive {
             return;

@@ -880,6 +880,16 @@ impl SilkDecoder {
         }
         let subframe = self.sample_rate as usize / 200;
         let count = usize::from(duration_ms) / 5;
+        // silk_PLC_conceal: until a frame decodes after a reset (including an
+        // internal-rate change), the previous LPC is treated as all zero.
+        let first_frame_after_reset = if channel == 0 {
+            self.decoder_reset
+        } else {
+            self.side_decoder_reset
+        };
+        if first_frame_after_reset {
+            self.concealment[channel].lpc_q12 = [0; 16];
+        }
         self.ltp_state[channel].lpc_history_q14.resize(16, 0);
         let mut pcm = self.concealment[channel].synthesize(
             &self.saved_excitation[channel],
@@ -1397,7 +1407,12 @@ impl SilkDecoder {
             let ltp_filters = self.decode_ltp_filter_coefficients(range_decoder)?;
 
             // RFC Table 5 Entry 12: LTP Scaling (conditional)
-            let should_decode_scaling = frame_index == 0;
+            // decode_indices reads the scaling only for CODE_INDEPENDENTLY:
+            // the packet's first frame, or (LBRR) a channel whose previous
+            // LBRR frame is absent; never after a skipped side frame.
+            let should_decode_scaling = self
+                .fec_previous
+                .map_or(frame_index == 0, |previous| !previous[channel_idx]);
             let ltp_scale = Self::decode_ltp_scaling(range_decoder, should_decode_scaling)?;
 
             (pitch_lags, ltp_filters, ltp_scale)

@@ -75,7 +75,12 @@ fn deterministic_malformed_corpus_has_common_expected_outcomes() {
         // Approved 2026-10-24: 128 one-byte-constituent records now follow
         // upstream PLC/DTX. Independent C replacement of precisely those
         // records reproduces this complete fingerprint (+298 bytes).
-        (19_809, 0x07bc_8c07_bd43_40e1),
+        // Updated 2026-12-01: ec_dec_uint saturates on corrupt frames as
+        // entdec.c does (returning ft - 1) instead of failing, and corrupt
+        // SILK frames now parse their LTP scaling as the reference does. The
+        // decoded sample count of every one of the 2,304 fuzz records now
+        // equals a fresh pinned C decoder's (27 differed before), +64 bytes.
+        (19_873, 0x090d_504b_0bfe_4109),
     );
 }
 
