@@ -40,18 +40,123 @@ const fn round(x: i32, shift: u32) -> i32 {
 fn downshift(x: &mut [Complex], remaining: &mut u32, step: u32) {
     let shift = step.min(*remaining);
     *remaining -= shift;
-    for value in x {
-        if shift == 1 {
+    if shift == 1 {
+        for value in x {
             value.0 >>= 1;
             value.1 >>= 1;
-        } else if shift > 1 {
+        }
+    } else if shift > 1 {
+        for value in x {
             value.0 = round(value.0, shift);
             value.1 = round(value.1, shift);
         }
     }
 }
 
-#[allow(clippy::too_many_lines)]
+/// Radix-2 butterflies of the final (m = 4) stage: `kf_bfly2`.
+fn butterfly2(x: &mut [Complex], groups: usize) {
+    for block in x.as_chunks_mut::<8>().0.iter_mut().take(groups) {
+        let (low, high) = block.split_at_mut(4);
+        let rotations = [
+            high[0],
+            (
+                smul(high[1].0.wrapping_add(high[1].1), 23_170),
+                smul(high[1].1.wrapping_sub(high[1].0), 23_170),
+            ),
+            (high[2].1, high[2].0.wrapping_neg()),
+            (
+                smul(high[3].1.wrapping_sub(high[3].0), 23_170),
+                smul(high[3].1.wrapping_add(high[3].0).wrapping_neg(), 23_170),
+            ),
+        ];
+        for j in 0..4 {
+            let a = low[j];
+            low[j] = add(a, rotations[j]);
+            high[j] = sub(a, rotations[j]);
+        }
+    }
+}
+
+/// Radix-4 butterflies: `kf_bfly4` (twiddle-free when `m == 1`).
+fn butterfly4(x: &mut [Complex], groups: usize, m: usize, mm: usize, stride: usize) {
+    for group in 0..groups {
+        for j in 0..m {
+            let base = group * mm + j;
+            let a = x[base];
+            let (v1, v2, v3) = if m == 1 {
+                (x[base + 1], x[base + 2], x[base + 3])
+            } else {
+                (
+                    cmul(x[base + m], FFT_TWIDDLES[j * stride]),
+                    cmul(x[base + 2 * m], FFT_TWIDDLES[2 * j * stride]),
+                    cmul(x[base + 3 * m], FFT_TWIDDLES[3 * j * stride]),
+                )
+            };
+            let s5 = sub(a, v2);
+            let combined = add(a, v2);
+            let s3 = add(v1, v3);
+            let s4 = sub(v1, v3);
+            x[base] = add(combined, s3);
+            x[base + 2 * m] = sub(combined, s3);
+            x[base + m] = (s5.0.wrapping_add(s4.1), s5.1.wrapping_sub(s4.0));
+            x[base + 3 * m] = (s5.0.wrapping_sub(s4.1), s5.1.wrapping_add(s4.0));
+        }
+    }
+}
+
+/// Radix-3 butterflies: `kf_bfly3`.
+fn butterfly3(x: &mut [Complex], groups: usize, m: usize, mm: usize, stride: usize) {
+    for group in 0..groups {
+        for j in 0..m {
+            let base = group * mm + j;
+            let a = x[base];
+            let v1 = cmul(x[base + m], FFT_TWIDDLES[j * stride]);
+            let v2 = cmul(x[base + 2 * m], FFT_TWIDDLES[2 * j * stride]);
+            let s3 = add(v1, v2);
+            let s0 = scale(sub(v1, v2), -28_378);
+            let middle = (a.0.wrapping_sub(s3.0 >> 1), a.1.wrapping_sub(s3.1 >> 1));
+            x[base] = add(a, s3);
+            x[base + 2 * m] = (middle.0.wrapping_add(s0.1), middle.1.wrapping_sub(s0.0));
+            x[base + m] = (middle.0.wrapping_sub(s0.1), middle.1.wrapping_add(s0.0));
+        }
+    }
+}
+
+/// Radix-5 butterflies: `kf_bfly5`.
+fn butterfly5(x: &mut [Complex], groups: usize, m: usize, mm: usize, stride: usize) {
+    for group in 0..groups {
+        for j in 0..m {
+            let base = group * mm + j;
+            let a = x[base];
+            let v1 = cmul(x[base + m], FFT_TWIDDLES[j * stride]);
+            let v2 = cmul(x[base + 2 * m], FFT_TWIDDLES[2 * j * stride]);
+            let v3 = cmul(x[base + 3 * m], FFT_TWIDDLES[3 * j * stride]);
+            let v4 = cmul(x[base + 4 * m], FFT_TWIDDLES[4 * j * stride]);
+            let s7 = add(v1, v4);
+            let s10 = sub(v1, v4);
+            let s8 = add(v2, v3);
+            let s9 = sub(v2, v3);
+            x[base] = add(a, add(s7, s8));
+            let s5 = add(a, add(scale(s7, 10_126), scale(s8, -26_510)));
+            let s6 = (
+                smul(s10.1, -31_164).wrapping_add(smul(s9.1, -19_261)),
+                smul(s10.0, -31_164)
+                    .wrapping_add(smul(s9.0, -19_261))
+                    .wrapping_neg(),
+            );
+            x[base + m] = sub(s5, s6);
+            x[base + 4 * m] = add(s5, s6);
+            let s11 = add(a, add(scale(s7, -26_510), scale(s8, 10_126)));
+            let s12 = (
+                smul(s9.1, -31_164).wrapping_sub(smul(s10.1, -19_261)),
+                smul(s10.0, -19_261).wrapping_sub(smul(s9.0, -31_164)),
+            );
+            x[base + 2 * m] = add(s11, s12);
+            x[base + 3 * m] = sub(s11, s12);
+        }
+    }
+}
+
 pub fn fft(x: &mut [Complex], shift: usize, mut down: u32) {
     let factors: &[(usize, usize)] = match shift {
         0 => &[(5, 96), (3, 32), (4, 8), (2, 4), (4, 1)],
@@ -60,9 +165,10 @@ pub fn fft(x: &mut [Complex], shift: usize, mut down: u32) {
         3 => &[(5, 12), (3, 4), (4, 1)],
         _ => unreachable!(),
     };
-    let mut strides = vec![1];
-    for &(radix, _) in factors {
-        strides.push(strides.last().unwrap() * radix);
+    // Groups per stage: the product of the preceding radices.
+    let mut strides = [1_usize; 6];
+    for (stage, &(radix, _)) in factors.iter().enumerate() {
+        strides[stage + 1] = strides[stage] * radix;
     }
     for stage in (0..factors.len()).rev() {
         let (radix, m) = factors[stage];
@@ -79,87 +185,12 @@ pub fn fft(x: &mut [Complex], shift: usize, mut down: u32) {
                 _ => unreachable!(),
             },
         );
-        for group in 0..groups {
-            if radix == 2 {
-                let base = group * 8;
-                let source = x[base + 4..base + 8].to_vec();
-                let rotations = [
-                    source[0],
-                    (
-                        smul(source[1].0.wrapping_add(source[1].1), 23_170),
-                        smul(source[1].1.wrapping_sub(source[1].0), 23_170),
-                    ),
-                    (source[2].1, source[2].0.wrapping_neg()),
-                    (
-                        smul(source[3].1.wrapping_sub(source[3].0), 23_170),
-                        smul(source[3].1.wrapping_add(source[3].0).wrapping_neg(), 23_170),
-                    ),
-                ];
-                for j in 0..4 {
-                    let a = x[base + j];
-                    x[base + j] = add(a, rotations[j]);
-                    x[base + 4 + j] = sub(a, rotations[j]);
-                }
-                continue;
-            }
-            for j in 0..m {
-                let base = group * mm + j;
-                let a = x[base];
-                let mut v = [(0, 0); 5];
-                v[0] = a;
-                for k in 1..radix {
-                    v[k] = if radix == 4 && m == 1 {
-                        x[base + k * m]
-                    } else {
-                        cmul(x[base + k * m], FFT_TWIDDLES[k * j * stride])
-                    };
-                }
-                match radix {
-                    4 => {
-                        let s5 = sub(a, v[2]);
-                        let combined = add(a, v[2]);
-                        let s3 = add(v[1], v[3]);
-                        let s4 = sub(v[1], v[3]);
-                        x[base] = add(combined, s3);
-                        x[base + 2 * m] = sub(combined, s3);
-                        x[base + m] = (s5.0.wrapping_add(s4.1), s5.1.wrapping_sub(s4.0));
-                        x[base + 3 * m] = (s5.0.wrapping_sub(s4.1), s5.1.wrapping_add(s4.0));
-                    }
-                    3 => {
-                        let s3 = add(v[1], v[2]);
-                        let s0 = scale(sub(v[1], v[2]), -28_378);
-                        let middle = (a.0.wrapping_sub(s3.0 >> 1), a.1.wrapping_sub(s3.1 >> 1));
-                        x[base] = add(a, s3);
-                        x[base + 2 * m] =
-                            (middle.0.wrapping_add(s0.1), middle.1.wrapping_sub(s0.0));
-                        x[base + m] = (middle.0.wrapping_sub(s0.1), middle.1.wrapping_add(s0.0));
-                    }
-                    5 => {
-                        let s7 = add(v[1], v[4]);
-                        let s10 = sub(v[1], v[4]);
-                        let s8 = add(v[2], v[3]);
-                        let s9 = sub(v[2], v[3]);
-                        x[base] = add(a, add(s7, s8));
-                        let s5 = add(a, add(scale(s7, 10_126), scale(s8, -26_510)));
-                        let s6 = (
-                            smul(s10.1, -31_164).wrapping_add(smul(s9.1, -19_261)),
-                            smul(s10.0, -31_164)
-                                .wrapping_add(smul(s9.0, -19_261))
-                                .wrapping_neg(),
-                        );
-                        x[base + m] = sub(s5, s6);
-                        x[base + 4 * m] = add(s5, s6);
-                        let s11 = add(a, add(scale(s7, -26_510), scale(s8, 10_126)));
-                        let s12 = (
-                            smul(s9.1, -31_164).wrapping_sub(smul(s10.1, -19_261)),
-                            smul(s10.0, -19_261).wrapping_sub(smul(s9.0, -31_164)),
-                        );
-                        x[base + 2 * m] = add(s11, s12);
-                        x[base + 3 * m] = sub(s11, s12);
-                    }
-                    _ => unreachable!(),
-                }
-            }
+        match radix {
+            2 => butterfly2(x, groups),
+            3 => butterfly3(x, groups, m, mm, stride),
+            4 => butterfly4(x, groups, m, mm, stride),
+            5 => butterfly5(x, groups, m, mm, stride),
+            _ => unreachable!(),
         }
     }
     let remaining = down;
