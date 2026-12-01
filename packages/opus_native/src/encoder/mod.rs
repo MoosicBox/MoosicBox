@@ -442,10 +442,11 @@ impl Encoder {
         let mut silk = silk::SilkEncoder::new(internal)?;
         let libopus = config.sample_rate as usize / 400 + config.sample_rate as usize / 250;
         let mut encoder = Self::new_celt_frame(EncoderConfig::default())?;
-        // Same-rate input is coded by the libopus SILK core (see
-        // `SilkEncoder::enable_core`), whose whole path (resampler, encoder and
-        // decoder) has libopus's delay.
-        if !converted && silk.enable_core()? {
+        // Input that libopus codes as SILK is coded by the libopus SILK core
+        // (see `SilkEncoder::enable_core`), whose whole path (resampler,
+        // encoder and decoder) has libopus's delay.
+        let core = silk.enable_core(config)?;
+        if core {
             encoder.silk_core_delay = libopus;
         }
         encoder.config = config;
@@ -453,8 +454,8 @@ impl Encoder {
         // libopus pads CBR SILK packets to their size too.
         encoder.packet_bytes = packet::cbr_bytes(config.bitrate, size);
         encoder.silk = Some(silk);
-        if converted {
-            // libopus codes these rates as hybrid; the search path keeps its
+        if converted && !core {
+            // libopus codes this request as hybrid; the search path keeps its
             // native conversion.
             let input = resample::SilkInput::new(
                 channel_count(config.channels),

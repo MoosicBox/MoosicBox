@@ -653,6 +653,7 @@ fn core_and_reference_stream(config: EncoderConfig, input: &[f32]) -> CoreStream
 
 #[test]
 #[ignore = "requires explicit pinned C oracle and reviewed media; same-rate SILK must match libopus packets"]
+#[allow(clippy::too_many_lines)] // One table of oracle cases.
 fn public_silk_core_media_packets_match_c() {
     // Two seconds of reviewed speech and music, flush packets included, at
     // 10/20/40/60 ms; a 60 ms rate that is not a whole number of 3-byte steps
@@ -766,6 +767,89 @@ fn public_silk_core_media_packets_match_c() {
         "packets differing from pinned C: {failures:?}"
     );
     assert_eq!(ranked, EXPECTED_RANKED, "streams taking the stereo ranking");
+    let failures = narrowed_and_resampled_core_failures(&directory);
+    assert!(
+        failures.is_empty(),
+        "narrowed or resampled packets differing from pinned C: {failures:?}"
+    );
+}
+
+/// Part of [`public_silk_core_media_packets_match_c`]: the streams differing
+/// from pinned C among requests where libopus narrows SILK below the input
+/// rate (8 kHz internal for 12/16 kHz input near the floors) and 24/48 kHz
+/// input that libopus codes as SILK (resampled to 8/16 kHz): one second of
+/// reviewed speech and music, flush packets included. Stereo streams compare
+/// up to their first ranked stereo packet; requests libopus codes as hybrid
+/// are not coded by the core and are skipped.
+fn narrowed_and_resampled_core_failures(directory: &str) -> Vec<String> {
+    let mut failures = Vec::new();
+    let mut compared = Vec::new();
+    for kind in ["speech", "music"] {
+        let source = reviewed_media(directory, kind);
+        for rate in [12000_usize, 16000, 24000, 48000] {
+            for channels in [crate::Channels::Mono, crate::Channels::Stereo] {
+                let count = super::super::channel_count(channels);
+                let converted = candidate_media(
+                    &source,
+                    if kind == "speech" { 8000 } else { 48000 },
+                    if kind == "speech" { 1 } else { 2 },
+                    rate as u32,
+                    count,
+                );
+                let input: Vec<f32> = converted[..rate * count]
+                    .iter()
+                    .map(|&x| f32::from(x) / 32768.0)
+                    .collect();
+                let bitrates: &[u32] = if count == 1 {
+                    &[5_000, 6_000, 7_200, 9_000, 11_000, 14_000]
+                } else {
+                    &[10_000, 10_400, 12_000, 14_000]
+                };
+                for milliseconds in [10, 20, 40, 60, 120] {
+                    for &bitrate in bitrates {
+                        if milliseconds == 10 && bitrate < [7_200, 10_400][count - 1] {
+                            continue;
+                        }
+                        let config = EncoderConfig {
+                            sample_rate: SampleRate::from_hz(rate as u32).unwrap(),
+                            channels,
+                            frame_size: rate * milliseconds / 1000,
+                            bitrate,
+                        };
+                        let case = format!("{kind}/{rate}/{count}/{milliseconds}/{bitrate}");
+                        let (packets, reference, ranked) =
+                            core_and_reference_stream(config, &input);
+                        let Some(ranked) = ranked else {
+                            continue;
+                        };
+                        compared.push(case.clone());
+                        if packets.len() != reference.len() {
+                            failures.push(format!("{case}: packet count"));
+                            continue;
+                        }
+                        if let Some(index) = packets
+                            .iter()
+                            .zip(&reference)
+                            .position(|(packet, expected)| packet != expected)
+                            && !(ranked[index] && packets[index][0] & 4 != 0)
+                        {
+                            failures.push(format!("{case} packet {index}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("SILK core narrowed/resampled: {} streams", compared.len());
+    for rate in [12000, 16000, 24000, 48000] {
+        assert!(
+            compared
+                .iter()
+                .any(|case| case.contains(&format!("/{rate}/"))),
+            "no {rate} Hz stream is coded by the core"
+        );
+    }
+    failures
 }
 
 #[test]
@@ -1512,7 +1596,7 @@ fn silk_core_frame_that_busts_its_budget_becomes_libopus_plc_frame() {
         bitrate: 32_000,
     };
     let mut encoder = SilkEncoder::new(config).unwrap();
-    assert!(encoder.enable_core().unwrap());
+    assert!(encoder.enable_core(config).unwrap());
     let mut random = 7_u32;
     let mut noise = || {
         (0..320)

@@ -287,19 +287,22 @@ coherent release receipt and fresh run remain necessary after any codec changes.
 
 ## SILK encoder core and its native deviations
 
-`Encoder::new_silk` codes 8/12/16 kHz input with a port of pinned libopus's
-fixed-point SILK encoder (`src/encoder/silk/fix`: `silk_Encode` with the copy
-resampler, mid/side prediction, VAD, bit reservoir, 10..60 ms SILK packets with
+`Encoder::new_silk` codes input that libopus codes as SILK with a port of pinned
+libopus's fixed-point SILK encoder (`src/encoder/silk/fix`: `silk_Encode` with its
+input resampler (copy, or AR2 + FIR down to the internal rate), mid/side prediction, VAD, bit reservoir, 10..60 ms SILK packets with
 conditional coding, and `silk_encode_frame_FIX` with pitch, noise shaping, LPC/NLSF,
-LTP, gain processing, CBR rate control and `NSQ_del_dec` at complexity 10), plus
-libopus's 3 Hz `dc_reject`, CBR packet sizing, trailing-zero stripping and its
+LTP, gain processing, CBR rate control and `NSQ_del_dec` at complexity 10), at
+libopus's internal rate (its automatic bandwidth: narrowband below its 9 kbit/s
+equivalent-rate threshold, otherwise the input's bandwidth up to wideband, with
+`opus_encode_frame_native`'s internal-rate limits), plus libopus's 3 Hz `dc_reject`, CBR packet sizing, trailing-zero stripping and its
 concealment frame (TOC and one zero byte) for a SILK frame that busts its budget.
 80/100/120 ms packets are split and framed as libopus does (2 x 40, 5 x 20, 2 x 60,
 with `encode_multiframe_packet`'s per-frame budgets). `public_silk_core_packets_match_c`,
 `public_silk_core_media_packets_match_c` (two seconds of reviewed speech and music
 with flush packets at 20..120 ms, 21 kbit/s 60/120 ms, stereo below libopus's
-mono-stream threshold and rates near the full-bandwidth floor) and
-`public_silk_core_stereo_tone_into_silence_matches_c` check that its Opus packets
+mono-stream threshold, rates near the full-bandwidth floor, and one second of 12/16 kHz
+input narrowed to 8 kHz near the floors and of 24/48 kHz input libopus codes as SILK,
+at 10..120 ms) and `public_silk_core_stereo_tone_into_silence_matches_c` check that its Opus packets
 equal pinned C's byte for byte wherever no deviation below applies. Approved native
 deviations:
 
@@ -319,9 +322,8 @@ deviations:
   80/100/120 ms packet full-width frames as `encode_multiframe_packet` codes them),
   but libopus's multi-frame path then pins its stream to mono for good
   (`force_channels = 1`), while native keeps applying its rate rule and ranking.
-* **Search path kept.** Packets too small for libopus's frames at the full internal
-  bandwidth (libopus narrows the bandwidth there), 10 ms 12/16 kHz stereo below
-  libopus's stereo threshold, and 24/48 kHz input (which libopus codes as hybrid)
+* **Search path kept.** 10 ms stereo coded at a 12/16 kHz internal rate below
+  libopus's stereo threshold, and 24/48 kHz requests that libopus codes as hybrid,
   stay on the native search encoder.
 
 ## Exact 192-case SILK command and serial shards

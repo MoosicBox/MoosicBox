@@ -145,6 +145,9 @@ pub(super) struct SilkEncoder {
 #[derive(Clone)]
 struct CoreStream {
     encoder: fix::CoreEncoder,
+    /// Input (API) rate and libopus's SILK internal rate, in Hz.
+    api_rate: usize,
+    internal_rate: usize,
     /// Duration of one core (SILK) packet.
     payload_ms: usize,
     /// libopus `prev_channels` and `silk_mode.toMono`.
@@ -667,7 +670,7 @@ impl SilkEncoder {
         if self.core.is_some() {
             self.core = None;
             // A freshly constructed encoder is always valid here.
-            let _ = self.enable_core();
+            let _ = self.enable_core(self.config);
         }
         #[cfg(test)]
         {
@@ -680,52 +683,48 @@ impl SilkEncoder {
     /// one SILK packet each; longer ones are split as libopus splits them
     /// (80 ms into 2 x 40, 100 ms into 5 x 20, 120 ms into 2 x 60).
     ///
+    /// `api` is the stream's configuration at its input rate (8..48 kHz); the
+    /// core codes it at libopus's internal rate (see [`libopus_silk_rate`]),
+    /// and the encoder takes `api` as its configuration.
+    ///
     /// Returns whether the core was enabled. The search path keeps:
-    /// * packets too small for libopus's frame at the full internal
-    ///   bandwidth (libopus narrows the bandwidth there; its frames at this
-    ///   bandwidth exceed the packets), and
-    /// * 10 ms 12/16 kHz stereo below libopus's stereo threshold, where
-    ///   libopus codes a downmix that loses both channels of input whose
-    ///   channels differ and its full-width stereo stream does not fit.
-    pub(super) fn enable_core(&mut self) -> Result<bool> {
-        let rate = sample_rate(self.config.sample_rate)?;
-        let payload_ms = match self.config.frame_size * 1000 / rate {
+    /// * 24/48 kHz input that libopus codes as hybrid, and
+    /// * 10 ms 12/16 kHz internal-rate stereo below libopus's stereo
+    ///   threshold, where libopus codes a downmix that loses both channels
+    ///   of input whose channels differ and its full-width stereo stream does
+    ///   not fit.
+    pub(super) fn enable_core(&mut self, api: EncoderConfig) -> Result<bool> {
+        let rate = api.sample_rate as usize;
+        let payload_ms = match api.frame_size * 1000 / rate {
             80 => 40,
             100 => 20,
             120 => 60,
             ms => ms,
         };
-        // Smallest payloads (bytes after the TOC) at which libopus's SILK
-        // frames fit speech and noise at the full internal bandwidth, with a
-        // margin.
-        let minimum_payload = match (payload_ms, rate) {
-            (10, 8000) => 12,
-            (10, 12000) => 13,
-            (10, _) => 16,
-            (20, 16000) => 20,
-            (20, _) => 15,
-            (40, 16000) => 40,
-            (40, _) => 28,
-            (_, 16000) => 58,
-            _ => 42,
-        };
         let unit = rate * payload_ms / 1000;
-        let budget = if unit == self.config.frame_size {
-            super::packet::cbr_bytes(self.config.bitrate, unit * 48_000 / rate)
+        let budget = if unit == api.frame_size {
+            super::packet::cbr_bytes(api.bitrate, unit * 48_000 / rate)
         } else {
-            constituent_budget(self.config.bitrate, rate, self.config.frame_size, unit, 0)
+            constituent_budget(api.bitrate, rate, api.frame_size, unit, 0)
         };
-        if budget.saturating_sub(1) < minimum_payload
-            || (self.config.channels == crate::Channels::Stereo
-                && payload_ms == 10
-                && rate >= 12_000
-                && libopus_mono_stream(self.config.bitrate, 100, false))
+        let channels = super::channel_count(api.channels);
+        let Some(internal_rate) =
+            libopus_silk_rate(rate, channels, api.bitrate, api.frame_size, unit, budget)
+        else {
+            return Ok(false);
+        };
+        if channels == 2
+            && payload_ms == 10
+            && internal_rate >= 12_000
+            && libopus_mono_stream(api.bitrate, 100, false)
         {
             return Ok(false);
         }
-        let channels = super::channel_count(self.config.channels);
+        self.config = api;
         self.core = Some(Box::new(CoreStream {
-            encoder: fix::CoreEncoder::new(rate / 1000, rate / 1000, payload_ms, 10),
+            encoder: fix::CoreEncoder::new(rate / 1000, internal_rate / 1000, payload_ms, 10),
+            api_rate: rate,
+            internal_rate,
             payload_ms,
             prev_channels: 0,
             to_mono: false,
@@ -873,7 +872,7 @@ impl SilkEncoder {
         force_stereo: bool,
         plc_on_overflow: bool,
     ) -> Result<Vec<u8>> {
-        let rate = sample_rate(config.sample_rate)?;
+        let rate = core.api_rate;
         let channels = super::channel_count(config.channels);
         let frame_size = config.frame_size;
         // libopus's CBR packet bytes (`opus_encode_native`), or the budget
@@ -921,9 +920,10 @@ impl SilkEncoder {
             payload.truncate(length);
             payload
         };
-        let config_number = match bandwidth(config.sample_rate) {
-            Bandwidth::Narrowband => 0,
-            Bandwidth::Mediumband => 4,
+        // The TOC carries SILK's internal bandwidth.
+        let config_number = match core.internal_rate {
+            8000 => 0,
+            12000 => 4,
             _ => 8,
         } + match core.payload_ms {
             10 => 0,
@@ -987,7 +987,10 @@ impl SilkEncoder {
     }
 
     pub(super) fn encode(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
-        let rate = sample_rate(self.config.sample_rate)?;
+        let rate = self.core.as_ref().map_or_else(
+            || sample_rate(self.config.sample_rate),
+            |core| Ok(core.api_rate),
+        )?;
         if self.config.channels == crate::Channels::Stereo {
             self.rate_mono = libopus_mono_stream(
                 self.config.bitrate,
@@ -2900,6 +2903,85 @@ impl SilkEncoder {
 /// scaled by the product of both energies to stay in exact integers.
 const fn layout_score([left, right, energy_left, energy_right]: [i128; 4]) -> i128 {
     left * energy_right + right * energy_left
+}
+
+/// libopus's SILK internal rate for a constant CBR request, or `None` where
+/// libopus codes the input as hybrid (`opus_encode_native`'s automatic
+/// bandwidth on its first frame, which a constant request keeps, then
+/// `opus_encode_frame_native`'s internal-rate limits and
+/// `silk_control_audio_bandwidth`): `compute_equiv_rate` for the stream's
+/// channels (CBR, complexity 10, no loss, SILK mode), the AUDIO-application
+/// thresholds without signal analysis (voice estimate 48; mediumband is not
+/// chosen automatically), at most wideband below a 15 kbit/s packet rate,
+/// capped by the input rate. `frame_size` is the packet's duration and
+/// `unit`/`unit_bytes` its (first) SILK frame's duration and byte budget.
+fn libopus_silk_rate(
+    rate: usize,
+    channels: usize,
+    bitrate: u32,
+    frame_size: usize,
+    unit: usize,
+    unit_bytes: usize,
+) -> Option<usize> {
+    const NB: u8 = 0;
+    const MB: u8 = 1;
+    const WB: u8 = 2;
+    const SWB: u8 = 3;
+    const FB: u8 = 4;
+    let frame_rate = (rate / frame_size) as i64;
+    let stream_channels: i64 =
+        if channels == 2 && !libopus_mono_stream(bitrate, frame_rate as u32, false) {
+            2
+        } else {
+            1
+        };
+    let mut equiv = i64::from(bitrate);
+    if frame_rate > 50 {
+        equiv -= (40 * stream_channels + 20) * (frame_rate - 50);
+    }
+    equiv -= equiv / 12;
+    // music + voice_est^2 * (voice - music) >> 14 at voice estimate 48.
+    let interpolate = |music: i64, voice: i64| music + ((48 * 48 * (voice - music)) >> 14);
+    let mut bandwidth = if equiv >= interpolate(12_000, 14_000) {
+        FB
+    } else if equiv >= interpolate(11_000, 13_500) {
+        SWB
+    } else if equiv >= 9000 {
+        // The NB<->MB and MB<->WB thresholds are equal, and libopus codes
+        // an automatic mediumband as wideband.
+        WB
+    } else {
+        NB
+    };
+    let packet_bytes = super::packet::cbr_bytes(bitrate, frame_size * 48_000 / rate) as i64;
+    if frame_rate * packet_bytes * 8 < 15_000 {
+        bandwidth = bandwidth.min(WB);
+    }
+    bandwidth = bandwidth.min(match rate {
+        8000 => NB,
+        12000 => MB,
+        16000 => WB,
+        24000 => SWB,
+        _ => FB,
+    });
+    let mut desired = match bandwidth {
+        NB => 8000,
+        MB => 12000,
+        WB => 16000,
+        _ => return None,
+    };
+    let unit_rate = (rate / unit) as i64;
+    let mut effective_max_rate = unit_rate * unit_bytes as i64 * 8;
+    if unit_rate > 50 {
+        effective_max_rate = effective_max_rate * 2 / 3;
+    }
+    if effective_max_rate < 8000 {
+        desired = desired.min(12_000);
+    }
+    if effective_max_rate < 7000 {
+        desired = desired.min(8000);
+    }
+    Some(desired.min(rate))
 }
 
 /// libopus's rate-only stream-channel decision for stereo input
