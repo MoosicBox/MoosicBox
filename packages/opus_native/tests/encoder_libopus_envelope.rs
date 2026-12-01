@@ -213,6 +213,18 @@ fn native_decode(case: Case, packets: &[Vec<u8>]) -> Vec<i16> {
     output
 }
 
+/// `OPUS_GET_LOOKAHEAD` of the pinned C reference encoder for `case` (see
+/// `encoder_envelope_oracle.py`): Fs/400 at the restricted-low-delay
+/// application used for explicit CELT, which the native encoder codes exactly
+/// as libopus does there; Fs/400 + Fs/250 at the audio application otherwise.
+const fn c_lookahead(case: Case) -> usize {
+    if case.mode == CELT {
+        (case.rate / 400) as usize
+    } else {
+        (case.rate / 400 + case.rate / 250) as usize
+    }
+}
+
 fn snr(source: &[i16], decoded: &[i16], delay: usize, channels: usize) -> f64 {
     let aligned = &decoded[delay * channels..delay * channels + source.len()];
     let energy: f64 = source.iter().map(|&x| f64::from(x).powi(2)).sum();
@@ -554,8 +566,7 @@ fn formerly_rejected_configurations_against_pinned_c() {
                 "{case:?} libopus chose another mode"
             );
         }
-        // OPUS_GET_LOOKAHEAD for the audio application: Fs/400 + Fs/250.
-        let c_delay = (case.rate / 400 + case.rate / 250) as usize;
+        let c_delay = c_lookahead(case);
         let native_snr = snr(&input, &decoded, lookahead, case.channels);
         let c_snr = snr(&input, &c_decoded, c_delay, case.channels);
         println!(
@@ -1044,7 +1055,7 @@ fn framing_against_c(framed: Framed, kind: &str, input: &[i16]) -> Result<(), St
             return Err(format!("{case:?} {kind}: packet {index} TOC code"));
         }
     }
-    let c_delay = (case.rate / 400 + case.rate / 250) as usize;
+    let c_delay = c_lookahead(case);
     let native_snr = snr(input, &reference.native, lookahead, case.channels);
     let c_snr = snr(input, &reference.c, c_delay, case.channels);
     println!(

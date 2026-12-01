@@ -6,7 +6,8 @@ reference_oracle example. Usage: RATE CHANNELS MODE BITRATE FRAME_SIZE, where
 MODE is 0 (Auto) or an OPUS_SET_FORCE_MODE value. stdin: LE u32 sample count,
 that many interleaved LE i16 input samples, then LE u32-length-prefixed native
 packets. The C decoder decodes the native packets; the C encoder, configured
-like the native one (CBR, audio application), encodes the same input plus the
+like the native one (CBR; the audio application, or restricted low delay for
+explicit CELT), encodes the same input plus the
 frames needed to cover libopus's lookahead, and the C decoder decodes those.
 
 stdout: five LE u32-length-prefixed sections: C-decoded native PCM (i16),
@@ -58,7 +59,13 @@ c_tocs = []
 c_lengths = []
 c_counts = []
 with Oracle(executable) as reference:
-    reference.request("encoder", rate=rate, channels=channels)
+    # Explicit CELT (force mode 1002) is coded natively as libopus codes it at
+    # OPUS_APPLICATION_RESTRICTED_LOWDELAY (lookahead Fs/400), so the C
+    # reference uses that application too; other modes use the audio one.
+    if mode == 1002:
+        reference.request("encoder", rate=rate, channels=channels, application=2051)
+    else:
+        reference.request("encoder", rate=rate, channels=channels)
     reference.request(
         "configure",
         controls=([[11002, mode]] if mode else []) + [[4002, bitrate], [4006, 0]],
