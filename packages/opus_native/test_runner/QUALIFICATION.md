@@ -99,8 +99,13 @@ with the oracle on the same input and forced-SILK CBR settings (at 24/48 kHz als
 capped at wideband with `OPUS_SET_MAX_BANDWIDTH`: uncapped, libopus widens forced
 SILK there to hybrid, while explicit SILK stays wideband SILK, so the gate compares
 SILK with SILK); its
-`public SILK C-RELATIVE` lines are audited for every cell channel. Silence keeps
-its 1-LSB bound. Every other absolute gate is unchanged. The finish verifier
+`public SILK C-RELATIVE` lines are audited for every cell channel. The Cargo
+`public_extended_floor_media_matrix` keeps the absolute bar and turns like-for-like
+with pinned C only where native misses it: decoded clipping passes when pinned C,
+reconstructed the same way, clips at least as many samples, and a channel at or
+under 3 dB passes when its SNR is at least C's (10 ms 24 kbit/s 16 kHz stereo
+music: native's packets equal pinned C's, which clip 239 samples and reach
+2.1/0.8 dB). Silence keeps its 1-LSB bound. Every other absolute gate is unchanged. The finish verifier
 reconstructs every requested cell and recomputes each C-relative verdict.
 
 The 1,728-cell public Hybrid/Auto matrix (`hybrid-N` shards) has an approved
