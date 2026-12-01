@@ -290,6 +290,20 @@ pub struct SilkDecoder {
     saved_excitation: [[i32; 320]; 2],
 }
 
+/// `LPC_order / 2 + sum(A_Q12[k] * sLPC_Q14[i-k-1]) >> 16` (`silk_SMLAWB`) for
+/// an order-`D` filter over the 16 samples preceding `i`, with wrapping
+/// accumulation (whose order is immaterial).
+#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+#[inline]
+fn lpc_prediction<const D: usize>(coefficients: &[i64; 16], history: &[i32]) -> i32 {
+    let history: &[i32; 16] = history.try_into().expect("16 samples of LPC history");
+    let mut sum = (D as i32) >> 1;
+    for k in 0..D {
+        sum = sum.wrapping_add(((i64::from(history[15 - k]) * coefficients[k]) >> 16) as i32);
+    }
+    sum
+}
+
 impl SilkDecoder {
     fn memo_lsf(&self, stage: u8, residual: &[i8], bandwidth: Bandwidth) -> Result<Vec<i16>> {
         if self.coefficient_memo.is_none() {
@@ -952,50 +966,52 @@ impl SilkDecoder {
 
         // RFC lines 3593-3626: LSF Interpolation for 20ms frames
         // For 20ms frames with w_Q2 < 4, interpolate LSF for first half
-        let (mut lpc_coeffs_first_half, mut lpc_coeffs_second_half) =
-            if self.frame_size_ms == 20 && lsf_interp_weight < 4 {
-                // Get previous LSF based on bandwidth
-                let prev_lsf_vec: Option<Vec<i16>> = match bandwidth {
-                    Bandwidth::Narrowband | Bandwidth::Mediumband => {
-                        self.previous_lsf_nb.as_ref().map(|arr| arr.to_vec())
-                    }
-                    Bandwidth::Wideband => self.previous_lsf_wb.as_ref().map(|arr| arr.to_vec()),
-                    _ => None,
-                };
-                let prev_lsf = prev_lsf_vec.as_deref();
-
-                if let Some(prev_lsf) = prev_lsf {
-                    // RFC line 3623: n1_Q15[k] = n0_Q15[k] + (w_Q2*(n2_Q15[k] - n0_Q15[k]) >> 2)
-                    let mut nlsf_interpolated_q15 = vec![0_i16; nlsf_q15.len()];
-                    #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
-                    for k in 0..nlsf_q15.len() {
-                        let n0 = i32::from(prev_lsf[k]);
-                        let n2 = i32::from(nlsf_q15[k]);
-                        let w = lsf_interp_weight as i32;
-                        let product = w * (n2 - n0);
-                        nlsf_interpolated_q15[k] = (n0 + (product >> 2)) as i16;
-                    }
-
-                    // Convert both interpolated and current LSF to LPC with stability limiting
-                    let lpc_first = self.memo_lpc(&nlsf_interpolated_q15, bandwidth)?;
-                    let lpc_second = self.memo_lpc(&nlsf_q15, bandwidth)?;
-
-                    (
-                        lpc_first.iter().map(|&x| i32::from(x)).collect(),
-                        lpc_second.iter().map(|&x| i32::from(x)).collect(),
-                    )
-                } else {
-                    // No previous LSF available - use current for both halves
-                    let lpc = self.memo_lpc(&nlsf_q15, bandwidth)?;
-                    let lpc_i32: Vec<i32> = lpc.iter().map(|&x| i32::from(x)).collect();
-                    (lpc_i32.clone(), lpc_i32)
+        // Parsing redundancy (entropy only) needs no prediction coefficients.
+        let (mut lpc_coeffs_first_half, mut lpc_coeffs_second_half) = if entropy_only {
+            (Vec::new(), Vec::new())
+        } else if self.frame_size_ms == 20 && lsf_interp_weight < 4 {
+            // Get previous LSF based on bandwidth
+            let prev_lsf_vec: Option<Vec<i16>> = match bandwidth {
+                Bandwidth::Narrowband | Bandwidth::Mediumband => {
+                    self.previous_lsf_nb.as_ref().map(|arr| arr.to_vec())
                 }
+                Bandwidth::Wideband => self.previous_lsf_wb.as_ref().map(|arr| arr.to_vec()),
+                _ => None,
+            };
+            let prev_lsf = prev_lsf_vec.as_deref();
+
+            if let Some(prev_lsf) = prev_lsf {
+                // RFC line 3623: n1_Q15[k] = n0_Q15[k] + (w_Q2*(n2_Q15[k] - n0_Q15[k]) >> 2)
+                let mut nlsf_interpolated_q15 = vec![0_i16; nlsf_q15.len()];
+                #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
+                for k in 0..nlsf_q15.len() {
+                    let n0 = i32::from(prev_lsf[k]);
+                    let n2 = i32::from(nlsf_q15[k]);
+                    let w = lsf_interp_weight as i32;
+                    let product = w * (n2 - n0);
+                    nlsf_interpolated_q15[k] = (n0 + (product >> 2)) as i16;
+                }
+
+                // Convert both interpolated and current LSF to LPC with stability limiting
+                let lpc_first = self.memo_lpc(&nlsf_interpolated_q15, bandwidth)?;
+                let lpc_second = self.memo_lpc(&nlsf_q15, bandwidth)?;
+
+                (
+                    lpc_first.iter().map(|&x| i32::from(x)).collect(),
+                    lpc_second.iter().map(|&x| i32::from(x)).collect(),
+                )
             } else {
-                // 10ms frames or w_Q2 == 4: use current LSF for all subframes
+                // No previous LSF available - use current for both halves
                 let lpc = self.memo_lpc(&nlsf_q15, bandwidth)?;
                 let lpc_i32: Vec<i32> = lpc.iter().map(|&x| i32::from(x)).collect();
                 (lpc_i32.clone(), lpc_i32)
-            };
+            }
+        } else {
+            // 10ms frames or w_Q2 == 4: use current LSF for all subframes
+            let lpc = self.memo_lpc(&nlsf_q15, bandwidth)?;
+            let lpc_i32: Vec<i32> = lpc.iter().map(|&x| i32::from(x)).collect();
+            (lpc_i32.clone(), lpc_i32)
+        };
 
         if self.concealment[channel_idx].losses > 0 {
             for coefficients in [&mut lpc_coeffs_first_half, &mut lpc_coeffs_second_half] {
@@ -1157,6 +1173,10 @@ impl SilkDecoder {
                 quant_offset,
                 pulse_counts[block_idx],
             )?;
+            if entropy_only {
+                // Redundancy parsing needs no excitation (each frame codes its seed).
+                continue;
+            }
 
             // Reconstruct excitation (applies Q23 format, offset, LCG noise)
             let e_q23 = self.reconstruct_excitation(&e_raw, frame_type, quant_offset);
@@ -1238,8 +1258,8 @@ impl SilkDecoder {
             // Extract excitation for this subframe
             let subframe_start = subframe_idx * samples_per_subframe;
             let subframe_end = subframe_start + samples_per_subframe;
-            let excitation_q23: Vec<i32> = if subframe_end <= full_excitation.len() {
-                full_excitation[subframe_start..subframe_end].to_vec()
+            let excitation_q23: std::borrow::Cow<[i32]> = if subframe_end <= full_excitation.len() {
+                std::borrow::Cow::Borrowed(&full_excitation[subframe_start..subframe_end])
             } else {
                 // Handle edge case - pad with zeros if needed
                 let mut exc = vec![0_i32; samples_per_subframe];
@@ -1247,7 +1267,7 @@ impl SilkDecoder {
                 if available > 0 {
                     exc[..available].copy_from_slice(&full_excitation[subframe_start..]);
                 }
-                exc
+                std::borrow::Cow::Owned(exc)
             };
 
             // RFC lines 2553-2567: Gain dequantization
@@ -1314,16 +1334,17 @@ impl SilkDecoder {
             }
 
             // Apply LTP synthesis (long-term prediction) - returns Q14 residual
+            // Unvoiced: the residual is the excitation (no LTP filtering).
             let residual_q14 = if matches!(frame_type, FrameType::Voiced) || voiced_recovery {
-                self.voiced_history[channel_idx].residual(
+                std::borrow::Cow::Owned(self.voiced_history[channel_idx].residual(
                     &excitation_q23,
                     &params,
                     subframe_idx,
                     subframe_idx == 2 && lsf_interp_weight < 4,
                     samples_per_subframe * 4,
-                )?
+                )?)
             } else {
-                Self::ltp_synthesis_unvoiced(&excitation_q23)
+                excitation_q23
             };
 
             // Apply LPC synthesis (short-term prediction) - returns i16 samples directly
@@ -2680,9 +2701,14 @@ impl SilkDecoder {
     )]
     fn is_filter_stable(a32_q17: &[i32]) -> bool {
         let d_lpc = a32_q17.len();
+        assert!(d_lpc <= 16, "SILK LPC order is at most 16");
 
         // Step 1: Convert Q17 to Q12 coefficients (RFC line 4004)
-        let a32_q12: Vec<i32> = a32_q17.iter().map(|&a| (a + 16) >> 5).collect();
+        let mut a32_q12 = [0_i32; 16];
+        for (q12, &a) in a32_q12.iter_mut().zip(a32_q17) {
+            *q12 = (a + 16) >> 5;
+        }
+        let a32_q12 = &a32_q12[..d_lpc];
 
         // Step 2: DC response check (RFC lines 4008-4016)
         let dc_resp: i32 = a32_q12.iter().sum();
@@ -2691,12 +2717,12 @@ impl SilkDecoder {
         }
 
         // Step 3: Initialize Q24 coefficients and inverse gain (RFC lines 4020-4025)
-        let mut a32_q24 = vec![vec![0_i64; d_lpc]; d_lpc];
+        let mut a32_q24 = [[0_i64; 16]; 16];
         for (n, &coeff) in a32_q12.iter().enumerate() {
             a32_q24[d_lpc - 1][n] = i64::from(coeff) << 12;
         }
 
-        let mut inv_gain_q30 = vec![0_i64; d_lpc + 1];
+        let mut inv_gain_q30 = [0_i64; 17];
         inv_gain_q30[d_lpc] = 1_i64 << 30;
 
         // Step 4: Levinson recurrence (RFC lines 4039-4097)
@@ -3158,37 +3184,34 @@ impl SilkDecoder {
     ) -> Result<()> {
         use super::excitation_constants::get_pulse_split_pdf;
 
-        if pulse_count == 0 || partition_size == 1 {
-            if partition_size == 1 && pulse_count > 0 {
-                log::trace!("[SPLIT_BASE] Setting locations[{offset}] = {pulse_count}");
-                locations[offset] = pulse_count;
+        // Preorder traversal with an explicit stack (left halves first), as
+        // silk_shell_decoder's fixed decode_split order; a block of 16 has at
+        // most 4 pending right halves plus the current partition.
+        let mut stack = [(0_usize, 0_usize, 0_u8); 8];
+        stack[0] = (offset, partition_size, pulse_count);
+        let mut depth = 1;
+        while depth > 0 {
+            depth -= 1;
+            let (offset, size, count) = stack[depth];
+            if count == 0 {
+                continue;
             }
-            return Ok(());
+            if size == 1 {
+                locations[offset] = count;
+                continue;
+            }
+            let pdf = get_pulse_split_pdf(size, count).ok_or_else(|| {
+                Error::SilkDecoder(format!(
+                    "invalid pulse split parameters: size={size}, count={count}"
+                ))
+            })?;
+            #[allow(clippy::cast_possible_truncation)]
+            let left = range_decoder.ec_dec_icdf(pdf, 8)? as u8;
+            let half = size / 2;
+            stack[depth] = (offset + half, half, count - left);
+            stack[depth + 1] = (offset, half, left);
+            depth += 2;
         }
-
-        let pdf = get_pulse_split_pdf(partition_size, pulse_count).ok_or_else(|| {
-            Error::SilkDecoder(format!(
-                "invalid pulse split parameters: size={partition_size}, count={pulse_count}"
-            ))
-        })?;
-
-        let left_pulses = range_decoder.ec_dec_icdf(pdf, 8)?;
-
-        #[allow(clippy::cast_possible_truncation)]
-        let left_pulses_u8 = left_pulses as u8;
-        let right_pulses = pulse_count - left_pulses_u8;
-
-        let half_size = partition_size / 2;
-
-        Self::decode_split_recursive(range_decoder, locations, offset, half_size, left_pulses_u8)?;
-        Self::decode_split_recursive(
-            range_decoder,
-            locations,
-            offset + half_size,
-            half_size,
-            right_pulses,
-        )?;
-
         Ok(())
     }
 
@@ -3785,75 +3808,41 @@ impl SilkDecoder {
         self.prev_gain_q16[channel_idx] = params.gain_q16;
 
         let mut output = Vec::with_capacity(n);
+        // silk_SMLAWB multiplies by the low 16 bits of each Q12 coefficient.
+        let mut coefficients = [0_i64; 16];
+        for (c, &a) in coefficients.iter_mut().zip(&params.lpc_coeffs_q12) {
+            *c = i64::from(a);
+        }
+        // Apply gain and convert to output (matches libopus decode_core.c line 230):
+        // Gain_Q16 as Gain_Q10.
+        let gain_q10 = i64::from(params.gain_q16 >> 6);
 
         for i in 0..n {
-            // Short-term prediction (LPC): matches libopus decode_core.c lines 204-227
-            // LPC_pred_Q10 = sum(A_Q12[k] * sLPC_Q14[i-k-1]) in Q10 format
-            // Initialize with rounding bias (LPC_order / 2)
-            let mut lpc_pred_q10 = (d_lpc as i32) >> 1;
+            // Short-term prediction (LPC): matches libopus decode_core.c lines 204-227.
+            // LPC_pred_Q10 = LPC_order / 2 + sum(A_Q12[k] * sLPC_Q14[i-k-1]) >> 16,
+            // accumulated with wrapping (the order of a wrapping sum is immaterial).
+            let history = &slpc_q14[i..max_lpc_order + i];
+            let lpc_pred_q10 = if d_lpc == 16 {
+                lpc_prediction::<16>(&coefficients, history)
+            } else {
+                lpc_prediction::<10>(&coefficients, history)
+            };
 
-            for k in 0..d_lpc {
-                let a_q12 = i32::from(params.lpc_coeffs_q12[k]);
-                let slpc_prev = slpc_q14[max_lpc_order + i - k - 1];
-
-                // silk_SMLAWB: (a + (b * (i16)c) >> 16)
-                // Cast a_q12 to i16 (low 16 bits) before multiplication
-                // slpc_prev is Q14, a_q12 is Q12, product is Q26, >> 16 gives Q10
-                let product = ((i64::from(slpc_prev) * i64::from(a_q12 as i16)) >> 16) as i32;
-                if channel_idx == 0 && i == 5 && n == 40 && k == 0 {
-                    log::trace!(
-                        "[SILK LPC i={} k={}] slpc_prev={}, a_q12={}, product={}, accum={}",
-                        i,
-                        k,
-                        slpc_prev,
-                        a_q12,
-                        product,
-                        lpc_pred_q10 + product
-                    );
-                }
-                lpc_pred_q10 = lpc_pred_q10.wrapping_add(product);
-            }
-
-            // Add residual: sLPC_Q14[i] = residual_Q14[i] + (LPC_pred_Q10 << 4)
-            // LPC_pred_Q10 << 4 converts Q10 -> Q14
-            // libopus uses silk_LSHIFT_SAT32 which saturates the shift, then silk_ADD_SAT32
-            // LSHIFT_SAT32 saturates if shift would overflow
-            // silk_LSHIFT_SAT32 limits before shifting: the positive bound is
-            // (i32::MAX >> 4) << 4, not i32::MAX.
+            // Add residual: sLPC_Q14[i] = residual_Q14[i] + (LPC_pred_Q10 << 4).
+            // libopus uses silk_LSHIFT_SAT32, which limits before shifting (the
+            // positive bound is (i32::MAX >> 4) << 4), then silk_ADD_SAT32.
             let lpc_pred_q14 = lpc_pred_q10.clamp(i32::MIN >> 4, i32::MAX >> 4) << 4;
             let slpc_val_q14 = residual_q14[i].saturating_add(lpc_pred_q14);
             slpc_q14[max_lpc_order + i] = slpc_val_q14;
 
-            // Apply gain and convert to output (matches libopus decode_core.c line 230)
-            // Convert Gain_Q16 to Gain_Q10 by shifting right 6
-            let gain_q10 = params.gain_q16 >> 6;
-
-            // SMULWW: (a * b) >> 16 where both are i32
-            // sLPC_Q14 * Gain_Q10 = Q24, then >> 16 = Q8
-            // Then RSHIFT_ROUND(product, 8) to get Q0 (i16 range)
-            let full_product = i64::from(slpc_val_q14) * i64::from(gain_q10);
-            let product_q8 = (full_product >> 16) as i32; // Q24 >> 16 = Q8
-
-            // Use libopus RSHIFT_ROUND formula: (((a) >> (shift - 1)) + 1) >> 1
+            // SMULWW (sLPC_Q14 * Gain_Q10 >> 16 = Q8), then RSHIFT_ROUND by 8:
+            // (((a) >> (shift - 1)) + 1) >> 1.
+            #[allow(clippy::cast_possible_truncation)]
+            let product_q8 = ((i64::from(slpc_val_q14) * gain_q10) >> 16) as i32;
             let output_val = ((product_q8 >> 7) + 1) >> 1;
 
             #[allow(clippy::cast_possible_truncation)]
-            let sample = output_val.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-
-            if i == 5 && n == 40 && channel_idx == 0 {
-                log::trace!(
-                    "[SILK SYNTH ch={} i={}] LPC_pred_Q10={}, sLPC_Q14={}, Gain_Q10={}, pxq={}, residual_Q14={}",
-                    channel_idx,
-                    i,
-                    lpc_pred_q10,
-                    slpc_val_q14,
-                    gain_q10,
-                    sample,
-                    residual_q14[i]
-                );
-            }
-
-            output.push(sample);
+            output.push(output_val.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16);
         }
 
         // Save LPC state for next subframe (matches libopus decode_core.c line 235)
