@@ -223,84 +223,6 @@ pub async fn albums_list_start_route(req: RouteRequest) -> Result<View, RouteErr
     .into())
 }
 
-/// Handles loading additional pages of the albums list.
-///
-/// # Errors
-///
-/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
-/// * [`RouteError::MissingQueryParam`] if required query parameters are missing
-/// * [`RouteError::MissingConnection`] if no server connection is configured
-/// * [`RouteError::ParseInt`] if numeric query parameters are invalid
-/// * [`RouteError::Reqwest`] if the HTTP request to the server fails
-/// * [`RouteError::RouteFailed`] if the server returns an error response
-pub async fn albums_list_route(req: RouteRequest) -> Result<View, RouteError> {
-    if !matches!(req.method, Method::Get) {
-        return Err(RouteError::UnsupportedMethod);
-    }
-
-    let Some(offset) = req.query.get("offset") else {
-        return Err(RouteError::MissingQueryParam("offset"));
-    };
-    let offset = offset.parse::<u32>()?;
-    let Some(limit) = req.query.get("limit") else {
-        return Err(RouteError::MissingQueryParam("limit"));
-    };
-    let limit = limit.parse::<u32>()?;
-    let Some(size) = req.query.get("size") else {
-        return Err(RouteError::MissingQueryParam("size"));
-    };
-    let size = size.parse::<u16>()?;
-
-    let search = req.query.get("search").filter(|x| !x.is_empty());
-
-    let filtered_sources =
-        parse_track_sources(req.query.get("sources").map_or_default(String::as_str))?;
-
-    let sort = req
-        .query
-        .get("sort")
-        .map(String::as_str)
-        .map(FromStr::from_str)
-        .and_then(Result::ok)
-        .unwrap_or(AlbumSort::NameAsc);
-
-    let state = convert_state(&STATE).await;
-    let connection = require_ready_connection(&state)?;
-    let host = &connection.api_url;
-
-    let response = CLIENT
-        .get(&format!(
-            "{host}/menu/albums?moosicboxProfile={PROFILE}&offset={offset}&limit={limit}{}&sort={sort}{}",
-            if filtered_sources.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "&sources={}",
-                    filtered_sources
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join(",")
-                )
-            },
-            search.map_or_else(String::new, |search| format!("&search={search}"))
-        ))
-        .send()
-        .await?;
-
-    if !response.status().is_success() {
-        let message = format!("Error: {} {}", response.status(), response.text().await?);
-        log::error!("{message}");
-        return Err(RouteError::RouteFailed(message.into()));
-    }
-
-    let albums: Page<ApiAlbum> = response.json().await?;
-
-    log::trace!("albums_list_route: albums={albums:?}");
-
-    Ok(moosicbox_app_native_ui::albums::albums_list(host, &albums, size).into())
-}
-
 /// Handles loading an artist's albums list filtered by album type.
 ///
 /// # Errors
@@ -323,9 +245,8 @@ pub async fn artist_albums_list_route(req: RouteRequest) -> Result<View, RouteEr
         .query
         .get("source")
         .map(TryFrom::try_from)
-        .transpose()
-        .unwrap()
-        .ok_or(RouteError::MissingQueryParam("Missing source query param"))?;
+        .transpose()?
+        .ok_or(RouteError::MissingQueryParam("source"))?;
     let album_type: AlbumType = req
         .query
         .get("albumType")
@@ -344,10 +265,14 @@ pub async fn artist_albums_list_route(req: RouteRequest) -> Result<View, RouteEr
     let connection = require_ready_connection(&state)?;
     let host = &connection.api_url;
 
-    let url = format!(
-        "{host}/menu/albums?moosicboxProfile={PROFILE}&artistId={artist_id}&source={source}&albumType={album_type}",
-    );
-    let response = CLIENT.get(&url).send().await?;
+    let response = CLIENT
+        .get(&format!("{host}/menu/albums"))
+        .query_param("moosicboxProfile", PROFILE)
+        .query_param("artistId", artist_id)
+        .query_param("source", source.as_ref())
+        .query_param("albumType", album_type.as_ref())
+        .send()
+        .await?;
 
     if !response.status().is_success() {
         let message = format!("Error: {} {}", response.status(), response.text().await?);
@@ -577,18 +502,14 @@ pub async fn artist_route(req: RouteRequest) -> Result<Container, RouteError> {
     let host = &connection.api_url;
 
     Ok(if let Some(artist_id) = req.query.get("artistId") {
-        let source: Option<ApiSource> = req
-            .query
-            .get("source")
-            .map(TryFrom::try_from)
-            .transpose()
-            .unwrap();
+        let source: Option<ApiSource> =
+            req.query.get("source").map(TryFrom::try_from).transpose()?;
 
         let response = CLIENT
-            .get(&format!(
-                "{host}/menu/artist?moosicboxProfile={PROFILE}&artistId={artist_id}{}",
-                source.map_or_else(String::new, |x| format!("&source={x}")),
-            ))
+            .get(&format!("{host}/menu/artist"))
+            .query_param("moosicboxProfile", PROFILE)
+            .query_param("artistId", artist_id)
+            .query_param_opt("source", source.as_ref().map(AsRef::as_ref))
             .send()
             .await?;
 
@@ -1273,6 +1194,12 @@ pub enum SearchError {
         /// The error message from the failed request.
         message: String,
     },
+    /// The HTTP request to the server failed.
+    #[error(transparent)]
+    Http(#[from] switchy::http::Error),
+    /// Rendering the search results failed.
+    #[error("Failed to render search results: {0:?}")]
+    Render(Box<dyn std::error::Error + Send>),
 }
 
 /// Handles music search across all registered API sources.
@@ -1288,9 +1215,7 @@ pub enum SearchError {
 ///
 /// # Panics
 ///
-/// * If the HTTP request to the server fails in a spawned task
-/// * If fails to parse the server response in a spawned task
-/// * If fails to render the search results in a spawned task
+/// * If the API source registry lock is poisoned
 pub async fn search_route(req: RouteRequest) -> Result<(), RouteError> {
     if !matches!(req.method, Method::Post) {
         return Err(RouteError::UnsupportedMethod);
@@ -1315,42 +1240,57 @@ pub async fn search_route(req: RouteRequest) -> Result<(), RouteError> {
         let query = query.clone();
 
         switchy::unsync::task::spawn(async move {
-            let url = format!(
-                "{host}/music-api/search?moosicboxProfile={PROFILE}&query={query}&apiSource={api_source}"
-            );
-            let response = CLIENT.get(&url).send().await.unwrap();
-
-            if !response.status().is_success() {
-                let message = format!(
-                    "Error: {} {}",
-                    response.status(),
-                    response.text().await.unwrap()
-                );
-                let error = SearchError::RequestFailed { url, message };
-                let error = Box::new(error) as Box<dyn std::error::Error + Send + 'static>;
-                return Err(error);
+            if let Err(e) = search_api_source(&host, &query, &api_source).await {
+                log::error!("search_route: failed to search {api_source}: {e:?}");
             }
-
-            let results: BTreeMap<ApiSource, ApiSearchResultsResponse> =
-                response.json().await.unwrap();
-            let results = results
-                .get(&api_source)
-                .ok_or_else(|| SearchError::InvalidApiSource(api_source.clone()))
-                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + 'static>)?
-                .clone();
-            let markup = results_content(&host, &api_source, &results.results);
-
-            let renderer = RENDERER.get().unwrap();
-            renderer
-                .render(View::builder().with_fragments(markup).build())
-                .await
-                .unwrap();
-
-            Ok::<_, Box<dyn std::error::Error + Send + 'static>>(())
         });
     }
 
     Ok(())
+}
+
+/// Searches one API source and renders its results into the search panel.
+///
+/// # Errors
+///
+/// * [`SearchError::RequestFailed`] if the server returns an error response
+/// * [`SearchError::InvalidApiSource`] if the response has no results for the source
+/// * [`SearchError::Http`] if the HTTP request or response parsing fails
+/// * [`SearchError::Render`] if rendering the results fails
+async fn search_api_source(
+    host: &str,
+    query: &str,
+    api_source: &ApiSource,
+) -> Result<(), SearchError> {
+    let url = format!("{host}/music-api/search");
+    let response = CLIENT
+        .get(&url)
+        .query_param("moosicboxProfile", PROFILE)
+        .query_param("query", query)
+        .query_param("apiSource", api_source.as_ref())
+        .send()
+        .await?;
+
+    if !response.status().is_success() {
+        let message = format!("Error: {} {}", response.status(), response.text().await?);
+        return Err(SearchError::RequestFailed { url, message });
+    }
+
+    let mut results: BTreeMap<ApiSource, ApiSearchResultsResponse> = response.json().await?;
+    let results = results
+        .remove(api_source)
+        .ok_or_else(|| SearchError::InvalidApiSource(api_source.clone()))?;
+    let markup = results_content(host, api_source, &results.results);
+
+    let Some(renderer) = RENDERER.get() else {
+        log::debug!("search_api_source: no renderer to show results");
+        return Ok(());
+    };
+
+    renderer
+        .render(View::builder().with_fragments(markup).build())
+        .await
+        .map_err(SearchError::Render)
 }
 
 /// Handles initiating an album download.

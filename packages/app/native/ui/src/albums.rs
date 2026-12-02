@@ -572,12 +572,6 @@ pub fn albums_list_page(
     }
 }
 
-/// Renders a page of albums without lazy loading setup.
-#[must_use]
-pub fn albums_list(host: &str, albums: &Page<ApiAlbum>, size: u16) -> Containers {
-    show_albums(host, albums.iter(), size)
-}
-
 /// Renders a single album card with cover art and optional details.
 ///
 /// Can include playback controls and album metadata based on flags.
