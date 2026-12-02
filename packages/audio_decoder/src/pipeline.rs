@@ -131,6 +131,18 @@ fn ts_to_frames(ts: i64, track: &Track, rate: NonZeroU32) -> u64 {
     u64::try_from(frames.max(0)).unwrap_or(u64::MAX)
 }
 
+/// Position `pos` as a timestamp in `track`'s time base (frames at `rate` when it has
+/// none), the inverse of [`ts_to_frames`], rounded up so a seek never lands before `pos`.
+fn frames_to_ts(pos: MediaPos, track: &Track, rate: NonZeroU32) -> i64 {
+    let (numer, denom) = track.time_base.map_or_else(
+        || (1, rate.get()),
+        |base| (base.numer.get(), base.denom.get()),
+    );
+    let scaled = i128::from(pos.frames()) * i128::from(denom);
+    let per = i128::from(numer) * i128::from(pos.rate().get());
+    i64::try_from((scaled + per - 1) / per).unwrap_or(i64::MAX)
+}
+
 /// Reads a container and emits its audio track's compressed packets.
 pub struct SymphoniaDemuxer {
     input: Option<Box<dyn MediaSource>>,
@@ -347,9 +359,18 @@ impl Source for SymphoniaDemuxer {
         let (Some(reader), Some(track)) = (&mut self.reader, &self.track) else {
             return Err(PipelineError::new(ErrorKind::Internal, "not started"));
         };
-        let seconds = match to {
-            SeekTarget::Time(time) => time.as_secs_f64(),
-            SeekTarget::Position(pos) => pos.as_secs_f64(),
+        let to = match to {
+            SeekTarget::Time(time) => SeekTo::Time {
+                time: Time::try_from_secs_f64(time.as_secs_f64())
+                    .ok_or_else(|| PipelineError::new(ErrorKind::Seek, "invalid seek time"))?,
+                track_id: Some(track.id),
+            },
+            // A frame position becomes the track timestamp exactly: through seconds, a
+            // position that is not a whole number of nanoseconds lands a frame early.
+            SeekTarget::Position(pos) => SeekTo::Timestamp {
+                ts: Timestamp::new(frames_to_ts(pos, track, self.rate)),
+                track_id: track.id,
+            },
             SeekTarget::Byte(_) => {
                 return Err(PipelineError::new(
                     ErrorKind::Unsupported,
@@ -357,16 +378,8 @@ impl Source for SymphoniaDemuxer {
                 ));
             }
         };
-        let time = Time::try_from_secs_f64(seconds)
-            .ok_or_else(|| PipelineError::new(ErrorKind::Seek, "invalid seek time"))?;
         let seeked = reader
-            .seek(
-                SeekMode::Accurate,
-                SeekTo::Time {
-                    time,
-                    track_id: Some(track.id),
-                },
-            )
+            .seek(SeekMode::Accurate, to)
             .map_err(|e| symphonia_error(ErrorKind::Seek, e))?;
         Ok(MediaPos::new(
             ts_to_frames(seeked.required_ts.get(), track, self.rate),
@@ -672,5 +685,36 @@ mod tests {
         let error =
             probe(Box::new(std::io::Cursor::new(vec![0u8; 1024])), Hint::new()).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Unsupported);
+    }
+
+    /// Decoded interleaved samples of `name`, after seeking to frame `seek`.
+    fn decode_from(name: &str, seek: Option<u64>) -> Vec<f32> {
+        use moosicbox_audio_pipeline::{Chain, nodes::CaptureSink};
+        let mut chain = Chain::new(SymphoniaDemuxer::open(fixture(name)).unwrap());
+        chain.push(SymphoniaDecoder::default());
+        let (sink, captured) = CaptureSink::new(PortKind::Pcm);
+        let mut segment = chain.into_segment(sink).unwrap();
+        if let Some(frame) = seek {
+            let rate = NonZeroU32::new(44_100).unwrap();
+            segment
+                .seek(SeekTarget::Position(MediaPos::new(frame, rate)), Epoch(1))
+                .unwrap();
+        }
+        segment.run_to_end().unwrap();
+        captured.take_interleaved()
+    }
+
+    /// A frame position is exact: through seconds, 1003 frames at 44.1 kHz rounds to a
+    /// whole nanosecond count just short of it and landed on frame 1002.
+    #[test]
+    fn position_seeks_land_on_the_exact_frame() {
+        let name = "sine_s16_44100_stereo.flac";
+        let full = decode_from(name, None);
+        for frame in [1_003_u64, 44_103, 66_150] {
+            let sought = decode_from(name, Some(frame));
+            let start = usize::try_from(frame).unwrap() * 2;
+            assert_eq!(sought.len(), full.len() - start, "frame {frame}");
+            assert!(sought == full[start..], "frame {frame}");
+        }
     }
 }
