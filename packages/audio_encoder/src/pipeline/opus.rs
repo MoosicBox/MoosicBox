@@ -302,13 +302,13 @@ impl OpusEncoder {
             match &self.streams {
                 Streams::Single => {
                     for plane in block.planes() {
-                        self.pcm.push(plane[frame]);
+                        self.pcm.push(saturate(plane[frame]));
                     }
                 }
                 #[cfg(feature = "opus-native")]
                 Streams::Multi { order, .. } => {
                     for &channel in order {
-                        self.pcm.push(block.plane(channel)[frame]);
+                        self.pcm.push(saturate(block.plane(channel)[frame]));
                     }
                 }
             }
@@ -334,6 +334,17 @@ impl OpusEncoder {
         }
         state.requested = encoder.control();
         state.active = encoder.active_mode();
+    }
+}
+
+/// Saturates finite audio to full scale: decoded and resampled audio routinely peaks a
+/// little past it, which the codec does not accept. Non-finite samples stay as they are,
+/// for the stream to reject.
+const fn saturate(sample: f32) -> f32 {
+    if sample.is_finite() {
+        sample.clamp(-1.0, 1.0)
+    } else {
+        sample
     }
 }
 
