@@ -745,6 +745,11 @@ pub async fn run<T>(
                 actix_web::web::scope("/audio-output"),
             ));
 
+            #[cfg(feature = "audio-pipeline-api")]
+            let app = app.service(moosicbox_audio_pipeline::api::bind_services(
+                actix_web::web::scope("/audio-pipeline"),
+            ));
+
             #[cfg(feature = "audio-zone-api")]
             let app = app.service(moosicbox_audio_zone::api::bind_services(
                 actix_web::web::scope("/audio-zone"),

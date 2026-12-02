@@ -10623,6 +10623,7 @@ dependencies = [
  "actix-web",
  "base64 0.23.1",
  "maud",
+ "moosicbox_audio_pipeline",
  "moosicbox_config",
  "moosicbox_json_utils",
  "moosicbox_music_api",
@@ -10633,6 +10634,7 @@ dependencies = [
  "serde",
  "serde_json",
  "switchy_database",
+ "switchy_time",
  "urlencoding",
  "whoami",
 ]
@@ -11901,6 +11903,7 @@ dependencies = [
  "moosicbox_assert",
  "moosicbox_async_service",
  "moosicbox_audio_output",
+ "moosicbox_audio_pipeline",
  "moosicbox_audio_zone",
  "moosicbox_auth",
  "moosicbox_config",

@@ -24,6 +24,9 @@ use switchy_database::{
     profiles::{LibraryDatabase, PROFILES},
 };
 
+#[cfg(feature = "audio-pipeline")]
+/// Live audio pipelines: graphs, queue fill, load, and meters.
+pub mod audio_pipeline;
 /// Server information endpoints and rendering.
 pub mod info;
 /// Profile management endpoints and UI components.
@@ -55,6 +58,8 @@ pub fn bind_services<
     let scope = scope.service(index_endpoint);
     let scope = info::bind_services(scope);
     let scope = profiles::bind_services(scope);
+    #[cfg(feature = "audio-pipeline")]
+    let scope = audio_pipeline::bind_services(scope);
     #[cfg(feature = "scan")]
     let scope = scan::bind_services(scope);
     #[cfg(feature = "tidal")]
@@ -109,6 +114,9 @@ pub async fn index_endpoint(
             hx-trigger="select-moosicbox-profile from:body, delete-current-moosicbox-profile-success from:body"
         {
             h1 { "MoosicBox Admin" }
+            @if cfg!(feature = "audio-pipeline") {
+                p { a href="/admin/audio-pipeline" { "Live audio pipelines" } }
+            }
             hr;
             (profiles::select_form(
                 &profiles.iter().map(String::as_str).collect::<Vec<_>>(),
