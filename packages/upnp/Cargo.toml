@@ -29,7 +29,6 @@ switchy_async = { workspace = true, features = [
     "time",
     "tokio",
 ] }
-switchy_env = { workspace = true, features = ["std"] }
 switchy_http = { workspace = true, features = ["reqwest"] }
 switchy_random = { workspace = true, features = ["rand"] }
 switchy_upnp = { workspace = true }
@@ -40,7 +39,6 @@ futures      = { workspace = true }
 log          = { workspace = true }
 rupnp        = { workspace = true }
 strum_macros = { workspace = true }
-symphonia    = { workspace = true }
 thiserror    = { workspace = true }
 tokio        = { workspace = true, features = ["macros", "tracing"] }
 xml          = { workspace = true }
@@ -63,7 +61,6 @@ fail-on-warnings = [
     "moosicbox_player/fail-on-warnings",
     "moosicbox_session/fail-on-warnings",
     "switchy_async/fail-on-warnings",
-    "switchy_env/fail-on-warnings",
     "switchy_http/fail-on-warnings",
     "switchy_random/fail-on-warnings",
     "switchy_upnp/fail-on-warnings",
@@ -89,7 +86,6 @@ player = ["listener"]
 
 simulator = [
     "switchy_async/simulator",
-    "switchy_env/simulator",
     "switchy_http/simulator",
     "switchy_random/simulator",
     "switchy_upnp/simulator",
