@@ -1,101 +1,149 @@
-#![cfg(feature = "encoder-opus-native")]
+#![cfg(feature = "encoder-opus")]
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
-//! Selected native packet modes through the real signal chain and gapless player.
+#![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
+#![allow(
+    clippy::multiple_crate_versions,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::too_many_lines
+)]
+//! Native packet modes (SILK, Hybrid, CELT, Auto) from the pipeline's Opus encoder,
+//! played by the player with exact gapless lengths, seeks, and output gain, re-encoded
+//! the way the pipeline transcodes, and checked against ffmpeg (and, opt-in, the pinned
+//! reference decoder).
 
-use moosicbox_audio_decoder::{
-    AudioDecode, AudioDecodeError, AudioDecodeHandler, DecodeOptions, OpusDecodeBackend,
-};
-use moosicbox_audio_output::encoder::{
-    AudioEncoder,
-    opus::{OpusEncodeBackend, OpusEncodeConfig, OpusEncodeMode, SelectedOpusEncoder},
-};
-use moosicbox_ogg_opus::{OggOpusWriter, OpusHead, OpusTags};
+mod opus_common;
+
 use std::{
-    io::{Cursor, Read, Write},
+    io::{Cursor, Write},
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
-};
-use symphonia::core::{
-    audio::{
-        Audio, AudioBuffer, AudioMut, AudioSpec,
-        layouts::{CHANNEL_LAYOUT_MONO, CHANNEL_LAYOUT_STEREO},
-    },
-    formats::probe::Hint,
-    io::MediaSourceStream,
 };
 
-#[derive(Default)]
-struct Capture {
-    planes: Vec<Vec<f32>>,
-    flushes: usize,
+use moosicbox_audio_encoder::{
+    opus_stream::{EncoderControl, EncoderMode, OpusEncodeMode},
+    pipeline::opus::{OpusControls, OpusEncoder, OpusSettings},
+};
+use moosicbox_audio_pipeline::{
+    Data, Emitter, FormatInfo, Negotiated, PipelineError, Processor,
+    models::{NodeDescriptor, PortKind},
+    nodes::Resample,
+    segment::processor_descriptor,
+};
+use moosicbox_ogg_opus::{OggOpusReader, OggOpusWriter, OpusHead, OpusTags};
+use opus_common::{encode_result, play, play_blocks_result, recrc, spec};
+use symphonia::core::{
+    formats::{FormatOptions, probe::Hint},
+    io::{MediaSourceStream, MediaSourceStreamOptions},
+    meta::MetadataOptions,
+};
+
+/// What an Opus stream is encoded with: the encoder's settings, the rate it codes at,
+/// and the channel count.
+#[derive(Debug, Clone, Copy)]
+struct Config {
+    mode: OpusEncodeMode,
+    sample_rate: u32,
+    channels: u8,
+    frame_size: usize,
+    bitrate: Option<u32>,
 }
-struct Sink(Arc<Mutex<Capture>>);
-impl AudioDecode for Sink {
-    fn decoded(
-        &mut self,
-        audio: AudioBuffer<f32>,
-        _: &symphonia::core::packet::Packet,
-        _: &symphonia::core::formats::Track,
-    ) -> Result<(), AudioDecodeError> {
-        let mut capture = self.0.lock().unwrap();
-        capture
-            .planes
-            .resize_with(audio.spec().channels().count(), Vec::new);
-        for (channel, plane) in capture.planes.iter_mut().enumerate() {
-            plane.extend_from_slice(audio.plane(channel).unwrap());
+
+impl Config {
+    fn settings(&self) -> OpusSettings {
+        OpusSettings {
+            mode: self.mode,
+            frame_tenths_ms: u32::try_from(self.frame_size * 10_000).unwrap() / self.sample_rate,
+            bitrate: self.bitrate,
         }
-        Ok(())
     }
-    fn flush(&mut self) -> Result<(), AudioDecodeError> {
-        self.0.lock().unwrap().flushes += 1;
-        Ok(())
+
+    fn encoder(&self) -> OpusEncoder {
+        OpusEncoder::new(self.settings().output_format())
     }
-}
-fn options() -> DecodeOptions {
-    DecodeOptions {
-        opus_backend: OpusDecodeBackend::Native,
-        ..Default::default()
-    }
-}
-fn input(rate: u32, channels: u8, frames: usize) -> AudioBuffer<f32> {
-    let spec = AudioSpec::new(
-        rate,
-        if channels == 1 {
-            CHANNEL_LAYOUT_MONO
+
+    /// Converters putting audio at `rate` into this configuration's coding rate.
+    fn converters(&self, rate: u32) -> Vec<Box<dyn Processor>> {
+        if rate == self.sample_rate {
+            vec![]
         } else {
-            CHANNEL_LAYOUT_STEREO
-        },
-    );
-    let mut audio = AudioBuffer::new(spec, frames);
-    audio.render_silence(Some(frames));
-    for (channel, plane) in audio.iter_planes_mut().enumerate() {
-        for (index, sample) in plane.iter_mut().enumerate() {
-            *sample = (std::f32::consts::TAU * (330.0 + channel as f32 * 220.0) * index as f32
-                / rate as f32)
-                .sin()
-                * 0.2;
+            vec![Box::new(Resample::node(self.sample_rate).unwrap())]
         }
     }
-    audio
 }
-fn play(bytes: Vec<u8>, seek: Option<f64>) -> Vec<Vec<f32>> {
-    let capture = Arc::new(Mutex::new(Capture::default()));
-    let sink = capture.clone();
-    let mut handler = AudioDecodeHandler::new()
-        .with_output(Box::new(move |_, _| Ok(Box::new(Sink(sink.clone())))));
-    moosicbox_player::symphonia::play_media_source_with_options(
-        MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default()),
-        &Hint::new(),
-        &mut handler,
-        options(),
-        None,
-        seek,
+
+/// The frames `frames` at `from` Hz become at `to` Hz: the pipeline's resampler emits
+/// exactly `round(frames × to / from)`.
+const fn resampled(frames: usize, from: u32, to: u32) -> usize {
+    let (from, to) = (from as usize, to as usize);
+    (frames * to + from / 2) / from
+}
+
+fn input(rate: u32, channels: u8, frames: usize) -> Vec<Vec<f32>> {
+    (0..usize::from(channels))
+        .map(|channel| {
+            (0..frames)
+                .map(|index| {
+                    (std::f32::consts::TAU * (channel as f32).mul_add(220.0, 330.0) * index as f32
+                        / rate as f32)
+                        .sin()
+                        * 0.2
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Encodes `frames` of the test signal at `input_rate` with `config` (resampled to its
+/// coding rate first when they differ, as a transcode does).
+fn encode_with(
+    config: Config,
+    input_rate: u32,
+    frames: usize,
+    encoder: impl Processor,
+) -> Result<Vec<u8>, PipelineError> {
+    encode_result(
+        spec(input_rate, usize::from(config.channels)),
+        input(input_rate, config.channels, frames),
+        480,
+        config.converters(input_rate),
+        encoder,
     )
-    .unwrap();
-    let captured = capture.lock().unwrap();
-    assert_eq!(captured.flushes, 1);
-    captured.planes.clone()
 }
+
+fn encode(config: Config, input_rate: u32, frames: usize) -> Vec<u8> {
+    encode_with(config, input_rate, frames, config.encoder())
+        .unwrap_or_else(|error| panic!("encode {config:?}, input_rate={input_rate}: {error}"))
+}
+
+/// Decodes Ogg Opus `bytes` and encodes the audio again with `config`, as the pipeline
+/// transcodes.
+fn reencode(bytes: Vec<u8>, config: Config) -> Result<Vec<u8>, PipelineError> {
+    opus_common::transcode(bytes, config.converters(48_000), config.encoder())
+}
+
+/// The audio packets of an Ogg Opus stream.
+fn packets(bytes: &[u8]) -> Vec<moosicbox_ogg_opus::AudioPacket> {
+    let mut reader = OggOpusReader::new(Cursor::new(bytes)).unwrap();
+    let mut packets = vec![];
+    while let Some(packet) = reader.next_packet().unwrap() {
+        packets.push(packet);
+    }
+    packets
+}
+
+/// The TOC configuration of every packet.
+fn tocs(bytes: &[u8]) -> Vec<u8> {
+    packets(bytes).iter().map(|p| p.data[0] >> 3).collect()
+}
+
+const fn toc_mode(toc: u8) -> EncoderMode {
+    match toc {
+        0..=11 => EncoderMode::Silk,
+        12..=15 => EncoderMode::Hybrid,
+        _ => EncoderMode::Celt,
+    }
+}
+
 /// Decode through ffmpeg with its libopus decoder. ffmpeg's built-in Opus
 /// decoder drops samples when an Ogg end trim follows SILK narrowband (24 at
 /// the start, 12 restored at the end), while libopus/opusdec are exact.
@@ -134,30 +182,33 @@ fn with_gain(mut bytes: Vec<u8>, gain: i16) -> Vec<u8> {
             .map(|&x| usize::from(x))
             .sum::<usize>();
     bytes[body + 16..body + 18].copy_from_slice(&gain.to_le_bytes());
-    bytes[22..26].fill(0);
-    let mut crc = 0_u32;
-    for &byte in &bytes[..end] {
-        crc ^= u32::from(byte) << 24;
-        for _ in 0..8 {
-            crc = (crc << 1)
-                ^ if crc & 0x8000_0000 != 0 {
-                    0x04c1_1db7
-                } else {
-                    0
-                };
-        }
-    }
-    bytes[22..26].copy_from_slice(&crc.to_le_bytes());
+    recrc(&mut bytes, 0, end);
     bytes
 }
 
-fn pinned_reference(bytes: &[u8], config: OpusEncodeConfig) -> Vec<f32> {
+/// Plays `bytes` with output gain `gain` and checks it is `decoded` scaled exactly once.
+fn assert_gain_applied_once(bytes: &[u8], decoded: &[Vec<f32>], gain: i16, context: &str) {
+    let factor = 10.0_f32.powf(f32::from(gain) / (256.0 * 20.0));
+    let gained = play(&with_gain(bytes.to_vec(), gain), None);
+    assert_eq!(gained.len(), decoded.len(), "{context}");
+    for (actual, expected) in gained.iter().zip(decoded) {
+        assert_eq!(actual.len(), expected.len(), "{context}");
+        for (actual, expected) in actual.iter().zip(expected) {
+            assert_eq!(*actual, *expected * factor, "gain exactly once: {context}");
+        }
+    }
+}
+
+fn pinned_reference(bytes: &[u8], config: Config) -> Vec<f32> {
     let mut format = moosicbox_audio_decoder::create_format_probe()
         .probe(
             &Hint::new(),
-            MediaSourceStream::new(Box::new(Cursor::new(bytes.to_vec())), Default::default()),
-            Default::default(),
-            Default::default(),
+            MediaSourceStream::new(
+                Box::new(Cursor::new(bytes.to_vec())),
+                MediaSourceStreamOptions::default(),
+            ),
+            FormatOptions::default(),
+            MetadataOptions::default(),
         )
         .unwrap();
     let mut framed = Vec::new();
@@ -195,7 +246,7 @@ fn pinned_reference(bytes: &[u8], config: OpusEncodeConfig) -> Vec<f32> {
         .args([
             "-B",
             "-c",
-            r#"
+            r"
 import importlib.util
 from pathlib import Path
 import struct
@@ -219,7 +270,7 @@ with module.Oracle(sys.argv[2]) as oracle:
         response = oracle.request('decode', frame_size=5760, packet=list(packet))
         assert len(response['pcm']) == response['samples'] * channels
         sys.stdout.buffer.write(struct.pack('<' + 'h' * len(response['pcm']), *response['pcm']))
-"#,
+",
         ])
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -262,6 +313,47 @@ with module.Oracle(sys.argv[2]) as oracle:
     pcm
 }
 
+/// A control change and the input frame it is requested at.
+type ControlChange = (usize, fn(&mut EncoderControl));
+
+/// Requests changes to a running encoder's controls: at each listed frame, the current
+/// control as changed by the paired function, applied from the next packet boundary.
+struct Controller {
+    controls: OpusControls,
+    changes: Vec<ControlChange>,
+    seen: usize,
+}
+
+impl Processor for Controller {
+    fn descriptor(&self) -> NodeDescriptor {
+        processor_descriptor("controller", PortKind::Pcm, PortKind::Pcm)
+    }
+
+    fn negotiate(&mut self, input: &FormatInfo) -> moosicbox_audio_pipeline::Result<Negotiated> {
+        Ok(Negotiated::accept(input))
+    }
+
+    fn process(
+        &mut self,
+        data: Data,
+        out: &mut Emitter<'_>,
+    ) -> moosicbox_audio_pipeline::Result<()> {
+        let at = self.seen;
+        self.seen += usize::try_from(data.frames()).unwrap();
+        for (frame, change) in &self.changes {
+            if *frame == at {
+                let mut control = self
+                    .controls
+                    .control()
+                    .expect("the native encoder reports its controls");
+                change(&mut control);
+                self.controls.set(control);
+            }
+        }
+        out.emit(data)
+    }
+}
+
 // These are acceptance tests for the intended public envelope, including cells
 // still blocked by native codec guards. Unsupported is deliberately not success.
 
@@ -283,13 +375,12 @@ fn intended_public_low_rate_playback(mode: OpusEncodeMode, bitrates: &[u32]) {
         for channels in [1, 2] {
             for frame_size in [480, 960] {
                 for (input_rate, input_frames) in [(48_000, 2457), (44_100, 2258)] {
-                    let config = OpusEncodeConfig {
-                        backend: OpusEncodeBackend::Native,
+                    let config = Config {
                         mode,
                         sample_rate: 48_000,
                         channels,
                         frame_size,
-                        bitrate,
+                        bitrate: Some(bitrate),
                     };
                     if !cells.start(&format!(
                         "{config:?}, input_rate={input_rate}, input_frames={input_frames}"
@@ -297,105 +388,53 @@ fn intended_public_low_rate_playback(mode: OpusEncodeMode, bitrates: &[u32]) {
                         continue;
                     }
                     attempted += 1;
+                    let audible = resampled(input_frames, input_rate, 48_000);
                     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let mut encoder =
-                            SelectedOpusEncoder::new(config).unwrap_or_else(|error| {
-                                panic!("public constructor {config:?}: {error}")
-                            });
-                        let mut bytes = encoder
-                            .encode(input(input_rate, channels, input_frames))
-                            .unwrap_or_else(|error| {
-                                panic!("public encode {config:?}, input_rate={input_rate}: {error}")
-                            })
-                            .to_vec();
-                        bytes.extend_from_slice(
-                            &encoder.finish().unwrap_or_else(|error| {
-                                panic!("public finish {config:?}: {error}")
-                            }),
-                        );
-                        assert!(encoder.finish().unwrap().is_empty(), "{config:?}");
-                        // Probe only bytes emitted by the actual public encoder.
-                        let mut probe = moosicbox_audio_decoder::create_format_probe()
-                            .probe(
-                                &Hint::new(),
-                                MediaSourceStream::new(
-                                    Box::new(Cursor::new(bytes.clone())),
-                                    Default::default(),
-                                ),
-                                Default::default(),
-                                Default::default(),
-                            )
-                            .unwrap();
-                        while let Some(packet) = probe.next_packet().unwrap() {
-                            let toc = packet.data[0] >> 3;
+                        let bytes = encode(config, input_rate, input_frames);
+                        // Inspect only bytes emitted by the actual encoder.
+                        for toc in tocs(&bytes) {
                             match mode {
                                 OpusEncodeMode::Silk => {
-                                    assert!(toc < 12, "public SILK fallback: {config:?}, toc={toc}")
+                                    assert!(toc < 12, "SILK fallback: {config:?}, toc={toc}");
                                 }
                                 OpusEncodeMode::Hybrid => assert!(
                                     (12..16).contains(&toc),
-                                    "public Hybrid fallback: {config:?}, toc={toc}"
+                                    "Hybrid fallback: {config:?}, toc={toc}"
                                 ),
                                 OpusEncodeMode::Auto => {}
                                 _ => unreachable!(),
                             }
                         }
-                        let full = play(bytes.clone(), None);
+                        let full = play(&bytes, None);
                         assert_eq!(full.len(), usize::from(channels), "{config:?}");
                         for plane in &full {
-                            assert_eq!(plane.len(), 2457, "{config:?}, input_rate={input_rate}");
+                            assert_eq!(plane.len(), audible, "{config:?}, input_rate={input_rate}");
                             assert!(plane.iter().all(|sample| sample.is_finite()), "{config:?}");
                             assert!(
                                 plane.iter().any(|sample| sample.abs() > 0.001),
                                 "{config:?}"
                             );
                         }
-                        // Exercise the workspace consumer, not only direct playback:
-                        // decode the produced Ogg and encode it again via SignalChainStep.
-                        let mut processor = moosicbox_player::signal_chain::SignalChainStep::new()
-                            .with_decode_options(options())
-                            .with_opus_encoder(config)
-                            .unwrap()
-                            .process(Box::new(Cursor::new(bytes.clone())))
-                            .unwrap();
-                        let mut reencoded = Vec::new();
-                        processor
-                            .read_to_end(&mut reencoded)
-                            .unwrap_or_else(|error| {
-                                panic!("public signal chain {config:?}: {error}")
-                            });
-                        let replay = play(reencoded, None);
+                        // Exercise a consumer, not only direct playback: decode the
+                        // produced Ogg and encode it again, as a transcode does.
+                        let reencoded = reencode(bytes.clone(), config)
+                            .unwrap_or_else(|error| panic!("transcode {config:?}: {error}"));
+                        let replay = play(&reencoded, None);
                         assert_eq!(replay.len(), usize::from(channels));
                         for plane in replay {
-                            assert_eq!(plane.len(), 2457, "signal-chain tail: {config:?}");
+                            assert_eq!(plane.len(), audible, "transcode tail: {config:?}");
                             assert!(plane.iter().all(|sample| sample.is_finite()));
                             assert!(
                                 plane.iter().any(|sample| sample.abs() > 0.001),
                                 "{config:?}"
                             );
                         }
-                        let sought = play(bytes.clone(), Some(0.05));
+                        let sought = play(&bytes, Some(0.05));
                         assert_eq!(sought.len(), full.len());
                         for (actual, expected) in sought.iter().zip(&full) {
-                            assert_eq!(
-                                actual,
-                                &expected[2400..],
-                                "public low-rate seek: {config:?}"
-                            );
+                            assert_eq!(actual, &expected[2400..], "low-rate seek: {config:?}");
                         }
-                        let gained = play(with_gain(bytes, -1536), None);
-                        let factor = 10.0_f32.powf(-1536.0 / (256.0 * 20.0));
-                        assert_eq!(gained.len(), full.len());
-                        for (actual, expected) in gained.iter().zip(&full) {
-                            assert_eq!(actual.len(), 2457);
-                            for (actual, expected) in actual.iter().zip(expected) {
-                                assert_eq!(
-                                    *actual,
-                                    *expected * factor,
-                                    "gain exactly once: {config:?}"
-                                );
-                            }
-                        }
+                        assert_gain_applied_once(&bytes, &full, -1536, &format!("{config:?}"));
                     }));
                     cells.finish(
                         outcome
@@ -437,65 +476,62 @@ fn intended_public_auto_low_budget_mode_controls_reach_player() {
     let mut failures = Vec::new();
     let mut attempted = 0;
     let mut cells = ProductCells::new(8);
-    use moosicbox_audio_output::encoder::opus::EncoderMode;
 
     for bitrate in [32_000, 64_000] {
         for channels in [1, 2] {
             for frame_size in [480, 960] {
-                let config = OpusEncodeConfig {
-                    backend: OpusEncodeBackend::Native,
+                let config = Config {
                     mode: OpusEncodeMode::Auto,
                     sample_rate: 48_000,
                     channels,
                     frame_size,
-                    bitrate,
+                    bitrate: Some(bitrate),
                 };
                 if !cells.start(&format!("{config:?}")) {
                     continue;
                 }
                 attempted += 1;
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let mut encoder = SelectedOpusEncoder::new(config)
-                        .unwrap_or_else(|error| panic!("public Auto {config:?}: {error}"));
-                    let mut control = encoder.control().expect("native requested controls");
-                    let mut bytes = encoder
-                        .encode(input(48_000, channels, frame_size))
-                        .unwrap()
-                        .to_vec();
-                    control.mode = EncoderMode::Hybrid;
-                    encoder.set_control(control).unwrap_or_else(|error| {
-                        panic!("intended low-budget Hybrid entry {config:?}: {error}")
-                    });
-                    bytes.extend_from_slice(
-                        &encoder
-                            .encode(input(48_000, channels, frame_size))
-                            .unwrap_or_else(|error| {
-                                panic!("public Hybrid boundary {config:?}: {error}")
-                            }),
-                    );
+                    let encoder = config.encoder();
+                    let controls = encoder.controls();
+                    // Hybrid from the second packet, then CELT from the third.
+                    let controller = Controller {
+                        controls: controls.clone(),
+                        changes: vec![
+                            (frame_size, |control| control.mode = EncoderMode::Hybrid),
+                            (2 * frame_size, |control| control.mode = EncoderMode::Celt),
+                        ],
+                        seen: 0,
+                    };
+                    let bytes = encode_result(
+                        spec(48_000, usize::from(channels)),
+                        input(48_000, channels, 2457),
+                        480,
+                        vec![Box::new(controller)],
+                        encoder,
+                    )
+                    .unwrap_or_else(|error| panic!("controlled Auto {config:?}: {error}"));
                     assert_eq!(
-                        encoder.active_mode(),
-                        Some(EncoderMode::Hybrid),
-                        "{config:?}"
+                        controls.take_rejection(),
+                        None,
+                        "intended low-budget Hybrid entry and CELT departure: {config:?}"
                     );
-                    control.mode = EncoderMode::Celt;
-                    encoder.set_control(control).unwrap_or_else(|error| {
-                        panic!("intended low-budget CELT departure {config:?}: {error}")
-                    });
-                    bytes.extend_from_slice(
-                        &encoder
-                            .encode(input(48_000, channels, 2457 - 2 * frame_size))
-                            .unwrap_or_else(|error| panic!("public departure {config:?}: {error}")),
+                    assert_eq!(controls.control().unwrap().mode, EncoderMode::Celt);
+                    let modes: Vec<_> = tocs(&bytes).into_iter().map(toc_mode).collect();
+                    assert_eq!(modes[1], EncoderMode::Hybrid, "{config:?}: {modes:?}");
+                    // Leaving Hybrid for CELT codes one more packet in the previous mode
+                    // (carrying the CELT redundancy frame, as libopus does); CELT follows.
+                    assert!(
+                        modes[3..].iter().all(|mode| *mode == EncoderMode::Celt),
+                        "{config:?}: {modes:?}"
                     );
-                    bytes.extend_from_slice(&encoder.finish().unwrap());
-                    assert!(encoder.finish().unwrap().is_empty());
-                    let full = play(bytes.clone(), None);
+                    let full = play(&bytes, None);
                     assert_eq!(full.len(), usize::from(channels));
                     for plane in &full {
                         assert_eq!(plane.len(), 2457, "{config:?}");
                         assert!(plane.iter().any(|sample| sample.abs() > 0.001));
                     }
-                    let sought = play(bytes, Some(0.05));
+                    let sought = play(&bytes, Some(0.05));
                     assert_eq!(sought.len(), full.len());
                     for (actual, expected) in sought.iter().zip(full) {
                         assert_eq!(actual, &expected[2400..], "controlled seek: {config:?}");
@@ -531,7 +567,7 @@ fn intended_public_auto_low_rates_reach_player_and_seek() {
 }
 
 #[test]
-fn selected_modes_reenter_native_player_with_exact_tail_and_seek() {
+fn selected_modes_reenter_player_with_exact_tail_and_seek() {
     selected_modes(false);
 }
 
@@ -558,36 +594,16 @@ fn selected_modes(live_reference: bool) {
             for divisor in [100, 50] {
                 let frame_size = rate as usize / divisor;
                 let frames = frame_size * 10 + frame_size / 3;
-                let config = OpusEncodeConfig {
-                    backend: OpusEncodeBackend::Native,
+                let config = Config {
                     mode,
                     sample_rate: rate,
                     channels,
                     frame_size,
-                    bitrate: 128000,
+                    bitrate: Some(128_000),
                 };
-                let mut encoder = SelectedOpusEncoder::new(config).unwrap();
-                assert_eq!(encoder.mode(), mode);
-                let mut bytes = encoder
-                    .encode(input(rate, channels, frames))
-                    .unwrap_or_else(|error| panic!("{config:?}: {error}"))
-                    .to_vec();
-                bytes.extend_from_slice(&encoder.finish().unwrap());
-                assert!(encoder.finish().unwrap().is_empty());
+                let bytes = encode(config, rate, frames);
                 let expected = frames * (48000 / rate) as usize;
-                let mut probe = moosicbox_audio_decoder::create_format_probe()
-                    .probe(
-                        &Hint::new(),
-                        MediaSourceStream::new(
-                            Box::new(Cursor::new(bytes.clone())),
-                            Default::default(),
-                        ),
-                        Default::default(),
-                        Default::default(),
-                    )
-                    .unwrap();
-                let packet = probe.next_packet().unwrap().unwrap();
-                let toc = packet.data[0] >> 3;
+                let toc = tocs(&bytes)[0];
                 match mode {
                     OpusEncodeMode::Celt => assert!(toc >= 16, "CELT TOC {toc}"),
                     OpusEncodeMode::Silk => assert!(toc < 12, "SILK TOC {toc}"),
@@ -601,7 +617,7 @@ fn selected_modes(live_reference: bool) {
                     "{config:?}"
                 );
                 let reference = live_reference.then(|| pinned_reference(&bytes, config));
-                let decoded = play(bytes.clone(), None);
+                let decoded = play(&bytes, None);
                 assert_eq!(decoded.len(), usize::from(channels));
                 for (channel, plane) in decoded.iter().enumerate() {
                     assert_eq!(plane.len(), expected, "{config:?}");
@@ -617,32 +633,21 @@ fn selected_modes(live_reference: bool) {
                             )
                             .map(|(native, external)| (native - external).abs())
                             .fold(0.0_f32, f32::max);
-                        assert_eq!(
-                            max_difference, 0.0,
+                        assert!(
+                            max_difference == 0.0,
                             "pinned public C PCM mismatch: {config:?}"
                         );
                     }
                 }
                 for gain in [-1536_i16, 1536] {
-                    let factor = 10.0_f32.powf(f32::from(gain) / (256.0 * 20.0));
-                    let gained = play(with_gain(bytes.clone(), gain), None);
-                    for (actual, full) in gained.iter().zip(&decoded) {
-                        assert_eq!(actual.len(), full.len());
-                        for (sample, reference) in actual.iter().zip(full) {
-                            assert_eq!(
-                                *sample,
-                                *reference * factor,
-                                "gain applied exactly once: {config:?}"
-                            );
-                        }
-                    }
+                    assert_gain_applied_once(&bytes, &decoded, gain, &format!("{config:?}"));
                 }
                 // A 50-ms seek retains stream-origin preroll and must be exact.
-                let sought = play(bytes.clone(), Some(0.05));
+                let sought = play(&bytes, Some(0.05));
                 for (actual, full) in sought.iter().zip(&decoded) {
                     assert_eq!(actual, &full[2400..], "{config:?}");
                 }
-                let late = play(bytes.clone(), Some(0.09));
+                let late = play(&bytes, Some(0.09));
                 for plane in &late {
                     assert_eq!(
                         plane.len(),
@@ -651,20 +656,19 @@ fn selected_modes(live_reference: bool) {
                     );
                     assert!(plane.iter().all(|sample| sample.is_finite()));
                 }
-                // The public signal-chain API forwards this very mode selection.
-                let mut processor = moosicbox_player::signal_chain::SignalChainStep::new()
-                    .with_decode_options(options())
-                    .with_opus_encoder(config)
-                    .unwrap()
-                    .process(Box::new(Cursor::new(bytes)))
-                    .unwrap();
-                let mut reencoded = Vec::new();
-                processor.read_to_end(&mut reencoded).unwrap_or_else(|error| {
-                    let maximum = decoded.iter().flatten().fold(0.0_f32, |maximum, sample| maximum.max(sample.abs()));
-                    panic!("signal-chain {config:?}, decoded_frames={}, decoded_peak={maximum}: {error}", decoded[0].len());
+                // A transcode forwards this very mode selection.
+                let reencoded = reencode(bytes, config).unwrap_or_else(|error| {
+                    let maximum = decoded
+                        .iter()
+                        .flatten()
+                        .fold(0.0_f32, |maximum, sample| maximum.max(sample.abs()));
+                    panic!(
+                        "transcode {config:?}, decoded_frames={}, decoded_peak={maximum}: {error}",
+                        decoded[0].len()
+                    );
                 });
-                let replay = play(reencoded, None);
-                assert_eq!(replay[0].len(), expected, "signal-chain {config:?}");
+                let replay = play(&reencoded, None);
+                assert_eq!(replay[0].len(), expected, "transcode {config:?}");
             }
         }
     }
@@ -743,7 +747,7 @@ fn changing_mode_ogg_file_matches_public_c_and_player_seek() {
                 writer.write_packet(packet).unwrap();
             }
             let bytes = writer.finish(audible as u64).unwrap();
-            let full = play(bytes.clone(), None);
+            let full = play(&bytes, None);
             assert_eq!(
                 full, reference,
                 "changing-mode persistent PCM channels={channels}"
@@ -752,176 +756,152 @@ fn changing_mode_ogg_file_matches_public_c_and_player_seek() {
             assert_eq!(external.len(), audible * usize::from(channels));
             assert!(external.iter().any(|sample| sample.abs() > 0.001));
             for gain in [-1536_i16, 1536] {
-                let factor = 10.0_f32.powf(f32::from(gain) / (256.0 * 20.0));
-                let gained = play(with_gain(bytes.clone(), gain), None);
-                for (actual, expected) in gained.iter().zip(&reference) {
-                    assert_eq!(actual.len(), audible);
-                    for (sample, reference) in actual.iter().zip(expected) {
-                        assert_eq!(*sample, *reference * factor);
-                    }
-                }
+                assert_gain_applied_once(&bytes, &reference, gain, "changing mode");
             }
             // Origin-preroll seek must reproduce linear PCM exactly.
-            let early = play(bytes.clone(), Some(0.05));
+            let early = play(&bytes, Some(0.05));
             for (actual, expected) in early.iter().zip(&reference) {
                 assert_eq!(actual, &expected[2400..]);
             }
             // Later seeks cross codec boundaries with finite preroll. Assert exact
             // presentation cutoff/count, not infinite-history reconstruction identity.
             for (seconds, cutoff) in [(0.31, 14880), (0.65, 31200)] {
-                let sought = play(bytes.clone(), Some(seconds));
+                let sought = play(&bytes, Some(seconds));
                 for plane in sought {
                     assert_eq!(plane.len(), audible - cutoff);
                     assert!(plane.iter().all(|sample| sample.is_finite()));
                     assert!(plane.iter().any(|sample| sample.abs() > 0.001));
                 }
             }
-            // Truncated pages must propagate through normal playback as errors,
-            // rather than trigger a backend fallback or silently accept missing EOS.
-            let mut truncated = bytes;
-            truncated.truncate(truncated.len() - 1);
-            let result = moosicbox_player::symphonia::play_media_source_with_options(
-                MediaSourceStream::new(Box::new(Cursor::new(truncated)), Default::default()),
-                &Hint::new(),
-                &mut AudioDecodeHandler::new(),
-                options(),
-                None,
-                None,
-            );
-            assert!(result.is_err());
+            assert_truncation_is_an_error(&bytes);
         }
+    }
+}
+
+/// Truncated pages propagate through normal playback as errors, rather than trigger a
+/// fallback or silently accept the missing end of stream.
+fn assert_truncation_is_an_error(bytes: &[u8]) {
+    let mut truncated = bytes.to_vec();
+    truncated.truncate(truncated.len() - 1);
+    assert!(
+        play_blocks_result(&truncated, None).is_err(),
+        "a truncated file played as if complete"
+    );
+}
+
+#[test]
+fn truncated_file_is_an_error_not_a_complete_track() {
+    for channels in [1, 2] {
+        let config = Config {
+            mode: OpusEncodeMode::Celt,
+            sample_rate: 48_000,
+            channels,
+            frame_size: 960,
+            bitrate: Some(128_000),
+        };
+        assert_truncation_is_an_error(&encode(config, 48_000, 48_000));
     }
 }
 
 #[test]
 fn public_auto_controlled_ogg_reenters_player_with_exact_gain_and_seek() {
-    use moosicbox_audio_output::encoder::opus::EncoderMode;
-
-    let config = OpusEncodeConfig {
-        backend: OpusEncodeBackend::Native,
+    let config = Config {
         mode: OpusEncodeMode::Auto,
         sample_rate: 48_000,
         channels: 2,
         frame_size: 960,
-        bitrate: 192_000,
+        bitrate: Some(192_000),
     };
-    let mut encoder = SelectedOpusEncoder::new(config).unwrap();
-    let mut control = encoder.control().unwrap();
+    let encoder = config.encoder();
+    let controls = encoder.controls();
     // libopus's Auto codes CELT at 192 kbit/s, so the stream asks for hybrid
-    // explicitly (an Auto stream's runtime mode control).
-    control.mode = EncoderMode::Hybrid;
-    encoder.set_control(control).unwrap();
-    let mut bytes = encoder.encode(input(48_000, 2, 960)).unwrap().to_vec();
-    assert_eq!(encoder.active_mode(), Some(EncoderMode::Hybrid));
-    for (bitrate, frames) in [(64_000, 960), (32_000, 537)] {
-        control.bitrate = bitrate;
-        encoder.set_control(control).unwrap();
-        bytes.extend_from_slice(&encoder.encode(input(48_000, 2, frames)).unwrap());
-        assert_eq!(encoder.active_mode(), Some(EncoderMode::Hybrid));
-    }
-    let before = encoder.control();
-    assert!(encoder.set_control(control).is_err());
-    assert_eq!(encoder.control(), before);
-    bytes.extend_from_slice(&encoder.finish().unwrap());
-    assert!(encoder.finish().unwrap().is_empty());
-    // Inspect only packets emitted by the public encoder: no synthetic packet
-    // injection or test-only native constructor participates in this regression.
-    let mut probe = moosicbox_audio_decoder::create_format_probe()
-        .probe(
-            &Hint::new(),
-            MediaSourceStream::new(Box::new(Cursor::new(bytes.clone())), Default::default()),
-            Default::default(),
-            Default::default(),
-        )
-        .unwrap();
-    let mut audible = 0;
-    let mut packets = 0;
-    while let Some(packet) = probe.next_packet().unwrap() {
+    // explicitly (an Auto stream's runtime mode control), then lowers its bitrate.
+    let controller = Controller {
+        controls: controls.clone(),
+        changes: vec![
+            (0, |control| control.mode = EncoderMode::Hybrid),
+            (960, |control| control.bitrate = 64_000),
+            (1920, |control| control.bitrate = 32_000),
+        ],
+        seen: 0,
+    };
+    let bytes = encode_result(
+        spec(48_000, 2),
+        input(48_000, 2, 2457),
+        480,
+        vec![Box::new(controller)],
+        encoder,
+    )
+    .unwrap();
+    assert_eq!(controls.take_rejection(), None);
+    let control = controls.control().unwrap();
+    assert_eq!(
+        (control.mode, control.bitrate),
+        (EncoderMode::Hybrid, 32_000)
+    );
+    assert_eq!(controls.active_mode(), Some(EncoderMode::Hybrid));
+    // Inspect only packets emitted by the encoder: no synthetic packet injection
+    // participates in this regression.
+    let packets = packets(&bytes);
+    for packet in &packets {
         assert_eq!(
             packet.data[0] >> 3,
             15,
-            "public Auto must retain fullband Hybrid"
+            "controlled Auto must retain fullband Hybrid"
         );
-        audible += packet.dur.get();
-        packets += 1;
     }
-    assert!(packets >= 3);
-    assert_eq!(audible, 2457);
-    let decoded = play(bytes.clone(), None);
+    assert!(packets.len() >= 3);
+    assert_eq!(
+        packets
+            .iter()
+            .map(|packet| u64::from(packet.audible_samples()))
+            .sum::<u64>(),
+        2457
+    );
+    let decoded = play(&bytes, None);
     assert_eq!(decoded.len(), 2);
     for plane in &decoded {
         assert_eq!(plane.len(), 2457);
         assert!(plane.iter().all(|sample| sample.is_finite()));
         assert!(plane.iter().any(|sample| sample.abs() > 0.001));
     }
-    let sought = play(bytes.clone(), Some(0.05));
+    let sought = play(&bytes, Some(0.05));
     assert_eq!(sought.len(), 2);
     for (actual, expected) in sought.iter().zip(&decoded) {
         assert_eq!(actual, &expected[2400..]);
     }
     for gain in [-1536, 1536] {
-        let gained = play(with_gain(bytes.clone(), gain), None);
-        let factor = 10.0_f32.powf(f32::from(gain) / (256.0 * 20.0));
-        for (actual, expected) in gained.iter().zip(&decoded) {
-            assert_eq!(actual.len(), 2457);
-            for (actual, expected) in actual.iter().zip(expected) {
-                assert_eq!(*actual, *expected * factor);
-            }
-        }
+        assert_gain_applied_once(&bytes, &decoded, gain, "controlled Auto");
     }
-    // The existing convenience API supports steady Auto without a new scheduler.
-    let mut processor = moosicbox_player::signal_chain::SignalChainStep::new()
-        .with_decode_options(options())
-        .with_opus_encoder(config)
-        .unwrap()
-        .process(Box::new(Cursor::new(bytes)))
-        .unwrap();
-    let mut encoded = Vec::new();
-    processor.read_to_end(&mut encoded).unwrap();
-    for plane in play(encoded, None) {
+    // Steady Auto re-encodes without any controls.
+    let steady = reencode(bytes, config).unwrap();
+    for plane in play(&steady, None) {
         assert_eq!(plane.len(), 2457);
         assert!(plane.iter().any(|sample| sample.abs() > 0.001));
     }
 }
 
 #[test]
-fn stereo_fullband_hybrid_low_bitrates_reenter_player_and_signal_chain() {
+fn stereo_fullband_hybrid_low_bitrates_reenter_player_and_transcode() {
     for bitrate in [32_000, 64_000] {
         for frame_size in [480, 960] {
             let frames = 2457;
-            let config = OpusEncodeConfig {
-                backend: OpusEncodeBackend::Native,
+            let config = Config {
                 mode: OpusEncodeMode::Hybrid,
                 sample_rate: 48_000,
                 channels: 2,
                 frame_size,
-                bitrate,
+                bitrate: Some(bitrate),
             };
-            let mut encoder = SelectedOpusEncoder::new(config)
-                .unwrap_or_else(|error| panic!("{config:?}: {error}"));
-            assert_eq!(encoder.mode(), OpusEncodeMode::Hybrid);
-            let mut bytes = encoder.encode(input(48_000, 2, frames)).unwrap().to_vec();
-            bytes.extend_from_slice(&encoder.finish().unwrap());
-            assert!(encoder.finish().unwrap().is_empty(), "{config:?}");
-            let mut probe = moosicbox_audio_decoder::create_format_probe()
-                .probe(
-                    &Hint::new(),
-                    MediaSourceStream::new(
-                        Box::new(Cursor::new(bytes.clone())),
-                        Default::default(),
-                    ),
-                    Default::default(),
-                    Default::default(),
-                )
-                .unwrap();
-            while let Some(packet) = probe.next_packet().unwrap() {
+            let bytes = encode(config, 48_000, frames);
+            for toc in tocs(&bytes) {
                 assert_eq!(
-                    packet.data[0] >> 3,
+                    toc,
                     if frame_size == 480 { 14 } else { 15 },
                     "fullband Hybrid, not a fallback: {config:?}"
                 );
             }
-            let decoded = play(bytes.clone(), None);
+            let decoded = play(&bytes, None);
             assert_eq!(decoded.len(), 2, "{config:?}");
             for plane in &decoded {
                 assert_eq!(plane.len(), frames, "{config:?}");
@@ -932,34 +912,19 @@ fn stereo_fullband_hybrid_low_bitrates_reenter_player_and_signal_chain() {
                 );
             }
             for gain in [-1536, 1536] {
-                let gained = play(with_gain(bytes.clone(), gain), None);
-                let factor = 10.0_f32.powf(f32::from(gain) / (256.0 * 20.0));
-                for (actual, expected) in gained.iter().zip(&decoded) {
-                    assert_eq!(actual.len(), frames, "{config:?}");
-                    for (actual, expected) in actual.iter().zip(expected) {
-                        assert_eq!(*actual, *expected * factor, "gain exactly once: {config:?}");
-                    }
-                }
+                assert_gain_applied_once(&bytes, &decoded, gain, &format!("{config:?}"));
             }
-            let sought = play(bytes.clone(), Some(0.05));
+            let sought = play(&bytes, Some(0.05));
             assert_eq!(sought.len(), 2, "{config:?}");
             for (actual, expected) in sought.iter().zip(&decoded) {
                 assert_eq!(actual, &expected[2400..], "seek exact tail: {config:?}");
             }
-            let mut processor = moosicbox_player::signal_chain::SignalChainStep::new()
-                .with_decode_options(options())
-                .with_opus_encoder(config)
-                .unwrap()
-                .process(Box::new(Cursor::new(bytes)))
-                .unwrap();
-            let mut reencoded = Vec::new();
-            processor
-                .read_to_end(&mut reencoded)
-                .unwrap_or_else(|error| panic!("signal-chain {config:?}: {error}"));
-            let replay = play(reencoded, None);
+            let reencoded = reencode(bytes, config)
+                .unwrap_or_else(|error| panic!("transcode {config:?}: {error}"));
+            let replay = play(&reencoded, None);
             assert_eq!(replay.len(), 2, "{config:?}");
             for plane in replay {
-                assert_eq!(plane.len(), frames, "signal-chain clock: {config:?}");
+                assert_eq!(plane.len(), frames, "transcode clock: {config:?}");
                 assert!(plane.iter().all(|sample| sample.is_finite()), "{config:?}");
                 assert!(
                     plane.iter().any(|sample| sample.abs() > 0.001),
@@ -973,19 +938,15 @@ fn stereo_fullband_hybrid_low_bitrates_reenter_player_and_signal_chain() {
 #[test]
 fn stereo_silk_low_bitrate_product_regression() {
     for (rate, bitrate) in [(8000_u32, 32000), (16000, 64000)] {
-        let config = OpusEncodeConfig {
-            backend: OpusEncodeBackend::Native,
+        let config = Config {
             mode: OpusEncodeMode::Silk,
             sample_rate: rate,
             channels: 2,
-            bitrate,
+            bitrate: Some(bitrate),
             frame_size: rate as usize / 100,
         };
-        let mut encoder = SelectedOpusEncoder::new(config).unwrap();
         let frames = config.frame_size * 2 + 7;
-        let mut bytes = encoder.encode(input(rate, 2, frames)).unwrap().to_vec();
-        bytes.extend_from_slice(&encoder.finish().unwrap());
-        let decoded = play(bytes, None);
+        let decoded = play(&encode(config, rate, frames), None);
         assert_eq!(decoded.len(), 2, "{config:?}");
         for channel in decoded {
             assert_eq!(
@@ -1009,47 +970,37 @@ fn resampled_final_fft_chunk_preserves_exact_length_and_chunk_independence() {
         (48000, 24000, OpusEncodeMode::Celt),
     ] {
         for frames in [1023_usize, 1024, 1025, 2457, 4097] {
-            let config = OpusEncodeConfig {
-                backend: OpusEncodeBackend::Native,
+            let config = Config {
                 mode,
                 sample_rate: output_rate,
                 channels: 2,
                 frame_size: usize::try_from(output_rate / 50).unwrap(),
-                ..Default::default()
+                bitrate: None,
             };
-            let original = input(input_rate, 2, frames);
             let mut results = Vec::new();
-            for chunk_size in [frames, 13] {
-                let mut encoder = SelectedOpusEncoder::new(config).unwrap();
-                let mut bytes = Vec::new();
-                for start in (0..frames).step_by(chunk_size) {
-                    let count = chunk_size.min(frames - start);
-                    let mut chunk = AudioBuffer::<f32>::new(original.spec().clone(), count);
-                    chunk.render_silence(Some(count));
-                    for channel in 0..2 {
-                        chunk.plane_mut(channel).unwrap().copy_from_slice(
-                            &original.plane(channel).unwrap()[start..start + count],
-                        );
-                    }
-                    bytes.extend_from_slice(&encoder.encode(chunk).unwrap());
-                }
-                bytes.extend_from_slice(&encoder.finish().unwrap());
-                assert!(encoder.finish().unwrap().is_empty());
+            for block_frames in [frames, 13] {
+                let bytes = encode_result(
+                    spec(input_rate, 2),
+                    input(input_rate, 2, frames),
+                    block_frames,
+                    config.converters(input_rate),
+                    config.encoder(),
+                )
+                .unwrap();
                 let eos = bytes
                     .windows(4)
                     .rposition(|window| window == b"OggS")
                     .unwrap();
                 let granule = u64::from_le_bytes(bytes[eos + 6..eos + 14].try_into().unwrap());
                 let pre_skip = u16::from_le_bytes(bytes[38..40].try_into().unwrap());
-                let expected = u64::try_from(frames).unwrap() * u64::from(output_rate)
-                    / u64::from(input_rate)
+                let expected = u64::try_from(resampled(frames, input_rate, output_rate)).unwrap()
                     * u64::from(48000 / output_rate);
                 assert_eq!(
                     granule - u64::from(pre_skip),
                     expected,
-                    "{input_rate}->{output_rate} frames={frames} chunk={chunk_size}"
+                    "{input_rate}->{output_rate} frames={frames} block={block_frames}"
                 );
-                let decoded = play(bytes.clone(), None);
+                let decoded = play(&bytes, None);
                 assert_eq!(decoded.len(), 2);
                 for plane in decoded {
                     assert_eq!(u64::try_from(plane.len()).unwrap(), expected);
@@ -1059,7 +1010,7 @@ fn resampled_final_fft_chunk_preserves_exact_length_and_chunk_independence() {
             }
             assert_eq!(
                 results[0], results[1],
-                "PCM chunking changed encoded output: {input_rate}->{output_rate} frames={frames}"
+                "PCM block size changed encoded output: {input_rate}->{output_rate} frames={frames}"
             );
         }
     }
@@ -1072,82 +1023,74 @@ fn product_pcm_saturation_matches_explicit_clamping_and_rejects_nonfinite() {
         OpusEncodeMode::Silk,
         OpusEncodeMode::Hybrid,
     ] {
-        let config = OpusEncodeConfig {
-            backend: OpusEncodeBackend::Native,
+        let config = Config {
             mode,
             sample_rate: 48000,
             channels: 2,
             frame_size: 960,
-            ..Default::default()
+            bitrate: None,
         };
         let mut original = input(48000, 2, 2457);
-        for plane in original.iter_planes_mut() {
+        for plane in &mut original {
             for (index, sample) in plane.iter_mut().enumerate() {
                 *sample = match index % 5 {
-                    0 => 1.0038608,
-                    1 => -1.0038608,
+                    0 => 1.003_860_8,
+                    1 => -1.003_860_8,
                     2 => 1.0,
                     3 => -1.0,
                     _ => *sample,
                 };
             }
         }
-        let mut clamped = original.clone();
-        for plane in clamped.iter_planes_mut() {
-            for sample in plane {
-                *sample = sample.clamp(-1.0, 1.0);
-            }
-        }
-        let mut expected_encoder = SelectedOpusEncoder::new(config).unwrap();
-        let mut expected = expected_encoder.encode(clamped).unwrap().to_vec();
-        expected.extend_from_slice(&expected_encoder.finish().unwrap());
-        let mut encoder = SelectedOpusEncoder::new(config).unwrap();
-        // Rejected buffers must not establish input rate, consume samples, or
-        // change codec state. Different invalid rates expose accidental pinning.
-        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            let mut invalid = input(44100, 2, 13);
-            invalid.plane_mut(0).unwrap()[0] = value;
-            assert!(
-                encoder.encode(invalid).is_err(),
-                "{mode:?} accepted {value}"
-            );
-        }
-        let mut actual = encoder.encode(original).unwrap().to_vec();
-        actual.extend_from_slice(&encoder.finish().unwrap());
-        assert!(encoder.finish().unwrap().is_empty());
+        let clamped: Vec<Vec<f32>> = original
+            .iter()
+            .map(|plane| plane.iter().map(|s| s.clamp(-1.0, 1.0)).collect())
+            .collect();
+        let encode_planes = |planes: Vec<Vec<f32>>| {
+            encode_result(spec(48000, 2), planes, 480, vec![], config.encoder())
+        };
+        let expected = encode_planes(clamped).unwrap();
+        let actual = encode_planes(original).unwrap();
         assert_eq!(actual, expected, "product saturation policy {mode:?}");
+        // Non-finite input fails the encode; it is not coded as something else.
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut invalid = input(48000, 2, 2457);
+            invalid[0][1000] = value;
+            let error = encode_planes(invalid).expect_err(&format!("{mode:?} accepted {value}"));
+            assert!(error.message.contains("Opus"), "{mode:?} {value}: {error}");
+        }
     }
 }
 
 #[test]
 fn unsupported_mode_combinations_are_errors_not_fallbacks() {
     for config in [
-        OpusEncodeConfig {
-            backend: OpusEncodeBackend::Libopus,
+        Config {
             mode: OpusEncodeMode::Silk,
-            ..Default::default()
-        },
-        OpusEncodeConfig {
-            backend: OpusEncodeBackend::Native,
-            mode: OpusEncodeMode::Silk,
+            sample_rate: 48_000,
+            channels: 2,
             frame_size: 120,
-            ..Default::default()
+            bitrate: None,
         },
-        OpusEncodeConfig {
-            backend: OpusEncodeBackend::Native,
+        Config {
             mode: OpusEncodeMode::Hybrid,
             sample_rate: 16000,
+            channels: 2,
             frame_size: 320,
-            ..Default::default()
+            bitrate: None,
         },
-        OpusEncodeConfig {
-            backend: OpusEncodeBackend::Native,
+        Config {
             mode: OpusEncodeMode::Hybrid,
+            sample_rate: 48_000,
+            channels: 2,
             frame_size: 120,
-            ..Default::default()
+            bitrate: None,
         },
     ] {
-        assert!(SelectedOpusEncoder::new(config).is_err(), "{config:?}");
+        assert!(
+            encode_with(config, config.sample_rate, 2457, config.encoder()).is_err(),
+            "{config:?}"
+        );
     }
 }
 
