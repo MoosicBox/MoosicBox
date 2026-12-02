@@ -5,17 +5,14 @@
 //! Actions are dispatched to the appropriate handlers and communicate with the backend via
 //! WebSocket messages.
 
-use hyperchad::{
-    actions::{self, logic::Value},
-    renderer::View,
-};
-use moosicbox_app_native_ui::{Action, albums::load_albums};
+use hyperchad::actions::{self, logic::Value};
+use moosicbox_app_native_ui::Action;
 use moosicbox_app_state::AppStateError;
 use moosicbox_music_api::{SourceToMusicApi as _, profiles::PROFILES};
 use moosicbox_session_models::{UpdateSession, UpdateSessionPlaylist};
 use moosicbox_ws::models::{InboundPayload, UpdateSessionPayload};
 
-use crate::{PROFILE, RENDERER, STATE};
+use crate::{PROFILE, STATE};
 
 /// Handles UI actions and dispatches them to the appropriate handlers.
 ///
@@ -102,7 +99,7 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
             };
 
             match &action {
-                Action::RefreshVisualization | Action::FilterAlbums { .. } => unreachable!(),
+                Action::RefreshVisualization => unreachable!(),
                 Action::TogglePlayback => {
                     STATE
                         .queue_ws_message(
@@ -441,25 +438,6 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
                         .await
                 }
             }
-        }
-        Action::FilterAlbums {
-            filtered_sources,
-            sort,
-        } => {
-            let value = value.ok_or(AppStateError::ActionMissingParam)?;
-            let filter = value.as_str().ok_or(AppStateError::ActionInvalidParam)?;
-            log::debug!("handle_action: FilterAlbums filter={filter}");
-
-            let size = moosicbox_app_native_ui::ALBUM_ART_SIZE;
-
-            let container = load_albums(size, *sort, filtered_sources, filter);
-            let view = View::builder().with_fragments(container).build();
-            let response = RENDERER.get().unwrap().render(view).await;
-            if let Err(e) = response {
-                log::error!("Failed to render_partial: {e:?}");
-            }
-
-            Ok(())
         }
     }
 }

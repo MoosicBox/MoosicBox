@@ -919,14 +919,13 @@ pub fn albums_page_content(
                 input
                     #albums-filter
                     type=text
+                    name="search"
                     placeholder="Filter..."
                     value=[search]
-                    fx-change=fx {
-                        invoke(Action::FilterAlbums {
-                            filtered_sources: filtered_sources.to_vec(),
-                            sort
-                        }, get_event_value());
-                    };
+                    hx-get=(albums_list_start_url(size, sort, filtered_sources, None))
+                    hx-trigger="input delay:200ms"
+                    hx-target="#albums"
+                    hx-swap="children";
             }
         }
         (load_albums(size, sort, filtered_sources, search.unwrap_or("")))
@@ -944,6 +943,34 @@ pub fn albums(
     page(state, &albums_page_content(filtered_sources, sort, search))
 }
 
+/// Builds the URL for the first page of the album grid.
+///
+/// Without a `search`, the filter input appends its own value as it changes.
+#[must_use]
+pub fn albums_list_start_url(
+    size: u16,
+    sort: AlbumSort,
+    filtered_sources: &[TrackApiSource],
+    search: Option<&str>,
+) -> String {
+    let size = size.to_string();
+    let sources = encode_query_value(&filtered_sources_to_string(filtered_sources));
+    let sort = sort.to_string();
+    let search = search.map(encode_query_value);
+
+    let mut params = vec![
+        ("limit", "100"),
+        ("size", size.as_str()),
+        ("sources", sources.as_str()),
+        ("sort", sort.as_str()),
+    ];
+    if let Some(search) = &search {
+        params.push(("search", search));
+    }
+
+    format!("/albums-list-start{}", build_query('?', &params))
+}
+
 /// Renders the album grid container with loading placeholders.
 ///
 /// Sets up `HyperChad` to load actual album data on page load.
@@ -957,16 +984,7 @@ pub fn load_albums(
     container! {
         div
             #albums
-            hx-get={
-                "/albums-list-start"
-                (build_query('?', &[
-                    ("limit", "100"),
-                    ("size", &size.to_string()),
-                    ("sources", &encode_query_value(&filtered_sources_to_string(filtered_sources))),
-                    ("sort", &sort.to_string()),
-                    ("search", &encode_query_value(search)),
-                ]))
-            }
+            hx-get=(albums_list_start_url(size, sort, filtered_sources, Some(search)))
             hx-trigger="load"
             hx-swap="children"
             direction=row

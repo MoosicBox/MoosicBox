@@ -25,9 +25,7 @@ use hyperchad::{
     actions::ActionType,
     template::{Containers, IntoActionEffect, container},
 };
-use moosicbox_music_models::{
-    API_SOURCES, AlbumSort, ApiSource, TrackApiSource, api::ApiTrack, id::Id,
-};
+use moosicbox_music_models::{API_SOURCES, ApiSource, TrackApiSource, api::ApiTrack, id::Id};
 use moosicbox_session_models::{ApiSession, ApiUpdateSession};
 use play_queue::play_queue;
 use search::search;
@@ -89,13 +87,6 @@ pub enum Action {
     SetVolume,
     /// Seeks to a specific position in the current track as a percentage.
     SeekCurrentTrackPercent,
-    /// Filters the album list by source and sort order.
-    FilterAlbums {
-        /// The sources to include in the filtered results.
-        filtered_sources: Vec<TrackApiSource>,
-        /// The sort order to apply.
-        sort: AlbumSort,
-    },
     /// Plays an album from the beginning.
     PlayAlbum {
         /// The album identifier.
@@ -994,28 +985,6 @@ mod tests {
             let json = action.to_string();
             let parsed: Action = json.as_str().try_into().unwrap();
             assert!(matches!(parsed, Action::SeekCurrentTrackPercent));
-        }
-
-        #[test_log::test]
-        fn test_filter_albums_roundtrip() {
-            let action = Action::FilterAlbums {
-                filtered_sources: vec![TrackApiSource::Local],
-                sort: AlbumSort::ArtistAsc,
-            };
-            let json = action.to_string();
-            let parsed: Action = json.as_str().try_into().unwrap();
-
-            match parsed {
-                Action::FilterAlbums {
-                    filtered_sources,
-                    sort,
-                } => {
-                    assert_eq!(filtered_sources.len(), 1);
-                    assert!(matches!(filtered_sources[0], TrackApiSource::Local));
-                    assert_eq!(sort, AlbumSort::ArtistAsc);
-                }
-                _ => panic!("Expected FilterAlbums action"),
-            }
         }
 
         #[test_log::test]
