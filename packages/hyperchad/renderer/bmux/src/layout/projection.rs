@@ -44,61 +44,132 @@ struct Entry {
     item: Item,
 }
 
-enum Spatial {
+/// Balanced bounding-volume hierarchy over entries, split recursively at the
+/// median of the longer axis (stable sort, first half left). Stored flat: entries
+/// in leaf order plus internal nodes in preorder, where a left child directly
+/// follows its parent. Construction makes two allocations instead of two per node.
+#[derive(Default)]
+struct Spatial {
+    entries: Vec<Entry>,
+    nodes: Vec<SpatialNode>,
+}
+
+struct SpatialNode {
+    bounds: CellRect,
+    right: usize,
+}
+
+/// A subtree: an internal node index (meaningful only for ranges of two or
+/// more entries) and its contiguous entry range.
+#[derive(Clone, Copy)]
+struct Subtree {
+    node: usize,
+    start: usize,
+    end: usize,
+}
+
+enum SpatialView<'a> {
     Empty,
-    Leaf(Entry),
-    Branch {
-        bounds: CellRect,
-        left: Box<Self>,
-        right: Box<Self>,
-    },
+    Leaf(&'a Entry),
+    Branch(Subtree, Subtree),
 }
 
 impl Spatial {
-    fn bounds(&self) -> CellRect {
-        match self {
-            Self::Empty => CellRect::default(),
-            Self::Leaf(entry) => entry.bounds,
-            Self::Branch { bounds, .. } => *bounds,
+    const fn root(&self) -> Subtree {
+        Subtree {
+            node: 0,
+            start: 0,
+            end: self.entries.len(),
         }
     }
 
-    fn build(mut entries: Vec<Entry>) -> Self {
-        match entries.len() {
-            0 => Self::Empty,
-            1 => Self::Leaf(entries.pop().unwrap()),
-            _ => {
-                let bounds = entries
-                    .iter()
-                    .map(|entry| entry.bounds)
-                    .reduce(CellRect::union)
-                    .unwrap();
-                if bounds.width > bounds.height {
-                    entries.sort_by_key(|entry| entry.bounds.x + signed(entry.bounds.width) / 2);
-                } else {
-                    entries.sort_by_key(|entry| entry.bounds.y + signed(entry.bounds.height) / 2);
-                }
-                let right = entries.split_off(entries.len() / 2);
-                Self::Branch {
-                    bounds,
-                    left: Box::new(Self::build(entries)),
-                    right: Box::new(Self::build(right)),
-                }
+    const fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn bounds(&self) -> CellRect {
+        self.subtree_bounds(self.root())
+    }
+
+    fn subtree_bounds(&self, subtree: Subtree) -> CellRect {
+        match subtree.end - subtree.start {
+            0 => CellRect::default(),
+            1 => self.entries[subtree.start].bounds,
+            _ => self.nodes[subtree.node].bounds,
+        }
+    }
+
+    fn view(&self, subtree: Subtree) -> SpatialView<'_> {
+        match subtree.end - subtree.start {
+            0 => SpatialView::Empty,
+            1 => SpatialView::Leaf(&self.entries[subtree.start]),
+            len => {
+                let middle = subtree.start + len / 2;
+                SpatialView::Branch(
+                    Subtree {
+                        node: subtree.node + 1,
+                        start: subtree.start,
+                        end: middle,
+                    },
+                    Subtree {
+                        node: self.nodes[subtree.node].right,
+                        start: middle,
+                        end: subtree.end,
+                    },
+                )
             }
         }
     }
 
-    fn query(&self, window: CellRect, work: &mut ProjectionWork, found: &mut Vec<Item>) {
-        work.spatial_entries += 1;
-        if !intersects(self.bounds(), window) {
+    fn build(mut entries: Vec<Entry>) -> Self {
+        let mut nodes = Vec::with_capacity(entries.len().saturating_sub(1));
+        Self::build_range(&mut entries, &mut nodes);
+        Self { entries, nodes }
+    }
+
+    fn build_range(entries: &mut [Entry], nodes: &mut Vec<SpatialNode>) {
+        if entries.len() < 2 {
             return;
         }
-        match self {
-            Self::Empty => {}
-            Self::Leaf(entry) => found.push(entry.item),
-            Self::Branch { left, right, .. } => {
-                left.query(window, work, found);
-                right.query(window, work, found);
+        let bounds = entries
+            .iter()
+            .map(|entry| entry.bounds)
+            .reduce(CellRect::union)
+            .unwrap_or_default();
+        if bounds.width > bounds.height {
+            entries.sort_by_key(|entry| entry.bounds.x + signed(entry.bounds.width) / 2);
+        } else {
+            entries.sort_by_key(|entry| entry.bounds.y + signed(entry.bounds.height) / 2);
+        }
+        let index = nodes.len();
+        nodes.push(SpatialNode { bounds, right: 0 });
+        let (left, right) = entries.split_at_mut(entries.len() / 2);
+        Self::build_range(left, nodes);
+        nodes[index].right = nodes.len();
+        Self::build_range(right, nodes);
+    }
+
+    fn query(&self, window: CellRect, work: &mut ProjectionWork, found: &mut Vec<Item>) {
+        self.query_subtree(self.root(), window, work, found);
+    }
+
+    fn query_subtree(
+        &self,
+        subtree: Subtree,
+        window: CellRect,
+        work: &mut ProjectionWork,
+        found: &mut Vec<Item>,
+    ) {
+        work.spatial_entries += 1;
+        if !intersects(self.subtree_bounds(subtree), window) {
+            return;
+        }
+        match self.view(subtree) {
+            SpatialView::Empty => {}
+            SpatialView::Leaf(entry) => found.push(entry.item),
+            SpatialView::Branch(left, right) => {
+                self.query_subtree(left, window, work, found);
+                self.query_subtree(right, window, work, found);
             }
         }
     }
@@ -164,7 +235,7 @@ impl RetainedLayout {
         }
         for &port in tree.scroll_index.scrollports.iter().rev() {
             let group = Spatial::build(entries.remove(&Some(port)).unwrap_or_default());
-            if !matches!(group, Spatial::Empty) {
+            if !group.is_empty() {
                 let flags = &tree.scroll_index.nodes[port];
                 let mut bounds = group.bounds();
                 if flags.clip.x() {
@@ -317,7 +388,7 @@ impl RetainedLayout {
             descendant_dependencies,
             groups,
             artwork: BTreeMap::new(),
-            fixed_artwork: Spatial::Empty,
+            fixed_artwork: Spatial::default(),
         }
     }
 
@@ -605,7 +676,8 @@ impl ViewportProjection {
             query.selected = None;
             query.window = screen;
             query.geometry.clear();
-            self.artwork_spatial(&self.retained.0.fixed_artwork, screen, &mut query);
+            let fixed = &self.retained.0.fixed_artwork;
+            self.artwork_spatial(fixed, fixed.root(), screen, &mut query);
         }
         query
             .result
@@ -702,26 +774,32 @@ impl ViewportProjection {
         } else {
             (0, 0, query.window)
         };
-        self.artwork_spatial(group, clip.translated(-dx, -dy), query);
+        self.artwork_spatial(group, group.root(), clip.translated(-dx, -dy), query);
     }
 
-    fn artwork_spatial(&self, spatial: &Spatial, window: CellRect, query: &mut ArtworkQuery) {
-        if !query.visit() || !intersects(spatial.bounds(), window) {
+    fn artwork_spatial(
+        &self,
+        spatial: &Spatial,
+        subtree: Subtree,
+        window: CellRect,
+        query: &mut ArtworkQuery,
+    ) {
+        if !query.visit() || !intersects(spatial.subtree_bounds(subtree), window) {
             return;
         }
-        match spatial {
-            Spatial::Empty => {}
-            Spatial::Branch { left, right, .. } => {
-                self.artwork_spatial(left, window, query);
+        match spatial.view(subtree) {
+            SpatialView::Empty => {}
+            SpatialView::Branch(left, right) => {
+                self.artwork_spatial(spatial, left, window, query);
                 if query.result.visited < query.budget
                     && query.result.candidates.len() < query.limit
                 {
-                    self.artwork_spatial(right, window, query);
+                    self.artwork_spatial(spatial, right, window, query);
                 } else {
                     query.result.truncated = true;
                 }
             }
-            Spatial::Leaf(entry) => match entry.item {
+            SpatialView::Leaf(entry) => match entry.item {
                 Item::Port(ordinal) => {
                     if query.visit() {
                         self.artwork_group(Some(ordinal), query);
@@ -1517,5 +1595,169 @@ mod artwork_tests {
             hit_before
         );
         assert_eq!(format!("{:?}", projection.visible_nodes()), paint_before);
+    }
+}
+
+#[cfg(test)]
+mod spatial_tests {
+    use super::*;
+
+    /// The previous boxed hierarchy, kept as an executable specification of
+    /// tree shape: flat storage must preserve leaf order and node bounds exactly,
+    /// because budgeted artwork traversal depends on visiting order.
+    enum Reference {
+        Empty,
+        Leaf(CellRect, usize),
+        Branch(CellRect, Box<Self>, Box<Self>),
+    }
+
+    impl Reference {
+        fn build(mut entries: Vec<(CellRect, usize)>) -> Self {
+            match entries.len() {
+                0 => Self::Empty,
+                1 => {
+                    let (bounds, id) = entries.pop().unwrap();
+                    Self::Leaf(bounds, id)
+                }
+                _ => {
+                    let bounds = entries
+                        .iter()
+                        .map(|entry| entry.0)
+                        .reduce(CellRect::union)
+                        .unwrap();
+                    if bounds.width > bounds.height {
+                        entries.sort_by_key(|entry| entry.0.x + signed(entry.0.width) / 2);
+                    } else {
+                        entries.sort_by_key(|entry| entry.0.y + signed(entry.0.height) / 2);
+                    }
+                    let right = entries.split_off(entries.len() / 2);
+                    Self::Branch(
+                        bounds,
+                        Box::new(Self::build(entries)),
+                        Box::new(Self::build(right)),
+                    )
+                }
+            }
+        }
+
+        // Preorder (bounds, leaf id) sequence with the exact visit accounting.
+        fn walk(
+            &self,
+            window: CellRect,
+            visited: &mut usize,
+            out: &mut Vec<(CellRect, Option<usize>)>,
+        ) {
+            *visited += 1;
+            let bounds = match self {
+                Self::Empty => CellRect::default(),
+                Self::Leaf(bounds, _) | Self::Branch(bounds, ..) => *bounds,
+            };
+            if !intersects(bounds, window) {
+                return;
+            }
+            match self {
+                Self::Empty => {}
+                Self::Leaf(bounds, id) => out.push((*bounds, Some(*id))),
+                Self::Branch(bounds, left, right) => {
+                    out.push((*bounds, None));
+                    left.walk(window, visited, out);
+                    right.walk(window, visited, out);
+                }
+            }
+        }
+    }
+
+    fn walk(
+        spatial: &Spatial,
+        subtree: Subtree,
+        window: CellRect,
+        visited: &mut usize,
+        out: &mut Vec<(CellRect, Option<usize>)>,
+    ) {
+        *visited += 1;
+        if !intersects(spatial.subtree_bounds(subtree), window) {
+            return;
+        }
+        match spatial.view(subtree) {
+            SpatialView::Empty => {}
+            SpatialView::Leaf(entry) => {
+                let Item::Bounds(id) = entry.item else {
+                    unreachable!("test entries are bounds")
+                };
+                out.push((entry.bounds, Some(id)));
+            }
+            SpatialView::Branch(left, right) => {
+                out.push((spatial.subtree_bounds(subtree), None));
+                walk(spatial, left, window, visited, out);
+                walk(spatial, right, window, visited, out);
+            }
+        }
+    }
+
+    #[test]
+    fn flat_hierarchy_matches_boxed_shape_order_bounds_and_work() {
+        // Deterministic LCG; includes duplicate centers to exercise stable ties.
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |modulus: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 33) % modulus
+        };
+        for len in [0_usize, 1, 2, 3, 7, 64, 257, 1000] {
+            let rects: Vec<_> = (0..len)
+                .map(|id| {
+                    let rect = CellRect::new(
+                        i64::try_from(next(40)).unwrap() * if id % 5 == 0 { 1 } else { 3 },
+                        i64::try_from(next(120)).unwrap(),
+                        next(9) + 1,
+                        next(5) + 1,
+                    );
+                    (rect, id)
+                })
+                .collect();
+            let reference = Reference::build(rects.clone());
+            let spatial = Spatial::build(
+                rects
+                    .iter()
+                    .map(|&(bounds, id)| Entry {
+                        bounds,
+                        item: Item::Bounds(id),
+                    })
+                    .collect(),
+            );
+            assert_eq!(spatial.nodes.len(), len.saturating_sub(1));
+            for window in [
+                CellRect::new(-10, -10, 1000, 1000),
+                CellRect::new(20, 30, 15, 12),
+                CellRect::new(500, 500, 3, 3),
+            ] {
+                let (mut expected, mut actual) = (Vec::new(), Vec::new());
+                let (mut expected_visits, mut actual_visits) = (0, 0);
+                reference.walk(window, &mut expected_visits, &mut expected);
+                walk(
+                    &spatial,
+                    spatial.root(),
+                    window,
+                    &mut actual_visits,
+                    &mut actual,
+                );
+                assert_eq!(actual, expected, "len={len} window={window:?}");
+                assert_eq!(actual_visits, expected_visits);
+                let mut work = ProjectionWork::default();
+                let mut found = Vec::new();
+                spatial.query(window, &mut work, &mut found);
+                assert_eq!(work.spatial_entries, expected_visits);
+                let leaves: Vec<_> = expected.iter().filter_map(|(_, id)| *id).collect();
+                let found: Vec<_> = found
+                    .into_iter()
+                    .map(|item| match item {
+                        Item::Bounds(id) => id,
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                assert_eq!(found, leaves);
+            }
+        }
     }
 }

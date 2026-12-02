@@ -461,13 +461,37 @@ pub fn node_key(container: &Container, path: &[usize]) -> String {
     if container.id != 0 {
         return container.id.to_string();
     }
-    format!(
-        "@{}",
-        path.iter()
-            .map(usize::to_string)
-            .collect::<Vec<_>>()
-            .join("/")
-    )
+    // Hot in every layout pass: one exact allocation, no per-segment strings.
+    let digits = |mut value: usize| {
+        let mut count = 1;
+        while value >= 10 {
+            value /= 10;
+            count += 1;
+        }
+        count
+    };
+    let len = 1 + path.len().saturating_sub(1) + path.iter().map(|&s| digits(s)).sum::<usize>();
+    let mut key = String::with_capacity(len);
+    key.push('@');
+    let mut buffer = [0_u8; 20];
+    for (index, &segment) in path.iter().enumerate() {
+        if index > 0 {
+            key.push('/');
+        }
+        let mut value = segment;
+        let mut start = buffer.len();
+        loop {
+            start -= 1;
+            buffer[start] = b'0' + u8::try_from(value % 10).unwrap_or(0);
+            value /= 10;
+            if value == 0 {
+                break;
+            }
+        }
+        // ASCII digits are always valid UTF-8.
+        key.push_str(std::str::from_utf8(&buffer[start..]).unwrap_or_default());
+    }
+    key
 }
 
 /// Native controls and decoded media supply their real intrinsic measurements.
@@ -573,6 +597,19 @@ pub fn layout(
     options: &LayoutOptions,
     measurer: &impl LeafMeasure,
 ) -> Result<LayoutTree, LayoutError> {
+    layout_passes(root, options, measurer, false)
+}
+
+fn contains_sticky(node: &Container) -> bool {
+    node.position == Some(Position::Sticky) || node.children.iter().any(contains_sticky)
+}
+
+fn layout_passes(
+    root: &Container,
+    options: &LayoutOptions,
+    measurer: &impl LeafMeasure,
+    force_two_passes: bool,
+) -> Result<LayoutTree, LayoutError> {
     if !options.metrics.cell_width.is_finite()
         || options.metrics.cell_width <= 0.0
         || !options.metrics.cell_height.is_finite()
@@ -611,12 +648,31 @@ pub fn layout(
     };
     if let Some(draft) = draft {
         let rect = CellRect::new(0, 0, viewport.width, viewport.height);
-        engine.resolve(draft.clone(), (0, 0), rect, rect, rect, None, &mut tree)?;
-        engine.extents = scroll_extents(root, &tree);
-        engine.unscrolled = false;
-        tree.nodes.clear();
-        tree.indices.clear();
-        engine.resolve(draft, (0, 0), rect, rect, rect, None, &mut tree)?;
+        // Offsets clamp to extents measured by an unscrolled pass, and sticky
+        // placement needs scrolled geometry. Without either, the unscrolled pass
+        // is already final apart from the measured content extents.
+        let unscrolled_is_final = !force_two_passes
+            && options
+                .scroll_offsets
+                .values()
+                .all(|offset| offset.x == 0 && offset.y == 0)
+            && !contains_sticky(root);
+        if unscrolled_is_final {
+            engine.resolve(draft, (0, 0), rect, rect, rect, None, &mut tree)?;
+            let extents = scroll_extents(root, &tree);
+            for node in &mut tree.nodes {
+                if let Some(extents) = extents.get(&node.key) {
+                    node.content_extents = *extents;
+                }
+            }
+        } else {
+            engine.resolve(draft.clone(), (0, 0), rect, rect, rect, None, &mut tree)?;
+            engine.extents = scroll_extents(root, &tree);
+            engine.unscrolled = false;
+            tree.nodes.clear();
+            tree.indices.clear();
+            engine.resolve(draft, (0, 0), rect, rect, rect, None, &mut tree)?;
+        }
     }
     tree.scroll_index = Arc::new(ScrollIndex::build(root, &tree));
     Ok(tree)
@@ -2919,9 +2975,11 @@ mod scroll_reprojection_tests {
                 let (optimized, after) = observed_layout(&root, &options, false);
                 assert_eq!(format!("{baseline:?}"), format!("{optimized:?}"));
                 assert_eq!(after.nodes, 1 + cards * (depth + 1));
-                assert_eq!(before.nodes, 1 + cards * (depth + 1).pow(2));
+                // Unscrolled layout resolves once, so the legacy path rebuilds
+                // each positioned subtree once: quadratic in depth per card.
+                assert_eq!(before.nodes, 1 + cards * (depth + 1) * (depth + 2) / 2);
                 assert_eq!(after.rebuilds, 0);
-                assert_eq!(before.rebuilds, 2 * cards * depth);
+                assert_eq!(before.rebuilds, cards * depth);
                 assert_eq!(after.resolves, before.resolves);
                 eprintln!(
                     "positioned cards={cards} depth={depth} before={before:?} after={after:?}"

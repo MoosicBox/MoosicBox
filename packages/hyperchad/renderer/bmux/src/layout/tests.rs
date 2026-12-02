@@ -53,6 +53,33 @@ fn stable_keys_prefer_source_identifiers() {
 }
 
 #[test]
+fn structural_keys_match_decimal_path_rendering() {
+    let node = Container::default();
+    for path in [
+        &[][..],
+        &[0],
+        &[9, 10, 99, 100],
+        &[1_234_567, 0, 8],
+        &[usize::MAX, usize::MAX],
+    ] {
+        let expected = format!(
+            "@{}",
+            path.iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join("/")
+        );
+        let key = node_key(&node, path);
+        assert_eq!(key, expected);
+        assert_eq!(
+            key.capacity(),
+            key.len(),
+            "exact preallocation for {path:?}"
+        );
+    }
+}
+
+#[test]
 fn immutable_source_and_axis_specific_document_metrics() {
     let root = Container {
         children: vec![fixed(3, 2)],
@@ -754,4 +781,78 @@ fn zero_width_has_finite_geometry() {
     let layout = tree(&root, 0, 0);
     assert_eq!(layout.nodes[0].clip.width, 0);
     assert!(layout.hit_test(0, 0).is_none());
+}
+
+#[test]
+fn unscrolled_single_pass_matches_two_pass_layout() {
+    let scroller = |children| Container {
+        overflow_y: LayoutOverflow::Scroll,
+        overflow_x: LayoutOverflow::Auto,
+        children,
+        ..fixed(12, 4)
+    };
+    let fixtures = [
+        // Nested scrollports whose descendants overflow on both axes.
+        Container {
+            overflow_y: LayoutOverflow::Scroll,
+            children: vec![
+                fixed(1, 2),
+                scroller(vec![fixed(30, 10), text("overflowing words that wrap")]),
+                fixed(1, 10),
+            ],
+            ..Container::default()
+        },
+        // Absolute/fixed descendants and relative containers inside a scrollport.
+        scroller(vec![
+            Container {
+                position: Some(Position::Relative),
+                children: vec![Container {
+                    position: Some(Position::Absolute),
+                    right: Some(Number::Integer(0)),
+                    top: Some(Number::Integer(48)),
+                    ..fixed(20, 3)
+                }],
+                ..fixed(10, 2)
+            },
+            Container {
+                position: Some(Position::Fixed),
+                bottom: Some(Number::Integer(0)),
+                ..fixed(3, 1)
+            },
+            text("tail"),
+        ]),
+        // Rich tables inside overflow.
+        scroller(vec![Container {
+            element: Element::Table,
+            children: vec![
+                row(vec![cell(vec![text("a")], None, Some(2)), cell(vec![text("b")], None, None)]),
+                row(vec![cell(vec![fixed(40, 6)], Some(2), None)]),
+            ],
+            ..Container::default()
+        }]),
+    ];
+    for (index, root) in fixtures.iter().enumerate() {
+        for (width, height) in [(20, 6), (8, 3), (60, 30)] {
+            let mut opts = options(width, height);
+            // Explicit zero offsets are equivalent to absent offsets.
+            opts.scroll_offsets
+                .insert(node_key(root, &[]), ScrollOffset { x: 0, y: 0 });
+            let single = layout_passes(root, &opts, &DefaultLeafMeasure, false).unwrap();
+            let double = layout_passes(root, &opts, &DefaultLeafMeasure, true).unwrap();
+            assert_eq!(
+                format!("{:?}", single.nodes),
+                format!("{:?}", double.nodes),
+                "fixture {index} at {width}x{height}"
+            );
+            assert_eq!(single.indices, double.indices);
+            assert_eq!(single.root_key, double.root_key);
+            assert!(
+                single
+                    .nodes
+                    .iter()
+                    .any(|node| node.content_extents.height > node.content_bounds.height),
+                "fixture {index} must exercise measured overflow extents"
+            );
+        }
+    }
 }
