@@ -1,4 +1,5 @@
 import java.util.Properties
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
@@ -66,8 +67,9 @@ android {
             signingConfig = signingConfigs.getByName("release")
         }
     }
-    kotlinOptions { jvmTarget = "1.8" }
 }
+
+kotlin { compilerOptions { jvmTarget = JvmTarget.JVM_1_8 } }
 
 rust { rootDirRel = "../../../" }
 
@@ -75,6 +77,7 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.4.0")
     implementation("androidx.media3:media3-session:1.4.0")
     implementation("androidx.media3:media3-exoplayer:1.4.0")
+    implementation("androidx.lifecycle:lifecycle-process:2.10.0")
     implementation("androidx.webkit:webkit:1.6.1")
     implementation("androidx.appcompat:appcompat:1.6.1")
     implementation("com.google.android.material:material:1.8.0")
