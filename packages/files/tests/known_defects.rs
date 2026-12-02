@@ -1,11 +1,15 @@
 #![cfg(all(feature = "files", feature = "range", feature = "encoder-mp3"))]
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
-//! Failing regression tests for known defects in the legacy server audio paths
-//! (spec/audio-pipeline, "Known Defects"). Each test is `#[ignore]`d with its defect
-//! id until the phase that fixes it un-ignores it.
+//! Regression tests for known defects of the legacy server audio paths
+//! (spec/audio-pipeline, "Known Defects"), run against the served path: the `/track`
+//! response ([`serve_track`]) and the pipeline transcode ([`transcode`]).
 
 use futures::StreamExt;
-use moosicbox_files::{files::track::get_audio_bytes, range::parse_range_header};
+use moosicbox_files::{
+    files::track_stream::{TranscodeOptions, transcode},
+    range::parse_range_header,
+    track_http::{TrackHttp, serve_track},
+};
 use moosicbox_music_api::models::TrackSource;
 use moosicbox_music_models::{ApiSource, AudioFormat, TrackApiSource};
 
@@ -25,34 +29,35 @@ fn local(path: String, format: AudioFormat) -> TrackSource {
     }
 }
 
-async fn collect(bytes: moosicbox_files::files::track::TrackBytes) -> Vec<u8> {
-    let mut stream = bytes.stream;
+async fn collect(response: TrackHttp) -> Vec<u8> {
+    let mut body = response.body;
     let mut out = vec![];
-    while let Some(item) = stream.next().await {
-        out.extend_from_slice(&item.unwrap().unwrap());
+    while let Some(item) = body.next().await {
+        out.extend_from_slice(&item.unwrap());
     }
     out
 }
 
 /// HTTP `Range` semantics (RFC 9110 §14.1.2) applied through the
-/// `parse_range_header` → `resolve` → `get_audio_bytes` composition used by
-/// `track_endpoint`.
+/// `parse_range_header` → `serve_track` composition used by `track_endpoint`.
 async fn http_range(header_value: &str) -> Vec<u8> {
     let path = fixture("sine_s16_44100_stereo.flac");
     let len = std::fs::metadata(&path).unwrap().len();
-    let range = parse_range_header(&format!("bytes={header_value}")).unwrap()[0]
-        .resolve(len)
-        .unwrap();
-    let bytes = get_audio_bytes(
-        local(path, AudioFormat::Flac),
+    let range = parse_range_header(&format!("bytes={header_value}")).unwrap()[0];
+    let response = serve_track(
+        &local(path, AudioFormat::Flac),
         AudioFormat::Source,
+        None,
+        Some(range),
         Some(len),
-        Some(range.start),
-        Some(range.end),
     )
     .await
     .unwrap();
-    collect(bytes).await
+    assert_eq!(response.status, 206);
+    let length = response.length;
+    let body = collect(response).await;
+    assert_eq!(length, Some(body.len() as u64), "declared length");
+    body
 }
 
 /// K3: `bytes=0-9` is inclusive and must return 10 bytes.
@@ -73,22 +78,27 @@ async fn k3_suffix_range_returns_last_bytes() {
 /// it must never silently return the whole encode.
 #[test_log::test(switchy_async::test(real_fs))]
 async fn k2_transcode_does_not_ignore_byte_range() {
-    let result = get_audio_bytes(
-        local(fixture("sine_s16_44100_stereo.flac"), AudioFormat::Flac),
+    let range = parse_range_header("bytes=100-199").unwrap()[0];
+    let result = serve_track(
+        &local(fixture("sine_s16_44100_stereo.flac"), AudioFormat::Flac),
         AudioFormat::Mp3,
         None,
-        Some(100),
-        Some(200),
+        Some(range),
+        None,
     )
     .await;
-    if let Ok(bytes) = result {
-        let size = bytes.size;
-        let body = collect(bytes).await;
+    // Rejected: an error, or 416 Range Not Satisfiable.
+    if let Ok(response) = result
+        && response.status != 416
+    {
+        let (status, length) = (response.status, response.length);
+        let body = collect(response).await;
         assert_eq!(
-            body.len(),
-            100,
-            "transcode ignored the range (size={size:?})"
+            (status, body.len()),
+            (206, 100),
+            "transcode ignored the range (length={length:?})"
         );
+        assert_eq!(length, Some(100));
     }
 }
 
@@ -144,7 +154,7 @@ async fn k1_transcode_streams_before_source_ends() {
 
     let source = local(fifo.to_str().unwrap().to_string(), AudioFormat::Source);
     let first_chunk = switchy_async::time::timeout(std::time::Duration::from_secs(10), async {
-        let bytes = get_audio_bytes(source, AudioFormat::Mp3, None, None, None)
+        let bytes = transcode(&source, AudioFormat::Mp3, &TranscodeOptions::default())
             .await
             .unwrap();
         let mut stream = bytes.stream;

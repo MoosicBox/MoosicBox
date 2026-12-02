@@ -72,7 +72,7 @@ actix-web         = { workspace = true }
 criterion         = { workspace = true }
 moosicbox_audio_decoder = { workspace = true, features = ["all-formats"] }
 moosicbox_audio_encoder = { workspace = true, features = ["flac", "mp3"] }
-moosicbox_audio_pipeline = { workspace = true }
+moosicbox_audio_pipeline = { workspace = true, features = ["resample"] }
 pretty_assertions = { workspace = true }
 test-log          = { workspace = true }
 

@@ -1,10 +1,10 @@
-//! Legacy transcode baseline (spec/audio-pipeline Phase 0.3).
+//! Transcode latency (spec/audio-pipeline Phase 0.3, now on the pipeline).
 //!
 //! Measures, for a 2.0 s 44.1 kHz stereo FLAC fixture transcoded through
-//! `get_audio_bytes`, the time to the first body chunk (`ttfb`) and to the end of the body
-//! (`total`). With the legacy implementation the two are nearly equal because the whole
-//! encode finishes before the first byte is returned (K1); the replacement must make `ttfb`
-//! roughly one decode block.
+//! `track_stream::transcode` (the served path), the time to the first body chunk (`ttfb`)
+//! and to the end of the body (`total`). The legacy baseline, where the two were nearly
+//! equal because the whole encode finished before the first byte (K1), is recorded in
+//! spec/audio-pipeline/baseline.md; on the pipeline `ttfb` is roughly one decode block.
 //!
 //! Run: `cargo bench -p moosicbox_files --bench transcode`
 
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use futures::StreamExt;
-use moosicbox_files::files::track::get_audio_bytes;
+use moosicbox_files::files::track_stream::{TranscodeOptions, transcode as transcode_track};
 use moosicbox_music_api::models::TrackSource;
 use moosicbox_music_models::{ApiSource, AudioFormat, TrackApiSource};
 
@@ -31,7 +31,7 @@ fn source() -> TrackSource {
 /// Returns (time to first chunk, time to end of body).
 async fn transcode(format: AudioFormat) -> (Duration, Duration) {
     let start = Instant::now();
-    let bytes = get_audio_bytes(source(), format, None, None, None)
+    let bytes = transcode_track(&source(), format, &TranscodeOptions::default())
         .await
         .unwrap();
     let mut stream = bytes.stream;

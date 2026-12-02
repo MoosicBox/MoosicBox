@@ -1,10 +1,12 @@
 //! Final transcode validation (spec/audio-pipeline Phase 11, architecture §14).
 //!
 //! Generates a 5 minute 44.1 kHz stereo FLAC, then transcodes it to AAC, MP3, and Opus
-//! through the legacy `get_audio_bytes` and through the pipeline (`track_stream`),
-//! measuring for each the time to the first body chunk, the time to the end of the body,
-//! and the peak heap growth while it ran (counted by this binary's global allocator). The
-//! pipeline is also measured starting from the middle of the track (a time seek).
+//! through the pipeline (`track_stream`), measuring for each the time to the first body
+//! chunk, the time to the end of the body, and the peak heap growth while it ran (counted
+//! by this binary's global allocator). It is also measured starting from the middle of the
+//! track (a time seek), and with a client that pauses after the first chunk. The legacy
+//! rows this table was compared against are recorded in spec/audio-pipeline/plan.md
+//! (Phase 11); the legacy path is no longer measured.
 //!
 //! Prints a Markdown table. Run:
 //! `cargo bench -p moosicbox_files --bench final_table`
@@ -24,7 +26,7 @@ use moosicbox_audio_pipeline::{
     nodes::{CaptureSink, Signal, ToneSource},
 };
 use moosicbox_files::files::{
-    track::{TrackBytes, get_audio_bytes},
+    track::TrackBytes,
     track_stream::{TranscodeOptions, transcode},
 };
 use moosicbox_music_api::models::TrackSource;
@@ -173,12 +175,6 @@ fn main() {
     println!("| Output | Path | TTFB | Total | Peak heap growth | Encoded |");
     println!("| --- | --- | --- | --- | --- | --- |");
     for format in [AudioFormat::Aac, AudioFormat::Mp3, AudioFormat::Opus] {
-        let legacy = runtime.block_on(measure(async {
-            get_audio_bytes(source(&path), format, None, None, None)
-                .await
-                .unwrap()
-        }));
-        row(&path, format, "legacy", &legacy);
         let pipeline = runtime.block_on(measure(async {
             transcode(&source(&path), format, &TranscodeOptions::default())
                 .await
@@ -199,15 +195,6 @@ fn main() {
         }));
         row(&path, format, "pipeline, from 2:30", &seek);
         let pause = Duration::from_secs(3);
-        let legacy = runtime.block_on(measure_with_pause(
-            async {
-                get_audio_bytes(source(&path), format, None, None, None)
-                    .await
-                    .unwrap()
-            },
-            pause,
-        ));
-        row(&path, format, "legacy, client pauses 3 s", &legacy);
         let pipeline = runtime.block_on(measure_with_pause(
             async {
                 transcode(&source(&path), format, &TranscodeOptions::default())

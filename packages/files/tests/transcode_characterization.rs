@@ -10,7 +10,8 @@
 //! audio pipeline, whose fixes of K5 and K25 changed the golden lines).
 //!
 //! Transcodes a 2.0 s 44.1 kHz stereo WAV fixture to every enabled output format through
-//! `get_audio_bytes`, then decodes the result and records what came out (rate,
+//! the served transcode (`track_stream::transcode`), then decodes the result on the
+//! pipeline decoder and records what came out (rate,
 //! channels, decoded frames, number of `fLaC` stream markers) in
 //! `tests/transcode_characterization.golden`. Known defects show up here on purpose
 //! (K5: concatenated FLAC streams; K6: forced 44.1 kHz stereo); the new pipeline is
@@ -22,52 +23,19 @@
 //! UPDATE_GOLDEN=1 cargo test -p moosicbox_files --all-features --test transcode_characterization
 //! ```
 
-use std::{
-    collections::BTreeMap,
-    io::Cursor,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeMap, io::Cursor, path::PathBuf};
 
 use futures::StreamExt;
-use moosicbox_audio_decoder::{
-    AudioDecode, AudioDecodeError, AudioDecodeHandler, DecodeOptions,
-    decode_media_source_with_options,
+use moosicbox_audio_decoder::pipeline::{SymphoniaDecoder, SymphoniaDemuxer};
+use moosicbox_audio_pipeline::{
+    Chain,
+    models::{Format, PortKind},
+    nodes::CaptureSink,
 };
-use moosicbox_files::files::track::get_audio_bytes;
+use moosicbox_files::files::track_stream::{TranscodeOptions, transcode as transcode_track};
 use moosicbox_music_api::models::TrackSource;
 use moosicbox_music_models::{ApiSource, AudioFormat, TrackApiSource};
-use symphonia::core::{
-    audio::{Audio, AudioBuffer, AudioSpec},
-    formats::{Track, probe::Hint},
-    io::{MediaSourceStream, MediaSourceStreamOptions},
-    packet::Packet,
-};
-
-#[derive(Default, Clone)]
-struct Summary {
-    rate: u32,
-    channels: usize,
-    frames: u64,
-}
-
-struct Collect(Arc<Mutex<Summary>>);
-
-impl AudioDecode for Collect {
-    fn decoded(
-        &mut self,
-        decoded: AudioBuffer<f32>,
-        _packet: &Packet,
-        _track: &Track,
-    ) -> Result<(), AudioDecodeError> {
-        let mut summary = self.0.lock().unwrap();
-        summary.rate = decoded.spec().rate();
-        summary.channels = decoded.spec().channels().count();
-        summary.frames += decoded.frames() as u64;
-        drop(summary);
-        Ok(())
-    }
-}
+use symphonia::core::formats::probe::Hint;
 
 fn golden_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/transcode_characterization.golden")
@@ -83,7 +51,7 @@ async fn transcode(format: AudioFormat) -> Vec<u8> {
         track_id: None,
         source: TrackApiSource::Api(ApiSource::library()),
     };
-    let bytes = get_audio_bytes(source, format, None, None, None)
+    let bytes = transcode_track(&source, format, &TranscodeOptions::default())
         .await
         .unwrap();
     let mut stream = bytes.stream;
@@ -94,37 +62,43 @@ async fn transcode(format: AudioFormat) -> Vec<u8> {
     out
 }
 
+/// Decodes `bytes` on the pipeline decoder (probing the container without a hint) and
+/// records the decoded rate, channels, and frames.
 fn summarize(format: AudioFormat, bytes: Vec<u8>) -> String {
     let markers = bytes.windows(4).filter(|w| *w == b"fLaC").count();
     let len = bytes.len();
-    let summary = Arc::new(Mutex::new(Summary::default()));
-    let collect = summary.clone();
-    let mut handler =
-        AudioDecodeHandler::new().with_output(Box::new(move |_spec: AudioSpec, _duration| {
-            Ok(Box::new(Collect(collect.clone())))
-        }));
-    let mss = MediaSourceStream::new(
+    let mut chain = Chain::new(SymphoniaDemuxer::new(
         Box::new(Cursor::new(bytes)),
-        MediaSourceStreamOptions::default(),
-    );
-    let decoded = decode_media_source_with_options(
-        mss,
-        &Hint::new(),
-        &mut handler,
-        DecodeOptions::default(),
-        None,
-        None,
-    );
-    let summary = summary.lock().unwrap().clone();
-    let status = match decoded {
-        Ok(code) => format!("ok({code})"),
-        Err(err) => format!("err({err})"),
+        Hint::new(),
+    ));
+    chain.push(SymphoniaDecoder::default());
+    let (sink, captured) = CaptureSink::new(PortKind::Pcm);
+    let decoded = chain
+        .into_segment(sink)
+        .and_then(|mut segment| segment.run_to_end());
+    let (status, rate, channels) = match &decoded {
+        Ok(summary) => {
+            let spec = summary
+                .description
+                .edges
+                .iter()
+                .rev()
+                .find_map(|edge| match &edge.format {
+                    Some(Format::Pcm(spec)) => Some(*spec),
+                    _ => None,
+                })
+                .expect("a decoded PCM edge");
+            (
+                "ok(0)".to_string(),
+                spec.sample_rate,
+                usize::from(spec.channels.count()),
+            )
+        }
+        Err(err) => (format!("err({err})"), 0, 0),
     };
+    let frames = captured.take_interleaved().len() / channels.max(1);
     format!(
-        "{format} decode={status} rate={} channels={} frames={} flac_markers={markers} nonempty={}",
-        summary.rate,
-        summary.channels,
-        summary.frames,
+        "{format} decode={status} rate={rate} channels={channels} frames={frames} flac_markers={markers} nonempty={}",
         len > 0
     )
 }

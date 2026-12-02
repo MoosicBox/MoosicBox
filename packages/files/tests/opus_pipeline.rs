@@ -1,46 +1,183 @@
-#![cfg(all(feature = "files", feature = "encoder-opus-native"))]
+#![cfg(all(feature = "files", feature = "encoder-opus"))]
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
-//! Explicit Opus transcodes must not share legacy cached source or encoded bytes.
-use futures::StreamExt;
-use moosicbox_audio_decoder::{DecodeOptions, OpusDecodeBackend};
-use moosicbox_audio_output::encoder::opus::{OpusEncodeBackend, OpusEncodeConfig};
-use moosicbox_files::files::track::get_audio_bytes_with_opus_encoder;
+//! Explicit Opus transcodes on the served path (`track_stream::transcode_to` with an
+//! [`OpusSettings`] output format): every coding mode transcodes and decodes with the
+//! source's clock, independent transcodes of one source with different settings each get
+//! their own bytes, an invalid configuration ends the body with a terminal error, surround
+//! input carries an explicit mapping header, and abandoning a transcode leaves nothing
+//! behind for the next one.
+//!
+//! The served transcode encodes at the source's rate (the fixture is 48 kHz). Cells at
+//! other rates run the same decode half (`track_stream::decode_pipeline`) and encoder
+//! with a resampler between them.
+
+use std::{io::Cursor, pin::Pin, time::Duration};
+
+use bytes::Bytes;
+use futures::{FutureExt as _, Stream, StreamExt as _};
+use moosicbox_audio_decoder::pipeline::{SymphoniaDecoder, SymphoniaDemuxer};
+use moosicbox_audio_encoder::{opus_stream::OpusEncodeMode, pipeline::opus::OpusSettings};
+use moosicbox_audio_pipeline::{
+    Chain, PipelineOptions, SeekTarget,
+    models::{Epoch, Format, PortKind},
+    nodes::{CaptureSink, Resample, byte_stream},
+};
+use moosicbox_files::files::{
+    track::TrackBytes,
+    track_stream::{self, TranscodeOptions},
+};
 use moosicbox_music_api::models::TrackSource;
 use moosicbox_music_models::{ApiSource, AudioFormat, TrackApiSource};
+use symphonia::core::formats::probe::Hint;
 
-fn source() -> TrackSource {
+const SILK: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/silk.ogg");
+const SURROUND: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../audio_pipeline/test_fixtures/sine_s16_48000_5_1.wav"
+);
+
+fn local(path: &str, format: AudioFormat) -> TrackSource {
     TrackSource::LocalFilePath {
-        format: AudioFormat::Opus,
-        path: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/silk.ogg").to_owned(),
+        format,
+        path: path.to_owned(),
         track_id: None,
         source: TrackApiSource::Api(ApiSource::library()),
     }
 }
-fn options() -> DecodeOptions {
-    DecodeOptions {
-        opus_backend: OpusDecodeBackend::Native,
-        ..Default::default()
+
+fn source() -> TrackSource {
+    local(SILK, AudioFormat::Opus)
+}
+
+/// `mode` at `bitrate` with 20 ms packets.
+fn settings(mode: OpusEncodeMode, bitrate: Option<u32>) -> OpusSettings {
+    OpusSettings {
+        mode,
+        bitrate,
+        ..OpusSettings::default()
     }
 }
-fn config(rate: u32) -> OpusEncodeConfig {
-    OpusEncodeConfig {
-        backend: OpusEncodeBackend::Native,
-        channels: 1,
-        sample_rate: rate,
-        frame_size: rate as usize / 50,
-        ..Default::default()
-    }
+
+/// The served transcode of `source` with `settings`.
+async fn served(source: &TrackSource, settings: &OpusSettings) -> TrackBytes {
+    track_stream::transcode_to(
+        source,
+        &settings.output_format(),
+        AudioFormat::Opus,
+        &TranscodeOptions::default(),
+    )
+    .await
+    .unwrap()
 }
-async fn collect(config: OpusEncodeConfig) -> Vec<u8> {
-    let result = get_audio_bytes_with_opus_encoder(source(), options(), config)
-        .await
-        .unwrap();
-    let mut stream = result.stream;
+
+type Body = Pin<Box<dyn Stream<Item = Result<Bytes, String>> + Send>>;
+
+/// The body of a served transcode, both error layers flattened.
+fn body(bytes: TrackBytes) -> Body {
+    bytes
+        .stream
+        .map(|item| match item {
+            Ok(Ok(bytes)) => Ok(bytes),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(e) => Err(format!("{e:?}")),
+        })
+        .boxed()
+}
+
+/// A transcode of the fixture with `settings` encoded at `rate`: the served transcode at
+/// the source's own 48 kHz, otherwise its decode half resampled to `rate`.
+async fn transcode(settings: OpusSettings, rate: u32) -> Body {
+    if rate == 48_000 {
+        return body(served(&source(), &settings).await);
+    }
+    let mut builder = track_stream::decode_pipeline(
+        &source(),
+        &TranscodeOptions::default(),
+        PipelineOptions::default(),
+    )
+    .unwrap();
+    builder.push(Resample::node(rate).unwrap());
+    builder
+        .push_boxed(moosicbox_audio_encoder::pipeline::encoder(&settings.output_format()).unwrap());
+    let (sink, stream) = byte_stream(track_stream::DEFAULT_BUFFER);
+    let handle = builder.start(sink).unwrap();
+    futures::stream::unfold(stream.with_handle(handle), |mut stream| async move {
+        let item = stream.next().await?;
+        Some((item.map_err(|e| e.to_string()), stream))
+    })
+    .boxed()
+}
+
+/// Every item of `body`, which must succeed.
+async fn drain(mut body: Body) -> Vec<u8> {
     let mut bytes = Vec::new();
-    while let Some(item) = stream.next().await {
-        bytes.extend_from_slice(&item.unwrap().unwrap());
+    while let Some(item) = body.next().await {
+        bytes.extend_from_slice(&item.unwrap());
     }
     bytes
+}
+
+async fn collect(settings: OpusSettings, rate: u32) -> Vec<u8> {
+    drain(transcode(settings, rate).await).await
+}
+
+/// The decoded channels and frames of `bytes` from `seek` seconds, checking every sample
+/// is finite and some are audible.
+fn decode_layout(bytes: Vec<u8>, seek: Option<f64>) -> (usize, usize) {
+    let mut hint = Hint::new();
+    hint.with_extension("ogg");
+    let mut chain = Chain::new(SymphoniaDemuxer::new(Box::new(Cursor::new(bytes)), hint));
+    chain.push(SymphoniaDecoder::default());
+    let (sink, captured) = CaptureSink::new(PortKind::Pcm);
+    let mut segment = chain.into_segment(sink).unwrap();
+    if let Some(seek) = seek {
+        segment
+            .seek(SeekTarget::Time(Duration::from_secs_f64(seek)), Epoch(1))
+            .unwrap();
+    }
+    let summary = segment.run_to_end().unwrap();
+    let channels = summary
+        .description
+        .edges
+        .iter()
+        .rev()
+        .find_map(|edge| match &edge.format {
+            Some(Format::Pcm(spec)) => Some(usize::from(spec.channels.count())),
+            _ => None,
+        })
+        .expect("a decoded PCM edge");
+    let samples = captured.take_interleaved();
+    assert!(samples.iter().all(|sample| sample.is_finite()));
+    assert!(samples.iter().any(|sample| sample.abs() > 0.001));
+    (channels, samples.len() / channels)
+}
+
+/// The decoded frames of mono `bytes` from `seek` seconds.
+fn decode(bytes: Vec<u8>, seek: Option<f64>) -> usize {
+    let (channels, frames) = decode_layout(bytes, seek);
+    assert_eq!(channels, 1, "file mono layout changed");
+    frames
+}
+
+/// The audible frames of an Ogg Opus file: the last page's granule position less the
+/// pre-skip.
+fn audible(bytes: &[u8]) -> u64 {
+    let last = bytes
+        .windows(4)
+        .rposition(|window| window == b"OggS")
+        .unwrap();
+    let granule = u64::from_le_bytes(bytes[last + 6..last + 14].try_into().unwrap());
+    let pre_skip = u16::from_le_bytes(bytes[38..40].try_into().unwrap());
+    granule - u64::from(pre_skip)
+}
+
+/// Whether the last Ogg page of `bytes` is flagged end of stream.
+fn ends_with_eos(bytes: &[u8]) -> bool {
+    let last = bytes
+        .windows(4)
+        .rposition(|window| window == b"OggS")
+        .unwrap();
+    bytes[last + 5] & 4 != 0
 }
 
 // Do not replace the process-global panic hook: tests may run concurrently.
@@ -54,94 +191,47 @@ fn public_case_failure(payload: &(dyn std::any::Any + Send)) -> &str {
 }
 
 async fn intended_public_file_mode_acceptance(
-    mode: moosicbox_audio_output::encoder::opus::OpusEncodeMode,
+    mode: OpusEncodeMode,
     rates: &[u32],
     bitrates: &[u32],
 ) {
-    use std::io::Cursor;
-    use symphonia::core::{audio::Audio, formats::probe::Hint, io::MediaSourceStream};
-
-    let original = std::fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/silk.ogg"
-    ))
-    .unwrap();
-    let decode = |bytes: Vec<u8>, seek| {
-        let format = moosicbox_audio_decoder::create_format_probe()
-            .probe(
-                &Hint::new(),
-                MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default()),
-                Default::default(),
-                Default::default(),
-            )
-            .unwrap();
-        let buffers: Vec<_> = moosicbox_audio_decoder::unsync::decode_with_options_result(
-            format,
-            None,
-            seek,
-            options(),
-        )
-        .unwrap()
-        .iter()
-        .map(Result::unwrap)
-        .collect();
-        for buffer in &buffers {
-            assert_eq!(
-                buffer.spec().channels().count(),
-                1,
-                "file mono layout changed"
-            );
-            assert!(
-                buffer
-                    .iter_planes()
-                    .flatten()
-                    .all(|sample| sample.is_finite())
-            );
-        }
-        let frames = buffers.iter().map(Audio::frames).sum::<usize>();
-        assert!(
-            buffers
-                .iter()
-                .flat_map(|audio| audio.iter_planes())
-                .any(|plane| plane.iter().any(|sample| sample.abs() > 0.001))
-        );
-        frames
-    };
-    use futures::FutureExt;
+    let original = std::fs::read(SILK).unwrap();
     let mut failures = Vec::new();
     let mut attempted = 0;
     let mut cells = ProductCells::new(rates.len() * bitrates.len());
     let source_frames = decode(original.clone(), None);
     for &sample_rate in rates {
         for &bitrate in bitrates {
-            let config = OpusEncodeConfig {
-                mode,
-                bitrate,
-                ..config(sample_rate)
-            };
-            if !cells.start(&format!("{config:?}")) {
+            let settings = settings(mode, Some(bitrate));
+            if !cells.start(&format!("{settings:?} sample_rate={sample_rate}")) {
                 continue;
             }
             attempted += 1;
             let outcome = std::panic::AssertUnwindSafe(async {
-                // collect() unwraps both layers of terminal stream errors: a closed
-                // public codec guard is a failure, never an accepted test outcome.
-                let bytes = collect(config).await;
-                assert_ne!(bytes, original, "must actually transcode: {config:?}");
+                // collect() unwraps terminal stream errors: a failed transcode is a
+                // failure, never an accepted test outcome.
+                let bytes = collect(settings, sample_rate).await;
+                assert_ne!(bytes, original, "must actually transcode: {settings:?}");
+                assert_eq!(&bytes[28..36], b"OpusHead");
+                assert_eq!(
+                    u32::from_le_bytes(bytes[40..44].try_into().unwrap()),
+                    sample_rate,
+                    "encoded at the cell's rate: {settings:?}"
+                );
                 assert_eq!(
                     decode(bytes.clone(), None),
                     source_frames,
-                    "public file clock: {config:?}"
+                    "public file clock: {settings:?}"
                 );
                 assert_eq!(
                     decode(bytes.clone(), Some(0.05)),
                     source_frames - 2400,
-                    "public file seek clock: {config:?}"
+                    "public file seek clock: {settings:?}"
                 );
                 assert_eq!(
                     bytes,
-                    collect(config).await,
-                    "fresh file encoder state: {config:?}"
+                    collect(settings, sample_rate).await,
+                    "fresh file encoder state: {settings:?}"
                 );
             })
             .catch_unwind()
@@ -154,7 +244,7 @@ async fn intended_public_file_mode_acceptance(
             );
             if let Err(payload) = outcome {
                 failures.push(format!(
-                    "{config:?}: {}",
+                    "{settings:?} sample_rate={sample_rate}: {}",
                     public_case_failure(payload.as_ref())
                 ));
             }
@@ -169,9 +259,8 @@ async fn intended_public_file_mode_acceptance(
     );
 }
 
-#[switchy_async::test]
+#[switchy_async::test(real_fs)]
 async fn intended_public_silk_low_rate_files_transcode_and_decode() {
-    use moosicbox_audio_output::encoder::opus::OpusEncodeMode;
     intended_public_file_mode_acceptance(
         OpusEncodeMode::Silk,
         &[8000, 12000, 16000, 24000, 48000],
@@ -180,9 +269,8 @@ async fn intended_public_silk_low_rate_files_transcode_and_decode() {
     .await;
 }
 
-#[switchy_async::test]
+#[switchy_async::test(real_fs)]
 async fn intended_public_hybrid_low_rate_files_transcode_and_decode() {
-    use moosicbox_audio_output::encoder::opus::OpusEncodeMode;
     intended_public_file_mode_acceptance(
         OpusEncodeMode::Hybrid,
         &[24000, 48000],
@@ -191,179 +279,164 @@ async fn intended_public_hybrid_low_rate_files_transcode_and_decode() {
     .await;
 }
 
-#[switchy_async::test]
+#[switchy_async::test(real_fs)]
 async fn intended_public_auto_low_rate_files_transcode_and_decode() {
-    use moosicbox_audio_output::encoder::opus::OpusEncodeMode;
     intended_public_file_mode_acceptance(OpusEncodeMode::Auto, &[48000], &[32_000, 64_000]).await;
 }
 
-#[switchy_async::test]
-async fn explicit_configurations_never_reuse_source_or_other_configuration_cache() {
-    let original = std::fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/silk.ogg"
-    ))
-    .unwrap();
-    let a = collect(config(48000)).await;
-    let b = collect(config(24000)).await;
-    let again = collect(config(48000)).await;
+/// Independent transcodes of one source with different settings each produce their own
+/// bytes, whether they run one after another or at the same time.
+#[switchy_async::test(real_fs)]
+async fn independent_configurations_never_share_output() {
+    let original = std::fs::read(SILK).unwrap();
+    let fixed = settings(OpusEncodeMode::Default, None);
+    let silk = settings(OpusEncodeMode::Silk, Some(24_000));
+    let a = collect(fixed, 48_000).await;
+    let b = collect(fixed, 24_000).await;
+    let c = collect(silk, 48_000).await;
     assert_ne!(a, original);
     assert_ne!(b, original);
     assert_ne!(a, b);
-    assert_eq!(a, again);
+    assert_ne!(a, c);
+    assert_ne!(b, c);
     // First Ogg page has one 19-byte identification packet at offset 28.
-    assert_eq!(&a[28..36], b"OpusHead");
-    assert_eq!(&b[28..36], b"OpusHead");
+    for bytes in [&a, &b, &c] {
+        assert_eq!(&bytes[28..36], b"OpusHead");
+    }
     assert_eq!(u32::from_le_bytes(a[40..44].try_into().unwrap()), 48000);
     assert_eq!(u32::from_le_bytes(b[40..44].try_into().unwrap()), 24000);
-}
-#[switchy_async::test]
-async fn explicit_auto_transcode_keeps_clock_and_does_not_reuse_mode_cache() {
-    use moosicbox_audio_output::encoder::opus::OpusEncodeMode;
+    assert_eq!(u32::from_le_bytes(c[40..44].try_into().unwrap()), 48000);
 
-    let default = config(48_000);
-    let auto = OpusEncodeConfig {
-        mode: OpusEncodeMode::Auto,
-        bitrate: 192_000,
-        ..default
-    };
-    let fixed = collect(default).await;
-    let adaptive = collect(auto).await;
+    // The same settings again, all at once: each still gets exactly its own bytes.
+    let (again_a, again_b, again_c) = futures::join!(
+        collect(fixed, 48_000),
+        collect(fixed, 24_000),
+        collect(silk, 48_000)
+    );
+    assert_eq!(a, again_a);
+    assert_eq!(b, again_b);
+    assert_eq!(c, again_c);
+}
+
+#[switchy_async::test(real_fs)]
+async fn explicit_auto_transcode_keeps_clock_and_is_independent_of_default() {
+    let default = settings(OpusEncodeMode::Default, None);
+    let auto = settings(OpusEncodeMode::Auto, Some(192_000));
+    let fixed = collect(default, 48_000).await;
+    let adaptive = collect(auto, 48_000).await;
     assert_ne!(
         adaptive, fixed,
-        "explicit Auto must not reuse Default cache"
+        "explicit Auto must not produce Default's bytes"
     );
-    assert_eq!(adaptive, collect(auto).await);
-    assert_eq!(fixed, collect(default).await);
-    let audible = |bytes: &[u8]| {
-        let eos = bytes
-            .windows(4)
-            .rposition(|window| window == b"OggS")
-            .unwrap();
-        let granule = u64::from_le_bytes(bytes[eos + 6..eos + 14].try_into().unwrap());
-        let pre_skip = u16::from_le_bytes(bytes[38..40].try_into().unwrap());
-        granule - u64::from(pre_skip)
-    };
+    assert_eq!(adaptive, collect(auto, 48_000).await);
+    assert_eq!(fixed, collect(default, 48_000).await);
     assert_eq!(audible(&adaptive), audible(&fixed));
-    let result = get_audio_bytes_with_opus_encoder(source(), options(), auto)
-        .await
-        .unwrap();
-    drop(result);
+
+    drop(served(&source(), &auto).await);
     assert_eq!(
         adaptive,
-        collect(auto).await,
+        collect(auto, 48_000).await,
         "cancellation must not retain Auto state"
     );
-    // Auto accepts every duration libopus does (2.5 ms codes CELT), so use
-    // one libopus also rejects.
-    let invalid = OpusEncodeConfig {
-        frame_size: 100,
-        ..auto
-    };
-    let result = get_audio_bytes_with_opus_encoder(source(), options(), invalid)
-        .await
-        .unwrap();
-    let items: Vec<_> = result.stream.collect().await;
-    assert!(items.iter().any(|item| match item {
-        Err(_) => true,
-        Ok(item) => item.is_err(),
-    }));
+
+    expect_rejected(&invalid(auto)).await;
     assert_eq!(
         adaptive,
-        collect(auto).await,
+        collect(auto, 48_000).await,
         "failed Auto must not poison valid transcode"
     );
 }
 
-#[switchy_async::test]
-async fn invalid_configuration_is_a_terminal_stream_error_not_cached_success() {
-    let _valid = collect(config(48000)).await;
-    let mut invalid = config(48000);
-    invalid.frame_size = 0;
-    let result = get_audio_bytes_with_opus_encoder(source(), options(), invalid)
-        .await
-        .unwrap();
-    let items: Vec<_> = result.stream.collect().await;
-    assert!(items.iter().any(|item| match item {
-        Err(_) => true,
-        Ok(item) => item.is_err(),
-    }));
-    let last = items.last().expect("must expose a terminal error");
-    assert!(match last {
-        Err(_) => true,
-        Ok(item) => item.is_err(),
-    });
+/// `settings` with a packet duration Opus does not have (7 ms).
+fn invalid(settings: OpusSettings) -> moosicbox_audio_pipeline::models::OutputFormat {
+    let mut format = settings.output_format();
+    format.params.extras.insert(
+        moosicbox_audio_encoder::pipeline::opus::FRAME_MS.into(),
+        "7".into(),
+    );
+    format
 }
-#[switchy_async::test]
-async fn multistream_transcode_has_explicit_mapping_header() {
-    use moosicbox_audio_output::encoder::opus::{MultistreamLayout, OpusMultistreamEncodeConfig};
-    let result = moosicbox_files::files::track::get_audio_bytes_with_multistream_encoder(
-        source(),
-        options(),
-        OpusMultistreamEncodeConfig {
-            sample_rate: 48000,
-            frame_size: 960,
-            layout: MultistreamLayout::new(1, 0, vec![0]).unwrap(),
-            bitrates: vec![64000],
-            mapping_family: 1,
-        },
+
+/// A transcode to `format` (an invalid packet duration) is a terminal stream error: the
+/// request starts, and its body is that error alone, never a complete (or partial) body.
+async fn expect_rejected(format: &moosicbox_audio_pipeline::models::OutputFormat) {
+    let bytes = track_stream::transcode_to(
+        &source(),
+        format,
+        AudioFormat::Opus,
+        &TranscodeOptions::default(),
     )
     .await
-    .unwrap();
-    let mut bytes = Vec::new();
-    for item in result.stream.collect::<Vec<_>>().await {
-        bytes.extend_from_slice(&item.unwrap().unwrap());
-    }
-    assert_eq!(&bytes[28..36], b"OpusHead");
-    assert_eq!(bytes[46], 1, "explicit family 1 must not become family 0");
-    assert_eq!(&bytes[47..50], &[1, 0, 0]);
+    .expect("the encoder rejects its settings in the stream, not up front");
+    let items: Vec<_> = body(bytes).collect().await;
+    let [Err(error)] = items.as_slice() else {
+        panic!("an invalid configuration must end as one terminal error: {items:?}");
+    };
+    assert!(error.contains("packet duration"), "{error}");
 }
 
-#[switchy_async::test]
-async fn cancelling_after_first_output_does_not_cache_partial_transcode() {
-    use moosicbox_audio_output::encoder::opus::OpusEncodeMode;
+#[switchy_async::test(real_fs)]
+async fn invalid_configuration_is_a_terminal_stream_error() {
+    let valid = collect(settings(OpusEncodeMode::Default, None), 48_000).await;
+    expect_rejected(&invalid(settings(OpusEncodeMode::Default, None))).await;
+    assert_eq!(
+        valid,
+        collect(settings(OpusEncodeMode::Default, None), 48_000).await,
+        "a failed configuration must not affect the next valid one"
+    );
+}
 
+/// Surround input is a mapping family 1 multistream with an explicit channel mapping, and
+/// decodes back to every channel with the source's clock.
+#[switchy_async::test(real_fs)]
+async fn multistream_transcode_has_explicit_mapping_header() {
+    let source = local(SURROUND, AudioFormat::Source);
+    let bytes = drain(body(served(&source, &OpusSettings::default()).await)).await;
+    assert_eq!(&bytes[28..36], b"OpusHead");
+    assert_eq!(bytes[37], 6, "channel count");
+    assert_eq!(bytes[46], 1, "surround must be family 1, never family 0");
+    // Four streams, two coupled, Vorbis 5.1 order (RFC 7845 §5.1.1.2).
+    assert_eq!(&bytes[47..55], &[4, 2, 0, 4, 1, 2, 3, 5]);
+    assert!(ends_with_eos(&bytes));
+
+    let original = std::fs::read(SURROUND).unwrap();
+    let (source_channels, source_frames) = decode_layout(original, None);
+    assert_eq!(source_channels, 6);
+    assert_eq!(decode_layout(bytes, None), (6, source_frames));
+}
+
+#[switchy_async::test(real_fs)]
+async fn cancelling_after_first_output_does_not_affect_the_next_transcode() {
     for mode in [OpusEncodeMode::Default, OpusEncodeMode::Auto] {
-        let config = OpusEncodeConfig {
-            mode,
-            bitrate: 192_000,
-            ..config(48_000)
-        };
-        let expected = collect(config).await;
-        let mut result = get_audio_bytes_with_opus_encoder(source(), options(), config)
-            .await
-            .unwrap();
-        let first = result
-            .stream
+        let settings = settings(mode, Some(192_000));
+        let expected = collect(settings, 48_000).await;
+        let mut body = transcode(settings, 48_000).await;
+        let first = body
             .next()
             .await
             .expect("transcode must produce an item")
-            .unwrap()
             .unwrap();
         assert!(
             !first.is_empty(),
             "cancellation must happen after actual output"
         );
-        // Drop the live consumer without draining it. The subsequent request
-        // must create fresh codec/filter state and not reuse cached partial bytes.
-        drop(result);
-        let actual = collect(config).await;
+        // Drop the live consumer without draining it. The next transcode must create
+        // fresh codec/filter state and reuse nothing of the abandoned one.
+        drop(body);
+        let actual = collect(settings, 48_000).await;
         assert_eq!(actual, expected, "mode={mode:?}");
-        let eos = actual
-            .windows(4)
-            .rposition(|window| window == b"OggS")
-            .unwrap();
-        assert_ne!(actual[eos + 5] & 4, 0, "retry must include completed EOS");
+        assert!(ends_with_eos(&actual), "retry must include completed EOS");
     }
 }
 
-#[switchy_async::test]
+#[switchy_async::test(real_fs)]
 async fn dropping_consumer_does_not_poison_next_transcode() {
-    let result = get_audio_bytes_with_opus_encoder(source(), options(), config(48000))
-        .await
-        .unwrap();
-    drop(result);
-    assert_eq!(collect(config(48000)).await, collect(config(48000)).await);
+    let default = settings(OpusEncodeMode::Default, None);
+    drop(served(&source(), &default).await);
+    assert_eq!(
+        collect(default, 48_000).await,
+        collect(default, 48_000).await
+    );
 }
 
 // Diagnostic selection never changes the default acceptance matrix. Use --nocapture.
