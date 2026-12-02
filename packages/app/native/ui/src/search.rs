@@ -66,6 +66,8 @@ pub fn search(state: &State, api_sources: &[ApiSource], searched: bool, open: bo
                                 flex-grow=1
                                 name="query"
                                 placeholder="Search..."
+                                hx-post="/search"
+                                hx-trigger="input delay:300ms"
                                 fx-global-key-down=fx {
                                     if get_event_value() == Key::Escape {
                                         let search = element_by_id("search");
