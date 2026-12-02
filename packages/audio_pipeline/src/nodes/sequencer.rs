@@ -652,16 +652,27 @@ impl Source for Sequencer {
 
 /// A source that starts at a time: it seeks right after starting, before anything is
 /// decoded (a track opened mid-way, or reopened for a seek).
+///
+/// Like a pipeline seek, it announces where the audio starts with a
+/// [`StreamEvent::Discontinuity`] before its first data, so a decoder drops what it
+/// decodes before that point (a source can only land on a packet or page at or before
+/// it).
 pub struct StartAt<S: Source> {
     inner: S,
     at: Duration,
+    /// Where the source landed, until announced.
+    landed: Option<MediaPos>,
 }
 
 impl<S: Source> StartAt<S> {
     /// `inner`, starting at `at`.
     #[must_use]
     pub const fn new(inner: S, at: Duration) -> Self {
-        Self { inner, at }
+        Self {
+            inner,
+            at,
+            landed: None,
+        }
     }
 }
 
@@ -673,16 +684,24 @@ impl<S: Source> Source for StartAt<S> {
     fn start(&mut self) -> Result<FormatInfo> {
         let format = self.inner.start()?;
         if !self.at.is_zero() {
-            self.inner.seek(SeekTarget::Time(self.at))?;
+            self.landed = Some(self.inner.seek(SeekTarget::Time(self.at))?);
         }
         Ok(format)
     }
 
     fn pull(&mut self, out: &mut Emitter<'_>) -> Result<Pull> {
+        if let Some(at) = self.landed.take() {
+            out.emit_event(StreamEvent::Discontinuity {
+                epoch: out.epoch(),
+                at: Some(at),
+            })?;
+        }
         self.inner.pull(out)
     }
 
     fn seek(&mut self, to: SeekTarget) -> Result<MediaPos> {
+        // A seek announces its own position.
+        self.landed = None;
         self.inner.seek(to)
     }
 
