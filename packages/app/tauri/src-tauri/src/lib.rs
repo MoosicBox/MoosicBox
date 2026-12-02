@@ -1441,7 +1441,7 @@ mod native_app {
         renderer::{Color, Handle, HtmlTagRenderer, ToRenderRunner, View},
         renderer_html::html::container_element_to_html,
         renderer_vanilla_js::VanillaJsTagRenderer,
-        transformer::{Container, ResponsiveTrigger},
+        transformer::{Container, ResponsiveTrigger, models::Selector},
     };
     use tauri::Emitter as _;
 
@@ -1641,6 +1641,25 @@ mod native_app {
 
             // Handle fragments
             for container in view.fragments {
+                // The client swaps a fragment into the element with its id,
+                // the same way it handles the SSE renderer's partial views
+                let Some(target_id) =
+                    container
+                        .container
+                        .str_id
+                        .clone()
+                        .or_else(|| match &container.selector {
+                            Selector::Id(id) => Some(id.clone()),
+                            _ => None,
+                        })
+                else {
+                    log::warn!(
+                        "render: skipping fragment without a stable id selector={:?}",
+                        container.selector
+                    );
+                    continue;
+                };
+
                 let tag_renderer = self.tag_renderer.lock().unwrap();
                 let content = container_element_to_html(&container.container, &*tag_renderer)
                     .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)?;
@@ -1649,8 +1668,8 @@ mod native_app {
                 drop(tag_renderer);
 
                 let event_value = EventData {
-                    id: container.container.str_id.clone(),
-                    event: "fragment".to_string(),
+                    id: Some(target_id),
+                    event: "partial_view".to_string(),
                     data: content,
                 };
                 self.app_handle
