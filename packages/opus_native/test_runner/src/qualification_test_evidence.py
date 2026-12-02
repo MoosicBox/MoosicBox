@@ -12,7 +12,7 @@ import qualification_matrix_acceptance as verify
 
 ci = verify.ci
 PIPELINES = (*ci.PRODUCT_TESTS,
-             ("moosicbox_audio_output", "opus-native", "opus_native_pipeline"),
+             ("moosicbox_audio_encoder", "opus", "opus_pipeline_lifecycle"),
              ("moosicbox_files", "files,encoder-opus-native", "opus_pipeline"))
 
 
