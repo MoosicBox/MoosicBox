@@ -1,11 +1,10 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
-#![cfg(feature = "native")]
 
 use moosicbox_ogg_opus::{OggOpusWriter, OpusHead, OpusTags};
-use moosicbox_opus::{OpusBackend, OpusDecoder};
+use moosicbox_opus::OpusDecoder;
 use std::io::Cursor;
 use symphonia::core::{
-    codecs::audio::AudioDecoder,
+    codecs::audio::{AudioDecoder, AudioDecoderOptions},
     errors::Error,
     formats::{FormatOptions, FormatReader, SeekMode, SeekTo, probe::Hint},
     io::MediaSourceStream,
@@ -41,7 +40,7 @@ fn decoder(format: &dyn FormatReader) -> OpusDecoder {
         .unwrap()
         .audio()
         .unwrap();
-    OpusDecoder::try_new_with_backend(params, OpusBackend::Native).unwrap()
+    OpusDecoder::try_new(params, &AudioDecoderOptions::default()).unwrap()
 }
 
 #[test]

@@ -1,11 +1,10 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
-#![cfg(feature = "native")]
 
 use moosicbox_ogg_opus::OpusHead;
-use moosicbox_opus::{OpusBackend, OpusDecoder};
+use moosicbox_opus::OpusDecoder;
 use symphonia::core::{
     audio::layouts::CHANNEL_LAYOUT_MONO,
-    codecs::audio::{AudioCodecParameters, well_known::CODEC_ID_OPUS},
+    codecs::audio::{AudioCodecParameters, AudioDecoderOptions, well_known::CODEC_ID_OPUS},
 };
 
 fn mono_params(header: Vec<u8>) -> AudioCodecParameters {
@@ -22,7 +21,7 @@ fn mono_params(header: Vec<u8>) -> AudioCodecParameters {
 fn identification_validation_uses_authoritative_parser() {
     let valid = OpusHead::new(1, 312, 48_000).unwrap().encode().unwrap();
     assert!(
-        OpusDecoder::try_new_with_backend(&mono_params(valid.clone()), OpusBackend::Native).is_ok()
+        OpusDecoder::try_new(&mono_params(valid.clone()), &AudioDecoderOptions::default()).is_ok()
     );
     let mut invalid_version = valid.clone();
     invalid_version[8] = 0;
@@ -30,7 +29,7 @@ fn identification_validation_uses_authoritative_parser() {
     invalid_channels[9] = 2;
     for invalid in [valid[..18].to_vec(), invalid_version, invalid_channels] {
         assert!(
-            OpusDecoder::try_new_with_backend(&mono_params(invalid), OpusBackend::Native).is_err()
+            OpusDecoder::try_new(&mono_params(invalid), &AudioDecoderOptions::default()).is_err()
         );
     }
 }
@@ -41,7 +40,7 @@ fn undefined_mapping_never_silently_collapses_to_stereo() {
     head.mapping_family = 255;
     head.channel_mapping = vec![0];
     let params = mono_params(head.encode().unwrap());
-    assert!(OpusDecoder::try_new_with_backend(&params, OpusBackend::Native).is_err());
+    assert!(OpusDecoder::try_new(&params, &AudioDecoderOptions::default()).is_err());
 }
 
 #[test]
@@ -55,10 +54,9 @@ fn surround_requires_matching_speakers_and_explicit_backend() {
     head.channel_mapping = vec![0, 4, 1, 2, 3, 5];
     let mut params = mono_params(head.encode().unwrap());
     params.with_channels(CHANNEL_LAYOUT_OGG_5P1);
-    assert!(OpusDecoder::try_new_with_backend(&params, OpusBackend::Native).is_ok());
-    assert!(OpusDecoder::try_new_with_backend(&params, OpusBackend::Libopus).is_err());
+    assert!(OpusDecoder::try_new(&params, &AudioDecoderOptions::default()).is_ok());
     params.with_channels(CHANNEL_LAYOUT_5P1_SIDE);
-    assert!(OpusDecoder::try_new_with_backend(&params, OpusBackend::Native).is_err());
+    assert!(OpusDecoder::try_new(&params, &AudioDecoderOptions::default()).is_err());
 }
 
 #[test]
@@ -109,7 +107,7 @@ fn native_surround_routing_gain_trim_and_reset_match_codec() {
     head.output_gain = -768;
     let mut params = mono_params(head.encode().unwrap());
     params.with_channels(CHANNEL_LAYOUT_OGG_5P1);
-    let mut adapter = OpusDecoder::try_new_with_backend(&params, OpusBackend::Native).unwrap();
+    let mut adapter = OpusDecoder::try_new(&params, &AudioDecoderOptions::default()).unwrap();
     let mut direct = MultistreamDecoder::new(SampleRate::Hz48000, layout).unwrap();
     // Public float adapter gain is intentionally after i16 normalization;
     // the codec's separately qualified Q8/i16 API stays at zero here.

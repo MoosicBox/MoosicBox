@@ -4,7 +4,7 @@ RFC 6716 compliant Opus audio codec decoder for Symphonia.
 
 ## Overview
 
-The MoosicBox Opus package provides an Opus audio codec decoder that integrates with the Symphonia multimedia framework. It implements RFC 6716 packet parsing in Rust and uses libopus (via the `audiopus` crate) for audio decoding.
+The MoosicBox Opus package provides an Opus audio codec decoder that integrates with the Symphonia multimedia framework. It implements RFC 6716 packet parsing and decodes with the native Rust decoder (`moosicbox_opus_native`).
 
 ## Features
 
@@ -14,34 +14,24 @@ The MoosicBox Opus package provides an Opus audio codec decoder that integrates 
 - ✅ Padding extraction and handling
 - ✅ DTX (Discontinuous Transmission) frame detection
 - ✅ Symphonia `AudioDecoder` trait implementation
-- ✅ Support for all Opus modes (SILK, CELT, Hybrid) via libopus
+- ✅ Support for all Opus modes (SILK, CELT, Hybrid) and mapping family one surround
 - ✅ Codec registry integration
 
-## Backend selection
+## Decoding
 
-- Default features enable `libopus` (audiopus/C); existing registry behavior is unchanged.
-- `default-features = false, features = ["native"]` enables only the native Rust
-  production decoder, including SILK/CELT/hybrid and resampling support. It does
-  not enable audiopus. Native audio correctness is still under development.
-- Enabling both features keeps libopus as the default. Use
-  `OpusDecoder::try_new_with_backend(&params, OpusBackend::Native)` or
-  `OpusBackend::Libopus` for explicit comparisons. Disabled backends return
-  `Unsupported`; decode failures never trigger backend fallback.
-- With neither feature enabled, packet inspection remains available but decoder
-  construction returns `Unsupported`.
+The decoder is the native Rust implementation; there is no C dependency.
 
-Each backend receives the complete packet once, including TOC and framing.
+The decoder receives the complete packet once, including TOC and framing.
 Buffers support up to 120 ms at the selected output rate. Successful output is
 converted from interleaved i16 to planar f32 with exact division by 32768 and
 trimmed using Symphonia's packet `trim_start`/`trim_end` values (output samples).
 Codec delay is not separately trimmed: the demuxer must supply packet trimming,
-so pre-skip is not applied twice. The `AudioDecoderOptions::gapless` option (default true) controls packet trimming;
-explicit backend construction uses gapless trimming. Reset clears predictive state and last output;
+so pre-skip is not applied twice. The `AudioDecoderOptions::gapless` option (default true) controls packet trimming. Reset clears predictive state and last output;
 a reset failure makes subsequent decoding fail explicitly. Finalization has no
 buffered audio to flush.
 
 Mandatory `OpusHead` output gain (signed Q7.8 dB) is applied after integer-to-float
-conversion on both backends, without clipping floating-point output. Unsupported
+conversion, without clipping floating-point output. Unsupported
 multistream mapping headers are rejected rather than decoded as single streams.
 
 ### Ogg boundary limitation
@@ -112,10 +102,10 @@ This package implements:
 - **Packet parsing** (`packet.rs`) - Pure Rust parsing of Opus packet structures
 - **TOC handling** (`toc.rs`) - Configuration and mode extraction
 - **Frame processing** (`frame.rs`) - Frame length decoding and packing modes
-- **Decoder integration** (`decoder.rs`) - Symphonia codec interface with libopus backend
+- **Decoder integration** (`decoder.rs`) - Symphonia codec interface on the native decoder
 - **Registry** (`registry.rs`) - Codec registration helpers
 
-Audio decoding is performed by libopus through the `audiopus` crate.
+Audio decoding is performed by `moosicbox_opus_native`.
 
 ## License
 

@@ -19,156 +19,76 @@ use symphonia::core::{
     packet::PacketRef,
 };
 
-/// Explicit codec implementation selection. Disabled backends return an error;
-/// selection never silently falls back to another implementation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum OpusBackend {
-    /// The reference C implementation (the default when `libopus` is enabled).
-    Libopus,
-    /// The native Rust implementation, enabled with the `native` feature.
-    Native,
+/// The native Rust decoder (mono, stereo, or a family one multistream layout).
+struct NativeDecoder {
+    decoder: Box<moosicbox_opus_native::multistream::MultistreamDecoder>,
+    channels: usize,
 }
 
-enum BackendDecoder {
-    #[cfg(feature = "libopus")]
-    Libopus(audiopus::coder::Decoder),
-    #[cfg(feature = "native")]
-    Native(
-        Box<moosicbox_opus_native::multistream::MultistreamDecoder>,
-        usize,
-    ),
-    Unavailable,
-}
-
-#[cfg_attr(
-    not(any(feature = "libopus", feature = "native")),
-    allow(clippy::missing_const_for_fn, clippy::needless_pass_by_ref_mut)
-)]
-impl BackendDecoder {
+impl NativeDecoder {
     fn new(
-        backend: OpusBackend,
         sample_rate: u32,
         channels: usize,
         head: Option<&moosicbox_ogg_opus::OpusHead>,
     ) -> Result<Self> {
-        let _ = head;
-        match backend {
-            #[cfg(feature = "libopus")]
-            OpusBackend::Libopus => {
-                if channels > 2 || head.is_some_and(|head| head.mapping_family != 0) {
-                    return Err(Error::Unsupported(
-                        "libopus multistream adapter unavailable",
-                    ));
-                }
-                let rate = match sample_rate {
-                    8000 => audiopus::SampleRate::Hz8000,
-                    12000 => audiopus::SampleRate::Hz12000,
-                    16000 => audiopus::SampleRate::Hz16000,
-                    24000 => audiopus::SampleRate::Hz24000,
-                    48000 => audiopus::SampleRate::Hz48000,
-                    _ => return Err(Error::Unsupported("unsupported sample rate")),
-                };
-                let channels = if channels == 1 {
-                    audiopus::Channels::Mono
-                } else {
-                    audiopus::Channels::Stereo
-                };
-                audiopus::coder::Decoder::new(rate, channels)
-                    .map(Self::Libopus)
-                    .map_err(|_| Error::DecodeError("failed to create libopus decoder"))
-            }
-            #[cfg(feature = "native")]
-            OpusBackend::Native => {
-                use moosicbox_opus_native::multistream::{MultistreamDecoder, MultistreamLayout};
+        use moosicbox_opus_native::multistream::{MultistreamDecoder, MultistreamLayout};
 
-                let rate = moosicbox_opus_native::SampleRate::from_hz(sample_rate)
-                    .map_err(|_| Error::Unsupported("unsupported sample rate"))?;
-                let (streams, coupled, mapping) =
-                    head.filter(|head| head.mapping_family == 1).map_or_else(
-                        || {
-                            (
-                                1,
-                                u8::from(channels == 2),
-                                (0..u8::try_from(channels).unwrap_or(0)).collect(),
-                            )
-                        },
-                        |head| {
-                            (
-                                head.stream_count,
-                                head.coupled_count,
-                                head.channel_mapping.clone(),
-                            )
-                        },
-                    );
-                let layout = MultistreamLayout::new(streams, coupled, mapping)
-                    .map_err(|_| Error::Unsupported("invalid native Opus layout"))?;
-                let decoder = MultistreamDecoder::new(rate, layout)
-                    .map_err(|_| Error::DecodeError("failed to create native opus decoder"))?;
-                Ok(Self::Native(Box::new(decoder), channels))
-            }
-            #[allow(unreachable_patterns)]
-            _ => {
-                let _ = (sample_rate, channels);
-                Err(Error::Unsupported("requested opus backend is not enabled"))
-            }
-        }
+        let rate = moosicbox_opus_native::SampleRate::from_hz(sample_rate)
+            .map_err(|_| Error::Unsupported("unsupported sample rate"))?;
+        let (streams, coupled, mapping) = head.filter(|head| head.mapping_family == 1).map_or_else(
+            || {
+                (
+                    1,
+                    u8::from(channels == 2),
+                    (0..u8::try_from(channels).unwrap_or(0)).collect(),
+                )
+            },
+            |head| {
+                (
+                    head.stream_count,
+                    head.coupled_count,
+                    head.channel_mapping.clone(),
+                )
+            },
+        );
+        let layout = MultistreamLayout::new(streams, coupled, mapping)
+            .map_err(|_| Error::Unsupported("invalid native Opus layout"))?;
+        let decoder = MultistreamDecoder::new(rate, layout)
+            .map_err(|_| Error::DecodeError("failed to create native opus decoder"))?;
+        Ok(Self {
+            decoder: Box::new(decoder),
+            channels,
+        })
     }
 
     fn reset(&mut self) -> Result<()> {
-        match self {
-            #[cfg(feature = "libopus")]
-            Self::Libopus(decoder) => {
-                use audiopus::coder::GenericCtl;
-                decoder
-                    .reset_state()
-                    .map_err(|_| Error::DecodeError("libopus reset failed"))
-            }
-            #[cfg(feature = "native")]
-            Self::Native(decoder, _) => decoder
-                .reset_state()
-                .map_err(|_| Error::DecodeError("native opus reset failed")),
-            Self::Unavailable => Err(Error::DecodeError("opus decoder unavailable after reset")),
-        }
+        self.decoder
+            .reset_state()
+            .map_err(|_| Error::DecodeError("native opus reset failed"))
     }
 
     fn decode(&mut self, packet: &[u8], output: &mut [i16]) -> Result<usize> {
-        match self {
-            #[cfg(feature = "libopus")]
-            Self::Libopus(decoder) => decoder
-                .decode(Some(packet), output, false)
-                .map_err(|_| Error::DecodeError("libopus decode failed")),
-            #[cfg(feature = "native")]
-            Self::Native(decoder, channels) => {
-                let capacity = output.len() / *channels;
-                decoder
-                    .decode(Some(packet), output, capacity, false)
-                    .map_err(|error| match error {
-                        moosicbox_opus_native::Error::Unsupported(_)
-                        | moosicbox_opus_native::Error::UnsupportedMode(_) => {
-                            Error::Unsupported("native opus configuration is not supported")
-                        }
-                        _ => Error::DecodeError("native opus decode failed"),
-                    })
-            }
-            Self::Unavailable => {
-                let _ = (packet, output);
-                Err(Error::DecodeError("opus decoder unavailable after reset"))
-            }
-        }
+        let capacity = output.len() / self.channels;
+        self.decoder
+            .decode(Some(packet), output, capacity, false)
+            .map_err(|error| match error {
+                moosicbox_opus_native::Error::Unsupported(_)
+                | moosicbox_opus_native::Error::UnsupportedMode(_) => {
+                    Error::Unsupported("native opus configuration is not supported")
+                }
+                _ => Error::DecodeError("native opus decode failed"),
+            })
     }
 }
 
-/// Opus decoder for Symphonia, with explicit reference/native backend selection.
+/// Opus decoder for Symphonia, on the native Rust decoder.
 ///
-/// Supports native mapping-family-one surround (up to eight channels) and mono/
-/// stereo at 8, 12, 16, 24, and 48 kHz. With `libopus`
-/// enabled, [`Self::try_new`] uses libopus even when `native` is also enabled.
-/// A native-only build uses native. Use [`Self::try_new_with_backend`] for an
-/// explicit comparison route. Native codec accuracy is still under development.
+/// Supports mapping-family-one surround (up to eight channels) and mono/stereo at 8, 12,
+/// 16, 24, and 48 kHz.
 pub struct OpusDecoder {
     params: AudioCodecParameters,
-    backend: OpusBackend,
-    decoder: Mutex<BackendDecoder>,
+    /// `None` after a reset failed (decoding then reports it).
+    decoder: Mutex<Option<NativeDecoder>>,
     output_buf: AudioBuffer<f32>,
     temp_decode_buf: Vec<i16>,
     channel_count: usize,
@@ -251,49 +171,28 @@ fn opus_channel_order(
 }
 
 impl OpusDecoder {
-    /// Create a decoder using the feature-selected default backend.
+    /// Create a decoder.
     ///
     /// # Errors
-    /// * Returns the same initialization errors as `try_new_with_backend`.
+    /// * Returns the same initialization errors as [`Self::try_new_with_options`].
     pub fn try_new(params: &AudioCodecParameters, options: &AudioDecoderOptions) -> Result<Self> {
-        let backend = if cfg!(feature = "libopus") {
-            OpusBackend::Libopus
-        } else {
-            OpusBackend::Native
-        };
-        Self::try_new_with_backend_options(params, backend, options)
+        Self::try_new_with_options(params, options)
     }
 
-    /// Create exactly the selected backend with the supplied Symphonia options.
-    ///
-    /// # Errors
-    /// * Returns initialization errors from [`Self::try_new_with_backend`], including an unavailable backend.
-    pub fn try_new_with_backend_options(
-        params: &AudioCodecParameters,
-        backend: OpusBackend,
-        options: &AudioDecoderOptions,
-    ) -> Result<Self> {
-        let mut decoder = Self::try_new_with_backend(params, backend)?;
-        decoder.gapless = options.gapless;
-        Ok(decoder)
-    }
-
-    /// Create a decoder using exactly the requested implementation.
+    /// Create a decoder with the supplied Symphonia options (gapless trimming).
     ///
     /// # Errors
     ///
-    /// * The requested backend feature is disabled.
     /// * The sample rate or channel count is unsupported.
     /// * Supplied `OpusHead` initialization data is malformed, channel positions
     ///   disagree, or mapping family is unsupported. Mandatory output gain is
     ///   applied after normalized PCM conversion, exactly once, preserving the
     ///   public float-output precision contract. Codec Q8 gain remains zero.
     ///   The format reader supplies pre-skip as packet trimming.
-    /// * The libopus adapter is selected for a multistream configuration.
-    /// * Backend initialization fails.
-    pub fn try_new_with_backend(
+    /// * Decoder initialization fails.
+    pub fn try_new_with_options(
         params: &AudioCodecParameters,
-        backend: OpusBackend,
+        options: &AudioDecoderOptions,
     ) -> Result<Self> {
         let sample_rate = params.sample_rate.unwrap_or(48000);
         if !matches!(sample_rate, 8000 | 12000 | 16000 | 24000 | 48000) {
@@ -327,28 +226,21 @@ impl OpusDecoder {
             }
             (0..channel_count).collect()
         };
-        let decoder = BackendDecoder::new(backend, sample_rate, channel_count, head.as_ref())?;
+        let decoder = NativeDecoder::new(sample_rate, channel_count, head.as_ref())?;
         let output_gain = 10.0_f32
             .powf(f32::from(head.as_ref().map_or(0, |head| head.output_gain)) / (256.0 * 20.0));
         // RFC 6716 permits up to 120 ms per packet, independent of frame duration.
         let max_samples = sample_rate as usize * 120 / 1000;
         Ok(Self {
             params: params.clone(),
-            backend,
-            decoder: Mutex::new(decoder),
+            decoder: Mutex::new(Some(decoder)),
             output_buf: AudioBuffer::new(AudioSpec::new(sample_rate, channels), max_samples),
             temp_decode_buf: vec![0; max_samples * channel_count],
             channel_count,
             channel_order,
             output_gain,
-            gapless: true,
+            gapless: options.gapless,
         })
-    }
-
-    /// Return the selected backend (never an implicit fallback).
-    #[must_use]
-    pub const fn backend(&self) -> OpusBackend {
-        self.backend
     }
 }
 
@@ -387,12 +279,14 @@ impl AudioDecoder for OpusDecoder {
         if packet.data.is_empty() {
             return Err(Error::DecodeError("empty opus packet"));
         }
-        // Both backends own packet framing, TOC, DTX, and multi-frame state.
-        // Never strip headers or feed individual frame payloads to these APIs.
+        // The decoder owns packet framing, TOC, DTX, and multi-frame state.
+        // Never strip headers or feed individual frame payloads to it.
         let decoded_samples = self
             .decoder
             .get_mut()
             .map_err(|_| Error::DecodeError("opus decoder lock poisoned"))?
+            .as_mut()
+            .ok_or(Error::DecodeError("opus decoder unavailable after reset"))?
             .decode(packet.data, &mut self.temp_decode_buf)?;
         if decoded_samples > self.temp_decode_buf.len() / self.channel_count {
             return Err(Error::DecodeError("invalid decoded opus duration"));
@@ -430,10 +324,15 @@ impl AudioDecoder for OpusDecoder {
             .decoder
             .get_mut()
             .map_err(|_| Error::DecodeError("opus decoder lock poisoned"))
-            .and_then(BackendDecoder::reset);
+            .and_then(|decoder| {
+                decoder
+                    .as_mut()
+                    .ok_or(Error::DecodeError("opus decoder unavailable after reset"))?
+                    .reset()
+            });
         if let Err(error) = result {
             warn!("Failed to reset opus decoder: {error}");
-            self.decoder = Mutex::new(BackendDecoder::Unavailable);
+            self.decoder = Mutex::new(None);
         }
         self.output_buf.clear();
         self.temp_decode_buf.fill(0);

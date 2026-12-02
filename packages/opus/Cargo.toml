@@ -14,11 +14,10 @@ version     = "0.5.0"
 examples = false
 
 [dependencies]
-audiopus = { workspace = true, optional = true }
 bytes = { workspace = true }
 log = { workspace = true }
 moosicbox_ogg_opus = { workspace = true }
-moosicbox_opus_native = { workspace = true, optional = true, features = [
+moosicbox_opus_native = { workspace = true, features = [
     "celt",
     "hybrid",
     "silk",
@@ -32,10 +31,8 @@ test-case         = { workspace = true }
 test-log          = { workspace = true }
 
 [features]
-default = ["libopus"]
+default = []
 fail-on-warnings = [
     "moosicbox_ogg_opus/fail-on-warnings",
-    "moosicbox_opus_native?/fail-on-warnings",
+    "moosicbox_opus_native/fail-on-warnings",
 ]
-libopus = ["dep:audiopus"]
-native = ["dep:moosicbox_opus_native"]

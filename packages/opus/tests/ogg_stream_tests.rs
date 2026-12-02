@@ -1,9 +1,8 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
-#![cfg(any(feature = "libopus", feature = "native"))]
 
 use std::io::Cursor;
 
-use moosicbox_opus::{OpusBackend, OpusDecoder, create_opus_registry};
+use moosicbox_opus::{OpusDecoder, create_opus_registry};
 use symphonia::core::{
     audio::{Audio, GenericAudioBufferRef},
     codecs::audio::{AudioDecoder, AudioDecoderOptions, well_known::CODEC_ID_OPUS},
@@ -125,7 +124,7 @@ fn decode_remaining(
     (pcm, trims)
 }
 
-fn exercise_stream(backend: OpusBackend) {
+fn exercise_stream() {
     let packets = vec![SILENCE.to_vec(); 3];
     let bytes = stream(&packets, 0);
     let mut format = open(bytes.clone());
@@ -159,19 +158,11 @@ fn exercise_stream(backend: OpusBackend) {
             .sum::<usize>()
     );
 
-    // Explicit selection is independent of which backend the registry defaults to.
+    // A decoder built directly matches the one the registry makes.
     let mut format = open(bytes);
-    let mut decoder = OpusDecoder::try_new_with_backend(&params, backend).unwrap();
-    assert_eq!(decoder.backend(), backend);
+    let mut decoder = OpusDecoder::try_new(&params, &AudioDecoderOptions::default()).unwrap();
     let (first, _) = decode_remaining(&mut *format, &mut decoder);
-    assert_eq!(first.len(), registered_pcm.len());
-    if decoder.backend()
-        == OpusDecoder::try_new(&params, &AudioDecoderOptions::default())
-            .unwrap()
-            .backend()
-    {
-        assert_eq!(first, registered_pcm);
-    }
+    assert_eq!(first, registered_pcm);
 
     let seeked = format
         .seek(
@@ -232,16 +223,9 @@ fn independently_audited_ogg_has_exact_duration() {
     assert!(actual.iter().all(|sample| *sample == 0.0));
 }
 
-#[cfg(feature = "libopus")]
 #[test]
-fn ogg_registry_reference_duration_and_seek() {
-    exercise_stream(OpusBackend::Libopus);
-}
-
-#[cfg(feature = "native")]
-#[test]
-fn ogg_explicit_native_duration_and_seek() {
-    exercise_stream(OpusBackend::Native);
+fn ogg_native_duration_and_seek() {
+    exercise_stream();
 }
 
 // Captured from the independently qualified fixed-point C reference oracle.
@@ -313,7 +297,6 @@ fn ogg_float_gain_matches_ungained_same_selected_backend() {
     }
 }
 
-#[cfg(feature = "native")]
 #[test]
 fn native_integer_pcm_matches_checked_in_c_reference() {
     let (packets, expected) = pinned_oracle_fixture();

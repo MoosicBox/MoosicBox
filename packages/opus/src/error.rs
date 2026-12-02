@@ -17,7 +17,7 @@ pub enum Error {
 
     /// Decoding operation failed.
     ///
-    /// Returned when libopus encounters errors during audio decoding.
+    /// Returned when the decoder fails on a packet.
     #[error("Decoding failed")]
     DecodingFailed,
 
@@ -34,13 +34,6 @@ pub enum Error {
     /// in the input data.
     #[error("Packet too short: {0} bytes")]
     PacketTooShort(usize),
-
-    /// Error from the underlying libopus decoder.
-    ///
-    /// Wraps errors returned by the audiopus library during decoder operations.
-    #[cfg(feature = "libopus")]
-    #[error("Opus decoder error: {0}")]
-    DecoderError(#[from] audiopus::Error),
 }
 
 /// Result type for Opus operations.
