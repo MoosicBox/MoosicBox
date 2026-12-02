@@ -431,7 +431,8 @@ jobs:
               working-directory: MoosicBox/packages/app/tauri/src-tauri
               shell: bash
               run: |
-                  VERSION="$(cargo metadata --format-version=1 --no-deps | jq --raw-output '.packages[] | select(.name == "moosicbox_app") | .version')"
+                  # Tauri names bundles after the config's version, not the crate's
+                  VERSION="$(jq --raw-output '.version' ${{ matrix.release.config || 'tauri.conf.json' }})"
                   echo "version: $VERSION"
                   echo "version=$VERSION" >> $GITHUB_OUTPUT
 
