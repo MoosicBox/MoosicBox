@@ -137,7 +137,15 @@ impl TrackFeed {
     }
 
     fn next(&self) -> Result<Option<Item>> {
-        Ok(self.queue.pop_blocking()?.map(|(_, item)| item))
+        match self.queue.pop_blocking() {
+            Ok(item) => Ok(item.map(|(_, item)| item)),
+            // The queue only says the track's pipeline stopped; report why it did.
+            Err(error) => Err(self
+                .handle
+                .as_ref()
+                .and_then(PipelineHandle::failure)
+                .unwrap_or(error)),
+        }
     }
 }
 

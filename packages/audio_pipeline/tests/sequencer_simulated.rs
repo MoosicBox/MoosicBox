@@ -9,8 +9,11 @@
 use std::{sync::Arc, time::Duration};
 
 use moosicbox_audio_pipeline::{
-    PipelineBuilder, PipelineHandle, PipelineOptions,
-    models::{ChannelLayout, PipelineEvent, SampleFormat, StreamSpec, TrackTag},
+    Data, Emitter, ErrorKind, FormatInfo, Negotiated, PipelineBuilder, PipelineError,
+    PipelineHandle, PipelineOptions, Processor,
+    models::{
+        ChannelLayout, NodeDescriptor, PipelineEvent, PortKind, SampleFormat, StreamSpec, TrackTag,
+    },
     nodes::{
         ClockedSink, DeviceCapture, MemorySource, SequencedTrack, Sequencer, SequencerHandle,
         StartAt, TrackFeed,
@@ -491,6 +494,74 @@ fn a_seek_during_a_crossfade_cancels_it_cleanly() {
             assert!(
                 clean.iter().all(|s| (*s - 0.8).abs() < 1e-6),
                 "seed {seed}: mixed audio after the seek"
+            );
+            session.handle.blocking().stop();
+        });
+    }
+}
+
+/// Fails on the block after `blocks` blocks, as a decoder hitting a corrupt file would.
+struct BreaksAfter {
+    blocks: usize,
+}
+
+impl Processor for BreaksAfter {
+    fn descriptor(&self) -> NodeDescriptor {
+        moosicbox_audio_pipeline::segment::processor_descriptor(
+            "breaks_after",
+            PortKind::Pcm,
+            PortKind::Pcm,
+        )
+    }
+
+    fn negotiate(&mut self, input: &FormatInfo) -> moosicbox_audio_pipeline::Result<Negotiated> {
+        Ok(Negotiated::accept(input))
+    }
+
+    fn process(
+        &mut self,
+        data: Data,
+        out: &mut Emitter<'_>,
+    ) -> moosicbox_audio_pipeline::Result<()> {
+        if self.blocks == 0 {
+            return Err(PipelineError::new(
+                ErrorKind::Decode,
+                "the track's file is corrupt",
+            ));
+        }
+        self.blocks -= 1;
+        out.emit(data)
+    }
+}
+
+/// A track whose decode fails fails playback with that error, not a generic cancellation.
+#[test]
+fn a_failing_track_reports_why_it_failed() {
+    for seed in 0..SEEDS {
+        simulate(seed, || {
+            let track = SequencedTrack {
+                tag: TrackTag(1),
+                start: Duration::ZERO,
+                open: Arc::new(|start| {
+                    let plane = vec![0.25_f32; 48_000];
+                    let source = MemorySource::new(stereo(48_000), vec![plane.clone(), plane])?
+                        .with_block_frames(480);
+                    let mut builder = PipelineBuilder::new(StartAt::new(source, start));
+                    builder.push(BreaksAfter { blocks: 10 });
+                    TrackFeed::start(builder, 24_000)
+                }),
+                crossfade_into: true,
+            };
+            let session = session(vec![track]);
+            let error = session
+                .handle
+                .blocking()
+                .finished()
+                .expect_err("playback of a failing track must fail");
+            assert_eq!(error.kind, ErrorKind::Decode, "seed {seed}: {error}");
+            assert!(
+                error.to_string().contains("the track's file is corrupt"),
+                "seed {seed}: {error}"
             );
             session.handle.blocking().stop();
         });

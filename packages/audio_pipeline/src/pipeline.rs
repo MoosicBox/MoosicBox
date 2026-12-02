@@ -1513,6 +1513,15 @@ impl PipelineHandle {
         let _ = self.inner.live_id.set(id);
     }
 
+    /// The error the pipeline failed with, if it has failed (without waiting).
+    #[must_use]
+    pub fn failure(&self) -> Option<PipelineError> {
+        match self.shared().outcome.get() {
+            Some(Err(error)) if !error.is_cancelled() => Some(error),
+            _ => None,
+        }
+    }
+
     /// The lifecycle state.
     #[must_use]
     pub fn state(&self) -> PipelineState {
