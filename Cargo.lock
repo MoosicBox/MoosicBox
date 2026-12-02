@@ -10978,10 +10978,18 @@ dependencies = [
 name = "moosicbox_audio_pipeline"
 version = "0.1.0"
 dependencies = [
+ "actix-http",
+ "actix-test",
+ "actix-web",
+ "actix-ws",
  "bytes",
+ "futures-core",
+ "futures-util",
  "moosicbox_audio_pipeline_models",
  "pretty_assertions",
  "rubato",
+ "serde",
+ "serde_json",
  "switchy_async",
  "switchy_thread",
  "switchy_time",

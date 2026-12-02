@@ -42,10 +42,13 @@
 #![allow(clippy::multiple_crate_versions)]
 
 pub mod adapter;
+#[cfg(feature = "api")]
+pub mod api;
 pub mod buffer;
 pub mod error;
 pub mod events;
 pub mod item;
+pub mod live;
 pub mod node;
 pub mod nodes;
 pub mod param;
@@ -67,6 +70,7 @@ pub use events::EventStream;
 pub use item::{
     ByteChunk, CodecPrivate, Data, EncodedPacket, FormatInfo, Item, StreamEvent, TrackInfo,
 };
+pub use live::{Monitor, MonitorOptions, PipelineRegistry};
 pub use node::{
     AsyncSource, FormatConstraint, Negotiated, Processor, Pull, SeekTarget, Sink, Source,
     SourceCaps,

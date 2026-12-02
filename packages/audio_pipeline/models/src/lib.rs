@@ -24,6 +24,7 @@
 pub mod codec;
 pub mod event;
 pub mod graph;
+pub mod live;
 pub mod spec;
 pub mod stats;
 pub mod time;
@@ -36,6 +37,9 @@ pub use graph::{
     ByteFormat, CostUnit, EdgeDescription, EdgeId, ExecutorKind, Format, NodeDescriptor, NodeId,
     NodeKind, PacketFormat, PipelineDescription, PortKind, QueueDescription, QueueId,
     SegmentDescription, SegmentId,
+};
+pub use live::{
+    ChannelLevel, LivePipeline, LivePipelineDetail, MonitorFrame, MonitorMessage, PipelineId,
 };
 pub use spec::{ChannelLayout, SampleFormat, StreamSpec};
 pub use stats::{
@@ -165,6 +169,46 @@ mod serde_tests {
                 format,
             },
         });
+    }
+
+    #[test]
+    fn live_pipelines_serialize() {
+        let pipeline = LivePipeline {
+            id: PipelineId(4),
+            label: "playback: player 1".into(),
+            started_at_millis: 1_700_000_000_000,
+            snapshot: PipelineSnapshot {
+                state: PipelineState::Running,
+                epoch: Epoch(0),
+                nodes: BTreeMap::new(),
+                queues: BTreeMap::new(),
+                clock: None,
+            },
+        };
+        round_trip(&pipeline);
+        let detail = LivePipelineDetail {
+            pipeline,
+            description: PipelineDescription::default(),
+        };
+        round_trip(&detail);
+        let json = serde_json::to_value(&detail).unwrap();
+        assert_eq!(json["ID"], 4, "{json}");
+        assert_eq!(json["LABEL"], "playback: player 1");
+        assert!(json["DESCRIPTION"]["NODES"].is_object(), "{json}");
+        let frame = MonitorMessage::Monitor(MonitorFrame {
+            track: Some(TrackTag(1)),
+            pts: MediaPos::new(480, NonZeroU32::new(48_000).unwrap()),
+            levels: vec![ChannelLevel {
+                peak: 0.5,
+                rms: 0.25,
+            }],
+            spectrum: vec![0.0, 0.5],
+        });
+        round_trip(&frame);
+        let json = serde_json::to_value(&frame).unwrap();
+        assert_eq!(json["type"], "MONITOR");
+        assert_eq!(json["value"]["LEVELS"][0]["PEAK"], 0.5);
+        round_trip(&MonitorMessage::Closed);
     }
 
     #[test]

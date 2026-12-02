@@ -187,6 +187,7 @@ pub struct PipelineBuilder {
     next_node: u32,
     pool: BlockPool,
     options: PipelineOptions,
+    label: Option<String>,
 }
 
 impl PipelineBuilder {
@@ -222,6 +223,7 @@ impl PipelineBuilder {
             next_node: 1,
             pool: BlockPool::default(),
             options: PipelineOptions::default(),
+            label: None,
         }
     }
 
@@ -229,6 +231,17 @@ impl PipelineBuilder {
     #[must_use]
     pub const fn with_options(mut self, options: PipelineOptions) -> Self {
         self.options = options;
+        self
+    }
+
+    /// Lists the started pipeline in the process-wide [`PipelineRegistry`] under `label`
+    /// (what it is for), where the HTTP API and admin pages find it, for as long as it is
+    /// alive.
+    ///
+    /// [`PipelineRegistry`]: crate::live::PipelineRegistry
+    #[must_use]
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
         self
     }
 
@@ -866,9 +879,16 @@ impl PipelineBuilder {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = threads;
 
-        Ok(PipelineHandle {
-            inner: Arc::new(HandleInner { shared }),
-        })
+        let handle = PipelineHandle {
+            inner: Arc::new(HandleInner {
+                shared,
+                live_id: std::sync::OnceLock::new(),
+            }),
+        };
+        if let Some(label) = self.label.take() {
+            crate::live::PipelineRegistry::global().register(&handle, label);
+        }
+        Ok(handle)
     }
 }
 
@@ -1439,8 +1459,10 @@ async fn run_async(mut segment: Segment, index: usize, shared: Arc<Shared>) {
     exit(&segment, index, &shared);
 }
 
-struct HandleInner {
+pub(crate) struct HandleInner {
     shared: Arc<Shared>,
+    /// The id in the process-wide registry, once listed there.
+    live_id: std::sync::OnceLock<moosicbox_audio_pipeline_models::PipelineId>,
 }
 
 impl Drop for HandleInner {
@@ -1468,6 +1490,27 @@ impl std::fmt::Debug for PipelineHandle {
 impl PipelineHandle {
     fn shared(&self) -> &Shared {
         &self.inner.shared
+    }
+
+    /// The pipeline's id in the process-wide [`PipelineRegistry`], if it is listed there
+    /// (see [`PipelineBuilder::with_label`]).
+    ///
+    /// [`PipelineRegistry`]: crate::live::PipelineRegistry
+    #[must_use]
+    pub fn live_id(&self) -> Option<moosicbox_audio_pipeline_models::PipelineId> {
+        self.inner.live_id.get().copied()
+    }
+
+    pub(crate) fn downgrade(&self) -> switchy_thread::sync::Weak<HandleInner> {
+        Arc::downgrade(&self.inner)
+    }
+
+    pub(crate) fn upgrade(inner: &switchy_thread::sync::Weak<HandleInner>) -> Option<Self> {
+        inner.upgrade().map(|inner| Self { inner })
+    }
+
+    pub(crate) fn set_live_id(&self, id: moosicbox_audio_pipeline_models::PipelineId) {
+        let _ = self.inner.live_id.set(id);
     }
 
     /// The lifecycle state.

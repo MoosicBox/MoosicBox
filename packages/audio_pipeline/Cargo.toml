@@ -19,11 +19,21 @@ switchy_async                   = { workspace = true, features = ["tokio"] }
 switchy_thread                  = { workspace = true, features = ["std"] }
 switchy_time                    = { workspace = true, features = ["std"] }
 
-bytes     = { workspace = true }
+actix-web    = { workspace = true, optional = true }
+actix-ws     = { workspace = true, optional = true }
+bytes        = { workspace = true }
+futures-core = { workspace = true, optional = true }
+serde        = { workspace = true, optional = true }
+serde_json   = { workspace = true, optional = true }
 rubato    = { workspace = true, optional = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+actix-test        = { workspace = true }
+actix-web         = { workspace = true }
+actix-http        = { workspace = true }
+futures-util      = { workspace = true }
+serde_json        = { workspace = true }
 pretty_assertions = { workspace = true }
 switchy_async     = { workspace = true, features = ["time", "tokio"] }
 
@@ -35,6 +45,17 @@ fail-on-warnings = [
     "switchy_async/fail-on-warnings",
     "switchy_thread/fail-on-warnings",
     "switchy_time/fail-on-warnings",
+]
+
+# HTTP and websocket endpoints for live pipelines.
+api = [
+    "dep:actix-web",
+    "dep:actix-ws",
+    "dep:futures-core",
+    "dep:serde",
+    "dep:serde_json",
+    "serde",
+    "switchy_async/time",
 ]
 
 # Sample-rate conversion (the Resample node and automatic rate conversion).

@@ -352,3 +352,164 @@ mod tests {
         assert_eq!(peaks.peaks(), vec![0.2, 0.2, 0.2]);
     }
 }
+
+/// Per channel peak and RMS levels of `block`.
+#[must_use]
+pub fn block_levels(
+    block: &crate::AudioBlock,
+) -> Vec<moosicbox_audio_pipeline_models::ChannelLevel> {
+    block
+        .planes()
+        .map(|plane| {
+            let (peak, sum) = plane.iter().fold((0.0f32, 0.0f64), |(peak, sum), sample| {
+                (
+                    peak.max(sample.abs()),
+                    f64::from(*sample).mul_add(f64::from(*sample), sum),
+                )
+            });
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+            let rms = if plane.is_empty() {
+                0.0
+            } else {
+                (sum / plane.len() as f64).sqrt() as f32
+            };
+            moosicbox_audio_pipeline_models::ChannelLevel { peak, rms }
+        })
+        .collect()
+}
+
+/// The lowest frequency a [`spectrum`] band starts at.
+pub const SPECTRUM_MIN_HZ: f64 = 20.0;
+/// The level a [`spectrum`] magnitude of 0.0 stands for, in dBFS.
+pub const SPECTRUM_FLOOR_DB: f64 = -90.0;
+
+/// The magnitude spectrum of `samples` (mono, at `rate`) in `bands` bands.
+///
+/// The bands are logarithmically spaced from [`SPECTRUM_MIN_HZ`] to the Nyquist frequency,
+/// each 0.0 (at or below [`SPECTRUM_FLOOR_DB`]) to 1.0 (a full scale sine), measured
+/// through a Hann window over the last power of two samples (at most 4096).
+#[must_use]
+pub fn spectrum(samples: &[f32], rate: u32, bands: usize) -> Vec<f32> {
+    let mut out = vec![0.0; bands];
+    if samples.len() < 16 || bands == 0 || rate == 0 {
+        return out;
+    }
+    let n = (samples.len().min(4096) + 1).next_power_of_two() / 2;
+    let samples = &samples[samples.len() - n..];
+    #[allow(clippy::cast_precision_loss)]
+    let window = |i: usize| {
+        let x = std::f64::consts::TAU * i as f64 / n as f64;
+        (-0.5f64).mul_add(x.cos(), 0.5)
+    };
+    let mut re: Vec<f64> = samples
+        .iter()
+        .enumerate()
+        .map(|(i, sample)| f64::from(*sample) * window(i))
+        .collect();
+    let mut im = vec![0.0; n];
+    fft(&mut re, &mut im);
+    // A full scale sine reaches n/4 through a Hann window (its coherent gain is 0.5).
+    #[allow(clippy::cast_precision_loss)]
+    let full_scale = n as f64 / 4.0;
+    let nyquist = f64::from(rate) / 2.0;
+    #[allow(clippy::cast_precision_loss)]
+    let hz_per_bin = f64::from(rate) / n as f64;
+    let ratio = (nyquist / SPECTRUM_MIN_HZ).max(1.0);
+    for (band, slot) in out.iter_mut().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let (lo, hi) = (
+            SPECTRUM_MIN_HZ * ratio.powf(band as f64 / bands as f64),
+            SPECTRUM_MIN_HZ * ratio.powf((band + 1) as f64 / bands as f64),
+        );
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let (first, last) = (
+            ((lo / hz_per_bin).floor() as usize).max(1),
+            ((hi / hz_per_bin).ceil() as usize).min(n / 2),
+        );
+        let peak = (first..last.max(first + 1).min(n / 2 + 1))
+            .map(|bin| re[bin].hypot(im[bin]))
+            .fold(0.0f64, f64::max);
+        let db = 20.0 * (peak / full_scale).max(1e-12).log10();
+        #[allow(clippy::cast_possible_truncation)]
+        let level = ((db - SPECTRUM_FLOOR_DB) / -SPECTRUM_FLOOR_DB).clamp(0.0, 1.0) as f32;
+        *slot = level;
+    }
+    out
+}
+
+/// An in-place radix-2 FFT (`re.len()` a power of two).
+fn fft(re: &mut [f64], im: &mut [f64]) {
+    let n = re.len();
+    let mut j = 0;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j |= bit;
+        if i < j {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
+    }
+    let mut len = 2;
+    while len <= n {
+        #[allow(clippy::cast_precision_loss)]
+        let angle = -std::f64::consts::TAU / len as f64;
+        let (w_im, w_re) = angle.sin_cos();
+        for start in (0..n).step_by(len) {
+            let (mut cur_re, mut cur_im) = (1.0f64, 0.0f64);
+            for k in 0..len / 2 {
+                let (a, b) = (start + k, start + k + len / 2);
+                let t_re = re[b].mul_add(cur_re, -(im[b] * cur_im));
+                let t_im = re[b].mul_add(cur_im, im[b] * cur_re);
+                re[b] = re[a] - t_re;
+                im[b] = im[a] - t_im;
+                re[a] += t_re;
+                im[a] += t_im;
+                let next_re = cur_re.mul_add(w_re, -(cur_im * w_im));
+                cur_im = cur_re.mul_add(w_im, cur_im * w_re);
+                cur_re = next_re;
+            }
+        }
+        len <<= 1;
+    }
+}
+
+#[cfg(test)]
+mod spectrum_tests {
+    use super::*;
+
+    #[test]
+    fn a_sine_peaks_in_its_band() {
+        let rate = 48_000;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+        let sine: Vec<f32> = (0..4096)
+            .map(|i| {
+                (std::f64::consts::TAU * 1_000.0 * f64::from(i) / f64::from(rate)).sin() as f32
+            })
+            .collect();
+        let bands = spectrum(&sine, rate, 32);
+        let loudest = bands
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap()
+            .0;
+        // 1 kHz on a log scale from 20 Hz to 24 kHz: band 32 * ln(50) / ln(1200).
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let expected = (32.0 * 50f64.ln() / 1_200f64.ln()).floor() as usize;
+        assert!(
+            loudest.abs_diff(expected) <= 1,
+            "{loudest} vs {expected}: {bands:?}"
+        );
+        assert!(bands[loudest] > 0.95, "{bands:?}");
+        assert!(bands[2] < 0.3, "{bands:?}");
+        assert!(
+            spectrum(&[0.0; 1024], rate, 8)
+                .iter()
+                .all(|band| *band == 0.0)
+        );
+    }
+}
