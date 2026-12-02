@@ -167,6 +167,25 @@ pub async fn transcode(
             format!("no transcode to {format:?}"),
         )
     })?;
+    transcode_to(source, &output, format, options).await
+}
+
+/// Transcodes `source` to an explicit `output` format, streaming the encoded bytes as they
+/// are produced.
+///
+/// The output format carries its encoder settings (for example an Opus mode and packet
+/// duration); `format` labels the result.
+///
+/// # Errors
+///
+/// * If the encoder for `output` is not in this build, or rejects its settings
+/// * If the source cannot be opened, or `options.seek` is past its end
+pub async fn transcode_to(
+    source: &TrackSource,
+    output: &OutputFormat,
+    format: AudioFormat,
+    options: &TranscodeOptions,
+) -> Result<TrackBytes, PipelineError> {
     let mut builder = decode_pipeline(
         source,
         options,
@@ -175,7 +194,7 @@ pub async fn transcode(
             ..PipelineOptions::default()
         },
     )?;
-    builder.push_boxed(moosicbox_audio_encoder::pipeline::encoder(&output)?);
+    builder.push_boxed(moosicbox_audio_encoder::pipeline::encoder(output)?);
     let (sink, stream) = byte_stream(options.buffer.unwrap_or(DEFAULT_BUFFER));
     let handle = builder.start(sink)?;
     if let Some(seek) = options.seek {
