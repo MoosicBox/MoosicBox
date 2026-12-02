@@ -31,7 +31,12 @@ use moosicbox_music_models::{
 };
 use moosicbox_paging::Page;
 use moosicbox_scan_models::api::ApiScanPath;
-use moosicbox_session_models::{ApiSession, PlaybackTarget};
+use moosicbox_session_models::{
+    ApiSession, CreateSession, CreateSessionPlaylist, DeleteSession, PlaybackTarget, UpdateSession,
+};
+use moosicbox_ws::models::{
+    CreateSessionPayload, DeleteSessionPayload, InboundPayload, UpdateSessionPayload,
+};
 use serde::Deserialize;
 use switchy::http::models::Method;
 
@@ -100,6 +105,18 @@ pub fn handle_route_result<T: Into<Content>>(
             .with_fragment(moosicbox_app_native_ui::connection_status_content(&status))
             .build()),
         Err(error) => Err(error),
+    }
+}
+
+/// Like [`handle_route_result`], for routes that answer some requests with no
+/// content, which leaves the page as it is.
+pub fn handle_optional_route_result(
+    result: Result<Option<Content>, RouteError>,
+) -> Result<Option<Content>, RouteError> {
+    match result {
+        Ok(None) => Ok(None),
+        Ok(Some(content)) => handle_route_result(Ok(content)).map(Some),
+        Err(error) => handle_route_result::<Content>(Err(error)).map(Some),
     }
 }
 
@@ -331,7 +348,7 @@ pub async fn audio_zones_route(req: RouteRequest) -> Result<Content, RouteError>
         ),
         Method::Patch => {
             let id = zone_id()?;
-            let RenameAudioZoneRequest { name } = req.parse_form()?;
+            let RenameRequest { name } = req.parse_form()?;
             Some(
                 CLIENT
                     .patch(&format!("{host}/audio-zone"))
@@ -524,31 +541,158 @@ async fn audio_zones_content(host: &str) -> Result<Content, RouteError> {
     Ok(Content::builder().with_fragments(markup).build())
 }
 
-/// Form body for renaming an audio zone.
+/// Form body for renaming an audio zone or playback session.
 #[derive(Deserialize)]
-struct RenameAudioZoneRequest {
+struct RenameRequest {
     name: String,
 }
 
-/// Handles loading the list of active playback sessions.
+/// Handles listing, creating, renaming and deleting playback sessions.
+///
+/// * `GET` lists the sessions.
+/// * `POST` creates a "New Session" aimed at the current audio zone, if one
+///   is the playback target.
+/// * `PATCH ?id=` renames a session to the `name` form field.
+/// * `DELETE ?id=` deletes a session.
+///
+/// Changes go to the server over the WebSocket, which pushes the updated
+/// sessions back to every client, so only `GET` answers with content.
 ///
 /// # Errors
 ///
-/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+/// * [`RouteError::UnsupportedMethod`] for any other method
+/// * [`RouteError::MissingQueryParam`] if `id` is missing when renaming or deleting
+/// * [`RouteError::ParseInt`] if `id` is not a number
+/// * [`RouteError::ParseBody`] if the rename form is invalid
+/// * [`RouteError::RouteFailed`] if the session to rename doesn't exist
+/// * [`RouteError::AppState`] if the WebSocket message can't be queued
 /// * [`RouteError::MissingConnection`] if no server connection is configured
-/// * [`RouteError::Reqwest`] if the HTTP request to the server fails
-/// * [`RouteError::RouteFailed`] if the server returns an error response
-pub async fn playback_sessions_route(req: RouteRequest) -> Result<View, RouteError> {
-    if !matches!(req.method, Method::Get) {
+/// * [`RouteError::Reqwest`] if an HTTP request to the server fails
+pub async fn playback_sessions_route(req: RouteRequest) -> Result<Option<Content>, RouteError> {
+    let session_id = || {
+        req.query
+            .get("id")
+            .ok_or(RouteError::MissingQueryParam("id"))
+            .and_then(|id| Ok(id.parse::<u64>()?))
+    };
+
+    let message = match req.method {
+        Method::Get => {
+            let state = convert_state(&STATE).await;
+            let connection = require_ready_connection(&state)?;
+            return playback_sessions_content(&connection.api_url)
+                .await
+                .map(Some);
+        }
+        Method::Post => {
+            let audio_zone_id = match *STATE.current_playback_target.read().await {
+                Some(PlaybackTarget::AudioZone { audio_zone_id }) => Some(audio_zone_id),
+                _ => None,
+            };
+            InboundPayload::CreateSession(CreateSessionPayload {
+                payload: CreateSession {
+                    name: "New Session".to_string(),
+                    audio_zone_id,
+                    playlist: CreateSessionPlaylist::default(),
+                },
+            })
+        }
+        Method::Patch => {
+            let session_id = session_id()?;
+            let RenameRequest { name } = req.parse_form()?;
+            let session = STATE
+                .current_sessions
+                .read()
+                .await
+                .iter()
+                .find(|session| session.session_id == session_id)
+                .cloned()
+                .ok_or_else(|| {
+                    RouteError::RouteFailed(format!("No playback session {session_id}").into())
+                })?;
+            let Some(profile) = STATE.profile.read().await.clone() else {
+                return Err(RouteError::MissingConnection);
+            };
+            let chosen_target = STATE.current_playback_target.read().await.clone();
+            let Some(playback_target) = session.playback_target.or(chosen_target) else {
+                return Err(RouteError::RouteFailed(
+                    format!("Playback session {session_id} has no playback target").into(),
+                ));
+            };
+
+            InboundPayload::UpdateSession(UpdateSessionPayload {
+                payload: UpdateSession {
+                    session_id,
+                    profile,
+                    playback_target,
+                    play: None,
+                    stop: None,
+                    name: Some(name),
+                    active: None,
+                    playing: None,
+                    position: None,
+                    seek: None,
+                    volume: None,
+                    playlist: None,
+                    quality: None,
+                },
+            })
+        }
+        Method::Delete => InboundPayload::DeleteSession(DeleteSessionPayload {
+            payload: DeleteSession {
+                session_id: session_id()?,
+            },
+        }),
+        _ => return Err(RouteError::UnsupportedMethod),
+    };
+
+    STATE.queue_ws_message(message, false).await?;
+
+    Ok(None)
+}
+
+/// Handles making a playback session the current one, which the player bar
+/// and queue then follow.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not POST
+/// * [`RouteError::MissingQueryParam`] if `id` is missing
+/// * [`RouteError::ParseInt`] if `id` is not a number
+/// * [`RouteError::RouteFailed`] if the session doesn't exist
+pub async fn select_playback_session_route(req: RouteRequest) -> Result<(), RouteError> {
+    if !matches!(req.method, Method::Post) {
         return Err(RouteError::UnsupportedMethod);
     }
 
-    let state = convert_state(&STATE).await;
-    let connection = require_ready_connection(&state)?;
-    let host = &connection.api_url;
+    let session_id = req
+        .query
+        .get("id")
+        .ok_or(RouteError::MissingQueryParam("id"))?
+        .parse::<u64>()?;
+    let session = STATE
+        .current_sessions
+        .read()
+        .await
+        .iter()
+        .find(|session| session.session_id == session_id)
+        .cloned()
+        .ok_or_else(|| {
+            RouteError::RouteFailed(format!("No playback session {session_id}").into())
+        })?;
 
-    let url = format!("{host}/session/sessions?moosicboxProfile={PROFILE}");
-    let response = CLIENT.get(&url).send().await?;
+    crate::events::set_current_session(session).await;
+
+    Ok(())
+}
+
+/// Renders the sessions list, marking the current session.
+async fn playback_sessions_content(host: &str) -> Result<Content, RouteError> {
+    let response = CLIENT
+        .get(&format!("{host}/session/sessions"))
+        .header("moosicbox-profile", PROFILE)
+        .send()
+        .await?;
 
     if !response.status().is_success() {
         let message = format!("Error: {} {}", response.status(), response.text().await?);
@@ -557,8 +701,15 @@ pub async fn playback_sessions_route(req: RouteRequest) -> Result<View, RouteErr
     }
 
     let sessions: Page<ApiSession> = response.json().await?;
+    let current_session_id = *STATE.current_session_id.read().await;
 
-    Ok(moosicbox_app_native_ui::playback_sessions::playback_sessions(host, &sessions).into())
+    let markup = moosicbox_app_native_ui::playback_sessions::playback_sessions(
+        host,
+        &sessions,
+        current_session_id,
+    );
+
+    Ok(Content::builder().with_fragments(markup).build())
 }
 
 fn album_music_api(

@@ -806,7 +806,7 @@ pub fn playback_sessions() -> Containers {
         PLAYBACK_SESSIONS_ID,
         &container! {
             h1 { "Playback Sessions" }
-            button { "New" }
+            button hx-post="/playback-sessions" { "New" }
         },
         &container! {
             div id=(PLAYBACK_SESSIONS_CONTENT_ID) hx-get="/playback-sessions" hx-trigger="load" {

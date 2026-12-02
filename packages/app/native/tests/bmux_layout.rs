@@ -746,6 +746,7 @@ fn unsolicited_modal_fragments_target_loading_slots_before_routes_settle() {
     let sessions = moosicbox_app_native_ui::playback_sessions::playback_sessions(
         "http://example.invalid",
         &[],
+        None,
     );
     document
         .apply_response(
@@ -852,6 +853,7 @@ fn populated_session_partials_preserve_production_shell() {
         let sessions = moosicbox_app_native_ui::playback_sessions::playback_sessions(
             "http://example.invalid",
             std::slice::from_ref(&session),
+            Some(session.session_id),
         );
         document
             .apply_response(

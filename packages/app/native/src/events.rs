@@ -149,7 +149,7 @@ pub fn on_playback_event(update: &UpdateSession, _current: &Playback) {
     );
 }
 
-async fn set_current_session(session: ApiSession) {
+pub async fn set_current_session(session: ApiSession) {
     log::debug!("set_current_session: setting current session to session={session:?}");
     STATE
         .current_session_id
@@ -223,9 +223,12 @@ async fn update_playlist_sessions() {
         return;
     };
 
+    let sessions = STATE.current_sessions.read().await.clone();
+    let current_session_id = *STATE.current_session_id.read().await;
     let container = moosicbox_app_native_ui::playback_sessions::playback_sessions(
         &connection.api_url,
-        &STATE.current_sessions.read().await,
+        &sessions,
+        current_session_id,
     );
     let view = View::builder().with_fragments(container).build();
     let response = RENDERER.get().unwrap().render(view).await;

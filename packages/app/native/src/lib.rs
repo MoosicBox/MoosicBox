@@ -26,7 +26,10 @@
 
 use std::sync::{LazyLock, OnceLock};
 
-use hyperchad::{renderer::Renderer, router::Router};
+use hyperchad::{
+    renderer::{Content, Renderer},
+    router::Router,
+};
 use moosicbox_app_native_ui::state;
 use moosicbox_config::AppType;
 use moosicbox_music_models::ApiSource;
@@ -150,10 +153,72 @@ pub fn init() -> Router {
         .with_static_route(&["/", "/home"], |_| async {
             moosicbox_app_native_ui::home(&convert_state(&STATE).await)
         })
-        .with_route_result("/downloads", |req| async {
-            routes::handle_route_result(routes::downloads_route(req).await)
+        .with_library_routes()
+        .with_playback_routes()
+        .with_settings_routes()
+        .with_downloads_routes();
+
+    moosicbox_assert::assert_or_panic!(ROUTER.set(router.clone()).is_ok(), "Already set ROUTER");
+
+    router
+}
+
+/// The app's routes, grouped by area.
+trait AppRoutes {
+    /// Albums, artists, search and the library.
+    fn with_library_routes(self) -> Self;
+    /// Playback targets, audio zones and playback sessions.
+    fn with_playback_routes(self) -> Self;
+    /// Settings, connections and music service accounts.
+    fn with_settings_routes(self) -> Self;
+    /// Downloads and the download queue.
+    fn with_downloads_routes(self) -> Self;
+}
+
+impl AppRoutes for Router {
+    fn with_library_routes(self) -> Self {
+        self.with_static_route_result(
+            "/albums",
+            |req| async move { routes::albums_route(req).await },
+        )
+        .with_route_result("/albums-list-start", |req| async move {
+            routes::handle_route_result(routes::albums_list_start_route(req).await)
         })
-        .with_route_result("/settings", |req| async {
+        .with_route_result("/artists", |req| async move {
+            routes::handle_route_result(routes::artist_route(req).await)
+        })
+        .with_route_result("/artists/albums-list", |req| async move {
+            routes::handle_route_result(routes::artist_albums_list_route(req).await)
+        })
+        .with_no_content_result(
+            "/search",
+            |req| async move { routes::search_route(req).await },
+        )
+        .with_route_result("/library", |req| async move {
+            routes::handle_route_result(routes::library_route(req).await)
+        })
+    }
+
+    fn with_playback_routes(self) -> Self {
+        self.with_route_result("/audio-zones", |req| async {
+            routes::handle_route_result(routes::audio_zones_route(req).await)
+        })
+        .with_route_result("/audio-zones/players", |req| async {
+            routes::handle_route_result(routes::audio_zone_players_route(req).await)
+        })
+        .with_route_result("/playback-target", |req| async {
+            routes::handle_route_result(routes::playback_target_route(req).await)
+        })
+        .with_route_result::<Content, _, _, _>("/playback-sessions", |req| async {
+            routes::handle_optional_route_result(routes::playback_sessions_route(req).await)
+        })
+        .with_no_content_result("/playback-sessions/select", |req| async {
+            routes::select_playback_session_route(req).await
+        })
+    }
+
+    fn with_settings_routes(self) -> Self {
+        self.with_route_result("/settings", |req| async {
             routes::handle_route_result(routes::settings_route(req).await)
         })
         .with_route_result("/settings/connections", |req| async {
@@ -193,31 +258,6 @@ pub fn init() -> Router {
         .with_route_result("/settings/scan/scan-path", |req| async move {
             routes::handle_route_result(routes::settings_scan_scan_path_route(req).await)
         })
-        .with_route_result("/audio-zones", |req| async {
-            routes::handle_route_result(routes::audio_zones_route(req).await)
-        })
-        .with_route_result("/audio-zones/players", |req| async {
-            routes::handle_route_result(routes::audio_zone_players_route(req).await)
-        })
-        .with_route_result("/playback-target", |req| async {
-            routes::handle_route_result(routes::playback_target_route(req).await)
-        })
-        .with_route_result("/playback-sessions", |req| async {
-            routes::handle_route_result(routes::playback_sessions_route(req).await)
-        })
-        .with_static_route_result(
-            "/albums",
-            |req| async move { routes::albums_route(req).await },
-        )
-        .with_route_result("/albums-list-start", |req| async move {
-            routes::handle_route_result(routes::albums_list_start_route(req).await)
-        })
-        .with_route_result("/artists", |req| async move {
-            routes::handle_route_result(routes::artist_route(req).await)
-        })
-        .with_route_result("/artists/albums-list", |req| async move {
-            routes::handle_route_result(routes::artist_albums_list_route(req).await)
-        })
         .with_route_result("/music-api/scan", |req| async move {
             routes::handle_route_result(routes::music_api_scan_route(req).await)
         })
@@ -227,10 +267,12 @@ pub fn init() -> Router {
         .with_route_result("/music-api/auth", |req| async move {
             routes::handle_route_result(routes::music_api_auth_route(req).await)
         })
-        .with_no_content_result(
-            "/search",
-            |req| async move { routes::search_route(req).await },
-        )
+    }
+
+    fn with_downloads_routes(self) -> Self {
+        self.with_route_result("/downloads", |req| async {
+            routes::handle_route_result(routes::downloads_route(req).await)
+        })
         .with_no_content_result(
             "/download",
             |req| async move { routes::download(req).await },
@@ -238,13 +280,7 @@ pub fn init() -> Router {
         .with_no_content_result("/downloads/retry", |req| async move {
             routes::retry_download_route(req).await
         })
-        .with_route_result("/library", |req| async move {
-            routes::handle_route_result(routes::library_route(req).await)
-        });
-
-    moosicbox_assert::assert_or_panic!(ROUTER.set(router.clone()).is_ok(), "Already set ROUTER");
-
-    router
+    }
 }
 
 /// Registers source identities supported by local integrations or remote bmux libraries.
