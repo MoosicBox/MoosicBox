@@ -20,391 +20,60 @@ jobs:
             fail-fast: false
             matrix:
                 release:
-                    # - os: ubuntu-latest
-                    #   profile: debug
-                    #   target: desktop
-                    #   tag: debug
-                    #   bundled: true
-                    #   features: desktop,bundled
-
-                    # - os: ubuntu-latest
-                    #   profile: release
-                    #   target: desktop
-                    #   tag: release
-                    #   bundled: true
-                    #   features: desktop,bundled
                     - os: ubuntu-latest
                       profile: release-lto
                       target: desktop
-                      bundled: true
-                      features: desktop,bundled
-
-                    # - os: ubuntu-latest
-                    #   profile: release-lto-no-panic
-                    #   target: desktop
-                    #   tag: release-lto-no-panic
-                    #   bundled: true
-                    #   features: desktop,bundled
-
-                    # - os: windows-latest
-                    #   profile: debug
-                    #   target: desktop
-                    #   tag: debug
-                    #   bundled: true
-                    #   features: desktop,bundled
-
-                    # - os: windows-latest
-                    #   profile: release
-                    #   target: desktop
-                    #   tag: release
-                    #   bundled: true
-                    #   features: desktop,bundled
-
-                    - os: windows-latest
-                      profile: release-lto
-                      target: desktop
-                      bundled: true
-                      features: desktop,bundled
-
-                    # - os: windows-latest
-                    #   profile: release-lto-no-panic
-                    #   target: desktop
-                    #   tag: release-lto-no-panic
-                    #   bundled: true
-                    #   features: desktop,bundled
-
-                    # - os: macos-latest
-                    #   profile: debug
-                    #   target: desktop
-                    #   tag: debug
-                    #   bundled: true
-                    #   features: desktop,bundled
-
-                    # - os: macos-latest
-                    #   profile: release
-                    #   target: desktop
-                    #   tag: release
-                    #   bundled: true
-                    #   features: desktop,bundled
-
-                    - os: macos-latest
-                      profile: release-lto
-                      target: desktop
-                      bundled: true
-                      features: desktop,bundled
-
-                    # - os: macos-latest
-                    #   profile: release-lto-no-panic
-                    #   target: desktop
-                    #   tag: release-lto-no-panic
-                    #   bundled: true
-                    #   features: desktop,bundled
-
-                    # - os: ubuntu-latest
-                    #   profile: debug
-                    #   target: desktop
-                    #   tag: debug-client
-                    #   features: desktop,client
-
-                    # - os: ubuntu-latest
-                    #   profile: release
-                    #   target: desktop
-                    #   tag: release-client
-                    #   features: desktop,client
+                      tag: hyperchad
+                      features: desktop,bundled,moosicbox-app-native
+                      config: tauri.hyperchad.conf.json
 
                     - os: ubuntu-latest
                       profile: release-lto
                       target: desktop
-                      tag: client
-                      features: desktop,client
-
-                    # - os: ubuntu-latest
-                    #   profile: release-lto-no-panic
-                    #   target: desktop
-                    #   tag: release-lto-no-panic-client
-                    #   features: desktop,client
-
-                    # - os: windows-latest
-                    #   profile: debug
-                    #   target: desktop
-                    #   tag: debug-client
-                    #   features: desktop,client
-
-                    # - os: windows-latest
-                    #   profile: release
-                    #   target: desktop
-                    #   tag: release-client
-                    #   features: desktop,client
+                      tag: hyperchad-client
+                      features: desktop,client,moosicbox-app-native
+                      config: tauri.hyperchad.conf.json
 
                     - os: windows-latest
                       profile: release-lto
                       target: desktop
-                      tag: client
-                      features: desktop,client
+                      tag: hyperchad
+                      features: desktop,bundled,moosicbox-app-native
+                      config: tauri.hyperchad.conf.json
 
-                    # - os: windows-latest
-                    #   profile: release-lto-no-panic
-                    #   target: desktop
-                    #   tag: release-lto-no-panic-client
-                    #   features: desktop,client
-
-                    # - os: macos-latest
-                    #   profile: debug
-                    #   target: desktop
-                    #   tag: debug-client
-                    #   features: desktop,client
-
-                    # - os: macos-latest
-                    #   profile: release
-                    #   target: desktop
-                    #   tag: release-client
-                    #   features: desktop,client
+                    - os: windows-latest
+                      profile: release-lto
+                      target: desktop
+                      tag: hyperchad-client
+                      features: desktop,client,moosicbox-app-native
+                      config: tauri.hyperchad.conf.json
 
                     - os: macos-latest
                       profile: release-lto
                       target: desktop
-                      tag: client
-                      features: desktop,client
+                      tag: hyperchad
+                      features: desktop,bundled,moosicbox-app-native
+                      config: tauri.hyperchad.conf.json
 
-                    # - os: macos-latest
-                    #   profile: release-lto-no-panic
-                    #   target: desktop
-                    #   tag: release-lto-no-panic-client
-                    #   features: desktop,client
-
-                    # - os: ubuntu-latest
-                    #   profile: debug
-                    #   target: android
-                    #   tag: debug
-                    #   # tag: debug-client
-                    #   features: android,client
+                    - os: macos-latest
+                      profile: release-lto
+                      target: desktop
+                      tag: hyperchad-client
+                      features: desktop,client,moosicbox-app-native
+                      config: tauri.hyperchad.conf.json
 
                     - os: ubuntu-latest
                       profile: release
                       target: android
-                      tag: client
-                      features: android,client
-
-                    # - os: ubuntu-latest
-                    #   profile: debug
-                    #   target: android
-                    #   bundled: true
-                    #   features: android,bundled
-
-                    - os: ubuntu-latest
-                      profile: release
-                      target: android
-                      bundled: true
-                      features: android,bundled
-
-                    # - os: ubuntu-latest
-                    #   profile: debug
-                    #   target: desktop
-                    #   tag: hyperchad-debug
-                    #   bundled: true
-                    #   features: desktop,bundled,moosicbox-app-native
-                    #   config: tauri.hyperchad.conf.json
-
-                    # - os: ubuntu-latest
-                    #   profile: release
-                    #   target: desktop
-                    #   tag: hyperchad-release
-                    #   bundled: true
-                    #   features: desktop,bundled,moosicbox-app-native
-                    #   config: tauri.hyperchad.conf.json
-
-                    - os: ubuntu-latest
-                      profile: release-lto
-                      target: desktop
                       tag: hyperchad
-                      bundled: true
-                      features: desktop,bundled,moosicbox-app-native
+                      features: android,bundled,moosicbox-app-native
                       config: tauri.hyperchad.conf.json
-
-                    # - os: ubuntu-latest
-                    #   profile: release-lto-no-panic
-                    #   target: desktop
-                    #   tag: hyperchad-release-lto-no-panic
-                    #   bundled: true
-                    #   features: desktop,bundled,moosicbox-app-native
-                    #   config: tauri.hyperchad.conf.json
-
-                    # - os: windows-latest
-                    #   profile: debug
-                    #   target: desktop
-                    #   tag: hyperchad-debug
-                    #   bundled: true
-                    #   features: desktop,bundled,moosicbox-app-native
-                    #   config: tauri.hyperchad.conf.json
-
-                    # - os: windows-latest
-                    #   profile: release
-                    #   target: desktop
-                    #   tag: hyperchad-release
-                    #   bundled: true
-                    #   features: desktop,bundled,moosicbox-app-native
-                    #   config: tauri.hyperchad.conf.json
-
-                    - os: windows-latest
-                      profile: release-lto
-                      target: desktop
-                      tag: hyperchad
-                      bundled: true
-                      features: desktop,bundled,moosicbox-app-native
-                      config: tauri.hyperchad.conf.json
-
-                    # - os: windows-latest
-                    #   profile: release-lto-no-panic
-                    #   target: desktop
-                    #   tag: hyperchad-release-lto-no-panic
-                    #   bundled: true
-                    #   features: desktop,bundled,moosicbox-app-native
-                    #   config: tauri.hyperchad.conf.json
-
-                    # - os: macos-latest
-                    #   profile: debug
-                    #   target: desktop
-                    #   tag: hyperchad-debug
-                    #   bundled: true
-                    #   features: desktop,bundled,moosicbox-app-native
-                    #   config: tauri.hyperchad.conf.json
-
-                    # - os: macos-latest
-                    #   profile: release
-                    #   target: desktop
-                    #   tag: hyperchad-release
-                    #   bundled: true
-                    #   features: desktop,bundled,moosicbox-app-native
-                    #   config: tauri.hyperchad.conf.json
-
-                    - os: macos-latest
-                      profile: release-lto
-                      target: desktop
-                      tag: hyperchad
-                      bundled: true
-                      features: desktop,bundled,moosicbox-app-native
-                      config: tauri.hyperchad.conf.json
-
-                    # - os: macos-latest
-                    #   profile: release-lto-no-panic
-                    #   target: desktop
-                    #   tag: hyperchad-release-lto-no-panic
-                    #   bundled: true
-                    #   features: desktop,bundled,moosicbox-app-native
-                    #   config: tauri.hyperchad.conf.json
-
-                    # - os: ubuntu-latest
-                    #   profile: debug
-                    #   target: desktop
-                    #   tag: hyperchad-debug-client
-                    #   features: desktop,client,moosicbox-app-native
-                    #   config: tauri.hyperchad.conf.json
-
-                    # - os: ubuntu-latest
-                    #   profile: release
-                    #   target: desktop
-                    #   tag: hyperchad-release-client
-                    #   features: desktop,client,moosicbox-app-native
-                    #   config: tauri.hyperchad.conf.json
-
-                    - os: ubuntu-latest
-                      profile: release-lto
-                      target: desktop
-                      tag: hyperchad-client
-                      features: desktop,client,moosicbox-app-native
-                      config: tauri.hyperchad.conf.json
-
-                    # - os: ubuntu-latest
-                    #   profile: release-lto-no-panic
-                    #   target: desktop
-                    #   tag: hyperchad-release-lto-no-panic-client
-                    #   features: desktop,client,moosicbox-app-native
-                    #   config: tauri.hyperchad.conf.json
-
-                    # - os: windows-latest
-                    #   profile: debug
-                    #   target: desktop
-                    #   tag: hyperchad-debug-client
-                    #   features: desktop,client,moosicbox-app-native
-                    #   config: tauri.hyperchad.conf.json
-
-                    # - os: windows-latest
-                    #   profile: release
-                    #   target: desktop
-                    #   tag: hyperchad-release-client
-                    #   features: desktop,client,moosicbox-app-native
-                    #   config: tauri.hyperchad.conf.json
-
-                    - os: windows-latest
-                      profile: release-lto
-                      target: desktop
-                      tag: hyperchad-client
-                      features: desktop,client,moosicbox-app-native
-                      config: tauri.hyperchad.conf.json
-
-                    # - os: windows-latest
-                    #   profile: release-lto-no-panic
-                    #   target: desktop
-                    #   tag: hyperchad-release-lto-no-panic-client
-                    #   features: desktop,client,moosicbox-app-native
-                    #   config: tauri.hyperchad.conf.json
-
-                    # - os: macos-latest
-                    #   profile: debug
-                    #   target: desktop
-                    #   tag: hyperchad-debug-client
-                    #   features: desktop,client,moosicbox-app-native
-                    #   config: tauri.hyperchad.conf.json
-
-                    # - os: macos-latest
-                    #   profile: release
-                    #   target: desktop
-                    #   tag: hyperchad-release-client
-                    #   features: desktop,client,moosicbox-app-native
-                    #   config: tauri.hyperchad.conf.json
-
-                    - os: macos-latest
-                      profile: release-lto
-                      target: desktop
-                      tag: hyperchad-client
-                      features: desktop,client,moosicbox-app-native
-                      config: tauri.hyperchad.conf.json
-
-                    # - os: macos-latest
-                    #   profile: release-lto-no-panic
-                    #   target: desktop
-                    #   tag: hyperchad-release-lto-no-panic-client
-                    #   features: desktop,client,moosicbox-app-native
-                    #   config: tauri.hyperchad.conf.json
-
-                    # - os: ubuntu-latest
-                    #   profile: debug
-                    #   target: android
-                    #   tag: hyperchad-debug
-                    #   features: android,client,moosicbox-app-native
-                    #   config: tauri.hyperchad.conf.json
 
                     - os: ubuntu-latest
                       profile: release
                       target: android
                       tag: hyperchad-client
                       features: android,client,moosicbox-app-native
-                      config: tauri.hyperchad.conf.json
-
-                    # - os: ubuntu-latest
-                    #   profile: debug
-                    #   target: android
-                    #   tag: hyperchad
-                    #   bundled: true
-                    #   features: android,bundled,moosicbox-app-native
-                    #   config: tauri.hyperchad.conf.json
-
-                    - os: ubuntu-latest
-                      profile: release
-                      target: android
-                      tag: hyperchad
-                      bundled: true
-                      features: android,bundled,moosicbox-app-native
                       config: tauri.hyperchad.conf.json
 
         steps:
@@ -518,12 +187,6 @@ jobs:
                   distribution: "adopt"
                   java-version: "17"
 
-            - name: Copy Files
-              working-directory: MoosicBox/packages/app/tauri
-              shell: bash
-              run: |
-                  ./copy-files.sh
-
             - uses: pnpm/action-setup@v3
               if: ${{ matrix.release.runner != 'self-hosted' }}
               name: Install pnpm
@@ -535,10 +198,6 @@ jobs:
               shell: bash
               run: |
                   echo "STORE_PATH=$(pnpm store path --silent)" >> $GITHUB_ENV
-
-            - name: Generate config
-              working-directory: MoosicBox/packages/app/tauri
-              run: cargo run --package moosicbox_app_create_config -- -o src/config.ts ${{ matrix.release.bundled && ' --bundled' || '' }}
 
             - name: pnpm install
               working-directory: MoosicBox/packages/app/tauri
@@ -700,16 +359,16 @@ jobs:
                       compression_level: 9
                       tar: false
                 asset:
-                    - name: MoosicBox_x64_macos
+                    - name: MoosicBox_x64_macos_hyperchad
                       extension: app
                       decompress: true
-                      decompress_file: MoosicBox_x64_macos_app.zip
+                      decompress_file: MoosicBox_x64_macos_hyperchad_app.zip
                       decompress_algorithm: zip
-                    # - name: MoosicBox_x64_macos_debug
-                    #   extension: app
-                    #   decompress: true
-                    #   decompress_file: MoosicBox_x64_macos_debug_app.zip
-                    #   decompress_algorithm: zip
+                    - name: MoosicBox_x64_macos_hyperchad-client
+                      extension: app
+                      decompress: true
+                      decompress_file: MoosicBox_x64_macos_hyperchad-client_app.zip
+                      decompress_algorithm: zip
 
         steps:
             - name: Set asset names
