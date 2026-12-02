@@ -1,31 +1,38 @@
 //! Standalone terminal ownership and cancellation-safe runtime orchestration.
 
 use std::{
-    io::{self, BufWriter, Write},
+    io,
     sync::{Arc, Mutex},
     time::Instant,
 };
 
+#[cfg(any(test, not(all(target_os = "linux", feature = "images"))))]
+use crate::presentation::BmuxPresenter;
+#[cfg(any(test, not(all(target_os = "linux", feature = "images"))))]
+use bmux_tui::terminal::Terminal;
 use bmux_tui::{
     event::Event,
-    terminal::Terminal,
     terminal_io::{TerminalGuard, terminal_size},
 };
 use bmux_tui_runtime::{ManagedTerminalInput, Runtime, RuntimeError};
 use hyperchad_renderer::RenderRunner;
 
 use crate::{
-    presentation::BmuxPresenter,
     program::{BmuxProgram, Message},
     renderer::{Error, Shared},
 };
 
+#[cfg(any(test, not(all(target_os = "linux", feature = "images"))))]
+use std::io::{BufWriter, Write};
+
 // Buffer protocol fragments, not whole frames. Unlike BufWriter's default Drop,
 // never retry a failed frame after protocol cleanup or terminal restoration.
+#[cfg(any(test, not(all(target_os = "linux", feature = "images"))))]
 struct FrameWriter<W: Write> {
     inner: Option<BufWriter<W>>,
 }
 
+#[cfg(any(test, not(all(target_os = "linux", feature = "images"))))]
 impl<W: Write> FrameWriter<W> {
     fn new(writer: W) -> Self {
         Self {
@@ -39,6 +46,7 @@ impl<W: Write> FrameWriter<W> {
     }
 }
 
+#[cfg(any(test, not(all(target_os = "linux", feature = "images"))))]
 impl<W: Write> Write for FrameWriter<W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let result = self
@@ -61,6 +69,7 @@ impl<W: Write> Write for FrameWriter<W> {
     }
 }
 
+#[cfg(any(test, not(all(target_os = "linux", feature = "images"))))]
 impl<W: Write> Drop for FrameWriter<W> {
     fn drop(&mut self) {
         if let Some(buffer) = self.inner.take() {
@@ -143,6 +152,130 @@ fn input_admission_spans(
     ))
 }
 
+/// Retrieve unchanged opaque input for one explicit raw terminal connection.
+#[cfg(all(target_os = "linux", feature = "image-kitty"))]
+pub fn take_unmatched_terminal_input(connection: u64) -> Option<Vec<u8>> {
+    unmatched_registry()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&connection)?
+        .take()
+}
+/// Enumerate raw connections with retained opaque input handles.
+#[cfg(all(target_os = "linux", feature = "image-kitty"))]
+#[must_use]
+pub fn unmatched_terminal_connections() -> Vec<u64> {
+    unmatched_registry()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .keys()
+        .copied()
+        .collect()
+}
+/// Release a retained connection queue after the host has drained or explicitly discarded it.
+#[cfg(all(target_os = "linux", feature = "image-kitty"))]
+pub fn release_unmatched_terminal_input(connection: u64) {
+    unmatched_registry()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&connection);
+}
+#[cfg(all(target_os = "linux", feature = "image-kitty"))]
+fn unmatched_registry()
+-> &'static Mutex<std::collections::BTreeMap<u64, bmux_tui_runtime::input::OpaqueInputQueue>> {
+    static QUEUES: std::sync::OnceLock<
+        Mutex<std::collections::BTreeMap<u64, bmux_tui_runtime::input::OpaqueInputQueue>>,
+    > = std::sync::OnceLock::new();
+    QUEUES.get_or_init(Mutex::default)
+}
+#[cfg(all(test, target_os = "linux", feature = "image-kitty"))]
+fn unmatched_terminal_input() -> io::Result<bmux_tui_runtime::input::OpaqueInputQueue> {
+    let (_, queue) = register_unmatched_terminal_input()?;
+    Ok(queue)
+}
+#[cfg(all(target_os = "linux", feature = "image-kitty"))]
+fn register_unmatched_terminal_input()
+-> io::Result<(u64, bmux_tui_runtime::input::OpaqueInputQueue)> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let mut queues = unmatched_registry()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if queues.len() >= 16 {
+        return Err(io::Error::other(
+            "unmatched terminal connection budget exhausted; drain/release retained queues",
+        ));
+    }
+    let connection = NEXT
+        .try_update(
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+            |id| id.checked_add(1),
+        )
+        .map_err(|_| io::Error::other("terminal connection identity exhausted"))?;
+    let queue = bmux_tui_runtime::input::OpaqueInputQueue::default();
+    queues.insert(connection, queue.clone());
+    drop(queues);
+    Ok((connection, queue))
+}
+
+#[cfg(all(target_os = "linux", feature = "image-kitty"))]
+struct OpaqueConnectionLease(u64);
+#[cfg(all(target_os = "linux", feature = "image-kitty"))]
+impl Drop for OpaqueConnectionLease {
+    fn drop(&mut self) {
+        let mut queues = unmatched_registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if queues
+            .get(&self.0)
+            .is_some_and(bmux_tui_runtime::input::OpaqueInputQueue::is_empty)
+        {
+            queues.remove(&self.0);
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "image-kitty"))]
+async fn forward_raw_input(
+    mut reader: bmux_tui_runtime::input::ManagedRawInput,
+    replies: bmux_tui_runtime::input::OpaqueInputQueue,
+    handle: bmux_tui_runtime::RuntimeHandle<Message>,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) {
+    use bmux_tui::terminal_io::input::RawInputPacket;
+    loop {
+        let packet = tokio::select! { biased; _ = stop.changed() => break, packet = reader.recv() => packet };
+        let result = match packet {
+            Some(Ok(RawInputPacket::Opaque(bytes))) => {
+                if let Err(error) = replies.push(bytes) {
+                    let _ = handle.send(Message::InputFailed(error.to_string())).await;
+                    break;
+                }
+                // Wake the runtime without reinterpreting or duplicating input bytes.
+                handle.request_redraw();
+                Ok(())
+            }
+            // Repeats are delivered as key events; releases carry no TUI action.
+            Some(Ok(packet)) => match packet.into_event() {
+                Some(event) if is_quit_event(&event) => {
+                    handle.send(Message::Quit).await.map_err(|_| ())
+                }
+                Some(event) => handle.send_terminal(event).await.map_err(|_| ()),
+                None => Ok(()),
+            },
+            Some(Err(error)) => {
+                let _ = handle.send(Message::InputFailed(error.to_string())).await;
+                break;
+            }
+            None => break,
+        };
+        if result.is_err() {
+            break;
+        }
+    }
+    reader.shutdown().await;
+}
+
 async fn forward_terminal_input(
     shared: Arc<Shared>,
     handle: bmux_tui_runtime::RuntimeHandle<Message>,
@@ -214,22 +347,83 @@ async fn forward_terminal_input(
     reader.shutdown().await;
 }
 
+#[cfg(all(target_os = "linux", feature = "images"))]
+#[derive(Default)]
+struct RestorationWriter {
+    bytes: Vec<u8>,
+}
+#[cfg(all(target_os = "linux", feature = "images"))]
+impl std::io::Write for RestorationWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "single terminal lifecycle scope keeps guard, owned writer and joined ingress cleanup ordered across all outcomes"
+)]
 async fn run_terminal(
     shared: Arc<Shared>,
     receiver: flume::Receiver<Message>,
 ) -> Result<(), Error> {
+    #[cfg(all(target_os = "linux", feature = "images"))]
+    let output = bmux_tui::terminal::LinuxTerminalOutput::open()?;
+    // Verify stdout output ownership before entering raw/alternate-screen mode.
     // Guard remains in this stack through every success, failure and unwinding path.
+    #[cfg(all(target_os = "linux", feature = "images"))]
+    let mut guard = TerminalGuard::enter(RestorationWriter::default())?;
+    #[cfg(not(all(target_os = "linux", feature = "images")))]
     let guard = TerminalGuard::enter(io::stdout())?;
     let size = terminal_size()?;
     let mut program = BmuxProgram::from_shared(Arc::clone(&shared));
     program.resize(size);
-    let (writer, timing) = crate::presentation::TimedWriter::new(io::stdout());
-    let terminal = Terminal::new(
-        FrameWriter::new(writer),
+    #[cfg(all(target_os = "linux", feature = "images"))]
+    let mut presenter = crate::presentation::AsyncBmuxPresenter::new(
+        output,
         bmux_tui::geometry::Rect::new(0, 0, size.width, size.height),
+        &shared.config,
     );
-    let mut presenter = BmuxPresenter::new(terminal, &shared.config);
-    presenter.set_writer_timing(timing);
+    #[cfg(not(all(target_os = "linux", feature = "images")))]
+    let presenter = {
+        let (writer, timing) = crate::presentation::TimedWriter::new(io::stdout());
+        let terminal = Terminal::new(
+            FrameWriter::new(writer),
+            bmux_tui::geometry::Rect::new(0, 0, size.width, size.height),
+        );
+        let mut presenter = BmuxPresenter::new(terminal, &shared.config);
+        presenter.set_writer_timing(timing);
+        presenter
+    };
+    #[cfg(all(target_os = "linux", feature = "images"))]
+    presenter
+        .deliver_control(std::mem::take(
+            &mut guard
+                .writer_mut()
+                .ok_or_else(|| io::Error::other("terminal guard writer unavailable"))?
+                .bytes,
+        ))
+        .await?;
+    #[cfg(all(target_os = "linux", feature = "image-kitty"))]
+    let opaque_lease;
+    #[cfg(all(target_os = "linux", feature = "image-kitty"))]
+    let raw = if std::env::var("HYPERCHAD_BMUX_LOCAL_SHM").as_deref() == Ok("1") {
+        let reader = ManagedTerminalInput::start_raw_packets(64)?;
+        let replies = bmux_tui_runtime::input::OpaqueInputQueue::default();
+        let (connection, unmatched) = register_unmatched_terminal_input()?;
+        opaque_lease = Some(OpaqueConnectionLease(connection));
+        presenter
+            .enable_local_probe(replies.clone(), unmatched.clone())
+            .await?;
+        Some((reader, replies, unmatched))
+    } else {
+        opaque_lease = None;
+        None
+    };
     let (runtime, handle) = Runtime::new(program, presenter, shared.config.runtime);
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let mut ingress_stop = stop_rx.clone();
@@ -250,6 +444,14 @@ async fn run_terminal(
             }
         }
     });
+    #[cfg(all(target_os = "linux", feature = "image-kitty"))]
+    let input = match raw {
+        Some((reader, replies, _unmatched)) => {
+            tokio::spawn(forward_raw_input(reader, replies, handle, stop_rx))
+        }
+        None => tokio::spawn(forward_terminal_input(shared, handle, stop_rx)),
+    };
+    #[cfg(not(all(target_os = "linux", feature = "image-kitty")))]
     let input = tokio::spawn(forward_terminal_input(shared, handle, stop_rx));
     let result = Box::pin(runtime.run()).await;
     let _ = stop_tx.send(true);
@@ -276,8 +478,22 @@ async fn run_terminal(
             (*output, Some(error))
         }
     };
+    #[cfg(all(target_os = "linux", feature = "images"))]
+    let cleanup = output.presenter.cleanup().await;
+    #[cfg(not(all(target_os = "linux", feature = "images")))]
     let cleanup = output.presenter.cleanup();
+    #[cfg(all(target_os = "linux", feature = "images"))]
+    let leave = match guard.leave() {
+        Ok(writer) if cleanup.is_ok() => output.presenter.deliver_control(writer.bytes).await,
+        Ok(_) => Err(Box::new(io::Error::other(
+            "parser repair failed; terminal restoration unverified",
+        )) as Error),
+        Err(error) => Err(Box::new(error) as Error),
+    };
+    #[cfg(not(all(target_os = "linux", feature = "images")))]
     let leave = guard.leave();
+    #[cfg(all(target_os = "linux", feature = "image-kitty"))]
+    drop(opaque_lease);
     if let Some(error) = primary {
         if let Err(cleanup_error) = cleanup {
             log::error!("bmux image cleanup after {error}: {cleanup_error}");
@@ -296,6 +512,112 @@ async fn run_terminal(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(all(target_os = "linux", feature = "image-kitty"))]
+    #[test]
+    fn opaque_connection_retrieval_is_exact_and_isolated() {
+        let before = unmatched_terminal_connections();
+        let first = unmatched_terminal_input().unwrap();
+        let first_id = unmatched_terminal_connections()
+            .into_iter()
+            .find(|id| !before.contains(id))
+            .unwrap();
+        let second = unmatched_terminal_input().unwrap();
+        let second_id = unmatched_terminal_connections()
+            .into_iter()
+            .find(|id| !before.contains(id) && *id != first_id)
+            .unwrap();
+        let bytes = b"\x1b_Gi=unmatched;NO\x1b\\".to_vec();
+        first.push(bytes.clone()).unwrap();
+        second.push(b"\xff\x00".to_vec()).unwrap();
+        assert_eq!(take_unmatched_terminal_input(first_id), Some(bytes));
+        assert_eq!(
+            take_unmatched_terminal_input(second_id),
+            Some(b"\xff\x00".to_vec())
+        );
+        assert!(take_unmatched_terminal_input(first_id).is_none());
+        release_unmatched_terminal_input(first_id);
+        release_unmatched_terminal_input(second_id);
+        assert!(!unmatched_terminal_connections().contains(&first_id));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "images"))]
+    #[tokio::test]
+    async fn actual_bmux_runtime_quits_before_delayed_flush_without_publishing_frame() {
+        use bmux_tui::geometry::Rect;
+        use bmux_tui_runtime::RuntimeConfig;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::time::Duration;
+        struct DelayedOutput {
+            entered: Arc<AtomicBool>,
+            active: Arc<AtomicUsize>,
+        }
+        impl bmux_tui_runtime::CancellableOutput for DelayedOutput {
+            fn deliver(&mut self, _: &[u8], cancelled: &AtomicBool) -> io::Result<()> {
+                self.active.fetch_add(1, Ordering::SeqCst);
+                self.entered.store(true, Ordering::Release);
+                while !cancelled.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                self.active.fetch_sub(1, Ordering::SeqCst);
+                Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "cancelled gated flush",
+                ))
+            }
+        }
+        let config = crate::renderer::BmuxConfig::default();
+        let (action_tx, _action_rx) = flume::unbounded();
+        let (resize_tx, _resize_rx) = flume::unbounded();
+        let mut program = BmuxProgram::new(config.clone(), action_tx, resize_tx);
+        program.resize(bmux_tui::geometry::Size::new(20, 4));
+        let entered = Arc::new(AtomicBool::new(false));
+        let active = Arc::new(AtomicUsize::new(0));
+        let presenter = crate::presentation::AsyncBmuxPresenter::new(
+            DelayedOutput {
+                entered: Arc::clone(&entered),
+                active: Arc::clone(&active),
+            },
+            Rect::new(0, 0, 20, 4),
+            &config,
+        );
+        let (runtime, handle) = Runtime::new(
+            program,
+            presenter,
+            RuntimeConfig {
+                frame_interval: None,
+                ..RuntimeConfig::default()
+            },
+        );
+        let drive = async {
+            while !entered.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+            // These reliable updates must be serviced without releasing flush.
+            handle.send(Message::Background(None)).await.unwrap();
+            handle.send(Message::Background(None)).await.unwrap();
+            handle.send(Message::Quit).await.unwrap();
+        };
+        let (result, ()) = Box::pin(tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(Box::pin(runtime.run()), drive)
+        }))
+        .await
+        .expect("quit services application messages before flush release");
+        let output =
+            result.unwrap_or_else(|_| panic!("runtime must exit without presentation error"));
+        assert_eq!(output.stats.frames_presented, 0);
+        assert!(output.stats.updates_completed >= 3);
+        assert_eq!(active.load(Ordering::SeqCst), 0, "no worker survives exit");
+    }
+
+    #[cfg(all(target_os = "linux", feature = "images"))]
+    #[test]
+    fn restoration_writer_captures_bytes_without_resolving_stdout() {
+        use std::io::Write;
+        let mut writer = super::RestorationWriter::default();
+        writer.write_all(b"\x1b[?1049l").unwrap();
+        writer.flush().unwrap();
+        assert_eq!(writer.bytes, b"\x1b[?1049l");
+    }
     use super::*;
     use bmux_keyboard::{KeyCode, KeyStroke, Modifiers};
 

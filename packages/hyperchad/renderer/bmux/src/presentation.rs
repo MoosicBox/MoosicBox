@@ -32,10 +32,12 @@ pub(crate) struct WriterTiming {
 }
 
 /// Transparent writer instrumentation, active only during a debug presentation.
+#[cfg(any(test, not(all(target_os = "linux", feature = "images"))))]
 pub(crate) struct TimedWriter<W> {
     inner: W,
     timing: TimingHandle,
 }
+#[cfg(any(test, not(all(target_os = "linux", feature = "images"))))]
 impl<W> TimedWriter<W> {
     pub(crate) fn new(inner: W) -> (Self, TimingHandle) {
         let timing = Arc::new(Mutex::new(None));
@@ -48,6 +50,7 @@ impl<W> TimedWriter<W> {
         )
     }
 }
+#[cfg(any(test, not(all(target_os = "linux", feature = "images"))))]
 impl<W: Write> Write for TimedWriter<W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if !log::log_enabled!(log::Level::Debug) {
@@ -146,6 +149,7 @@ impl<W: Write> BmuxPresenter<W> {
         }
     }
 
+    #[cfg(not(all(target_os = "linux", feature = "images")))]
     pub(crate) fn set_writer_timing(&mut self, timing: TimingHandle) {
         self.timing = Some(timing);
     }
@@ -234,6 +238,158 @@ impl<W: Write> Presenter<BmuxProgram> for BmuxPresenter<W> {
                 Err(Box::new(error))
             }
         }
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "images"))]
+type AsyncInner<O> = bmux_tui_runtime::AsyncImageTerminalPresenter<
+    fn(&mut BmuxProgram, &mut PaintCx<'_, '_>),
+    bmux_tui_runtime::image_terminal_presenter::NoopPreparedConfiguration,
+    O,
+    Option<crate::program::PreparedCandidate>,
+    fn(&mut BmuxProgram) -> Option<crate::program::PreparedCandidate>,
+    fn(
+        &mut BmuxProgram,
+        Option<crate::program::PreparedCandidate>,
+        &bmux_tui::hit::HitMap,
+        &bmux_tui::focus::FocusTrap,
+    ),
+>;
+
+/// Standalone Linux presenter: staging stays on the update loop; owned tty output
+/// runs independently. Application authority advances only with the exact token.
+#[cfg(all(target_os = "linux", feature = "images"))]
+pub(crate) struct AsyncBmuxPresenter<O: bmux_tui_runtime::CancellableOutput> {
+    graphics_available: bool,
+    inner: AsyncInner<O>,
+    replies: Option<bmux_tui_runtime::input::OpaqueInputQueue>,
+    unmatched: bmux_tui_runtime::input::OpaqueInputQueue,
+}
+
+#[cfg(all(target_os = "linux", feature = "images"))]
+impl<O: bmux_tui_runtime::CancellableOutput> AsyncBmuxPresenter<O> {
+    pub(crate) fn new(
+        output: O,
+        area: bmux_tui::geometry::Rect,
+        policy: &crate::renderer::BmuxConfig,
+    ) -> Self {
+        let sync = BmuxPresenter::new(Terminal::new(Vec::new(), area), policy);
+        Self {
+            replies: None,
+            unmatched: bmux_tui_runtime::input::OpaqueInputQueue::default(),
+            graphics_available: sync.graphics_available,
+            inner: bmux_tui_runtime::AsyncImageTerminalPresenter::new(
+                sync.inner,
+                output,
+                BmuxProgram::take_prepared_candidate
+                    as fn(&mut BmuxProgram) -> Option<crate::program::PreparedCandidate>,
+                acknowledge_candidate
+                    as fn(
+                        &mut BmuxProgram,
+                        Option<crate::program::PreparedCandidate>,
+                        &bmux_tui::hit::HitMap,
+                        &bmux_tui::focus::FocusTrap,
+                    ),
+            ),
+        }
+    }
+
+    #[cfg(feature = "image-kitty")]
+    pub(crate) async fn enable_local_probe(
+        &mut self,
+        replies: bmux_tui_runtime::input::OpaqueInputQueue,
+        unmatched: bmux_tui_runtime::input::OpaqueInputQueue,
+    ) -> Result<(), Error> {
+        self.replies = Some(replies);
+        self.unmatched = unmatched;
+        self.inner.begin_shared_memory_probe(Instant::now()).await?;
+        Ok(())
+    }
+    fn process_replies(&mut self) -> Result<(), Error> {
+        if let Some(replies) = &self.replies {
+            while let Some(frame) = replies.take() {
+                #[cfg(feature = "image-kitty")]
+                if self
+                    .inner
+                    .handle_shared_memory_reply(&frame, Instant::now())
+                {
+                    continue;
+                }
+                self.unmatched.push(frame)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn deliver_control(&mut self, bytes: Vec<u8>) -> Result<(), Error> {
+        self.inner
+            .deliver_control(bytes, std::time::Duration::from_millis(250))
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn cleanup(&mut self) -> Result<(), Error> {
+        self.inner
+            .cleanup_images(std::time::Duration::from_millis(250))
+            .await?;
+        Ok(())
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "images"))]
+fn acknowledge_candidate(
+    program: &mut BmuxProgram,
+    token: Option<crate::program::PreparedCandidate>,
+    _: &bmux_tui::hit::HitMap,
+    _: &bmux_tui::focus::FocusTrap,
+) {
+    if let Some(token) = token {
+        program.commit_candidate(token);
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "images"))]
+impl<O: bmux_tui_runtime::CancellableOutput> Presenter<BmuxProgram> for AsyncBmuxPresenter<O> {
+    type Error = Error;
+    fn resize(&mut self, size: Size) {
+        self.inner.resize(size);
+    }
+    fn reset(&mut self, reason: ResetReason) {
+        self.inner.reset(reason);
+    }
+    fn present(&mut self, _: &mut BmuxProgram) -> Result<PresentReport, Error> {
+        Err(Box::new(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "asynchronous presenter requires Runtime",
+        )))
+    }
+    fn start_present(&mut self, program: &mut BmuxProgram) -> Result<Option<PresentReport>, Error> {
+        self.process_replies()?;
+        program.set_graphics_available(self.graphics_available);
+        program.prepare()?;
+        match self.inner.start_present(program) {
+            Ok(report) => Ok(report),
+            Err(error) => {
+                program.discard_prepared();
+                Err(Box::new(error))
+            }
+        }
+    }
+    fn poll_present(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        program: &mut BmuxProgram,
+    ) -> std::task::Poll<Result<PresentReport, Error>> {
+        let result = self.inner.poll_present(cx, program);
+        if result.is_ready()
+            && let Err(error) = self.process_replies()
+        {
+            return std::task::Poll::Ready(Err(error));
+        }
+        result.map(|result| result.map_err(|error| Box::new(error) as Error))
+    }
+    fn cancel_present(&mut self) {
+        self.inner.cancel_present();
     }
 }
 
@@ -461,6 +617,85 @@ mod writer_tests {
             log::set_max_level(log::LevelFilter::Debug);
         });
         assert!(log::log_enabled!(log::Level::Debug));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "images"))]
+    #[tokio::test]
+    async fn async_bmux_actual_path_defers_authority_and_keeps_exact_frame_under_slow_flush() {
+        use bmux_tui::geometry::Rect;
+        use hyperchad_renderer::View;
+        use hyperchad_transformer::{Container, Number};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct SlowOutput {
+            started: Arc<AtomicBool>,
+            released: Arc<AtomicBool>,
+        }
+        impl bmux_tui_runtime::CancellableOutput for SlowOutput {
+            fn deliver(&mut self, _: &[u8], cancelled: &AtomicBool) -> io::Result<()> {
+                self.started.store(true, Ordering::Release);
+                while !self.released.load(Ordering::Acquire) && !cancelled.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                if cancelled.load(Ordering::Acquire) {
+                    Err(io::Error::other("cancelled"))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        let config = crate::renderer::BmuxConfig::default();
+        let (action_tx, _action_rx) = flume::unbounded();
+        let (resize_tx, _resize_rx) = flume::unbounded();
+        let mut program = BmuxProgram::new(config.clone(), action_tx, resize_tx);
+        program.resize(Size::new(20, 4));
+        let view = |label: &str| {
+            View::from(Container {
+                str_id: Some(label.into()),
+                width: Some(Number::Integer(160)),
+                height: Some(Number::Integer(32)),
+                ..Container::default()
+            })
+        };
+        program.apply_view(view("submitted"), None).unwrap();
+        let started = Arc::new(AtomicBool::new(false));
+        let released = Arc::new(AtomicBool::new(false));
+        let mut presenter = AsyncBmuxPresenter::new(
+            SlowOutput {
+                started: Arc::clone(&started),
+                released: Arc::clone(&released),
+            },
+            Rect::new(0, 0, 20, 4),
+            &config,
+        );
+        assert!(presenter.start_present(&mut program).unwrap().is_none());
+        while !started.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+        assert!(presenter.inner.terminal().retained_buffer().is_none());
+        let prepared_sequence = program.performance_snapshot().sequence;
+        // Updates and even newer candidate preparation happen before flush release.
+        program.apply_view(view("newer"), None).unwrap();
+        program.prepare().unwrap();
+        assert!(program.performance_snapshot().sequence > prepared_sequence);
+        assert!(presenter.inner.terminal().retained_buffer().is_none());
+        released.store(true, Ordering::Release);
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            std::future::poll_fn(|cx| presenter.poll_present(cx, &mut program)),
+        )
+        .await
+        .expect("bounded flush")
+        .unwrap();
+        assert!(presenter.inner.terminal().retained_buffer().is_some());
+        // A second submission must perform exactly one fresh prepare, not replay queued frames.
+        let before = program.performance_snapshot().sequence;
+        assert!(presenter.start_present(&mut program).unwrap().is_none());
+        assert_eq!(program.performance_snapshot().sequence, before + 1);
+        std::future::poll_fn(|cx| presenter.poll_present(cx, &mut program))
+            .await
+            .unwrap();
+        presenter.cleanup().await.unwrap();
     }
 
     #[derive(Default)]

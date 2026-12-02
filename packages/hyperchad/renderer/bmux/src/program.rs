@@ -53,8 +53,15 @@ mod revealed;
 
 #[cfg(test)]
 thread_local! {
+    static ACTION_GEOMETRY_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CONTROL_GEOMETRY_WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     // (image-index node visits, lifecycle set checks), local to each test.
     static LIFECYCLE_WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+#[cfg(test)]
+pub(crate) fn count_action_geometry() {
+    ACTION_GEOMETRY_WORK.with(|work| work.set(work.get() + 1));
 }
 
 // Debug-only phase stopwatch: no clock reads when diagnostics are disabled.
@@ -209,6 +216,8 @@ pub struct PerformanceSnapshot {
     /// reveal and resource scheduling; excludes paint, output and commit. Not CPU
     /// time or frame authority. Zero on failure (or sub-microsecond success).
     pub prepare_us: u64,
+    /// Input-authority snapshot wall time, outside legacy `prepare_us`.
+    pub authority_us: u64,
     /// Wall time inside `commit_prepared`, normally called only after successful
     /// output flush. Excludes prepare, paint and output; not CPU time. Zero until
     /// called for this attempt; a duration alone does not prove frame authority.
@@ -241,6 +250,7 @@ pub struct PerformanceSnapshot {
 // A shared ancestor is recorded once even when many visible hits bubble to it.
 #[derive(Default)]
 struct CommittedInputs {
+    select_revisions: BTreeMap<String, u64>,
     context: Option<u64>,
     nodes: BTreeMap<String, (Option<u64>, Option<String>)>,
     #[cfg(test)]
@@ -303,6 +313,25 @@ impl CommittedInputs {
     }
 }
 
+/// Owned evidence for one submitted scene. Dropping it publishes no input authority.
+pub struct PreparedCandidate {
+    owner: Arc<()>,
+    serial: u64,
+    tree: Arc<LayoutTree>,
+    projection: Option<layout::ViewportProjection>,
+    retained: Option<layout::RetainedLayout>,
+    authority: PreparedAuthority,
+    graphics_available: bool,
+    presentation_started: Option<Instant>,
+}
+
+struct PreparedAuthority {
+    generation: u64,
+    source: SourceSnapshot,
+    inputs: CommittedInputs,
+    graphics_enabled: bool,
+}
+
 /// Sole owner of mutable renderer state. Presentation candidates are not input authority.
 // Scheduler lane occupancy, lifecycle and terminal capability are independent flags.
 #[allow(clippy::struct_excessive_bools)]
@@ -314,6 +343,14 @@ pub struct BmuxProgram {
     pub graphics: GraphicsStore,
     actions: ActionEngine,
     options: LayoutOptions,
+    candidate_owner: Arc<()>,
+    candidate_serial: u64,
+    committed_serial: u64,
+    committed_graphics_available: bool,
+    committed_graphics_enabled: bool,
+    prepared_authority: Option<PreparedAuthority>,
+    prepared_graphics_available: bool,
+    candidate_controls_dirty: bool,
     candidate: Option<Arc<LayoutTree>>,
     candidate_projection: Option<layout::ViewportProjection>,
     retained_layout: Option<layout::RetainedLayout>,
@@ -324,6 +361,7 @@ pub struct BmuxProgram {
     effective: Option<Container>,
     prepared_source: Option<SourceSnapshot>,
     image_sources_cache: Option<(SourceSnapshot, Arc<ImageSources>)>,
+    artwork_motion: Option<(String, (i8, i8))>,
     scroll_reuse: bool,
     committed: Option<(u64, Arc<LayoutTree>)>,
     committed_inputs: CommittedInputs,
@@ -407,6 +445,14 @@ impl BmuxProgram {
             graphics,
             actions: ActionEngine::new(0, ActionLimits::default()),
             options,
+            candidate_owner: Arc::new(()),
+            candidate_serial: 0,
+            committed_serial: 0,
+            committed_graphics_available: false,
+            committed_graphics_enabled: false,
+            prepared_authority: None,
+            prepared_graphics_available: false,
+            candidate_controls_dirty: false,
             candidate: None,
             candidate_projection: None,
             retained_layout: None,
@@ -417,6 +463,7 @@ impl BmuxProgram {
             effective: None,
             prepared_source: None,
             image_sources_cache: None,
+            artwork_motion: None,
             scroll_reuse: false,
             committed: None,
             committed_inputs: CommittedInputs::default(),
@@ -506,11 +553,71 @@ impl BmuxProgram {
     ///
     /// # Errors
     /// * Returns layout limit, invalid geometry or canvas resource errors.
+    pub fn prepare(&mut self) -> Result<(), Error> {
+        self.candidate_serial = self
+            .candidate_serial
+            .checked_add(1)
+            .ok_or_else(|| std::io::Error::other("presentation serial exhausted"))?;
+        self.candidate_controls_dirty = false;
+        self.prepared_authority = None;
+        self.prepare_inner()?;
+        let authority_started = Instant::now();
+        if let Some(tree) = &self.candidate {
+            let projection = self.candidate_projection.clone().or_else(|| {
+                self.retained_layout
+                    .as_ref()
+                    .and_then(|retained| retained.project(&self.options.scroll_offsets))
+            });
+            let mut inputs = projection.as_ref().map_or_else(
+                || {
+                    CommittedInputs::collect(
+                        tree,
+                        &tree
+                            .nodes
+                            .iter()
+                            .filter(|node| {
+                                node.visible
+                                    && node.bounds.intersection(node.clip).width > 0
+                                    && node.bounds.intersection(node.clip).height > 0
+                            })
+                            .cloned()
+                            .collect::<Vec<_>>(),
+                        &self.node_epochs,
+                        self.resource_context,
+                    )
+                },
+                |projection| {
+                    CommittedInputs::collect(
+                        tree,
+                        projection.visible_nodes(),
+                        &self.node_epochs,
+                        self.resource_context,
+                    )
+                },
+            );
+            inputs.select_revisions = self.controls.select_revisions(inputs.nodes.keys());
+            self.prepared_authority = Some(PreparedAuthority {
+                generation: self.state.generation(),
+                source: self.state.source_snapshot(),
+                inputs,
+                graphics_enabled: self.shared.config.graphics_enabled,
+            });
+            self.prepared_graphics_available = self.graphics_available;
+        }
+        self.performance.authority_us = elapsed_us(authority_started);
+        log::debug!(
+            "bmux authority sequence={} authority_us={}",
+            self.performance.sequence,
+            self.performance.authority_us
+        );
+        Ok(())
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "prepare admission and full baseline publication share transactional state"
     )]
-    pub fn prepare(&mut self) -> Result<(), Error> {
+    fn prepare_inner(&mut self) -> Result<(), Error> {
         self.performance = PerformanceSnapshot {
             sequence: self.performance.sequence.wrapping_add(1),
             ..PerformanceSnapshot::default()
@@ -545,6 +652,11 @@ impl BmuxProgram {
                 + projection_work.geometry_nodes;
             self.performance.retained_nodes = projection.visible_nodes().len();
             let controls_started = Instant::now();
+            #[cfg(test)]
+            CONTROL_GEOMETRY_WORK.with(|work| {
+                let (calls, visited) = work.get();
+                work.set((calls + 1, visited + projection.visible_nodes().len()));
+            });
             self.controls.prepare_projection(&projection);
             self.performance.controls_us += elapsed_us(controls_started);
             self.performance.controls_visited += projection.visible_nodes().len();
@@ -594,6 +706,7 @@ impl BmuxProgram {
             return Ok(());
         }
         self.baseline_pending = true;
+        self.artwork_motion = None;
         self.options.open_details = self.controls.details_open();
         let mut effective = self.state.root().clone();
         resolve_responsive(&mut effective, &self.responsive, self.options.viewport);
@@ -643,6 +756,11 @@ impl BmuxProgram {
         self.performance.project_visited += tree.nodes.len();
         self.performance.retained_nodes = tree.nodes.len();
         let controls_started = Instant::now();
+        #[cfg(test)]
+        CONTROL_GEOMETRY_WORK.with(|work| {
+            let (calls, visited) = work.get();
+            work.set((calls + 1, visited + tree.nodes.len()));
+        });
         self.controls.prepare(&tree);
         self.performance.controls_us += elapsed_us(controls_started);
         self.performance.controls_visited += tree.nodes.len();
@@ -652,7 +770,16 @@ impl BmuxProgram {
         self.revealed_routes.refresh_candidates(&effective);
         self.effective = Some(effective);
         let tree = Arc::new(tree);
-        self.retained_layout = Some(layout::RetainedLayout::new(Arc::clone(&tree)));
+        let artwork_keys: Vec<_> = self
+            .image_sources()
+            .nodes
+            .iter()
+            .map(|(key, _, _)| key.clone())
+            .collect();
+        self.retained_layout = Some(layout::RetainedLayout::with_artwork(
+            Arc::clone(&tree),
+            &artwork_keys,
+        ));
         self.candidate_projection = None;
         self.candidate = Some(tree);
         let resources_started = Instant::now();
@@ -675,6 +802,23 @@ impl BmuxProgram {
     }
 
     fn paint_inner(&mut self, cx: &mut PaintCx<'_, '_>) {
+        if self.candidate_controls_dirty {
+            #[cfg(test)]
+            CONTROL_GEOMETRY_WORK.with(|work| {
+                let nodes = self.candidate_projection.as_ref().map_or_else(
+                    || self.candidate.as_ref().map_or(0, |tree| tree.nodes.len()),
+                    |projection| projection.visible_nodes().len(),
+                );
+                let (calls, visited) = work.get();
+                work.set((calls + 1, visited + nodes));
+            });
+            if let Some(projection) = &self.candidate_projection {
+                self.controls.prepare_projection(projection);
+            } else if let Some(tree) = &self.candidate {
+                self.controls.prepare(tree);
+            }
+            self.candidate_controls_dirty = false;
+        }
         self.presentation_started = Some(Instant::now());
         let base_style = self
             .background
@@ -802,85 +946,108 @@ impl BmuxProgram {
         }
     }
 
-    /// Publish geometry only after the enclosing host output flush succeeds.
-    pub fn commit_prepared(&mut self) {
+    /// Detach the exact prepared scene before submitting its output.
+    pub fn take_prepared_candidate(&mut self) -> Option<PreparedCandidate> {
+        let authority = self.prepared_authority.take()?;
+        let tree = self.candidate.take()?;
+        Some(PreparedCandidate {
+            owner: Arc::clone(&self.candidate_owner),
+            serial: self.candidate_serial,
+            tree,
+            projection: self.candidate_projection.take(),
+            retained: self.retained_layout.clone(),
+            authority,
+            graphics_available: self.prepared_graphics_available,
+            presentation_started: self.presentation_started.take(),
+        })
+    }
+
+    /// Publish only the submitted scene whose output has successfully flushed.
+    /// Foreign and older-than-committed tokens grant no authority.
+    pub fn commit_candidate(&mut self, token: PreparedCandidate) {
+        if !Arc::ptr_eq(&token.owner, &self.candidate_owner)
+            || token.serial <= self.committed_serial
+        {
+            return;
+        }
         let started = Instant::now();
-        if let Some(started) = self.presentation_started.take() {
+        if let Some(started) = token.presentation_started {
             log::debug!(
                 "bmux presentation paint-through-flush elapsed_us={}",
                 started.elapsed().as_micros()
             );
         }
-        if let Some(tree) = self.candidate.take() {
-            // Build input authority from the indexed viewport query, not the
-            // retained full-document node/epoch maps. Baseline layout and
-            // scroll projections share the same bounded seed selection.
-            let input_projection = self.candidate_projection.clone().or_else(|| {
-                self.retained_layout
-                    .as_ref()
-                    .and_then(|retained| retained.project(&self.options.scroll_offsets))
+        if self.pressed.as_deref().is_some_and(|key| {
+            !self
+                .committed_inputs
+                .continuous(key, &self.node_epochs, self.resource_context)
+        }) {
+            self.pressed = None;
+        }
+        if self.hover.as_deref().is_some_and(|key| {
+            !self
+                .committed_inputs
+                .continuous(key, &self.node_epochs, self.resource_context)
+        }) {
+            self.hover = None;
+        }
+        if self.committed.is_some() {
+            self.controls.retain_input_owners(|key| {
+                Self::input_admitted(
+                    &self.committed_inputs,
+                    self.committed.as_ref(),
+                    &self.node_epochs,
+                    self.resource_context,
+                    key,
+                )
             });
-            let mut inputs =
-                input_projection
-                    .as_ref()
-                    .map_or_else(CommittedInputs::default, |projection| {
-                        CommittedInputs::collect(
-                            &tree,
-                            projection.visible_nodes(),
-                            &self.node_epochs,
-                            self.resource_context,
-                        )
-                    });
-            // A newly painted identical key must not inherit an old press.
-            // Validate the old snapshot before replacing its epoch evidence.
-            if self.pressed.as_deref().is_some_and(|key| {
-                !self
-                    .committed_inputs
-                    .continuous(key, &self.node_epochs, self.resource_context)
-            }) {
-                self.pressed = None;
-            }
-            if self.hover.as_deref().is_some_and(|key| {
-                !self
-                    .committed_inputs
-                    .continuous(key, &self.node_epochs, self.resource_context)
-            }) {
-                self.hover = None;
-            }
-            if self.committed.is_some() {
-                self.controls.retain_input_owners(|key| {
-                    Self::input_admitted(
-                        &self.committed_inputs,
-                        self.committed.as_ref(),
-                        &self.node_epochs,
-                        self.resource_context,
-                        key,
-                    )
-                });
-            }
-            // Context invalidation clears lifecycle epochs. Only a successful
-            // presentation may establish new input authority for these chains.
-            // Do this after rejecting capture against the previous snapshot.
+        }
+        let current = self.state.matches_source(&token.authority.source)
+            && self.resource_context == token.authority.inputs.context;
+        let mut inputs = token.authority.inputs;
+        // Only seed missing epochs if the original source/context still exists.
+        // Never relabel a replaced key with the generation of a delayed ack.
+        if current {
             for (key, (epoch, _)) in &mut inputs.nodes {
-                *epoch = Some(
-                    *self
-                        .node_epochs
-                        .entry(key.clone())
-                        .or_insert_with(|| self.state.generation()),
-                );
+                if epoch.is_none() && !self.node_epochs.contains_key(key) {
+                    self.node_epochs
+                        .insert(key.clone(), token.authority.generation);
+                    *epoch = Some(token.authority.generation);
+                }
             }
-            self.committed_inputs = inputs;
-            self.committed = Some((self.state.generation(), tree));
-            self.committed_projection = self.candidate_projection.take();
-            self.committed_resource_context = self.resource_context;
-            self.committed_retained = self.retained_layout.clone();
+        }
+        self.committed_inputs = inputs;
+        self.committed = Some((token.authority.generation, token.tree));
+        self.committed_projection = token.projection;
+        self.committed_resource_context = self.committed_inputs.context;
+        self.committed_retained = token.retained;
+        self.committed_serial = token.serial;
+        // Capability belongs to this presentation, never to mutable live state.
+        self.committed_graphics_available = token.graphics_available;
+        self.committed_graphics_enabled = token.authority.graphics_enabled;
+        if self.candidate.is_none() && token.serial == self.candidate_serial && current {
             self.baseline_pending = false;
         }
+        let exact_controls =
+            token.serial == self.candidate_serial && !self.candidate_controls_dirty && current;
+        if !exact_controls {
+            self.restore_committed_controls();
+        }
+        self.candidate_controls_dirty = self.candidate.is_some();
         self.performance.commit_us = elapsed_us(started);
+    }
+
+    /// Publish geometry only after the enclosing host output flush succeeds.
+    /// Synchronous compatibility wrapper; asynchronous output must retain a token.
+    pub fn commit_prepared(&mut self) {
+        if let Some(token) = self.take_prepared_candidate() {
+            self.commit_candidate(token);
+        }
     }
 
     /// Discard failed preparation and restore committed control event geometry.
     pub fn discard_prepared(&mut self) {
+        self.prepared_authority = None;
         self.presentation_started = None;
         if let Some(candidate) = &self.candidate
             && let Some((_, committed)) = &self.committed
@@ -888,6 +1055,11 @@ impl BmuxProgram {
         {
             // A failed baseline replacement may have rebuilt Tab eligibility;
             // restore that baseline before applying its committed projection.
+            #[cfg(test)]
+            CONTROL_GEOMETRY_WORK.with(|work| {
+                let (calls, visited) = work.get();
+                work.set((calls + 1, visited + committed.nodes.len()));
+            });
             self.controls.prepare(committed);
         }
         self.candidate = None;
@@ -965,6 +1137,21 @@ impl BmuxProgram {
     }
 
     fn restore_committed_controls(&mut self) {
+        #[cfg(test)]
+        CONTROL_GEOMETRY_WORK.with(|work| {
+            let nodes = self.committed_projection.as_ref().map_or_else(
+                || {
+                    self.committed
+                        .as_ref()
+                        .map_or(0, |(_, tree)| tree.nodes.len())
+                },
+                |projection| projection.visible_nodes().len(),
+            );
+            if self.committed.is_some() {
+                let (calls, visited) = work.get();
+                work.set((calls + 1, visited + nodes));
+            }
+        });
         if let Some(projection) = &self.committed_projection {
             self.controls.prepare_projection(projection);
         } else if let Some((_, tree)) = &self.committed {
@@ -1168,9 +1355,35 @@ impl BmuxProgram {
                 .collect()
         };
         phase.record("resource_visibility", self.state.generation());
-        self.prune_resource_queue(&visible);
+        let mut wanted: Vec<String> = visible.iter().cloned().collect();
+        if let Some((scrollport, direction)) = &self.artwork_motion {
+            let speculative_projection = projection.or_else(|| {
+                self.retained_layout
+                    .as_ref()
+                    .and_then(|retained| retained.project(&self.options.scroll_offsets))
+            });
+            if let Some(candidates) = speculative_projection.as_ref().and_then(|projection| {
+                projection.artwork_candidates(
+                    Some(scrollport),
+                    *direction,
+                    256,
+                    visible.len().saturating_add(32),
+                )
+            }) {
+                wanted.extend(
+                    candidates
+                        .candidates
+                        .into_iter()
+                        .filter(|candidate| !candidate.visible && !visible.contains(&candidate.key))
+                        .map(|candidate| candidate.key)
+                        .take(32),
+                );
+            }
+        }
+        let interested: BTreeSet<_> = wanted.iter().cloned().collect();
+        self.prune_resource_queue(&interested);
         phase.record("resource_queue_prune", self.state.generation());
-        for (key, source, _) in visible
+        for (key, source, _) in wanted
             .iter()
             .filter_map(|key| images.by_key.get(key).map(|&index| &images.nodes[index]))
         {
@@ -1221,6 +1434,15 @@ impl BmuxProgram {
             }
         }
         phase.record("resource_alias_admission", self.state.generation());
+        // Only reorder decorative work: stable sorting preserves semantic FIFO
+        // and order within both visible and speculative resource classes.
+        self.pending
+            .make_contiguous()
+            .sort_by_key(|work| match work {
+                Work::Resource { key, .. } if visible.contains(key) => 1,
+                Work::Resource { .. } => 2,
+                _ => 0,
+            });
         self.resource_visible = visible;
         self.resource_sources.retain(|key, _| {
             #[cfg(test)]
@@ -1274,6 +1496,7 @@ impl BmuxProgram {
         self.history_back.set_context(context);
         self.history_forward.set_context(context);
         if context != self.resource_context {
+            self.artwork_motion = None;
             self.resource_paint_only = false;
             self.geometry_dirty = true;
             log::debug!(
@@ -2109,10 +2332,6 @@ impl BmuxProgram {
         self.dispatch_with_geometry(key, kind, value, None)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "preserve complete event geometry for admitted semantic actions"
-    )]
     fn dispatch_with_geometry(
         &mut self,
         key: &str,
@@ -2172,64 +2391,37 @@ impl BmuxProgram {
         context.value = value;
         context.keys.clone_from(&self.key_chord);
         context.location.clone_from(&self.location);
-        if let Some(tree) =
-            geometry.or_else(|| self.committed.as_ref().map(|(_, tree)| tree.as_ref()))
-        {
-            let projected_geometry: Vec<_> = if geometry.is_none() {
-                self.committed_projection
+        if geometry.is_none() {
+            context.scene_geometry =
+                self.committed
                     .as_ref()
-                    .map_or_default(|projection| {
-                        tree.nodes
-                            .iter()
-                            .filter_map(|node| projection.geometry_node(&node.key))
-                            .collect()
-                    })
-            } else if self.candidate_projection.is_some()
-                && geometry.is_some_and(|geometry| {
-                    self.candidate
-                        .as_ref()
-                        .is_some_and(|candidate| std::ptr::eq(geometry, candidate.as_ref()))
-                })
-            {
-                let projection = self.candidate_projection.as_ref().unwrap();
-                tree.nodes
-                    .iter()
-                    .filter_map(|node| projection.geometry_node(&node.key))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let geometry_nodes = if projected_geometry.is_empty() {
-                tree.nodes.as_slice()
-            } else {
-                projected_geometry.as_slice()
-            };
-            context.geometry = geometry_nodes
+                    .map(|(_, tree)| crate::actions::SceneGeometry {
+                        tree: Arc::clone(tree),
+                        projection: self.committed_projection.clone(),
+                    });
+        } else if geometry.is_some_and(|tree| {
+            self.candidate
+                .as_ref()
+                .is_some_and(|candidate| std::ptr::eq(tree, candidate.as_ref()))
+        }) {
+            context.scene_geometry =
+                self.candidate
+                    .as_ref()
+                    .map(|tree| crate::actions::SceneGeometry {
+                        tree: Arc::clone(tree),
+                        projection: self.candidate_projection.clone(),
+                    });
+        } else if let Some(tree) = geometry {
+            // Explicit lifecycle geometry remains a one-shot borrowed snapshot.
+            context.geometry = tree
+                .nodes
                 .iter()
                 .map(|node| {
+                    #[cfg(test)]
+                    count_action_geometry();
                     (
                         node.key.clone(),
-                        crate::actions::Geometry {
-                            x: f32::from(i16::try_from(node.bounds.x).unwrap_or(
-                                if node.bounds.x < 0 {
-                                    i16::MIN
-                                } else {
-                                    i16::MAX
-                                },
-                            )) * 8.0,
-                            y: f32::from(i16::try_from(node.bounds.y).unwrap_or(
-                                if node.bounds.y < 0 {
-                                    i16::MIN
-                                } else {
-                                    i16::MAX
-                                },
-                            )) * 16.0,
-                            width: f32::from(u16::try_from(node.bounds.width).unwrap_or(u16::MAX))
-                                * 8.0,
-                            height: f32::from(
-                                u16::try_from(node.bounds.height).unwrap_or(u16::MAX),
-                            ) * 16.0,
-                        },
+                        crate::actions::Geometry::from_bounds(node.bounds),
                     )
                 })
                 .collect();
@@ -2939,6 +3131,7 @@ impl BmuxProgram {
     }
 
     fn scroll_pointer(&mut self, mouse: bmux_tui::event::MouseEvent) {
+        self.artwork_motion = None;
         if self.committed.is_some() {
             let mut node = self
                 .committed_hit(i64::from(mouse.position.x), i64::from(mouse.position.y))
@@ -2978,7 +3171,19 @@ impl BmuxProgram {
                     } else {
                         3
                     };
+                    let previous = *value;
                     *value = value.saturating_add_signed(delta).min(extent - visible);
+                    self.artwork_motion = (*value != previous).then(|| {
+                        let direction = if *value > previous { 1 } else { -1 };
+                        (
+                            current.key.clone(),
+                            if vertical {
+                                (0, direction)
+                            } else {
+                                (direction, 0)
+                            },
+                        )
+                    });
                     break;
                 }
                 node = current
@@ -3447,8 +3652,19 @@ impl BmuxProgram {
         let context = self.resource_context;
         let committed = self.committed.as_ref();
         let root = self.state.root();
+        let rejected_selects: BTreeSet<_> = inputs
+            .select_revisions
+            .keys()
+            .filter(|key| {
+                !self
+                    .controls
+                    .select_revision_matches(key, &inputs.select_revisions)
+            })
+            .cloned()
+            .collect();
         self.controls.event_admitted(event, |key| {
-            Self::input_admitted(inputs, committed, epochs, context, key)
+            !rejected_selects.contains(key)
+                && Self::input_admitted(inputs, committed, epochs, context, key)
                 && committed
                     .and_then(|(_, tree)| tree.get(key))
                     .is_some_and(|node| {
@@ -4308,6 +4524,366 @@ mod runtime_regressions {
         let (actions, _) = flume::bounded(8);
         let (resize, _) = flume::bounded(8);
         BmuxProgram::new(BmuxConfig::default(), actions, resize)
+    }
+
+    #[test]
+    fn candidate_token_acknowledges_exact_scene_without_consuming_new_candidate() {
+        let mut program = artwork_lookahead_program(30, 32);
+        program.prepare().unwrap();
+        let generation = program.state.generation();
+        let token = program.take_prepared_candidate().unwrap();
+        let old_tree = Arc::clone(&token.tree);
+        let root = program.state.root().clone();
+        program.apply_view(View::from(root), None).unwrap();
+        program.prepare().unwrap();
+        let next = Arc::clone(program.candidate.as_ref().unwrap());
+        program.commit_candidate(token);
+        assert_eq!(program.committed.as_ref().unwrap().0, generation);
+        assert!(Arc::ptr_eq(
+            &program.committed.as_ref().unwrap().1,
+            &old_tree
+        ));
+        assert!(Arc::ptr_eq(program.candidate.as_ref().unwrap(), &next));
+        assert!(program.baseline_pending);
+        assert!(!program.input_continuous("art-000"));
+        program.commit_prepared();
+        assert!(program.input_continuous("art-000"));
+    }
+
+    #[test]
+    fn candidate_token_keeps_original_context_and_graphics_capability() {
+        let mut program = artwork_lookahead_program(30, 32);
+        program.resource_context = Some(1);
+        Arc::get_mut(&mut program.shared)
+            .unwrap()
+            .config
+            .resource_context = Some(Arc::new(|| 1));
+        program.prepare().unwrap();
+        let token = program.take_prepared_candidate().unwrap();
+        assert!(token.graphics_available);
+        program.resource_context = Some(2);
+        program.set_graphics_available(false);
+        program.commit_candidate(token);
+        assert_eq!(program.committed_resource_context, Some(1));
+        assert_eq!(program.committed_inputs.context, Some(1));
+        assert!(!program.input_continuous("art-000"));
+        assert!(
+            !program.graphics_available,
+            "ack cannot overwrite live capability"
+        );
+    }
+
+    #[test]
+    fn candidate_token_drop_and_foreign_ack_never_grant_authority() {
+        let mut first = program();
+        first
+            .apply_view(View::from(artwork_image("a", "/a", true)), None)
+            .unwrap();
+        first.prepare().unwrap();
+        let failed = first.take_prepared_candidate().unwrap();
+        drop(failed);
+        assert!(first.committed.is_none());
+        assert!(!first.input_continuous("a"));
+        first.prepare().unwrap();
+        let foreign = first.take_prepared_candidate().unwrap();
+        let mut second = program();
+        second.commit_candidate(foreign);
+        assert!(second.committed.is_none());
+        assert!(first.committed.is_none());
+    }
+
+    #[test]
+    fn candidate_token_changed_select_options_reject_old_frame_interaction() {
+        let mut program = program();
+        let select = Container {
+            str_id: Some("select".into()),
+            width: Some(hyperchad_transformer::Number::Integer(160)),
+            height: Some(hyperchad_transformer::Number::Integer(48)),
+            element: Element::Select {
+                name: None,
+                selected: Some("old-0".into()),
+                multiple: None,
+                disabled: None,
+                autofocus: None,
+            },
+            children: (0..2)
+                .map(|index| Container {
+                    str_id: Some(format!("option-{index}")),
+                    element: Element::Option {
+                        value: Some(format!("old-{index}")),
+                        disabled: None,
+                    },
+                    children: vec![Container {
+                        element: Element::Text {
+                            value: format!("Old {index}"),
+                        },
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        program.apply_view(View::from(select), None).unwrap();
+        program.prepare().unwrap();
+        program.commit_prepared();
+        program.controls.focus(Some("select"));
+        program.prepare().unwrap();
+        let first = program.take_prepared_candidate().unwrap();
+        let mut option = program.state.root().children[1].clone();
+        option.element = Element::Option {
+            value: Some("replacement".into()),
+            disabled: None,
+        };
+        program
+            .apply_view(View::from(option), Some("option-1"))
+            .unwrap();
+        program.prepare().unwrap();
+        program.commit_candidate(first);
+        let before = program.controls.value("select");
+        let outcome = program.admitted_control_event(&Event::Key(
+            bmux_keyboard::KeyStroke::simple(bmux_keyboard::KeyCode::Enter),
+        ));
+        assert_eq!(
+            program.controls.value("select"),
+            before,
+            "old displayed options must not select a new live value"
+        );
+        assert_eq!(outcome.events, []);
+        program.commit_prepared();
+        program.controls.focus(Some("select"));
+        let outcome = program.admitted_control_event(&Event::Key(
+            bmux_keyboard::KeyStroke::simple(bmux_keyboard::KeyCode::Enter),
+        ));
+        assert!(
+            !outcome.events.is_empty(),
+            "fresh frame restores interaction"
+        );
+    }
+
+    #[test]
+    fn dispatch_geometry_work_is_local_and_offscreen_calc_preserves_projected_value() {
+        use hyperchad_actions::{
+            Action, ActionTrigger, ActionType,
+            logic::{CalcValue, Value},
+        };
+        let mut counts = Vec::new();
+        for (rows, target) in [
+            (
+                100,
+                hyperchad_transformer_models::ElementTarget::by_id("art-090"),
+            ),
+            (
+                1000,
+                hyperchad_transformer_models::ElementTarget::by_id("art-090"),
+            ),
+            (
+                100,
+                hyperchad_transformer_models::ElementTarget::selector("#art-090"),
+            ),
+            (
+                1000,
+                hyperchad_transformer_models::ElementTarget::selector("#art-090"),
+            ),
+            (
+                100,
+                hyperchad_transformer_models::ElementTarget::Selector(
+                    hyperchad_transformer_models::Target::Ref("chosen".into()),
+                ),
+            ),
+            (
+                1000,
+                hyperchad_transformer_models::ElementTarget::Selector(
+                    hyperchad_transformer_models::Target::Ref("chosen".into()),
+                ),
+            ),
+        ] {
+            let mut program = artwork_lookahead_program(rows, 32);
+            let mut root = program.state.root().clone();
+            root.children[2].actions = vec![Action {
+                trigger: ActionTrigger::Click,
+                effect: ActionType::Multi(vec![
+                    ActionType::Let {
+                        name: "chosen".into(),
+                        value: hyperchad_actions::dsl::Expression::Literal(
+                            hyperchad_actions::dsl::Literal::String("#art-090".into()),
+                        ),
+                    },
+                    ActionType::Parameterized {
+                        action: Box::new(ActionType::Custom {
+                            action: "position".into(),
+                        }),
+                        value: Value::Calc(CalcValue::PositionY {
+                            target: target.clone(),
+                        }),
+                    },
+                ])
+                .into(),
+            }];
+            program.apply_view(View::from(root), None).unwrap();
+            program.prepare().unwrap();
+            program.commit_prepared();
+            artwork_lookahead_scroll(&mut program, MouseEventKind::ScrollDown);
+            let expected = program
+                .committed_projection
+                .as_ref()
+                .unwrap()
+                .geometry_node("art-090")
+                .unwrap()
+                .bounds
+                .y;
+            program.pending.clear();
+            ACTION_GEOMETRY_WORK.with(|work| work.set(0));
+            program
+                .dispatch_input("art-002", EventKind::Click, None)
+                .unwrap();
+            let Some(Work::Custom(name, Some(Value::Real(position)))) = program.pending.back()
+            else {
+                panic!("calc action must dispatch");
+            };
+            assert_eq!(name, "position");
+            assert_eq!(
+                *position,
+                f32::from(i16::try_from(expected).unwrap()) * 16.0
+            );
+            let count = ACTION_GEOMETRY_WORK.with(std::cell::Cell::get);
+            assert_eq!(count, 1, "resolve only requested offscreen geometry");
+            counts.push(count);
+        }
+        assert_eq!(counts[0], counts[1]);
+    }
+
+    #[test]
+    fn control_geometry_exact_ack_does_not_repeat_viewport_preparation() {
+        for pages in [1, 3, 10] {
+            let mut program = pending_wheel_program_pages(pages);
+            CONTROL_GEOMETRY_WORK.with(|work| work.set((0, 0)));
+            program.prepare().unwrap();
+            let prepared = CONTROL_GEOMETRY_WORK.with(std::cell::Cell::get);
+            assert_eq!(prepared.0, 1);
+            assert!(prepared.1 > 0);
+            let token = program.take_prepared_candidate().unwrap();
+            program.commit_candidate(token);
+            assert_eq!(
+                CONTROL_GEOMETRY_WORK.with(std::cell::Cell::get),
+                prepared,
+                "exact ack must not repeat the prepared viewport geometry"
+            );
+        }
+    }
+
+    #[test]
+    fn control_geometry_delayed_ack_restores_old_then_new_paint_and_discard() {
+        let mut program = pending_wheel_program();
+        program.prepare().unwrap();
+        let first = program.take_prepared_candidate().unwrap();
+        program.scroll_pointer(bmux_tui::event::MouseEvent::new(
+            MouseEventKind::ScrollDown,
+            bmux_tui::geometry::Point::new(10, 5),
+        ));
+        program.scroll_reuse = true;
+        program.prepare().unwrap();
+        CONTROL_GEOMETRY_WORK.with(|work| work.set((0, 0)));
+        program.commit_candidate(first);
+        assert_eq!(
+            CONTROL_GEOMETRY_WORK.with(|work| work.get().0),
+            1,
+            "delayed ack restores submitted A, not staged B"
+        );
+        let mut buffer =
+            bmux_tui::buffer::Buffer::empty(bmux_tui::geometry::Rect::new(0, 0, 80, 24));
+        let mut frame = bmux_tui::frame::Frame::new(&mut buffer);
+        program.paint(&mut PaintCx::new(&mut frame));
+        assert_eq!(
+            CONTROL_GEOMETRY_WORK.with(|work| work.get().0),
+            2,
+            "painting B must restore its own geometry after ack A"
+        );
+        program.discard_prepared();
+        assert_eq!(
+            CONTROL_GEOMETRY_WORK.with(|work| work.get().0),
+            3,
+            "failed B returns controls to successfully committed A"
+        );
+    }
+
+    #[test]
+    fn candidate_token_older_ack_keeps_newer_extracted_baseline_pending() {
+        let mut program = artwork_lookahead_program(30, 32);
+        program.geometry_dirty = true;
+        program.scroll_reuse = false;
+        program.prepare().unwrap();
+        let first = program.take_prepared_candidate().unwrap();
+        program.geometry_dirty = true;
+        program.prepare().unwrap();
+        let second = program.take_prepared_candidate().unwrap();
+        assert!(program.baseline_pending);
+        program.commit_candidate(first);
+        assert!(
+            program.baseline_pending,
+            "detached B is still pending after ack A"
+        );
+        program.commit_candidate(second);
+        assert!(!program.baseline_pending);
+    }
+
+    #[test]
+    fn candidate_token_delayed_ack_does_not_transfer_press_to_replacement_or_damage_new_paint() {
+        let mut program = program();
+        commit_input_scene(&mut program);
+        painted_pointer(
+            &mut program,
+            MouseEventKind::Down(bmux_tui::event::MouseButton::Left),
+        );
+        program.prepare().unwrap();
+        let first = program.take_prepared_candidate().unwrap();
+        let replacement = program.state.root().children[0].children[0].clone();
+        program
+            .apply_view(View::from(replacement), Some("@0/0"))
+            .unwrap();
+        program.prepare().unwrap();
+        let next = Arc::clone(program.candidate.as_ref().unwrap());
+        program.commit_candidate(first);
+        painted_pointer(
+            &mut program,
+            MouseEventKind::Up(bmux_tui::event::MouseButton::Left),
+        );
+        assert_eq!(painted_navigation_count(&program), 0);
+        assert!(program.pressed.is_none());
+        assert!(Arc::ptr_eq(program.candidate.as_ref().unwrap(), &next));
+        let mut buffer =
+            bmux_tui::buffer::Buffer::empty(bmux_tui::geometry::Rect::new(0, 0, 80, 24));
+        let mut frame = bmux_tui::frame::Frame::new(&mut buffer);
+        program.paint(&mut PaintCx::new(&mut frame));
+        program.commit_prepared();
+        painted_pointer(
+            &mut program,
+            MouseEventKind::Up(bmux_tui::event::MouseButton::Left),
+        );
+        assert_eq!(
+            painted_navigation_count(&program),
+            0,
+            "B cannot inherit A press"
+        );
+        painted_click(&mut program);
+        assert_eq!(
+            painted_navigation_count(&program),
+            1,
+            "new painted B accepts a fresh click"
+        );
+    }
+
+    #[test]
+    fn candidate_token_out_of_order_ack_cannot_roll_back_presentation() {
+        let mut program = artwork_lookahead_program(30, 32);
+        program.prepare().unwrap();
+        let first = program.take_prepared_candidate().unwrap();
+        program.prepare().unwrap();
+        let second = program.take_prepared_candidate().unwrap();
+        let latest = second.serial;
+        program.commit_candidate(second);
+        program.commit_candidate(first);
+        assert_eq!(program.committed_serial, latest);
     }
 
     #[test]
@@ -5874,6 +6450,338 @@ mod runtime_regressions {
             .unwrap();
         assert!(program.scroll_reuse);
         program
+    }
+
+    // Exercise admission through real layout/scroll/resource state, without
+    // dispatching asynchronous commands (which would consume the queue under test).
+    fn artwork_lookahead_program(rows: usize, row_height: i64) -> BmuxProgram {
+        use hyperchad_transformer::Number;
+        let mut program = program();
+        program.resize(Size::new(80, 24));
+        program.set_graphics_available(true);
+        program
+            .apply_view(
+                View::from(Container {
+                    str_id: Some("scroll".into()),
+                    width: Some(Number::Integer(640)),
+                    height: Some(Number::Integer(320)),
+                    overflow_y: hyperchad_transformer_models::LayoutOverflow::Scroll,
+                    children: (0..rows)
+                        .map(|index| Container {
+                            width: Some(Number::Integer(640)),
+                            height: Some(Number::Integer(row_height)),
+                            ..artwork_image(
+                                &format!("art-{index:03}"),
+                                &format!("/art-{index:03}.webp"),
+                                true,
+                            )
+                        })
+                        .collect(),
+                    ..Default::default()
+                }),
+                None,
+            )
+            .unwrap();
+        program.prepare().unwrap();
+        program.commit_prepared();
+        program
+    }
+
+    fn artwork_lookahead_scroll(program: &mut BmuxProgram, kind: MouseEventKind) {
+        program.scroll_pointer(bmux_tui::event::MouseEvent::new(
+            kind,
+            bmux_tui::geometry::Point::new(10, 5),
+        ));
+        program.scroll_reuse = true;
+        program.prepare().unwrap();
+        program.commit_prepared();
+    }
+
+    fn queued_artwork(program: &BmuxProgram) -> Vec<String> {
+        program
+            .pending
+            .iter()
+            .filter_map(|work| match work {
+                Work::Resource { key, .. } => Some(key.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn artwork_lookahead_scroll_admits_only_one_forward_viewport_and_keeps_partial_visible() {
+        let mut program = artwork_lookahead_program(100, 32);
+        assert!(
+            !program.resources.contains_key("art-012"),
+            "stationary is visible-only"
+        );
+        artwork_lookahead_scroll(&mut program, MouseEventKind::ScrollDown);
+        assert_eq!(program.options.scroll_offsets["scroll"].y, 3);
+        assert!(
+            program.resource_visible.contains("art-001"),
+            "partially clipped artwork is visible"
+        );
+        assert!(program.resource_visible.contains("art-011"));
+        assert!(!program.resource_visible.contains("art-012"));
+        assert!(
+            program.resources.contains_key("art-012"),
+            "one-viewport forward artwork must be admitted"
+        );
+        assert!(
+            !program.resources.contains_key("art-022"),
+            "never speculate beyond one viewport"
+        );
+        assert!(
+            !program.resources.contains_key("art-000"),
+            "do not retain queued artwork behind motion"
+        );
+    }
+
+    #[test]
+    fn artwork_lookahead_visible_precedes_speculation_and_semantic_fifo_is_unchanged() {
+        let mut program = artwork_lookahead_program(100, 32);
+        artwork_lookahead_scroll(&mut program, MouseEventKind::ScrollDown);
+        assert!(
+            queued_artwork(&program)
+                .iter()
+                .any(|key| !program.resource_visible.contains(key))
+        );
+        program
+            .pending
+            .push_back(Work::Custom("first".into(), None));
+        program
+            .pending
+            .push_back(Work::Custom("second".into(), None));
+        artwork_lookahead_scroll(&mut program, MouseEventKind::ScrollDown);
+        assert!(matches!(program.next_work(), Some(Work::Custom(name, _)) if name == "first"));
+        assert!(matches!(program.next_work(), Some(Work::Custom(name, _)) if name == "second"));
+        let mut speculative_seen = false;
+        while let Some(Work::Resource { key, .. }) = program.next_work() {
+            if program.resource_visible.contains(&key) {
+                assert!(
+                    !speculative_seen,
+                    "newly visible artwork cannot wait behind speculation"
+                );
+            } else {
+                speculative_seen = true;
+            }
+        }
+        assert!(speculative_seen);
+    }
+
+    #[test]
+    fn artwork_lookahead_direction_survives_resource_redraw_but_reversal_prunes_queue() {
+        let mut program = artwork_lookahead_program(100, 32);
+        artwork_lookahead_scroll(&mut program, MouseEventKind::ScrollDown);
+        assert!(program.resources.contains_key("art-012"));
+        let epoch = program.resource_epochs["art-012"];
+        program.resource_paint_only = true;
+        program.prepare().unwrap();
+        program.commit_prepared();
+        assert_eq!(program.resource_epochs["art-012"], epoch);
+        artwork_lookahead_scroll(&mut program, MouseEventKind::ScrollUp);
+        assert_eq!(program.options.scroll_offsets["scroll"].y, 0);
+        assert!(!program.resources.contains_key("art-012"));
+        assert!(!queued_artwork(&program).contains(&"art-012".to_owned()));
+        // Late completion of pruned speculative work cannot resurrect it.
+        program
+            .complete(
+                epoch,
+                Completion::Resource {
+                    key: "art-012".into(),
+                    source: "/art-012.webp".into(),
+                },
+                Ok(HostResponse::Bytes(footer_bytes())),
+            )
+            .unwrap();
+        assert!(program.graphics.rgba("art-012").is_none());
+        assert!(!program.resource_loaded.contains("art-012"));
+    }
+
+    #[test]
+    fn artwork_lookahead_wheel_without_eligible_port_clears_motion() {
+        let mut program = artwork_lookahead_program(100, 32);
+        artwork_lookahead_scroll(&mut program, MouseEventKind::ScrollDown);
+        assert!(program.artwork_motion.is_some());
+        program.scroll_pointer(bmux_tui::event::MouseEvent::new(
+            MouseEventKind::ScrollDown,
+            bmux_tui::geometry::Point::new(79, 23),
+        ));
+        assert!(program.artwork_motion.is_none());
+    }
+
+    #[test]
+    fn artwork_lookahead_boundary_wheel_does_not_invent_motion() {
+        let mut program = artwork_lookahead_program(100, 32);
+        artwork_lookahead_scroll(&mut program, MouseEventKind::ScrollUp);
+        assert_eq!(program.options.scroll_offsets["scroll"].y, 0);
+        assert!(
+            queued_artwork(&program)
+                .iter()
+                .all(|key| program.resource_visible.contains(key))
+        );
+        assert!(!program.resources.contains_key("art-012"));
+    }
+
+    #[test]
+    fn artwork_lookahead_speculative_cap_never_caps_visible_admission() {
+        let mut program = artwork_lookahead_program(500, 16);
+        let mut root = program.state.root().clone();
+        root.height = Some(hyperchad_transformer::Number::Integer(1600));
+        program.resize(Size::new(80, 120));
+        program.apply_view(View::from(root), None).unwrap();
+        program.prepare().unwrap();
+        program.commit_prepared();
+        assert!(program.resource_visible.len() > 32);
+        assert!(
+            program
+                .resource_visible
+                .iter()
+                .all(|key| program.resources.contains_key(key))
+        );
+        artwork_lookahead_scroll(&mut program, MouseEventKind::ScrollDown);
+        let queued = queued_artwork(&program);
+        let speculative = queued
+            .iter()
+            .filter(|key| !program.resource_visible.contains(*key))
+            .count();
+        // A dense visible viewport may exhaust the 256-visit query budget;
+        // zero speculative results are acceptable only with explicit truncation.
+        let (scrollport, direction) = program.artwork_motion.as_ref().unwrap();
+        let query = program
+            .committed_projection
+            .as_ref()
+            .unwrap()
+            .artwork_candidates(
+                Some(scrollport),
+                *direction,
+                256,
+                program.resource_visible.len().saturating_add(32),
+            )
+            .unwrap();
+        assert!(query.visited <= 256);
+        if speculative == 0 {
+            assert!(
+                query.truncated,
+                "untruncated query must not silently omit forward work"
+            );
+        }
+        assert!(speculative <= 32);
+        assert!(program.resource_visible.len() > 32);
+        assert!(
+            program
+                .resource_visible
+                .iter()
+                .all(|key| program.resources.contains_key(key))
+        );
+    }
+
+    #[test]
+    fn artwork_lookahead_context_reset_and_program_instances_are_independent() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let mut first = artwork_lookahead_program(100, 32);
+        let second = artwork_lookahead_program(100, 32);
+        let context = Arc::new(AtomicU64::new(1));
+        let observed = Arc::clone(&context);
+        Arc::get_mut(&mut first.shared)
+            .unwrap()
+            .config
+            .resource_context = Some(Arc::new(move || observed.load(Ordering::SeqCst)));
+        first.revalidate_resource_context().unwrap();
+        first.prepare().unwrap();
+        first.commit_prepared();
+        artwork_lookahead_scroll(&mut first, MouseEventKind::ScrollDown);
+        assert!(first.resources.contains_key("art-012"));
+        assert!(!second.resources.contains_key("art-012"));
+        let epoch = first.resource_epochs["art-012"];
+        context.store(2, Ordering::SeqCst);
+        first.revalidate_resource_context().unwrap();
+        first.prepare().unwrap();
+        first.commit_prepared();
+        assert!(
+            !first.resources.contains_key("art-012"),
+            "context reset clears remembered direction"
+        );
+        first
+            .complete(
+                epoch,
+                Completion::Resource {
+                    key: "art-012".into(),
+                    source: "/art-012.webp".into(),
+                },
+                Ok(HostResponse::Bytes(footer_bytes())),
+            )
+            .unwrap();
+        assert!(first.graphics.rgba("art-012").is_none());
+        assert_eq!(second.resource_context, None);
+        assert_eq!(second.decode_permits.available_permits(), 4);
+    }
+
+    #[test]
+    fn artwork_lookahead_source_alias_failure_is_not_retried_by_repeated_admission() {
+        let mut program = artwork_lookahead_program(100, 32);
+        let mut root = program.state.root().clone();
+        if let Element::Image { source, .. } = &mut root.children[13].element {
+            *source = Some("/art-012.webp".into());
+        }
+        program.apply_view(View::from(root), None).unwrap();
+        program.prepare().unwrap();
+        program.commit_prepared();
+        artwork_lookahead_scroll(&mut program, MouseEventKind::ScrollDown);
+        let aliases: Vec<_> = program
+            .pending
+            .iter()
+            .filter_map(|work| match work {
+                Work::Resource {
+                    key,
+                    source,
+                    generation,
+                } if source == "/art-012.webp" => Some((key.clone(), *generation)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            aliases.len(),
+            1,
+            "duplicate placements share one source request"
+        );
+        let (key, epoch) = &aliases[0];
+        program
+            .pending
+            .retain(|work| !matches!(work, Work::Resource { key: queued, .. } if queued == key));
+        program
+            .complete(
+                *epoch,
+                Completion::Resource {
+                    key: key.clone(),
+                    source: "/art-012.webp".into(),
+                },
+                Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied").into()),
+            )
+            .unwrap();
+        for _ in 0..3 {
+            program.schedule_resources().unwrap();
+            assert!(!program.pending.iter().any(|work| matches!(work,
+                Work::Resource { source, .. } if source == "/art-012.webp")));
+        }
+        assert_eq!(program.resource_epochs[key], *epoch);
+        assert!(program.graphics.rgba(key).is_none());
+    }
+
+    #[test]
+    fn artwork_lookahead_baseline_replacement_clears_direction() {
+        let mut program = artwork_lookahead_program(100, 32);
+        artwork_lookahead_scroll(&mut program, MouseEventKind::ScrollDown);
+        assert!(program.resources.contains_key("art-012"));
+        let root = program.state.root().clone();
+        program.apply_view(View::from(root), None).unwrap();
+        program.prepare().unwrap();
+        program.commit_prepared();
+        assert!(
+            queued_artwork(&program)
+                .iter()
+                .all(|key| program.resource_visible.contains(key))
+        );
     }
 
     #[test]

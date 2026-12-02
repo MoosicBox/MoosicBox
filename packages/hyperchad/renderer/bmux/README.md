@@ -190,6 +190,28 @@ Build `image-kitty`, `image-sixel`, `image-iterm2` or `all-protocols` as appropr
 A compiled protocol is not evidence of terminal support. Text fallback remains the
 portable path, including after decode when graphics are disabled/unavailable.
 
+On Linux, standalone presentation uses one cancellable output transaction at a
+time; input continues against the last successfully flushed scene. Redraws
+coalesce instead of accumulating output frames. Image preparation checks
+cancellation between bounded work units; these are cooperative checks, not hard
+real-time deadlines. Directional artwork lookahead uses the retained spatial
+index, with visible work ahead of bounded speculative requests.
+
+`HYPERCHAD_BMUX_LOCAL_SHM=1` explicitly opts a local Linux host into Kitty
+shared-memory probing and the sole raw terminal-input reader. Only a matching
+successful probe enables shared-memory uploads; rejection or timeout retains
+direct transport. Do not enable it for an untrusted or remote host. Unknown
+terminal packets are retained in bounded connection-addressed storage; use the
+runtime packet retrieval/release APIs when embedding this path. Shared-memory
+objects are bounded and cleaned up on acknowledgement, timeout and teardown.
+SIGKILL before terminal consumption can leave objects behind; cleanup trusts the
+same UID/root and does not claim race-free unlink against a hostile same-UID
+process. No shared-memory names are scavenged by prefix.
+
+PTY tests establish protocol/input behavior, not physical-terminal display
+acknowledgement. Buffered benchmark timings measure application-side work;
+sub-millisecond scrolling and visible latency are not certified by these tests.
+
 Tab/Shift-Tab traverse prepared enabled controls; typing/paste edit text, Space
 toggles checkboxes, Enter activates buttons/links or selects popup choices, arrows
 navigate native selects/editors, and multiline editors accept line breaks. Password

@@ -472,6 +472,7 @@ pub struct Controls {
     order: Vec<String>,
     focused: Option<String>,
     captured: Option<String>,
+    select_revisions: BTreeMap<String, u64>,
     prepared_keys: Vec<String>,
     prepare_generation: u64,
     projection: Option<ViewportProjection>,
@@ -495,6 +496,13 @@ impl Controls {
         self.order.clear();
         self.details_keys.clear();
         for (key, mut spec) in specs {
+            if old
+                .get(&key)
+                .is_some_and(|previous| previous.spec.options != spec.options)
+            {
+                let revision = self.select_revisions.entry(key.clone()).or_default();
+                *revision = revision.saturating_add(1);
+            }
             if let Some(previous) = old.get(&key) {
                 // Absent external values mean uncontrolled, not an instruction
                 // to clear the user's value.
@@ -523,6 +531,8 @@ impl Controls {
             }
             self.nodes.insert(key, control);
         }
+        self.select_revisions
+            .retain(|key, _| self.nodes.contains_key(key));
         self.captured = None;
         self.prepared_keys.clear();
         let mut outcome = ControlOutcome::default();
@@ -546,6 +556,37 @@ impl Controls {
             outcome.extend(self.focus(Some(&key)));
         }
         outcome
+    }
+
+    /// Snapshot select-option semantics without copying editor values or secrets.
+    pub(crate) fn select_revisions<'a>(
+        &self,
+        keys: impl Iterator<Item = &'a String>,
+    ) -> BTreeMap<String, u64> {
+        keys.filter(|key| {
+            self.nodes
+                .get(*key)
+                .is_some_and(|control| matches!(control.spec.kind, Kind::Select | Kind::Multiple))
+        })
+        .map(|key| {
+            (
+                key.clone(),
+                self.select_revisions.get(key).copied().unwrap_or(0),
+            )
+        })
+        .collect()
+    }
+
+    pub(crate) fn select_revision_matches(
+        &self,
+        key: &str,
+        snapshot: &BTreeMap<String, u64>,
+    ) -> bool {
+        self.nodes.get(key).is_none_or(|control| {
+            !matches!(control.spec.kind, Kind::Select | Kind::Multiple)
+                || snapshot.get(key).copied()
+                    == Some(self.select_revisions.get(key).copied().unwrap_or(0))
+        })
     }
 
     /// Apply the canonical state lane's compatibility decisions. Removed/replaced

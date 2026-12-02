@@ -202,6 +202,17 @@ impl Work<'_> {
         if let Some(value) = self.event.geometry.get(&key) {
             return Ok(*value);
         }
+        if let Some(scene) = &self.event.scene_geometry {
+            #[cfg(test)]
+            crate::program::count_action_geometry();
+            let node = scene.projection.as_ref().map_or_else(
+                || scene.tree.get(&key).cloned(),
+                |projection| projection.geometry_node(&key),
+            );
+            if let Some(node) = node {
+                return Ok(Geometry::from_bounds(node.bounds));
+            }
+        }
         Ok(Geometry {
             x: node
                 .calculated_x

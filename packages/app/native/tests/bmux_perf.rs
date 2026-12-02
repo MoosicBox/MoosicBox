@@ -739,14 +739,41 @@ fn measure_trace(
         let started = Instant::now();
         wheel(program, index);
         let update_us = started.elapsed().as_micros();
+        let diagnostic = (std::env::var_os("BMUX_PERF_PHASES").is_some())
+            .then(|| std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(32))));
         let started = Instant::now();
-        presenter.present(program).unwrap();
+        if let Some(records) = &diagnostic {
+            let records = std::rc::Rc::clone(records);
+            bmux_tui::presentation::with_presentation_observer(
+                index as u64,
+                move |record| {
+                    let mut records = records.borrow_mut();
+                    assert!(
+                        records.len() < 64,
+                        "bounded presentation diagnostic records"
+                    );
+                    records.push(record);
+                },
+                || presenter.present(program).unwrap(),
+            );
+        } else {
+            presenter.present(program).unwrap();
+        }
         let prepare_present_us = started.elapsed().as_micros();
+        if let Some(records) = diagnostic {
+            for record in records.borrow().iter() {
+                eprintln!(
+                    "bmux_phase pages={pages} mode={mode} frame={index} phase={:?} elapsed_ns={} success={}",
+                    record.phase, record.elapsed_ns, record.success
+                );
+            }
+        }
         // Public diagnostic value API only: no layout/ABI/serde assumptions.
         // Read after presentation so this attempt includes paint and commit.
         // prepare_us includes project/controls/reveal/resources: do not add
-        // those nested stages again. prepare_us, paint_us and commit_us are
-        // disjoint wall-time scopes, not CPU time. Missing fields in older
+        // those nested stages again. prepare_us, authority_us, paint_us and
+        // commit_us are disjoint wall-time scopes, not CPU time. Authority
+        // captures input evidence after inner preparation. Missing fields in older
         // artifacts are unknown, never zero. Their sum leaves an approximate
         // residual within prepare_present_us (rounding/instrumentation remain).
         let performance = program.performance_snapshot();
@@ -762,6 +789,7 @@ fn measure_trace(
                 "full_layouts": performance.full_layouts,
                 "projection_used": performance.projection_used,
                 "prepare_us": performance.prepare_us,
+                "authority_us": performance.authority_us,
                 "commit_us": performance.commit_us,
                 "project_us": performance.project_us,
                 "controls_us": performance.controls_us,

@@ -165,6 +165,37 @@ pub struct Geometry {
     pub height: f32,
 }
 
+impl Geometry {
+    pub(crate) fn from_bounds(bounds: crate::layout::CellRect) -> Self {
+        Self {
+            x: f32::from(i16::try_from(bounds.x).unwrap_or(if bounds.x < 0 {
+                i16::MIN
+            } else {
+                i16::MAX
+            })) * 8.0,
+            y: f32::from(i16::try_from(bounds.y).unwrap_or(if bounds.y < 0 {
+                i16::MIN
+            } else {
+                i16::MAX
+            })) * 16.0,
+            width: f32::from(u16::try_from(bounds.width).unwrap_or(u16::MAX)) * 8.0,
+            height: f32::from(u16::try_from(bounds.height).unwrap_or(u16::MAX)) * 16.0,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct SceneGeometry {
+    pub tree: std::sync::Arc<crate::layout::LayoutTree>,
+    pub projection: Option<crate::layout::ViewportProjection>,
+}
+
+impl std::fmt::Debug for SceneGeometry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SceneGeometry").finish_non_exhaustive()
+    }
+}
+
 /// Complete event input. Coordinates are logical pixels, never terminal escape data.
 #[derive(Clone, Debug)]
 pub struct EventContext {
@@ -182,6 +213,7 @@ pub struct EventContext {
     pub pointer: Option<(f32, f32)>,
     /// Current presented geometry indexed by canonical node key.
     pub geometry: BTreeMap<String, Geometry>,
+    pub(crate) scene_geometry: Option<SceneGeometry>,
     /// Required for HTTP events; available to DSL as `http.*`.
     pub http: Option<HttpEventContext>,
     /// Correlates a request and its response. The host is responsible for uniqueness.
@@ -204,6 +236,7 @@ impl EventContext {
             keys: Vec::new(),
             pointer: None,
             geometry: BTreeMap::new(),
+            scene_geometry: None,
             http: None,
             request_id: None,
             location: String::new(),

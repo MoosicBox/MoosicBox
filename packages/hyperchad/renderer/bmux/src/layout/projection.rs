@@ -26,6 +26,8 @@ struct Backing {
     parents: Vec<Option<usize>>,
     descendant_dependencies: Vec<Option<usize>>,
     groups: BTreeMap<Option<usize>, Spatial>,
+    artwork: BTreeMap<Option<usize>, Spatial>,
+    fixed_artwork: Spatial,
 }
 
 #[derive(Clone, Copy)]
@@ -108,14 +110,103 @@ fn intersects(a: CellRect, b: CellRect) -> bool {
 }
 
 impl RetainedLayout {
+    /// Index artwork identities once per complete layout baseline. Unknown keys,
+    /// hidden ancestry and empty content boxes are excluded. `new` continues to
+    /// construct ordinary projections without artwork indexing.
+    #[must_use]
+    pub fn with_artwork(tree: Arc<LayoutTree>, artwork_keys: &[String]) -> Self {
+        let mut backing = Self::backing(tree);
+        let tree = &backing.tree;
+        let mut owners = vec![None; tree.nodes.len()];
+        let mut hidden = vec![false; tree.nodes.len()];
+        let mut fixed = vec![false; tree.nodes.len()];
+        for ordinal in 0..tree.nodes.len() {
+            let flags = &tree.scroll_index.nodes[ordinal];
+            let parent = backing.parents[ordinal];
+            hidden[ordinal] = !tree.nodes[ordinal].visible || parent.is_some_and(|p| hidden[p]);
+            fixed[ordinal] = flags.fixed || parent.is_some_and(|p| fixed[p]);
+            owners[ordinal] = if flags.fixed {
+                None
+            } else {
+                parent.and_then(|p| {
+                    let flags = &tree.scroll_index.nodes[p];
+                    if flags.scroll.x() || flags.scroll.y() {
+                        Some(p)
+                    } else {
+                        owners[p]
+                    }
+                })
+            };
+        }
+        let mut entries = BTreeMap::<Option<usize>, Vec<Entry>>::new();
+        let mut fixed_entries = Vec::new();
+        let mut indexed = BTreeSet::new();
+        for key in artwork_keys {
+            let Some(&ordinal) = tree.indices.get(key) else {
+                continue;
+            };
+            if !indexed.insert(ordinal) {
+                continue;
+            }
+            let bounds = tree.nodes[ordinal].content_bounds;
+            if hidden[ordinal] || bounds.width == 0 || bounds.height == 0 {
+                continue;
+            }
+            let entry = Entry {
+                bounds,
+                item: Item::Content(ordinal),
+            };
+            if fixed[ordinal] && owners[ordinal].is_none() {
+                fixed_entries.push(entry);
+            } else {
+                entries.entry(owners[ordinal]).or_default().push(entry);
+            }
+        }
+        for &port in tree.scroll_index.scrollports.iter().rev() {
+            let group = Spatial::build(entries.remove(&Some(port)).unwrap_or_default());
+            if !matches!(group, Spatial::Empty) {
+                let flags = &tree.scroll_index.nodes[port];
+                let mut bounds = group.bounds();
+                if flags.clip.x() {
+                    bounds.x = tree.nodes[port].content_bounds.x;
+                    bounds.width = tree.nodes[port].content_bounds.width;
+                }
+                if flags.clip.y() {
+                    bounds.y = tree.nodes[port].content_bounds.y;
+                    bounds.height = tree.nodes[port].content_bounds.height;
+                }
+                let entry = Entry {
+                    bounds,
+                    item: Item::Port(port),
+                };
+                if fixed[port] && owners[port].is_none() {
+                    fixed_entries.push(entry);
+                } else {
+                    entries.entry(owners[port]).or_default().push(entry);
+                }
+            }
+            backing.artwork.insert(Some(port), group);
+        }
+        backing.artwork.insert(
+            None,
+            Spatial::build(entries.remove(&None).unwrap_or_default()),
+        );
+        backing.fixed_artwork = Spatial::build(fixed_entries);
+        Self(Arc::new(backing))
+    }
+
     /// Index an existing complete layout without cloning its nodes. Rebuild after
     /// source, viewport, metrics or intrinsic geometry changes, not on scrolling.
     #[must_use]
+    pub fn new(tree: Arc<LayoutTree>) -> Self {
+        Self(Arc::new(Self::backing(tree)))
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one-time construction of immutable geometry indexes"
     )]
-    pub fn new(tree: Arc<LayoutTree>) -> Self {
+    fn backing(tree: Arc<LayoutTree>) -> Backing {
         let parents: Vec<_> = tree
             .nodes
             .iter()
@@ -220,12 +311,14 @@ impl RetainedLayout {
             None,
             Spatial::build(entries.remove(&None).unwrap_or_default()),
         );
-        Self(Arc::new(Backing {
+        Backing {
             tree,
             parents,
             descendant_dependencies,
             groups,
-        }))
+            artwork: BTreeMap::new(),
+            fixed_artwork: Spatial::Empty,
+        }
     }
 
     /// Project absolute requested offsets. Unsupported positioned dependencies
@@ -397,7 +490,283 @@ struct Geometry {
     text_clip: CellRect,
 }
 
+/// An artwork identity admitted for resource scheduling, never for paint/input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtworkCandidate {
+    pub key: String,
+    /// Positive-area intersection with the current viewport after clipping.
+    /// A zero directional gap alone does not establish visibility.
+    pub visible: bool,
+    pub distance_cells: u64,
+}
+
+/// Bounded discovery. Truncated results are not guaranteed globally nearest.
+#[derive(Debug, Default)]
+pub struct ArtworkCandidates {
+    pub candidates: Vec<ArtworkCandidate>,
+    pub visited: usize,
+    pub truncated: bool,
+}
+
+struct ArtworkQuery {
+    result: ArtworkCandidates,
+    budget: usize,
+    limit: usize,
+    selected: Option<usize>,
+    window: CellRect,
+    viewport: CellRect,
+    direction: (i8, i8),
+    geometry: BTreeMap<usize, Geometry>,
+}
+
+impl ArtworkQuery {
+    const fn visit(&mut self) -> bool {
+        if self.result.visited == self.budget {
+            self.result.truncated = true;
+            false
+        } else {
+            self.result.visited += 1;
+            true
+        }
+    }
+}
+
 impl ViewportProjection {
+    /// Discover visible artwork and at most one viewport of directional
+    /// lookahead within one scroll context. Only that context's clip is relaxed;
+    /// nested scrollports and ancestor clips remain authoritative.
+    ///
+    /// Every spatial, geometry (including cache hits), and portal visit consumes
+    /// budget. Exhaustion returns partial results with `truncated` set. Neither
+    /// visible projection caches nor hit geometry are changed.
+    /// Returns `None` for invalid directions or unknown/non-scrollport keys.
+    #[allow(clippy::must_use_candidate)]
+    pub fn artwork_candidates(
+        &self,
+        scrollport: Option<&str>,
+        direction: (i8, i8),
+        visit_budget: usize,
+        candidate_limit: usize,
+    ) -> Option<ArtworkCandidates> {
+        if !matches!(direction, (-1..=1, 0) | (0, 1 | -1)) {
+            return None;
+        }
+        let selected = if let Some(key) = scrollport {
+            let ordinal = *self.retained.0.tree.indices.get(key)?;
+            let flags = &self.retained.0.tree.scroll_index.nodes[ordinal];
+            if !flags.scroll.x() && !flags.scroll.y() {
+                return None;
+            }
+            Some(ordinal)
+        } else {
+            None
+        };
+        let screen = CellRect::new(
+            0,
+            0,
+            u64::from(self.viewport().width),
+            u64::from(self.viewport().height),
+        );
+        let mut query = ArtworkQuery {
+            result: ArtworkCandidates::default(),
+            budget: visit_budget,
+            limit: candidate_limit,
+            selected: None,
+            window: screen,
+            viewport: screen,
+            direction,
+            geometry: BTreeMap::new(),
+        };
+        if candidate_limit == 0 {
+            query.result.truncated = true;
+            return Some(query.result);
+        }
+        let viewport = if let Some(ordinal) = selected {
+            let Some(geometry) = self.artwork_geometry(ordinal, &mut query) else {
+                return Some(query.result);
+            };
+            geometry.content_bounds
+        } else {
+            screen
+        };
+        query.viewport = viewport;
+        query.window = match direction {
+            (0, 1) => viewport.union(viewport.translated(0, signed(viewport.height))),
+            (0, -1) => viewport.union(viewport.translated(0, -signed(viewport.height))),
+            (1, 0) => viewport.union(viewport.translated(signed(viewport.width), 0)),
+            (-1, 0) => viewport.union(viewport.translated(-signed(viewport.width), 0)),
+            _ => viewport,
+        };
+        query.selected = selected;
+        query.geometry.clear();
+        self.artwork_group(selected, &mut query);
+        if selected.is_none_or(|ordinal| self.retained.0.parents[ordinal].is_none()) {
+            // Fixed artwork never uses the expanded lookahead clip.
+            query.selected = None;
+            query.window = screen;
+            query.geometry.clear();
+            self.artwork_spatial(&self.retained.0.fixed_artwork, screen, &mut query);
+        }
+        query
+            .result
+            .candidates
+            .sort_by(|a, b| (a.distance_cells, &a.key).cmp(&(b.distance_cells, &b.key)));
+        Some(query.result)
+    }
+
+    fn artwork_geometry(&self, ordinal: usize, query: &mut ArtworkQuery) -> Option<Geometry> {
+        if !query.visit() {
+            return None;
+        }
+        if let Some(&geometry) = query.geometry.get(&ordinal) {
+            return Some(geometry);
+        }
+        let backing = &self.retained.0;
+        let source = &backing.tree.nodes[ordinal];
+        let flags = &backing.tree.scroll_index.nodes[ordinal];
+        let parent = if let Some(parent) = backing.parents[ordinal] {
+            Some(self.artwork_geometry(parent, query)?)
+        } else {
+            None
+        };
+        let (dx, dy) = if flags.fixed {
+            (0, 0)
+        } else {
+            backing.parents[ordinal]
+                .zip(parent)
+                .map_or((0, 0), |(parent, geometry)| {
+                    let base = backing.tree.nodes[parent].scroll_offset;
+                    let next = self.offset(parent);
+                    (
+                        geometry.dx + signed(base.x) - signed(next.x),
+                        geometry.dy + signed(base.y) - signed(next.y),
+                    )
+                })
+        };
+        let content_bounds = source.content_bounds.translated(dx, dy);
+        let clip = if flags.fixed {
+            source.clip
+        } else {
+            parent.map_or_else(
+                || {
+                    if query.selected.is_none() || query.selected == Some(ordinal) {
+                        query.window
+                    } else {
+                        source.clip
+                    }
+                },
+                |geometry| geometry.text_clip,
+            )
+        };
+        let mut text_clip = clip;
+        let own_clip = if query.selected == Some(ordinal) {
+            query.window
+        } else {
+            content_bounds
+        };
+        if flags.clip.x() {
+            text_clip = clip_axis(text_clip, own_clip, true);
+        }
+        if flags.clip.y() {
+            text_clip = clip_axis(text_clip, own_clip, false);
+        }
+        let base = source.scroll_offset;
+        let next = self.offset(ordinal);
+        let geometry = Geometry {
+            dx,
+            dy,
+            tx: dx + signed(base.x) - signed(next.x),
+            ty: dy + signed(base.y) - signed(next.y),
+            bounds: source.bounds.translated(dx, dy),
+            content_bounds,
+            clip,
+            text_clip,
+        };
+        query.geometry.insert(ordinal, geometry);
+        Some(geometry)
+    }
+
+    fn artwork_group(&self, owner: Option<usize>, query: &mut ArtworkQuery) {
+        let Some(group) = self.retained.0.artwork.get(&owner) else {
+            return;
+        };
+        let (dx, dy, clip) = if let Some(owner) = owner {
+            let Some(geometry) = self.artwork_geometry(owner, query) else {
+                return;
+            };
+            (
+                geometry.tx,
+                geometry.ty,
+                geometry.text_clip.intersection(query.window),
+            )
+        } else {
+            (0, 0, query.window)
+        };
+        self.artwork_spatial(group, clip.translated(-dx, -dy), query);
+    }
+
+    fn artwork_spatial(&self, spatial: &Spatial, window: CellRect, query: &mut ArtworkQuery) {
+        if !query.visit() || !intersects(spatial.bounds(), window) {
+            return;
+        }
+        match spatial {
+            Spatial::Empty => {}
+            Spatial::Branch { left, right, .. } => {
+                self.artwork_spatial(left, window, query);
+                if query.result.visited < query.budget
+                    && query.result.candidates.len() < query.limit
+                {
+                    self.artwork_spatial(right, window, query);
+                } else {
+                    query.result.truncated = true;
+                }
+            }
+            Spatial::Leaf(entry) => match entry.item {
+                Item::Port(ordinal) => {
+                    if query.visit() {
+                        self.artwork_group(Some(ordinal), query);
+                    }
+                }
+                Item::Content(ordinal) => {
+                    let Some(geometry) = self.artwork_geometry(ordinal, query) else {
+                        return;
+                    };
+                    let bounds = geometry
+                        .content_bounds
+                        .intersection(geometry.clip)
+                        .intersection(query.window);
+                    if bounds.width == 0 || bounds.height == 0 {
+                        return;
+                    }
+                    if query.result.candidates.len() == query.limit {
+                        query.result.truncated = true;
+                        return;
+                    }
+                    let visible = intersects(bounds, query.viewport);
+                    let distance = if visible {
+                        0
+                    } else {
+                        match query.direction {
+                            (0, 1) => bounds.y.saturating_sub(query.viewport.bottom()),
+                            (0, -1) => query.viewport.y.saturating_sub(bounds.bottom()),
+                            (1, 0) => bounds.x.saturating_sub(query.viewport.right()),
+                            (-1, 0) => query.viewport.x.saturating_sub(bounds.right()),
+                            _ => 0,
+                        }
+                        .max(0)
+                        .unsigned_abs()
+                    };
+                    query.result.candidates.push(ArtworkCandidate {
+                        key: self.retained.0.tree.nodes[ordinal].key.clone(),
+                        visible,
+                        distance_cells: distance,
+                    });
+                }
+                _ => {}
+            },
+        }
+    }
+
     /// Prepare another transactional candidate from this committed projection.
     #[allow(clippy::must_use_candidate)]
     pub fn reproject(&self, offsets: &BTreeMap<String, ScrollOffset>) -> Option<Self> {
@@ -635,5 +1004,518 @@ impl ViewportProjection {
                 Item::Port(ordinal) => self.query_group(Some(ordinal), candidates, work),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod artwork_tests {
+    use super::super::{Axes, LogicalSize, ScrollIndex, ScrollNode};
+    use super::*;
+
+    // Exact cell geometry keeps these query regressions independent of text/font
+    // measurement. Paths and scroll ownership mirror a complete layout baseline.
+    fn node(key: &str, parent: Option<&str>, bounds: CellRect) -> ResolvedNode {
+        ResolvedNode {
+            key: key.into(),
+            path: Vec::new(),
+            parent_key: parent.map(str::to_owned),
+            children: Vec::new(),
+            bounds,
+            clip: CellRect::new(0, 0, 20, 10),
+            content_bounds: bounds,
+            text_clip: CellRect::new(0, 0, 20, 10),
+            content_extents: LogicalSize {
+                width: bounds.width,
+                height: bounds.height,
+            },
+            scroll_offset: ScrollOffset::default(),
+            text_origin: (bounds.x, bounds.y),
+            paint_order: 0,
+            visible: true,
+            hit_regions: Vec::new(),
+            text: Vec::new(),
+            style: super::super::TextStyle::default(),
+        }
+    }
+
+    fn fixture(loaded: usize) -> (RetainedLayout, ViewportProjection) {
+        let mut nodes = vec![node("root", None, CellRect::new(0, 0, 20, 10))];
+        nodes[0].content_extents.height = 100_000;
+        for (key, y) in [("visible", 2), ("near", 12), ("later", 22)] {
+            nodes.push(node(key, Some("root"), CellRect::new(1, y, 4, 2)));
+        }
+        for index in 0..loaded {
+            nodes.push(node(
+                &format!("distant-{index}"),
+                Some("root"),
+                CellRect::new(1, 100 + i64::try_from(index).unwrap() * 20, 4, 2),
+            ));
+        }
+        let indices: BTreeMap<_, _> = nodes
+            .iter()
+            .enumerate()
+            .map(|(ordinal, node)| (node.key.clone(), ordinal))
+            .collect();
+        let mut flags: Vec<_> = nodes
+            .iter()
+            .enumerate()
+            .map(|(ordinal, node)| ScrollNode {
+                parent: node.parent_key.as_ref().map(|key| indices[key]),
+                end: ordinal + 1,
+                ..ScrollNode::default()
+            })
+            .collect();
+        flags[0].scroll = Axes::new(false, true);
+        flags[0].clip = Axes::new(true, true);
+        flags[0].end = nodes.len();
+        for (ordinal, node) in nodes.iter_mut().enumerate() {
+            node.paint_order = ordinal;
+            if ordinal > 0 {
+                node.path = vec![ordinal - 1];
+            }
+        }
+        nodes[0].children = nodes.iter().skip(1).map(|node| node.key.clone()).collect();
+        let keys = nodes
+            .iter()
+            .skip(1)
+            .map(|node| node.key.clone())
+            .collect::<Vec<_>>();
+        let tree = Arc::new(LayoutTree {
+            root_key: "root".into(),
+            viewport: Size::new(20, 10),
+            nodes,
+            indices,
+            scroll_index: Arc::new(ScrollIndex {
+                nodes: flags,
+                scrollports: vec![0],
+            }),
+        });
+        let retained = RetainedLayout::with_artwork(tree, &keys);
+        let projection = retained.project(&BTreeMap::new()).unwrap();
+        (retained, projection)
+    }
+
+    fn identities(result: &ArtworkCandidates) -> Vec<(&str, u64)> {
+        result
+            .candidates
+            .iter()
+            .map(|candidate| (candidate.key.as_str(), candidate.distance_cells))
+            .collect()
+    }
+
+    #[test]
+    fn artwork_touching_boundary_is_not_visible_but_partial_intersection_is() {
+        let (_, initial) = fixture(0);
+        // "near" begins exactly at the bottom of root after this scroll.
+        let touching = initial
+            .reproject(&BTreeMap::from([(
+                "root".into(),
+                ScrollOffset { x: 0, y: 2 },
+            )]))
+            .unwrap();
+        let before = format!("{:?}", touching.visible_nodes());
+        let hit_before = touching.hit_test(2, 9).map(|node| node.key.clone());
+        let down = touching
+            .artwork_candidates(Some("root"), (0, 1), 256, 32)
+            .unwrap();
+        let near = down
+            .candidates
+            .iter()
+            .find(|candidate| candidate.key == "near")
+            .unwrap();
+        assert_eq!(near.distance_cells, 0);
+        assert!(
+            !near.visible,
+            "half-open boundary contact is lookahead, not visibility"
+        );
+        let reverse = touching
+            .artwork_candidates(Some("root"), (0, -1), 256, 32)
+            .unwrap();
+        assert!(
+            !reverse
+                .candidates
+                .iter()
+                .any(|candidate| candidate.key == "near")
+        );
+        assert_eq!(format!("{:?}", touching.visible_nodes()), before);
+        assert_eq!(
+            touching.hit_test(2, 9).map(|node| node.key.clone()),
+            hit_before
+        );
+        let partial = touching
+            .reproject(&BTreeMap::from([(
+                "root".into(),
+                ScrollOffset { x: 0, y: 3 },
+            )]))
+            .unwrap();
+        let down = partial
+            .artwork_candidates(Some("root"), (0, 1), 256, 32)
+            .unwrap();
+        let near = down
+            .candidates
+            .iter()
+            .find(|candidate| candidate.key == "near")
+            .unwrap();
+        assert_eq!(near.distance_cells, 0);
+        assert!(near.visible, "one clipped row is genuinely visible");
+    }
+
+    #[test]
+    fn artwork_loaded_nodes_do_not_expand_query_work() {
+        let (_, small) = fixture(100);
+        let (_, large) = fixture(1000);
+        for projection in [&small, &large] {
+            let result = projection
+                .artwork_candidates(Some("root"), (0, 1), 256, 32)
+                .unwrap();
+            assert_eq!(identities(&result), [("visible", 0), ("near", 2)]);
+            assert!(!result.truncated);
+            assert!(result.visited <= 256);
+        }
+        // Tree depth may differ; work must remain bounded, not proportional to
+        // loaded siblings. Both baselines must finish well below admission cap.
+        let small_work = small
+            .artwork_candidates(Some("root"), (0, 1), 256, 32)
+            .unwrap()
+            .visited;
+        let large_work = large
+            .artwork_candidates(Some("root"), (0, 1), 256, 32)
+            .unwrap()
+            .visited;
+        assert!(large_work <= small_work + 32);
+    }
+
+    #[test]
+    fn artwork_direction_reversal_preserves_paint_and_hit_geometry() {
+        let (_, initial) = fixture(100);
+        let projection = initial
+            .reproject(&BTreeMap::from([(
+                "root".into(),
+                ScrollOffset { x: 0, y: 10 },
+            )]))
+            .unwrap();
+        let before = format!("{:?}", projection.visible_nodes());
+        let hit_before = projection.hit_test(2, 3).map(|node| node.key.clone());
+        let geometry_before = format!("{:?}", projection.geometry_node("near"));
+        let down = projection
+            .artwork_candidates(Some("root"), (0, 1), 256, 32)
+            .unwrap();
+        let up = projection
+            .artwork_candidates(Some("root"), (0, -1), 256, 32)
+            .unwrap();
+        let still = projection
+            .artwork_candidates(Some("root"), (0, 0), 256, 32)
+            .unwrap();
+        assert_eq!(identities(&down), [("near", 0), ("later", 2)]);
+        assert_eq!(identities(&up), [("near", 0), ("visible", 6)]);
+        assert_eq!(identities(&still), [("near", 0)]);
+        assert_eq!(format!("{:?}", projection.visible_nodes()), before);
+        assert_eq!(
+            projection.hit_test(2, 3).map(|node| node.key.clone()),
+            hit_before
+        );
+        assert_eq!(
+            format!("{:?}", projection.geometry_node("near")),
+            geometry_before
+        );
+    }
+
+    #[test]
+    fn artwork_horizontal_lookahead_is_one_viewport_and_clips_cross_axis() {
+        let (retained, _) = fixture(0);
+        let mut tree = (*retained.0.tree).clone();
+        tree.nodes[0].content_extents = LogicalSize::new(100_000, 10);
+        for node in tree.nodes.iter_mut().skip(1) {
+            node.bounds = CellRect::new(node.bounds.y, 1, 2, 2);
+            node.content_bounds = node.bounds;
+            node.text_origin = (node.bounds.x, node.bounds.y);
+        }
+        // At x=22 this remains within a single 20-cell lookahead. Move it
+        // outside the perpendicular viewport to ensure it is not admitted.
+        tree.nodes[3].bounds.y = 12;
+        tree.nodes[3].content_bounds.y = 12;
+        let mut flags: Vec<_> = tree
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(ordinal, _)| ScrollNode {
+                parent: (ordinal > 0).then_some(0),
+                end: ordinal + 1,
+                ..ScrollNode::default()
+            })
+            .collect();
+        flags[0].scroll = Axes::new(true, false);
+        flags[0].clip = Axes::new(true, true);
+        tree.scroll_index = Arc::new(ScrollIndex {
+            nodes: flags,
+            scrollports: vec![0],
+        });
+        let keys = ["visible", "near", "later"].map(str::to_owned);
+        let retained = RetainedLayout::with_artwork(Arc::new(tree), &keys);
+        let initial = retained.project(&BTreeMap::new()).unwrap();
+        let projection = initial
+            .reproject(&BTreeMap::from([(
+                "root".into(),
+                ScrollOffset { x: 10, y: 0 },
+            )]))
+            .unwrap();
+        let right = projection
+            .artwork_candidates(Some("root"), (1, 0), 256, 32)
+            .unwrap();
+        let left = projection
+            .artwork_candidates(Some("root"), (-1, 0), 256, 32)
+            .unwrap();
+        assert_eq!(identities(&right), [("near", 0)]);
+        assert_eq!(identities(&left), [("near", 0), ("visible", 6)]);
+    }
+
+    #[test]
+    fn artwork_budget_and_candidate_caps_are_hard_limits() {
+        let (_, projection) = fixture(1000);
+        for budget in [0, 1, 2, 8, 16] {
+            let result = projection
+                .artwork_candidates(Some("root"), (0, 1), budget, 32)
+                .unwrap();
+            assert!(result.visited <= budget);
+            assert!(result.truncated);
+        }
+        let capped = projection
+            .artwork_candidates(Some("root"), (0, 1), 256, 1)
+            .unwrap();
+        assert!(capped.candidates.len() <= 1);
+        assert!(capped.truncated);
+        let zero = projection
+            .artwork_candidates(Some("root"), (0, 1), 256, 0)
+            .unwrap();
+        assert_eq!(zero.candidates, []);
+        assert!(zero.truncated);
+        assert!(
+            projection
+                .artwork_candidates(Some("missing"), (0, 1), 256, 32)
+                .is_none()
+        );
+        assert!(
+            projection
+                .artwork_candidates(Some("near"), (0, 1), 256, 32)
+                .is_none()
+        );
+        assert!(
+            projection
+                .artwork_candidates(None, (1, 1), 256, 32)
+                .is_none()
+        );
+        assert!(
+            projection
+                .artwork_candidates(None, (0, 2), 256, 32)
+                .is_none()
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "self-contained exact-geometry fixture covering nested clipping, hidden ancestry and fixed artwork"
+    )]
+    fn artwork_nested_clips_hidden_ancestors_and_fixed_bounds() {
+        let (retained, _) = fixture(0);
+        let mut tree = (*retained.0.tree).clone();
+        let mut flags = Vec::new();
+        for source in &tree.scroll_index.nodes {
+            flags.push(ScrollNode {
+                parent: source.parent,
+                end: source.end,
+                scroll: Axes::new(source.scroll.x(), source.scroll.y()),
+                clip: Axes::new(source.clip.x(), source.clip.y()),
+                dependency: source.dependency,
+                fixed: source.fixed,
+            });
+        }
+        let mut ports = vec![0];
+        let mut add = |key: &str, parent: &str, bounds: CellRect, visible, scroll, fixed| {
+            let ordinal = tree.nodes.len();
+            let parent_ordinal = tree.indices[parent];
+            let mut value = node(key, Some(parent), bounds);
+            value.visible = visible;
+            value.path = tree.nodes[parent_ordinal].path.clone();
+            value.path.push(ordinal);
+            value.paint_order = ordinal;
+            tree.nodes[parent_ordinal].children.push(key.into());
+            tree.indices.insert(key.into(), ordinal);
+            tree.nodes.push(value);
+            flags.push(ScrollNode {
+                parent: Some(parent_ordinal),
+                end: ordinal + 1,
+                scroll: Axes::new(false, scroll),
+                clip: Axes::new(scroll, scroll),
+                fixed,
+                ..ScrollNode::default()
+            });
+            if scroll {
+                ports.push(ordinal);
+            }
+        };
+        add(
+            "nested",
+            "root",
+            CellRect::new(10, 2, 8, 4),
+            true,
+            true,
+            false,
+        );
+        add(
+            "nested-visible",
+            "nested",
+            CellRect::new(11, 3, 2, 2),
+            true,
+            false,
+            false,
+        );
+        add(
+            "nested-clipped",
+            "nested",
+            CellRect::new(11, 8, 2, 2),
+            true,
+            false,
+            false,
+        );
+        add(
+            "hidden",
+            "root",
+            CellRect::new(1, 12, 4, 4),
+            false,
+            false,
+            false,
+        );
+        add(
+            "hidden-child",
+            "hidden",
+            CellRect::new(1, 12, 2, 2),
+            true,
+            false,
+            false,
+        );
+        add(
+            "fixed-visible",
+            "root",
+            CellRect::new(15, 1, 2, 2),
+            true,
+            false,
+            true,
+        );
+        add(
+            "fixed-offscreen",
+            "root",
+            CellRect::new(15, 12, 2, 2),
+            true,
+            false,
+            true,
+        );
+        add(
+            "clip",
+            "root",
+            CellRect::new(5, 12, 4, 2),
+            true,
+            false,
+            false,
+        );
+        add(
+            "ancestor-clipped",
+            "clip",
+            CellRect::new(5, 15, 2, 2),
+            true,
+            false,
+            false,
+        );
+        add(
+            "near-port",
+            "root",
+            CellRect::new(10, 12, 8, 4),
+            true,
+            true,
+            false,
+        );
+        add(
+            "near-port-visible",
+            "near-port",
+            CellRect::new(11, 13, 2, 2),
+            true,
+            false,
+            false,
+        );
+        add(
+            "near-port-clipped",
+            "near-port",
+            CellRect::new(11, 18, 2, 2),
+            true,
+            false,
+            false,
+        );
+        flags[tree.indices["clip"]].clip = Axes::new(true, true);
+        let keys = [
+            "nested-visible",
+            "nested-clipped",
+            "hidden-child",
+            "fixed-visible",
+            "fixed-offscreen",
+            "ancestor-clipped",
+            "near-port-visible",
+            "near-port-clipped",
+        ]
+        .map(str::to_owned);
+        tree.scroll_index = Arc::new(ScrollIndex {
+            nodes: flags,
+            scrollports: ports,
+        });
+        let retained = RetainedLayout::with_artwork(Arc::new(tree), &keys);
+        let projection = retained.project(&BTreeMap::new()).unwrap();
+        let fixed_before = projection.geometry_node("fixed-visible").unwrap().bounds;
+        let hit_before = projection.hit_test(11, 8).map(|node| node.key.clone());
+        let paint_before = format!("{:?}", projection.visible_nodes());
+        let result = projection
+            .artwork_candidates(Some("root"), (0, 1), 256, 32)
+            .unwrap();
+        assert_eq!(
+            identities(&result),
+            [
+                ("fixed-visible", 0),
+                ("nested-visible", 0),
+                ("near-port-visible", 3)
+            ]
+        );
+        assert_eq!(
+            result
+                .candidates
+                .iter()
+                .map(|candidate| (candidate.key.as_str(), candidate.visible))
+                .collect::<Vec<_>>(),
+            [
+                ("fixed-visible", true),
+                ("nested-visible", true),
+                ("near-port-visible", false)
+            ]
+        );
+        let nested = projection
+            .artwork_candidates(Some("nested"), (0, 1), 256, 32)
+            .unwrap();
+        assert_eq!(
+            identities(&nested),
+            [("nested-visible", 0), ("nested-clipped", 2)]
+        );
+        // Querying one nested scroll context must not admit sibling/fixed images.
+        assert!(
+            !nested
+                .candidates
+                .iter()
+                .any(|candidate| candidate.key.starts_with("fixed"))
+        );
+        assert_eq!(
+            projection.geometry_node("fixed-visible").unwrap().bounds,
+            fixed_before
+        );
+        assert_eq!(
+            projection.hit_test(11, 8).map(|node| node.key.clone()),
+            hit_before
+        );
+        assert_eq!(format!("{:?}", projection.visible_nodes()), paint_before);
     }
 }

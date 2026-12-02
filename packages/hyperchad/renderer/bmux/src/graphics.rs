@@ -1034,6 +1034,108 @@ mod tests {
     }
 
     #[test]
+    fn prepared_artwork_retains_both_buffers_within_resource_budget() {
+        let (s, _, encoded) = decoded_artwork_store();
+        let prepared = GraphicsStore::prepare_for_display(
+            s.limits,
+            "pending",
+            &GraphicsSource::Memory,
+            &SourcePolicy {
+                allow_memory: true,
+                ..Default::default()
+            },
+            &encoded,
+            None,
+        )
+        .unwrap();
+        let held = prepared.rgba.len() + prepared.png.as_ref().map_or(0, Vec::len);
+        assert!(held <= s.limits.max_resource_bytes);
+        assert!(held <= s.limits.max_total_bytes);
+        assert_eq!(prepared.encoded_bytes, encoded.len());
+        assert!(s.rgba("pending").is_none());
+        let before = s.resident_bytes();
+        drop(prepared);
+        assert_eq!(s.resident_bytes(), before);
+        assert!(s.rgba("art").is_some());
+    }
+
+    #[test]
+    fn prepared_artwork_rejects_encoded_budget_before_decode() {
+        let limits = GraphicsLimits {
+            max_encoded_bytes: 3,
+            ..Default::default()
+        };
+        let result = GraphicsStore::prepare_for_display(
+            limits,
+            "pending",
+            &GraphicsSource::Memory,
+            &SourcePolicy {
+                allow_memory: true,
+                ..Default::default()
+            },
+            b"not an image",
+            None,
+        );
+        assert!(matches!(result, Err(GraphicsError::Limit)));
+    }
+
+    #[test]
+    fn prepared_artwork_rechecks_encoded_budget_without_replacing_duplicate_placements() {
+        let (mut s, _, encoded) = decoded_artwork_store();
+        s.clone_resource("art", "duplicate").unwrap();
+        let policy = SourcePolicy {
+            allow_memory: true,
+            ..Default::default()
+        };
+        let prepared = GraphicsStore::prepare_for_display(
+            s.limits,
+            "art",
+            &GraphicsSource::Memory,
+            &policy,
+            &encoded,
+            None,
+        )
+        .unwrap();
+        let before = s.resident_bytes();
+        let original = s.rgba("art").unwrap().2.to_vec();
+        s.limits.max_encoded_bytes = encoded.len() - 1;
+        assert_eq!(
+            s.install_prepared("art", &GraphicsSource::Memory, &policy, prepared),
+            Err(GraphicsError::Limit),
+        );
+        assert_eq!(s.resident_bytes(), before);
+        assert_eq!(s.rgba("art").unwrap().2, original);
+        assert_eq!(s.rgba("duplicate").unwrap().2, original);
+    }
+
+    #[test]
+    fn prepared_artwork_zero_entry_budget_cannot_evict_existing_artwork() {
+        let (mut s, _, encoded) = decoded_artwork_store();
+        let policy = SourcePolicy {
+            allow_memory: true,
+            ..Default::default()
+        };
+        let prepared = GraphicsStore::prepare_for_display(
+            s.limits,
+            "incoming",
+            &GraphicsSource::Memory,
+            &policy,
+            &encoded,
+            None,
+        )
+        .unwrap();
+        let before = s.resident_bytes();
+        s.limits.max_entries = 0;
+        assert_eq!(
+            s.install_prepared("incoming", &GraphicsSource::Memory, &policy, prepared),
+            Err(GraphicsError::Limit),
+        );
+        assert_eq!(s.resident_bytes(), before);
+        assert!(s.rgba("art").is_some());
+        assert!(s.rgba("incoming").is_none());
+    }
+
+    #[test]
     fn prepared_decode_does_not_mutate_store_and_install_rechecks_limits_and_policy() {
         let (mut s, _, encoded) = decoded_artwork_store();
         let policy = SourcePolicy {
