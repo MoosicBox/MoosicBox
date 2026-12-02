@@ -212,9 +212,27 @@ export async function processRoute(
     return false;
 }
 
+// Elements with hx-trigger="revealed" fire their route once, the first time
+// they scroll into view, the way an infinite list asks for its next page
+const revealedObserver = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+
+        const element = entry.target as HTMLElement;
+        revealedObserver.unobserve(element);
+
+        if (element.isConnected) {
+            processRoute(element);
+        }
+    }
+});
+
 onAttr('hx-trigger', ({ element, attr }) => {
-    if (attr === 'load') {
-        return processRoute(element);
+    switch (attr) {
+        case 'load':
+            return processRoute(element);
+        case 'revealed':
+            return revealedObserver.observe(element);
     }
 });
 

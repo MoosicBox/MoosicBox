@@ -179,6 +179,46 @@ describe('routing', () => {
         });
     });
 
+    describe('hx-trigger="revealed"', () => {
+        test('waits until the element scrolls into view', async ({
+            worker,
+        }) => {
+            let requests = 0;
+
+            worker.use(
+                http.get('/api/next-page', () => {
+                    requests++;
+                    return new HttpResponse('<div>Next Page</div>', {
+                        headers: { 'content-type': 'text/html' },
+                    });
+                }),
+            );
+
+            const { processElement } = await import('../../src/core');
+            await import('../../src/routing');
+
+            const spacer = document.createElement('div');
+            spacer.style.height = '5000px';
+            document.body.appendChild(spacer);
+
+            const button = document.createElement('button');
+            button.setAttribute('hx-get', '/api/next-page');
+            button.setAttribute('hx-trigger', 'revealed');
+            document.body.appendChild(button);
+
+            processElement(button, true);
+
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            expect(requests).toBe(0);
+
+            button.scrollIntoView();
+
+            await vi.waitFor(() => expect(requests).toBe(1), {
+                timeout: 3000,
+            });
+        });
+    });
+
     describe('hx-trigger="change"', () => {
         test('triggers request on select change', async ({ worker }) => {
             let requestUrl = '';
