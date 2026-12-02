@@ -13,7 +13,7 @@ import qualification_matrix_acceptance as verify
 ci = verify.ci
 PIPELINES = (*ci.PRODUCT_TESTS,
              ("moosicbox_audio_encoder", "opus", "opus_pipeline_lifecycle"),
-             ("moosicbox_files", "files,encoder-opus-native", "opus_pipeline"))
+             ("moosicbox_files", "files,encoder-opus,decoder-opus", "opus_pipeline"))
 
 
 def write(path, data):

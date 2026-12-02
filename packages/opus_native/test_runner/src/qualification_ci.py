@@ -288,11 +288,11 @@ def acceptance_inventory():
 
 
 PRODUCT_TESTS = (
-    ("moosicbox_audio_encoder", "opus-native", "opus_public_acceptance"),
-    ("moosicbox_audio_encoder", "opus-native", "opus_long_frames"),
-    ("moosicbox_audio_encoder", "opus-native", "opus_mode_boundaries"),
-    ("moosicbox_audio_encoder", "opus-native", "opus_stream_lifecycle"),
-    ("moosicbox_player", "encoder-opus-native", "opus_encode_modes"),
+    ("moosicbox_audio_encoder", "opus", "opus_public_acceptance"),
+    ("moosicbox_audio_encoder", "opus", "opus_long_frames"),
+    ("moosicbox_audio_encoder", "opus", "opus_mode_boundaries"),
+    ("moosicbox_audio_encoder", "opus", "opus_stream_lifecycle"),
+    ("moosicbox_player", "encoder-opus,decoder-opus", "opus_encode_modes"),
 )
 
 
@@ -322,7 +322,7 @@ PRODUCT_LIVE_TESTS = ("selected_modes_match_qualified_public_c_pcm",
 def product_live_tests(execution, reference):
     env = dict(acceptance_environment(execution.env), MOOSICBOX_OPUS_REFERENCE_ORACLE=str(reference))
     base = ["cargo", "test", "--locked", "--offline", "-j", "2", "-p", "moosicbox_player",
-            "--no-default-features", "--features", "encoder-opus-native", "--release",
+            "--no-default-features", "--features", "encoder-opus,decoder-opus", "--release",
             "--test", "opus_encode_modes"]
     listing = execution.run(base + ["--", "--ignored", "--list"], timeout=1800, env=env)
     require_filters_select(listing, PRODUCT_LIVE_TESTS, "moosicbox_player opus_encode_modes")
