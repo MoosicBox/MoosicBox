@@ -14,7 +14,6 @@ version     = "0.5.0"
 examples = true
 
 [dependencies]
-moosicbox_assert        = { workspace = true }
 moosicbox_audio_decoder = { workspace = true }
 moosicbox_audio_encoder = { workspace = true }
 moosicbox_audio_output  = { workspace = true }
@@ -24,7 +23,6 @@ moosicbox_logging       = { workspace = true, features = ["macros"] }
 moosicbox_music_api     = { workspace = true }
 moosicbox_music_models  = { workspace = true }
 moosicbox_profiles      = { workspace = true, optional = true, features = ["api"] }
-moosicbox_resampler     = { workspace = true }
 moosicbox_session       = { workspace = true }
 moosicbox_stream_utils  = { workspace = true, features = ["http-range-source"] }
 
@@ -49,7 +47,6 @@ regex            = { workspace = true }
 serde            = { workspace = true, features = ["derive"] }
 symphonia        = { workspace = true }
 thiserror        = { workspace = true }
-tokio            = { workspace = true, features = ["macros", "rt", "time", "tracing"] }
 url              = { workspace = true }
 
 [dev-dependencies]
@@ -65,7 +62,6 @@ test-log           = { workspace = true }
 default = ["all-decoders", "all-encoders", "api", "cpal", "local", "openapi"]
 
 fail-on-warnings = [
-    "moosicbox_assert/fail-on-warnings",
     "moosicbox_audio_decoder/fail-on-warnings",
     "moosicbox_audio_encoder/fail-on-warnings",
     "moosicbox_audio_output/fail-on-warnings",
@@ -75,7 +71,6 @@ fail-on-warnings = [
     "moosicbox_music_api/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
     "moosicbox_profiles?/fail-on-warnings",
-    "moosicbox_resampler/fail-on-warnings",
     "moosicbox_session/fail-on-warnings",
     "moosicbox_stream_utils/fail-on-warnings",
     "switchy_async/fail-on-warnings",
@@ -86,7 +81,6 @@ fail-on-warnings = [
 
 profiling = [
     "dep:profiling",
-    "moosicbox_resampler/profiling",
 ]
 
 api = [
@@ -132,11 +126,6 @@ encoder-opus = [
     "format-opus",
     "moosicbox_audio_encoder/opus",
 ]
-encoder-opus-native = [
-    "decoder-opus-native",
-    "format-opus",
-    "moosicbox_audio_encoder/opus-native",
-]
 
 all-decoders    = ["all-os-decoders", "decoder-mp3"]
 all-os-decoders = ["decoder-aac", "decoder-flac", "decoder-opus"]
@@ -146,7 +135,6 @@ decoder-flac = ["format-flac", "moosicbox_audio_decoder/flac"]
 decoder-mp3  = ["format-mp3", "moosicbox_audio_decoder/mp3"]
 decoder-opus = ["format-opus", "moosicbox_audio_decoder/opus"]
 # Capability only: select Native explicitly in playback/decode options.
-decoder-opus-native = ["format-opus", "moosicbox_audio_decoder/opus-native"]
 
 all-formats = [
     "all-os-formats",

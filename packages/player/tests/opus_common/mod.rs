@@ -34,7 +34,6 @@ pub type Block = (usize, Vec<f32>);
 pub fn player_decode_options() -> DecodeOptions {
     DecodeOptions {
         decoder: symphonia::core::codecs::audio::AudioDecoderOptions::default().verify(true),
-        ..DecodeOptions::default()
     }
 }
 

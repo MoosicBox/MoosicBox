@@ -15,11 +15,11 @@ use thiserror::Error;
 /// is enabled.
 #[must_use]
 pub fn create_format_probe() -> symphonia::core::formats::probe::Probe {
-    #[cfg(feature = "opus-base")]
+    #[cfg(feature = "opus")]
     {
         moosicbox_opus::create_opus_probe()
     }
-    #[cfg(not(feature = "opus-base"))]
+    #[cfg(not(feature = "opus"))]
     {
         let mut probe = symphonia::core::formats::probe::Probe::new();
         symphonia::default::register_enabled_formats(&mut probe);
@@ -27,7 +27,7 @@ pub fn create_format_probe() -> symphonia::core::formats::probe::Probe {
     }
 }
 
-pub use options::{DecodeOptions, OpusDecodeBackend};
+pub use options::DecodeOptions;
 mod options;
 
 pub mod pipeline;

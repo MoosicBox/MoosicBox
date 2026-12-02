@@ -45,10 +45,7 @@ all-os-formats = ["aac", "flac", "opus"]
 aac          = []
 flac         = []
 mp3          = []
-opus         = ["opus-native"]
-opus-base    = ["dep:moosicbox_opus"]
-opus-libopus = ["moosicbox_opus/libopus", "opus-base"]
-opus-native  = ["moosicbox_opus/native", "opus-base"]
+opus         = ["dep:moosicbox_opus"]
 
 [[bench]]
 harness = false

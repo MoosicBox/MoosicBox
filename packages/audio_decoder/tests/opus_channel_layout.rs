@@ -1,10 +1,10 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
-#![cfg(feature = "opus-native")]
+#![cfg(feature = "opus")]
 
-use moosicbox_opus::{OpusBackend, OpusDecoder};
+use moosicbox_opus::OpusDecoder;
 use symphonia::core::{
     audio::{Channels, Position, layouts::CHANNEL_LAYOUT_MONO},
-    codecs::audio::{AudioCodecParameters, well_known::CODEC_ID_OPUS},
+    codecs::audio::{AudioCodecParameters, AudioDecoderOptions, well_known::CODEC_ID_OPUS},
 };
 
 fn params(count: u8, family: u8, channels: Channels) -> AudioCodecParameters {
@@ -33,7 +33,7 @@ fn mono_stock_and_canonical_positions_are_accepted_for_both_families() {
         for channels in [CHANNEL_LAYOUT_MONO, Position::FRONT_LEFT.into()] {
             let params = params(1, family, channels);
             assert!(
-                OpusDecoder::try_new_with_backend(&params, OpusBackend::Native).is_ok(),
+                OpusDecoder::try_new(&params, &AudioDecoderOptions::default()).is_ok(),
                 "family {family}, channels {:?}",
                 params.channels
             );
@@ -47,7 +47,7 @@ fn mono_alias_does_not_accept_other_speakers_or_wrong_multichannel_positions() {
         for position in [Position::FRONT_RIGHT, Position::REAR_CENTER, Position::LFE1] {
             let params = params(1, family, position.into());
             assert!(
-                OpusDecoder::try_new_with_backend(&params, OpusBackend::Native).is_err(),
+                OpusDecoder::try_new(&params, &AudioDecoderOptions::default()).is_err(),
                 "family {family}, position {position:?}"
             );
         }
@@ -56,7 +56,7 @@ fn mono_alias_does_not_accept_other_speakers_or_wrong_multichannel_positions() {
             family,
             (Position::FRONT_LEFT | Position::FRONT_CENTER).into(),
         );
-        assert!(OpusDecoder::try_new_with_backend(&params, OpusBackend::Native).is_err());
+        assert!(OpusDecoder::try_new(&params, &AudioDecoderOptions::default()).is_err());
     }
     // A family-one surround layout with six speakers, but SIDE instead of REAR,
     // must still fail even though its channel count matches the header.
@@ -67,11 +67,11 @@ fn mono_alias_does_not_accept_other_speakers_or_wrong_multichannel_positions() {
         | Position::SIDE_LEFT
         | Position::SIDE_RIGHT;
     let params = params(6, 1, wrong_surround.into());
-    assert!(OpusDecoder::try_new_with_backend(&params, OpusBackend::Native).is_err());
+    assert!(OpusDecoder::try_new(&params, &AudioDecoderOptions::default()).is_err());
 }
 
 #[test]
 fn mono_alias_does_not_bypass_unsupported_mapping_family() {
     let params = params(1, 255, Position::FRONT_LEFT.into());
-    assert!(OpusDecoder::try_new_with_backend(&params, OpusBackend::Native).is_err());
+    assert!(OpusDecoder::try_new(&params, &AudioDecoderOptions::default()).is_err());
 }

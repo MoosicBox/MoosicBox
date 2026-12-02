@@ -167,11 +167,6 @@ encoder-opus = [
     "format-opus",
     "moosicbox_audio_encoder?/opus",
 ]
-encoder-opus-native = [
-    "decoder-opus-native",
-    "format-opus",
-    "moosicbox_audio_encoder?/opus-native",
-]
 
 all-decoders    = ["all-os-decoders", "decoder-mp3"]
 all-os-decoders = ["decoder-aac", "decoder-flac", "decoder-opus"]
@@ -180,7 +175,6 @@ decoder-aac         = ["format-aac", "moosicbox_audio_decoder?/aac"]
 decoder-flac        = ["format-flac", "moosicbox_audio_decoder?/flac"]
 decoder-mp3         = ["format-mp3", "moosicbox_audio_decoder?/mp3"]
 decoder-opus        = ["format-opus", "moosicbox_audio_decoder?/opus"]
-decoder-opus-native = ["format-opus", "moosicbox_audio_decoder?/opus-native"]
 
 
 all-formats = [

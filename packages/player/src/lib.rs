@@ -74,8 +74,8 @@ use std::{
     sync::{Arc, LazyLock, RwLock},
 };
 
-/// Explicit per-playback decoder options and Opus implementation selection.
-pub use moosicbox_audio_decoder::{DecodeOptions, OpusDecodeBackend};
+/// Decoder options for playback.
+pub use moosicbox_audio_decoder::DecodeOptions;
 
 use async_trait::async_trait;
 use atomic_float::AtomicF64;
@@ -508,10 +508,7 @@ impl PlaybackHandler {
 
     /// Sets the audio output factory for this handler.
     #[must_use]
-    pub fn with_output(
-        mut self,
-        output: Option<Arc<std::sync::Mutex<AudioOutputInfo>>>,
-    ) -> Self {
+    pub fn with_output(mut self, output: Option<Arc<std::sync::Mutex<AudioOutputInfo>>>) -> Self {
         self.output = output;
         self
     }

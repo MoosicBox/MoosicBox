@@ -275,7 +275,6 @@ impl LocalPlayer {
             decode_options: crate::DecodeOptions {
                 decoder: symphonia::core::codecs::audio::AudioDecoderOptions::default()
                     .verify(true),
-                ..crate::DecodeOptions::default()
             },
             source,
             output: None,
