@@ -100,7 +100,7 @@ let connection_id = app_state.get_or_init_connection_id().await?;
 
 ```rust
 use moosicbox_app_state::{AppState, PlayerType};
-use moosicbox_audio_output::AudioOutputFactory;
+use moosicbox_audio_output::AudioOutputInfo;
 use moosicbox_session::models::ApiPlaybackTarget;
 
 // Create a new player for a session

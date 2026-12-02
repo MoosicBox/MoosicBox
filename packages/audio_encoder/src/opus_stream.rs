@@ -36,9 +36,8 @@ pub enum OpusEncodeMode {
 
 /// Configuration for interleaved Opus PCM encoding.
 ///
-/// Default and explicit modes remain fixed; `Auto` opts in to qualified native
-/// adaptation. No C fallback is used. Pass this configuration through `SignalChainStep::with_opus_encoder`
-/// or the files crate's `get_audio_bytes_with_opus_encoder`.
+/// Default and explicit modes remain fixed; `Auto` opts in to qualified adaptation. The
+/// pipeline's Opus node builds this from an output format (`pipeline::opus::OpusSettings`).
 /// Packet durations, pre-skip and EOS granules use the container's 48-kHz clock.
 #[derive(Clone, Copy, Debug)]
 pub struct OpusEncodeConfig {

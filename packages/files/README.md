@@ -272,7 +272,8 @@ With the `files` feature enabled:
 - `files::track` - Track file management and streaming
 - `files::album` - Album cover art handling
 - `files::artist` - Artist artwork handling
-- `files::track_pool` - Track pooling and caching
+- `files::track_stream` - Transcodes on the audio pipeline (`transcode`, `transcode_to`)
+- `files::shared_run` - Transcodes encoded once and shared by concurrent and later requests
 
 With the `api` feature enabled:
 
@@ -331,20 +332,13 @@ Optional dependencies (enabled by features):
 
 - `actix-web` / `actix-files` - Web server framework (with `api` feature)
 - `moosicbox_music_api` / `moosicbox_music_models` - Music API integration (with `files` feature)
-- `moosicbox_audio_decoder` / `moosicbox_audio_output` - Audio processing (with decoder/encoder features)
+- `moosicbox_audio_decoder` / `moosicbox_audio_encoder` / `moosicbox_audio_pipeline` - Decoding, encoding, and transcoding (with decoder/encoder features)
 - `moosicbox_image` - Image processing (with `image` feature)
 - `utoipa` - OpenAPI documentation (with `openapi` feature)
 
-### Explicit decode backend
+### Explicit encoder settings
 
-`files::track::get_audio_bytes_with_options(source, format, size, start, end,
-options)` accepts `moosicbox_audio_decoder::DecodeOptions` for local and remote
-transcoding. `decoder-opus` retains Libopus compatibility; independent
-`decoder-opus-native` enables native capability. Explicit options bypass the
-legacy shared encoded-byte cache, whose key has no decoder/options identity.
-Source-format passthrough does not decode. Existing APIs keep their defaults.
-
-Transcoded streams now preserve terminal decoder failures as `io::Error` items
-after any emitted bytes. The legacy byte pool cannot replay upstream errors,
-so only source-format passthrough uses that cache; transcoding bypasses it for
-both legacy and explicit-options calls. No generic cache protocol was changed.
+`files::track_stream::transcode_to(source, &output, format, &options)` transcodes to a
+full `OutputFormat`, encoder settings included (for example an Opus mode and packet
+duration from `moosicbox_audio_encoder::pipeline::opus::OpusSettings`). Every transcode
+streams as it encodes, and a failure mid-stream ends the body with an error.

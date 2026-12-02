@@ -48,10 +48,10 @@ use moosicbox_upnp::player::UpnpPlayer;
 - `player::UpnpPlayer`
     - Main UPnP player type used by MoosicBox playback.
     - Constructor: `UpnpPlayer::new(source_to_music_api, device, service, source, handle)`.
-    - Implements `moosicbox_player::Player` for playback control and `TryFrom<UpnpPlayer> for AudioOutputFactory` for audio output integration.
+    - Implements `moosicbox_player::Player` for playback control, and converts into an `AudioOutputInfo` (`upnp:<udn>`) to be listed as an output.
 - `player::UpnpAvTransportService`
     - Wrapper around a discovered UPnP AVTransport service.
-    - Implements `TryFrom<UpnpAvTransportService> for AudioOutputFactory`.
+    - Converts into an `AudioOutputInfo` to be listed as an output.
 - `player::DEFAULT_SEEK_RETRY_OPTIONS`
     - Default retry policy used for UPnP seek behavior.
 - `listener` module (enabled by `listener` feature)

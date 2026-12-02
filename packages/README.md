@@ -160,7 +160,7 @@ Selected package and example directories. This is a navigation aid, not a count 
 - **[moosicbox_parsing_utils](parsing_utils)** - Utilities for parsing integer sequences and ranges
 - **[moosicbox_date_utils](date_utils)** - Date parsing and manipulation utilities
 - **[moosicbox_paging](paging)** - Pagination utilities for data sets
-- **[moosicbox_stream_utils](stream_utils)** - Byte stream utilities with ByteWriter/ByteStream
+- **[moosicbox_stream_utils](stream_utils)** - HTTP range source for the audio pipeline, and stream stall monitoring
 - **[moosicbox_channel_utils](channel_utils)** - Channel utilities for async communication
 
 ### Media & Image Processing
