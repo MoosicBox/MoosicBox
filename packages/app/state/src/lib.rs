@@ -50,7 +50,7 @@ use std::{
 
 use hyperchad::state::sqlite::SqlitePersistence;
 use moosicbox_app_ws::{ConnectWsError, WsHandle};
-use moosicbox_audio_output::{AudioOutputFactory, AudioOutputScannerError};
+use moosicbox_audio_output::{AudioOutputInfo, AudioOutputScannerError};
 use moosicbox_audio_zone::models::{ApiAudioZoneWithSession, ApiPlayer};
 use moosicbox_music_models::PlaybackQuality;
 use moosicbox_paging::Page;
@@ -78,7 +78,7 @@ mod persistence;
 /// synchronizing playback state across clients.
 pub mod ws;
 
-type ApiPlayersMap = (ApiPlayer, PlayerType, AudioOutputFactory);
+type ApiPlayersMap = (ApiPlayer, PlayerType, AudioOutputInfo);
 
 static PROXY_CLIENT: LazyLock<switchy_http::Client> = LazyLock::new(switchy_http::Client::new);
 
@@ -164,9 +164,6 @@ pub enum InitUpnpError {
     /// `UPnP` device scanner error
     #[error(transparent)]
     UpnpDeviceScanner(#[from] switchy_upnp::UpnpDeviceScannerError),
-    /// Audio output configuration error
-    #[error(transparent)]
-    AudioOutput(#[from] moosicbox_audio_output::AudioOutputError),
     /// Error registering players with the server
     #[error(transparent)]
     RegisterPlayers(#[from] RegisterPlayersError),
@@ -1163,8 +1160,8 @@ impl AppState {
     /// ```ignore
     /// # use moosicbox_app_state::{AppState, PlayerType};
     /// # use moosicbox_session::models::ApiPlaybackTarget;
-    /// # use moosicbox_audio_output::AudioOutputFactory;
-    /// # async fn example(state: AppState, output: AudioOutputFactory) -> Result<(), Box<dyn std::error::Error>> {
+    /// # use moosicbox_audio_output::AudioOutputInfo;
+    /// # async fn example(state: AppState, output: AudioOutputInfo) -> Result<(), Box<dyn std::error::Error>> {
     /// let player = state
     ///     .new_player(
     ///         1,
@@ -1183,7 +1180,7 @@ impl AppState {
         &self,
         session_id: u64,
         playback_target: ApiPlaybackTarget,
-        output: AudioOutputFactory,
+        output: AudioOutputInfo,
         player_type: PlayerType,
     ) -> Result<PlaybackHandler, AppStateError> {
         let profile = { self.profile.read().await.clone() };
@@ -1484,7 +1481,7 @@ impl AppState {
         &self,
         session_id: u64,
         audio_zone_id: u64,
-        players: Vec<(ApiPlayer, PlayerType, AudioOutputFactory)>,
+        players: Vec<(ApiPlayer, PlayerType, AudioOutputInfo)>,
     ) -> Result<(), AppStateError> {
         log::debug!(
             "set_audio_zone_active_players: session_id={session_id} audio_zone_id={audio_zone_id} {:?}",
@@ -1583,7 +1580,7 @@ impl AppState {
         let audio_zones_binding = self.current_audio_zones.read().await;
         let audio_zones: &[ApiAudioZoneWithSession] = audio_zones_binding.as_ref();
         let players_binding = self.current_players.read().await;
-        let players: &[(ApiPlayer, PlayerType, AudioOutputFactory)] = players_binding.as_ref();
+        let players: &[(ApiPlayer, PlayerType, AudioOutputInfo)] = players_binding.as_ref();
 
         log::debug!(
             "\
@@ -1681,8 +1678,7 @@ impl AppState {
                 service: Box::new(service.service.clone()),
                 handle: UPNP_LISTENER_HANDLE.get().unwrap().clone(),
             };
-            let output: AudioOutputFactory =
-                service.try_into().map_err(InitUpnpError::AudioOutput)?;
+            let output = AudioOutputInfo::from(service);
 
             outputs.push((output, player_type));
         }
@@ -1985,7 +1981,7 @@ impl AppState {
     ///
     /// # Errors
     ///
-    /// * If any `UpnpAvTransportService`s fail to convert to `AudioOutputFactory`s
+    /// * If any `UpnpAvTransportService`s fail to convert to `AudioOutputInfo`s
     /// * If there is a `PlayerError`
     pub async fn update_connection_outputs(
         &self,
@@ -1995,7 +1991,7 @@ impl AppState {
             return Ok(());
         };
 
-        let local_outputs = moosicbox_audio_output::output_factories().await;
+        let local_outputs = moosicbox_audio_output::outputs().await;
         #[cfg(feature = "upnp")]
         let upnp_outputs = self
             .upnp_av_transport_services
@@ -2003,9 +1999,8 @@ impl AppState {
             .await
             .iter()
             .cloned()
-            .map(TryInto::try_into)
-            .collect::<Result<Vec<AudioOutputFactory>, moosicbox_audio_output::AudioOutputError>>()
-            .map_err(|e| AppStateError::unknown(format!("Error: {e:?}")))?;
+            .map(AudioOutputInfo::from)
+            .collect::<Vec<_>>();
 
         #[cfg(not(feature = "upnp"))]
         let upnp_outputs = vec![];
@@ -2023,7 +2018,7 @@ impl AppState {
             );
 
             let binding = self.current_players.read().await;
-            let current_players: &[(ApiPlayer, PlayerType, AudioOutputFactory)] = binding.as_ref();
+            let current_players: &[(ApiPlayer, PlayerType, AudioOutputInfo)] = binding.as_ref();
 
             if let Some((_player, ptype, output)) = current_players.iter().find(|(x, _, _)| {
                 log::trace!(
@@ -2091,13 +2086,13 @@ impl AppState {
             }
         }
 
-        if moosicbox_audio_output::output_factories().await.is_empty() {
+        if moosicbox_audio_output::outputs().await.is_empty() {
             moosicbox_audio_output::scan_outputs()
                 .await
                 .map_err(ScanOutputsError::AudioOutputScanner)?;
         }
 
-        let outputs = moosicbox_audio_output::output_factories().await;
+        let outputs = moosicbox_audio_output::outputs().await;
         log::debug!("scan_outputs: scanned outputs={outputs:?}");
 
         let players = outputs

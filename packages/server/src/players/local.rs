@@ -64,7 +64,7 @@ pub async fn init(
             moosicbox_ws::WebsocketSendError::Unknown("No ws server handle".into())
         })?;
 
-    for audio_output in moosicbox_audio_output::output_factories().await {
+    for audio_output in moosicbox_audio_output::outputs().await {
         if let Err(err) = register_server_player(
             config_db,
             handle.clone(),
@@ -133,7 +133,7 @@ fn handle_server_playback_update(
                 if let Some((_, player)) = existing {
                     player
                 } else {
-                    let outputs = moosicbox_audio_output::output_factories().await;
+                    let outputs = moosicbox_audio_output::outputs().await;
 
                     // Every output of the zone plays at once; the first is the primary.
                     let zone_outputs: Vec<_> = audio_zone
@@ -242,7 +242,7 @@ pub async fn register_server_player(
     #[cfg(feature = "tunnel")] tunnel_handle: Option<
         &moosicbox_tunnel_sender::sender::TunnelSenderHandle,
     >,
-    audio_output: moosicbox_audio_output::AudioOutputFactory,
+    audio_output: moosicbox_audio_output::AudioOutputInfo,
 ) -> Result<(), moosicbox_ws::WebsocketSendError> {
     use crate::WS_SERVER_HANDLE;
 

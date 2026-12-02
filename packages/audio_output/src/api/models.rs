@@ -5,7 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AudioOutputFactory, AudioSpec};
+use moosicbox_audio_pipeline::models::StreamSpec;
+
+use crate::AudioOutputInfo;
 
 /// API representation of an audio output device.
 ///
@@ -21,8 +23,8 @@ pub struct ApiAudioOutput {
     pub spec: ApiSignalSpec,
 }
 
-impl From<AudioOutputFactory> for ApiAudioOutput {
-    fn from(value: AudioOutputFactory) -> Self {
+impl From<AudioOutputInfo> for ApiAudioOutput {
+    fn from(value: AudioOutputInfo) -> Self {
         Self {
             id: value.id,
             name: value.name,
@@ -43,11 +45,11 @@ pub struct ApiSignalSpec {
     pub channels: usize,
 }
 
-impl From<AudioSpec> for ApiSignalSpec {
-    fn from(value: AudioSpec) -> Self {
+impl From<StreamSpec> for ApiSignalSpec {
+    fn from(value: StreamSpec) -> Self {
         Self {
-            rate: value.rate(),
-            channels: value.channels().count(),
+            rate: value.sample_rate,
+            channels: usize::from(value.channels.count()),
         }
     }
 }

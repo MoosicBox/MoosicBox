@@ -20,7 +20,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use moosicbox_audio_output::AudioOutputFactory;
+use moosicbox_audio_output::AudioOutputInfo;
 use moosicbox_audio_pipeline::models::{PipelineEvent, TrackTag};
 use moosicbox_music_models::id::Id;
 use moosicbox_session::models::UpdateSession;
@@ -75,9 +75,9 @@ pub struct LocalPlayer {
     decode_options: crate::DecodeOptions,
     source: PlayerSource,
     /// The audio output this player plays to (the primary, with several)
-    pub output: Option<Arc<Mutex<AudioOutputFactory>>>,
+    pub output: Option<Arc<Mutex<AudioOutputInfo>>>,
     /// Every audio output of the zone, the primary first
-    outputs: Vec<AudioOutputFactory>,
+    outputs: Vec<AudioOutputInfo>,
     sinks: Vec<SinkFactory>,
     /// Current playback session state
     pub playback: Arc<RwLock<Option<Playback>>>,
@@ -302,14 +302,14 @@ impl LocalPlayer {
 
     /// Plays to `output` (resolved to its device when playback starts).
     #[must_use]
-    pub fn with_output(self, output: AudioOutputFactory) -> Self {
+    pub fn with_output(self, output: AudioOutputInfo) -> Self {
         self.with_outputs(vec![output])
     }
 
     /// Plays to every output of an audio zone at once; the first is the primary, whose
     /// clock the progress follows.
     #[must_use]
-    pub fn with_outputs(mut self, outputs: Vec<AudioOutputFactory>) -> Self {
+    pub fn with_outputs(mut self, outputs: Vec<AudioOutputInfo>) -> Self {
         self.output = outputs
             .first()
             .cloned()

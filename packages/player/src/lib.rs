@@ -82,7 +82,7 @@ use atomic_float::AtomicF64;
 use flume::SendError;
 use futures::Future;
 use local_ip_address::local_ip;
-use moosicbox_audio_output::AudioOutputFactory;
+use moosicbox_audio_output::AudioOutputInfo;
 use moosicbox_json_utils::{ParseError, database::DatabaseFetchError};
 use moosicbox_music_api::{MusicApi, models::TrackAudioQuality};
 use moosicbox_music_models::{ApiSource, AudioFormat, PlaybackQuality, Track, id::Id};
@@ -96,8 +96,6 @@ use switchy_async::util::CancellationToken;
 use switchy_database::profiles::LibraryDatabase;
 use thiserror::Error;
 
-use crate::symphonia::PlaybackError;
-
 #[cfg(feature = "api")]
 /// HTTP API endpoints for playback control.
 ///
@@ -109,20 +107,10 @@ pub mod api;
 #[cfg(feature = "local")]
 /// Local audio player implementation.
 ///
-/// This module provides a local player implementation that uses the Symphonia decoder
-/// for audio playback. It handles audio output, volume control, seeking, and playback
-/// state management for local audio files and streams.
+/// A player on a persistent playback session: the audio pipeline plays to the device, and
+/// seeking, pausing, volume, gapless playlists, and crossfades act on it directly.
 pub mod local;
 pub mod session;
-
-/// Audio signal processing chain for encoding and decoding.
-pub mod signal_chain;
-/// Asynchronous audio file playback using Symphonia.
-pub mod symphonia;
-/// Synchronous audio decoding using Symphonia.
-pub mod symphonia_unsync;
-/// Volume control and mixing utilities.
-pub mod volume_mixer;
 
 /// Default retry options for seek operations.
 ///
@@ -162,8 +150,6 @@ pub enum PlayerError {
     IO(#[from] std::io::Error),
     #[error("Format not supported: {0:?}")]
     UnsupportedFormat(AudioFormat),
-    #[error(transparent)]
-    PlaybackError(#[from] PlaybackError),
     #[error("Track fetch failed: {0}")]
     TrackFetchFailed(String),
     #[error("Album fetch failed: {0}")]
@@ -203,8 +189,6 @@ pub enum PlayerError {
     MissingSessionId,
     #[error("Missing profile")]
     MissingProfile,
-    #[error("Audio output error: {0}")]
-    AudioOutput(#[from] moosicbox_audio_output::AudioError),
 }
 
 /// Represents an active playback session.
@@ -488,7 +472,7 @@ pub struct PlaybackHandler {
     /// Current playback session state
     pub playback: Arc<std::sync::RwLock<Option<Playback>>>,
     /// Audio output factory for creating audio streams
-    pub output: Option<Arc<std::sync::Mutex<AudioOutputFactory>>>,
+    pub output: Option<Arc<std::sync::Mutex<AudioOutputInfo>>>,
     /// The underlying player implementation
     pub player: Arc<Box<dyn Player + Sync>>,
 }
@@ -526,7 +510,7 @@ impl PlaybackHandler {
     #[must_use]
     pub fn with_output(
         mut self,
-        output: Option<Arc<std::sync::Mutex<AudioOutputFactory>>>,
+        output: Option<Arc<std::sync::Mutex<AudioOutputInfo>>>,
     ) -> Self {
         self.output = output;
         self
@@ -2508,7 +2492,7 @@ mod tests {
             let handler = PlaybackHandler::new(MockPlayer);
             assert!(handler.output.is_none());
 
-            let output: Option<Arc<std::sync::Mutex<AudioOutputFactory>>> = None;
+            let output: Option<Arc<std::sync::Mutex<AudioOutputInfo>>> = None;
             let handler = handler.with_output(output);
             assert!(handler.output.is_none());
         }

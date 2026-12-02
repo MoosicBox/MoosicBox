@@ -10949,28 +10949,13 @@ name = "moosicbox_audio_output"
 version = "0.5.0"
 dependencies = [
  "actix-web",
- "atomic_float",
- "bytes",
  "cpal",
- "fdk-aac",
- "flume",
  "log 0.4.34",
- "moosicbox_assert",
- "moosicbox_audio_decoder",
- "moosicbox_audio_encoder",
  "moosicbox_audio_pipeline",
- "moosicbox_opus",
  "moosicbox_paging",
- "moosicbox_resampler",
- "moosicbox_stream_utils",
- "mp3lame-encoder",
- "ogg",
- "opus",
- "rb",
  "serde",
  "switchy_async",
  "switchy_time",
- "symphonia",
  "test-log",
  "thiserror 2.0.21",
  "utoipa",
@@ -11180,13 +11165,13 @@ dependencies = [
  "moosicbox_async_service",
  "moosicbox_audio_decoder",
  "moosicbox_audio_encoder",
- "moosicbox_audio_output",
  "moosicbox_audio_pipeline",
  "moosicbox_audiotags",
  "moosicbox_config",
  "moosicbox_image",
  "moosicbox_music_api",
  "moosicbox_music_models",
+ "moosicbox_ogg_opus",
  "moosicbox_parsing_utils",
  "moosicbox_stream_utils",
  "pretty_assertions",
@@ -15653,12 +15638,6 @@ dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
 ]
-
-[[package]]
-name = "rb"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "56cf8381505b60ae18a4097f1d0be093287ca3bf4fbb23d36ac5ad3bba335daa"
 
 [[package]]
 name = "rcgen"

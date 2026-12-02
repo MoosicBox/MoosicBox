@@ -19,7 +19,7 @@ use std::{
 use async_trait::async_trait;
 use flume::{Receiver, Sender, unbounded};
 use moosicbox_async_service::CancellationToken;
-use moosicbox_audio_output::{AudioOutputError, AudioOutputFactory, AudioSpec};
+use moosicbox_audio_output::{AudioOutputInfo, ChannelLayout, SampleFormat, StreamSpec};
 use moosicbox_music_api::{SourceToMusicApi, models::TrackAudioQuality};
 use moosicbox_session::models::UpdateSession;
 use rupnp::{Device, Service};
@@ -618,23 +618,14 @@ impl UpnpPlayer {
     }
 }
 
-impl TryFrom<UpnpPlayer> for AudioOutputFactory {
-    type Error = AudioOutputError;
-
-    fn try_from(player: UpnpPlayer) -> Result<Self, Self::Error> {
-        let name = player.device.friendly_name().to_string();
-        let udn = player.device.udn();
-        let spec = AudioSpec::new(
-            384_000,
-            symphonia::core::audio::layouts::CHANNEL_LAYOUT_STEREO,
-        );
-
-        let id = format!("upnp:{udn}");
-
-        // A renderer pulls the track over HTTP: there is no local audio to write to it.
-        Ok(Self::new(id, name, spec, move || {
-            Err(AudioOutputError::UnsupportedOutputConfiguration)
-        }))
+impl From<UpnpPlayer> for AudioOutputInfo {
+    // A renderer pulls the track over HTTP: there is no local device to open.
+    fn from(player: UpnpPlayer) -> Self {
+        Self {
+            id: format!("upnp:{}", player.device.udn()),
+            name: player.device.friendly_name().to_string(),
+            spec: StreamSpec::new(384_000, ChannelLayout::Stereo, SampleFormat::F32),
+        }
     }
 }
 
@@ -647,23 +638,14 @@ pub struct UpnpAvTransportService {
     pub service: Service,
 }
 
-impl TryFrom<UpnpAvTransportService> for AudioOutputFactory {
-    type Error = AudioOutputError;
-
-    fn try_from(player: UpnpAvTransportService) -> Result<Self, Self::Error> {
-        let name = player.device.friendly_name().to_string();
-        let udn = player.device.udn();
-        let spec = AudioSpec::new(
-            384_000,
-            symphonia::core::audio::layouts::CHANNEL_LAYOUT_STEREO,
-        );
-
-        let id = format!("upnp:{udn}");
-
-        // A renderer pulls the track over HTTP: there is no local audio to write to it.
-        Ok(Self::new(id, name, spec, move || {
-            Err(AudioOutputError::UnsupportedOutputConfiguration)
-        }))
+impl From<UpnpAvTransportService> for AudioOutputInfo {
+    // A renderer pulls the track over HTTP: there is no local device to open.
+    fn from(player: UpnpAvTransportService) -> Self {
+        Self {
+            id: format!("upnp:{}", player.device.udn()),
+            name: player.device.friendly_name().to_string(),
+            spec: StreamSpec::new(384_000, ChannelLayout::Stereo, SampleFormat::F32),
+        }
     }
 }
 

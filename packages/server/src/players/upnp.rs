@@ -23,7 +23,7 @@ use crate::{CONFIG_DB, UPNP_LISTENER_HANDLE, WS_SERVER_HANDLE};
 pub static UPNP_PLAYERS: LazyLock<
     switchy_async::sync::RwLock<
         Vec<(
-            moosicbox_audio_output::AudioOutputFactory,
+            moosicbox_audio_output::AudioOutputInfo,
             UpnpPlayer,
             moosicbox_player::PlaybackHandler,
         )>,
@@ -35,7 +35,7 @@ static SESSION_UPNP_PLAYERS: LazyLock<
         BTreeMap<
             u64,
             (
-                moosicbox_audio_output::AudioOutputFactory,
+                moosicbox_audio_output::AudioOutputInfo,
                 moosicbox_player::PlaybackHandler,
             ),
         >,
@@ -110,7 +110,7 @@ pub async fn init(
 pub async fn load_upnp_players() -> Result<(), switchy_upnp::UpnpDeviceScannerError> {
     static SERVICE_ID: &str = "urn:upnp-org:serviceId:AVTransport";
 
-    use moosicbox_audio_output::AudioOutputFactory;
+    use moosicbox_audio_output::AudioOutputInfo;
     use moosicbox_player::{PlaybackHandler, PlayerSource};
 
     switchy_upnp::scan_devices().await?;
@@ -141,10 +141,7 @@ pub async fn load_upnp_players() -> Result<(), switchy_upnp::UpnpDeviceScannerEr
             );
 
             let playback = player.playback.clone();
-            let output: AudioOutputFactory = player
-                .clone()
-                .try_into()
-                .expect("Failed to create audio output factory for UpnpPlayer");
+            let output = AudioOutputInfo::from(player.clone());
 
             let handler = PlaybackHandler::new(player.clone())
                 .with_playback(playback)
@@ -309,7 +306,7 @@ pub async fn register_upnp_player(
     #[cfg(feature = "tunnel")] tunnel_handle: Option<
         &moosicbox_tunnel_sender::sender::TunnelSenderHandle,
     >,
-    audio_output: moosicbox_audio_output::AudioOutputFactory,
+    audio_output: moosicbox_audio_output::AudioOutputInfo,
 ) -> Result<(), moosicbox_ws::WebsocketSendError> {
     log::debug!("register_upnp_player: Registering audio_output={audio_output:?}");
     let connection_id = "self";

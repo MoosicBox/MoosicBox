@@ -98,7 +98,7 @@ pub async fn audio_outputs_endpoint(
 ) -> Result<Json<Page<ApiAudioOutput>>> {
     let offset = query.offset.unwrap_or(0);
     let limit = query.limit.unwrap_or(30);
-    let outputs = crate::output_factories().await;
+    let outputs = crate::outputs().await;
     let total = u32::try_from(outputs.len()).unwrap();
     let outputs = outputs
         .into_iter()

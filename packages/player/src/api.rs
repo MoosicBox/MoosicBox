@@ -121,7 +121,6 @@ impl From<PlayerError> for actix_web::Error {
             PlayerError::UnsupportedFormat(format) => {
                 ErrorBadRequest(format!("Unsupported format: {format:?}"))
             }
-            PlayerError::PlaybackError(err) => ErrorInternalServerError(err),
             PlayerError::Playback(message) => ErrorInternalServerError(message),
             PlayerError::Send(err) => ErrorInternalServerError(err),
             PlayerError::IO(err) => ErrorInternalServerError(err),
@@ -136,7 +135,6 @@ impl From<PlayerError> for actix_web::Error {
             | PlayerError::MissingProfile => ErrorInternalServerError(err),
             PlayerError::Acquire(err) => ErrorInternalServerError(err),
             PlayerError::Seek(err) => ErrorInternalServerError(err),
-            PlayerError::AudioOutput(err) => ErrorInternalServerError(err),
         }
     }
 }
@@ -161,7 +159,7 @@ async fn get_player(
     #[cfg(feature = "local")]
     {
         use crate::{PlayerSource, local::LocalPlayer};
-        use moosicbox_audio_output::default_output_factory;
+        use moosicbox_audio_output::default_output;
 
         Ok(PLAYER_CACHE
             .lock()
@@ -182,7 +180,7 @@ async fn get_player(
                 .await
                 .map_err(ErrorInternalServerError)?
                 .with_output(
-                    default_output_factory()
+                    default_output()
                         .await
                         .ok_or_else(|| ErrorInternalServerError("Missing default audio output"))?,
                 );
@@ -206,7 +204,7 @@ async fn get_player(
                     LocalPlayer::new(PlayerSource::Local, None)
                         .await
                         .map_err(ErrorInternalServerError)?
-                        .with_output(default_output_factory().await.ok_or_else(|| {
+                        .with_output(default_output().await.ok_or_else(|| {
                             ErrorInternalServerError("Missing default audio output")
                         })?);
 
