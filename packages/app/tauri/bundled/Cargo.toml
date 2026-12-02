@@ -58,6 +58,10 @@ decoder-mp3 = [
     "moosicbox_downloader/decoder-mp3",
     "moosicbox_server/decoder-mp3",
 ]
+decoder-opus = [
+    "moosicbox_downloader/decoder-opus",
+    "moosicbox_server/decoder-opus",
+]
 
 format-aac = ["moosicbox_downloader/format-aac", "moosicbox_server/format-aac"]
 format-flac = [
@@ -65,3 +69,7 @@ format-flac = [
     "moosicbox_server/format-flac",
 ]
 format-mp3 = ["moosicbox_downloader/format-mp3", "moosicbox_server/format-mp3"]
+format-opus = [
+    "moosicbox_downloader/format-opus",
+    "moosicbox_server/format-opus",
+]

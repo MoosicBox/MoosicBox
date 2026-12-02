@@ -143,6 +143,7 @@ all-decoders = [
 all-os-decoders = [
     "decoder-aac",
     "decoder-flac",
+    "decoder-opus",
     "moosicbox_app_native?/all-os-decoders",
     "moosicbox_player/all-os-decoders",
 ]
@@ -162,6 +163,11 @@ decoder-mp3 = [
     "moosicbox_app_tauri_bundled?/decoder-mp3",
     "moosicbox_player/decoder-mp3",
 ]
+decoder-opus = [
+    "moosicbox_app_native?/decoder-opus",
+    "moosicbox_app_tauri_bundled?/decoder-opus",
+    "moosicbox_player/decoder-opus",
+]
 
 all-formats = [
     "all-os-formats",
@@ -175,6 +181,7 @@ all-formats = [
 all-os-formats = [
     "format-aac",
     "format-flac",
+    "format-opus",
     "moosicbox_app_native?/all-os-formats",
     "moosicbox_app_native_ui?/all-os-formats",
     "moosicbox_music_models/all-os-formats",
@@ -202,6 +209,13 @@ format-mp3 = [
     "moosicbox_app_tauri_bundled?/format-mp3",
     "moosicbox_music_models/mp3",
     "moosicbox_player/format-mp3",
+]
+format-opus = [
+    "moosicbox_app_native?/format-opus",
+    "moosicbox_app_state/opus",
+    "moosicbox_app_tauri_bundled?/format-opus",
+    "moosicbox_music_models/opus",
+    "moosicbox_player/format-opus",
 ]
 
 # Player audio outputs
