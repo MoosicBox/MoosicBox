@@ -41,7 +41,13 @@ use std::{
 use clap::Parser;
 use futures::StreamExt as _;
 use moosicbox_audiotags::Tag;
-use moosicbox_files::{files::track::get_audio_bytes, save_bytes_stream_to_file};
+use moosicbox_files::{
+    files::{
+        track::passthrough_bytes,
+        track_stream::{TranscodeOptions, transcode},
+    },
+    save_bytes_stream_to_file,
+};
 use moosicbox_music_api::models::TrackSource;
 use moosicbox_music_models::{AudioFormat, TrackApiSource, from_extension_to_audio_format};
 use thiserror::Error;
@@ -139,19 +145,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         output.display()
     );
 
-    let bytes = get_audio_bytes(
-        TrackSource::LocalFilePath {
-            path: source.to_str().unwrap().to_string(),
-            format: source_encoding,
-            track_id: None,
-            source: TrackApiSource::Local,
-        },
-        output_encoding,
-        None,
-        None,
-        None,
-    )
-    .await?;
+    let source_track = TrackSource::LocalFilePath {
+        path: source.to_str().unwrap().to_string(),
+        format: source_encoding,
+        track_id: None,
+        source: TrackApiSource::Local,
+    };
+    // The same format is a copy of the source's bytes; anything else is a transcode on the
+    // audio pipeline (the path the server streams tracks through).
+    let bytes = if output_encoding == AudioFormat::Source || output_encoding == source_encoding {
+        passthrough_bytes(source_track, output_encoding, None, None, None).await?
+    } else {
+        transcode(&source_track, output_encoding, &TranscodeOptions::default()).await?
+    };
 
     log::debug!("Saving file ({})", output.display());
 
