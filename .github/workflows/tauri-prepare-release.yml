@@ -659,7 +659,7 @@ jobs:
                       ${{ steps.assets_dir.outputs.path }}/MoosicBox${{ matrix.release.tag && format('_{0}', matrix.release.tag) || '' }}.aab
 
             - name: Upload Assets
-              uses: softprops/action-gh-release@v2.2.2
+              uses: softprops/action-gh-release@v3.0.5
               with:
                   token: ${{ secrets.WORKFLOW_MANAGEMENT_TOKEN }}
                   files: assets/*
@@ -765,7 +765,7 @@ jobs:
                   assets: ${{ steps.asset_names.outputs.output }}
 
             - name: Upload Assets
-              uses: softprops/action-gh-release@v2.2.2
+              uses: softprops/action-gh-release@v3.0.5
               with:
                   token: ${{ secrets.WORKFLOW_MANAGEMENT_TOKEN }}
                   files: ${{ steps.asset_names.outputs.output }}
