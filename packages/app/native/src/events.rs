@@ -94,7 +94,12 @@ async fn refresh_audio_zone_with_sessions() {
 }
 
 async fn update_audio_zones(zones: &[ApiAudioZoneWithSession], connections: &[ApiConnection]) {
-    let container = moosicbox_app_native_ui::audio_zones::audio_zones(zones, connections);
+    let playback_target = STATE.current_playback_target.read().await.clone();
+    let container = moosicbox_app_native_ui::audio_zones::audio_zones(
+        zones,
+        connections,
+        playback_target.as_ref(),
+    );
     let view = View::builder().with_fragments(container).build();
     let response = RENDERER.get().unwrap().render(view).await;
     if let Err(e) = response {

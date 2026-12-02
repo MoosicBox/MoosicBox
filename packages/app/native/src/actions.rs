@@ -9,7 +9,7 @@ use hyperchad::actions::{self, logic::Value};
 use moosicbox_app_native_ui::Action;
 use moosicbox_app_state::AppStateError;
 use moosicbox_music_api::{SourceToMusicApi as _, profiles::PROFILES};
-use moosicbox_session_models::{UpdateSession, UpdateSessionPlaylist};
+use moosicbox_session_models::{PlaybackTarget, UpdateSession, UpdateSessionPlaylist};
 use moosicbox_ws::models::{InboundPayload, UpdateSessionPayload};
 
 use crate::{PROFILE, STATE};
@@ -90,8 +90,11 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
                 return Ok(());
             };
 
-            let playback_target =
-                { STATE.current_playback_target.read().await.clone() }.or(session.playback_target);
+            let chosen_target = STATE.current_playback_target.read().await.clone();
+            let playback_target = match chosen_target {
+                Some(target) => Some(target),
+                None => session.playback_target.or(default_playback_target().await),
+            };
 
             let Some(playback_target) = playback_target else {
                 log::debug!("handle_action: no playback_target");
@@ -440,4 +443,30 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
             }
         }
     }
+}
+
+/// Picks where playback goes when nothing has been chosen: the first audio
+/// zone, else the first output of a connected player.
+async fn default_playback_target() -> Option<PlaybackTarget> {
+    if let Some(zone) = STATE.current_audio_zones.read().await.first() {
+        return Some(PlaybackTarget::AudioZone {
+            audio_zone_id: zone.id,
+        });
+    }
+
+    STATE
+        .current_connections
+        .read()
+        .await
+        .iter()
+        .filter(|connection| connection.alive)
+        .find_map(|connection| {
+            connection
+                .players
+                .first()
+                .map(|player| PlaybackTarget::ConnectionOutput {
+                    connection_id: connection.connection_id.clone(),
+                    output_id: player.audio_output_id.clone(),
+                })
+        })
 }

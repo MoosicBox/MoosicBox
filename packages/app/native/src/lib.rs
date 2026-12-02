@@ -196,6 +196,12 @@ pub fn init() -> Router {
         .with_route_result("/audio-zones", |req| async {
             routes::handle_route_result(routes::audio_zones_route(req).await)
         })
+        .with_route_result("/audio-zones/players", |req| async {
+            routes::handle_route_result(routes::audio_zone_players_route(req).await)
+        })
+        .with_route_result("/playback-target", |req| async {
+            routes::handle_route_result(routes::playback_target_route(req).await)
+        })
         .with_route_result("/playback-sessions", |req| async {
             routes::handle_route_result(routes::playback_sessions_route(req).await)
         })

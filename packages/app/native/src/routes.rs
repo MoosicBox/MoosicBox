@@ -20,7 +20,7 @@ use moosicbox_app_native_ui::{
     state::State,
 };
 use moosicbox_app_state::AppStateError;
-use moosicbox_audio_zone_models::ApiAudioZoneWithSession;
+use moosicbox_audio_zone_models::{ApiAudioZoneWithSession, UpdateAudioZone};
 use moosicbox_downloader::api::models::{ApiDownloadLocation, ApiDownloadTask};
 use moosicbox_music_api::{SourceToMusicApi as _, profiles::PROFILES};
 use moosicbox_music_api_api::models::{ApiMusicApi, AuthValues};
@@ -31,7 +31,7 @@ use moosicbox_music_models::{
 };
 use moosicbox_paging::Page;
 use moosicbox_scan_models::api::ApiScanPath;
-use moosicbox_session_models::ApiSession;
+use moosicbox_session_models::{ApiSession, PlaybackTarget};
 use serde::Deserialize;
 use switchy::http::models::Method;
 
@@ -290,25 +290,212 @@ pub async fn artist_albums_list_route(req: RouteRequest) -> Result<View, RouteEr
     )
 }
 
-/// Handles loading the audio zones list with their associated sessions.
+/// Handles listing, creating, renaming and deleting audio zones.
+///
+/// * `GET` lists the zones.
+/// * `POST` creates a "New Zone".
+/// * `PATCH ?id=` renames a zone to the `name` form field.
+/// * `DELETE ?id=` deletes a zone. If it was the playback target, the first
+///   remaining zone becomes the target.
+///
+/// Every method answers with the refreshed zones list.
 ///
 /// # Errors
 ///
-/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+/// * [`RouteError::UnsupportedMethod`] for any other method
+/// * [`RouteError::MissingQueryParam`] if `id` is missing when renaming or deleting
+/// * [`RouteError::ParseBody`] if the rename form is invalid
 /// * [`RouteError::MissingConnection`] if no server connection is configured
-/// * [`RouteError::Reqwest`] if the HTTP request to the server fails
+/// * [`RouteError::Reqwest`] if an HTTP request to the server fails
 /// * [`RouteError::RouteFailed`] if the server returns an error response
-pub async fn audio_zones_route(req: RouteRequest) -> Result<View, RouteError> {
-    if !matches!(req.method, Method::Get) {
+pub async fn audio_zones_route(req: RouteRequest) -> Result<Content, RouteError> {
+    let state = convert_state(&STATE).await;
+    let connection = require_ready_connection(&state)?;
+    let host = &connection.api_url;
+    let zone_id = || {
+        req.query
+            .get("id")
+            .ok_or(RouteError::MissingQueryParam("id"))
+            .and_then(|id| Ok(id.parse::<u64>()?))
+    };
+
+    let response = match req.method {
+        Method::Get => None,
+        Method::Post => Some(
+            CLIENT
+                .post(&format!("{host}/audio-zone"))
+                .header("moosicbox-profile", PROFILE)
+                .query_param("name", "New Zone")
+                .send()
+                .await?,
+        ),
+        Method::Patch => {
+            let id = zone_id()?;
+            let RenameAudioZoneRequest { name } = req.parse_form()?;
+            Some(
+                CLIENT
+                    .patch(&format!("{host}/audio-zone"))
+                    .header("moosicbox-profile", PROFILE)
+                    .query_param("id", &id.to_string())
+                    .json(&UpdateAudioZone {
+                        id,
+                        name: Some(name),
+                        players: None,
+                    })
+                    .send()
+                    .await?,
+            )
+        }
+        Method::Delete => {
+            let id = zone_id()?;
+            let response = CLIENT
+                .delete(&format!("{host}/audio-zone"))
+                .header("moosicbox-profile", PROFILE)
+                .query_param("id", &id.to_string())
+                .send()
+                .await?;
+
+            let was_target = *STATE.current_playback_target.read().await
+                == Some(PlaybackTarget::AudioZone { audio_zone_id: id });
+            if was_target {
+                let zones = fetch_audio_zones(host).await?;
+                let fallback = zones.first().map(|zone| PlaybackTarget::AudioZone {
+                    audio_zone_id: zone.id,
+                });
+                STATE.set_playback_target(fallback).await?;
+            }
+
+            Some(response)
+        }
+        _ => return Err(RouteError::UnsupportedMethod),
+    };
+
+    if let Some(response) = response
+        && !response.status().is_success()
+    {
+        let message = format!("Error: {} {}", response.status(), response.text().await?);
+        log::error!("{message}");
+        return Err(RouteError::RouteFailed(message.into()));
+    }
+
+    audio_zones_content(host).await
+}
+
+/// Handles adding a player to an audio zone, or removing it.
+///
+/// Query: `id` (zone), `playerId`, and `enabled`. Answers with the refreshed
+/// zones list.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not POST
+/// * [`RouteError::MissingQueryParam`] if a query parameter is missing
+/// * [`RouteError::ParseInt`] if an id is not a number
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if an HTTP request to the server fails
+/// * [`RouteError::RouteFailed`] if the zone doesn't exist or the server fails
+pub async fn audio_zone_players_route(req: RouteRequest) -> Result<Content, RouteError> {
+    if !matches!(req.method, Method::Post) {
         return Err(RouteError::UnsupportedMethod);
     }
+
+    let query = |name| {
+        req.query
+            .get(name)
+            .ok_or(RouteError::MissingQueryParam(name))
+    };
+    let zone_id = query("id")?.parse::<u64>()?;
+    let player_id = query("playerId")?.parse::<u64>()?;
+    let enabled = query("enabled")? == "true";
 
     let state = convert_state(&STATE).await;
     let connection = require_ready_connection(&state)?;
     let host = &connection.api_url;
 
-    let url = format!("{host}/audio-zone/with-session?moosicboxProfile={PROFILE}");
-    let response = CLIENT.get(&url).send().await?;
+    let zones = fetch_audio_zones(host).await?;
+    let zone = zones
+        .iter()
+        .find(|zone| zone.id == zone_id)
+        .ok_or_else(|| RouteError::RouteFailed(format!("No audio zone {zone_id}").into()))?;
+
+    let players = zone
+        .players
+        .iter()
+        .map(|player| player.player_id)
+        .filter(|id| *id != player_id)
+        .chain(enabled.then_some(player_id))
+        .collect();
+
+    let response = CLIENT
+        .patch(&format!("{host}/audio-zone"))
+        .header("moosicbox-profile", PROFILE)
+        .query_param("id", &zone_id.to_string())
+        .json(&UpdateAudioZone {
+            id: zone_id,
+            name: None,
+            players: Some(players),
+        })
+        .send()
+        .await?;
+
+    if !response.status().is_success() {
+        let message = format!("Error: {} {}", response.status(), response.text().await?);
+        log::error!("{message}");
+        return Err(RouteError::RouteFailed(message.into()));
+    }
+
+    audio_zones_content(host).await
+}
+
+/// Handles choosing where playback goes: an audio zone (`audioZoneId`) or one
+/// connection's output (`connectionId` and `outputId`). The choice is
+/// remembered across restarts. Answers with the refreshed zones list.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not POST
+/// * [`RouteError::MissingQueryParam`] if neither target is given
+/// * [`RouteError::ParseInt`] if `audioZoneId` is not a number
+/// * [`RouteError::AppState`] if the choice can't be saved
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if an HTTP request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn playback_target_route(req: RouteRequest) -> Result<Content, RouteError> {
+    if !matches!(req.method, Method::Post) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+
+    let target = if let Some(audio_zone_id) = req.query.get("audioZoneId") {
+        PlaybackTarget::AudioZone {
+            audio_zone_id: audio_zone_id.parse()?,
+        }
+    } else {
+        let query = |name| {
+            req.query
+                .get(name)
+                .ok_or(RouteError::MissingQueryParam(name))
+        };
+        PlaybackTarget::ConnectionOutput {
+            connection_id: query("connectionId")?.clone(),
+            output_id: query("outputId")?.clone(),
+        }
+    };
+
+    STATE.set_playback_target(Some(target)).await?;
+
+    let state = convert_state(&STATE).await;
+    let connection = require_ready_connection(&state)?;
+
+    audio_zones_content(&connection.api_url).await
+}
+
+/// Fetches the server's audio zones with their sessions.
+async fn fetch_audio_zones(host: &str) -> Result<Vec<ApiAudioZoneWithSession>, RouteError> {
+    let response = CLIENT
+        .get(&format!("{host}/audio-zone/with-session"))
+        .header("moosicbox-profile", PROFILE)
+        .send()
+        .await?;
 
     if !response.status().is_success() {
         let message = format!("Error: {} {}", response.status(), response.text().await?);
@@ -318,7 +505,29 @@ pub async fn audio_zones_route(req: RouteRequest) -> Result<View, RouteError> {
 
     let zones: Page<ApiAudioZoneWithSession> = response.json().await?;
 
-    Ok(moosicbox_app_native_ui::audio_zones::audio_zones(&zones, &[]).into())
+    Ok(zones.into_items())
+}
+
+/// Renders the zones list, with this app's view of the connections and the
+/// current playback target.
+async fn audio_zones_content(host: &str) -> Result<Content, RouteError> {
+    let zones = fetch_audio_zones(host).await?;
+    let connections = STATE.current_connections.read().await.clone();
+    let playback_target = STATE.current_playback_target.read().await.clone();
+
+    let markup = moosicbox_app_native_ui::audio_zones::audio_zones(
+        &zones,
+        &connections,
+        playback_target.as_ref(),
+    );
+
+    Ok(Content::builder().with_fragments(markup).build())
+}
+
+/// Form body for renaming an audio zone.
+#[derive(Deserialize)]
+struct RenameAudioZoneRequest {
+    name: String,
 }
 
 /// Handles loading the list of active playback sessions.

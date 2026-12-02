@@ -466,7 +466,7 @@ pub fn albums_list_start(
     albums_list_page(state, albums, filtered_sources, sort, size, search)
 }
 
-fn encode_query_value(value: &str) -> String {
+pub(crate) fn encode_query_value(value: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut encoded = String::new();
     for byte in value.bytes() {

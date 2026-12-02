@@ -780,7 +780,7 @@ pub fn audio_zones() -> Containers {
         AUDIO_ZONES_ID,
         &container! {
             h1 { "Audio Zones" }
-            button { "New" }
+            button hx-post="/audio-zones" { "New" }
         },
         &container! {
             div id=(AUDIO_ZONES_CONTENT_ID) hx-get="/audio-zones" hx-trigger="load" {
