@@ -34,7 +34,7 @@ use hyperchad::state::{StatePersistence as _, sqlite::SqlitePersistence};
 use moosicbox_app_models::Connection;
 use strum::{AsRefStr, EnumString};
 
-use crate::{AppState, AppStateError, ConnectionConfig};
+use crate::{AppState, AppStateError, ConnectionConfig, PlaybackTarget};
 
 /// Keys used for persisting application state to storage.
 ///
@@ -53,6 +53,8 @@ pub enum PersistenceKey {
     Connections,
     /// Default location for downloaded files
     DefaultDownloadLocation,
+    /// The zone or output that playback is sent to
+    PlaybackTarget,
 }
 
 impl From<PersistenceKey> for String {
@@ -142,7 +144,19 @@ impl AppState {
     }
 
     #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    /// Loads the persisted settings that live in memory while the app runs.
     async fn init_persistence(&self) -> Result<(), AppStateError> {
+        let persistence = self.persistence().await;
+
+        let default_download_location: Option<String> = persistence
+            .get(PersistenceKey::DefaultDownloadLocation)
+            .await?;
+        let playback_target: Option<PlaybackTarget> =
+            persistence.get(PersistenceKey::PlaybackTarget).await?;
+
+        *self.default_download_location.write().unwrap() = default_download_location;
+        *self.current_playback_target.write().await = playback_target;
+
         Ok(())
     }
 
@@ -443,6 +457,30 @@ impl AppState {
         }
 
         Ok(connections)
+    }
+
+    /// Sets the zone or output that playback is sent to, and remembers it
+    /// for future application starts.
+    ///
+    /// # Errors
+    ///
+    /// * If the persistence fails
+    pub async fn set_playback_target(
+        &self,
+        playback_target: Option<PlaybackTarget>,
+    ) -> Result<(), AppStateError> {
+        let persistence = self.persistence().await;
+        if let Some(target) = &playback_target {
+            persistence
+                .set(PersistenceKey::PlaybackTarget, target)
+                .await?;
+        } else {
+            persistence.remove(PersistenceKey::PlaybackTarget).await?;
+        }
+
+        *self.current_playback_target.write().await = playback_target;
+
+        Ok(())
     }
 
     pub(crate) async fn persist_default_download_location(
@@ -990,6 +1028,24 @@ mod tests {
             .expect("No connection name found");
 
         assert_eq!(name, "My Connection");
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_app_state_restores_playback_target() {
+        let state = AppState::new().with_persistence_in_memory().await.unwrap();
+        let target = PlaybackTarget::AudioZone { audio_zone_id: 7 };
+
+        state
+            .set_playback_target(Some(target.clone()))
+            .await
+            .unwrap();
+        *state.current_playback_target.write().await = None;
+        state.init_persistence().await.unwrap();
+        assert_eq!(*state.current_playback_target.read().await, Some(target));
+
+        state.set_playback_target(None).await.unwrap();
+        state.init_persistence().await.unwrap();
+        assert_eq!(*state.current_playback_target.read().await, None);
     }
 
     #[test_log::test(switchy_async::test)]
