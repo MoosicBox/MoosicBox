@@ -11,9 +11,9 @@ use std::io::{self, Write};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OpusEncodeBackend {
     /// Compatibility C libopus encoder.
-    #[default]
     Libopus,
-    /// Pure Rust encoder.
+    /// Pure Rust encoder (the default).
+    #[default]
     Native,
 }
 
@@ -71,7 +71,7 @@ pub struct OpusEncodeConfig {
 impl Default for OpusEncodeConfig {
     fn default() -> Self {
         Self {
-            backend: OpusEncodeBackend::Libopus,
+            backend: OpusEncodeBackend::Native,
             mode: OpusEncodeMode::Default,
             sample_rate: 48_000,
             channels: 2,
@@ -439,6 +439,18 @@ impl<W: Write> OpusStreamEncoder<W> {
             .ok_or_else(|| invalid("Opus encoder already finished"))?
             .write_packet(&packet)
     }
+    /// Frames (per channel) to write before the next packet boundary, where controls
+    /// may change; 0 at a boundary.
+    #[must_use]
+    pub fn frames_to_boundary(&self) -> usize {
+        let channels = usize::from(self.config.channels);
+        if self.pending.is_empty() {
+            0
+        } else {
+            self.config.frame_size - self.pending.len() / channels
+        }
+    }
+
     /// Append normalized interleaved PCM. Arbitrary whole-channel chunks are accepted.
     ///
     /// # Errors

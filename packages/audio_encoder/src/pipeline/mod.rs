@@ -196,6 +196,6 @@ mod mp3;
 mod flac;
 
 #[cfg(any(feature = "opus", feature = "opus-native"))]
-mod opus;
+pub mod opus;
 
 mod wav;

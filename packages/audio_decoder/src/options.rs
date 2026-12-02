@@ -12,10 +12,10 @@ use symphonia::core::{
 /// The requested Opus implementation. Selection never falls back to another backend.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OpusDecodeBackend {
-    /// Independent C libopus implementation (the compatibility default).
-    #[default]
+    /// Independent C libopus implementation.
     Libopus,
-    /// Native Rust integer decoder.
+    /// Native Rust integer decoder (the default).
+    #[default]
     Native,
 }
 

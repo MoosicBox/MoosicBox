@@ -40,7 +40,7 @@ log       = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-moosicbox_audio_decoder  = { workspace = true, features = ["all-formats", "opus-libopus"] }
+moosicbox_audio_decoder  = { workspace = true, features = ["all-formats"] }
 moosicbox_audio_pipeline = { workspace = true, features = ["resample"] }
 symphonia                = { workspace = true }
 switchy_async = { workspace = true, features = ["macros", "tokio"] }
@@ -63,6 +63,7 @@ mp3 = ["dep:mp3lame-encoder"]
 opus = [
     "dep:audiopus",
     "dep:moosicbox_ogg_opus",
+    "opus-native",
     "dep:ogg",
     "dep:opus",
     "dep:switchy_fs",
