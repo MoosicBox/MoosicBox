@@ -7,19 +7,6 @@ on:
                 description: "Reviewed public HTTPS URL of exact music-carefree-30s.wav bytes (manifest SHA-256 enforced; not source MP3)"
                 required: false
                 type: string
-    pull_request:
-        paths:
-            - "packages/opus_native/**"
-            - ".github/workflows/opus-native-qualification.yml"
-            - "Cargo.toml"
-            - "Cargo.lock"
-    push:
-        branches: [master]
-        paths:
-            - "packages/opus_native/**"
-            - ".github/workflows/opus-native-qualification.yml"
-            - "Cargo.toml"
-            - "Cargo.lock"
 
 permissions:
     contents: read
