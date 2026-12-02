@@ -49,6 +49,8 @@ pub struct ChainSeekResult {
 /// Rejects interleaving/multiplexing and reused serial numbers. At most 1024
 /// sections are accepted by default; packet limits are those of `OggOpusReader`.
 /// Errors are terminal: recover the source or create a new reader after an error.
+// Independent state flags (pending start, end returned, failed, truncated).
+#[allow(clippy::struct_excessive_bools)]
 pub struct OggOpusChainReader<R> {
     current: Option<OggOpusReader<BufReader<R>>>,
     source: Option<BufReader<R>>,
@@ -59,6 +61,8 @@ pub struct OggOpusChainReader<R> {
     start_pending: bool,
     end_returned: bool,
     failed: bool,
+    /// The data ran out before the last section's end-of-stream page.
+    truncated: bool,
 }
 
 impl<R: Read> OggOpusChainReader<R> {
@@ -123,14 +127,23 @@ impl<R: Read> OggOpusChainReader<R> {
             start_pending: true,
             end_returned: false,
             failed: false,
+            truncated: false,
         })
     }
 
-    /// Return a section boundary or packet. `None` means clean physical EOF after EOS.
+    /// Whether the chain ended early: its data ran out within a section (after which
+    /// every complete packet was still returned) or within the next section's headers.
+    #[must_use]
+    pub const fn truncated(&self) -> bool {
+        self.truncated
+    }
+
+    /// Return a section boundary or packet. `None` means the end: clean physical EOF
+    /// after EOS, or data that ran out ([`Self::truncated`]).
     ///
     /// # Errors
-    /// * Rejects corruption, truncation, interleaving, reused serials, section-limit
-    ///   exhaustion, sample overflow and further calls following an error.
+    /// * Rejects corruption, interleaving, reused serials, section-limit exhaustion,
+    ///   sample overflow and further calls following an error.
     /// * Propagates source I/O errors. Trailing non-Ogg bytes are errors, not EOF.
     pub fn next_event(&mut self) -> io::Result<Option<ChainEvent>> {
         if self.failed {
@@ -147,6 +160,9 @@ impl<R: Read> OggOpusChainReader<R> {
             return Ok(Some(ChainEvent::SectionStart(self.section.clone())));
         }
         if self.end_returned {
+            if self.truncated {
+                return Ok(None);
+            }
             if let Some(current) = self.current.take() {
                 self.source = Some(current.into_inner());
             }
@@ -160,11 +176,20 @@ impl<R: Read> OggOpusChainReader<R> {
             if self.serials.len() >= self.max_sections {
                 return Err(invalid("chain section limit exceeded"));
             }
-            let current = OggOpusReader::new(
+            let current = match OggOpusReader::new(
                 self.source
                     .take()
                     .ok_or_else(|| invalid("chain source unavailable"))?,
-            )?;
+            ) {
+                Ok(current) => current,
+                // The next section was cut within its headers: the chain ends with the
+                // complete sections before it.
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                    self.truncated = true;
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            };
             let serial = current
                 .serial
                 .ok_or_else(|| invalid("missing section serial"))?;
@@ -200,6 +225,7 @@ impl<R: Read> OggOpusChainReader<R> {
             return Ok(Some(ChainEvent::Packet(packet)));
         }
         self.end_returned = true;
+        self.truncated = self.current.as_ref().is_some_and(OggOpusReader::truncated);
         Ok(Some(ChainEvent::SectionEnd {
             index: self.section.index,
             samples: self.samples,

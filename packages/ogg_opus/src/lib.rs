@@ -385,6 +385,7 @@ pub struct OggOpusReader<R> {
     granule_origin: u64,
     first_audio: bool,
     eos: bool,
+    truncated: bool,
 }
 
 impl<R: Read> OggOpusReader<R> {
@@ -406,6 +407,7 @@ impl<R: Read> OggOpusReader<R> {
             granule_origin: 0,
             first_audio: true,
             eos: false,
+            truncated: false,
         };
         while reader.headers < 2 {
             reader.read_page()?;
@@ -442,10 +444,22 @@ impl<R: Read> OggOpusReader<R> {
         self.source
     }
 
+    /// Whether the stream ended early: its data ran out (at a page boundary or partway
+    /// through a page) before an end-of-stream page. Every complete packet before the cut
+    /// is still returned; the incomplete page is dropped.
+    #[must_use]
+    pub const fn truncated(&self) -> bool {
+        self.truncated
+    }
+
     /// Read the next encoded audio packet with gapless trimming metadata.
     ///
+    /// A stream whose data runs out after its headers ends there ([`Self::truncated`]):
+    /// a cut-short file plays what it has.
+    ///
     /// # Errors
-    /// * Returns I/O errors, invalid framing/CRC/sequence/granules, or missing EOS errors.
+    /// * Returns I/O errors and invalid framing/CRC/sequence/granules
+    /// * Returns [`io::ErrorKind::UnexpectedEof`] if the data runs out within the headers
     pub fn next_packet(&mut self) -> io::Result<Option<AudioPacket>> {
         while self.queue.is_empty() && !self.eos {
             self.read_page()?;
@@ -455,8 +469,13 @@ impl<R: Read> OggOpusReader<R> {
 
     #[allow(clippy::too_many_lines)] // Keep page validation and state publication together.
     fn read_page(&mut self) -> io::Result<()> {
-        let page =
-            Page::read(&mut self.source)?.ok_or_else(|| invalid("stream ended before EOS"))?;
+        let page = match Page::read(&mut self.source) {
+            Ok(Some(page)) => page,
+            // The data ran out: cleanly at a page boundary, or partway through a page.
+            Ok(None) => return self.end_early(),
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return self.end_early(),
+            Err(error) => return Err(error),
+        };
         if self.serial.is_none() {
             if page.flags != 2 || page.sequence != 0 {
                 return Err(invalid("missing initial BOS"));
@@ -574,6 +593,22 @@ impl<R: Read> OggOpusReader<R> {
         self.eos = eos;
         Ok(())
     }
+
+    /// Ends a stream whose data ran out before its end-of-stream page: after the headers,
+    /// the complete packets so far are the stream (a packet split onto the missing page is
+    /// dropped); within the headers there is nothing to play.
+    fn end_early(&mut self) -> io::Result<()> {
+        if self.headers < 2 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "Ogg Opus stream ended within its headers",
+            ));
+        }
+        self.partial.clear();
+        self.eos = true;
+        self.truncated = true;
+        Ok(())
+    }
 }
 
 /// Seek result: reset the codec, decode from the returned preroll packet, then discard
@@ -597,6 +632,7 @@ impl<R: Read + Seek> OggOpusReader<R> {
         self.granule_origin = 0;
         self.first_audio = true;
         self.eos = false;
+        self.truncated = false;
     }
     /// Return the audible duration in 48-kHz samples using a bounded-memory scan.
     /// Preserves both the current packet queue and the underlying byte position.
@@ -610,10 +646,9 @@ impl<R: Read + Seek> OggOpusReader<R> {
             self.source.seek(SeekFrom::Start(0))?;
             let mut scan = OggOpusReader::new(&mut self.source)?;
             let mut end = 0;
+            // The last packet ends the stream (with an end-of-stream page, or cut short).
             while let Some(packet) = scan.next_packet()? {
-                if packet.end_of_stream {
-                    end = packet.decoded_start + u64::from(packet.duration - packet.trim_end);
-                }
+                end = packet.decoded_start + u64::from(packet.duration - packet.trim_end);
             }
             Ok(end
                 .saturating_sub(scan.granule_origin)
@@ -639,10 +674,9 @@ impl<R: Read + Seek> OggOpusReader<R> {
         self.source.seek(SeekFrom::Start(offset))?;
         self.reset();
         let mut end = 0;
+        // The last packet ends the stream (with an end-of-stream page, or cut short).
         while let Some(packet) = self.next_packet()? {
-            if packet.end_of_stream {
-                end = packet.decoded_start + u64::from(packet.duration - packet.trim_end);
-            }
+            end = packet.decoded_start + u64::from(packet.duration - packet.trim_end);
         }
         let sample = sample.min(
             end.saturating_sub(self.granule_origin)

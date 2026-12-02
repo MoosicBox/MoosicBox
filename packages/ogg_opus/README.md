@@ -29,8 +29,14 @@ preroll, and discard samples before `SeekResult::discard_until` on the packet's
 `decoded_start` timeline. Seeking performs bounded-memory linear scans, retains
 80 ms of available preroll, and clamps beyond-end requests to EOS.
 
-The reader checks CRC, serial, page sequence, continuation, granules, headers,
-and truncation. `OggOpusReader` reads one logical stream (stopping at its EOS);
+The reader checks CRC, serial, page sequence, continuation, granules, and headers.
+A stream whose data runs out after its headers (at a page boundary or partway
+through a page) ends there: every complete packet before the cut is returned, the
+incomplete page is dropped, and `truncated()` reports it; durations and seeks end
+at the last complete packet. Data running out within the headers is an
+`UnexpectedEof` error. Damage to a page's length near the end of a file is
+indistinguishable from a cut and is read the same way; any other damage is an
+error. `OggOpusReader` reads one logical stream (stopping at its EOS);
 chained streams following EOS are not consumed. `OggOpusChainReader` consumes
 sequential logical streams with explicit section boundaries (see below).
 Multiplexed/interleaved pages are deliberately **unsupported and rejected**;
@@ -76,8 +82,10 @@ canonical encoder allocation selected by `new_family1`.
   own pre-skip and EOS trimming. The following section's `audible_start` is the
   sum of completed section durations. Channel counts may change across sections.
 
-Only clean physical EOF after a complete EOS yields `None`; trailing junk,
-truncated later sections, missing EOS, reused serials and interleaving are errors.
+A clean physical EOF after a complete EOS yields `None`, and so does data that runs
+out within a section or within the next section's headers (then `truncated()` is
+set, after every complete earlier packet and section). Trailing junk, corrupt
+pages, reused serials and interleaving are errors.
 A zero-sample section is allowed when represented by valid audio/EOS with all
 samples trimmed; empty input and header-only streams are not accepted.
 Errors from `next_event` are terminal. After an error, reopen the input rather

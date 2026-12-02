@@ -98,15 +98,39 @@ fn exhaust(bytes: Vec<u8>, limit: usize) -> io::Result<()> {
     Ok(())
 }
 
+/// A chain cut within a later section (in its headers or its audio) ends there: every
+/// earlier section and every complete packet plays, and the chain reports the cut.
 #[test]
-fn reject_truncated_corrupt_reused_and_limited_chains() {
+fn a_chain_cut_short_ends_with_what_it_has() {
     let first = section(1, 1, 312, 2457);
     let second = section(2, 1, 0, 17);
     for length in 1..second.len() {
         let mut bytes = first.clone();
         bytes.extend(&second[..length]);
-        assert!(exhaust(bytes, 2).is_err(), "prefix {length}");
+        let mut reader = OggOpusChainReader::with_section_limit(Cursor::new(bytes), 2).unwrap();
+        let mut first_samples = None;
+        while let Some(event) = reader
+            .next_event()
+            .unwrap_or_else(|error| panic!("prefix {length}: {error}"))
+        {
+            if let ChainEvent::SectionEnd { index: 0, samples } = event {
+                first_samples = Some(samples);
+            }
+        }
+        assert_eq!(first_samples, Some(2457), "prefix {length}");
+        assert!(reader.truncated(), "prefix {length} not reported");
     }
+    let mut whole = first;
+    whole.extend(&second);
+    let mut reader = OggOpusChainReader::with_section_limit(Cursor::new(whole), 2).unwrap();
+    while reader.next_event().unwrap().is_some() {}
+    assert!(!reader.truncated());
+}
+
+#[test]
+fn reject_corrupt_reused_and_limited_chains() {
+    let first = section(1, 1, 312, 2457);
+    let second = section(2, 1, 0, 17);
     let mut reused = first.clone();
     reused.extend(&first);
     assert!(exhaust(reused, 2).is_err());
@@ -257,7 +281,10 @@ fn origin_follows_section_boundary_and_preroll_without_consuming() {
 #[test]
 fn failed_section_open_remains_terminal_and_extraction_reports_unavailable() {
     let mut bytes = section(1, 1, 0, 17);
-    bytes.extend_from_slice(b"OggS");
+    // A next section whose first page is damaged (a cut one would end the chain instead).
+    let mut damaged = section(2, 1, 0, 17);
+    damaged[30] ^= 1;
+    bytes.extend_from_slice(&damaged);
     let mut reader = OggOpusChainReader::new(Cursor::new(bytes)).unwrap();
     assert!(reader.next_event().unwrap().is_some());
     assert!(reader.next_event().unwrap().is_some());
