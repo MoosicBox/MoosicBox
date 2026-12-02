@@ -905,6 +905,19 @@ criterion = { version = "0.8.2", default-features = false, features = [
     "plotters",
 ] }
 
+[patch."https://github.com/MoosicBox/MoosicBox"]
+# bmux depends on switchy crates from this repository's git master. Resolve them
+# to the workspace copies so one switchy build serves both, and so workspace
+# features (notably switchy_async/tokio) apply to bmux's runtime as well.
+switchy_async         = { path = "packages/switchy/async" }
+switchy_async_macros  = { path = "packages/switchy/async/macros" }
+switchy_error_derive  = { path = "packages/switchy/error_derive" }
+switchy_log           = { path = "packages/switchy/log" }
+switchy_macro_toolkit = { path = "packages/switchy/macro_toolkit" }
+switchy_random        = { path = "packages/switchy/random" }
+switchy_time          = { path = "packages/switchy/time" }
+switchy_uuid          = { path = "packages/switchy/uuid" }
+
 [patch.crates-io]
 # Follow bmux master; Cargo.lock records the resolved commit.
 bmux_image          = { git = "https://github.com/BSteffaniak/bmux.git", branch = "master" }

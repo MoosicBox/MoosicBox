@@ -43,6 +43,10 @@ image = { workspace = true, features = ["gif", "jpeg", "png", "webp"] }
 log = { workspace = true }
 resvg = { workspace = true }
 serde_json = { workspace = true }
+# Not referenced directly: selects switchy_async's Tokio backend, which takes
+# precedence over bmux_tui_runtime's native runtime. This renderer drives the
+# bmux runtime from Tokio (alongside the application's own Tokio work).
+switchy_async = { workspace = true, features = ["tokio"] }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = [
     "macros",
@@ -63,8 +67,13 @@ fail-on-warnings = [
     "hyperchad_renderer/fail-on-warnings",
     "hyperchad_transformer/fail-on-warnings",
     "hyperchad_transformer_models/fail-on-warnings",
+    "switchy_async/fail-on-warnings",
 ]
 image-iterm2 = ["bmux_image/iterm2", "bmux_tui_runtime/image-iterm2", "images"]
 image-kitty = ["bmux_image/kitty", "bmux_tui_runtime/image-kitty", "images"]
 image-sixel = ["bmux_image/sixel", "bmux_tui_runtime/image-sixel", "images"]
 images = ["bmux_tui_runtime/images", "dep:bmux_image"]
+
+[package.metadata.cargo-machete]
+# Feature selection only; see the switchy_async dependency above.
+ignored = ["switchy_async"]

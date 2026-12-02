@@ -11,6 +11,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::Cursor,
     path::PathBuf,
+    sync::Arc,
 };
 
 use bmux_tui::{
@@ -180,8 +181,10 @@ impl Default for CanvasState {
 struct Resource {
     width: u32,
     height: u32,
-    rgba: Box<[u8]>,
-    png: Option<Vec<u8>>,
+    // Shared with outstanding scene placements: a frame clones the handle, not
+    // the pixels. Canvas rasterization copies only while a placement holds it.
+    rgba: Arc<[u8]>,
+    png: Option<Arc<[u8]>>,
     canvas: Option<CanvasState>,
     touched: u64,
 }
@@ -297,7 +300,7 @@ impl GraphicsStore {
     /// Remove a resource. Existing caller-owned placements remain valid.
     pub fn remove(&mut self, key: &str) -> bool {
         self.resources.remove(key).is_some_and(|r| {
-            self.bytes -= r.rgba.len() + r.png.as_ref().map_or(0, Vec::len);
+            self.bytes -= r.rgba.len() + r.png.as_ref().map_or(0, |png| png.len());
             true
         })
     }
@@ -356,7 +359,7 @@ impl GraphicsStore {
     }
     fn insert(&mut self, key: &str, mut resource: Resource) {
         self.remove(key);
-        let resource_bytes = resource.rgba.len() + resource.png.as_ref().map_or(0, Vec::len);
+        let resource_bytes = resource.rgba.len() + resource.png.as_ref().map_or(0, |png| png.len());
         while self.resources.len() >= self.limits.max_entries
             || self.bytes > self.limits.max_total_bytes - resource_bytes
         {
@@ -400,7 +403,7 @@ impl GraphicsStore {
             Resource {
                 width,
                 height,
-                rgba: rgba.into_boxed_slice(),
+                rgba: rgba.into(),
                 png: None,
                 canvas: None,
                 touched: 0,
@@ -409,6 +412,9 @@ impl GraphicsStore {
         Ok(())
     }
     /// Copy a resident resource, preserving decoded pixels, native PNG and canvas state.
+    /// The copy shares the source's pixel and PNG allocations (canvas updates copy
+    /// on write), so placements of both keys carry one payload identity that the
+    /// presenter can prepare once. Budgets still charge each key conservatively.
     /// Uses normal LRU admission; the source may be evicted to admit the copy.
     /// Copying onto the same key is a no-op. Failure leaves both entries unchanged.
     ///
@@ -508,7 +514,7 @@ impl GraphicsStore {
         Ok(PreparedImage {
             width,
             height,
-            rgba: rgba.into_boxed_slice(),
+            rgba: rgba.into(),
             png,
             encoded_bytes: encoded.len(),
             action_limit: preparation.limits.max_actions,
@@ -545,8 +551,8 @@ impl GraphicsStore {
             Resource {
                 width: prepared.width,
                 height: prepared.height,
-                rgba: prepared.rgba,
-                png: prepared.png,
+                rgba: prepared.rgba.into(),
+                png: prepared.png.map(Into::into),
                 canvas: None,
                 touched: 0,
             },
@@ -586,7 +592,7 @@ impl GraphicsStore {
                 Resource {
                     width: *width,
                     height: *height,
-                    rgba: rgba.into_boxed_slice(),
+                    rgba: rgba.into(),
                     png: None,
                     canvas: Some(CanvasState::default()),
                     touched: 0,
@@ -608,7 +614,7 @@ impl GraphicsStore {
             .map(|(key, resource)| {
                 (
                     key.clone(),
-                    resource.rgba.len() + resource.png.as_ref().map_or(0, Vec::len),
+                    resource.rgba.len() + resource.png.as_ref().map_or(0, |png| png.len()),
                 )
             })
             .collect();
@@ -656,7 +662,7 @@ impl GraphicsStore {
             Resource {
                 width,
                 height,
-                rgba: rgba.into_boxed_slice(),
+                rgba: rgba.into(),
                 png: None,
                 canvas: Some(CanvasState::default()),
                 touched: 0,
@@ -752,8 +758,13 @@ impl GraphicsStore {
             .get_mut(resource)
             .ok_or(GraphicsError::Missing)?;
         source.touched = touched;
-        let (width, height, bytes) = if fit == GraphicsFit::Contain && source.png.is_some() {
-            (source.width, source.height, Vec::new())
+        let payload = if let Some(png) = source.png.as_ref().filter(|_| fit == GraphicsFit::Contain)
+        {
+            ImagePayload::Png {
+                bytes: Arc::clone(png),
+                width: source.width,
+                height: source.height,
+            }
         } else if fit == GraphicsFit::Cover {
             let aspect =
                 (f64::from(rect.width) / f64::from(rect.height)) * (cell_pixels.0 / cell_pixels.1);
@@ -781,34 +792,23 @@ impl GraphicsStore {
                 let start = (row as usize * source.width as usize + x as usize) * 4;
                 bytes.extend_from_slice(&source.rgba[start..start + width as usize * 4]);
             }
-            (width, height, bytes)
+            ImagePayload::Pixels {
+                bytes: bytes.into(),
+                width,
+                height,
+                format: ImagePixelFormat::Rgba8,
+            }
         } else {
-            let mut bytes = Vec::new();
-            bytes
-                .try_reserve_exact(source.rgba.len())
-                .map_err(|_| GraphicsError::Limit)?;
-            bytes.extend_from_slice(&source.rgba);
-            (source.width, source.height, bytes)
+            ImagePayload::Pixels {
+                bytes: Arc::clone(&source.rgba),
+                width: source.width,
+                height: source.height,
+                format: ImagePixelFormat::Rgba8,
+            }
         };
         Ok(GraphicsPlacement::Image(ImagePlacement {
             key: ImageKey::new(placement_key),
-            payload: source
-                .png
-                .as_ref()
-                .filter(|_| fit == GraphicsFit::Contain)
-                .map_or_else(
-                    || ImagePayload::Pixels {
-                        bytes,
-                        width,
-                        height,
-                        format: ImagePixelFormat::Rgba8,
-                    },
-                    |png| ImagePayload::Png {
-                        bytes: png.clone(),
-                        width,
-                        height,
-                    },
-                ),
+            payload,
             destination: visible,
             allocation: Some(ImageBounds::from(rect)),
             clip: visible,
@@ -818,6 +818,7 @@ impl GraphicsStore {
                 ImageFit::Stretch
             },
             lifecycle: ImageLifecycle::Frame,
+            z: 0,
         }))
     }
 }
@@ -940,6 +941,7 @@ fn action_bounds(
 }
 fn raster(resource: &mut Resource, action: &CanvasAction) {
     let state = resource.canvas.as_mut().expect("canvas checked");
+    let pixels = Arc::make_mut(&mut resource.rgba);
     let (x0, y0, x1, y1) =
         action_bounds(action, state, resource.width, resource.height).expect("preflight checked");
     for y in y0..y1 {
@@ -983,7 +985,7 @@ fn raster(resource: &mut Resource, action: &CanvasAction) {
             };
             if covered {
                 let i = (y as usize * resource.width as usize + x as usize) * 4;
-                let pixel = &mut resource.rgba[i..i + 4];
+                let pixel = &mut pixels[i..i + 4];
                 if matches!(action, CanvasAction::Clear | CanvasAction::ClearRect(..)) {
                     pixel.fill(0);
                 } else {
@@ -1479,6 +1481,55 @@ mod tests {
         assert_eq!(s.rgba("b").unwrap().2, &[9; 4]);
     }
 
+    #[test]
+    fn aliases_and_frames_share_payload_allocations_and_canvases_copy_on_write() {
+        let mut s = store();
+        s.register_rgba("art", 2, 1, vec![1, 2, 3, 255, 4, 5, 6, 255])
+            .unwrap();
+        s.clone_resource("art", "alias").unwrap();
+        let mut payload = |resource: &str, key: &str| {
+            let GraphicsPlacement::Image(image) = s
+                .placement(
+                    resource,
+                    key,
+                    rect(),
+                    rect(),
+                    GraphicsFit::Stretch,
+                    (8.0, 16.0),
+                    true,
+                    "alt",
+                )
+                .unwrap()
+            else {
+                panic!("expected image");
+            };
+            let ImagePayload::Pixels { bytes, .. } = image.payload else {
+                panic!("expected pixels");
+            };
+            bytes
+        };
+        let first = payload("art", "art-1");
+        let repeated = payload("art", "art-2");
+        let alias = payload("alias", "alias-1");
+        assert!(Arc::ptr_eq(&first, &repeated), "frames share pixels");
+        assert!(Arc::ptr_eq(&first, &alias), "aliases share pixels");
+
+        s.create_canvas("canvas", 2, 2).unwrap();
+        s.clone_resource("canvas", "snapshot").unwrap();
+        let before = s.rgba("snapshot").unwrap().2.to_vec();
+        update(&mut s, vec![red(255), CanvasAction::Clear]).unwrap();
+        update(
+            &mut s,
+            vec![
+                red(255),
+                CanvasAction::FillRect(Pos(0.0, 0.0), Pos(2.0, 2.0)),
+            ],
+        )
+        .unwrap();
+        assert_eq!(pixel(&s, 0, 0), &[255, 0, 0, 255]);
+        assert_eq!(s.rgba("snapshot").unwrap().2, before.as_slice());
+    }
+
     fn store() -> GraphicsStore {
         GraphicsStore::new(GraphicsLimits::default())
     }
@@ -1595,7 +1646,7 @@ mod tests {
         let mut store = GraphicsStore::new(GraphicsLimits::default());
         store.create_canvas("a", 2, 2).unwrap();
         store.create_canvas("b", 2, 2).unwrap();
-        store.resources.get_mut("a").unwrap().rgba[0] = 123;
+        Arc::make_mut(&mut store.resources.get_mut("a").unwrap().rgba)[0] = 123;
         store.sync_canvases(&[("a".into(), 2, 2)]).unwrap();
         assert_eq!(store.rgba("a").unwrap().2[0], 123);
         assert!(
@@ -2018,7 +2069,7 @@ mod tests {
             panic!("pixels expected");
         };
         assert_eq!((width, height), (2, 1));
-        assert_eq!(bytes, [1, 1, 1, 255, 2, 2, 2, 255]);
+        assert_eq!(&*bytes, [1, 1, 1, 255, 2, 2, 2, 255]);
         for metrics in [
             (f64::NAN, 1.0),
             (1.0, f64::INFINITY),

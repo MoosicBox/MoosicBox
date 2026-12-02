@@ -123,7 +123,6 @@ impl<W: Write> BmuxPresenter<W> {
                     && protocol != crate::renderer::ImageProtocol::Disabled,
                 max_image_bytes: policy.graphics.max_resource_bytes,
                 max_images_per_pane: policy.graphics.max_entries,
-                ..Default::default()
             };
             Self {
                 timing: None,
