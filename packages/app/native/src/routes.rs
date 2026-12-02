@@ -1341,6 +1341,44 @@ pub async fn download(req: RouteRequest) -> Result<(), RouteError> {
     Ok(())
 }
 
+/// Handles re-queueing a failed download task.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not POST
+/// * [`RouteError::MissingQueryParam`] if the `taskId` query parameter is missing
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::RouteFailed`] if the server fails to re-queue the task
+/// * [`RouteError::Reqwest`] if the HTTP request to the server fails
+pub async fn retry_download_route(req: RouteRequest) -> Result<(), RouteError> {
+    if !matches!(req.method, Method::Post) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+
+    let Some(task_id) = req.query.get("taskId") else {
+        return Err(RouteError::MissingQueryParam("taskId"));
+    };
+
+    let state = convert_state(&STATE).await;
+    let connection = require_ready_connection(&state)?;
+    let host = &connection.api_url;
+
+    let response = CLIENT
+        .post(&format!("{host}/downloader/retry-download"))
+        .header("moosicbox-profile", PROFILE)
+        .query_param("taskId", task_id)
+        .send()
+        .await?;
+
+    if !response.status().is_success() {
+        let message = format!("Error: {} {}", response.status(), response.text().await?);
+        log::error!("{message}");
+        return Err(RouteError::RouteFailed(message.into()));
+    }
+
+    Ok(())
+}
+
 /// Handles adding or removing an album from the library.
 ///
 /// # Errors
@@ -1355,6 +1393,9 @@ pub async fn library_route(req: RouteRequest) -> Result<Content, RouteError> {
     if !matches!(req.method, Method::Post | Method::Delete) {
         return Err(RouteError::UnsupportedMethod);
     }
+
+    // Adding to the library answers with the button that removes it again
+    let in_library = matches!(req.method, Method::Post);
 
     let Some(source) = req.query.get("source") else {
         return Err(RouteError::MissingQueryParam("source"));
@@ -1387,7 +1428,7 @@ pub async fn library_route(req: RouteRequest) -> Result<Content, RouteError> {
         return Err(RouteError::RouteFailed(message.into()));
     }
 
-    Ok(Content::try_view("Success!")?)
+    Ok(moosicbox_app_native_ui::albums::library_button(&source, album_id, in_library).into())
 }
 
 /// Handles loading the download settings section.
@@ -1405,8 +1446,12 @@ pub async fn settings_download_settings_route(req: RouteRequest) -> Result<Conte
 
     let state = convert_state(&STATE).await;
     let connection = require_ready_connection(&state)?;
-    let host = &connection.api_url;
 
+    download_settings(&connection.api_url).await
+}
+
+/// Renders the download settings section from the server's download locations.
+async fn download_settings(host: &str) -> Result<Content, RouteError> {
     let response = CLIENT
         .get(&format!("{host}/downloader/download-locations"))
         .header("moosicbox-profile", PROFILE)
@@ -1482,7 +1527,7 @@ pub async fn settings_downloads_download_location_route(
         return Err(RouteError::RouteFailed(message.into()));
     }
 
-    Ok(Content::try_view("Success!")?)
+    download_settings(host).await
 }
 
 /// Request body for setting the default download location.
@@ -1513,7 +1558,10 @@ pub async fn settings_downloads_default_download_location_route(
 
     STATE.set_default_download_location(location).await?;
 
-    Ok(Content::try_view("Success!")?)
+    let state = convert_state(&STATE).await;
+    let connection = require_ready_connection(&state)?;
+
+    download_settings(&connection.api_url).await
 }
 
 /// Handles loading the scan settings section.
@@ -1531,8 +1579,12 @@ pub async fn settings_scan_settings_route(req: RouteRequest) -> Result<Content, 
 
     let state = convert_state(&STATE).await;
     let connection = require_ready_connection(&state)?;
-    let host = &connection.api_url;
 
+    scan_settings(&connection.api_url).await
+}
+
+/// Renders the scan settings section from the server's scan paths.
+async fn scan_settings(host: &str) -> Result<Content, RouteError> {
     let response = CLIENT
         .get(&format!("{host}/scan/scan-paths"))
         .header("moosicbox-profile", PROFILE)
@@ -1598,5 +1650,5 @@ pub async fn settings_scan_scan_path_route(req: RouteRequest) -> Result<Content,
         return Err(RouteError::RouteFailed(message.into()));
     }
 
-    Ok(Content::try_view("Success!")?)
+    scan_settings(host).await
 }

@@ -136,7 +136,7 @@ pub fn scan_settings_content(scan_settings: &ScanSettings) -> Containers {
 pub fn download_settings_content(download_settings: &DownloadSettings) -> Containers {
     container! {
         div #settings-download-settings-section {
-            h2 { "Scan Settings" }
+            h2 { "Download Settings" }
             h3 { "Download locations:" }
             @if download_settings.download_locations.is_empty() {
                 "No download locations"
@@ -147,7 +147,7 @@ pub fn download_settings_content(download_settings: &DownloadSettings) -> Contai
 
                         li {
                             (location)
-                            form hx-delete="/settings/download/download-location" {
+                            form hx-delete="/settings/downloads/download-location" {
                                 input type=hidden name="location" value=(location);
                                 button
                                     type=submit
@@ -161,7 +161,7 @@ pub fn download_settings_content(download_settings: &DownloadSettings) -> Contai
                                 }
                             }
                             @if !is_default {
-                                form hx-post="/settings/download/default-download-location" {
+                                form hx-post="/settings/downloads/default-download-location" {
                                     input type=hidden name="location" value=(location);
                                     button
                                         type=submit

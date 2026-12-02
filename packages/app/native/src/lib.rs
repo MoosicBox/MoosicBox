@@ -182,7 +182,9 @@ pub fn init() -> Router {
         .with_route_result(
             "/settings/downloads/default-download-location",
             |req| async move {
-                routes::settings_downloads_default_download_location_route(req).await
+                routes::handle_route_result(
+                    routes::settings_downloads_default_download_location_route(req).await,
+                )
             },
         )
         .with_route_result("/settings/scan-settings", |req| async {
@@ -227,6 +229,9 @@ pub fn init() -> Router {
             "/download",
             |req| async move { routes::download(req).await },
         )
+        .with_no_content_result("/downloads/retry", |req| async move {
+            routes::retry_download_route(req).await
+        })
         .with_route_result("/library", |req| async move {
             routes::handle_route_result(routes::library_route(req).await)
         });

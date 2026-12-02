@@ -305,43 +305,8 @@ pub fn album_page_content(
                                 "Download"
                             }
 
-                            @if album.album_sources.iter().any(|x| x.source.is_library()) {
-                                button
-                                    direction=row
-                                    width=130
-                                    height=40
-                                    background=#fff
-                                    border-radius=5
-                                    justify-content=center
-                                    align-items=center
-                                    gap=8
-                                    hx-delete={
-                                        "/library"
-                                            "?source="(api_source)
-                                            "&albumId="(album_id)
-                                    }
-                                {
-                                    "Remove from Library"
-                                }
-                            } @else {
-                                button
-                                    direction=row
-                                    width=130
-                                    height=40
-                                    background=#fff
-                                    border-radius=5
-                                    justify-content=center
-                                    align-items=center
-                                    gap=8
-                                    hx-post={
-                                        "/library"
-                                            "?source="(api_source)
-                                            "&albumId="(album_id)
-                                    }
-                                {
-                                    "Add to Library"
-                                }
-                            }
+                            @let in_library = album.album_sources.iter().any(|x| x.source.is_library());
+                            (library_button(api_source, &album_id.to_string(), in_library))
                         }
                     }
                 }
@@ -567,6 +532,47 @@ pub fn albums_list_page(
                 hx-swap="this"
             {
                 "Auto-load more albums / retry"
+            }
+        }
+    }
+}
+
+/// Renders the button that adds an API album to the library, or removes it.
+///
+/// The library route answers with this button in its new state, so it
+/// toggles in place.
+#[must_use]
+pub fn library_button(api_source: &ApiSource, album_id: &str, in_library: bool) -> Containers {
+    let url = format!("/library?source={api_source}&albumId={album_id}");
+
+    container! {
+        @if in_library {
+            button
+                direction=row
+                width=130
+                height=40
+                background=#fff
+                border-radius=5
+                justify-content=center
+                align-items=center
+                gap=8
+                hx-delete=(url)
+            {
+                "Remove from Library"
+            }
+        } @else {
+            button
+                direction=row
+                width=130
+                height=40
+                background=#fff
+                border-radius=5
+                justify-content=center
+                align-items=center
+                gap=8
+                hx-post=(url)
+            {
+                "Add to Library"
             }
         }
     }

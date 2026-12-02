@@ -34,6 +34,15 @@ impl std::fmt::Display for DownloadTab {
     }
 }
 
+/// Renders the button that re-queues a failed download task.
+fn retry_button(task_id: u64) -> Containers {
+    container! {
+        button hx-post=(format!("/downloads/retry?taskId={task_id}")) {
+            "Retry"
+        }
+    }
+}
+
 /// Renders the progress indicator for a download task.
 ///
 /// Displays bytes downloaded, total size, progress percentage, and download speed if available.
@@ -89,9 +98,7 @@ fn download_task(host: &str, task: &ApiDownloadTask) -> Containers {
                         div {
                             "Track (" (track_id.to_string()) ") - " (title) " - " (task.state.to_string()) " - " (source.as_ref())
                             @if task.state == ApiDownloadTaskState::Error {
-                                button hx-post=(format!("/retry-download?taskId={}", id)) {
-                                    "Retry"
-                                }
+                                (retry_button(id))
                             }
                         }
                         div {
@@ -117,9 +124,7 @@ fn download_task(host: &str, task: &ApiDownloadTask) -> Containers {
                         div {
                             "Album (" (album_id.to_string()) ") cover - " (title) " - " (task.state.to_string())
                             @if task.state == ApiDownloadTaskState::Error {
-                                button hx-post=(format!("/retry-download?taskId={}", id)) {
-                                    "Retry"
-                                }
+                                (retry_button(id))
                             }
                         }
                         div {
@@ -145,9 +150,7 @@ fn download_task(host: &str, task: &ApiDownloadTask) -> Containers {
                         div {
                             "Artist (" (artist_id.to_string()) ") (album_id: " (album_id.to_string()) ") cover - " (title) " - " (task.state.to_string())
                             @if task.state == ApiDownloadTaskState::Error {
-                                button hx-post=(format!("/retry-download?taskId={}", id)) {
-                                    "Retry"
-                                }
+                                (retry_button(id))
                             }
                         }
                         div {
