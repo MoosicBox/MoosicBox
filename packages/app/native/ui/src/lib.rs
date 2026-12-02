@@ -22,7 +22,7 @@ pub mod state;
 use albums::album_cover_img_from_album;
 use formatting::TimeFormat;
 use hyperchad::{
-    actions::ActionType,
+    actions::{ActionType, Key},
     template::{Containers, IntoActionEffect, container},
 };
 use moosicbox_music_models::{API_SOURCES, ApiSource, TrackApiSource, api::ApiTrack, id::Id};
@@ -818,7 +818,8 @@ pub fn playback_sessions() -> Containers {
 
 /// Renders a reusable modal dialog component.
 ///
-/// Creates a centered modal overlay with a close button and click-outside-to-close behavior.
+/// Creates a centered modal overlay that closes from its close button, a click
+/// outside it, or the Escape key.
 #[must_use]
 pub fn modal(id: &str, header: &Containers, content: &Containers) -> Containers {
     container! {
@@ -830,6 +831,11 @@ pub fn modal(id: &str, header: &Containers, content: &Containers) -> Containers 
             width=100%
             height=100%
             align-items=center
+            fx-global-key-down=fx {
+                if get_event_value() == Key::Escape {
+                    element_by_id(id).hide();
+                }
+            }
         {
             div
                 flex=1
