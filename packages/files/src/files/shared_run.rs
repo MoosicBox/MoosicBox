@@ -213,7 +213,7 @@ impl SharedRuns {
     /// The exact length of `source` in `format` if a completed run of it is cached.
     #[must_use]
     pub fn complete_len(&self, source: &TrackSource, format: AudioFormat) -> Option<u64> {
-        let key = super::track_pool::track_key(source, format);
+        let key = track_key(source, format);
         self.runs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -228,7 +228,7 @@ impl SharedRuns {
         source: &TrackSource,
         format: AudioFormat,
     ) -> Arc<SharedRun> {
-        let key = super::track_pool::track_key(source, format);
+        let key = track_key(source, format);
         let now = self.clock.fetch_add(1, Ordering::Relaxed);
         let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(entry) = runs.get_mut(&key) {
@@ -333,6 +333,51 @@ impl SharedRuns {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+/// The cache key of a run: the source (by track id, else path or URL, with any request
+/// headers) and the output format.
+fn track_key(source: &TrackSource, output_format: AudioFormat) -> String {
+    match source {
+        TrackSource::LocalFilePath {
+            format,
+            path,
+            track_id,
+            source,
+        } => {
+            format!(
+                "local:{source}:{format}:{id}:{output_format}",
+                id = track_id
+                    .as_ref()
+                    .map(|x| format!("id:{x}"))
+                    .as_deref()
+                    .unwrap_or(path)
+            )
+        }
+        TrackSource::RemoteUrl {
+            format,
+            url,
+            track_id,
+            source,
+            headers,
+        } => format!(
+            "remote:{source}:{format}:{id}:{output_format}:{headers}",
+            id = track_id
+                .as_ref()
+                .map(|x| format!("id:{x}"))
+                .as_deref()
+                .unwrap_or(url),
+            headers = headers
+                .as_ref()
+                .map(|x| x
+                    .iter()
+                    .map(|(k, v)| format!("{k}:{v}"))
+                    .collect::<Vec<_>>()
+                    .join(","))
+                .as_deref()
+                .unwrap_or("")
+        ),
     }
 }
 

@@ -261,7 +261,6 @@ impl From<GetTrackBytesError> for actix_web::Error {
             | GetTrackBytesError::Join(_)
             | GetTrackBytesError::ParseInt(_)
             | GetTrackBytesError::Recv(_)
-            | GetTrackBytesError::Commander(_)
             | GetTrackBytesError::MusicApi(_)
             | GetTrackBytesError::TrackInfo(_) => ErrorInternalServerError(err),
             GetTrackBytesError::NotFound => ErrorNotFound(err),

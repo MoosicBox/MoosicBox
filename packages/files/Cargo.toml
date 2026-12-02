@@ -21,7 +21,6 @@ moosicbox_audio_encoder = { workspace = true, optional = true }
 moosicbox_audio_pipeline = { workspace = true, optional = true, features = [
     "resample",
 ] }
-moosicbox_audio_output = { workspace = true, optional = true }
 moosicbox_config = { workspace = true, optional = true }
 moosicbox_image = { workspace = true, optional = true }
 moosicbox_music_api = { workspace = true, optional = true }
@@ -73,6 +72,7 @@ criterion         = { workspace = true }
 moosicbox_audio_decoder = { workspace = true, features = ["all-formats"] }
 moosicbox_audio_encoder = { workspace = true, features = ["flac", "mp3"] }
 moosicbox_audio_pipeline = { workspace = true, features = ["resample"] }
+moosicbox_ogg_opus = { workspace = true }
 pretty_assertions = { workspace = true }
 test-log          = { workspace = true }
 
@@ -92,7 +92,6 @@ fail-on-warnings = [
     "moosicbox_async_service?/fail-on-warnings",
     "moosicbox_audio_decoder?/fail-on-warnings",
     "moosicbox_audio_encoder?/fail-on-warnings",
-    "moosicbox_audio_output?/fail-on-warnings",
     "moosicbox_audio_pipeline?/fail-on-warnings",
     "moosicbox_config?/fail-on-warnings",
     "moosicbox_image?/fail-on-warnings",
@@ -116,7 +115,6 @@ api = [
     "dep:moosicbox_async_service",
     "dep:moosicbox_audio_decoder",
     "files",
-    "moosicbox_audio_output?/api",
     "moosicbox_config?/api",
     "moosicbox_music_api?/api",
     "moosicbox_music_models?/api",
@@ -129,7 +127,6 @@ files = [
     "dep:moosicbox_audio_decoder",
     "dep:moosicbox_audio_encoder",
     "dep:moosicbox_audio_pipeline",
-    "dep:moosicbox_audio_output",
     "dep:moosicbox_config",
     "dep:moosicbox_music_api",
     "dep:moosicbox_music_models",
@@ -144,7 +141,6 @@ files = [
 ]
 openapi = [
     "dep:utoipa",
-    "moosicbox_audio_output?/openapi",
     "moosicbox_config?/openapi",
     "moosicbox_music_api?/openapi",
     "moosicbox_music_models?/openapi",
@@ -158,28 +154,23 @@ all-os-encoders = ["encoder-aac", "encoder-flac", "encoder-opus"]
 encoder-aac = [
     "format-aac",
     "moosicbox_audio_encoder?/aac",
-    "moosicbox_audio_output?/aac",
 ]
 encoder-flac = [
     "format-flac",
     "moosicbox_audio_encoder?/flac",
-    "moosicbox_audio_output?/flac",
 ]
 encoder-mp3 = [
     "format-mp3",
     "moosicbox_audio_encoder?/mp3",
-    "moosicbox_audio_output?/mp3",
 ]
 encoder-opus = [
     "format-opus",
     "moosicbox_audio_encoder?/opus",
-    "moosicbox_audio_output?/opus",
 ]
 encoder-opus-native = [
     "decoder-opus-native",
     "format-opus",
     "moosicbox_audio_encoder?/opus-native",
-    "moosicbox_audio_output?/opus-native",
 ]
 
 all-decoders    = ["all-os-decoders", "decoder-mp3"]

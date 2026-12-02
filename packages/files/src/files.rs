@@ -15,7 +15,6 @@ pub mod track;
 
 /// Track byte stream pooling and caching service.
 pub mod shared_run;
-pub mod track_pool;
 pub mod track_stream;
 
 /// Extracts the filename from a file path string.

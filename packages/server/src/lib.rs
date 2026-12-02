@@ -68,7 +68,6 @@ mod ws;
 use actix_cors::Cors;
 use actix_web::{App, dev::ServerHandle, http, middleware};
 use moosicbox_config::{AppType, get_or_init_server_identity};
-use moosicbox_files::files::track_pool::service::Commander as _;
 use moosicbox_music_models::ApiSource;
 use std::{
     io::{Read as _, Write as _},
@@ -584,21 +583,6 @@ pub async fn run<T>(
     let ws_server_handle = switchy_async::runtime::Handle::current()
         .spawn_with_name("server: WsServer", ws_server.run());
 
-    let (track_pool_handle, track_pool_join_handle) = switchy_async::runtime::Handle::current()
-        .spawn_with_name("server: init TrackPool", async move {
-            use moosicbox_files::files::track_pool::{Context, HANDLE, service::Service};
-
-            let service = Service::new(Context::new());
-            let handle = service.handle();
-            let join_handle = service.start();
-
-            *HANDLE.write().await = Some(handle.clone());
-
-            (handle, join_handle)
-        })
-        .await
-        .map_err(std::io::Error::other)?;
-
     #[cfg(feature = "upnp")]
     let (upnp_service_handle, join_upnp_service) = if upnp_players {
         let upnp_service =
@@ -1109,11 +1093,6 @@ pub async fn run<T>(
                 }
             }
 
-            log::debug!("Shutting down TrackPool...");
-            if let Err(e) = track_pool_handle.shutdown() {
-                log::error!("Failed to shut down TrackPool: {e:?}");
-            }
-
             #[cfg(feature = "upnp")]
             if let Some(upnp_service_handle) = upnp_service_handle {
                 use moosicbox_upnp::listener::Commander as _;
@@ -1148,14 +1127,6 @@ pub async fn run<T>(
             }
             #[cfg(not(feature = "player"))]
             Ok(())
-        },
-        async move {
-            let resp = track_pool_join_handle
-                .await
-                .expect("Failed to shut down track_pool event handler")
-                .map_err(std::io::Error::other);
-            log::debug!("PlaybackEventHandler connection closed");
-            resp
         },
         async move {
             #[cfg(feature = "upnp")]

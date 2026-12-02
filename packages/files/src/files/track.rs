@@ -12,35 +12,23 @@ use bytes::Bytes;
 use flume::RecvError;
 use futures::prelude::*;
 use futures_core::Stream;
-use moosicbox_audio_decoder::{
-    DecodeError, DecodeOptions, decode_file_path_str_async_with_options,
-    decode_media_source_async_with_options,
-    media_sources::remote_bytestream::RemoteByteStreamMediaSource,
-};
+use moosicbox_audio_decoder::DecodeError;
 use moosicbox_music_api::{
     MusicApi, MusicApis, SourceToMusicApi as _,
     models::{TrackAudioQuality, TrackSource},
 };
 use moosicbox_music_models::{ApiSource, AudioFormat, PlaybackQuality, Track, id::Id};
-use moosicbox_stream_utils::{
-    ByteWriter, new_byte_writer_id, remote_bytestream::RemoteByteStream,
-    stalled_monitor::StalledReadMonitor,
-};
+use moosicbox_stream_utils::{new_byte_writer_id, stalled_monitor::StalledReadMonitor};
 
 use serde::{Deserialize, Serialize};
-use switchy_async::util::CancellationToken;
 use symphonia::core::{
     audio::{Audio, AudioBuffer, conv::IntoSample, sample::Sample},
-    formats::probe::Hint,
-    io::{MediaSourceStream, MediaSourceStreamOptions},
     util::clamp::clamp_i16,
 };
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
-use crate::files::{filename_from_path_str, track_pool::get_or_fetch_track};
-
-use super::track_pool::service::CommanderError;
+use crate::files::filename_from_path_str;
 
 /// Converts a track source to its HTTP content-type header value.
 ///
@@ -201,9 +189,6 @@ pub enum GetTrackBytesError {
     /// Track info retrieval error
     #[error(transparent)]
     TrackInfo(#[from] Box<TrackInfoError>),
-    /// Commander service error
-    #[error(transparent)]
-    Commander(#[from] CommanderError),
     /// Track not found
     #[error("Track not found")]
     NotFound,
@@ -428,423 +413,6 @@ pub fn get_silence_bytes(
     Ok(super::track_stream::pipeline_bytes(
         stream, handle, format, None,
     ))
-}
-
-/// Retrieves audio bytes from a track source with optional format conversion.
-///
-/// Low-level function that fetches audio data from local files or remote URLs and optionally
-/// transcodes to a different format. Uses the track pool for caching when appropriate.
-/// Supports byte range requests for partial content streaming.
-///
-/// # Errors
-///
-/// * `GetTrackBytesError::NotFound` - If the track was not found
-/// * `GetTrackBytesError::IO` - If an IO error occurs
-/// * `GetTrackBytesError::Http` - If an HTTP request fails
-/// * `GetTrackBytesError::Commander` - If track pool service error occurs
-/// * `GetTrackBytesError::UnsupportedFormat` - If the `AudioFormat` is invalid
-///
-/// # Panics
-///
-/// * If an encoder feature is not enabled for the `AudioFormat`
-#[allow(clippy::too_many_lines)]
-pub async fn get_audio_bytes(
-    source: TrackSource,
-    format: AudioFormat,
-    size: Option<u64>,
-    start: Option<u64>,
-    end: Option<u64>,
-) -> Result<TrackBytes, GetTrackBytesError> {
-    let mut options = DecodeOptions::default();
-    options.decoder.verify = true;
-    get_audio_bytes_impl(
-        source,
-        format,
-        size,
-        start,
-        end,
-        options,
-        true,
-        #[cfg(any(feature = "encoder-opus", feature = "encoder-opus-native"))]
-        None,
-    )
-    .await
-}
-
-/// Fetch local or remote audio with explicit decoding options.
-///
-/// Explicit options bypass the legacy shared encoded-byte cache so backend/configuration
-/// selection cannot be satisfied by bytes encoded using a different decoder.
-///
-/// # Errors
-/// * Returns the source, streaming, and encoding errors described by [`get_audio_bytes`].
-pub async fn get_audio_bytes_with_options(
-    source: TrackSource,
-    format: AudioFormat,
-    size: Option<u64>,
-    start: Option<u64>,
-    end: Option<u64>,
-    options: DecodeOptions,
-) -> Result<TrackBytes, GetTrackBytesError> {
-    get_audio_bytes_impl(
-        source,
-        format,
-        size,
-        start,
-        end,
-        options,
-        false,
-        #[cfg(any(feature = "encoder-opus", feature = "encoder-opus-native"))]
-        None,
-    )
-    .await
-}
-
-/// Transcode explicitly to Ogg Opus with the selected backend and coding mode.
-///
-/// Unlike passthrough APIs, this always re-encodes, including Opus input, and
-/// bypasses the shared byte cache. Decoder selection is independent of encoding.
-///
-/// # Errors
-/// * Returns source/transport errors from [`get_audio_bytes`]; codec, unsupported
-///   mode/configuration, and output failures surface as terminal stream errors.
-#[cfg(any(feature = "encoder-opus", feature = "encoder-opus-native"))]
-pub async fn get_audio_bytes_with_opus_encoder(
-    source: TrackSource,
-    options: DecodeOptions,
-    config: moosicbox_audio_output::encoder::opus::OpusEncodeConfig,
-) -> Result<TrackBytes, GetTrackBytesError> {
-    get_audio_bytes_impl(
-        source,
-        AudioFormat::Opus,
-        None,
-        None,
-        None,
-        options,
-        false,
-        Some(OpusEncoderSelection::Single(config)),
-    )
-    .await
-}
-
-#[cfg(any(feature = "encoder-opus", feature = "encoder-opus-native"))]
-#[derive(Clone)]
-enum OpusEncoderSelection {
-    Single(moosicbox_audio_output::encoder::opus::OpusEncodeConfig),
-    #[cfg(feature = "encoder-opus-native")]
-    Multistream(moosicbox_audio_output::encoder::opus::OpusMultistreamEncodeConfig),
-}
-
-/// Transcode to native multistream Ogg Opus without using the shared byte cache.
-///
-/// # Errors
-/// * Returns source errors; invalid configuration and codec failures are terminal stream errors.
-#[cfg(feature = "encoder-opus-native")]
-pub async fn get_audio_bytes_with_multistream_encoder(
-    source: TrackSource,
-    options: DecodeOptions,
-    config: moosicbox_audio_output::encoder::opus::OpusMultistreamEncodeConfig,
-) -> Result<TrackBytes, GetTrackBytesError> {
-    get_audio_bytes_impl(
-        source,
-        AudioFormat::Opus,
-        None,
-        None,
-        None,
-        options,
-        false,
-        Some(OpusEncoderSelection::Multistream(config)),
-    )
-    .await
-}
-
-// Preserve encoded bytes, then expose decoder completion as a terminal stream error.
-// ByteWriter itself cannot carry errors; this channel also detects a dropped worker.
-fn decoded_byte_stream(
-    stream: impl Stream<Item = BytesStreamItem>,
-    completion: flume::Receiver<Result<(), std::io::Error>>,
-) -> impl Stream<Item = BytesStreamItem> {
-    stream.chain(
-        futures::stream::once(async move {
-            match completion.recv_async().await {
-                Ok(Ok(())) => None,
-                Ok(Err(error)) => Some(Err(error)),
-                Err(error) => Some(Err(std::io::Error::other(error))),
-            }
-        })
-        .filter_map(futures::future::ready),
-    )
-}
-
-#[allow(
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    clippy::match_wildcard_for_single_variants
-)]
-async fn get_audio_bytes_impl(
-    source: TrackSource,
-    format: AudioFormat,
-    size: Option<u64>,
-    start: Option<u64>,
-    end: Option<u64>,
-    options: DecodeOptions,
-    cache: bool,
-    #[cfg(any(feature = "encoder-opus", feature = "encoder-opus-native"))] opus_config: Option<
-        OpusEncoderSelection,
-    >,
-) -> Result<TrackBytes, GetTrackBytesError> {
-    log::debug!("Getting audio bytes format={format:?} size={size:?} start={start:?} end={end:?}");
-
-    let transcoding = format != AudioFormat::Source && source.format() != format;
-    #[cfg(any(feature = "encoder-opus", feature = "encoder-opus-native"))]
-    let custom_opus = opus_config.is_some();
-    #[cfg(not(any(feature = "encoder-opus", feature = "encoder-opus-native")))]
-    let custom_opus = false;
-    // Transcodes run on the audio pipeline; explicit Opus encoder configurations keep the
-    // legacy encoder until the Opus rework lands.
-    if transcoding && !custom_opus {
-        if start.is_some() || end.is_some() {
-            return Err(GetTrackBytesError::RangeNotSatisfiable(
-                "byte ranges of a transcode are not addressable".to_string(),
-            ));
-        }
-        let options = super::track_stream::TranscodeOptions {
-            decode: options,
-            ..super::track_stream::TranscodeOptions::default()
-        };
-        return Ok(super::track_stream::transcode(&source, format, &options).await?);
-    }
-
-    let fetch: super::track_pool::FetchTrackBytesFunc = Box::new({
-        let source = source.clone();
-        move |start, end, size| {
-            let source = source.clone();
-            #[cfg(any(feature = "encoder-opus", feature = "encoder-opus-native"))]
-            let opus_config = opus_config.clone();
-            Box::pin(async move {
-                log::debug!("get_audio_bytes: cache miss; eagerly fetching audio bytes");
-                let writer = ByteWriter::default();
-                let writer_id = writer.id;
-                let (completion, receiver) = flume::bounded(1);
-                #[allow(unused)]
-                let stream = decoded_byte_stream(writer.stream(), receiver);
-                let same_format = format == AudioFormat::Source || source.format() == format;
-                #[cfg(any(feature = "encoder-opus", feature = "encoder-opus-native"))]
-                let same_format = same_format && opus_config.is_none();
-
-                let track_bytes = if same_format {
-                    match source {
-                        TrackSource::LocalFilePath { path, .. } => {
-                            request_audio_bytes_from_file(path, format, size, start, end).await?
-                        }
-                        TrackSource::RemoteUrl { url, headers, .. } => {
-                            request_track_bytes_from_url(
-                                &url,
-                                headers.as_deref(),
-                                start,
-                                end,
-                                format,
-                                size,
-                            )
-                            .await?
-                        }
-                    }
-                } else {
-                    let get_handler = move || {
-                        #[allow(unreachable_code)]
-                        Ok(match format {
-                            #[cfg(feature = "format-aac")]
-                            AudioFormat::Aac => {
-                                #[cfg(feature = "encoder-aac")]
-                                {
-                                    moosicbox_audio_decoder::AudioDecodeHandler::new().with_output(
-                                        Box::new(move |spec, duration| {
-                                            Ok(Box::new(
-                                                moosicbox_audio_output::encoder::aac::AacEncoder::with_writer(writer.clone())
-                                                    .open(spec, duration),
-                                            ))
-                                        }),
-                                    )
-                                }
-                                #[cfg(not(feature = "encoder-aac"))]
-                                panic!("No encoder-aac feature");
-                            }
-                            #[cfg(feature = "format-flac")]
-                            AudioFormat::Flac => {
-                                #[cfg(feature = "encoder-flac")]
-                                {
-                                    moosicbox_audio_decoder::AudioDecodeHandler::new().with_output(
-                                        Box::new(move |spec, duration| {
-                                            Ok(Box::new(
-                                                moosicbox_audio_output::encoder::flac::FlacEncoder::with_writer(writer.clone())
-                                                    .open(spec, duration),
-                                            ))
-                                        }),
-                                    )
-                                }
-                                #[cfg(not(feature = "encoder-flac"))]
-                                panic!("No encoder-flac feature");
-                            }
-                            #[cfg(feature = "format-mp3")]
-                            AudioFormat::Mp3 => {
-                                #[cfg(feature = "encoder-mp3")]
-                                {
-                                    moosicbox_audio_decoder::AudioDecodeHandler::new().with_output(
-                                        Box::new(move |spec, duration| {
-                                            Ok(Box::new(
-                                                moosicbox_audio_output::encoder::mp3::Mp3Encoder::with_writer(writer.clone())
-                                                    .open(spec, duration),
-                                            ))
-                                        }),
-                                    )
-                                }
-                                #[cfg(not(feature = "encoder-mp3"))]
-                                panic!("No encoder-mp3 feature");
-                            }
-                            #[cfg(feature = "format-opus")]
-                            AudioFormat::Opus => {
-                                #[cfg(any(
-                                    feature = "encoder-opus",
-                                    feature = "encoder-opus-native"
-                                ))]
-                                if let Some(config) = opus_config {
-                                    return Ok(moosicbox_audio_decoder::AudioDecodeHandler::new().with_output(Box::new(move |_, _| {
-                                        let encoder = match &config {
-                                            OpusEncoderSelection::Single(config) => moosicbox_audio_output::encoder::opus::SelectedOpusEncoder::with_writer(writer.clone(), *config),
-                                            #[cfg(feature = "encoder-opus-native")]
-                                            OpusEncoderSelection::Multistream(config) => moosicbox_audio_output::encoder::opus::SelectedOpusEncoder::with_multistream_writer(writer.clone(), config.clone()),
-                                        }.map_err(|error| moosicbox_audio_decoder::AudioDecodeError::Other(Box::new(error)))?;
-                                        Ok(Box::new(encoder))
-                                    })));
-                                }
-                                #[cfg(feature = "encoder-opus")]
-                                {
-                                    moosicbox_audio_decoder::AudioDecodeHandler::new().with_output(
-                                        Box::new(move |spec, duration| {
-                                            Ok(Box::new(
-                                                moosicbox_audio_output::encoder::opus::OpusEncoder::with_writer(writer.clone())
-                                                    .open(spec, duration),
-                                            ))
-                                        }),
-                                    )
-                                }
-                                #[cfg(all(
-                                    not(feature = "encoder-opus"),
-                                    feature = "encoder-opus-native"
-                                ))]
-                                {
-                                    moosicbox_audio_decoder::AudioDecodeHandler::new().with_output(Box::new(move |spec, _| {
-                                        use moosicbox_audio_output::encoder::opus::{SelectedOpusEncoder, OpusEncodeConfig, OpusEncodeBackend};
-                                        let channels = u8::try_from(spec.channels().count()).map_err(|_| moosicbox_audio_decoder::AudioDecodeError::OpenStream)?;
-                                        Ok(Box::new(SelectedOpusEncoder::with_writer(writer.clone(), OpusEncodeConfig { backend: OpusEncodeBackend::Native, channels, ..OpusEncodeConfig::default() }).map_err(|error| moosicbox_audio_decoder::AudioDecodeError::Other(Box::new(error)))?))
-                                    }))
-                                }
-                                #[cfg(not(any(
-                                    feature = "encoder-opus",
-                                    feature = "encoder-opus-native"
-                                )))]
-                                panic!("No Opus encoder feature");
-                            }
-                            AudioFormat::Source => {
-                                return Err(moosicbox_audio_decoder::DecodeError::InvalidSource);
-                            }
-                        })
-                    };
-
-                    let result = match &source {
-                        TrackSource::LocalFilePath { path, .. } => {
-                            decode_file_path_str_async_with_options(
-                                path,
-                                get_handler,
-                                options,
-                                None,
-                                None,
-                            )
-                            .await
-                        }
-                        TrackSource::RemoteUrl { url, .. } => {
-                            let source: RemoteByteStreamMediaSource = RemoteByteStream::new(
-                                url.clone(),
-                                size,
-                                true,
-                                size.is_some(),
-                                CancellationToken::new(),
-                            )
-                            .into();
-                            decode_media_source_async_with_options(
-                                MediaSourceStream::new(
-                                    Box::new(source),
-                                    MediaSourceStreamOptions::default(),
-                                ),
-                                &Hint::new(),
-                                get_handler,
-                                options,
-                                None,
-                                None,
-                            )
-                            .await
-                        }
-                    };
-                    if let Err(err) = &result {
-                        log::error!(
-                            "Failed to encode to {format} (source={}): {err:?}",
-                            source.format()
-                        );
-                    }
-                    let _ = completion.send(result.map(|_| ()).map_err(std::io::Error::other));
-
-                    match source {
-                        TrackSource::LocalFilePath { path, .. } => match format {
-                            AudioFormat::Source => {
-                                request_audio_bytes_from_file(path, format, size, start, end)
-                                    .await?
-                            }
-                            #[allow(unreachable_patterns)]
-                            _ => TrackBytes {
-                                id: writer_id,
-                                stream: StalledReadMonitor::new(stream.boxed()),
-                                size,
-                                original_size: size,
-                                format,
-                                filename: filename_from_path_str(&path),
-                            },
-                        },
-                        TrackSource::RemoteUrl { url, headers, .. } => match format {
-                            AudioFormat::Source => {
-                                request_track_bytes_from_url(
-                                    &url,
-                                    headers.as_deref(),
-                                    start,
-                                    end,
-                                    format,
-                                    size,
-                                )
-                                .await?
-                            }
-                            #[allow(unreachable_patterns)]
-                            _ => TrackBytes {
-                                id: writer_id,
-                                stream: StalledReadMonitor::new(stream.boxed()),
-                                size,
-                                original_size: size,
-                                format,
-                                filename: None,
-                            },
-                        },
-                    }
-                };
-
-                Ok(track_bytes)
-            })
-        }
-    });
-    // The legacy byte pool logs upstream errors and cannot replay them to readers.
-    // Keep it for passthrough only; transcoding must preserve terminal decode errors.
-    if cache && (format == AudioFormat::Source || source.format() == format) {
-        get_or_fetch_track(&source, format, size, start, end, fetch).await
-    } else {
-        fetch(start, end, size).await
-    }
 }
 
 /// Validate an end-exclusive byte range and return its selected length.
@@ -1501,13 +1069,11 @@ mod tests {
         server.join().unwrap();
     }
 
-    #[cfg(feature = "encoder-opus-native")]
+    /// An explicit Opus mode re-encodes an Opus source (never passes it through).
+    #[cfg(feature = "encoder-opus")]
     #[switchy_async::test]
-    #[allow(clippy::default_trait_access)]
-    async fn explicit_opus_modes_transcode_opus_source_instead_of_passthrough() {
-        use moosicbox_audio_output::encoder::opus::{
-            OpusEncodeBackend, OpusEncodeConfig, OpusEncodeMode,
-        };
+    async fn explicit_opus_modes_transcode_an_opus_source() {
+        use moosicbox_audio_encoder::{opus_stream::OpusEncodeMode, pipeline::opus::OpusSettings};
         use moosicbox_music_models::{ApiSource, TrackApiSource};
         let source = TrackSource::LocalFilePath {
             format: AudioFormat::Opus,
@@ -1515,25 +1081,22 @@ mod tests {
             track_id: None,
             source: TrackApiSource::Api(ApiSource::library()),
         };
-        for (mode, rate) in [
-            (OpusEncodeMode::Celt, 48000),
-            (OpusEncodeMode::Silk, 16000),
-            (OpusEncodeMode::Hybrid, 48000),
+        for (mode, bitrate) in [
+            (OpusEncodeMode::Celt, 96_000),
+            (OpusEncodeMode::Silk, 24_000),
+            (OpusEncodeMode::Hybrid, 48_000),
         ] {
-            let result = get_audio_bytes_with_opus_encoder(
-                source.clone(),
-                DecodeOptions {
-                    opus_backend: moosicbox_audio_decoder::OpusDecodeBackend::Native,
-                    ..Default::default()
-                },
-                OpusEncodeConfig {
-                    backend: OpusEncodeBackend::Native,
-                    mode,
-                    sample_rate: rate,
-                    channels: 1,
-                    frame_size: rate as usize / 50,
-                    ..Default::default()
-                },
+            let output = OpusSettings {
+                mode,
+                bitrate: Some(bitrate),
+                ..OpusSettings::default()
+            }
+            .output_format();
+            let result = crate::files::track_stream::transcode_to(
+                &source,
+                &output,
+                AudioFormat::Opus,
+                &crate::files::track_stream::TranscodeOptions::default(),
             )
             .await
             .unwrap();
@@ -1541,109 +1104,15 @@ mod tests {
             for item in result.stream.collect::<Vec<_>>().await {
                 bytes.extend_from_slice(&item.unwrap().unwrap());
             }
-            let mut format = moosicbox_audio_decoder::create_format_probe()
-                .probe(
-                    &symphonia::core::formats::probe::Hint::new(),
-                    symphonia::core::io::MediaSourceStream::new(
-                        Box::new(std::io::Cursor::new(bytes)),
-                        Default::default(),
-                    ),
-                    Default::default(),
-                    Default::default(),
-                )
-                .unwrap();
-            let packet = format.next_packet().unwrap().unwrap();
+            let mut reader =
+                moosicbox_ogg_opus::OggOpusReader::new(std::io::Cursor::new(bytes)).unwrap();
+            let packet = reader.next_packet().unwrap().unwrap();
             let toc = packet.data[0] >> 3;
             match mode {
-                OpusEncodeMode::Celt => assert!(toc >= 16),
-                OpusEncodeMode::Silk => assert!(toc < 12),
-                OpusEncodeMode::Hybrid => assert!((12..16).contains(&toc)),
+                OpusEncodeMode::Celt => assert!(toc >= 16, "{toc}"),
+                OpusEncodeMode::Silk => assert!(toc < 12, "{toc}"),
+                OpusEncodeMode::Hybrid => assert!((12..16).contains(&toc), "{toc}"),
                 OpusEncodeMode::Default | OpusEncodeMode::Auto => unreachable!(),
-            }
-        }
-    }
-    #[cfg(all(
-        feature = "encoder-flac",
-        feature = "decoder-opus-native",
-        not(feature = "decoder-opus")
-    ))]
-    #[switchy_async::test]
-    async fn public_file_transcode_reports_unavailable_backend_in_stream() {
-        use moosicbox_music_models::{ApiSource, TrackApiSource};
-        let source = TrackSource::LocalFilePath {
-            format: AudioFormat::Opus,
-            path: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/silk.ogg").to_owned(),
-            track_id: None,
-            source: TrackApiSource::Api(ApiSource::library()),
-        };
-        // Compatibility defaults request Libopus, unavailable in this native-only build.
-        // This exercises the legacy API as well as explicit options (neither may hide errors).
-        let bytes = get_audio_bytes(source.clone(), AudioFormat::Flac, None, None, None)
-            .await
-            .unwrap();
-        let items: Vec<_> = bytes.stream.collect().await;
-        assert_eq!(items.len(), 1);
-        assert!(
-            items[0]
-                .as_ref()
-                .unwrap()
-                .as_ref()
-                .unwrap_err()
-                .to_string()
-                .contains("backend is not enabled")
-        );
-        let bytes = get_audio_bytes_with_options(
-            source,
-            AudioFormat::Flac,
-            None,
-            None,
-            None,
-            DecodeOptions::default(),
-        )
-        .await
-        .unwrap();
-        let items: Vec<_> = bytes.stream.collect().await;
-        assert_eq!(items.len(), 1);
-        assert!(items[0].as_ref().unwrap().is_err());
-    }
-
-    #[switchy_async::test]
-    async fn decoded_bytes_surface_worker_failure_after_partial_output() {
-        let mut writer = ByteWriter::default();
-        let (sender, receiver) = flume::bounded(1);
-        let stream = decoded_byte_stream(writer.stream(), receiver);
-        std::io::Write::write_all(&mut writer, b"partial").unwrap();
-        drop(writer);
-        sender
-            .send(Err(std::io::Error::other(
-                "native configuration unsupported",
-            )))
-            .unwrap();
-        let items: Vec<_> = stream.collect().await;
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0].as_ref().unwrap().as_ref(), b"partial");
-        assert_eq!(
-            items[1].as_ref().unwrap_err().to_string(),
-            "native configuration unsupported"
-        );
-    }
-    #[switchy_async::test]
-    async fn decoded_bytes_success_and_dropped_worker_are_distinct() {
-        for success in [true, false] {
-            let writer = ByteWriter::default();
-            let (sender, receiver) = flume::bounded(1);
-            let stream = decoded_byte_stream(writer.stream(), receiver);
-            drop(writer);
-            if success {
-                sender.send(Ok(())).unwrap();
-            }
-            drop(sender);
-            let items: Vec<_> = stream.collect().await;
-            if success {
-                assert!(items.is_empty());
-            } else {
-                assert_eq!(items.len(), 1);
-                assert!(items[0].is_err());
             }
         }
     }
