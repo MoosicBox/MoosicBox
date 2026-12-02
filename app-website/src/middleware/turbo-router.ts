@@ -1,4 +1,4 @@
-// @ts-ignore
+// @ts-expect-error @hotwired/turbo ships no type declarations
 import * as Turbo from '@hotwired/turbo';
 import type { TurboEvent, TurboVisitEvent } from './turbo-types';
 

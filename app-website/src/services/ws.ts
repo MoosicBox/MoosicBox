@@ -580,7 +580,7 @@ export const wsService = {
     async attemptConnection(): Promise<void> {
         let attemptNumber = 0;
 
-        while (true) {
+        for (;;) {
             console.debug(
                 `Attempting connection${
                     attemptNumber > 0 ? `, Attempt ${attemptNumber + 1}` : ''
