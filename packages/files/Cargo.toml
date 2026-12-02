@@ -202,7 +202,7 @@ format-flac = ["moosicbox_music_models?/flac"]
 format-mp3  = ["moosicbox_music_models?/mp3"]
 format-opus = ["moosicbox_music_models?/opus"]
 
-profiling = ["moosicbox_audio_decoder?/profiling", "moosicbox_image?/profiling"]
+profiling = ["moosicbox_image?/profiling"]
 
 [[bench]]
 harness           = false

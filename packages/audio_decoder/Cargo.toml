@@ -15,32 +15,21 @@ examples = true
 
 [dependencies]
 moosicbox_audio_pipeline = { workspace = true }
-moosicbox_stream_utils = { workspace = true, features = [
-    "remote-bytestream",
-    "stalled-monitor",
-] }
-
-switchy_async = { workspace = true, features = ["macros", "tokio"] }
-switchy_http  = { workspace = true, features = ["reqwest"] }
-switchy_time  = { workspace = true, features = ["std"] }
 
 bytes          = { workspace = true }
-flume          = { workspace = true }
-futures        = { workspace = true }
-log            = { workspace = true }
 moosicbox_opus = { workspace = true, optional = true }
-profiling      = { workspace = true, optional = true }
-rangemap       = { workspace = true }
 symphonia      = { workspace = true }
 thiserror      = { workspace = true }
 
 [dev-dependencies]
 async-trait            = { workspace = true }
+criterion              = { workspace = true }
+futures                = { workspace = true }
 moosicbox_stream_utils = { workspace = true, features = ["http-range-source"] }
-switchy_thread    = { workspace = true, features = ["std"] }
-criterion         = { workspace = true }
-pretty_assertions = { workspace = true }
-test-log          = { workspace = true }
+pretty_assertions      = { workspace = true }
+switchy_async          = { workspace = true, features = ["macros", "tokio"] }
+switchy_thread         = { workspace = true, features = ["std"] }
+test-log               = { workspace = true }
 
 [features]
 default = []
@@ -48,13 +37,7 @@ default = []
 fail-on-warnings = [
     "moosicbox_audio_pipeline/fail-on-warnings",
     "moosicbox_opus?/fail-on-warnings",
-    "moosicbox_stream_utils/fail-on-warnings",
-    "switchy_async/fail-on-warnings",
-    "switchy_http/fail-on-warnings",
-    "switchy_time/fail-on-warnings",
 ]
-
-profiling = ["dep:profiling"]
 
 all-formats    = ["all-os-formats", "mp3"]
 all-os-formats = ["aac", "flac", "opus"]
