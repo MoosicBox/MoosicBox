@@ -371,8 +371,8 @@ retain Libopus selection and their existing gapless/verify arguments. An
 unavailable selected backend returns an error; enabling both does not override
 runtime selection. Native parity remains limited to tested codec configurations.
 
-`tests/opus_backend_tests.rs` sends real nonzero stateful SILK Ogg through public
-media-source and channel APIs and compares against pinned C reference PCM. Raw
+`tests/opus_decode.rs` sends real nonzero stateful SILK and hybrid Ogg through the
+pipeline decode nodes and compares against pinned C reference PCM. Raw
 (gapless-disabled) tests do not certify Ogg pre-skip correctness in Symphonia.
 
 For error-aware pull playback, use `unsync::decode_with_options_result`: it

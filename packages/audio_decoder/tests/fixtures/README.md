@@ -34,8 +34,7 @@ new generated expectations. PCM gain is calculated independently from the
 OpusHead Q8 dB field before exact f32 comparison.
 
 `hybrid.packet` is copied from the frozen `hybrid_fb_mono/packet.bin` corpus
-case. Hybrid is now supported; runtime selection is checked via the real
-product factory and the adapter’s explicit backend identity getter.
+case.
 
 Copied reference fixture SHA-256 identities:
 
@@ -56,10 +55,7 @@ concatenating the four independently generated `expected.pcm` files. Their
 metadata pins fixed-point scalar C revision `34bba701ae97c913de719b1f7c10686f62cddb15`.
 Native must match that fixed-point oracle exactly.
 
-The compatibility backend links a different C build (Nix libopus 1.6.1), whose
-hybrid synthesis differs from scalar fixed point. `hybrid_sequence.libopus.pcm`
-is independently captured by four persistent `opus_decode` calls through ctypes
-to that exact library, not through the adapter or native implementation. Its
-library identity and output hash are in `hybrid_sequence.libopus.provenance.json`.
-Both public sync/channel flows are checked against their corresponding independent
-C oracle; no tolerance, zero expectation, or native-generated reference is used.
+`tests/opus_decode.rs` decodes them in an Ogg stream through the pipeline decode
+nodes and compares against that oracle exactly; no tolerance, zero expectation, or
+native-generated reference is used. (The libopus 1.6.1 capture of the same sequence
+that checked the C runtime backend is no longer kept: Opus decodes natively.)

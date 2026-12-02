@@ -7,8 +7,6 @@
 //! * `reused_audiobuffer`: one reused `AudioBuffer<f32>` with `copy_to`;
 //! * `planar_slice`: one reused contiguous `Vec<f32>` split into planes with
 //!   `copy_to_slice_planar` (the candidate for pooled `AudioBlock`s);
-//! * `legacy_full`: the whole legacy `decode_media_source_with_options` path with a no-op
-//!   output (probe, handler, filters, per-packet allocation);
 //! * `pipeline`: the replacement end to end, `SymphoniaDemuxer -> SymphoniaDecoder ->
 //!   NullSink` on one pipeline segment (probe, pooled blocks, stats).
 //!
@@ -25,17 +23,13 @@ use std::{
 };
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use moosicbox_audio_decoder::{
-    AudioDecode, AudioDecodeError, AudioDecodeHandler, DecodeOptions, create_format_probe,
-    decode_media_source_with_options,
-};
+use moosicbox_audio_decoder::create_format_probe;
 use symphonia::core::{
-    audio::{AudioBuffer, AudioSpec},
+    audio::AudioBuffer,
     codecs::{CodecParameters, audio::AudioDecoderOptions, registry::CodecRegistry},
-    formats::{FormatOptions, FormatReader, Track, probe::Hint},
+    formats::{FormatOptions, FormatReader, probe::Hint},
     io::{MediaSourceStream, MediaSourceStreamOptions},
     meta::MetadataOptions,
-    packet::Packet,
 };
 
 struct CountingAllocator;
@@ -207,40 +201,6 @@ fn run(name: &str, bytes: &[u8], strategy: Strategy) -> RunStats {
     stats
 }
 
-struct NoopOutput;
-
-impl AudioDecode for NoopOutput {
-    fn decoded(
-        &mut self,
-        decoded: AudioBuffer<f32>,
-        _packet: &Packet,
-        _track: &Track,
-    ) -> Result<(), AudioDecodeError> {
-        black_box(decoded);
-        Ok(())
-    }
-}
-
-fn legacy_full(name: &str, bytes: &[u8]) {
-    let mut handler =
-        AudioDecodeHandler::new().with_output(Box::new(|_spec: AudioSpec, _duration| {
-            Ok(Box::new(NoopOutput))
-        }));
-    let mss = MediaSourceStream::new(
-        Box::new(Cursor::new(bytes.to_vec())),
-        MediaSourceStreamOptions::default(),
-    );
-    decode_media_source_with_options(
-        mss,
-        &hint(name),
-        &mut handler,
-        DecodeOptions::default(),
-        None,
-        None,
-    )
-    .unwrap();
-}
-
 fn pipeline(name: &str, bytes: &[u8]) -> u64 {
     use moosicbox_audio_pipeline::{Chain, models::PortKind, nodes::NullSink};
     let demuxer = moosicbox_audio_decoder::pipeline::SymphoniaDemuxer::new(
@@ -306,9 +266,6 @@ fn bench(c: &mut Criterion) {
                 |b, strategy| b.iter(|| run(name, &bytes, *strategy)),
             );
         }
-        group.bench_function(BenchmarkId::from_parameter("legacy_full"), |b| {
-            b.iter(|| legacy_full(name, &bytes));
-        });
         group.bench_function(BenchmarkId::from_parameter("pipeline"), |b| {
             b.iter(|| pipeline(name, &bytes));
         });

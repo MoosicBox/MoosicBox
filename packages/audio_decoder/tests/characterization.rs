@@ -1,84 +1,50 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
-//! Characterization of the legacy decode path (spec/audio-pipeline Phase 0.2).
+//! Decode characterization (spec/audio-pipeline Phase 0.2, Phase 5.3 parity).
 //!
-//! Decodes every fixture in `packages/audio_pipeline/test_fixtures/` through
-//! [`decode_file_path_str_with_options`] and compares a summary (sample rate,
-//! channels, frame count, FNV-1a hash of the f32 sample bits) against
-//! `tests/characterization.golden`. The new pipeline's decode nodes must match
-//! these summaries (Phase 5 parity), except where a documented defect fix changes
-//! them.
+//! Decodes every fixture in `packages/audio_pipeline/test_fixtures/` through the pipeline
+//! decode nodes (`SymphoniaDemuxer -> SymphoniaDecoder`), with gapless trimming on and
+//! off and after a 0.5 s seek, and compares a summary (sample rate, channels, frame
+//! count, FNV-1a hash of the interleaved f32 sample bits) against
+//! `tests/characterization.golden`.
 //!
-//! Opus cases decode with the native backend when `opus-native` is enabled. Its
-//! output is pure Rust and pinned bit-exactly. The libopus backend links whatever
-//! libopus the build environment supplies (system library via pkg-config, or the
-//! copy bundled with `audiopus_sys`), and different libopus versions produce
-//! different float output, so a libopus-only build checks rate, channel count and
-//! frame count but not the sample hash. A build with neither backend skips Opus.
+//! The golden summaries were recorded from the legacy decode loop before it was removed;
+//! the pipeline reproduces every one of them bit for bit. A line may change only with a
+//! documented defect fix (K24 below is the known one still open).
+//!
+//! Opus decodes with the native Rust decoder, whose output is pinned bit-exactly; a build
+//! without the `opus` feature skips the Opus cases.
 //!
 //! Regenerate the golden file (only when fixtures or symphonia change, and with
-//! `--all-features` so Opus cases are included and decoded natively):
+//! `--all-features` so Opus cases are included):
 //!
 //! ```sh
 //! UPDATE_GOLDEN=1 cargo test -p moosicbox_audio_decoder --all-features --test characterization
 //! ```
 
-use std::{
-    collections::BTreeMap,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 use moosicbox_audio_decoder::{
-    AudioDecode, AudioDecodeError, AudioDecodeHandler, DecodeOptions, OpusDecodeBackend,
-    decode_file_path_str_with_options,
+    DecodeOptions,
+    pipeline::{SymphoniaDecoder, SymphoniaDemuxer},
 };
-use symphonia::core::{
-    audio::{Audio, AudioBuffer, AudioSpec},
-    formats::Track,
-    packet::Packet,
-};
-
-/// Whether some Opus backend is compiled in.
-const OPUS_DECODABLE: bool = cfg!(any(feature = "opus-native", feature = "opus-libopus"));
-
-/// The Opus backend the cases decode with: native when available, since its
-/// output does not depend on the build environment.
-const OPUS_BACKEND: OpusDecodeBackend = if cfg!(feature = "opus-native") {
-    OpusDecodeBackend::Native
-} else {
-    OpusDecodeBackend::Libopus
+use moosicbox_audio_pipeline::{
+    Chain, SeekTarget,
+    models::{Epoch, Format, PortKind},
+    nodes::{Hasher, NullSink},
 };
 
-/// The part of a summary line that is compared: libopus output varies with the
-/// linked libopus version, so its sample hash is not pinned.
-fn comparable(line: &str) -> &str {
-    if line.contains(".opus ") && !cfg!(feature = "opus-native") {
-        line.split_once(" hash=").map_or(line, |(head, _)| head)
-    } else {
-        line
-    }
-}
+/// Whether the Opus cases can be decoded.
+const OPUS_DECODABLE: bool = cfg!(feature = "opus");
 
+/// The FNV-1a offset basis: the hash of no samples.
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Summary {
     rate: u32,
-    channels: usize,
+    channels: u16,
     frames: u64,
     hash: u64,
-}
-
-impl Default for Summary {
-    fn default() -> Self {
-        Self {
-            rate: 0,
-            channels: 0,
-            frames: 0,
-            hash: FNV_OFFSET,
-        }
-    }
 }
 
 impl Summary {
@@ -87,42 +53,6 @@ impl Summary {
             "{key} rate={} channels={} frames={} hash={:016x}",
             self.rate, self.channels, self.frames, self.hash
         )
-    }
-}
-
-struct HashOutput {
-    summary: Arc<Mutex<Summary>>,
-}
-
-impl AudioDecode for HashOutput {
-    fn decoded(
-        &mut self,
-        decoded: AudioBuffer<f32>,
-        _packet: &Packet,
-        _track: &Track,
-    ) -> Result<(), AudioDecodeError> {
-        let mut summary = self.summary.lock().unwrap();
-        let channels = decoded.spec().channels().count();
-        summary.rate = decoded.spec().rate();
-        summary.channels = channels;
-        let frames = decoded.frames();
-        summary.frames += frames as u64;
-        // Hash in interleaved order so the hash is independent of block sizes.
-        let planes: Vec<&[f32]> = (0..channels)
-            .map(|c| decoded.plane(c).expect("valid channel"))
-            .collect();
-        let mut hash = summary.hash;
-        for frame in 0..frames {
-            for plane in &planes {
-                for byte in plane[frame].to_bits().to_le_bytes() {
-                    hash ^= u64::from(byte);
-                    hash = hash.wrapping_mul(FNV_PRIME);
-                }
-            }
-        }
-        summary.hash = hash;
-        drop(summary);
-        Ok(())
     }
 }
 
@@ -186,32 +116,46 @@ fn cases() -> Vec<Case> {
     cases
 }
 
-fn decode(case: &Case) -> Result<(i32, Summary), String> {
-    let summary = Arc::new(Mutex::new(Summary::default()));
-    let output_summary = summary.clone();
-    let mut handler =
-        AudioDecodeHandler::new().with_output(Box::new(move |_spec: AudioSpec, _duration| {
-            Ok(Box::new(HashOutput {
-                summary: output_summary.clone(),
-            }))
-        }));
-
+/// Decodes `case` through the pipeline. A case that decodes nothing (a seek the
+/// container cannot honour lands at its end) summarizes as rate 0, channels 0.
+fn decode(case: &Case) -> Summary {
     let mut options = DecodeOptions::default();
     options.decoder.gapless = case.gapless;
-    options.opus_backend = OPUS_BACKEND;
-
-    let path = fixtures_dir().join(case.file);
-    let code = decode_file_path_str_with_options(
-        path.to_str().unwrap(),
-        &mut handler,
-        options,
-        None,
-        case.seek,
-    )
-    .map_err(|e| format!("{e:?}"))?;
-
-    let summary = summary.lock().unwrap().clone();
-    Ok((code, summary))
+    let mut chain = Chain::new(SymphoniaDemuxer::open(fixtures_dir().join(case.file)).unwrap());
+    chain.push(SymphoniaDecoder::new(options));
+    let (hasher, totals) = Hasher::new(PortKind::Pcm);
+    let hasher_id = chain.push(hasher);
+    let mut segment = chain.into_segment(NullSink::new(PortKind::Pcm)).unwrap();
+    if let Some(seconds) = case.seek {
+        segment
+            .seek(SeekTarget::Time(Duration::from_secs_f64(seconds)), Epoch(1))
+            .unwrap();
+    }
+    let summary = segment.run_to_end().unwrap();
+    let frames = totals.frames();
+    if frames == 0 {
+        return Summary {
+            rate: 0,
+            channels: 0,
+            frames,
+            hash: FNV_OFFSET,
+        };
+    }
+    let edge = summary
+        .description
+        .edges
+        .iter()
+        .find(|edge| edge.from == hasher_id)
+        .unwrap();
+    let Some(Format::Pcm(spec)) = &edge.format else {
+        panic!("{}: the decoder output is not PCM", case.key());
+    };
+    Summary {
+        rate: spec.sample_rate,
+        channels: spec.channels.count(),
+        frames,
+        hash: totals.hash(),
+    }
 }
 
 fn read_golden() -> BTreeMap<String, String> {
@@ -227,26 +171,22 @@ fn read_golden() -> BTreeMap<String, String> {
 }
 
 #[test]
-fn legacy_decode_matches_golden_summaries() {
+fn pipeline_decode_matches_golden_summaries() {
     let update = std::env::var("UPDATE_GOLDEN").is_ok_and(|v| v == "1");
     let mut golden = read_golden();
     let mut mismatches = vec![];
+    let cases = cases();
+    let expected_cases = if OPUS_DECODABLE { 39 } else { 36 };
+    assert_eq!(cases.len(), expected_cases);
 
-    for case in cases() {
+    for case in cases {
         let key = case.key();
-        let line = match decode(&case) {
-            Ok((code, summary)) => {
-                assert_eq!(code, 0, "{key}: unexpected decode return code");
-                summary.line(&key)
-            }
-            Err(err) => format!("{key} rate=0 channels=0 frames=0 hash=error:{err}"),
-        };
-
+        let line = decode(&case).line(&key);
         if update {
             golden.insert(key, line);
         } else {
             match golden.get(&key) {
-                Some(expected) if comparable(expected) == comparable(&line) => {}
+                Some(expected) if *expected == line => {}
                 Some(expected) => mismatches.push(format!("expected {expected}\n  actual {line}")),
                 None => mismatches.push(format!("missing golden entry for {line}")),
             }
@@ -255,7 +195,8 @@ fn legacy_decode_matches_golden_summaries() {
 
     if update {
         let mut out = String::from(
-            "# Legacy decode characterization (spec/audio-pipeline Phase 0.2).\n\
+            "# Decode characterization (spec/audio-pipeline Phase 0.2), recorded from the legacy\n\
+             # decoder and reproduced by the pipeline decode nodes.\n\
              # Generated by tests/characterization.rs with UPDATE_GOLDEN=1 and --all-features.\n",
         );
         for line in golden.values() {
@@ -284,6 +225,5 @@ fn k24_gapless_aac_m4a_is_trimmed_to_source_length() {
         gapless: true,
         seek: None,
     };
-    let (_, summary) = decode(&case).unwrap();
-    assert_eq!(summary.frames, 88_200);
+    assert_eq!(decode(&case).frames, 88_200);
 }
