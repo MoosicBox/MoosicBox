@@ -1,5 +1,5 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
-#![cfg(feature = "opus-native")]
+#![cfg(feature = "opus")]
 //! The pipeline's Opus encoder: coding modes and packet durations from the output
 //! format, controls applied at packet boundaries while it runs, and surround input as a
 //! multistream whose channels reach the decoder in place.

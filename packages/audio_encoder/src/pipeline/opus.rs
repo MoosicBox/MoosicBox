@@ -21,11 +21,10 @@ use super::{
     PortKind, Processor, Result, StreamEvent, bitrate, byte_format, encode_error, pcm_spec,
     processor_descriptor, require,
 };
-#[cfg(feature = "opus-native")]
 use crate::opus_stream::{
     EncoderControl, EncoderMode, MultistreamLayout, OpusMultistreamEncodeConfig,
 };
-use crate::opus_stream::{OpusEncodeBackend, OpusEncodeConfig, OpusEncodeMode, OpusStreamEncoder};
+use crate::opus_stream::{OpusEncodeConfig, OpusEncodeMode, OpusStreamEncoder};
 
 /// The [`OutputFormat`] extra selecting the coding mode.
 pub const MODE: &str = "mode";
@@ -169,11 +168,8 @@ impl OpusSettings {
 
 #[derive(Default)]
 struct ControlState {
-    #[cfg(feature = "opus-native")]
     pending: Option<EncoderControl>,
-    #[cfg(feature = "opus-native")]
     requested: Option<EncoderControl>,
-    #[cfg(feature = "opus-native")]
     active: Option<EncoderMode>,
     rejected: Option<String>,
 }
@@ -197,20 +193,17 @@ impl OpusControls {
     /// Requests `control` from the next packet boundary on (replacing one not yet
     /// applied). A control the encoder rejects is reported by [`Self::take_rejection`]
     /// and the stream continues with the previous one.
-    #[cfg(feature = "opus-native")]
     pub fn set(&self, control: EncoderControl) {
         self.lock().pending = Some(control);
     }
 
     /// The controls in effect, once the encoder has started.
-    #[cfg(feature = "opus-native")]
     #[must_use]
     pub fn control(&self) -> Option<EncoderControl> {
         self.lock().requested
     }
 
     /// The mode of the last packet encoded.
-    #[cfg(feature = "opus-native")]
     #[must_use]
     pub fn active_mode(&self) -> Option<EncoderMode> {
         self.lock().active
@@ -228,14 +221,12 @@ enum Streams {
     /// One mono or stereo stream.
     Single,
     /// A multistream layout; `order[i]` is the input channel feeding coded channel `i`.
-    #[cfg(feature = "opus-native")]
     Multi { order: Vec<usize> },
 }
 
 /// Ogg Opus, ending with a proper end-of-stream page (K25).
 pub struct OpusEncoder {
     format: OutputFormat,
-    #[cfg(feature = "opus-native")]
     explicit: Option<OpusMultistreamEncodeConfig>,
     streams: Streams,
     encoder: Option<OpusStreamEncoder<SharedBuffer>>,
@@ -251,7 +242,6 @@ impl OpusEncoder {
     pub fn new(format: OutputFormat) -> Self {
         Self {
             format,
-            #[cfg(feature = "opus-native")]
             explicit: None,
             streams: Streams::Single,
             encoder: None,
@@ -265,7 +255,6 @@ impl OpusEncoder {
     /// A multistream encoder with an explicit layout, per stream bitrates, and mapping
     /// family. With family 1, 5.1 and 7.1 input is reordered to Vorbis order; otherwise
     /// input channel `i` is coded channel `i`.
-    #[cfg(feature = "opus-native")]
     #[must_use]
     pub fn multistream(config: OpusMultistreamEncodeConfig) -> Self {
         let mut encoder = Self::new(OutputFormat::new(super::Codec::Opus));
@@ -305,7 +294,6 @@ impl OpusEncoder {
                         self.pcm.push(saturate(plane[frame]));
                     }
                 }
-                #[cfg(feature = "opus-native")]
                 Streams::Multi { order, .. } => {
                     for &channel in order {
                         self.pcm.push(saturate(block.plane(channel)[frame]));
@@ -320,7 +308,6 @@ impl OpusEncoder {
             .map_err(|e| encode_error(format!("Opus: {e}")))
     }
 
-    #[cfg(feature = "opus-native")]
     fn apply_control(&mut self) {
         let Some(encoder) = &mut self.encoder else {
             return;
@@ -351,7 +338,6 @@ const fn saturate(sample: f32) -> f32 {
 /// The input channel feeding each family one (Vorbis order) coded channel, for input in
 /// the decoder's speaker order (WAVE order, as symphonia decodes it: 5.1 is FL FR FC LFE
 /// BL BR, 7.1 adds SL SR).
-#[cfg(feature = "opus-native")]
 fn vorbis_order(channels: usize) -> Option<Vec<usize>> {
     let order: &[usize] = match channels {
         1 => &[0],
@@ -368,7 +354,6 @@ fn vorbis_order(channels: usize) -> Option<Vec<usize>> {
 }
 
 /// Splits `total` bits per second over the streams, a coupled stream counting double.
-#[cfg(feature = "opus-native")]
 fn split_bitrate(total: u32, streams: u8, coupled: u8) -> Vec<u32> {
     let shares = u32::from(streams) + u32::from(coupled);
     (0..streams)
@@ -384,7 +369,6 @@ impl Processor for OpusEncoder {
     fn negotiate(&mut self, input: &FormatInfo) -> Result<Negotiated> {
         let spec = pcm_spec(input)?;
         let channels = usize::from(spec.channels.count());
-        #[cfg(feature = "opus-native")]
         if let Some(config) = &self.explicit {
             if let Some(constraint) = require(&spec, Some(RATES), None) {
                 return Ok(Negotiated::Requires(constraint));
@@ -412,12 +396,11 @@ impl Processor for OpusEncoder {
             return Ok(Negotiated::Output(byte_format(&self.format)));
         }
         let settings = OpusSettings::from_format(&self.format)?;
-        let supported: &[ChannelLayout] =
-            if cfg!(feature = "opus-native") && (3..=8).contains(&channels) {
-                &[spec.channels]
-            } else {
-                &[ChannelLayout::Mono, ChannelLayout::Stereo]
-            };
+        let supported: &[ChannelLayout] = if (3..=8).contains(&channels) {
+            &[spec.channels]
+        } else {
+            &[ChannelLayout::Mono, ChannelLayout::Stereo]
+        };
         if let Some(constraint) = require(&spec, Some(RATES), Some(supported)) {
             return Ok(Negotiated::Requires(constraint));
         }
@@ -425,7 +408,6 @@ impl Processor for OpusEncoder {
             .bitrate
             .unwrap_or_else(|| OpusSettings::default_bitrate(channels));
         let frame_size = settings.frame_size(spec.sample_rate);
-        #[cfg(feature = "opus-native")]
         if channels > 2 {
             let order = vorbis_order(channels)
                 .ok_or_else(|| encode_error("Opus takes at most eight channels"))?;
@@ -455,13 +437,7 @@ impl Processor for OpusEncoder {
             self.apply_control();
             return Ok(Negotiated::Output(byte_format(&self.format)));
         }
-        let backend = if cfg!(feature = "opus-native") {
-            OpusEncodeBackend::Native
-        } else {
-            OpusEncodeBackend::Libopus
-        };
         let config = OpusEncodeConfig {
-            backend,
             mode: settings.mode,
             sample_rate: spec.sample_rate,
             channels: u8::try_from(channels).unwrap_or(2),
@@ -472,7 +448,6 @@ impl Processor for OpusEncoder {
             .map_err(|e| encode_error(format!("Opus: {e}")))?;
         self.encoder = Some(encoder);
         self.streams = Streams::Single;
-        #[cfg(feature = "opus-native")]
         self.apply_control();
         Ok(Negotiated::Output(byte_format(&self.format)))
     }
@@ -482,7 +457,6 @@ impl Processor for OpusEncoder {
             return Err(encode_error("an encoder takes decoded audio"));
         };
         let frames = block.frames();
-        #[cfg(feature = "opus-native")]
         let written = {
             // A pending control applies at the first packet boundary in this block.
             let pending = self.controls.lock().pending.is_some();
@@ -498,10 +472,7 @@ impl Processor for OpusEncoder {
                 0
             }
         };
-        #[cfg(not(feature = "opus-native"))]
-        let written = 0;
         self.write(&block, written, frames - written)?;
-        #[cfg(feature = "opus-native")]
         self.apply_control();
         self.drain(out)
     }

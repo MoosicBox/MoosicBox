@@ -1,26 +1,14 @@
-//! Explicit backend selection and gapless Ogg Opus stream encoding.
+//! Gapless Ogg Opus stream encoding on the native Rust encoder.
 
 use moosicbox_ogg_opus::{OggOpusWriter, OpusHead, OpusTags};
-#[cfg(feature = "opus-native")]
 pub use moosicbox_opus_native::encoder::{EncoderControl, EncoderMode};
-#[cfg(feature = "opus-native")]
 pub use moosicbox_opus_native::multistream::MultistreamLayout;
 use std::io::{self, Write};
-
-/// Requested encoder implementation. Unavailable backends never fall back.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum OpusEncodeBackend {
-    /// Compatibility C libopus encoder.
-    Libopus,
-    /// Pure Rust encoder (the default).
-    #[default]
-    Native,
-}
 
 /// Requested packet coding mode. Adaptation requires explicit `Auto` selection.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OpusEncodeMode {
-    /// Preserve the backend's default: native CELT or libopus automatic selection.
+    /// The encoder's default: CELT.
     #[default]
     Default,
     /// Let the native encoder choose the mode. At 24/48 kHz, 10/20 ms and at
@@ -54,8 +42,6 @@ pub enum OpusEncodeMode {
 /// Packet durations, pre-skip and EOS granules use the container's 48-kHz clock.
 #[derive(Clone, Copy, Debug)]
 pub struct OpusEncodeConfig {
-    /// Encoder implementation.
-    pub backend: OpusEncodeBackend,
     /// Explicit coding mode. Forced modes require the native backend.
     pub mode: OpusEncodeMode,
     /// Input sample rate in Hz.
@@ -71,7 +57,6 @@ pub struct OpusEncodeConfig {
 impl Default for OpusEncodeConfig {
     fn default() -> Self {
         Self {
-            backend: OpusEncodeBackend::Native,
             mode: OpusEncodeMode::Default,
             sample_rate: 48_000,
             channels: 2,
@@ -82,7 +67,6 @@ impl Default for OpusEncodeConfig {
 }
 
 /// Explicit native multistream Ogg configuration. Bitrates are per elementary stream.
-#[cfg(feature = "opus-native")]
 #[derive(Clone, Debug)]
 pub struct OpusMultistreamEncodeConfig {
     /// Input rate shared by all streams.
@@ -97,7 +81,6 @@ pub struct OpusMultistreamEncodeConfig {
     pub mapping_family: u8,
 }
 
-#[cfg(feature = "opus-native")]
 impl OpusMultistreamEncodeConfig {
     fn validate(&self) -> io::Result<()> {
         if self.bitrates.len() != usize::from(self.layout.streams()) {
@@ -127,12 +110,8 @@ impl OpusMultistreamEncodeConfig {
 }
 
 enum Backend {
-    #[cfg(feature = "opus-native")]
     Multistream(moosicbox_opus_native::multistream::MultistreamEncoder),
-    #[cfg(feature = "opus-native")]
     Native(Box<moosicbox_opus_native::encoder::Encoder>),
-    #[cfg(feature = "opus")]
-    Libopus(std::sync::Mutex<opus::Encoder>),
 }
 
 /// Streaming encoder retaining partial PCM until finalization.
@@ -172,70 +151,31 @@ impl<W: Write> OpusStreamEncoder<W> {
                 "Opus stream requires 8/12/16/24/48 kHz, mono/stereo, and 2.5/5/10/20/40/60/80/100/120 ms frames",
             ));
         }
-        if config.backend == OpusEncodeBackend::Libopus && config.mode != OpusEncodeMode::Default {
-            return Err(invalid(
-                "forced Opus coding modes require the native backend",
-            ));
-        }
         let clock_ratio = u64::from(48_000 / config.sample_rate);
-        let (backend, lookahead) = match config.backend {
-            OpusEncodeBackend::Native => {
-                #[cfg(feature = "opus-native")]
-                {
-                    use moosicbox_opus_native::{
-                        Channels, SampleRate,
-                        encoder::{Encoder, EncoderConfig},
-                    };
-                    let codec_config = EncoderConfig {
-                        sample_rate: SampleRate::from_hz(config.sample_rate).map_err(invalid)?,
-                        channels: if config.channels == 1 {
-                            Channels::Mono
-                        } else {
-                            Channels::Stereo
-                        },
-                        bitrate: config.bitrate,
-                        frame_size: config.frame_size,
-                    };
-                    let encoder = match config.mode {
-                        OpusEncodeMode::Default | OpusEncodeMode::Celt => {
-                            Encoder::new(codec_config)
-                        }
-                        OpusEncodeMode::Auto => Encoder::new_auto(codec_config),
-                        OpusEncodeMode::Silk => Encoder::new_silk(codec_config),
-                        OpusEncodeMode::Hybrid => Encoder::new_hybrid(codec_config),
-                    }
-                    .map_err(invalid)?;
-                    let lookahead = encoder.lookahead();
-                    (Backend::Native(Box::new(encoder)), lookahead)
-                }
-                #[cfg(not(feature = "opus-native"))]
-                return Err(invalid("requested native Opus encoder is not enabled"));
+        let (backend, lookahead) = {
+            use moosicbox_opus_native::{
+                Channels, SampleRate,
+                encoder::{Encoder, EncoderConfig},
+            };
+            let codec_config = EncoderConfig {
+                sample_rate: SampleRate::from_hz(config.sample_rate).map_err(invalid)?,
+                channels: if config.channels == 1 {
+                    Channels::Mono
+                } else {
+                    Channels::Stereo
+                },
+                bitrate: config.bitrate,
+                frame_size: config.frame_size,
+            };
+            let encoder = match config.mode {
+                OpusEncodeMode::Default | OpusEncodeMode::Celt => Encoder::new(codec_config),
+                OpusEncodeMode::Auto => Encoder::new_auto(codec_config),
+                OpusEncodeMode::Silk => Encoder::new_silk(codec_config),
+                OpusEncodeMode::Hybrid => Encoder::new_hybrid(codec_config),
             }
-            OpusEncodeBackend::Libopus => {
-                #[cfg(feature = "opus")]
-                {
-                    let mut encoder = opus::Encoder::new(
-                        config.sample_rate,
-                        if config.channels == 1 {
-                            opus::Channels::Mono
-                        } else {
-                            opus::Channels::Stereo
-                        },
-                        opus::Application::Audio,
-                    )
-                    .map_err(invalid)?;
-                    encoder
-                        .set_bitrate(opus::Bitrate::Bits(
-                            i32::try_from(config.bitrate).map_err(invalid)?,
-                        ))
-                        .map_err(invalid)?;
-                    let lookahead = usize::try_from(encoder.get_lookahead().map_err(invalid)?)
-                        .map_err(invalid)?;
-                    (Backend::Libopus(std::sync::Mutex::new(encoder)), lookahead)
-                }
-                #[cfg(not(feature = "opus"))]
-                return Err(invalid("requested libopus encoder is not enabled"));
-            }
+            .map_err(invalid)?;
+            let lookahead = encoder.lookahead();
+            (Backend::Native(Box::new(encoder)), lookahead)
         };
         let lookahead = u64::try_from(lookahead)
             .map_err(invalid)?
@@ -271,7 +211,6 @@ impl<W: Write> OpusStreamEncoder<W> {
     /// # Errors
     /// * Rejects invalid family/layout, stream bitrates, rates, frames or delays before headers.
     /// * Propagates native initialization and output errors. No C fallback is used.
-    #[cfg(feature = "opus-native")]
     pub fn new_multistream(sink: W, config: OpusMultistreamEncodeConfig) -> io::Result<Self> {
         use moosicbox_opus_native::{
             Channels, SampleRate, encoder::EncoderConfig, multistream::MultistreamEncoder,
@@ -326,7 +265,6 @@ impl<W: Write> OpusStreamEncoder<W> {
         )?;
         Ok(Self {
             config: OpusEncodeConfig {
-                backend: OpusEncodeBackend::Native,
                 mode: OpusEncodeMode::Celt,
                 sample_rate: config.sample_rate,
                 channels,
@@ -343,11 +281,6 @@ impl<W: Write> OpusStreamEncoder<W> {
         })
     }
 
-    /// Return the selected implementation.
-    #[must_use]
-    pub const fn backend(&self) -> OpusEncodeBackend {
-        self.config.backend
-    }
     /// Return the input configuration.
     #[must_use]
     pub const fn config(&self) -> OpusEncodeConfig {
@@ -356,9 +289,8 @@ impl<W: Write> OpusStreamEncoder<W> {
     /// Apply native runtime controls only between complete PCM frames.
     ///
     /// # Errors
-    /// * Rejects finished/failed streams, partial PCM frames, and nonnative backends.
+    /// * Rejects finished/failed streams, partial PCM frames, and multistream encoders.
     /// * Propagates unsupported native controls without consuming PCM.
-    #[cfg(feature = "opus-native")]
     pub fn set_control(
         &mut self,
         control: moosicbox_opus_native::encoder::EncoderControl,
@@ -374,42 +306,30 @@ impl<W: Write> OpusStreamEncoder<W> {
                 return Err(invalid("multistream runtime controls are not supported"));
             }
             Backend::Native(encoder) => encoder.set_control(control).map_err(invalid)?,
-            #[cfg(feature = "opus")]
-            Backend::Libopus(_) => {
-                return Err(invalid("native controls require the native backend"));
-            }
         }
         self.config.bitrate = control.bitrate;
         Ok(())
     }
 
-    /// Return native requested controls, or `None` for a nonnative backend.
-    #[cfg(feature = "opus-native")]
+    /// The requested controls (`None` for a multistream encoder).
     pub fn control(&self) -> Option<moosicbox_opus_native::encoder::EncoderControl> {
         match &self.backend {
             Backend::Multistream(_) => None,
             Backend::Native(encoder) => Some(encoder.control()),
-            #[cfg(feature = "opus")]
-            Backend::Libopus(_) => None,
         }
     }
 
-    /// Return the native active packet mode, or `None` for a nonnative backend.
-    #[cfg(feature = "opus-native")]
+    /// The mode of the last packet encoded.
     pub const fn active_mode(&self) -> Option<moosicbox_opus_native::encoder::EncoderMode> {
         match &self.backend {
             Backend::Multistream(_) => Some(moosicbox_opus_native::encoder::EncoderMode::Celt),
             Backend::Native(encoder) => Some((**encoder).active_mode()),
-            #[cfg(feature = "opus")]
-            Backend::Libopus(_) => None,
         }
     }
 
     fn frame(&mut self, pcm: &[f32]) -> io::Result<()> {
         let packet = match &mut self.backend {
-            #[cfg(feature = "opus-native")]
             Backend::Multistream(encoder) => encoder.encode(pcm).map_err(invalid)?,
-            #[cfg(feature = "opus-native")]
             Backend::Native(encoder) => encoder.encode(pcm).map_err(|error| {
                 let peak = pcm
                     .iter()
@@ -420,18 +340,6 @@ impl<W: Write> OpusStreamEncoder<W> {
                     pcm.len()
                 ))
             })?,
-            #[cfg(feature = "opus")]
-            Backend::Libopus(encoder) => {
-                // libopus's largest packet: six 1,276-byte frames.
-                let mut output = vec![0; 1276 * 6];
-                let len = encoder
-                    .get_mut()
-                    .map_err(invalid)?
-                    .encode_float(pcm, &mut output)
-                    .map_err(invalid)?;
-                output.truncate(len);
-                output
-            }
         };
         self.encoded += u64::from(moosicbox_ogg_opus::packet_duration(&packet)?);
         self.writer
@@ -543,7 +451,6 @@ impl<W: Write> OpusStreamEncoder<W> {
             ])?;
         }
         match &mut self.backend {
-            #[cfg(feature = "opus-native")]
             Backend::Multistream(encoder) => {
                 for packet in encoder.finish().map_err(invalid)? {
                     if self.encoded < self.audible + self.lookahead {
@@ -555,7 +462,6 @@ impl<W: Write> OpusStreamEncoder<W> {
                     }
                 }
             }
-            #[cfg(feature = "opus-native")]
             Backend::Native(encoder) => {
                 for packet in encoder.finish().map_err(invalid)? {
                     if self.encoded < self.audible + self.lookahead {
@@ -565,18 +471,6 @@ impl<W: Write> OpusStreamEncoder<W> {
                             .ok_or_else(|| invalid("Opus writer unavailable during drain"))?
                             .write_packet(&packet)?;
                     }
-                }
-            }
-            #[cfg(feature = "opus")]
-            Backend::Libopus(_) => {
-                // A full zero frame supplies libopus lookahead even when input ends
-                // at a packet boundary; EOS granule removes any excess padding.
-                while self.encoded < self.audible + self.lookahead {
-                    self.frame(&vec![
-                        0.0;
-                        self.config.frame_size
-                            * usize::from(self.config.channels)
-                    ])?;
                 }
             }
         }

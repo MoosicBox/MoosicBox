@@ -1,14 +1,11 @@
-#![cfg(feature = "opus-native")]
+#![cfg(feature = "opus")]
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 //! Streaming lifecycle regressions independent of a C encoder or reference process.
-use moosicbox_audio_encoder::opus_stream::{
-    OpusEncodeBackend, OpusEncodeConfig, OpusStreamEncoder,
-};
+use moosicbox_audio_encoder::opus_stream::{OpusEncodeConfig, OpusStreamEncoder};
 use std::io::{self, Cursor, Write};
 
 fn config() -> OpusEncodeConfig {
     OpusEncodeConfig {
-        backend: OpusEncodeBackend::Native,
         ..Default::default()
     }
 }
@@ -173,30 +170,27 @@ fn public_auto_steady_hybrid_controls_are_transactional_and_keep_exact_tail() {
         let mut reader = OggOpusReader::new(Cursor::new(bytes)).unwrap();
         assert_eq!(reader.total_samples().unwrap(), 2457);
         let mut audible = 0;
-        #[cfg(feature = "opus")]
-        let mut reference = opus::Decoder::new(48_000, opus::Channels::Stereo).unwrap();
-        #[cfg(feature = "opus")]
-        let mut reference_audible = Vec::new();
+        let mut decoder = moosicbox_opus_native::Decoder::new(
+            moosicbox_opus_native::SampleRate::Hz48000,
+            moosicbox_opus_native::Channels::Stereo,
+        )
+        .unwrap();
+        let mut decoded_audible = Vec::new();
         while let Some(packet) = reader.next_packet().unwrap() {
             assert_eq!(packet.data[0] >> 3, if frame_size == 480 { 14 } else { 15 });
             audible += packet.audible_samples();
-            #[cfg(feature = "opus")]
-            {
-                let mut decoded = vec![0_i16; 5760 * 2];
-                let count = reference.decode(&packet.data, &mut decoded, false).unwrap();
-                assert_eq!(count, frame_size);
-                reference_audible.extend_from_slice(
-                    &decoded
-                        [packet.trim_start as usize * 2..(count - packet.trim_end as usize) * 2],
-                );
-            }
+            let mut decoded = vec![0_i16; 5760 * 2];
+            let count = decoder
+                .decode(Some(&packet.data), &mut decoded, false)
+                .unwrap();
+            assert_eq!(count, frame_size);
+            decoded_audible.extend_from_slice(
+                &decoded[packet.trim_start as usize * 2..(count - packet.trim_end as usize) * 2],
+            );
         }
         assert_eq!(audible, 2457);
-        #[cfg(feature = "opus")]
-        {
-            assert_eq!(reference_audible.len(), 2457 * 2);
-            assert!(reference_audible.iter().any(|sample| *sample != 0));
-        }
+        assert_eq!(decoded_audible.len(), 2457 * 2);
+        assert!(decoded_audible.iter().any(|sample| *sample != 0));
     }
 }
 

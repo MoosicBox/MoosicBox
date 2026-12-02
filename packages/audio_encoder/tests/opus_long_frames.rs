@@ -1,9 +1,7 @@
-#![cfg(feature = "opus-native")]
+#![cfg(feature = "opus")]
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 //! Long-frame (40..=120 ms) stream clocks and exact tail finalization.
-use moosicbox_audio_encoder::opus_stream::{
-    OpusEncodeBackend, OpusEncodeConfig, OpusEncodeMode, OpusStreamEncoder,
-};
+use moosicbox_audio_encoder::opus_stream::{OpusEncodeConfig, OpusEncodeMode, OpusStreamEncoder};
 use moosicbox_ogg_opus::{OggOpusReader, packet_duration};
 use std::io::Cursor;
 
@@ -15,7 +13,6 @@ fn native_silk_long_frames_preserve_packet_and_audible_clocks() {
                 let frame = rate as usize * millis / 1000;
                 for frames in [frame - 1, frame, frame + 1, 2457] {
                     let config = OpusEncodeConfig {
-                        backend: OpusEncodeBackend::Native,
                         mode: OpusEncodeMode::Silk,
                         sample_rate: rate,
                         channels,
@@ -65,7 +62,6 @@ fn native_stereo_fullband_hybrid_low_bitrates_preserve_lifecycle_and_clocks() {
         for frame_size in [480, 960] {
             for frames in [frame_size - 1, frame_size, frame_size + 1, 2457] {
                 let config = OpusEncodeConfig {
-                    backend: OpusEncodeBackend::Native,
                     mode: OpusEncodeMode::Hybrid,
                     sample_rate: 48_000,
                     channels: 2,
@@ -102,10 +98,12 @@ fn native_stereo_fullband_hybrid_low_bitrates_preserve_lifecycle_and_clocks() {
                 assert_eq!(granule - u64::from(pre_skip), frames as u64, "{config:?}");
                 let mut reader = OggOpusReader::new(Cursor::new(bytes)).unwrap();
                 assert_eq!(reader.total_samples().unwrap(), frames as u64, "{config:?}");
-                #[cfg(feature = "opus")]
-                let mut reference = opus::Decoder::new(48_000, opus::Channels::Stereo).unwrap();
-                #[cfg(feature = "opus")]
-                let mut reference_audible = Vec::new();
+                let mut decoder = moosicbox_opus_native::Decoder::new(
+                    moosicbox_opus_native::SampleRate::Hz48000,
+                    moosicbox_opus_native::Channels::Stereo,
+                )
+                .unwrap();
+                let mut decoded_audible = Vec::new();
                 let mut audible = 0_u64;
                 while let Some(packet) = reader.next_packet().unwrap() {
                     // Configurations 14/15 are fullband Hybrid 10/20 ms.
@@ -117,52 +115,45 @@ fn native_stereo_fullband_hybrid_low_bitrates_preserve_lifecycle_and_clocks() {
                         "{config:?}"
                     );
                     audible += u64::from(packet.audible_samples());
-                    #[cfg(feature = "opus")]
-                    {
-                        let mut decoded = vec![0_i16; 5760 * 2];
-                        let count = reference.decode(&packet.data, &mut decoded, false).unwrap();
-                        assert_eq!(count, frame_size, "{config:?}");
-                        let start = packet.trim_start as usize;
-                        let end = count - packet.trim_end as usize;
-                        reference_audible.extend_from_slice(&decoded[start * 2..end * 2]);
-                    }
+                    let mut decoded = vec![0_i16; 5760 * 2];
+                    let count = decoder
+                        .decode(Some(&packet.data), &mut decoded, false)
+                        .unwrap();
+                    assert_eq!(count, frame_size, "{config:?}");
+                    let start = packet.trim_start as usize;
+                    let end = count - packet.trim_end as usize;
+                    decoded_audible.extend_from_slice(&decoded[start * 2..end * 2]);
                 }
                 assert_eq!(audible, frames as u64, "{config:?}");
-                #[cfg(feature = "opus")]
-                {
-                    assert_eq!(reference_audible.len(), frames * 2, "{config:?}");
-                    assert!(
-                        reference_audible.iter().any(|sample| *sample != 0),
-                        "{config:?}"
-                    );
-                }
+                assert_eq!(decoded_audible.len(), frames * 2, "{config:?}");
+                assert!(
+                    decoded_audible.iter().any(|sample| *sample != 0),
+                    "{config:?}"
+                );
             }
         }
     }
 }
 
 #[test]
-fn long_frames_follow_libopus_for_every_mode_and_backend() {
+fn long_frames_follow_libopus_for_every_mode() {
     // libopus accepts every legal duration; CELT and hybrid packets above
     // 20 ms carry several 20 ms frames.
     for rate in [16_000u32, 48_000] {
         for millis in [40usize, 60, 80, 100, 120] {
             let mut modes = vec![
-                (OpusEncodeBackend::Native, OpusEncodeMode::Default),
-                (OpusEncodeBackend::Native, OpusEncodeMode::Auto),
-                (OpusEncodeBackend::Native, OpusEncodeMode::Celt),
-                (OpusEncodeBackend::Native, OpusEncodeMode::Silk),
+                OpusEncodeMode::Default,
+                OpusEncodeMode::Auto,
+                OpusEncodeMode::Celt,
+                OpusEncodeMode::Silk,
             ];
             if rate == 48_000 {
-                modes.push((OpusEncodeBackend::Native, OpusEncodeMode::Hybrid));
+                modes.push(OpusEncodeMode::Hybrid);
             }
-            #[cfg(feature = "opus")]
-            modes.push((OpusEncodeBackend::Libopus, OpusEncodeMode::Default));
-            for (backend, mode) in modes {
+            for mode in modes {
                 let frame = rate as usize * millis / 1000;
                 let frames = 2457;
                 let config = OpusEncodeConfig {
-                    backend,
                     mode,
                     sample_rate: rate,
                     channels: 2,
@@ -204,7 +195,6 @@ fn illegal_frame_durations_remain_invalid_before_headers() {
             let result = OpusStreamEncoder::new(
                 &mut sink,
                 OpusEncodeConfig {
-                    backend: OpusEncodeBackend::Native,
                     sample_rate: rate,
                     frame_size,
                     ..Default::default()

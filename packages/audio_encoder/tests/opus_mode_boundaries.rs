@@ -1,10 +1,8 @@
-#![cfg(feature = "opus-native")]
+#![cfg(feature = "opus")]
 //! Explicit native modes accept libopus's bitrate range, clamping instead of
 //! rejecting; only invalid arguments reject, and they do so before touching
 //! the Ogg sink.
-use moosicbox_audio_encoder::opus_stream::{
-    OpusEncodeBackend, OpusEncodeConfig, OpusEncodeMode, OpusStreamEncoder,
-};
+use moosicbox_audio_encoder::opus_stream::{OpusEncodeConfig, OpusEncodeMode, OpusStreamEncoder};
 use std::io::{self, Write};
 
 #[derive(Default)]
@@ -25,7 +23,6 @@ fn hybrid_accepts_libopus_bitrates_for_all_supported_layouts() {
         for channels in [1, 2] {
             for divisor in [100, 50] {
                 let base = OpusEncodeConfig {
-                    backend: OpusEncodeBackend::Native,
                     mode: OpusEncodeMode::Hybrid,
                     sample_rate,
                     channels,
@@ -72,7 +69,6 @@ fn native_modes_clamp_bitrates_and_reject_only_invalid_arguments_before_headers(
         (OpusEncodeMode::Auto, 2, 960),
     ] {
         let base = OpusEncodeConfig {
-            backend: OpusEncodeBackend::Native,
             mode,
             channels,
             frame_size,

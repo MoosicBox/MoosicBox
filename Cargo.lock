@@ -1521,25 +1521,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "audiopus"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3743519567e9135cf6f9f1a509851cb0c8e4cb9d66feb286668afb1923bec458"
-dependencies = [
- "audiopus_sys",
-]
-
-[[package]]
-name = "audiopus_sys"
-version = "0.1.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "927791de46f70facea982dbfaf19719a41ce6064443403be631a85de6a58fff9"
-dependencies = [
- "log 0.4.34",
- "pkg-config",
-]
-
-[[package]]
 name = "audiotags-dev-macro"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10919,23 +10900,18 @@ dependencies = [
 name = "moosicbox_audio_encoder"
 version = "0.5.0"
 dependencies = [
- "audiopus",
  "bytes",
  "fdk-aac",
  "flacenc",
- "log 0.4.34",
  "moosicbox_audio_decoder",
  "moosicbox_audio_pipeline",
  "moosicbox_ogg_opus",
  "moosicbox_opus_native",
  "mp3lame-encoder",
- "ogg",
- "opus",
  "switchy_async",
  "switchy_fs",
  "symphonia",
  "test-log",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -11564,7 +11540,6 @@ version = "0.1.0"
 name = "moosicbox_opus"
 version = "0.5.0"
 dependencies = [
- "audiopus",
  "bytes",
  "log 0.4.34",
  "moosicbox_ogg_opus",
@@ -11651,7 +11626,6 @@ dependencies = [
  "futures",
  "local-ip-address",
  "log 0.4.34",
- "moosicbox_assert",
  "moosicbox_audio_decoder",
  "moosicbox_audio_encoder",
  "moosicbox_audio_output",
@@ -11662,7 +11636,6 @@ dependencies = [
  "moosicbox_music_models",
  "moosicbox_ogg_opus",
  "moosicbox_profiles",
- "moosicbox_resampler",
  "moosicbox_session",
  "moosicbox_stream_utils",
  "profiling",
@@ -11677,7 +11650,6 @@ dependencies = [
  "symphonia",
  "test-log",
  "thiserror 2.0.21",
- "tokio",
  "url 2.5.8",
  "utoipa",
 ]
@@ -12171,11 +12143,9 @@ dependencies = [
  "rupnp",
  "strum_macros 0.28.0",
  "switchy_async",
- "switchy_env",
  "switchy_http",
  "switchy_random",
  "switchy_upnp",
- "symphonia",
  "test-log",
  "thiserror 2.0.21",
  "tokio",
@@ -13269,15 +13239,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ogg"
-version = "0.9.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fdab8dcd8d4052eaacaf8fb07a3ccd9a6e26efadb42878a413c68fc4af1dee2b"
-dependencies = [
- "byteorder",
-]
-
-[[package]]
 name = "ogg_pager"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13558,24 +13519,6 @@ name = "option-ext"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
-
-[[package]]
-name = "opus"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "33718946cc77d4032911d4efe03a66dbcbfbd2bb16c3da06aaeadcc637c32216"
-dependencies = [
- "opusic-sys",
-]
-
-[[package]]
-name = "opusic-sys"
-version = "0.7.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9d1ecdf206421bc74343ab3bb2f30ad2abbfee41fa341f7181fecbaf957769a"
-dependencies = [
- "cmake",
-]
 
 [[package]]
 name = "oracle"

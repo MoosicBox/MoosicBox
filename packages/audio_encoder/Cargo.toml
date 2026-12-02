@@ -20,15 +20,11 @@ fdk-aac = { workspace = true, optional = true }
 # Flac dependencies
 flacenc = { workspace = true, optional = true }
 
+# Opus dependencies
 moosicbox_ogg_opus = { workspace = true, optional = true }
 moosicbox_opus_native = { workspace = true, optional = true, features = [
     "hybrid",
 ] }
-# Opus dependencies
-audiopus   = { workspace = true, optional = true }
-ogg        = { workspace = true, optional = true }
-opus       = { workspace = true, optional = true }
-switchy_fs = { workspace = true, optional = true, features = ["std"] }
 
 # Mp3 dependencies
 mp3lame-encoder = { workspace = true, optional = true }
@@ -36,8 +32,6 @@ mp3lame-encoder = { workspace = true, optional = true }
 moosicbox_audio_pipeline = { workspace = true }
 
 bytes     = { workspace = true }
-log       = { workspace = true }
-thiserror = { workspace = true }
 
 [dev-dependencies]
 moosicbox_audio_decoder  = { workspace = true, features = ["all-formats"] }
@@ -54,18 +48,9 @@ fail-on-warnings = [
     "moosicbox_audio_pipeline/fail-on-warnings",
     "moosicbox_ogg_opus?/fail-on-warnings",
     "moosicbox_opus_native?/fail-on-warnings",
-    "switchy_fs?/fail-on-warnings",
 ]
 
 aac = ["dep:fdk-aac"]
 flac = ["dep:flacenc"]
 mp3 = ["dep:mp3lame-encoder"]
-opus = [
-    "dep:audiopus",
-    "dep:moosicbox_ogg_opus",
-    "opus-native",
-    "dep:ogg",
-    "dep:opus",
-    "dep:switchy_fs",
-]
-opus-native = ["dep:moosicbox_ogg_opus", "dep:moosicbox_opus_native"]
+opus = ["dep:moosicbox_ogg_opus", "dep:moosicbox_opus_native"]

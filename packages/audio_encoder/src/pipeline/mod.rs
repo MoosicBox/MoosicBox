@@ -14,12 +14,7 @@
 use std::collections::BTreeSet;
 
 use bytes::Bytes;
-#[cfg(any(
-    feature = "aac",
-    feature = "mp3",
-    feature = "opus",
-    feature = "opus-native"
-))]
+#[cfg(any(feature = "aac", feature = "mp3", feature = "opus"))]
 use moosicbox_audio_pipeline::models::RateControl;
 use moosicbox_audio_pipeline::{
     ByteChunk, Data, Emitter, ErrorKind, FormatConstraint, FormatInfo, Negotiated, PipelineError,
@@ -133,12 +128,7 @@ fn require(
     })
 }
 
-#[cfg(any(
-    feature = "aac",
-    feature = "mp3",
-    feature = "opus",
-    feature = "opus-native"
-))]
+#[cfg(any(feature = "aac", feature = "mp3", feature = "opus"))]
 /// Bits per second requested by `format`, if a bitrate was given.
 const fn bitrate(format: &OutputFormat) -> Option<u32> {
     match format.params.rate_control {
@@ -165,7 +155,7 @@ pub fn encoder(format: &OutputFormat) -> Result<Box<dyn Processor>> {
         }
         #[cfg(feature = "flac")]
         (Codec::Flac, Container::Flac) => Ok(Box::new(flac::FlacEncoder::new(format.clone()))),
-        #[cfg(any(feature = "opus", feature = "opus-native"))]
+        #[cfg(feature = "opus")]
         (Codec::Opus, Container::Ogg) => Ok(Box::new(opus::OpusEncoder::new(format.clone()))),
         (Codec::Pcm(sample_format), Container::Wav) => Ok(Box::new(wav::WavEncoder::new(
             format.clone(),
@@ -195,7 +185,7 @@ mod mp3;
 #[cfg(feature = "flac")]
 mod flac;
 
-#[cfg(any(feature = "opus", feature = "opus-native"))]
+#[cfg(feature = "opus")]
 pub mod opus;
 
 mod wav;
