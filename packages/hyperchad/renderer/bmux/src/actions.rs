@@ -47,14 +47,9 @@ use hyperchad_transformer_models::{
 
 /// Whether native defaults need a load event before presentation, including hidden nodes.
 pub(crate) fn has_load_route(node: &Container) -> bool {
-    matches!(
-        &node.route,
-        Some(Route::Get { trigger, .. }
-            | Route::Post { trigger, .. }
-            | Route::Put { trigger, .. }
-            | Route::Delete { trigger, .. }
-            | Route::Patch { trigger, .. }) if trigger.as_deref() == Some("load")
-    )
+    node.route
+        .as_ref()
+        .is_some_and(|route| route.trigger_event() == Some("load"))
 }
 
 /// Checked identity of an event source. Paths are child indices relative to the root.
@@ -479,17 +474,9 @@ impl ActionEngine {
         {
             return true;
         }
-        node.route.as_ref().is_some_and(|route| {
-            use hyperchad_transformer_models::Route;
-            let trigger = match route {
-                Route::Get { trigger, .. }
-                | Route::Post { trigger, .. }
-                | Route::Put { trigger, .. }
-                | Route::Patch { trigger, .. }
-                | Route::Delete { trigger, .. } => trigger,
-            };
-            trigger.as_deref() == Some(name)
-        })
+        node.route
+            .as_ref()
+            .is_some_and(|route| route.trigger_event() == Some(name))
     }
     /// Create a pure engine for one state lane generation.
     #[must_use]

@@ -228,7 +228,7 @@ const revealedObserver = new IntersectionObserver((entries) => {
 });
 
 onAttr('hx-trigger', ({ element, attr }) => {
-    switch (attr) {
+    switch (parseTrigger(attr).event) {
         case 'load':
             return processRoute(element);
         case 'revealed':
@@ -266,11 +266,27 @@ for (const method of methods) {
     });
 }
 
-// Handle change events for elements with hx-trigger="change"
-// This enables <select>, <input>, and <textarea> elements to trigger HTTP requests on value change
-createEventDelegator('change', 'hx-trigger', (element, triggerValue, _e) => {
-    if (triggerValue !== 'change') return;
+/** A parsed hx-trigger value, following htmx's `event delay:200ms` syntax */
+export interface RouteTrigger {
+    event: string;
+    delay?: number | undefined;
+}
 
+export function parseTrigger(value: string): RouteTrigger {
+    const [event = '', ...modifiers] = value.trim().split(/\s+/);
+    const delay = modifiers
+        .map((modifier) => modifier.match(/^delay:(\d+(?:\.\d+)?)(ms|s)?$/))
+        .find((match) => match !== null);
+
+    if (!delay) return { event };
+
+    const amount = Number(delay[1]);
+
+    return { event, delay: delay[2] === 's' ? amount * 1000 : amount };
+}
+
+// Sends an input's name and value to its hx-* route
+function sendValue(element: HTMLElement) {
     const inputElement = element as
         | HTMLInputElement
         | HTMLSelectElement
@@ -306,4 +322,30 @@ createEventDelegator('change', 'hx-trigger', (element, triggerValue, _e) => {
         );
         return;
     }
-});
+}
+
+const pendingValues = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
+
+// hx-trigger="change" and hx-trigger="input" let <select>, <input> and
+// <textarea> elements send their value as it changes. A delay modifier waits
+// for the value to settle, so `input delay:200ms` searches as you type.
+for (const eventType of ['change', 'input'] as const) {
+    createEventDelegator(eventType, 'hx-trigger', (element, triggerValue) => {
+        const { event, delay } = parseTrigger(triggerValue);
+        if (event !== eventType) return;
+
+        if (delay === undefined) {
+            sendValue(element);
+            return;
+        }
+
+        clearTimeout(pendingValues.get(element));
+        pendingValues.set(
+            element,
+            setTimeout(() => {
+                pendingValues.delete(element);
+                sendValue(element);
+            }, delay),
+        );
+    });
+}

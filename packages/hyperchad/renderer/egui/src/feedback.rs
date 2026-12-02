@@ -711,9 +711,9 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
                     self.app.diagnostics.push(error);
                 }
                 if let Some(route) = &node.route {
-                    let revealed = matches!(route,
-                        hyperchad_transformer::models::Route::Get { trigger, .. }
-                        if trigger.as_deref() == Some("revealed"));
+                    let revealed =
+                        matches!(route, hyperchad_transformer::models::Route::Get { .. })
+                            && route.trigger_event() == Some("revealed");
                     if revealed && let Some(routing) = &mut self.routing {
                         routing.retry_revealed(source);
                     }

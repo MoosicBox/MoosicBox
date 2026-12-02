@@ -630,6 +630,71 @@ pub enum Route {
     },
 }
 
+impl Route {
+    /// Returns the raw `hx-trigger` value, such as `click` or `input delay:200ms`.
+    #[must_use]
+    pub fn trigger(&self) -> Option<&str> {
+        match self {
+            Self::Get { trigger, .. }
+            | Self::Post { trigger, .. }
+            | Self::Put { trigger, .. }
+            | Self::Delete { trigger, .. }
+            | Self::Patch { trigger, .. } => trigger.as_deref(),
+        }
+    }
+
+    /// Returns the event that fires this route, without its modifiers.
+    #[must_use]
+    pub fn trigger_event(&self) -> Option<&str> {
+        self.trigger()
+            .map(|trigger| RouteTrigger::parse(trigger).event)
+    }
+}
+
+/// A parsed `hx-trigger` value: the event that fires a route and its modifiers.
+///
+/// Follows htmx's syntax, so `input delay:200ms` fires on `input` events once
+/// they have stopped for 200 milliseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RouteTrigger<'a> {
+    /// The event name, such as `click`, `input` or `revealed`.
+    pub event: &'a str,
+    /// How long the event must be quiet before the route fires.
+    pub delay: Option<std::time::Duration>,
+}
+
+impl<'a> RouteTrigger<'a> {
+    /// Parses an `hx-trigger` value. Unknown modifiers are ignored.
+    #[must_use]
+    pub fn parse(value: &'a str) -> Self {
+        let mut tokens = value.split_whitespace();
+        let event = tokens.next().unwrap_or_default();
+        let delay = tokens
+            .filter_map(|token| token.strip_prefix("delay:"))
+            .find_map(parse_duration);
+
+        Self { event, delay }
+    }
+}
+
+/// Parses an htmx time interval such as `200ms`, `1.5s` or a bare `200` (milliseconds).
+fn parse_duration(value: &str) -> Option<std::time::Duration> {
+    let (amount, millis_per_unit) = value.strip_suffix("ms").map_or_else(
+        || {
+            value
+                .strip_suffix('s')
+                .map_or((value, 1.0), |secs| (secs, 1000.0))
+        },
+        |millis| (millis, 1.0),
+    );
+
+    amount
+        .parse::<f64>()
+        .ok()
+        .filter(|amount| amount.is_finite() && *amount >= 0.0)
+        .map(|amount| std::time::Duration::from_secs_f64(amount * millis_per_unit / 1000.0))
+}
+
 /// Mouse cursor style.
 ///
 /// Defines the appearance of the mouse cursor when hovering over an element.
@@ -1144,24 +1209,6 @@ impl std::fmt::Display for TextOverflow {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn test_font_weight_display() {
-        // Named variants output semantic names
-        assert_eq!(FontWeight::Normal.to_string(), "normal");
-        assert_eq!(FontWeight::Bold.to_string(), "bold");
-        assert_eq!(FontWeight::Thin.to_string(), "thin");
-        assert_eq!(FontWeight::Black.to_string(), "black");
-        assert_eq!(FontWeight::Lighter.to_string(), "lighter");
-        assert_eq!(FontWeight::Bolder.to_string(), "bolder");
-
-        // Numeric variants output numbers
-        assert_eq!(FontWeight::Weight100.to_string(), "100");
-        assert_eq!(FontWeight::Weight400.to_string(), "400");
-        assert_eq!(FontWeight::Weight700.to_string(), "700");
-        assert_eq!(FontWeight::Weight900.to_string(), "900");
-    }
 
     #[test]
     fn test_font_weight_default() {
@@ -1213,5 +1260,81 @@ mod tests {
     #[test]
     fn test_text_overflow_default() {
         assert_eq!(TextOverflow::default(), TextOverflow::Clip);
+    }
+
+    use super::*;
+
+    #[test]
+    fn test_font_weight_display() {
+        // Named variants output semantic names
+        assert_eq!(FontWeight::Normal.to_string(), "normal");
+        assert_eq!(FontWeight::Bold.to_string(), "bold");
+        assert_eq!(FontWeight::Thin.to_string(), "thin");
+        assert_eq!(FontWeight::Black.to_string(), "black");
+        assert_eq!(FontWeight::Lighter.to_string(), "lighter");
+        assert_eq!(FontWeight::Bolder.to_string(), "bolder");
+
+        // Numeric variants output numbers
+        assert_eq!(FontWeight::Weight100.to_string(), "100");
+        assert_eq!(FontWeight::Weight400.to_string(), "400");
+        assert_eq!(FontWeight::Weight700.to_string(), "700");
+        assert_eq!(FontWeight::Weight900.to_string(), "900");
+    }
+
+    mod route_trigger {
+        use std::time::Duration;
+
+        use super::super::{Route, RouteTrigger, Selector, SwapStrategy};
+
+        #[test]
+        fn parses_a_bare_event() {
+            assert_eq!(
+                RouteTrigger::parse("revealed"),
+                RouteTrigger {
+                    event: "revealed",
+                    delay: None
+                }
+            );
+        }
+
+        #[test]
+        fn parses_a_delay_in_milliseconds_or_seconds() {
+            assert_eq!(
+                RouteTrigger::parse("input delay:200ms").delay,
+                Some(Duration::from_millis(200))
+            );
+            assert_eq!(
+                RouteTrigger::parse("input delay:1.5s").delay,
+                Some(Duration::from_millis(1500))
+            );
+            assert_eq!(
+                RouteTrigger::parse("input delay:300").delay,
+                Some(Duration::from_millis(300))
+            );
+        }
+
+        #[test]
+        fn ignores_unknown_modifiers_and_bad_delays() {
+            assert_eq!(
+                RouteTrigger::parse("  change   changed delay:soon "),
+                RouteTrigger {
+                    event: "change",
+                    delay: None
+                }
+            );
+        }
+
+        #[test]
+        fn route_reports_its_trigger_event() {
+            let route = Route::Post {
+                route: "/search".to_string(),
+                trigger: Some("input delay:200ms".to_string()),
+                target: Selector::default(),
+                strategy: SwapStrategy::default(),
+            };
+
+            assert_eq!(route.trigger(), Some("input delay:200ms"));
+            assert_eq!(route.trigger_event(), Some("input"));
+        }
     }
 }

@@ -145,39 +145,39 @@ impl RequestContext {
         event: &str,
     ) -> Result<Option<Self>, RoutingError> {
         use hyperchad_transformer::models::Route;
-        let (url, trigger, target, strategy, method) = match route {
+        let (url, target, strategy, method) = match route {
             Route::Get {
                 route,
-                trigger,
                 target,
                 strategy,
-            } => (route, trigger, target, strategy, Method::Get),
+                ..
+            } => (route, target, strategy, Method::Get),
             Route::Post {
                 route,
-                trigger,
                 target,
                 strategy,
-            } => (route, trigger, target, strategy, Method::Post),
+                ..
+            } => (route, target, strategy, Method::Post),
             Route::Put {
                 route,
-                trigger,
                 target,
                 strategy,
-            } => (route, trigger, target, strategy, Method::Put),
+                ..
+            } => (route, target, strategy, Method::Put),
             Route::Delete {
                 route,
-                trigger,
                 target,
                 strategy,
-            } => (route, trigger, target, strategy, Method::Delete),
+                ..
+            } => (route, target, strategy, Method::Delete),
             Route::Patch {
                 route,
-                trigger,
                 target,
                 strategy,
-            } => (route, trigger, target, strategy, Method::Patch),
+                ..
+            } => (route, target, strategy, Method::Patch),
         };
-        let trigger = trigger.as_deref().unwrap_or("click");
+        let trigger = route.trigger_event().unwrap_or("click");
         if !matches!(
             trigger,
             "click" | "change" | "input" | "submit" | "load" | "revealed"
@@ -464,14 +464,7 @@ impl Routing {
             let Some(route) = document.get(key).and_then(|node| node.route.as_ref()) else {
                 continue;
             };
-            let trigger = match route {
-                hyperchad_transformer::models::Route::Get { trigger, .. }
-                | hyperchad_transformer::models::Route::Post { trigger, .. }
-                | hyperchad_transformer::models::Route::Put { trigger, .. }
-                | hyperchad_transformer::models::Route::Delete { trigger, .. }
-                | hyperchad_transformer::models::Route::Patch { trigger, .. } => trigger.as_deref(),
-            };
-            let Some(event @ ("load" | "revealed")) = trigger else {
+            let Some(event @ ("load" | "revealed")) = route.trigger_event() else {
                 continue;
             };
             let Some(source) = document.stamp(key) else {

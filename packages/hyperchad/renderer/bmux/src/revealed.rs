@@ -102,7 +102,7 @@ enum Phase {
 }
 
 fn revealed(route: &Route) -> bool {
-    matches!(route, Route::Get { trigger, .. } if trigger.as_deref() == Some("revealed"))
+    matches!(route, Route::Get { .. }) && route.trigger_event() == Some("revealed")
 }
 
 fn near_viewport(bounds: layout::CellRect, clip: layout::CellRect) -> bool {

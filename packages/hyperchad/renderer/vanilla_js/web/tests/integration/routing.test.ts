@@ -219,6 +219,64 @@ describe('routing', () => {
         });
     });
 
+    describe('parseTrigger', () => {
+        test('reads the event and an htmx delay modifier', async () => {
+            const { parseTrigger } = await import('../../src/routing');
+
+            expect(parseTrigger('revealed')).toEqual({ event: 'revealed' });
+            expect(parseTrigger(' input  delay:200ms ')).toEqual({
+                event: 'input',
+                delay: 200,
+            });
+            expect(parseTrigger('input delay:1.5s')).toEqual({
+                event: 'input',
+                delay: 1500,
+            });
+            expect(parseTrigger('change changed delay:soon')).toEqual({
+                event: 'change',
+            });
+        });
+    });
+
+    describe('hx-trigger="input delay:…"', () => {
+        test('sends the settled value once typing pauses', async ({
+            worker,
+        }) => {
+            const searches: string[] = [];
+
+            worker.use(
+                http.get('/api/search', ({ request }) => {
+                    searches.push(
+                        new URL(request.url).searchParams.get('query') ?? '',
+                    );
+                    return new HttpResponse('<div>Results</div>', {
+                        headers: { 'content-type': 'text/html' },
+                    });
+                }),
+            );
+
+            await import('../../src/core');
+            await import('../../src/routing');
+
+            const input = document.createElement('input');
+            input.name = 'query';
+            input.setAttribute('hx-get', '/api/search');
+            input.setAttribute('hx-trigger', 'input delay:100ms');
+            document.body.appendChild(input);
+
+            for (const value of ['a', 'ab', 'abc']) {
+                input.value = value;
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+
+            await vi.waitFor(() => expect(searches).toEqual(['abc']), {
+                timeout: 3000,
+            });
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            expect(searches).toEqual(['abc']);
+        });
+    });
+
     describe('hx-trigger="change"', () => {
         test('triggers request on select change', async ({ worker }) => {
             let requestUrl = '';

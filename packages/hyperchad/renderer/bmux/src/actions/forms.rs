@@ -281,23 +281,19 @@ impl Work<'_> {
         if matches!(self.event.kind, EventKind::Submit) {
             return self.submit_form();
         }
-        let route = node.route.as_ref().filter(|route| {
-            let trigger = match route {
-                Route::Get { trigger, .. }
-                | Route::Post { trigger, .. }
-                | Route::Put { trigger, .. }
-                | Route::Delete { trigger, .. }
-                | Route::Patch { trigger, .. } => trigger.as_deref(),
-            };
-            match (trigger, &self.event.kind) {
-                (None | Some("click"), EventKind::Click)
-                | (Some("load"), EventKind::Immediate)
-                | (Some("change"), EventKind::Change)
-                | (Some("resize"), EventKind::Resize) => true,
-                (Some(name), EventKind::Named(event)) => name == event,
-                _ => false,
-            }
-        });
+        let route =
+            node.route
+                .as_ref()
+                .filter(|route| match (route.trigger_event(), &self.event.kind) {
+                    (None | Some("click"), EventKind::Click)
+                    | (Some("load"), EventKind::Immediate)
+                    // Terminal text inputs only report committed values, so
+                    // as-you-type routes fire when the value is committed
+                    | (Some("change" | "input"), EventKind::Change)
+                    | (Some("resize"), EventKind::Resize) => true,
+                    (Some(name), EventKind::Named(event)) => name == event,
+                    _ => false,
+                });
         if let Some(route) = route {
             // Automatic load is once per retained source and exact route definition.
             // Named events (including an explicit "load") remain repeatable.
