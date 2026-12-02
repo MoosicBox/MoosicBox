@@ -9,9 +9,7 @@ use std::{
 };
 
 use futures::StreamExt as _;
-use moosicbox_stream_utils::{
-    http_range_source::HeaderHttpFetcher, remote_bytestream::HttpFetcher,
-};
+use moosicbox_stream_utils::{http_fetcher::HttpFetcher, http_range_source::HeaderHttpFetcher};
 
 /// Serves one request with `status`, sending back the request's header lines.
 fn serve_once(status: &'static str) -> (String, mpsc::Receiver<Vec<String>>) {

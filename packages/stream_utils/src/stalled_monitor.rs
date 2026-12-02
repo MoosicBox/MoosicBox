@@ -10,17 +10,14 @@
 //! Adding timeout monitoring to a byte stream:
 //!
 //! ```rust
-//! use moosicbox_stream_utils::ByteWriter;
+//! use bytes::Bytes;
+//! use moosicbox_stream_utils::stalled_monitor::StalledReadMonitor;
 //! use std::time::Duration;
-//! use std::io::Write;
 //!
 //! # async fn example() {
-//! let mut writer = ByteWriter::default();
-//! let stream = writer.stream()
-//!     .stalled_monitor()
-//!     .with_timeout(Duration::from_secs(30));
-//!
-//! // Stream will timeout if no data is received within 30 seconds
+//! let stream = futures::stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"audio"))]);
+//! // Fails with a timeout if no data arrives within 30 seconds.
+//! let _monitored = StalledReadMonitor::new(stream).with_timeout(Duration::from_secs(30));
 //! # }
 //! ```
 

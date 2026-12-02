@@ -24,7 +24,7 @@ use moosicbox_audio_pipeline::{
 };
 
 use crate::{
-    remote_bytestream::{DefaultHttpFetcher, HttpFetcher},
+    http_fetcher::{DefaultHttpFetcher, HttpFetcher},
     stalled_monitor::StalledReadMonitor,
 };
 

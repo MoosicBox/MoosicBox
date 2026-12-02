@@ -12,7 +12,7 @@ use moosicbox_audio_pipeline::{
     models::PortKind,
     nodes::{Hasher, NullSink},
 };
-use moosicbox_stream_utils::{http_range_source::HttpRangeSource, remote_bytestream::HttpFetcher};
+use moosicbox_stream_utils::{http_fetcher::HttpFetcher, http_range_source::HttpRangeSource};
 use switchy_thread::sync::{Arc, Mutex};
 use symphonia::core::formats::probe::Hint;
 
