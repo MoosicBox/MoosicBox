@@ -101,31 +101,30 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
                 return Ok(());
             };
 
+            let base = UpdateSession {
+                session_id: session.session_id,
+                profile,
+                playback_target,
+                play: None,
+                stop: None,
+                name: None,
+                active: None,
+                playing: None,
+                position: None,
+                seek: None,
+                volume: None,
+                playlist: None,
+                quality: None,
+            };
+
             match &action {
                 Action::RefreshVisualization => unreachable!(),
                 Action::TogglePlayback => {
-                    STATE
-                        .queue_ws_message(
-                            InboundPayload::UpdateSession(UpdateSessionPayload {
-                                payload: UpdateSession {
-                                    session_id: session.session_id,
-                                    profile,
-                                    playback_target,
-                                    play: None,
-                                    stop: None,
-                                    name: None,
-                                    active: None,
-                                    playing: Some(!session.playing),
-                                    position: None,
-                                    seek: None,
-                                    volume: None,
-                                    playlist: None,
-                                    quality: None,
-                                },
-                            }),
-                            true,
-                        )
-                        .await
+                    send(UpdateSession {
+                        playing: Some(!session.playing),
+                        ..base
+                    })
+                    .await
                 }
                 Action::PreviousTrack => {
                     if let Some(position) = session.position {
@@ -136,28 +135,12 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
                             position
                         };
 
-                        STATE
-                            .queue_ws_message(
-                                InboundPayload::UpdateSession(UpdateSessionPayload {
-                                    payload: UpdateSession {
-                                        session_id: session.session_id,
-                                        profile,
-                                        playback_target,
-                                        play: None,
-                                        stop: None,
-                                        name: None,
-                                        active: None,
-                                        playing: None,
-                                        position: Some(position),
-                                        seek: Some(0.0),
-                                        volume: None,
-                                        playlist: None,
-                                        quality: None,
-                                    },
-                                }),
-                                true,
-                            )
-                            .await
+                        send(UpdateSession {
+                            position: Some(position),
+                            seek: Some(0.0),
+                            ..base
+                        })
+                        .await
                     } else {
                         Ok(())
                     }
@@ -168,28 +151,12 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
                             log::debug!("handle_action: already at last track");
                             return Ok(());
                         }
-                        STATE
-                            .queue_ws_message(
-                                InboundPayload::UpdateSession(UpdateSessionPayload {
-                                    payload: UpdateSession {
-                                        session_id: session.session_id,
-                                        profile,
-                                        playback_target,
-                                        play: None,
-                                        stop: None,
-                                        name: None,
-                                        active: None,
-                                        playing: None,
-                                        position: Some(position + 1),
-                                        seek: Some(0.0),
-                                        volume: None,
-                                        playlist: None,
-                                        quality: None,
-                                    },
-                                }),
-                                true,
-                            )
-                            .await
+                        send(UpdateSession {
+                            position: Some(position + 1),
+                            seek: Some(0.0),
+                            ..base
+                        })
+                        .await
                     } else {
                         Ok(())
                     }
@@ -207,28 +174,11 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
                         log::debug!("handle_action: SetVolume: already at desired volume");
                         Ok(())
                     } else {
-                        STATE
-                            .queue_ws_message(
-                                InboundPayload::UpdateSession(UpdateSessionPayload {
-                                    payload: UpdateSession {
-                                        session_id: session.session_id,
-                                        profile,
-                                        playback_target,
-                                        play: None,
-                                        stop: None,
-                                        name: None,
-                                        active: None,
-                                        playing: None,
-                                        position: None,
-                                        seek: None,
-                                        volume: Some(f64::from(volume)),
-                                        playlist: None,
-                                        quality: None,
-                                    },
-                                }),
-                                true,
-                            )
-                            .await
+                        send(UpdateSession {
+                            volume: Some(f64::from(volume)),
+                            ..base
+                        })
+                        .await
                     }
                 }
                 Action::SeekCurrentTrackPercent => {
@@ -259,28 +209,11 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
                                     );
                                     Ok(())
                                 } else {
-                                    STATE
-                                        .queue_ws_message(
-                                            InboundPayload::UpdateSession(UpdateSessionPayload {
-                                                payload: UpdateSession {
-                                                    session_id: session.session_id,
-                                                    profile,
-                                                    playback_target,
-                                                    play: None,
-                                                    stop: None,
-                                                    name: None,
-                                                    active: None,
-                                                    playing: None,
-                                                    position: None,
-                                                    seek: Some(seek),
-                                                    volume: None,
-                                                    playlist: None,
-                                                    quality: None,
-                                                },
-                                            }),
-                                            true,
-                                        )
-                                        .await
+                                    send(UpdateSession {
+                                        seek: Some(seek),
+                                        ..base
+                                    })
+                                    .await
                                 }
                             } else {
                                 log::debug!("handle_action: SeekCurrentTrackPercent: no track");
@@ -368,31 +301,17 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
                     let position = if play { Some(0) } else { None };
                     let seek = if play { Some(0.0) } else { None };
 
-                    STATE
-                        .queue_ws_message(
-                            InboundPayload::UpdateSession(UpdateSessionPayload {
-                                payload: UpdateSession {
-                                    session_id: session.session_id,
-                                    profile,
-                                    playback_target,
-                                    play: Some(play),
-                                    stop: None,
-                                    name: None,
-                                    active: None,
-                                    playing: None,
-                                    position,
-                                    seek,
-                                    volume: None,
-                                    playlist: Some(UpdateSessionPlaylist {
-                                        session_playlist_id: session.playlist.session_playlist_id,
-                                        tracks,
-                                    }),
-                                    quality: None,
-                                },
-                            }),
-                            true,
-                        )
-                        .await
+                    send(UpdateSession {
+                        play: Some(play),
+                        position,
+                        seek,
+                        playlist: Some(UpdateSessionPlaylist {
+                            session_playlist_id: session.playlist.session_playlist_id,
+                            tracks,
+                        }),
+                        ..base
+                    })
+                    .await
                 }
                 Action::PlayTracks {
                     track_ids,
@@ -414,31 +333,17 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
                     let position = Some(0);
                     let seek = Some(0.0);
 
-                    STATE
-                        .queue_ws_message(
-                            InboundPayload::UpdateSession(UpdateSessionPayload {
-                                payload: UpdateSession {
-                                    session_id: session.session_id,
-                                    profile,
-                                    playback_target,
-                                    play: Some(true),
-                                    stop: None,
-                                    name: None,
-                                    active: None,
-                                    playing: None,
-                                    position,
-                                    seek,
-                                    volume: None,
-                                    playlist: Some(UpdateSessionPlaylist {
-                                        session_playlist_id: session.playlist.session_playlist_id,
-                                        tracks,
-                                    }),
-                                    quality: None,
-                                },
-                            }),
-                            true,
-                        )
-                        .await
+                    send(UpdateSession {
+                        play: Some(true),
+                        position,
+                        seek,
+                        playlist: Some(UpdateSessionPlaylist {
+                            session_playlist_id: session.playlist.session_playlist_id,
+                            tracks,
+                        }),
+                        ..base
+                    })
+                    .await
                 }
             }
         }
@@ -469,4 +374,14 @@ async fn default_playback_target() -> Option<PlaybackTarget> {
                     output_id: player.audio_output_id.clone(),
                 })
         })
+}
+
+/// Sends a session update to the server, applying it locally as well.
+async fn send(update: UpdateSession) -> Result<(), AppStateError> {
+    STATE
+        .queue_ws_message(
+            InboundPayload::UpdateSession(UpdateSessionPayload { payload: update }),
+            true,
+        )
+        .await
 }
