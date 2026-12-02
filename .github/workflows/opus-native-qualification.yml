@@ -32,6 +32,9 @@ env:
     CARGO_BUILD_JOBS: "2"
     CARGO_TERM_COLOR: never
     CMAKE_GENERATOR: Ninja
+    # rust-toolchain.toml selects `stable`, which resolves to whatever each runner
+    # image preinstalled; acceptance requires one compiler, so pin it explicitly.
+    RUSTUP_TOOLCHAIN: "1.99.0"
     # Windows Python otherwise decodes text as cp1252; sources and logs are UTF-8.
     PYTHONUTF8: "1"
     # Do not let platform line-ending conversion create different source images.
