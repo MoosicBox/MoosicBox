@@ -17,7 +17,8 @@ concurrency:
 
 jobs:
     build-and-test:
-        runs-on: ubuntu-latest
+        # Playwright 1.56 ships no Chromium for ubuntu-latest (26.04) yet
+        runs-on: ubuntu-24.04
 
         steps:
             - uses: actions/checkout@v6
