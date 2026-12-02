@@ -29,6 +29,7 @@ fn a_file_cut_short_decodes_what_it_has_and_ends() {
         ("sine_s16_44100_stereo.flac", "flac"),
         ("sine_44100_stereo_cbr320.mp3", "mp3"),
         ("chirp_s16_44100_stereo.wav", "wav"),
+        ("sine_48000_stereo.opus", "opus"),
     ] {
         let bytes = std::fs::read(format!(
             "{}/../audio_pipeline/test_fixtures/{name}",

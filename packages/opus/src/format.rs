@@ -245,7 +245,14 @@ impl FormatReader for OggOpusFormatReader<'_> {
                 }
                 Some(ChainEvent::Packet(audio)) => break audio,
                 Some(ChainEvent::SectionEnd { .. }) => {}
-                None => return Ok(None),
+                None => {
+                    if self.reader.truncated() {
+                        log::warn!(
+                            "Ogg Opus stream ends early (cut short): played every complete packet"
+                        );
+                    }
+                    return Ok(None);
+                }
             }
         };
         let relative = audio

@@ -1109,7 +1109,7 @@ On a 5 minute FLAC (3230 packets, `examples`-style timing): the pipeline allocat
 | K8 | `audio_decoder/tests/remote_decode.rs::a_connection_dropped_mid_stream_fails_the_pipeline_instead_of_hanging`, `time_seeks_become_range_requests` |
 | K9 | The type is deleted (Phase 7) |
 | K10 | `audio_pipeline/tests/reader.rs::seeks_route_to_the_reader_and_restart_the_byte_source`, `remote_decode.rs::time_seeks_become_range_requests` (the replacement byte path) |
-| K11 | `audio_decoder/tests/truncated.rs::a_file_cut_short_decodes_what_it_has_and_ends` |
+| K11 | `audio_decoder/tests/truncated.rs::a_file_cut_short_decodes_what_it_has_and_ends` (FLAC, MP3, WAV, Ogg Opus) |
 | K12 | `audio_pipeline/tests/reader.rs::stopping_a_pipeline_releases_a_reader_that_retries_interrupted_reads` (cancellation), bounded queues throughout (`pipeline.rs::a_slow_sink_bounds_queue_memory`) |
 | K13 | `audio_pipeline/tests/device.rs::mono_plays_on_a_stereo_device`, `surround_plays_on_a_surround_device_with_every_channel` |
 | K14 | `audio_pipeline/tests/device_simulated.rs::progress_after_a_seek_is_the_source_position_on_a_device_at_another_rate` |
@@ -1133,7 +1133,8 @@ The Opus rework (native Rust encoder and decoder, `moosicbox_opus_native`) is fo
 * `files::track_stream::transcode_to` transcodes to an explicit output format (any Opus settings)
 * The player's, `audio_decoder`'s, `audio_encoder`'s, and `files`' Opus tests run on the pipeline (encode through the node, decode through the player's track path or the decoder nodes), keeping their pinned PCM, gapless lengths, seeks, gain, chained sections, surround routing, and mode/control coverage
 * Bugs the ports found, each fixed with a test: `StartAt` started a track at the page before its position (no `Discontinuity`), so every player seek played up to a page early; `SymphoniaDemuxer` seeked frame positions through nanosecond floats, landing one frame early for most 44.1 kHz positions; the Opus node failed on samples just over full scale; a failing track's playback reported a generic cancellation instead of the track's error
-* Known and left as is: a truncated Ogg Opus file fails at open (the Opus reader validates the whole stream, by design), unlike cut-short FLAC, MP3, and WAV (K11); MP3 pins drop one frame because the pipeline's LAME encoder writes no VBR tag frame
+* Cut-short Ogg Opus files play what they have (K11, as FLAC, MP3, and WAV do): the container reader ends a stream whose data runs out after its headers at its last complete packet (`truncated()`), durations and seeks end there, and a chain cut within a later section ends after the complete sections; corruption is still an error, and data cut within the headers cannot be read. (Damage to a page's length near the end looks like a cut and is read the same way.) Tests: `moosicbox_ogg_opus` `a_stream_cut_short_plays_its_complete_packets`, `a_chain_cut_short_ends_with_what_it_has`, `corruption_is_never_read_as_a_complete_stream`; `audio_decoder/tests/truncated.rs` (now including Ogg Opus); the player's `a_file_cut_short_plays_what_it_has` (exactly the start of the whole file's audio)
+* Known and left as is: MP3 pins drop one frame because the pipeline's LAME encoder writes no VBR tag frame
 
 #### Phase 11 Verification Checklist
 

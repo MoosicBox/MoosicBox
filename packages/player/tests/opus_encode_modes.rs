@@ -30,7 +30,7 @@ use moosicbox_audio_pipeline::{
     segment::processor_descriptor,
 };
 use moosicbox_ogg_opus::{OggOpusReader, OggOpusWriter, OpusHead, OpusTags};
-use opus_common::{encode_result, play, play_blocks_result, recrc, spec};
+use opus_common::{encode_result, planes, play, play_blocks_result, recrc, spec};
 use symphonia::core::{
     formats::{FormatOptions, probe::Hint},
     io::{MediaSourceStream, MediaSourceStreamOptions},
@@ -773,24 +773,35 @@ fn changing_mode_ogg_file_matches_public_c_and_player_seek() {
                     assert!(plane.iter().any(|sample| sample.abs() > 0.001));
                 }
             }
-            assert_truncation_is_an_error(&bytes);
+            assert_cut_short_plays_what_it_has(&bytes);
         }
     }
 }
 
-/// Truncated pages propagate through normal playback as errors, rather than trigger a
-/// fallback or silently accept the missing end of stream.
-fn assert_truncation_is_an_error(bytes: &[u8]) {
-    let mut truncated = bytes.to_vec();
-    truncated.truncate(truncated.len() - 1);
-    assert!(
-        play_blocks_result(&truncated, None).is_err(),
-        "a truncated file played as if complete"
-    );
+/// A file cut short plays what it has: exactly the start of the whole file's audio, up to
+/// the last complete page before the cut, and then ends (no error, no silence added).
+fn assert_cut_short_plays_what_it_has(bytes: &[u8]) {
+    let full = play(bytes, None);
+    for cut in [bytes.len() - 1, bytes.len() / 2] {
+        let partial = planes(
+            &play_blocks_result(&bytes[..cut], None)
+                .unwrap_or_else(|error| panic!("a file cut at {cut} failed: {error}")),
+        );
+        assert_eq!(partial.len(), full.len(), "cut at {cut}");
+        for (partial, full) in partial.iter().zip(&full) {
+            assert!(
+                !partial.is_empty() && partial.len() < full.len(),
+                "cut at {cut}: {} of {}",
+                partial.len(),
+                full.len()
+            );
+            assert_eq!(partial[..], full[..partial.len()], "cut at {cut}");
+        }
+    }
 }
 
 #[test]
-fn truncated_file_is_an_error_not_a_complete_track() {
+fn a_file_cut_short_plays_what_it_has() {
     for channels in [1, 2] {
         let config = Config {
             mode: OpusEncodeMode::Celt,
@@ -799,7 +810,7 @@ fn truncated_file_is_an_error_not_a_complete_track() {
             frame_size: 960,
             bitrate: Some(128_000),
         };
-        assert_truncation_is_an_error(&encode(config, 48_000, 48_000));
+        assert_cut_short_plays_what_it_has(&encode(config, 48_000, 48_000));
     }
 }
 
