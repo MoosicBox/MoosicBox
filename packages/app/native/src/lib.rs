@@ -215,6 +215,9 @@ impl AppRoutes for Router {
         .with_route_result("/home/status", |req| async move {
             routes::handle_route_result(routes::home_status_route(req).await)
         })
+        .with_route_result("/home/recently-played", |req| async move {
+            routes::handle_route_result(routes::recently_played_route(req).await)
+        })
         .with_route_result("/home/recently-added", |req| async move {
             routes::handle_route_result(routes::recently_added_route(req).await)
         })

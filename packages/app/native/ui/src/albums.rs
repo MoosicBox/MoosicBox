@@ -847,6 +847,45 @@ pub fn show_albums<'a>(
     }
 }
 
+/// Renders the albums of recently played tracks, most recent first, each
+/// album once.
+#[must_use]
+pub fn show_played_albums<'a>(
+    host: &str,
+    tracks: impl Iterator<Item = &'a ApiTrack>,
+    size: u16,
+    max: usize,
+) -> Containers {
+    let mut seen = std::collections::BTreeSet::new();
+    let albums = tracks
+        .filter(|track| seen.insert((track.api_source.to_string(), track.album_id.to_string())))
+        .take(max)
+        .map(track_album)
+        .collect::<Vec<_>>();
+
+    if albums.is_empty() {
+        return container! { div color=#888 { "Albums you play will show up here." } };
+    }
+
+    show_albums(host, albums.iter(), size)
+}
+
+/// The album a track is on, as far as the track knows it.
+fn track_album(track: &ApiTrack) -> ApiAlbum {
+    ApiAlbum {
+        album_id: track.album_id.clone(),
+        title: track.album.clone(),
+        artist: track.artist.clone(),
+        artist_id: track.artist_id.clone(),
+        album_type: track.album_type,
+        date_released: track.date_released.clone(),
+        contains_cover: track.contains_cover,
+        blur: track.blur,
+        api_source: track.api_source.clone(),
+        ..ApiAlbum::default()
+    }
+}
+
 /// DOM element ID for the album count.
 pub const ALBUMS_COUNT_ID: &str = "albums-count";
 
@@ -1081,6 +1120,48 @@ pub fn load_albums(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod show_played_albums_tests {
+        use super::*;
+
+        fn played(album_id: u64) -> ApiTrack {
+            ApiTrack {
+                album_id: Id::Number(album_id),
+                album: format!("Album {album_id}"),
+                api_source: ApiSource::library(),
+                ..ApiTrack::default()
+            }
+        }
+
+        fn render(albums: &Containers) -> String {
+            albums.iter().map(ToString::to_string).collect()
+        }
+
+        #[test_log::test]
+        fn test_shows_each_album_once_most_recent_first() {
+            let history = [1, 1, 2, 1, 3].map(played);
+            let html = render(&show_played_albums("http://host", history.iter(), 100, 2));
+
+            let one = html.find("Album 1").expect("most recent album");
+            let two = html.find("Album 2").expect("second album");
+            assert!(one < two);
+            assert!(
+                !html.contains("Album 3"),
+                "only the first two albums: {html}"
+            );
+            assert_eq!(
+                html.matches("Album 1").count(),
+                html.matches("Album 2").count(),
+                "album 1 shows once despite three plays: {html}"
+            );
+        }
+
+        #[test_log::test]
+        fn test_explains_an_empty_history() {
+            let html = render(&show_played_albums("http://host", [].iter(), 100, 20));
+            assert!(html.contains("Albums you play will show up here."));
+        }
+    }
 
     mod album_cover_url_tests {
         use super::*;

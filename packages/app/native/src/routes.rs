@@ -35,7 +35,8 @@ use moosicbox_music_models::{
 use moosicbox_paging::Page;
 use moosicbox_scan_models::api::ApiScanPath;
 use moosicbox_session_models::{
-    ApiSession, CreateSession, CreateSessionPlaylist, DeleteSession, PlaybackTarget, UpdateSession,
+    ApiPlayedTrack, ApiSession, CreateSession, CreateSessionPlaylist, DeleteSession,
+    PlaybackTarget, UpdateSession,
 };
 use moosicbox_ws::models::{
     CreateSessionPayload, DeleteSessionPayload, InboundPayload, UpdateSessionPayload,
@@ -279,6 +280,62 @@ pub async fn home_status_route(req: RouteRequest) -> Result<View, RouteError> {
     let status = STATE.connection_status().await;
 
     Ok(moosicbox_app_native_ui::home_status(&status, false).into())
+}
+
+/// Handles the home page's most recently played albums.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+/// * [`RouteError::MissingQueryParam`] if `size` is missing
+/// * [`RouteError::ParseInt`] if `size` is not a number
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if the HTTP request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn recently_played_route(req: RouteRequest) -> Result<View, RouteError> {
+    if !matches!(req.method, Method::Get) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+
+    let size = req
+        .query
+        .get("size")
+        .ok_or(RouteError::MissingQueryParam("size"))?
+        .parse::<u16>()?;
+
+    let state = convert_state(&STATE).await;
+    let connection = match require_ready_connection(&state) {
+        Ok(connection) => connection,
+        // Try again shortly while the server comes up
+        Err(RouteError::BackendUnavailable(_) | RouteError::MissingConnection) => {
+            return Ok(moosicbox_app_native_ui::recently_played_loader(true).into());
+        }
+        Err(e) => return Err(e),
+    };
+    let host = &connection.api_url;
+
+    let response = CLIENT
+        .get(&format!("{host}/session/play-history"))
+        .query_param("limit", "200")
+        .for_server()
+        .send()
+        .await?;
+
+    if !response.status().is_success() {
+        let message = format!("Error: {} {}", response.status(), response.text().await?);
+        log::error!("{message}");
+        return Err(RouteError::RouteFailed(message.into()));
+    }
+
+    let history: Vec<ApiPlayedTrack> = response.json().await?;
+
+    Ok(moosicbox_app_native_ui::albums::show_played_albums(
+        host,
+        history.iter().map(|played| &played.track),
+        size,
+        20,
+    )
+    .into())
 }
 
 /// Handles the home page's most recently added albums.

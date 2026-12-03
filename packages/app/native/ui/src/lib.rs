@@ -870,16 +870,10 @@ pub fn home(state: &State) -> Containers {
     let content = container! {
         div padding-x=30 padding-y=15 gap=15 {
             (home_status(&state.connection_status, true))
+            h1 { "Recently Played" }
+            (album_shelf(RECENTLY_PLAYED_ID, &recently_played_loader(false)))
             h1 { "Recently Added" }
-            div
-                id=(RECENTLY_ADDED_ID)
-                direction=row
-                overflow-x=(LayoutOverflow::Wrap { grid: true })
-                grid-cell-size=(ALBUM_ART_SIZE)
-                gap=15
-            {
-                (recently_added_loader(false))
-            }
+            (album_shelf(RECENTLY_ADDED_ID, &recently_added_loader(false)))
         }
     };
 
@@ -927,15 +921,46 @@ pub fn home_status(status: &moosicbox_app_models::ConnectionStatus, refresh: boo
     }
 }
 
+/// Renders a grid of album cards on the home page.
+fn album_shelf(id: &str, albums: &Containers) -> Containers {
+    container! {
+        div
+            id=(id)
+            direction=row
+            overflow-x=(LayoutOverflow::Wrap { grid: true })
+            grid-cell-size=(ALBUM_ART_SIZE)
+            gap=15
+        {
+            (albums)
+        }
+    }
+}
+
+/// DOM element ID for the home page's recently played albums.
+pub const RECENTLY_PLAYED_ID: &str = "recently-played";
+
 /// DOM element ID for the home page's recently added albums.
 pub const RECENTLY_ADDED_ID: &str = "recently-added";
+
+/// Renders the loader that replaces itself with the recently played albums.
+/// A `retry` loader waits a couple of seconds first, for a server that
+/// isn't ready yet.
+#[must_use]
+pub fn recently_played_loader(retry: bool) -> Containers {
+    home_loader("/home/recently-played", retry)
+}
 
 /// Renders the loader that replaces itself with the recently added albums.
 /// A `retry` loader waits a couple of seconds first, for a server that
 /// isn't ready yet.
 #[must_use]
 pub fn recently_added_loader(retry: bool) -> Containers {
-    let url = format!("/home/recently-added?size={ALBUM_ART_SIZE}");
+    home_loader("/home/recently-added", retry)
+}
+
+/// Renders a loader that replaces itself with the albums at `route`.
+fn home_loader(route: &str, retry: bool) -> Containers {
+    let url = format!("{route}?size={ALBUM_ART_SIZE}");
 
     container! {
         div hx-get=(url) hx-trigger=(if retry { "load delay:2s" } else { "load" }) {}
