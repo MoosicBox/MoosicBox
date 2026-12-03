@@ -795,6 +795,76 @@ pub fn show_albums<'a>(
     }
 }
 
+/// DOM element ID for the album count.
+pub const ALBUMS_COUNT_ID: &str = "albums-count";
+
+/// Renders how many albums match the current filters, once known.
+#[must_use]
+pub fn albums_count(total: Option<u32>) -> Containers {
+    container! {
+        div id=(ALBUMS_COUNT_ID) color=#888 {
+            @match total {
+                Some(1) => "1 album",
+                Some(total) => (format!("{total} albums")),
+                None => "",
+            }
+        }
+    }
+}
+
+/// The album sorts offered in the albums menu, each in both directions.
+const SORT_OPTIONS: &[(&str, AlbumSort, AlbumSort)] = &[
+    ("Album Artist", AlbumSort::ArtistAsc, AlbumSort::ArtistDesc),
+    ("Album Name", AlbumSort::NameAsc, AlbumSort::NameDesc),
+    (
+        "Album Release Date",
+        AlbumSort::ReleaseDateDesc,
+        AlbumSort::ReleaseDateAsc,
+    ),
+    (
+        "Album Date Added",
+        AlbumSort::DateAddedDesc,
+        AlbumSort::DateAddedAsc,
+    ),
+];
+
+/// Renders a sort in the albums menu. Choosing it sorts by its first
+/// direction; choosing it again flips the direction. The active sort shows
+/// which way it runs.
+fn sort_option(
+    label: &str,
+    first: AlbumSort,
+    second: AlbumSort,
+    current: AlbumSort,
+    filtered_sources: &[TrackApiSource],
+) -> Containers {
+    let next = if current == first { second } else { first };
+    let url = albums_page_url(filtered_sources, next);
+    let icon_size = 12;
+
+    container! {
+        button
+            direction=row
+            gap=5
+            align-items=center
+            padding=8
+            fx-click=fx { navigate(url) }
+        {
+            (label)
+            @if current == first || current == second {
+                image
+                    width=(icon_size)
+                    height=(icon_size)
+                    src=(if current == first {
+                        public_img!("chevron-up-white.svg")
+                    } else {
+                        public_img!("chevron-down-white.svg")
+                    });
+            }
+        }
+    }
+}
+
 /// Renders the albums page content with filters and sort controls.
 ///
 /// Includes a filter menu, search box, and album grid with lazy loading.
@@ -810,8 +880,9 @@ pub fn albums_page_content(
     container! {
         div background=(DARK_BACKGROUND) {
             div padding-x=30 padding-y=15 {
-                div direction=row align-items=center {
+                div direction=row align-items=center gap=10 {
                     h1 { "Albums" }
+                    (albums_count(None))
                     @let button_size = 30;
                     @let icon_size = button_size - 10;
                     div position=relative width=(button_size) height=(button_size) {
@@ -840,57 +911,8 @@ pub fn albums_page_content(
                             fx-click-outside=fx { hide_self() }
                         {
                             div {
-                                div {
-                                    @let url = albums_page_url(
-                                        filtered_sources,
-                                        if sort == AlbumSort::ArtistDesc {
-                                            AlbumSort::ArtistAsc
-                                        } else {
-                                            AlbumSort::ArtistDesc
-                                        }
-                                    );
-                                    button fx-click=fx { navigate(url) } {
-                                        "Album Artist"
-                                    }
-                                }
-                                div border-top="1, #222" {
-                                    @let url = albums_page_url(
-                                        filtered_sources,
-                                        if sort == AlbumSort::NameDesc {
-                                            AlbumSort::NameAsc
-                                        } else {
-                                            AlbumSort::NameDesc
-                                        }
-                                    );
-                                    button fx-click=fx { navigate(url) } {
-                                        "Album Name"
-                                    }
-                                }
-                                div border-top="1, #222" {
-                                    @let url = albums_page_url(
-                                        filtered_sources,
-                                        if sort == AlbumSort::ReleaseDateDesc {
-                                            AlbumSort::ReleaseDateAsc
-                                        } else {
-                                            AlbumSort::ReleaseDateDesc
-                                        }
-                                    );
-                                    button fx-click=fx { navigate(url) } {
-                                        "Album Release Date"
-                                    }
-                                }
-                                div border-top="1, #222" {
-                                    @let url = albums_page_url(
-                                        filtered_sources,
-                                        if sort == AlbumSort::DateAddedDesc {
-                                            AlbumSort::DateAddedAsc
-                                        } else {
-                                            AlbumSort::DateAddedDesc
-                                        }
-                                    );
-                                    button fx-click=fx { navigate(url) } {
-                                        "Album Date Added"
-                                    }
+                                @for (label, ascending, descending) in SORT_OPTIONS {
+                                    (sort_option(label, *ascending, *descending, sort, filtered_sources))
                                 }
                             }
                             div {

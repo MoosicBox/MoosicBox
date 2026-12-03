@@ -170,7 +170,7 @@ fn parse_track_sources(value: &str) -> Result<Vec<TrackApiSource>, RouteError> {
 /// * [`RouteError::ParseInt`] if numeric query parameters are invalid
 /// * [`RouteError::Reqwest`] if the HTTP request to the server fails
 /// * [`RouteError::RouteFailed`] if the server returns an error response
-pub async fn albums_list_start_route(req: RouteRequest) -> Result<View, RouteError> {
+pub async fn albums_list_start_route(req: RouteRequest) -> Result<Content, RouteError> {
     if !matches!(req.method, Method::Get) {
         return Err(RouteError::UnsupportedMethod);
     }
@@ -232,15 +232,19 @@ pub async fn albums_list_start_route(req: RouteRequest) -> Result<View, RouteErr
 
     log::trace!("albums_list_start_route: albums={albums:?}");
 
-    Ok(moosicbox_app_native_ui::albums::albums_list_start(
-        &state,
-        &albums,
-        &filtered_sources,
-        sort,
-        size,
-        search.map_or("", |search| search),
-    )
-    .into())
+    Ok(Content::builder()
+        .with_primary(moosicbox_app_native_ui::albums::albums_list_start(
+            &state,
+            &albums,
+            &filtered_sources,
+            sort,
+            size,
+            search.map_or("", |search| search),
+        ))
+        .with_fragments(moosicbox_app_native_ui::albums::albums_count(
+            albums.total(),
+        ))
+        .build())
 }
 
 /// Handles loading an artist's albums list filtered by album type.
