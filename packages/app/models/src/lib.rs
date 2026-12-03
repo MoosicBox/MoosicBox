@@ -87,7 +87,7 @@ impl AsRef<Self> for Connection {
 }
 
 #[cfg(feature = "music-api-api")]
-pub use moosicbox_music_api_api::models::AuthState;
+pub use moosicbox_music_api_api::models::{AuthState, SourceSetting};
 
 /// Settings for a music API integration.
 ///
@@ -113,6 +113,9 @@ pub struct MusicApiSettings {
     /// Authentication method used by the API
     #[cfg(feature = "music-api-api")]
     pub auth_method: Option<AuthMethod>,
+    /// The settings the API offers
+    #[cfg(feature = "music-api-api")]
+    pub settings: Vec<SourceSetting>,
 }
 
 impl AsRef<Self> for MusicApiSettings {
@@ -148,6 +151,7 @@ pub mod music_api_api {
                     .supports_scan
                     .then(|| format!("/music-api/scan?apiSource={}", value.name)),
                 auth_method: value.auth_method,
+                settings: value.settings,
                 name: value.name,
                 id: value.id,
             }

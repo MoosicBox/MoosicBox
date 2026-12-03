@@ -321,6 +321,25 @@ impl ToValueType<TrackAudioQuality> for &serde_json::Value {
     }
 }
 
+/// A setting a music source offers, such as a client it signs in with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SourceSetting {
+    /// What the setting is saved as.
+    pub name: String,
+    /// What the setting is called.
+    pub label: String,
+    /// What the setting does.
+    pub description: Option<String>,
+    /// Its value. A secret's value is never given out: see `is_set`.
+    pub value: Option<String>,
+    /// Whether the value is secret.
+    pub secret: bool,
+    /// Whether the setting has a value.
+    pub is_set: bool,
+}
+
 /// Source location for album/artist cover images.
 ///
 /// Specifies where cover art can be retrieved from, either locally or remotely.

@@ -424,7 +424,7 @@ pub fn music_api_settings_content(settings: &MusicApiSettings, error: Option<&st
                             button
                                 type=button
                                 hx-post={"/music-api/scan?apiSource="(settings.id)}
-                                hx-target=(Selector::Id(id))
+                                hx-target=(Selector::Id(id.clone()))
                                 id=(scan_button_id)
                                 border-radius=5
                                 background=#111
@@ -438,7 +438,7 @@ pub fn music_api_settings_content(settings: &MusicApiSettings, error: Option<&st
                             button
                                 type=button
                                 hx-post={"/music-api/enable-scan-origin?apiSource="(settings.id)}
-                                hx-target=(Selector::Id(id))
+                                hx-target=(Selector::Id(id.clone()))
                                 id=(scan_button_id)
                                 border-radius=5
                                 background=#111
@@ -455,7 +455,7 @@ pub fn music_api_settings_content(settings: &MusicApiSettings, error: Option<&st
             } @else if let Some(auth_method) = &settings.auth_method {
                 form
                     hx-post={"/music-api/auth?apiSource="(settings.id)}
-                    hx-target=(Selector::Id(id))
+                    hx-target=(Selector::Id(id.clone()))
                 {
                     @match auth_method {
                         AuthMethod::UsernamePassword => {
@@ -496,6 +496,71 @@ pub fn music_api_settings_content(settings: &MusicApiSettings, error: Option<&st
                     }
                     (auth_error_message(&settings.id, error))
                 }
+            }
+            (source_settings_form(settings, &id))
+        }
+    }
+}
+
+/// Renders the settings a music service offers, saved together, answering
+/// with the music service's settings in `id`. A secret's saved value is never
+/// shown: left blank, it's kept.
+fn source_settings_form(settings: &MusicApiSettings, id: &str) -> Containers {
+    if settings.settings.is_empty() {
+        return vec![];
+    }
+
+    container! {
+        form
+            hx-post={"/music-api/settings?apiSource="(settings.id)}
+            hx-target=(Selector::Id(id.to_string()))
+            gap=5
+            padding-y=5
+        {
+            @for setting in &settings.settings {
+                div gap=2 {
+                    div { (setting.label) }
+                    @if setting.secret {
+                        input
+                            type=password
+                            name=(setting.name)
+                            placeholder=(if setting.is_set { "Saved (leave blank to keep)" } else { "" });
+                    } @else {
+                        input
+                            type=text
+                            name=(setting.name)
+                            value=(setting.value.clone().unwrap_or_default());
+                    }
+                    @if let Some(description) = &setting.description {
+                        div color=#888 { (description) }
+                    }
+                }
+            }
+            div direction=row {
+                button
+                    type=submit
+                    border-radius=5
+                    background=#111
+                    border="2, #222"
+                    padding-x=10
+                    padding-y=5
+                {
+                    "Save"
+                }
+            }
+            (source_settings_error(&settings.id, None))
+        }
+    }
+}
+
+/// Renders why saving a music service's settings failed, or an empty
+/// container for it.
+#[must_use]
+pub fn source_settings_error(id: &str, message: Option<&str>) -> Containers {
+    container! {
+        div id={"settings-source-error-"(classify_name(id))} color=#c66 {
+            @if let Some(message) = message {
+                (message)
             }
         }
     }
@@ -893,6 +958,7 @@ mod tests {
             scan_enabled: false,
             run_scan_endpoint: None,
             auth_method: Some(AuthMethod::Poll),
+            settings: vec![],
         };
         let markup = format!(
             "{:?}",
@@ -909,6 +975,53 @@ mod tests {
     }
 
     #[test]
+    fn a_music_service_s_settings_are_a_form_that_never_shows_secrets() {
+        let settings = MusicApiSettings {
+            id: "Tidal".to_string(),
+            name: "Tidal".to_string(),
+            logged_in: true,
+            auth_state: moosicbox_app_models::AuthState::Authenticated,
+            supports_scan: false,
+            scan_enabled: false,
+            run_scan_endpoint: None,
+            auth_method: Some(AuthMethod::Poll),
+            settings: vec![
+                moosicbox_app_models::SourceSetting {
+                    name: "client_id".to_string(),
+                    label: "Client ID".to_string(),
+                    description: Some("What to sign in with".to_string()),
+                    value: Some("the-client".to_string()),
+                    secret: false,
+                    is_set: true,
+                },
+                moosicbox_app_models::SourceSetting {
+                    name: "client_secret".to_string(),
+                    label: "Client secret".to_string(),
+                    description: None,
+                    value: None,
+                    secret: true,
+                    is_set: true,
+                },
+            ],
+        };
+        let markup = format!(
+            "{:?}",
+            Container {
+                children: music_api_settings_content(&settings, None),
+                ..Container::default()
+            }
+        );
+
+        assert!(
+            markup.contains("/music-api/settings?apiSource=Tidal"),
+            "{markup}"
+        );
+        assert!(markup.contains("the-client"), "{markup}");
+        assert!(markup.contains("Saved (leave blank to keep)"), "{markup}");
+        assert!(markup.contains("What to sign in with"), "{markup}");
+    }
+
+    #[test]
     fn music_services_that_scan_have_unique_ids() {
         let service = |id: &str, scan_enabled| MusicApiSettings {
             id: id.to_string(),
@@ -919,6 +1032,7 @@ mod tests {
             scan_enabled,
             run_scan_endpoint: None,
             auth_method: None,
+            settings: vec![],
         };
         let root = Container {
             children: music_api_settings_section(

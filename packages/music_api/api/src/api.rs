@@ -48,6 +48,7 @@ pub fn bind_services<
         .service(music_apis_endpoint)
         .service(auth_music_api_endpoint)
         .service(logout_music_api_endpoint)
+        .service(settings_music_api_endpoint)
         .service(scan_music_api_endpoint)
         .service(enable_scan_origin_music_api_endpoint)
         .service(search_music_apis_endpoint)
@@ -64,6 +65,7 @@ pub fn bind_services<
         music_apis_endpoint,
         auth_music_api_endpoint,
         logout_music_api_endpoint,
+        settings_music_api_endpoint,
         scan_music_api_endpoint,
         enable_scan_origin_music_api_endpoint,
         search_music_apis_endpoint,
@@ -326,6 +328,53 @@ pub async fn logout_music_api_endpoint(
         .ok_or_else(|| ErrorBadRequest("Sign out not supported"))?;
 
     auth.logout().await.map_err(ErrorInternalServerError)?;
+
+    Ok(Json(
+        convert_to_api_music_api(&**music_api)
+            .await
+            .map_err(ErrorInternalServerError)?,
+    ))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["MusicApi"],
+        post,
+        path = "/settings",
+        description = "Save a specific MusicApi's settings, from a form of values by setting name",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("apiSource" = ApiSource, Query, description = "ApiSource whose settings to save"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "The updated state for the MusicApi",
+                body = ApiMusicApi,
+            )
+        )
+    )
+)]
+#[route("/settings", method = "POST")]
+/// Saves a music API's settings from a form of values by setting name.
+///
+/// # Errors
+///
+/// * Returns a 404 error if the specified music API is not found
+/// * Returns a 400 error if the music API has no settings or rejects the values
+pub async fn settings_music_api_endpoint(
+    query: web::Query<AuthMusicApi>,
+    form: web::Form<BTreeMap<String, String>>,
+    music_apis: MusicApis,
+) -> Result<Json<ApiMusicApi>> {
+    let music_api = music_apis
+        .get(&query.api_source)
+        .ok_or_else(|| ErrorNotFound(format!("MusicApi '{}' not found", query.api_source)))?;
+
+    music_api
+        .set_settings(form.into_inner())
+        .await
+        .map_err(ErrorBadRequest)?;
 
     Ok(Json(
         convert_to_api_music_api(&**music_api)

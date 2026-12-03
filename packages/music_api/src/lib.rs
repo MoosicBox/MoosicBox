@@ -470,6 +470,31 @@ pub trait MusicApi: Send + Sync {
         None
     }
 
+    /// The settings this source offers, with their current values.
+    ///
+    /// # Errors
+    ///
+    /// * If the settings can't be read
+    async fn settings(&self) -> Result<Vec<models::SourceSetting>, Error> {
+        Ok(vec![])
+    }
+
+    /// Saves new values for this source's settings, by name. What a blank
+    /// value means is up to the setting (a blank secret usually keeps the
+    /// saved one).
+    ///
+    /// # Errors
+    ///
+    /// * If the source has no settings, or the values are invalid
+    /// * If saving them fails
+    async fn set_settings(
+        &self,
+        values: std::collections::BTreeMap<String, String>,
+    ) -> Result<(), Error> {
+        let _ = values;
+        Err(Error::UnsupportedAction("set_settings"))
+    }
+
     /// Checks whether scanning is currently enabled.
     ///
     /// # Errors
@@ -1063,6 +1088,17 @@ impl<T: MusicApi> MusicApi for CachedMusicApi<T> {
 
     fn auth(&self) -> Option<&ApiAuth> {
         self.inner.auth()
+    }
+
+    async fn settings(&self) -> Result<Vec<models::SourceSetting>, Error> {
+        self.inner.settings().await
+    }
+
+    async fn set_settings(
+        &self,
+        values: std::collections::BTreeMap<String, String>,
+    ) -> Result<(), Error> {
+        self.inner.set_settings(values).await
     }
 
     fn supports_search(&self) -> bool {

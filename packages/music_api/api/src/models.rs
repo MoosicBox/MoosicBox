@@ -4,6 +4,7 @@
 //! authentication methods, and conversion utilities from the core music API types
 //! to their HTTP API equivalents.
 
+pub use moosicbox_music_api::models::SourceSetting;
 use moosicbox_music_api::{MusicApi, auth::Auth};
 use serde::{Deserialize, Serialize};
 
@@ -83,6 +84,9 @@ pub struct ApiMusicApi {
     pub scan_enabled: bool,
     /// The authentication method supported by this API, if any
     pub auth_method: Option<AuthMethod>,
+    /// The settings the API offers
+    #[serde(default)]
+    pub settings: Vec<SourceSetting>,
 }
 
 /// Converts a `MusicApi` trait object into its API representation.
@@ -126,6 +130,7 @@ pub async fn convert_to_api_music_api(
         } else {
             false
         },
+        settings: api.settings().await?,
     })
 }
 
@@ -198,6 +203,14 @@ mod tests {
             supports_scan: true,
             scan_enabled: false,
             auth_method: Some(AuthMethod::UsernamePassword),
+            settings: vec![SourceSetting {
+                name: "client".to_string(),
+                label: "Client".to_string(),
+                description: None,
+                value: None,
+                secret: true,
+                is_set: true,
+            }],
         };
 
         let json = serde_json::to_string(&api).unwrap();
@@ -216,6 +229,7 @@ mod tests {
             supports_scan: true,
             scan_enabled: true,
             auth_method: None,
+            settings: vec![],
         };
 
         let json = serde_json::to_string(&api).unwrap();

@@ -362,6 +362,9 @@ impl AppRoutes for Router {
         .with_route_result("/music-api/auth", |req| async move {
             routes::handle_route_result(routes::music_api_auth_route(req).await)
         })
+        .with_route_result("/music-api/settings", |req| async move {
+            routes::handle_route_result(routes::music_api_settings_save_route(req).await)
+        })
     }
 
     fn with_downloads_routes(self) -> Self {

@@ -2618,6 +2618,62 @@ pub async fn music_api_auth_route(req: RouteRequest) -> Result<Content, RouteErr
         .build())
 }
 
+/// Saves a music service's settings from the form of values by setting name,
+/// answering with its settings, or why they weren't saved.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not POST
+/// * [`RouteError::MissingQueryParam`] if the `apiSource` query parameter is missing
+/// * [`RouteError::RouteFailed`] if the API source is invalid
+/// * [`RouteError::ParseBody`] if the form is invalid
+/// * [`RouteError::Reqwest`] if the HTTP request to the server fails
+/// * [`RouteError::BackendUnavailable`] or [`RouteError::MissingConnection`]
+///   without a server
+pub async fn music_api_settings_save_route(req: RouteRequest) -> Result<Content, RouteError> {
+    if !matches!(req.method, Method::Post) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+
+    let api_source = req
+        .query
+        .get("apiSource")
+        .ok_or(RouteError::MissingQueryParam("apiSource"))?;
+    let api_source =
+        ApiSource::from_str(api_source).map_err(|e| RouteError::RouteFailed(e.into()))?;
+    let values = req.parse_form::<BTreeMap<String, String>>()?;
+
+    let state = convert_state(&STATE).await;
+    let host = &require_ready_connection(&state)?.api_url;
+
+    let response = CLIENT
+        .post(&format!("{host}/music-api/settings"))
+        .query_param("apiSource", api_source.as_ref())
+        .form(&values)
+        .for_server()
+        .send()
+        .await?;
+
+    if !response.status().is_success() {
+        let message = format!("Couldn't save: {}", response.text().await?);
+        log::error!("music_api_settings_save_route: {message}");
+        return Ok(Content::builder()
+            .with_fragment(moosicbox_app_native_ui::settings::source_settings_error(
+                api_source.as_ref(),
+                Some(&message),
+            ))
+            .build());
+    }
+
+    let music_api: ApiMusicApi = response.json().await?;
+
+    Ok(Content::builder()
+        .with_primary(
+            moosicbox_app_native_ui::settings::music_api_settings_content(&music_api.into(), None),
+        )
+        .build())
+}
+
 /// Signs out of a music service, answering with its settings signed out.
 async fn music_api_sign_out(api_source: &ApiSource) -> Result<Content, RouteError> {
     let state = convert_state(&STATE).await;
