@@ -25,6 +25,7 @@ use formatting::TimeFormat;
 use hyperchad::{
     actions::{ActionType, Key},
     template::{Containers, IntoActionEffect, container},
+    transformer::models::LayoutOverflow,
 };
 use moosicbox_music_models::{API_SOURCES, ApiSource, TrackApiSource, api::ApiTrack, id::Id};
 use moosicbox_session_models::{ApiSession, ApiUpdateSession};
@@ -816,11 +817,49 @@ pub fn connection_status_content(
     container! { (message) }
 }
 
-/// Renders the home page.
+/// Renders the home page: the connection status until the server is ready,
+/// and the most recently added albums.
 #[must_use]
 pub fn home(state: &State) -> Containers {
-    let content = connection_status_content(&state.connection_status);
+    let ready = matches!(
+        state.connection_status,
+        moosicbox_app_models::ConnectionStatus::Ready
+    );
+
+    let content = container! {
+        div padding-x=30 padding-y=15 gap=15 {
+            @if !ready {
+                div color=#aaa { (connection_status_content(&state.connection_status)) }
+            }
+            h1 { "Recently Added" }
+            div
+                id=(RECENTLY_ADDED_ID)
+                direction=row
+                overflow-x=(LayoutOverflow::Wrap { grid: true })
+                grid-cell-size=(ALBUM_ART_SIZE)
+                gap=15
+            {
+                (recently_added_loader(false))
+            }
+        }
+    };
+
     page(state, &content)
+}
+
+/// DOM element ID for the home page's recently added albums.
+pub const RECENTLY_ADDED_ID: &str = "recently-added";
+
+/// Renders the loader that replaces itself with the recently added albums.
+/// A `retry` loader waits a couple of seconds first, for a server that
+/// isn't ready yet.
+#[must_use]
+pub fn recently_added_loader(retry: bool) -> Containers {
+    let url = format!("/home/recently-added?size={ALBUM_ART_SIZE}");
+
+    container! {
+        div hx-get=(url) hx-trigger=(if retry { "load delay:2s" } else { "load" }) {}
+    }
 }
 
 /// Renders the downloads page.

@@ -183,6 +183,9 @@ impl AppRoutes for Router {
             "/albums",
             |req| async move { routes::albums_route(req).await },
         )
+        .with_route_result("/home/recently-added", |req| async move {
+            routes::handle_route_result(routes::recently_added_route(req).await)
+        })
         .with_route_result("/albums-list-start", |req| async move {
             routes::handle_route_result(routes::albums_list_start_route(req).await)
         })
