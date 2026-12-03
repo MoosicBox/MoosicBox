@@ -224,6 +224,20 @@ pub fn downloads_page_content(
                 {
                     "History"
                 }
+                @if active_tab == DownloadTab::History && !tasks.is_empty() {
+                    div flex=1 direction=row justify-content=end align-items=center {
+                        button
+                            hx-post="/downloads/clear-history"
+                            border-radius=5
+                            background=#111
+                            border="2, #222"
+                            padding-x=10
+                            padding-y=5
+                        {
+                            "Clear history"
+                        }
+                    }
+                }
             }
             (downloads_content(host, tasks))
         }

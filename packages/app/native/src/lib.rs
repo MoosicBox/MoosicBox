@@ -360,6 +360,9 @@ impl AppRoutes for Router {
         .with_no_content_result("/downloads/cancel", |req| async move {
             routes::cancel_download_route(req).await
         })
+        .with_route_result("/downloads/clear-history", |req| async move {
+            routes::handle_route_result(routes::clear_download_history_route(req).await)
+        })
     }
 }
 

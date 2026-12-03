@@ -2402,6 +2402,54 @@ pub async fn retry_download_route(req: RouteRequest) -> Result<(), RouteError> {
     download_task_route(&req, "retry-download").await
 }
 
+/// Handles clearing the download history: deletes every finished, failed and
+/// cancelled download task, and shows the emptied list.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not POST
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if an HTTP request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn clear_download_history_route(req: RouteRequest) -> Result<Content, RouteError> {
+    if !matches!(req.method, Method::Post) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+
+    let state = convert_state(&STATE).await;
+    let host = require_ready_connection(&state)?.api_url.clone();
+
+    // Pages of 100 shrink as they're deleted; the bound only guards against
+    // tasks that never go away
+    for _ in 0..1000 {
+        let tasks = fetch_download_tasks(&host, DownloadTab::History, 0, 100).await?;
+        if tasks.is_empty() {
+            break;
+        }
+        for task in tasks.iter() {
+            let response = CLIENT
+                .post(&format!("{host}/downloader/delete-download"))
+                .query_param("taskId", &task.id.to_string())
+                .for_server()
+                .send()
+                .await?;
+
+            if !response.status().is_success() {
+                let message = format!("Error: {} {}", response.status(), response.text().await?);
+                log::error!("{message}");
+                return Err(RouteError::RouteFailed(message.into()));
+            }
+        }
+    }
+
+    Ok(Content::builder()
+        .with_fragments(moosicbox_app_native_ui::downloads::downloads_content(
+            &host,
+            &[],
+        ))
+        .build())
+}
+
 /// Handles cancelling a waiting or running download task.
 ///
 /// # Errors
