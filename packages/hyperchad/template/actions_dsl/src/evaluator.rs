@@ -1344,10 +1344,7 @@ fn generate_action_for_by_id(
                 return Err("ElementReference.toggle_display() expects no arguments".to_string());
             }
             quote! {
-                hyperchad_actions::ActionType::Style {
-                    target: hyperchad_actions::ElementTarget::ById(#target),
-                    action: hyperchad_actions::StyleAction::ToggleDisplay,
-                }
+                hyperchad_actions::ActionType::toggle_display_by_id(#target)
             }
         }
         "set_display" => {
@@ -1485,12 +1482,10 @@ fn generate_action_for_selector(
             if !args.is_empty() {
                 return Err("ElementReference.toggle_display() expects no arguments".to_string());
             }
-            quote! {
-                hyperchad_actions::ActionType::Style {
-                    target: hyperchad_actions::ElementTarget::Selector(#target),
-                    action: hyperchad_actions::StyleAction::ToggleDisplay,
-                }
-            }
+            return Err(
+                "toggle_display() isn't supported on selectors; use element_by_id() or a class"
+                    .to_string(),
+            );
         }
         "set_display" => {
             if args.len() != 1 {
