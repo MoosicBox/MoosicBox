@@ -14,8 +14,9 @@ use moosicbox_session_models::{
     ApiConnection, ApiPlaybackTarget, ApiSession, ApiUpdateSession, ApiUpdateSessionPlaylist,
     UpdateSession,
 };
+use moosicbox_ws::models::{InboundPayload, UpdateSessionPayload};
 
-use crate::{RENDERER, STATE, convert_state};
+use crate::{RENDERER, STATE, STATE_LOCK, convert_state};
 
 /// Handles updates to the current playback sessions.
 ///
@@ -113,6 +114,13 @@ async fn update_audio_zones(zones: &[ApiAudioZoneWithSession], connections: &[Ap
 /// volume adjustment). It spawns a task to render the updated UI partials and updates the
 /// visualization if the canvas feature is enabled.
 pub async fn handle_playback_update(update: ApiUpdateSession) {
+    handle_playback_update_for_state(STATE.clone(), update).await;
+}
+
+async fn handle_playback_update_for_state(
+    app_state: moosicbox_app_state::AppState,
+    update: ApiUpdateSession,
+) {
     moosicbox_logging::debug_or_trace!(
         ("handle_playback_update"),
         ("handle_playback_update: update={update:?}")
@@ -121,10 +129,14 @@ pub async fn handle_playback_update(update: ApiUpdateSession) {
     switchy_async::runtime::Handle::current().spawn_with_name(
         "moosicbox_app: handle_playback_update: render partials",
         async move {
-            if let Some(session) = STATE.get_current_session().await {
-                let state = convert_state(&STATE).await;
+            if let Some(session) = app_state.get_current_session().await {
+                if session.session_id == update.session_id {
+                    let state = convert_state(&app_state).await;
 
-                handle_session_update(&state, &update, &session).await;
+                    handle_session_update(&state, &update, &session).await;
+                } else if update.position.is_some() || update.playlist.is_some() {
+                    update_playlist_sessions().await;
+                }
             } else {
                 log::debug!("handle_playback_update: no session");
             }
@@ -132,20 +144,67 @@ pub async fn handle_playback_update(update: ApiUpdateSession) {
     );
 
     #[cfg(feature = "_canvas")]
-    crate::visualization::check_visualization_update().await;
+    if STATE_LOCK.get().is_some() {
+        crate::visualization::check_visualization_update().await;
+    }
+}
+
+async fn is_local_app_playback(state: &moosicbox_app_state::AppState, playback_id: u64) -> bool {
+    let players = state.active_players.read().await;
+    players.iter().any(|entry| {
+        entry
+            .player
+            .playback
+            .read()
+            .ok()
+            .and_then(|playback| playback.as_ref().map(|p| p.id))
+            == Some(playback_id)
+    })
+}
+
+async fn handle_local_playback_event(
+    state: &moosicbox_app_state::AppState,
+    update: UpdateSession,
+    playback_id: u64,
+) {
+    let api_update: ApiUpdateSession = update.clone().into();
+    state.apply_session_update(&api_update).await;
+    handle_playback_update_for_state(state.clone(), api_update).await;
+
+    if is_local_app_playback(state, playback_id).await
+        && let Some(handle) = state.ws_handle.read().await.clone()
+        && let Err(e) = state
+            .send_ws_message(
+                &handle,
+                InboundPayload::UpdateSession(UpdateSessionPayload { payload: update }),
+                false,
+            )
+            .await
+    {
+        log::error!("Failed to propagate UpdateSession ws message: {e:?}");
+    }
 }
 
 /// Playback event listener that handles session update events.
 ///
 /// This function is registered as a callback with the playback system and is invoked
 /// when playback events occur (e.g., play, pause, seek, track change). It spawns
-/// an async task to handle the update asynchronously.
-pub fn on_playback_event(update: &UpdateSession, _current: &Playback) {
+/// an async task to apply the update to application state, refresh the UI, and
+/// propagate local player updates to the server.
+pub fn on_playback_event(update: &UpdateSession, current: &Playback) {
     log::debug!("on_playback_event: received update, spawning task to handle update={update:?}");
+
+    let Some(state) = STATE_LOCK.get().cloned() else {
+        return;
+    };
+    let update = update.to_owned();
+    let playback_id = current.id;
 
     switchy_async::runtime::Handle::current().spawn_with_name(
         "moosicbox_app: handle_playback_event",
-        handle_playback_update(update.to_owned().into()),
+        async move {
+            handle_local_playback_event(&state, update, playback_id).await;
+        },
     );
 }
 
@@ -281,5 +340,95 @@ pub async fn connection_status_updated(status: moosicbox_app_models::ConnectionS
         // may have failed or rendered before API sources were registered.
         refresh_search_results().await;
         crate::routes::refresh_zones_and_sessions_from_server().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use moosicbox_music_models::id::Id;
+    use moosicbox_session_models::{ApiSessionPlaylist, PlaybackTarget, RepeatMode};
+
+    use super::*;
+
+    fn test_track(id: u64, title: &str) -> ApiTrack {
+        ApiTrack {
+            track_id: Id::Number(id),
+            number: u32::try_from(id).unwrap(),
+            title: title.to_string(),
+            duration: 180.0,
+            album: "Test Album".to_string(),
+            album_id: Id::Number(10),
+            album_type: moosicbox_music_models::AlbumType::Lp,
+            date_released: None,
+            date_added: None,
+            artist: "Test Artist".to_string(),
+            artist_id: Id::Number(20),
+            contains_cover: false,
+            blur: false,
+            format: None,
+            bit_depth: None,
+            audio_bitrate: None,
+            overall_bitrate: None,
+            sample_rate: None,
+            channels: None,
+            track_source: moosicbox_music_models::TrackApiSource::Local,
+            api_source: moosicbox_music_models::ApiSource::library(),
+            sources: moosicbox_music_models::ApiSources::default(),
+        }
+    }
+
+    #[switchy_async::test]
+    async fn local_playback_track_rollover_updates_current_session_state() {
+        let state = moosicbox_app_state::AppState::new();
+        *state.current_session_id.write().await = Some(42);
+        *state.current_sessions.write().await = vec![ApiSession {
+            session_id: 42,
+            name: "Session".to_string(),
+            active: true,
+            playing: true,
+            position: Some(0),
+            seek: Some(179.0),
+            volume: Some(0.8),
+            playback_target: Some(PlaybackTarget::AudioZone { audio_zone_id: 1 }),
+            playlist: ApiSessionPlaylist {
+                session_playlist_id: 1,
+                tracks: vec![test_track(1, "First Song"), test_track(2, "Second Song")],
+            },
+            repeat: RepeatMode::Off,
+        }];
+
+        let rollover = UpdateSession {
+            session_id: 42,
+            profile: "master".to_string(),
+            playback_target: PlaybackTarget::AudioZone { audio_zone_id: 1 },
+            play: None,
+            stop: None,
+            name: None,
+            active: None,
+            playing: None,
+            position: Some(1),
+            seek: Some(0.0),
+            volume: None,
+            playlist: None,
+            quality: None,
+            repeat: None,
+        };
+
+        handle_local_playback_event(&state, rollover, 999).await;
+
+        let session = state
+            .get_current_session()
+            .await
+            .expect("current session should remain set");
+        assert_eq!(session.position, Some(1));
+        assert_eq!(session.seek, Some(0.0));
+        assert_eq!(
+            session
+                .playlist
+                .tracks
+                .get(session.position.unwrap() as usize)
+                .map(|t| t.title.as_str()),
+            Some("Second Song")
+        );
     }
 }

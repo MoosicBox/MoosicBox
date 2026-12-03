@@ -895,6 +895,12 @@ impl PlaybackHandler {
                         break;
                     }
 
+                    if let Some(current) = player.playback.read().unwrap().clone()
+                        && current.id == playback.id
+                    {
+                        playback = current;
+                    }
+
                     let Some(next) = next_position(&playback, player.repeat()) else {
                         log::debug!("Playback position at end of tracks. Breaking");
                         break;
@@ -2935,6 +2941,112 @@ mod tests {
                 .player_status()
                 .expect("Failed to get status");
             assert!(status.active_playbacks.is_none());
+        }
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_play_playback_advances_position_and_resets_seek_on_track_end() {
+        {
+            use std::sync::Mutex;
+
+            static EVENTS: LazyLock<Mutex<Vec<UpdateSession>>> =
+                LazyLock::new(|| Mutex::new(Vec::new()));
+
+            fn record_event(update: &UpdateSession, _playback: &Playback) {
+                EVENTS.lock().unwrap().push(update.clone());
+            }
+
+            #[derive(Debug)]
+            struct AdvancingPlayer {
+                playback: Arc<RwLock<Option<Playback>>>,
+            }
+
+            #[async_trait]
+            impl Player for AdvancingPlayer {
+                async fn trigger_play(&self, _seek: Option<f64>) -> Result<(), PlayerError> {
+                    if let Some(playback) = self.playback.write().unwrap().as_mut() {
+                        playback.progress = 120.0;
+                    }
+                    Ok(())
+                }
+                async fn trigger_stop(&self) -> Result<(), PlayerError> {
+                    Ok(())
+                }
+                async fn trigger_seek(&self, _seek: f64) -> Result<(), PlayerError> {
+                    Ok(())
+                }
+                async fn trigger_pause(&self) -> Result<(), PlayerError> {
+                    Ok(())
+                }
+                async fn trigger_resume(&self) -> Result<(), PlayerError> {
+                    Ok(())
+                }
+                fn player_status(&self) -> Result<ApiPlaybackStatus, PlayerError> {
+                    Ok(ApiPlaybackStatus {
+                        active_playbacks: None,
+                    })
+                }
+                fn get_source(&self) -> &PlayerSource {
+                    &PlayerSource::Local
+                }
+            }
+
+            on_playback_event(record_event);
+
+            let playback_slot = Arc::new(RwLock::new(None));
+            let mut handler = PlaybackHandler::new(AdvancingPlayer {
+                playback: Arc::clone(&playback_slot),
+            })
+            .with_playback(Arc::clone(&playback_slot));
+
+            let session_id = 777_001;
+            let tracks = vec![
+                Track {
+                    id: Id::Number(1),
+                    ..Track::default()
+                },
+                Track {
+                    id: Id::Number(2),
+                    ..Track::default()
+                },
+            ];
+
+            handler
+                .play_tracks(
+                    session_id,
+                    "master".to_string(),
+                    tracks,
+                    Some(0),
+                    None,
+                    Some(1.0),
+                    PlaybackQuality::default(),
+                    Some(PlaybackTarget::AudioZone { audio_zone_id: 1 }),
+                    None,
+                )
+                .await
+                .expect("play_tracks should succeed");
+
+            for _ in 0..100 {
+                let done = handler
+                    .playback
+                    .read()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|p| !p.playing && p.position == 1);
+                if done {
+                    break;
+                }
+                switchy_async::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+
+            let rollover = EVENTS
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|event| event.session_id == session_id && event.position == Some(1))
+                .cloned();
+            let rollover = rollover.expect("expected rollover UpdateSession for position 1");
+            assert_eq!(rollover.seek, Some(0.0));
         }
     }
 }
