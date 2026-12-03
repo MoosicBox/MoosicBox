@@ -1124,16 +1124,20 @@ impl BmuxProgram {
         })
     }
 
-    fn dispatch_input(
-        &mut self,
-        key: &str,
-        kind: EventKind,
-        value: Option<String>,
-    ) -> Result<(), Error> {
+    /// Runs the user's input on `key`, answering whether its actions ran. A
+    /// broken handler on what the user touched is logged rather than ending
+    /// the program.
+    fn dispatch_input(&mut self, key: &str, kind: EventKind, value: Option<String>) -> bool {
         if !self.input_continuous(key) {
-            return Ok(());
+            return true;
         }
-        self.dispatch(key, kind, value)
+        match self.dispatch(key, kind, value) {
+            Ok(()) => true,
+            Err(error) => {
+                log::error!("bmux: action on {key} failed: {error}");
+                false
+            }
+        }
     }
 
     fn restore_committed_controls(&mut self) {
@@ -2583,7 +2587,8 @@ impl BmuxProgram {
         terminal: bool,
     ) -> Result<(), Error> {
         if terminal {
-            self.dispatch_input(key, kind, value)
+            self.dispatch_input(key, kind, value);
+            Ok(())
         } else {
             self.dispatch(key, kind, value)
         }
@@ -3241,22 +3246,16 @@ impl BmuxProgram {
             MouseEventKind::Down(_) => {
                 self.pressed.clone_from(&hit);
                 if let Some(key) = hit {
-                    let result = self.dispatch_input(&key, EventKind::MouseDown, None);
+                    let success = self.dispatch_input(&key, EventKind::MouseDown, None);
                     log::debug!(
-                        "bmux pointer dispatch event=mouse-down key={key:?} success={}",
-                        result.is_ok()
+                        "bmux pointer dispatch event=mouse-down key={key:?} success={success}"
                     );
-                    result?;
                 }
             }
             MouseEventKind::Up(_) if hit == self.pressed.take() => {
                 if let Some(key) = hit {
-                    let result = self.dispatch_input(&key, EventKind::Click, None);
-                    log::debug!(
-                        "bmux pointer dispatch event=click key={key:?} success={}",
-                        result.is_ok()
-                    );
-                    result?;
+                    let success = self.dispatch_input(&key, EventKind::Click, None);
+                    log::debug!("bmux pointer dispatch event=click key={key:?} success={success}");
                 }
             }
             MouseEventKind::Move if hit != self.hover => {
@@ -3275,7 +3274,7 @@ impl BmuxProgram {
                 }
                 self.hover.clone_from(&hit);
                 if let Some(key) = hit {
-                    self.dispatch_input(&key, EventKind::Hover, None)?;
+                    self.dispatch_input(&key, EventKind::Hover, None);
                 }
             }
             _ => {}
@@ -3754,7 +3753,7 @@ impl BmuxProgram {
             }
             self.key_chord.clone_from(&key_chord(key));
             if let Some(focused) = self.controls.focused().map(str::to_owned) {
-                self.dispatch_input(&focused, EventKind::KeyDown, Some(format!("{:?}", key.key)))?;
+                self.dispatch_input(&focused, EventKind::KeyDown, Some(format!("{:?}", key.key)));
             }
         }
         if let Event::Mouse(mouse) = event
@@ -3776,7 +3775,7 @@ impl BmuxProgram {
                 .map(|node| node.key.clone())
                 .collect();
             for key in outside {
-                self.dispatch_input(&key, EventKind::ClickOutside, None)?;
+                self.dispatch_input(&key, EventKind::ClickOutside, None);
             }
         }
         let result = self.admitted_control_event(event);
@@ -4553,6 +4552,47 @@ mod runtime_regressions {
     }
 
     #[test]
+    fn a_failing_click_handler_leaves_the_program_running() {
+        use hyperchad_actions::{
+            Action, ActionTrigger, ActionType, ElementTarget, StyleAction, Target,
+        };
+
+        let mut program = program();
+        let button = Container {
+            str_id: Some("button".into()),
+            element: Element::Button { r#type: None },
+            // Refers to a variable nothing declared, like the old modal guard
+            actions: vec![Action {
+                trigger: ActionTrigger::Click,
+                effect: ActionType::Style {
+                    target: ElementTarget::ById(Target::Ref("missing".into())),
+                    action: StyleAction::SetVisibility(
+                        hyperchad_transformer_models::Visibility::Hidden,
+                    ),
+                }
+                .into(),
+            }],
+            width: Some(hyperchad_transformer::Number::Integer(10)),
+            height: Some(hyperchad_transformer::Number::Integer(1)),
+            ..Container::default()
+        };
+        program
+            .apply_view(
+                View::from(Container {
+                    children: vec![button],
+                    ..Container::default()
+                }),
+                None,
+            )
+            .unwrap();
+        program.prepare().unwrap();
+        program.commit_prepared();
+
+        assert!(!program.dispatch_input("button", EventKind::Click, None));
+        assert!(!program.stopping);
+    }
+
+    #[test]
     fn a_view_that_cannot_apply_leaves_the_program_running() {
         let mut program = program();
         let document = Container {
@@ -4832,9 +4872,7 @@ mod runtime_regressions {
                 .y;
             program.pending.clear();
             ACTION_GEOMETRY_WORK.with(|work| work.set(0));
-            program
-                .dispatch_input("art-002", EventKind::Click, None)
-                .unwrap();
+            assert!(program.dispatch_input("art-002", EventKind::Click, None));
             let Some(Work::Custom(name, Some(Value::Real(position)))) = program.pending.back()
             else {
                 panic!("calc action must dispatch");
