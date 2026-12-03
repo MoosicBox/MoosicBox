@@ -2348,8 +2348,20 @@ impl TidalMusicApiBuilder {
                         .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)
                     }
                 }
-            })
-            .build();
+            });
+        #[cfg(feature = "db")]
+        let auth = auth.with_logout({
+            let db = db.clone();
+            move || {
+                let db = db.clone();
+                async move {
+                    crate::db::delete_tidal_configs(&db)
+                        .await
+                        .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)
+                }
+            }
+        });
+        let auth = auth.build();
 
         if logged_in {
             switchy::unsync::task::spawn({

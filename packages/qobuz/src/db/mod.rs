@@ -79,6 +79,17 @@ pub async fn create_qobuz_config(
     Ok(())
 }
 
+/// Deletes every stored Qobuz user configuration, signing out.
+///
+/// # Errors
+///
+/// * If a database error occurs
+pub async fn delete_qobuz_configs(db: &LibraryDatabase) -> Result<(), DatabaseFetchError> {
+    db.delete("qobuz_config").execute(&**db).await?;
+
+    Ok(())
+}
+
 /// Retrieves all stored Qobuz app secrets from the database.
 ///
 /// # Errors

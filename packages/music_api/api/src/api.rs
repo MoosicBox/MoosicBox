@@ -47,6 +47,7 @@ pub fn bind_services<
     scope
         .service(music_apis_endpoint)
         .service(auth_music_api_endpoint)
+        .service(logout_music_api_endpoint)
         .service(scan_music_api_endpoint)
         .service(enable_scan_origin_music_api_endpoint)
         .service(search_music_apis_endpoint)
@@ -62,6 +63,7 @@ pub fn bind_services<
     paths(
         music_apis_endpoint,
         auth_music_api_endpoint,
+        logout_music_api_endpoint,
         scan_music_api_endpoint,
         enable_scan_origin_music_api_endpoint,
         search_music_apis_endpoint,
@@ -256,6 +258,54 @@ pub async fn auth_music_api_endpoint(
             }
         }
     }
+
+    Ok(Json(
+        convert_to_api_music_api(&**music_api)
+            .await
+            .map_err(ErrorInternalServerError)?,
+    ))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["MusicApi"],
+        delete,
+        path = "/auth",
+        description = "Sign out of a specific MusicApi",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("apiSource" = ApiSource, Query, description = "ApiSource to sign out of"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "The updated state for the MusicApi that was signed out of",
+                body = ApiMusicApi,
+            )
+        )
+    )
+)]
+#[route("/auth", method = "DELETE")]
+/// Signs out of a specific music API, forgetting its stored credentials.
+///
+/// # Errors
+///
+/// * Returns a 404 error if the specified music API is not found
+/// * Returns a 400 error if the music API has no sign-in or can't sign out
+/// * Returns a 500 error if forgetting the credentials fails
+pub async fn logout_music_api_endpoint(
+    query: web::Query<AuthMusicApi>,
+    music_apis: MusicApis,
+) -> Result<Json<ApiMusicApi>> {
+    let music_api = music_apis
+        .get(&query.api_source)
+        .ok_or_else(|| ErrorNotFound(format!("MusicApi '{}' not found", query.api_source)))?;
+    let auth = music_api
+        .auth()
+        .filter(|auth| auth.can_logout())
+        .ok_or_else(|| ErrorBadRequest("Sign out not supported"))?;
+
+    auth.logout().await.map_err(ErrorInternalServerError)?;
 
     Ok(Json(
         convert_to_api_music_api(&**music_api)

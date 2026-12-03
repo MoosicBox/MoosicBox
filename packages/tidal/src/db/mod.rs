@@ -64,6 +64,17 @@ pub async fn delete_tidal_config(
     Ok(())
 }
 
+/// Deletes every stored Tidal OAuth configuration, signing out.
+///
+/// # Errors
+///
+/// * If a database error occurs
+pub async fn delete_tidal_configs(db: &LibraryDatabase) -> Result<(), DatabaseError> {
+    db.delete("tidal_config").execute(&**db).await?;
+
+    Ok(())
+}
+
 /// Errors that can occur when retrieving Tidal configuration from the database.
 #[derive(Debug, Error)]
 pub enum GetTidalConfigError {

@@ -156,6 +156,13 @@ impl AuthExt for Auth {
     }
 }
 
+/// A source's hook that forgets its stored credentials when signing out.
+type LogoutHook = Arc<
+    dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), Box<dyn std::error::Error + Send>>> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// Builder for constructing `ApiAuth` instances.
 #[derive(Clone)]
 pub struct ApiAuthBuilder {
@@ -172,6 +179,7 @@ pub struct ApiAuthBuilder {
                 + Sync,
         >,
     >,
+    logout: Option<LogoutHook>,
 }
 
 impl std::fmt::Debug for ApiAuthBuilder {
@@ -198,6 +206,7 @@ impl ApiAuthBuilder {
             logged_in: None,
             configured: None,
             validate_credentials: None,
+            logout: None,
         }
     }
 
@@ -249,6 +258,19 @@ impl ApiAuthBuilder {
         self
     }
 
+    /// Sets a function that forgets the stored credentials, for signing out.
+    #[must_use]
+    pub fn with_logout<
+        Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send>>> + Send + 'static,
+        Func: Fn() -> Fut + Send + Sync + 'static,
+    >(
+        mut self,
+        logout: Func,
+    ) -> Self {
+        self.logout = Some(Arc::new(move || Box::pin(logout())));
+        self
+    }
+
     /// Builds the `ApiAuth` instance.
     ///
     /// # Panics
@@ -272,6 +294,7 @@ impl ApiAuthBuilder {
             state: Arc::new(RwLock::new(state)),
             auth,
             validate_credentials: self.validate_credentials,
+            logout: self.logout,
         }
     }
 }
@@ -292,6 +315,7 @@ pub struct ApiAuth {
                 + Sync,
         >,
     >,
+    logout: Option<LogoutHook>,
 }
 
 impl std::fmt::Debug for ApiAuth {
@@ -376,6 +400,33 @@ impl ApiAuth {
         }
 
         Ok(self.logged_in.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Whether the source can sign out.
+    #[must_use]
+    pub const fn can_logout(&self) -> bool {
+        self.logout.is_some()
+    }
+
+    /// Signs out: forgets the stored credentials and leaves the source
+    /// needing configuration again.
+    ///
+    /// # Errors
+    ///
+    /// * If the source can't sign out
+    /// * If forgetting the credentials fails
+    pub async fn logout(&self) -> Result<(), Box<dyn std::error::Error + Send>> {
+        let Some(logout) = &self.logout else {
+            return Err(Box::new(std::io::Error::other(
+                "this music service can't sign out",
+            )));
+        };
+        logout().await?;
+        self.logged_in
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.set_state(AuthState::NotConfigured);
+
+        Ok(())
     }
 
     /// Attempts to log in using the provided function.
@@ -517,7 +568,50 @@ impl DerefMut for ApiAuth {
 
 #[cfg(test)]
 mod test {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
     use super::{ApiAuth, Auth, AuthState};
+
+    #[test_log::test(switchy_async::test)]
+    async fn logout_forgets_credentials_through_the_source_hook() {
+        let forgotten = Arc::new(AtomicBool::new(false));
+        let auth = ApiAuth::builder()
+            .without_auth()
+            .with_logged_in(true)
+            .with_logout({
+                let forgotten = forgotten.clone();
+                move || {
+                    let forgotten = forgotten.clone();
+                    async move {
+                        forgotten.store(true, Ordering::SeqCst);
+                        Ok(())
+                    }
+                }
+            })
+            .build();
+        assert!(auth.can_logout());
+
+        auth.logout().await.unwrap();
+
+        assert!(forgotten.load(Ordering::SeqCst));
+        assert!(!auth.is_logged_in().await.unwrap());
+        assert_eq!(auth.state(), AuthState::NotConfigured);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn logout_without_a_hook_fails_and_stays_signed_in() {
+        let auth = ApiAuth::builder()
+            .without_auth()
+            .with_logged_in(true)
+            .build();
+        assert!(!auth.can_logout());
+
+        assert!(auth.logout().await.is_err());
+        assert!(auth.is_logged_in().await.unwrap());
+    }
 
     #[test_log::test]
     fn api_auth_exposes_configuration_states() {
