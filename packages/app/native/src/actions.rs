@@ -721,13 +721,40 @@ async fn playable(target: Option<PlaybackTarget>) -> Option<PlaybackTarget> {
 pub async fn effective_playback_target(
     session_target: Option<PlaybackTarget>,
 ) -> Option<PlaybackTarget> {
-    if let Some(target) = playable(session_target).await {
+    let chosen_target = STATE.current_playback_target.read().await.clone();
+    let own_connection_id = STATE.connection_id.read().await.clone();
+    let zones = STATE.current_audio_zones.read().await.clone();
+    let connections = STATE.current_connections.read().await.clone();
+    resolve_playback_target(
+        session_target,
+        chosen_target,
+        own_connection_id.as_deref(),
+        &zones,
+        &connections,
+    )
+}
+
+/// Pure resolution of where Play should go given a consistent snapshot of
+/// targets, zones, and connections.
+#[must_use]
+pub fn resolve_playback_target(
+    session_target: Option<PlaybackTarget>,
+    chosen_target: Option<PlaybackTarget>,
+    own_connection_id: Option<&str>,
+    zones: &[moosicbox_audio_zone_models::ApiAudioZoneWithSession],
+    connections: &[moosicbox_session_models::ApiConnection],
+) -> Option<PlaybackTarget> {
+    if let Some(target) = session_target
+        && target_can_play(&target, zones, connections)
+    {
         return Some(target);
     }
-    if let Some(target) = playable(STATE.current_playback_target.read().await.clone()).await {
+    if let Some(target) = chosen_target
+        && target_can_play(&target, zones, connections)
+    {
         return Some(target);
     }
-    default_playback_target().await
+    default_playback_target_from_snapshot(own_connection_id, zones, connections)
 }
 
 /// Whether `player` can actually play audio right now: marked available by the
@@ -781,17 +808,19 @@ pub fn target_can_play(
 /// Whether `target` has a player to play on: a zone with an available,
 /// connected player, or an available output of a connected player.
 pub async fn can_play(target: &PlaybackTarget) -> bool {
-    let zones = STATE.current_audio_zones.read().await;
-    let connections = STATE.current_connections.read().await;
+    let zones = STATE.current_audio_zones.read().await.clone();
+    let connections = STATE.current_connections.read().await.clone();
     target_can_play(target, &zones, &connections)
 }
 
 /// Picks where playback goes when nothing has been chosen: this app's own
 /// output, else the first audio zone with playable players, else the first
 /// available output of any connected player.
-async fn default_playback_target() -> Option<PlaybackTarget> {
-    let own_connection_id = STATE.connection_id.read().await.clone();
-    let connections = STATE.current_connections.read().await.clone();
+fn default_playback_target_from_snapshot(
+    own_connection_id: Option<&str>,
+    zones: &[moosicbox_audio_zone_models::ApiAudioZoneWithSession],
+    connections: &[moosicbox_session_models::ApiConnection],
+) -> Option<PlaybackTarget> {
     let output = |connection: &moosicbox_session_models::ApiConnection| {
         connection
             .players
@@ -806,7 +835,7 @@ async fn default_playback_target() -> Option<PlaybackTarget> {
     if let Some(target) = connections
         .iter()
         .filter(|connection| {
-            connection.alive && Some(&connection.connection_id) == own_connection_id.as_ref()
+            connection.alive && own_connection_id == Some(connection.connection_id.as_str())
         })
         .find_map(output)
     {
@@ -814,10 +843,10 @@ async fn default_playback_target() -> Option<PlaybackTarget> {
     }
 
     // A zone without available connected players would play nowhere
-    if let Some(zone) = STATE.current_audio_zones.read().await.iter().find(|zone| {
+    if let Some(zone) = zones.iter().find(|zone| {
         zone.players
             .iter()
-            .any(|player| player_is_playable(player, &connections))
+            .any(|player| player_is_playable(player, connections))
     }) {
         return Some(PlaybackTarget::AudioZone {
             audio_zone_id: zone.id,

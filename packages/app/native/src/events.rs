@@ -90,8 +90,11 @@ pub async fn audio_zone_with_sessions_updated(_zones: Vec<ApiAudioZoneWithSessio
 async fn refresh_audio_zone_with_sessions() {
     log::trace!("refresh_audio_zone_with_sessions");
 
-    let zones = STATE.current_audio_zones.read().await;
-    let connections = STATE.current_connections.read().await;
+    // Snapshot and drop RwLock guards before awaiting UI rendering so we never
+    // hold state read locks across `.await` (which deadlocks Tokio's fair
+    // RwLock when a concurrent writer arrives).
+    let zones = STATE.current_audio_zones.read().await.clone();
+    let connections = STATE.current_connections.read().await.clone();
 
     update_audio_zones(&zones, &connections).await;
 }
@@ -429,6 +432,73 @@ mod tests {
                 .get(session.position.unwrap() as usize)
                 .map(|t| t.title.as_str()),
             Some("Second Song")
+        );
+    }
+
+    #[switchy_async::test]
+    async fn refresh_audio_zone_with_sessions_does_not_deadlock_with_concurrent_writers() {
+        use std::time::Duration;
+
+        let _ = crate::STATE_LOCK.set(moosicbox_app_state::AppState::new());
+
+        let zones = vec![moosicbox_audio_zone_models::ApiAudioZoneWithSession {
+            id: 1,
+            session_id: 1,
+            name: "Zone 1".to_string(),
+            players: vec![moosicbox_audio_zone_models::ApiPlayer {
+                player_id: 10,
+                audio_output_id: "cpal:Speakers".to_string(),
+                name: "Speakers".to_string(),
+                playing: false,
+                available: true,
+            }],
+        }];
+        let connections = vec![moosicbox_session_models::ApiConnection {
+            connection_id: "conn-1".to_string(),
+            name: "This device".to_string(),
+            alive: true,
+            players: vec![moosicbox_audio_zone_models::ApiPlayer {
+                player_id: 10,
+                audio_output_id: "cpal:Speakers".to_string(),
+                name: "Speakers".to_string(),
+                playing: false,
+                available: true,
+            }],
+        }];
+
+        // Exercise refresh_audio_zone_with_sessions and outputs_panel
+        // concurrently with writers to current_audio_zones and
+        // current_connections. Holding RwLock read guards across `.await`
+        // would deadlock Tokio's fair RwLock here.
+        let result = switchy_async::time::timeout(Duration::from_secs(2), async {
+            let mut handles = Vec::new();
+            for _ in 0..4 {
+                let zones = zones.clone();
+                let connections = connections.clone();
+                handles.push(switchy_async::runtime::Handle::current().spawn(async move {
+                    for _ in 0..25 {
+                        STATE.current_audio_zones.write().await.clone_from(&zones);
+                        STATE
+                            .current_connections
+                            .write()
+                            .await
+                            .clone_from(&connections);
+                    }
+                }));
+            }
+            for _ in 0..25 {
+                refresh_audio_zone_with_sessions().await;
+                let _ = crate::routes::outputs_panel(&zones, &connections).await;
+            }
+            for handle in handles {
+                handle.await.unwrap();
+            }
+        })
+        .await;
+
+        assert!(
+            result.is_ok(),
+            "refresh_audio_zone_with_sessions deadlocked with concurrent state writers"
         );
     }
 }

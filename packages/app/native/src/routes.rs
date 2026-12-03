@@ -1105,7 +1105,15 @@ async fn playing_on_markup(
         .get_current_session()
         .await
         .and_then(|session| session.playback_target);
-    let target = crate::actions::effective_playback_target(session_target).await;
+    let chosen_target = STATE.current_playback_target.read().await.clone();
+    let own_connection_id = STATE.connection_id.read().await.clone();
+    let target = crate::actions::resolve_playback_target(
+        session_target,
+        chosen_target,
+        own_connection_id.as_deref(),
+        zones,
+        connections,
+    );
     let label = target.map(|target| match target {
         PlaybackTarget::AudioZone { audio_zone_id } => zones
             .iter()

@@ -1675,10 +1675,8 @@ impl AppState {
     ///
     /// * If any of the required state properties are missing
     pub async fn update_audio_zones(&self) -> Result<(), AppStateError> {
-        let audio_zones_binding = self.current_audio_zones.read().await;
-        let audio_zones: &[ApiAudioZoneWithSession] = audio_zones_binding.as_ref();
-        let players_binding = self.current_players.read().await;
-        let players: &[(ApiPlayer, PlayerType, AudioOutputInfo)] = players_binding.as_ref();
+        let audio_zones = self.current_audio_zones.read().await.clone();
+        let players = self.current_players.read().await.clone();
 
         log::debug!(
             "\
@@ -1689,7 +1687,7 @@ impl AppState {
             players.iter().map(|(x, _, _)| x).collect::<Vec<_>>()
         );
 
-        for audio_zone in audio_zones {
+        for audio_zone in &audio_zones {
             let players = audio_zone
                 .players
                 .clone()
@@ -1707,9 +1705,6 @@ impl AppState {
                     .await?;
             }
         }
-
-        drop(audio_zones_binding);
-        drop(players_binding);
 
         Ok(())
     }

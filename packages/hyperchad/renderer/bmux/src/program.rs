@@ -3941,7 +3941,7 @@ fn collect_rounded_corner_tiles(
     if tiles.is_empty() {
         return false;
     }
-    let placement_key = format!("{namespace}:{}", node.key);
+    let placement_key = format!("{namespace}:z-rounded:{}", node.key);
     let box_rect = node.bounds.terminal();
     let clip_rect = node.clip.terminal();
     let mut fragment_index = 0usize;
