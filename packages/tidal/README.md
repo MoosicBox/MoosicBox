@@ -212,6 +212,11 @@ retried once the sign-in has moved to it:
   authenticates)
 - Else the client `MoosicBox` signs in with
 
+Signing in under a playback client the profile set uses Tidal's PKCE sign-in: Settings
+links to Tidal's sign-in page, and you finish by pasting the address of the page it ends
+on. The sign-in's tokens then belong to that client from the start. Without one, signing
+in uses Tidal's device authorization flow.
+
 Streams come from the track's playback manifest: a single URL, or a DASH manifest of
 segments (as lossless audio is delivered), which `MoosicBox` plays as a segmented
 track.

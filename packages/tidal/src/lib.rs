@@ -47,6 +47,9 @@ pub mod credentials;
 /// Handles storage and retrieval of OAuth tokens and user configuration.
 pub mod db;
 
+#[cfg(feature = "db")]
+mod pkce;
+
 /// Tidal API data models and type conversions.
 ///
 /// Contains structs representing Tidal artists, albums, tracks, and search results,
@@ -2560,27 +2563,52 @@ impl TidalMusicApiBuilder {
     }
 }
 
-/// Signs in to Tidal with its device authorization flow: the user approves
-/// `MoosicBox` on Tidal's site, and the access token is saved once they have.
+/// Signs in to Tidal: under a playback client the profile set, with Tidal's
+/// PKCE sign-in, which the user finishes by pasting the address it ends on
+/// (see [`pkce`]); else with its device authorization flow, where the user
+/// approves `MoosicBox` on Tidal's site and the token is saved once they have.
 fn poll_auth(#[cfg(feature = "db")] db: LibraryDatabase) -> PollAuth {
-    PollAuth::new()
-        .with_timeout_secs(300)
-        .with_start(|_| async {
-            let authorization = device_authorization(credentials::client_id(), false)
-                .await
-                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)?;
-            let field = |name: &str| authorization[name].as_str().unwrap_or_default().to_string();
+    let poll = PollAuth::new()
+        .with_timeout(std::time::Duration::from_mins(10))
+        .with_start({
+            #[cfg(feature = "db")]
+            let db = db.clone();
+            move |_| {
+                #[cfg(feature = "db")]
+                let db = db.clone();
+                async move {
+                    #[cfg(feature = "db")]
+                    {
+                        let client = playback_client(&db).await;
+                        if client.id != credentials::client_id() {
+                            return Ok(pkce::start(db, client));
+                        }
+                    }
 
-            Ok(DeviceAuthorization {
-                url: field("url"),
-                device_code: field("deviceCode"),
-                needs_pasted_url: false,
-            })
+                    let authorization = device_authorization(credentials::client_id(), false)
+                        .await
+                        .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)?;
+                    let field =
+                        |name: &str| authorization[name].as_str().unwrap_or_default().to_string();
+
+                    Ok(DeviceAuthorization {
+                        url: field("url"),
+                        device_code: field("deviceCode"),
+                        needs_pasted_url: false,
+                    })
+                }
+            }
         })
         .with_check(move |device_code| {
             #[cfg(feature = "db")]
             let db = db.clone();
             async move {
+                #[cfg(feature = "db")]
+                if pkce::is_attempt(&device_code) {
+                    return pkce::check(&device_code)
+                        .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>);
+                }
+
                 let token = device_authorization_token(
                     #[cfg(feature = "db")]
                     &db,
@@ -2597,7 +2625,16 @@ fn poll_auth(#[cfg(feature = "db")] db: LibraryDatabase) -> PollAuth {
                     .inspect_err(|e| log::trace!("Tidal authorization pending: {e}"))
                     .is_ok())
             }
-        })
+        });
+
+    #[cfg(feature = "db")]
+    let poll = poll.with_complete(|attempt, pasted_url| async move {
+        pkce::complete(&attempt, &pasted_url)
+            .await
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)
+    });
+
+    poll
 }
 
 #[cfg(feature = "db")]
@@ -3536,6 +3573,54 @@ mod tests {
 
         assert_eq!(params["client_id"], "public-client");
         assert!(params.get("client_secret").is_none());
+    }
+
+    #[cfg(feature = "db")]
+    #[test_log::test(switchy_async::test)]
+    async fn under_a_playback_client_sign_in_is_finished_by_pasting() {
+        let database = switchy_database_connection::init_sqlite_sqlx(None)
+            .await
+            .unwrap();
+        moosicbox_schema::migrate_library(&*database).await.unwrap();
+        let db: LibraryDatabase = std::sync::Arc::new(database).into();
+        db::set_tidal_playback_client(&db, Some(("the-client", None)))
+            .await
+            .unwrap();
+        let api = TidalMusicApi::builder()
+            .with_db(db.clone())
+            .build()
+            .await
+            .unwrap();
+
+        let authorization = api
+            .auth
+            .begin_poll_login(moosicbox_music_api::auth::poll::AuthorizationRequest::default())
+            .await
+            .unwrap();
+
+        assert!(authorization.needs_pasted_url);
+        let url = url::Url::parse(&authorization.url).unwrap();
+        assert_eq!(url.host_str(), Some("login.tidal.com"));
+        assert!(
+            url.query_pairs()
+                .any(|(name, value)| name == "client_id" && value == "the-client")
+        );
+        assert!(matches!(
+            api.auth_state(),
+            AuthState::AwaitingAuthorization {
+                needs_pasted_url: true,
+                ..
+            }
+        ));
+
+        // An address without a code is refused, and can be pasted again
+        assert!(
+            api.auth
+                .complete_poll_login("https://tidal.com/android/login/auth?error=x")
+                .await
+                .is_err()
+        );
+        assert!(pkce::is_attempt(&authorization.device_code));
     }
 
     #[cfg(feature = "db")]
