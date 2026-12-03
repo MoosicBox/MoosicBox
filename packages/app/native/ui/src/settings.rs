@@ -193,7 +193,7 @@ pub fn music_api_settings_section(settings: &[MusicApiSettings]) -> Containers {
             @for settings in settings {
                 section {
                     h2 { (settings.name) }
-                    (music_api_settings_content(settings))
+                    (music_api_settings_content(settings, None))
                 }
             }
         }
@@ -202,9 +202,10 @@ pub fn music_api_settings_section(settings: &[MusicApiSettings]) -> Containers {
 
 /// Renders the music API settings section content.
 ///
-/// Displays authentication forms, scan controls, and status information for a music API.
+/// Displays authentication forms, scan controls, and status information for a
+/// music API, with `error` explaining a failed sign-in.
 #[must_use]
-pub fn music_api_settings_content(settings: &MusicApiSettings) -> Containers {
+pub fn music_api_settings_content(settings: &MusicApiSettings, error: Option<&str>) -> Containers {
     container! {
         @let id = format!("settings-{}", classify_name(&settings.id));
         div id=(id) {
@@ -299,7 +300,7 @@ pub fn music_api_settings_content(settings: &MusicApiSettings) -> Containers {
                             }
                         }
                     }
-                    (auth_error_message(&settings.id, None))
+                    (auth_error_message(&settings.id, error))
                 }
             }
         }

@@ -1415,7 +1415,9 @@ pub async fn music_api_scan_route(req: RouteRequest) -> Result<Content, RouteErr
         let settings = music_api.into();
 
         return Ok(Content::builder()
-            .with_primary(moosicbox_app_native_ui::settings::music_api_settings_content(&settings))
+            .with_primary(
+                moosicbox_app_native_ui::settings::music_api_settings_content(&settings, None),
+            )
             .build());
     }
 
@@ -1578,7 +1580,9 @@ pub async fn music_api_enable_scan_origin_route(req: RouteRequest) -> Result<Con
         let settings = music_api.into();
 
         return Ok(Content::builder()
-            .with_primary(moosicbox_app_native_ui::settings::music_api_settings_content(&settings))
+            .with_primary(
+                moosicbox_app_native_ui::settings::music_api_settings_content(&settings, None),
+            )
             .build());
     }
 
@@ -1620,25 +1624,35 @@ pub async fn music_api_auth_route(req: RouteRequest) -> Result<Content, RouteErr
     if let Some(connection) = &STATE.get_current_connection().await? {
         let host = &connection.api_url;
 
-        let music_api: ApiMusicApi = CLIENT
-            .post(&format!(
-                "{host}/music-api/auth?apiSource={api_source}&moosicboxProfile={PROFILE}"
-            ))
+        let response = CLIENT
+            .post(&format!("{host}/music-api/auth"))
+            .query_param("apiSource", api_source.as_ref())
+            .query_param("moosicboxProfile", PROFILE)
             .form(&auth_values)
             .send()
-            .await
-            .inspect(|x| {
-                if !x.status().is_success() {
-                    log::error!("Error authenticating music_api: status={}", x.status());
-                }
-            })?
-            .json()
             .await?;
 
+        if !response.status().is_success() {
+            let message = format!("Sign-in failed: {}", response.text().await?);
+            log::error!("music_api_auth_route: {message}");
+            return Ok(Content::builder()
+                .with_fragment(moosicbox_app_native_ui::settings::auth_error_message(
+                    &api_source,
+                    Some(&message),
+                ))
+                .build());
+        }
+
+        let music_api: ApiMusicApi = response.json().await?;
+        let rejected =
+            matches!(auth_values, AuthValues::UsernamePassword { .. }) && !music_api.logged_in;
         let settings = music_api.into();
+        let error = rejected.then_some("Sign-in failed: check your username and password");
 
         return Ok(Content::builder()
-            .with_primary(moosicbox_app_native_ui::settings::music_api_settings_content(&settings))
+            .with_primary(
+                moosicbox_app_native_ui::settings::music_api_settings_content(&settings, error),
+            )
             .build());
     }
 
