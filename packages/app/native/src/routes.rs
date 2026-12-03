@@ -258,7 +258,7 @@ pub async fn albums_list_start_route(req: RouteRequest) -> Result<Content, Route
     log::trace!("albums_list_start_route: albums={albums:?}");
 
     Ok(Content::builder()
-        .with_primary(moosicbox_app_native_ui::albums::albums_list_start(
+        .with_primary_fragment(moosicbox_app_native_ui::albums::albums_list_start(
             &state,
             &albums,
             &filtered_sources,
@@ -1667,7 +1667,7 @@ pub async fn artists_list_route(req: RouteRequest) -> Result<Content, RouteError
     let artists = fetch_artists(host, descending, search).await?;
 
     Ok(Content::builder()
-        .with_primary(moosicbox_app_native_ui::artists::artists_grid(
+        .with_primary_fragment(moosicbox_app_native_ui::artists::artists_grid(
             host, &artists,
         ))
         .with_fragments(moosicbox_app_native_ui::artists::artists_count(

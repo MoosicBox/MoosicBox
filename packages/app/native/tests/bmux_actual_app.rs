@@ -60,6 +60,7 @@ impl ResourceServer {
                     let request = String::from_utf8_lossy(&buffer[..count]).into_owned();
                     let artwork = request.starts_with("GET /files/albums/1/64x64?");
                     let albums = request.starts_with("GET /menu/albums?");
+                    let artists = request.starts_with("GET /menu/artists");
                     requests.lock().unwrap().push(request);
                     let (status, body): (&str, &[u8]) = if artwork {
                         ("200 OK", ARTWORK)
@@ -68,6 +69,8 @@ impl ResourceServer {
                             "200 OK",
                             br#"{"items":[],"offset":0,"limit":1,"total":0,"hasMore":false}"#,
                         )
+                    } else if artists {
+                        ("200 OK", b"[]")
                     } else {
                         ("404 Not Found", b"")
                     };
@@ -682,7 +685,24 @@ fn actual_home_settings_connection_forms_and_registered_icons() {
                 .unwrap();
             let view = content_view(response);
             assert!(view.primary.is_some());
+            assert!(
+                view.primary_is_fragment,
+                "albums-list-start must return a primary fragment so cards unwrap into the grid"
+            );
         }
+        let artists_response = router
+            .navigate(hyperchad::router::RouteRequest::from_path(
+                "/artists-list?sort=name-asc",
+                Default::default(),
+            ))
+            .await
+            .unwrap();
+        let artists_view = content_view(artists_response);
+        assert!(artists_view.primary.is_some());
+        assert!(
+            artists_view.primary_is_fragment,
+            "artists-list must return a primary fragment so cards unwrap into the grid"
+        );
         let albums = content_view(router.navigate("/albums").await.unwrap());
         dump_navigation(albums.primary.as_ref().unwrap(), "albums-route");
         let artwork_request = moosicbox_app_native::renderer_bmux::config()
