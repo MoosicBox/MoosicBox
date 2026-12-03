@@ -12,7 +12,7 @@
 use actix_web::{
     HttpRequest, Result, Scope,
     dev::{ServiceFactory, ServiceRequest},
-    error::{ErrorInternalServerError, ErrorNotFound, ErrorUnauthorized},
+    error::{ErrorBadRequest, ErrorInternalServerError, ErrorNotFound, ErrorUnauthorized},
     route,
     web::{self, Json},
 };
@@ -45,7 +45,7 @@ pub fn bind_services<
 >(
     scope: Scope<T>,
 ) -> Scope<T> {
-    scope
+    let scope = scope
         .service(user_login_endpoint)
         .service(track_file_url_endpoint)
         .service(favorite_artists_endpoint)
@@ -56,7 +56,13 @@ pub fn bind_services<
         .service(album_endpoint)
         .service(artist_endpoint)
         .service(track_endpoint)
-        .service(search_endpoint)
+        .service(search_endpoint);
+
+    // Where Qobuz's sign-in page sends the browser back to
+    #[cfg(feature = "db")]
+    let scope = scope.service(sign_in_callback_endpoint);
+
+    scope
 }
 
 /// `OpenAPI` documentation for Qobuz API endpoints.
@@ -97,6 +103,9 @@ impl From<Error> for actix_web::Error {
                     return ErrorNotFound(format!("Tidal album not found: {message}"));
                 }
             }
+            Error::UnknownSignIn | Error::SignInCancelled => {
+                return ErrorBadRequest(e.to_string());
+            }
             Error::NoUserIdAvailable
             | Error::Parse(..)
             | Error::Http(..)
@@ -113,6 +122,10 @@ impl From<Error> for actix_web::Error {
             | Error::NoAppSecretAvailable
             | Error::Base64Decode(..)
             | Error::Config(..)
+            | Error::NoOAuthPrivateKey
+            | Error::NoSignInToken
+            | Error::NoSignInRedirect
+            | Error::SignInFailed(..)
             | Error::Serde(..) => {}
             #[cfg(feature = "db")]
             Error::Database(_) | Error::DatabaseFetch(_) => {}
@@ -186,6 +199,71 @@ pub async fn user_login_endpoint(
         )
         .await?,
     ))
+}
+
+/// Where Qobuz's sign-in page sends the browser back to.
+#[cfg(feature = "db")]
+#[derive(Deserialize)]
+pub struct QobuzSignInCallbackQuery {
+    /// The sign-in attempt, from the address the attempt sent Qobuz.
+    state: String,
+    /// The code to exchange for an access token. Missing when the user
+    /// didn't sign in.
+    code_autorisation: Option<String>,
+}
+
+#[cfg(feature = "db")]
+#[route("/auth/oauth-callback", method = "GET")]
+/// Finishes signing in to Qobuz in a browser, answering with a page saying
+/// whether it worked.
+///
+/// The browser comes here from Qobuz's sign-in page, without `MoosicBox`'s
+/// headers: the sign-in attempt in `state` knows the profile it's for.
+pub async fn sign_in_callback_endpoint(
+    query: web::Query<QobuzSignInCallbackQuery>,
+) -> actix_web::HttpResponse {
+    let result =
+        crate::sign_in::complete_sign_in(&query.state, query.code_autorisation.as_deref()).await;
+
+    let (mut response, title, message) = match result {
+        Ok(()) => (
+            actix_web::HttpResponse::Ok(),
+            "Signed in to Qobuz",
+            "You can close this window and go back to MoosicBox.".to_string(),
+        ),
+        Err(e) => {
+            log::error!("sign_in_callback_endpoint: {e:?}");
+            (
+                actix_web::HttpResponse::BadRequest(),
+                "Couldn't sign in to Qobuz",
+                e.to_string(),
+            )
+        }
+    };
+
+    response
+        .content_type("text/html; charset=utf-8")
+        .body(sign_in_page(title, &message))
+}
+
+/// A page for the browser that signed in, saying `title` and `message`.
+#[cfg(feature = "db")]
+fn sign_in_page(title: &str, message: &str) -> String {
+    let escape = |value: &str| {
+        value
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let title = escape(title);
+    let message = escape(message);
+
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head>\
+         <body style=\"font-family: sans-serif; padding: 2em\"><h1>{title}</h1><p>{message}</p>\
+         </body></html>"
+    )
 }
 
 /// API response type for Qobuz album with simplified metadata.

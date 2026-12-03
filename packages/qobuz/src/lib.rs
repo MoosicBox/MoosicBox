@@ -57,7 +57,7 @@ use moosicbox_json_utils::{
 use moosicbox_menu_models::AlbumVersion;
 use moosicbox_music_api::{
     MusicApi, TrackOrId,
-    auth::{ApiAuth, username_password::UsernamePasswordAuth},
+    auth::ApiAuth,
     models::{
         AlbumOrder, AlbumOrderDirection, AlbumsRequest, ArtistOrder, ArtistOrderDirection,
         ImageCoverSize, ImageCoverSource, TrackAudioQuality, TrackOrder, TrackOrderDirection,
@@ -79,6 +79,8 @@ use crate::models::QobuzImage;
 
 #[cfg(feature = "db")]
 use moosicbox_json_utils::database::DatabaseFetchError;
+#[cfg(not(feature = "db"))]
+use moosicbox_music_api::auth::username_password::UsernamePasswordAuth;
 #[cfg(feature = "db")]
 use switchy::database::{DatabaseError, profiles::LibraryDatabase};
 
@@ -95,6 +97,9 @@ pub mod api;
 /// Requires the `db` feature to be enabled.
 #[cfg(feature = "db")]
 pub mod db;
+
+#[cfg(feature = "db")]
+pub mod sign_in;
 
 /// Data models for Qobuz API responses and internal representations.
 ///
@@ -170,6 +175,25 @@ pub enum Error {
     /// Qobuz configuration error.
     #[error(transparent)]
     Config(#[from] QobuzConfigError),
+    /// No OAuth private key found in the Qobuz bundle.
+    #[error("No OAuth private key found in output")]
+    NoOAuthPrivateKey,
+    /// Qobuz's sign-in didn't answer with an access token.
+    #[error("Qobuz's sign-in answered without an access token")]
+    NoSignInToken,
+    /// A browser sign-in was asked for without an address to come back to.
+    #[error("Signing in to Qobuz needs this server's address to come back to")]
+    NoSignInRedirect,
+    /// A browser sign-in came back for an attempt this server doesn't know,
+    /// such as one that timed out.
+    #[error("This Qobuz sign-in isn't in progress any more. Start it again from MoosicBox")]
+    UnknownSignIn,
+    /// A browser sign-in came back without signing in.
+    #[error("Qobuz's sign-in was cancelled")]
+    SignInCancelled,
+    /// A browser sign-in failed, for the reason given.
+    #[error("{0}")]
+    SignInFailed(String),
 }
 
 static AUTH_HEADER_NAME: &str = "x-user-auth-token";
@@ -189,6 +213,7 @@ trait ToUrl {
 }
 
 static QOBUZ_PLAY_API_BASE_URL: &str = "https://play.qobuz.com";
+static QOBUZ_SITE_BASE_URL: &str = "https://www.qobuz.com";
 static QOBUZ_API_BASE_URL: &str = "https://www.qobuz.com/api.json/0.2";
 
 static CLIENT: LazyLock<switchy::http::Client> =
@@ -488,6 +513,8 @@ enum QobuzApiEndpoint {
     Login,
     Bundle,
     UserLogin,
+    SignIn,
+    OAuthCallback,
     Artist,
     ArtistAlbums,
     Album,
@@ -507,6 +534,8 @@ impl ToUrl for QobuzApiEndpoint {
             }
             Self::Bundle => format!("{QOBUZ_PLAY_API_BASE_URL}/resources/:bundleVersion/bundle.js"),
             Self::UserLogin => format!("{QOBUZ_API_BASE_URL}/user/login"),
+            Self::SignIn => format!("{QOBUZ_SITE_BASE_URL}/signin/oauth"),
+            Self::OAuthCallback => format!("{QOBUZ_API_BASE_URL}/oauth/callback"),
             Self::Artist => format!("{QOBUZ_API_BASE_URL}/artist/get"),
             Self::ArtistAlbums => format!("{QOBUZ_API_BASE_URL}/artist/getReleasesList"),
             Self::Album => format!("{QOBUZ_API_BASE_URL}/album/get"),
@@ -710,7 +739,13 @@ async fn validate_credentials(#[cfg(feature = "db")] db: &LibraryDatabase) -> Re
             | Error::NoResponseBody
             | Error::Serde(..)
             | Error::Base64Decode(..)
-            | Error::Config(..) => Err(e),
+            | Error::Config(..)
+            | Error::NoOAuthPrivateKey
+            | Error::NoSignInToken
+            | Error::NoSignInRedirect
+            | Error::UnknownSignIn
+            | Error::SignInCancelled
+            | Error::SignInFailed(..) => Err(e),
             #[cfg(feature = "db")]
             Error::Database(_) | Error::DatabaseFetch(_) => Err(e),
         }
@@ -772,47 +807,14 @@ pub async fn user_login(
     let app_id = match app_id {
         Some(app_id) => app_id,
         None => {
-            if let Some(app_config) = {
-                #[cfg(feature = "db")]
-                {
-                    db::get_qobuz_app_config(db).await?
-                }
+            #[cfg(feature = "db")]
+            {
+                app_config(db).await?.app_id
+            }
 
-                #[cfg(not(feature = "db"))]
-                None::<String>
-            } {
-                #[cfg(feature = "db")]
-                {
-                    app_config.app_id
-                }
-
-                #[cfg(not(feature = "db"))]
-                {
-                    app_config
-                }
-            } else {
-                let login_source = fetch_login_source().await?;
-                let bundle_version =
-                    search_bundle_version(&login_source).ok_or(Error::FailedToFetchAppId)?;
-                let bundle = fetch_bundle_source(&bundle_version).await?;
-                let config = search_app_config(&bundle)?;
-
-                #[cfg(feature = "db")]
-                {
-                    log::debug!(
-                        "Creating Qobuz app config: bundle_version={bundle_version} app_id={}",
-                        config.app_id
-                    );
-                    let app_config =
-                        db::create_qobuz_app_config(db, &bundle_version, &config.app_id).await?;
-
-                    for (timezone, secret) in config.secrets {
-                        log::debug!("Creating Qobuz app secret: timezone={bundle_version}");
-                        db::create_qobuz_app_secret(db, app_config.id, &timezone, &secret).await?;
-                    }
-                }
-
-                config.app_id
+            #[cfg(not(feature = "db"))]
+            {
+                fetch_app_config().await?.1.app_id
             }
         }
     };
@@ -835,13 +837,35 @@ pub async fn user_login(
 
     let value: Value = response.json().await?;
 
+    save_login(
+        #[cfg(feature = "db")]
+        db,
+        &value,
+        #[cfg(feature = "db")]
+        persist.unwrap_or(false),
+    )
+    .await
+}
+
+/// Reads a `user/login` response's credentials, saving them when `persist`.
+///
+/// # Errors
+///
+/// * If the response is missing the access token or user details
+/// * If saving the credentials fails
+#[cfg_attr(not(feature = "db"), allow(clippy::unused_async))]
+async fn save_login(
+    #[cfg(feature = "db")] db: &LibraryDatabase,
+    value: &Value,
+    #[cfg(feature = "db")] persist: bool,
+) -> Result<Value, Error> {
     let access_token: &str = value.to_value("user_auth_token")?;
     let user_id: u64 = value.to_nested_value(&["user", "id"])?;
     let user_email: &str = value.to_nested_value(&["user", "email"])?;
     let user_public_id: &str = value.to_nested_value(&["user", "publicId"])?;
 
     #[cfg(feature = "db")]
-    if persist.unwrap_or(false) {
+    if persist {
         db::create_qobuz_config(db, access_token, user_id, user_email, user_public_id).await?;
     }
 
@@ -851,6 +875,170 @@ pub async fn user_login(
         "userEmail": user_email,
         "userPublicId": user_public_id,
     }))
+}
+
+/// The Qobuz web player's bundle version and app ID, scraped from the web
+/// player the first time and saved, with the app's secrets.
+///
+/// # Errors
+///
+/// * If fetching or reading the web player's bundle fails
+/// * If reading or saving the app config fails
+#[cfg(feature = "db")]
+pub(crate) async fn app_config(db: &LibraryDatabase) -> Result<db::models::QobuzAppConfig, Error> {
+    if let Some(app_config) = db::get_qobuz_app_config(db).await? {
+        return Ok(app_config);
+    }
+
+    let (bundle_version, config) = fetch_app_config().await?;
+
+    log::debug!(
+        "Creating Qobuz app config: bundle_version={bundle_version} app_id={}",
+        config.app_id
+    );
+    let app_config = db::create_qobuz_app_config(db, &bundle_version, &config.app_id).await?;
+
+    for (timezone, secret) in config.secrets {
+        log::debug!("Creating Qobuz app secret: timezone={timezone}");
+        db::create_qobuz_app_secret(db, app_config.id, &timezone, &secret).await?;
+    }
+
+    Ok(app_config)
+}
+
+/// Scrapes the Qobuz web player's current bundle version and app config.
+///
+/// # Errors
+///
+/// * If fetching or reading the web player's bundle fails
+async fn fetch_app_config() -> Result<(String, AppConfig), Error> {
+    let login_source = fetch_login_source().await?;
+    let bundle_version = search_bundle_version(&login_source).ok_or(Error::FailedToFetchAppId)?;
+    let bundle = fetch_bundle_source(&bundle_version).await?;
+
+    Ok((bundle_version, search_app_config(&bundle)?))
+}
+
+#[cfg(feature = "db")]
+/// Finds the private key the web player exchanges sign-in codes with.
+fn search_oauth_private_key(bundle: &str) -> Option<String> {
+    static PRIVATE_KEY_REGEX: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r#"privateKey:"([^"]+)""#).unwrap());
+
+    PRIVATE_KEY_REGEX
+        .captures(bundle)
+        .and_then(|caps| caps.get(1))
+        .map(|key| key.as_str().to_string())
+}
+
+#[cfg(feature = "db")]
+/// The private key the web player of `bundle_version` exchanges sign-in
+/// codes with.
+///
+/// # Errors
+///
+/// * If fetching the bundle fails
+/// * If the bundle has no private key
+async fn fetch_oauth_private_key(bundle_version: &str) -> Result<String, Error> {
+    let bundle = fetch_bundle_source(bundle_version).await?;
+
+    search_oauth_private_key(&bundle).ok_or(Error::NoOAuthPrivateKey)
+}
+
+#[cfg(feature = "db")]
+/// Qobuz's page for signing in to the app `app_id`, which sends the browser
+/// to `redirect_url` with a `code_autorisation` once the user signs in.
+fn sign_in_url(app_id: &str, redirect_url: &str) -> String {
+    qobuz_api_endpoint!(
+        SignIn,
+        &[],
+        &[("ext_app_id", app_id), ("redirect_url", redirect_url)]
+    )
+}
+
+#[cfg(feature = "db")]
+/// Exchanges the `code` from a browser sign-in for an access token.
+///
+/// # Errors
+///
+/// * If the request fails or Qobuz rejects the code
+/// * If the response has no access token
+async fn exchange_sign_in_code(
+    app_id: &str,
+    private_key: &str,
+    code: &str,
+) -> Result<String, Error> {
+    let url = qobuz_api_endpoint!(
+        OAuthCallback,
+        &[],
+        &[("code", code), ("private_key", private_key)]
+    );
+
+    let response = CLIENT
+        .get(&url)
+        .header(APP_ID_HEADER_NAME, app_id)
+        .send()
+        .await?;
+
+    let status = response.status();
+    if !status.is_success() {
+        let message = response.text().await.unwrap_or_default();
+        return Err(Error::HttpRequestFailed(status.into(), message));
+    }
+
+    let value: Value = response.json().await?;
+    log::debug!(
+        "exchange_sign_in_code: response fields={:?}",
+        value
+            .as_object()
+            .map(|x| x.keys().collect::<Vec<_>>())
+            .unwrap_or_default()
+    );
+
+    sign_in_token(&value).ok_or(Error::NoSignInToken)
+}
+
+#[cfg(feature = "db")]
+/// The access token in an `oauth/callback` response.
+fn sign_in_token(value: &Value) -> Option<String> {
+    ["token", "user_auth_token", "access_token"]
+        .iter()
+        .find_map(|key| value.get(key).and_then(Value::as_str))
+        .filter(|token| !token.is_empty())
+        .map(ToString::to_string)
+}
+
+/// Signs in with an access token from a browser sign-in, saving the user's
+/// credentials.
+///
+/// # Errors
+///
+/// * If the request fails or Qobuz rejects the token
+/// * If the response is missing the user's details
+/// * If saving the credentials fails
+#[cfg(feature = "db")]
+async fn token_login(db: &LibraryDatabase, app_id: &str, token: &str) -> Result<Value, Error> {
+    let url = qobuz_api_endpoint!(UserLogin, &[], &[("extra", "partner")]);
+
+    let response = CLIENT
+        .post(&url)
+        .header(APP_ID_HEADER_NAME, app_id)
+        .header(AUTH_HEADER_NAME, token)
+        .header(switchy::http::Header::ContentLength.as_ref(), "0")
+        .send()
+        .await?;
+
+    let status = response.status();
+    if status == StatusCode::Unauthorized {
+        return Err(Error::Unauthorized);
+    } else if !status.is_success() {
+        let message = response.text().await.unwrap_or_default();
+        return Err(Error::HttpRequestFailed(status.into(), message));
+    }
+
+    let value: Value = response.json().await?;
+
+    save_login(db, &value, true).await
 }
 
 /// Retrieves detailed information about a specific artist from Qobuz by ID.
@@ -2091,6 +2279,32 @@ pub struct QobuzMusicApiBuilder {
     db: Option<LibraryDatabase>,
 }
 
+/// How Qobuz signs in: in a browser where there's a database to keep the
+/// credentials in, since Qobuz no longer takes passwords from its web
+/// player's app; else with a username and password.
+#[cfg_attr(feature = "db", allow(clippy::unnecessary_wraps))]
+fn sign_in_auth(
+    #[cfg(feature = "db")] db: LibraryDatabase,
+) -> Result<moosicbox_music_api::auth::Auth, QobuzConfigError> {
+    #[cfg(feature = "db")]
+    {
+        Ok(sign_in::poll_auth(db).into())
+    }
+
+    #[cfg(not(feature = "db"))]
+    {
+        Ok(UsernamePasswordAuth::builder()
+            .with_handler(|username, password| async move {
+                user_login(&username, &password, None)
+                    .await
+                    .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)?;
+                Ok(true)
+            })
+            .build()?
+            .into())
+    }
+}
+
 impl QobuzMusicApiBuilder {
     /// Creates a new builder instance.
     #[must_use]
@@ -2138,32 +2352,10 @@ impl QobuzMusicApiBuilder {
         let auth = ApiAuth::builder()
             .with_configured(logged_in)
             .with_logged_in(logged_in)
-            .with_auth(
-                UsernamePasswordAuth::builder()
-                    .with_handler({
-                        #[cfg(feature = "db")]
-                        let db = db.clone();
-                        move |username, password| {
-                            #[cfg(feature = "db")]
-                            let db = db.clone();
-                            async move {
-                                user_login(
-                                    #[cfg(feature = "db")]
-                                    &db,
-                                    &username,
-                                    &password,
-                                    None,
-                                    #[cfg(feature = "db")]
-                                    Some(true),
-                                )
-                                .await
-                                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)?;
-                                Ok(true)
-                            }
-                        }
-                    })
-                    .build()?,
-            )
+            .with_auth(sign_in_auth(
+                #[cfg(feature = "db")]
+                db.clone(),
+            )?)
             .with_validate_credentials({
                 #[cfg(feature = "db")]
                 let db = db.clone();
@@ -2733,6 +2925,49 @@ mod tests {
         <script src="/resources/7.1.3-b011/bundle.js"></script>
         </body>"#;
     static TEST_BUNDLE_SOURCE: &str = r#"s,extra:o},production:{api:{appId:"123456789",appSecret{var e=window.__ENVIRONMENT__;return"recette"===e?d.initialSeed("YjBiMGIwYmQzYWRiMzNmY2Q2YTc0MD",window.utimezone.london):"integration"===e?d.initialSeed("MjBiMGIwYmQzYWRiMzNmY2Q2YTc0MD",window.utimezone.algier):d.initialSeed("MzBiMGIwYmQzYWRiMzNmY2Q2YTc0MD",window.utimezone.berlin)},d.string{offset:"GMT",name:"Europe/Dublin",info:"XXXXX",extras:"XXXXX"},{offset:"GMT",name:"Europe/Lisbon"},{offset:"GMT",name:"Europe/London",info:"VmMjU1NTU1NTU=YjBiMGIwYmQzMzMz",extras:"MzMzMzMzMzMzMDVmMjU4OTA1NTU="},{offset:"UTC",name:"UTC"},{offset:"GMT+01:00",name:"Africa/Algiers",info:"VmMjU1NTU1NTI=YjBiMGIwYmQzMzMz",extras:"MzMzMzMzMzMzMDVmMjU4OTA1NTU="},{offset:"GMT+01:00",name:"Africa/Windhoek"},{offset:"GMT+01:00",name:"Atlantic/Azores"},{offset:"GMT+01:00",name:"Atlantic/Stanley"},{offset:"GMT+01:00",name:"Europe/Amsterdam"},{offset:"GMT+01:00",name:"Europe/Paris",info:"XXXXX",extras:"XXXXX"},{offset:"GMT+01:00",name:"Europe/Belgrade"},{offset:"GMT+01:00",name:"Europe/Brussels"},{offset:"GMT+02:00",name:"Africa/Cairo"},{offset:"GMT+02:00",name:"Africa/Blantyre"},{offset:"GMT+02:00",name:"Asia/Beirut"},{offset:"GMT+02:00",name:"Asia/Damascus"},{offset:"GMT+02:00",name:"Asia/Gaza"},{offset:"GMT+02:00",name:"Asia/Jerusalem"},{offset:"GMT+02:00",name:"Europe/Berlin",info:"VmMjU1NTU1NTM=YjBiMGIwYmQzMzMz",extras:"MzMzMzMzMzMzMDVmMjU4OTA1NTU="},{offset:"GMT+03:00",name:"Africa/Addis_Ababa"},{offset:"GMT+03:00",name:"Asia/Riyadh89"},{offset:"GMT+03:00",name:"Europe/Minsk"},{offset:"GMT+03:30""#;
+
+    #[cfg(feature = "db")]
+    #[test]
+    fn test_search_oauth_private_key() {
+        // As the web player's sign-in passes it
+        let bundle = r#"(0,g.setLoginLoading)(!0)),n.authenticate({privateKey:"6lz8C03UDIC7",code:t}).pipe("#;
+
+        assert_eq!(
+            search_oauth_private_key(bundle).as_deref(),
+            Some("6lz8C03UDIC7")
+        );
+        assert_eq!(search_oauth_private_key(TEST_BUNDLE_SOURCE), None);
+    }
+
+    #[cfg(feature = "db")]
+    #[test]
+    fn test_sign_in_url_sends_the_browser_back() {
+        let url = sign_in_url(
+            "798273057",
+            "http://localhost:8000/qobuz/auth/oauth-callback?state=abc",
+        );
+
+        assert_eq!(
+            url,
+            "https://www.qobuz.com/signin/oauth?ext_app_id=798273057&redirect_url=\
+             http%3A%2F%2Flocalhost%3A8000%2Fqobuz%2Fauth%2Foauth-callback%3Fstate%3Dabc"
+        );
+    }
+
+    #[cfg(feature = "db")]
+    #[test]
+    fn test_sign_in_token() {
+        assert_eq!(
+            sign_in_token(&serde_json::json!({"token": "t", "userId": 1})).as_deref(),
+            Some("t")
+        );
+        assert_eq!(
+            sign_in_token(&serde_json::json!({"user_auth_token": "u"})).as_deref(),
+            Some("u")
+        );
+        assert_eq!(sign_in_token(&serde_json::json!({"token": ""})), None);
+        assert_eq!(sign_in_token(&serde_json::json!({"userId": 1})), None);
+    }
 
     #[switchy_async::test]
     async fn test_search_bundle_version() {

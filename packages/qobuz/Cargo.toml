@@ -23,6 +23,7 @@ moosicbox_json_utils = { workspace = true, features = [
 ] }
 moosicbox_menu_models = { workspace = true }
 moosicbox_music_api = { workspace = true, features = [
+    "auth-poll",
     "auth-username-password",
 ] }
 moosicbox_music_api_helpers = { workspace = true }
@@ -49,6 +50,7 @@ futures         = { workspace = true }
 itertools       = { workspace = true }
 log             = { workspace = true }
 md5             = { workspace = true }
+nanoid          = { workspace = true }
 regex           = { workspace = true }
 serde           = { workspace = true, features = ["derive"] }
 serde_json      = { workspace = true }

@@ -90,6 +90,14 @@ where
             return Box::pin(self.service.call(req));
         }
 
+        // A browser coming back from Qobuz's sign-in page has no token. It
+        // can only finish a sign-in an authorized request started, which its
+        // unguessable `state` identifies
+        #[cfg(feature = "qobuz")]
+        if req.path() == moosicbox_qobuz::sign_in::CALLBACK_PATH {
+            return Box::pin(self.service.call(req));
+        }
+
         if is_header_authorized(&req, &self.token) || is_query_authorized(&req, &self.token) {
             return Box::pin(self.service.call(req));
         }

@@ -447,6 +447,7 @@ all-sources = ["qobuz", "tidal", "yt"]
 
 qobuz = [
     "dep:moosicbox_qobuz",
+    "moosicbox_music_api_api?/auth-poll",
     "moosicbox_music_api_api?/auth-username-password",
 ]
 tidal = [

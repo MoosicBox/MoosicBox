@@ -11696,6 +11696,7 @@ dependencies = [
  "moosicbox_music_models",
  "moosicbox_paging",
  "moosicbox_schema",
+ "nanoid",
  "regex",
  "serde",
  "serde_json",
