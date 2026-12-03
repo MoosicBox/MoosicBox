@@ -88,4 +88,7 @@ pub struct MediaEvent {
     /// Previous track event.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prev_track: Option<bool>,
+    /// Seek event, to a position in seconds into the current track.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seek: Option<f64>,
 }

@@ -646,6 +646,32 @@ async fn handle_media_event(
     log::debug!("handle_media_event: {} player(s)", players.len());
 
     for mut player in players {
+        if let Some(seek) = event.seek {
+            propagate_playback_event(
+                UpdateSession {
+                    session_id: current_session_id,
+                    profile: current_profile.clone(),
+                    playback_target: current_playback_target.clone(),
+                    play: None,
+                    stop: None,
+                    name: None,
+                    active: None,
+                    playing: None,
+                    position: None,
+                    seek: Some(seek),
+                    volume: None,
+                    playlist: None,
+                    quality: None,
+                },
+                false,
+            )
+            .await
+            .map_err(|e| TauriPlayerError::Unknown(e.to_string()))?;
+            player
+                .seek(seek, None)
+                .await
+                .map_err(|e| TauriPlayerError::Unknown(e.to_string()))?;
+        }
         if let Some(true) = event.next_track {
             let Some(position) = ({
                 player

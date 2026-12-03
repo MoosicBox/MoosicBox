@@ -76,6 +76,7 @@ class MoosicBoxPlayer : BasePlayer() {
                     .addAll(permanentAvailableCommands)
                     .add(COMMAND_SEEK_TO_DEFAULT_POSITION)
                     .add(COMMAND_SEEK_TO_MEDIA_ITEM)
+                    .add(COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
                     .build()
 
     init {
@@ -269,6 +270,11 @@ class MoosicBoxPlayer : BasePlayer() {
             } else if (this.position - 1 == mediaItemIndex) {
                 com.moosicbox.playerplugin.Player.sendMediaEvent(
                         com.moosicbox.playerplugin.MediaEvent(prevTrack = true)
+                )
+            } else if (this.position == mediaItemIndex) {
+                // Scrubbing within the current track from the system controls
+                com.moosicbox.playerplugin.Player.sendMediaEvent(
+                        com.moosicbox.playerplugin.MediaEvent(seek = positionMs / 1000.0)
                 )
             }
             seekToInternal(mediaItemIndex, positionMs)

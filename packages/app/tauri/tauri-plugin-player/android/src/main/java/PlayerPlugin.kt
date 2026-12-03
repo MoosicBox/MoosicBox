@@ -37,6 +37,7 @@ data class MediaEvent(
         val play: Boolean? = null,
         val nextTrack: Boolean? = null,
         val prevTrack: Boolean? = null,
+        val seek: Double? = null,
 )
 
 @TauriPlugin
