@@ -966,6 +966,7 @@ pub fn generate_expression_code(
 /// * Returns error if method name is unknown
 /// * Returns error if argument count is incorrect for the method
 /// * Returns error if expression code generation fails
+#[allow(clippy::too_many_lines)]
 fn generate_action_for_id(
     context: &mut Context,
     id: &TokenStream,
@@ -1026,6 +1027,14 @@ fn generate_action_for_id(
                 hyperchad_actions::ActionType::get_visibility_by_id(#target)
             }
         }
+        "scroll_into_view" => {
+            if !args.is_empty() {
+                return Err("ElementReference.scroll_into_view() expects no arguments".to_string());
+            }
+            quote! {
+                hyperchad_actions::ActionType::scroll_into_view_by_id(#target)
+            }
+        }
         "select" => {
             if !args.is_empty() {
                 return Err("ElementReference.select() expects no arguments".to_string());
@@ -1082,6 +1091,7 @@ fn generate_action_for_id(
 /// * Returns error if method name is unknown
 /// * Returns error if argument count is incorrect for the method
 /// * Returns error if expression code generation fails
+#[allow(clippy::too_many_lines)]
 fn generate_action_for_class(
     context: &mut Context,
     class: &str,
@@ -1138,6 +1148,14 @@ fn generate_action_for_class(
             }
             quote! {
                 hyperchad_actions::ActionType::get_visibility_str_class(hyperchad_actions::Target::literal(#class))
+            }
+        }
+        "scroll_into_view" => {
+            if !args.is_empty() {
+                return Err("ElementReference.scroll_into_view() expects no arguments".to_string());
+            }
+            quote! {
+                hyperchad_actions::ActionType::scroll_into_view_class(hyperchad_actions::Target::literal(#class))
             }
         }
         "select" => {
@@ -1259,6 +1277,18 @@ fn generate_action_for_by_id(
                     target: hyperchad_actions::ElementTarget::ById(#target),
                     action: hyperchad_actions::StyleAction::SetVisibility(#visibility),
                 }
+            }
+        }
+        "scroll_into_view" => {
+            if !args.is_empty() {
+                return Err("ElementReference.scroll_into_view() expects no arguments".to_string());
+            }
+            quote! {
+                hyperchad_actions::ActionType::Input(
+                    hyperchad_actions::InputActionType::ScrollIntoView {
+                        target: hyperchad_actions::ElementTarget::ById(#target),
+                    }
+                )
             }
         }
         "focus" => {
@@ -1389,6 +1419,18 @@ fn generate_action_for_selector(
                     target: hyperchad_actions::ElementTarget::Selector(#target),
                     action: hyperchad_actions::StyleAction::SetVisibility(#visibility),
                 }
+            }
+        }
+        "scroll_into_view" => {
+            if !args.is_empty() {
+                return Err("ElementReference.scroll_into_view() expects no arguments".to_string());
+            }
+            quote! {
+                hyperchad_actions::ActionType::Input(
+                    hyperchad_actions::InputActionType::ScrollIntoView {
+                        target: hyperchad_actions::ElementTarget::Selector(#target),
+                    }
+                )
             }
         }
         "focus" => {
@@ -3677,6 +3719,32 @@ mod tests {
         let result = generate_action_for_id(&mut context, &id, "select", &[]).unwrap();
         let result_str = result.to_string();
         assert!(result_str.contains("select_by_id"));
+    }
+
+    #[test_log::test]
+    fn test_generate_action_for_id_scroll_into_view() {
+        let mut context = Context::default();
+        let id = quote::quote! { "test-id" };
+        let result = generate_action_for_id(&mut context, &id, "scroll_into_view", &[]).unwrap();
+        assert!(result.to_string().contains("scroll_into_view_by_id"));
+        let args = vec![Expression::Literal(Literal::Integer(1))];
+        assert!(generate_action_for_id(&mut context, &id, "scroll_into_view", &args).is_err());
+    }
+
+    #[test_log::test]
+    fn test_generate_action_for_by_id_and_selector_scroll_into_view() {
+        let mut context = Context::default();
+        let id = quote::quote! { SOME_ID };
+        let by_id = generate_action_for_by_id(&mut context, &id, "scroll_into_view", &[])
+            .unwrap()
+            .to_string();
+        assert!(by_id.contains("ScrollIntoView") && by_id.contains("ById"));
+        let selector = quote::quote! { ".row" };
+        let by_selector =
+            generate_action_for_selector(&mut context, &selector, "scroll_into_view", &[])
+                .unwrap()
+                .to_string();
+        assert!(by_selector.contains("ScrollIntoView") && by_selector.contains("Selector"));
     }
 
     #[test_log::test]

@@ -130,6 +130,12 @@ impl ElementVariable {
         ActionType::select_by_id(Target::reference(self.name))
     }
 
+    /// Scrolls the element into view
+    #[must_use]
+    pub fn scroll_into_view(self) -> ActionType {
+        ActionType::scroll_into_view_by_id(Target::reference(self.name))
+    }
+
     /// Toggles visibility of the element
     #[cfg(feature = "logic")]
     #[must_use]

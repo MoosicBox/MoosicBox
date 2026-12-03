@@ -825,7 +825,10 @@ fn unscrolled_single_pass_matches_two_pass_layout() {
         scroller(vec![Container {
             element: Element::Table,
             children: vec![
-                row(vec![cell(vec![text("a")], None, Some(2)), cell(vec![text("b")], None, None)]),
+                row(vec![
+                    cell(vec![text("a")], None, Some(2)),
+                    cell(vec![text("b")], None, None),
+                ]),
                 row(vec![cell(vec![fixed(40, 6)], Some(2), None)]),
             ],
             ..Container::default()

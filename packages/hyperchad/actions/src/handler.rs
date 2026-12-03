@@ -273,6 +273,13 @@ pub trait ActionContext {
     fn select_input(&self, _element: usize) -> Result<(), String> {
         Err("input selection unsupported by this action host".into())
     }
+
+    /// Scroll an element into view. Hosts that can't scroll leave it be.
+    /// # Errors
+    /// * The host fails to scroll to the element.
+    fn scroll_into_view(&self, _element: usize) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Trait for action event handling
@@ -1029,6 +1036,21 @@ where
                 };
                 for id in ids {
                     if let Err(error) = context.select_input(id) {
+                        return fail(&error);
+                    }
+                }
+                true
+            }
+            ActionType::Input(crate::InputActionType::ScrollIntoView { target }) => {
+                let ids = match self
+                    .resolve_target(target)
+                    .and_then(|target| self.finder.find_all(&target, source))
+                {
+                    Ok(ids) => ids,
+                    Err(error) => return fail(&error),
+                };
+                for id in ids {
+                    if let Err(error) = context.scroll_into_view(id) {
                         return fail(&error);
                     }
                 }

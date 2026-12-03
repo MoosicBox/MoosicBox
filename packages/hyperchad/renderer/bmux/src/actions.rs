@@ -1002,6 +1002,11 @@ impl<'a> Work<'a> {
                 }
                 Ok(())
             }
+            // The terminal keeps focused elements in view on its own
+            ActionType::Input(InputActionType::ScrollIntoView { target }) => {
+                self.targets(target, &owner.source, depth + 1)?;
+                Ok(())
+            }
             ActionType::Navigate { url } => {
                 forms::validate_url(url, &self.engine.limits)?;
                 self.emit(Effect::Navigate {

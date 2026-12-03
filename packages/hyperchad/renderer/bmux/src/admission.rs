@@ -294,7 +294,10 @@ impl<'a> Budget<'a> {
     fn action(&mut self, action: &'a ActionType, depth: usize) -> Result<(), Error> {
         match action {
             ActionType::NoOp => {}
-            ActionType::Input(hyperchad_actions::InputActionType::Select { target }) => {
+            ActionType::Input(
+                hyperchad_actions::InputActionType::Select { target }
+                | hyperchad_actions::InputActionType::ScrollIntoView { target },
+            ) => {
                 self.target(target)?;
             }
             ActionType::Let { name, value } => {

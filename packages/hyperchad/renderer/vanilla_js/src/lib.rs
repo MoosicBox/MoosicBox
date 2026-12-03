@@ -603,6 +603,10 @@ fn action_to_js(action: &ActionType, trigger_action: bool) -> (String, Option<St
                 let target = element_target_to_js(target);
                 (format!("ctx.cf({target},'select');"), None)
             }
+            InputActionType::ScrollIntoView { target } => {
+                let target = element_target_to_js(target);
+                (format!("ctx.cf({target},'scrollIntoView');"), None)
+            }
         },
         ActionType::Style { target, action } => {
             let target = element_target_to_js(target);
@@ -2063,6 +2067,17 @@ mod tests {
             };
             let (result, reset) = action_to_js(&action, true);
             assert_eq!(result, "let x=42;");
+            assert_eq!(reset, None);
+        }
+
+        #[test_log::test]
+        fn test_action_input_scroll_into_view() {
+            let action = ActionType::scroll_into_view_by_id(Target::Literal("now".to_string()));
+            let (result, reset) = action_to_js(&action, true);
+            assert_eq!(
+                result,
+                "ctx.cf([document.getElementById('now')],'scrollIntoView');"
+            );
             assert_eq!(reset, None);
         }
 

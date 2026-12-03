@@ -62,7 +62,10 @@ impl Check<'_> {
                     self.text(v)?;
                 }
             }
-            ActionType::Input(hyperchad_actions::InputActionType::Select { target }) => {
+            ActionType::Input(
+                hyperchad_actions::InputActionType::Select { target }
+                | hyperchad_actions::InputActionType::ScrollIntoView { target },
+            ) => {
                 self.target(target)?;
             }
             ActionType::Navigate { url } => self.text(url)?,

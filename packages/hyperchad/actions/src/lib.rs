@@ -541,13 +541,18 @@ pub enum LogLevel {
     Trace,
 }
 
-/// Input-related action types
+/// Actions on the elements a user interacts with
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum InputActionType {
     /// Select an input element
     Select {
         /// Target element to select
+        target: ElementTarget,
+    },
+    /// Scroll an element into view
+    ScrollIntoView {
+        /// Target element to scroll to
         target: ElementTarget,
     },
 }
@@ -666,6 +671,22 @@ impl ActionType {
     pub fn select_by_id(target: impl Into<Target>) -> Self {
         Self::Input(InputActionType::Select {
             target: ElementTarget::ById(target.into()),
+        })
+    }
+
+    /// Scrolls the element identified by element ID into view
+    #[must_use]
+    pub fn scroll_into_view_by_id(target: impl Into<Target>) -> Self {
+        Self::Input(InputActionType::ScrollIntoView {
+            target: ElementTarget::ById(target.into()),
+        })
+    }
+
+    /// Scrolls the element identified by class name into view
+    #[must_use]
+    pub fn scroll_into_view_class(class: impl Into<Target>) -> Self {
+        Self::Input(InputActionType::ScrollIntoView {
+            target: ElementTarget::Class(class.into()),
         })
     }
 
