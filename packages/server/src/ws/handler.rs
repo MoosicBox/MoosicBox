@@ -117,10 +117,12 @@ pub async fn handle_ws(
                 }
             }
 
-            // all connection's message senders were dropped
-            Either::Left((Either::Right((Err(_), _)), _)) => unreachable!(
-                "all connection message senders were dropped; ws server may have panicked"
-            ),
+            // all connection's message senders were dropped: the ws server
+            // stopped, as when the server shuts down, so close the connection
+            Either::Left((Either::Right((Err(_), _)), _)) => {
+                log::debug!("ws server stopped; closing connection");
+                break None;
+            }
 
             // heartbeat internal tick
             Either::Right((_inst, _)) => {
