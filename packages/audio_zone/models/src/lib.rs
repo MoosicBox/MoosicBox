@@ -163,6 +163,8 @@ pub struct Player {
     pub name: String,
     /// Whether the player is currently playing
     pub playing: bool,
+    /// Whether the player's device currently has this output
+    pub available: bool,
     /// Timestamp when the player was created
     pub created: String,
     /// Timestamp when the player was last updated
@@ -180,6 +182,7 @@ impl From<ApiPlayer> for Player {
             audio_output_id: value.audio_output_id,
             name: value.name,
             playing: value.playing,
+            available: value.available,
             created: String::new(),
             updated: String::new(),
         }
@@ -202,6 +205,7 @@ impl ToValueType<Player> for &switchy_database::Row {
             audio_output_id: self.to_value("audio_output_id")?,
             name: self.to_value("name")?,
             playing: self.to_value("playing")?,
+            available: self.to_value("available")?,
             created: self.to_value("created")?,
             updated: self.to_value("updated")?,
         })
@@ -234,6 +238,14 @@ pub struct ApiPlayer {
     pub name: String,
     /// Whether the player is currently playing
     pub playing: bool,
+    /// Whether the player's device currently has this output. Servers that
+    /// predate it only listed available outputs.
+    #[serde(default = "available_default")]
+    pub available: bool,
+}
+
+const fn available_default() -> bool {
+    true
 }
 
 /// Converts an internal player into an API player.
@@ -244,6 +256,7 @@ impl From<Player> for ApiPlayer {
             audio_output_id: value.audio_output_id,
             name: value.name,
             playing: value.playing,
+            available: value.available,
         }
     }
 }

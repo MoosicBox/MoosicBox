@@ -467,9 +467,48 @@ pub async fn create_player(
         .value("connection_id", connection_id)
         .value("name", &player.name)
         .value("audio_output_id", &player.audio_output_id)
+        .value("available", 1)
         .execute_first(&**db)
         .await?
         .to_value_type()?)
+}
+
+/// The kind of output an ID names, like `cpal` in `cpal:Speakers`. Outputs of
+/// different kinds register separately.
+fn output_kind(audio_output_id: &str) -> &str {
+    audio_output_id
+        .split_once(':')
+        .map_or(audio_output_id, |(kind, _)| kind)
+}
+
+/// Marks the connection's players unavailable when they're of a kind in
+/// `registered` but not in it: their device no longer has them.
+pub async fn mark_missing_players_unavailable(
+    db: &ConfigDatabase,
+    connection_id: &str,
+    registered: &[models::RegisterPlayer],
+) -> Result<(), DatabaseFetchError> {
+    let kinds = registered
+        .iter()
+        .map(|player| output_kind(&player.audio_output_id))
+        .collect::<std::collections::BTreeSet<_>>();
+
+    for player in get_players(db, connection_id).await? {
+        let missing = kinds.contains(output_kind(&player.audio_output_id))
+            && !registered.iter().any(|registered| {
+                registered.audio_output_id == player.audio_output_id
+                    && registered.name == player.name
+            });
+        if missing && player.available {
+            db.update("players")
+                .where_eq("id", player.id)
+                .value("available", 0)
+                .execute(&**db)
+                .await?;
+        }
+    }
+
+    Ok(())
 }
 
 pub async fn set_session_audio_zone(

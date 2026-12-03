@@ -268,6 +268,8 @@ pub async fn register_connection(
     for player in &connection.players {
         create_player(db, &connection.connection_id, player).await?;
     }
+    crate::db::mark_missing_players_unavailable(db, &connection.connection_id, &connection.players)
+        .await?;
 
     let players = get_players(db, &result.id).await?;
 
@@ -290,6 +292,31 @@ pub async fn delete_connection(
     connection_id: &str,
 ) -> Result<(), DatabaseFetchError> {
     crate::db::delete_connection(db, connection_id).await
+}
+
+/// Forgets a connection and its players, telling listeners the players
+/// changed. A connection that's still running registers itself again.
+///
+/// # Errors
+///
+/// * If a database error occurs
+pub async fn forget_connection(
+    db: &ConfigDatabase,
+    connection_id: &str,
+) -> Result<(), DatabaseFetchError> {
+    crate::db::delete_connection(db, connection_id).await?;
+
+    #[cfg(feature = "events")]
+    switchy_async::runtime::Handle::current().spawn_with_name(
+        "forget_connection updated_events",
+        async move {
+            if let Err(e) = crate::events::trigger_players_updated_event().await {
+                moosicbox_assert::die_or_error!("Failed to trigger event: {e:?}");
+            }
+        },
+    );
+
+    Ok(())
 }
 
 /// Retrieves all players associated with a connection.
@@ -363,6 +390,7 @@ pub async fn create_players(
     for player in players {
         results.push(crate::db::create_player(db, connection_id, player).await?);
     }
+    crate::db::mark_missing_players_unavailable(db, connection_id, players).await?;
 
     #[cfg(feature = "events")]
     {
@@ -454,6 +482,84 @@ pub async fn update_session_audio_output_ids(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod player_availability {
+        use std::sync::Arc;
+
+        use super::*;
+        use crate::models::{RegisterConnection, RegisterPlayer};
+
+        async fn config() -> ConfigDatabase {
+            let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
+            moosicbox_schema::migrate_config_sqlite(&*db).await.unwrap();
+            ConfigDatabase::from(Arc::new(db))
+        }
+
+        fn output(id: &str) -> RegisterPlayer {
+            RegisterPlayer {
+                audio_output_id: id.into(),
+                name: id.into(),
+            }
+        }
+
+        async fn availability(db: &ConfigDatabase) -> Vec<(String, bool)> {
+            get_players(db, "laptop")
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|player| (player.audio_output_id, player.available))
+                .collect()
+        }
+
+        #[test_log::test(switchy_async::test)]
+        async fn outputs_a_device_stops_reporting_stay_but_are_unavailable() {
+            let db = config().await;
+            register_connection(
+                &db,
+                &RegisterConnection {
+                    connection_id: "laptop".into(),
+                    name: "Laptop".into(),
+                    players: vec![output("cpal:Speakers"), output("cpal:Headphones")],
+                },
+            )
+            .await
+            .unwrap();
+            create_players(&db, "laptop", &[output("upnp:tv")])
+                .await
+                .unwrap();
+
+            // The headphones were unplugged; the TV is another kind of output
+            create_players(&db, "laptop", &[output("cpal:Speakers")])
+                .await
+                .unwrap();
+            assert_eq!(
+                availability(&db).await,
+                [
+                    ("cpal:Speakers".to_string(), true),
+                    ("cpal:Headphones".to_string(), false),
+                    ("upnp:tv".to_string(), true),
+                ]
+            );
+
+            // Plugged back in
+            create_players(
+                &db,
+                "laptop",
+                &[output("cpal:Speakers"), output("cpal:Headphones")],
+            )
+            .await
+            .unwrap();
+            assert!(
+                availability(&db)
+                    .await
+                    .iter()
+                    .all(|(_, available)| *available)
+            );
+
+            forget_connection(&db, "laptop").await.unwrap();
+            assert_eq!(availability(&db).await, []);
+        }
+    }
 
     #[test_log::test]
     fn test_create_players_error_display() {

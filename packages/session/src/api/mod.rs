@@ -18,6 +18,7 @@
 //! Connection and player operations:
 //! * POST `/register-connection` - Register a new connection
 //! * POST `/register-players` - Register players for a connection
+//! * DELETE `/connection` - Forget a connection and its players
 //!
 //! # Example
 //!
@@ -70,6 +71,7 @@ pub fn bind_services<
         .service(sessions_endpoint)
         .service(register_players_endpoint)
         .service(register_connection_endpoint)
+        .service(forget_connection_endpoint)
 }
 
 /// `OpenAPI` documentation structure for session-related endpoints.
@@ -86,6 +88,7 @@ pub fn bind_services<
         session_endpoint,
         sessions_endpoint,
         register_players_endpoint,
+        forget_connection_endpoint,
     ),
     components(schemas(
         ApiPlayedTrack,
@@ -582,4 +585,42 @@ mod tests {
             "InvalidConnection should map to 404 Not Found"
         );
     }
+}
+
+/// Query parameters naming a connection.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionQuery {
+    /// The connection's ID.
+    connection_id: String,
+}
+
+/// Forgets a connection and its players, such as a device that's gone. A
+/// connection that's still running registers itself again.
+///
+/// # Errors
+///
+/// * If deleting the connection from the database fails
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Session"],
+        delete,
+        path = "/connection",
+        description = "Forget a connection and its players",
+        params(
+            ("connectionId" = String, Query, description = "The connection's ID"),
+        ),
+        responses((status = 204, description = "The connection is forgotten"))
+    )
+)]
+#[route("/connection", method = "DELETE")]
+pub async fn forget_connection_endpoint(
+    query: web::Query<ConnectionQuery>,
+    db: ConfigDatabase,
+) -> Result<actix_web::HttpResponse> {
+    crate::forget_connection(&db, &query.connection_id)
+        .await
+        .map_err(ErrorInternalServerError)?;
+
+    Ok(actix_web::HttpResponse::NoContent().finish())
 }

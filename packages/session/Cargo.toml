@@ -34,9 +34,11 @@ serde_json = { workspace = true }
 thiserror  = { workspace = true }
 
 [dev-dependencies]
-serial_test   = { workspace = true }
-switchy_async = { workspace = true, features = ["macros", "tokio"] }
-test-log      = { workspace = true }
+moosicbox_schema            = { workspace = true, features = ["sqlite"] }
+serial_test                 = { workspace = true }
+switchy_async               = { workspace = true, features = ["macros", "tokio"] }
+switchy_database_connection = { workspace = true, features = ["sqlite-rusqlite"] }
+test-log                    = { workspace = true }
 
 [features]
 default = ["all-formats", "api", "events", "openapi"]
