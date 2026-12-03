@@ -82,29 +82,6 @@ pub(crate) async fn get_or_init_server_identity(
     }
 }
 
-/// Creates or retrieves a profile by name.
-///
-/// If a profile with the given name already exists, returns it. Otherwise, creates
-/// a new profile.
-///
-/// # Errors
-///
-/// * If a database query or insert error occurs
-/// * If the profile data cannot be parsed
-#[allow(unused)]
-pub(crate) async fn upsert_profile(
-    db: &ConfigDatabase,
-    name: &str,
-) -> Result<models::Profile, DatabaseFetchError> {
-    Ok(db
-        .upsert("profiles")
-        .where_eq("name", name)
-        .value("name", name)
-        .execute_first(&**db)
-        .await?
-        .to_value_type()?)
-}
-
 /// Deletes a profile by name.
 ///
 /// Returns the list of deleted profiles. If no profile with the given name exists,

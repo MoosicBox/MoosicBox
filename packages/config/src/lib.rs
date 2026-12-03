@@ -296,6 +296,10 @@ mod db_impl {
             return Ok(profile);
         }
 
+        // Saved first, so a failed save doesn't leave the profile set up
+        // without a record of it
+        let profile = create_profile(db, name).await?;
+
         if let Err(e) = moosicbox_profiles::events::trigger_profiles_updated_event(
             vec![name.to_string()],
             vec![],
@@ -305,7 +309,7 @@ mod db_impl {
             moosicbox_assert::die_or_error!("Failed to trigger profiles updated event: {e:?}");
         }
 
-        create_profile(db, name).await
+        Ok(profile)
     }
 
     /// Deletes a profile by name.

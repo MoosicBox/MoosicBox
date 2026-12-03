@@ -136,7 +136,8 @@ pub async fn create_profile_endpoint(
     db: ConfigDatabase,
 ) -> Result<Json<ApiProfile>> {
     Ok(Json(
-        crate::db::upsert_profile(&db, &query.name)
+        // Sets the profile up on the server too, not just in the database
+        crate::upsert_profile(&db, &query.name)
             .await
             .map_err(ErrorInternalServerError)?
             .into(),
