@@ -532,6 +532,158 @@ async fn request_audio_bytes_from_file(
     })
 }
 
+const MAX_REMOTE_RECONNECT_ATTEMPTS: usize = 3;
+
+type HttpBytesStream = Pin<Box<dyn Stream<Item = Result<Bytes, switchy_http::Error>> + Send>>;
+
+struct ResumableUrlStreamState {
+    url: String,
+    headers: Vec<(String, String)>,
+    offset: u64,
+    end: Option<u64>,
+    stream: HttpBytesStream,
+    consecutive_failures: usize,
+    done: bool,
+}
+
+async fn reconnect_track_url_stream(
+    url: &str,
+    headers: &[(String, String)],
+    offset: u64,
+    end: Option<u64>,
+) -> Result<HttpBytesStream, std::io::Error> {
+    let client = switchy_http::Client::new();
+    let mut request = client.get(url);
+
+    for (key, value) in headers {
+        request = request.header(key, value);
+    }
+
+    if offset > 0 || end.is_some() {
+        let last = end.map_or_else(String::new, |end| end.saturating_sub(1).to_string());
+        request = request.header(
+            switchy_http::Header::Range.as_ref(),
+            &format!("bytes={offset}-{last}"),
+        );
+    }
+
+    let response = request.send().await.map_err(std::io::Error::other)?;
+    match response.status() {
+        switchy_http::models::StatusCode::PartialContent => {}
+        switchy_http::models::StatusCode::Ok if offset == 0 => {}
+        status => {
+            return Err(std::io::Error::other(format!(
+                "upstream reconnect for bytes from {offset} returned unexpected status {status}"
+            )));
+        }
+    }
+
+    Ok(Box::pin(response.bytes_stream()))
+}
+
+impl ResumableUrlStreamState {
+    async fn try_reconnect(&mut self, cause: std::io::Error) -> Result<(), std::io::Error> {
+        if self.consecutive_failures >= MAX_REMOTE_RECONNECT_ATTEMPTS {
+            return Err(cause);
+        }
+        self.consecutive_failures += 1;
+        log::warn!(
+            "request_track_bytes_from_url: upstream stream interrupted at byte {} (attempt {}/{}): {cause}",
+            self.offset,
+            self.consecutive_failures,
+            MAX_REMOTE_RECONNECT_ATTEMPTS,
+        );
+        match reconnect_track_url_stream(&self.url, &self.headers, self.offset, self.end).await {
+            Ok(new_stream) => {
+                self.stream = new_stream;
+                Ok(())
+            }
+            Err(reconnect_error) => {
+                log::warn!(
+                    "request_track_bytes_from_url: reconnect failed at byte {}: {reconnect_error}",
+                    self.offset,
+                );
+                Err(reconnect_error)
+            }
+        }
+    }
+}
+
+fn resumable_url_bytes_stream(
+    url: String,
+    headers: Vec<(String, String)>,
+    start_offset: u64,
+    end: Option<u64>,
+    initial_stream: HttpBytesStream,
+) -> BytesStream {
+    let state = ResumableUrlStreamState {
+        url,
+        headers,
+        offset: start_offset,
+        end,
+        stream: initial_stream,
+        consecutive_failures: 0,
+        done: false,
+    };
+
+    futures::stream::unfold(state, |mut state| async move {
+        if state.done {
+            return None;
+        }
+
+        loop {
+            match state.stream.next().await {
+                Some(Ok(mut chunk)) => {
+                    if chunk.is_empty() {
+                        continue;
+                    }
+                    state.consecutive_failures = 0;
+                    if let Some(end) = state.end {
+                        let remaining = end.saturating_sub(state.offset);
+                        if remaining == 0 {
+                            return None;
+                        }
+                        if (chunk.len() as u64) > remaining {
+                            chunk.truncate(usize::try_from(remaining).unwrap_or(chunk.len()));
+                        }
+                    }
+                    state.offset += chunk.len() as u64;
+                    if state.end.is_some_and(|end| state.offset >= end) {
+                        state.done = true;
+                    }
+                    return Some((Ok(chunk), state));
+                }
+                Some(Err(error)) => {
+                    if let Err(error) = state.try_reconnect(std::io::Error::other(error)).await {
+                        state.done = true;
+                        return Some((Err(error), state));
+                    }
+                }
+                None => {
+                    if let Some(end) = state.end
+                        && state.offset < end
+                    {
+                        let eof = std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            format!(
+                                "upstream stream ended early at {} of {end} bytes",
+                                state.offset
+                            ),
+                        );
+                        if let Err(error) = state.try_reconnect(eof).await {
+                            state.done = true;
+                            return Some((Err(error), state));
+                        }
+                        continue;
+                    }
+                    return None;
+                }
+            }
+        }
+    })
+    .boxed()
+}
+
 async fn request_track_bytes_from_url(
     url: &str,
     headers: Option<&[(String, String)]>,
@@ -589,15 +741,18 @@ async fn request_track_bytes_from_url(
     }
 
     log::debug!("request_track_bytes_from_url: Sending request to url={url}");
-    let stream = request
-        .send()
-        .await?
-        .bytes_stream()
-        .map_err(std::io::Error::other);
+    let initial_stream: HttpBytesStream = Box::pin(request.send().await?.bytes_stream());
+    let stream = resumable_url_bytes_stream(
+        url.to_owned(),
+        headers.unwrap_or_default().to_vec(),
+        start.unwrap_or(0),
+        end.or(original_size),
+        initial_stream,
+    );
 
     Ok(TrackBytes {
         id: new_byte_writer_id(),
-        stream: StalledReadMonitor::new(stream.boxed()),
+        stream: StalledReadMonitor::new(stream),
         size: selected_size,
         original_size,
         format,
@@ -1080,6 +1235,154 @@ mod tests {
             actual.extend_from_slice(&item.unwrap().unwrap());
         }
         assert_eq!(actual, b"2345");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn remote_stream_resumes_after_mid_stream_disconnect() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(remote_stream_resume_case());
+    }
+
+    async fn remote_stream_resume_case() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/audio", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut served = 0usize;
+            while served < 2 && std::time::Instant::now() < deadline {
+                let (mut socket, _) = match listener.accept() {
+                    Ok(pair) => pair,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(error) => panic!("{error}"),
+                };
+                socket
+                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                    .unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0];
+                while !request.ends_with(b"\r\n\r\n") {
+                    socket.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                }
+                let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+                if served == 0 {
+                    // Send only the first 4 bytes of a 10-byte body, then drop the socket
+                    // (simulating a CDN idle connection reset mid-body).
+                    socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123",
+                        )
+                        .unwrap();
+                    socket.flush().unwrap();
+                } else {
+                    assert!(
+                        request.contains("\r\nrange: bytes=4-9\r\n"),
+                        "expected ranged reconnect, got: {request}"
+                    );
+                    socket
+                        .write_all(
+                            b"HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\nContent-Range: bytes 4-9/10\r\nConnection: close\r\n\r\n456789",
+                        )
+                        .unwrap();
+                }
+                served += 1;
+            }
+            assert_eq!(served, 2);
+        });
+
+        let track = super::request_track_bytes_from_url(
+            &url,
+            None,
+            None,
+            None,
+            super::AudioFormat::Source,
+            Some(10),
+        )
+        .await
+        .unwrap();
+        let mut actual = Vec::new();
+        for item in track.stream.collect::<Vec<_>>().await {
+            actual.extend_from_slice(&item.unwrap().unwrap());
+        }
+        assert_eq!(actual, b"0123456789");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn remote_stream_fails_when_upstream_ignores_range_on_reconnect() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(remote_stream_non_range_reconnect_case());
+    }
+
+    async fn remote_stream_non_range_reconnect_case() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/audio", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut served = 0usize;
+            while served < 2 && std::time::Instant::now() < deadline {
+                let (mut socket, _) = match listener.accept() {
+                    Ok(pair) => pair,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(error) => panic!("{error}"),
+                };
+                socket
+                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                    .unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0];
+                while !request.ends_with(b"\r\n\r\n") {
+                    socket.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                }
+                if served == 0 {
+                    socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123",
+                        )
+                        .unwrap();
+                } else {
+                    // Server ignores Range and answers 200 OK from byte 0.
+                    socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789",
+                        )
+                        .unwrap();
+                }
+                served += 1;
+            }
+            assert_eq!(served, 2);
+        });
+
+        let track = super::request_track_bytes_from_url(
+            &url,
+            None,
+            None,
+            None,
+            super::AudioFormat::Source,
+            Some(10),
+        )
+        .await
+        .unwrap();
+        let items: Vec<_> = track.stream.collect().await;
+        assert!(matches!(items.last().unwrap(), Ok(Err(_))));
         server.join().unwrap();
     }
 

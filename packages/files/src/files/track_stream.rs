@@ -120,11 +120,10 @@ pub fn decode_pipeline(
         TrackSource::RemoteUrl { url, headers, .. } => {
             // The source's own request headers (authentication) go with every range.
             let fetcher = HeaderHttpFetcher::new(headers.clone().unwrap_or_default());
-            let mut builder = PipelineBuilder::new_async(HttpRangeSource::with_fetcher(
-                url.clone(),
-                options.source_size,
-                fetcher,
-            ));
+            let mut builder = PipelineBuilder::new_async(
+                HttpRangeSource::with_fetcher(url.clone(), options.source_size, fetcher)
+                    .with_max_reconnects(3),
+            );
             let hint = hint(source);
             builder.reader(256 * 1024, move |reader| {
                 SymphoniaDemuxer::from_reader(reader, hint)

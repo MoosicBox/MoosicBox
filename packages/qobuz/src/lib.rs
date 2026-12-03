@@ -2844,22 +2844,15 @@ impl MusicApi for QobuzMusicApi {
 
     async fn track_size(
         &self,
-        track: TrackOrId,
-        _source: &TrackSource,
+        _track: TrackOrId,
+        source: &TrackSource,
         _quality: PlaybackQuality,
     ) -> Result<Option<u64>, moosicbox_music_api::Error> {
-        let url = track_file_url(
-            #[cfg(feature = "db")]
-            &self.db,
-            track.id(),
-            QobuzAudioQuality::Low,
-            None,
-            None,
-            None,
-        )
-        .await?;
+        let TrackSource::RemoteUrl { url, .. } = source else {
+            return Ok(None);
+        };
 
-        Ok(get_content_length(&url, None, None)
+        Ok(get_content_length(url, None, None)
             .await
             .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))?)
     }

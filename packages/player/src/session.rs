@@ -377,11 +377,10 @@ pub fn open_track(
             } else {
                 format!("{url}&seek={:.3}", start.as_secs_f64())
             };
-            let mut builder = PipelineBuilder::new_async(HttpRangeSource::with_fetcher(
-                url,
-                None,
-                HeaderHttpFetcher::new(headers.clone()),
-            ));
+            let mut builder = PipelineBuilder::new_async(
+                HttpRangeSource::with_fetcher(url, None, HeaderHttpFetcher::new(headers.clone()))
+                    .with_max_reconnects(3),
+            );
             let format = if quality.format == AudioFormat::Source {
                 source_format
             } else {
