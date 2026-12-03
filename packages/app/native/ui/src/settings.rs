@@ -460,6 +460,7 @@ pub fn connections_content(
                         div { "Name: " (connection_input(ConnectionInput::Name, Some("New connection"))) }
                         div { "API URL: " (connection_input(ConnectionInput::ApiUrl, None)) }
                         div { "Profile: " (connection_profile_field(connection, ServerProfiles::Unknown)) }
+                        (connection_sign_in(connection, None))
                     }
                     div
                         direction=row
@@ -589,6 +590,61 @@ pub fn connection_profile_field(
         ServerProfiles::Unavailable => container! {
             div id=(id) {
                 (connection_input(connection, ConnectionInput::Profile, Some("master")))
+            }
+        },
+    }
+}
+
+/// Whether a connection is signed in to its server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignIn {
+    /// It has an access token.
+    SignedIn,
+    /// The server turned the app away: it needs an access token.
+    Required,
+    /// The server doesn't need one.
+    NotNeeded,
+}
+
+/// Renders a connection's sign-in state.
+///
+/// Signed in, it offers to sign out. When the server turned the app away, it
+/// asks for an access token or a magic link from the server. Without a
+/// `state`, it asks the app which applies and replaces itself.
+#[must_use]
+pub fn connection_sign_in(connection: &Connection, state: Option<SignIn>) -> Containers {
+    let id = format!("connection-sign-in-{}", connection_scope(connection));
+    let url = format!(
+        "/settings/connection-sign-in?name={}",
+        crate::albums::encode_query_value(&connection.name)
+    );
+
+    match state {
+        None => container! { div id=(id) hx-get=(url) hx-trigger="load" {} },
+        Some(SignIn::NotNeeded) => container! { div id=(id) {} },
+        Some(SignIn::SignedIn) => container! {
+            div id=(id) direction=row gap=10 align-items=center {
+                div color=#aaa { "Signed in" }
+                button
+                    type=button
+                    hx-delete=(url)
+                    border-radius=5
+                    background=#111
+                    border="2, #222"
+                    padding-x=10
+                    padding-y=5
+                {
+                    "Sign out"
+                }
+            }
+        },
+        Some(SignIn::Required) => container! {
+            div id=(id) gap=5 {
+                div color=#c84 { "This server needs you to sign in." }
+                form hx-post=(url) direction=row gap=5 {
+                    input type=password name="token" placeholder="Access token or magic link" flex=1;
+                    (settings_button("Sign in", None))
+                }
             }
         },
     }

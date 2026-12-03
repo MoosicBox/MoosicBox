@@ -127,8 +127,10 @@ pub mod assets {
 pub async fn convert_state(app_state: &moosicbox_app_state::AppState) -> state::State {
     let mut state = state::State::default();
 
-    // Keep the image URLs the pages render asking for the active profile
+    // Keep server requests and the image URLs the pages render asking for
+    // the active profile, with the access token where the server needs one
     moosicbox_app_native_ui::server::set_profile(&profile().await);
+    moosicbox_app_native_ui::server::set_token(app_state.api_token.read().await.as_deref());
 
     let session = app_state.get_current_session_ref().await;
     if let Some(session) = &session {
@@ -270,6 +272,9 @@ impl AppRoutes for Router {
         })
         .with_route_result("/settings/connections", |req| async {
             routes::handle_route_result(routes::settings_connections_route(req).await)
+        })
+        .with_route_result("/settings/connection-sign-in", |req| async {
+            routes::handle_route_result(routes::settings_connection_sign_in_route(req).await)
         })
         .with_route_result("/settings/connection-profiles", |req| async {
             routes::handle_route_result(routes::settings_connection_profiles_route(req).await)

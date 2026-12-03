@@ -65,6 +65,9 @@ pub struct Connection {
     /// The server profile to use, or the default profile when unset
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The access token for servers that require one
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 impl AsRef<Self> for Connection {

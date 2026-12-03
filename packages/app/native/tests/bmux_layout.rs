@@ -65,6 +65,7 @@ fn actual_album_action_button_paints_svg_and_legible_label_once() {
             name: "button fixture".into(),
             api_url: "http://example.invalid".into(),
             profile: None,
+            token: None,
         }),
         ..Default::default()
     };
@@ -140,6 +141,7 @@ fn production_hundred_album_document_fits_history_snapshot_budget() {
             name: "History budget fixture".into(),
             api_url: "http://example.invalid".into(),
             profile: None,
+            token: None,
         }),
         ..State::default()
     };
@@ -238,6 +240,7 @@ fn actual_populated_albums_scroll_reuses_committed_geometry() {
             name: "Scroll reuse fixture (no network)".into(),
             api_url: "http://example.invalid".into(),
             profile: None,
+            token: None,
         }),
         player: PlayerState {
             playback: Some(PlaybackState {
@@ -499,6 +502,7 @@ fn actual_album_details_keep_artwork_beside_metadata_and_tracks_below() {
             name: "Geometry fixture".into(),
             api_url: "http://example.invalid".into(),
             profile: None,
+            token: None,
         }),
         ..State::default()
     };
@@ -811,6 +815,7 @@ fn populated_session_partials_preserve_production_shell() {
             name: "Fixture".into(),
             api_url: "http://example.invalid".into(),
             profile: None,
+            token: None,
         }),
         ..Default::default()
     };
@@ -968,6 +973,7 @@ fn assert_album_shell(width: u16, height: u16, columns: usize) {
             name: "Geometry fixture (no network)".into(),
             api_url: "http://example.invalid".into(),
             profile: None,
+            token: None,
         }),
         ..State::default()
     };

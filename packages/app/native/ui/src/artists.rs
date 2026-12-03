@@ -59,8 +59,8 @@ pub fn artist_cover_url(
 ) -> String {
     if contains_cover {
         format!(
-            "{host}/files/artists/{artist_id}/{width}x{height}?moosicboxProfile={}&source={source}",
-            crate::albums::encode_query_value(&crate::server::profile()),
+            "{host}/files/artists/{artist_id}/{width}x{height}?{}&source={source}",
+            crate::server::files_query(),
         )
     } else {
         public_img!("album.svg").to_string()

@@ -782,13 +782,15 @@ impl AppState {
 
         let apis = ApiSource::all()
             .map(|source| {
-                let api: Arc<Box<dyn MusicApi>> = Arc::new(Box::new(
-                    moosicbox_music_api::CachedMusicApi::new(RemoteLibraryMusicApi::new(
-                        config.api_url.clone(),
-                        source.clone(),
-                        config.profile.clone(),
-                    )),
-                ));
+                let api: Arc<Box<dyn MusicApi>> =
+                    Arc::new(Box::new(moosicbox_music_api::CachedMusicApi::new(
+                        RemoteLibraryMusicApi::new(
+                            config.api_url.clone(),
+                            source.clone(),
+                            config.profile.clone(),
+                        )
+                        .with_token(config.api_token.clone()),
+                    )));
                 (source, api)
             })
             .collect::<BTreeMap<_, _>>();

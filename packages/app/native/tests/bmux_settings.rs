@@ -43,6 +43,7 @@ fn saved_connection_fields_are_unique_and_stable_across_selection_and_reordering
             name: name.into(),
             api_url: "http://127.0.0.1:8500".into(),
             profile: None,
+            token: None,
         })
         .collect();
     let root: Container =
@@ -108,6 +109,7 @@ fn saved_connection_save_dispatch_serializes_only_its_own_form() {
             name: name.into(),
             api_url: format!("http://original-{index}.invalid/api"),
             profile: None,
+            token: None,
         })
         .collect();
     for reverse in [false, true] {

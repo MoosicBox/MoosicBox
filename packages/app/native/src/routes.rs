@@ -18,7 +18,7 @@ use moosicbox_app_native_ui::{
     DialogChoice,
     downloads::DownloadTab,
     search::results_content,
-    settings::{ServerProfiles, download_settings_content, scan_settings_content},
+    settings::{ServerProfiles, SignIn, download_settings_content, scan_settings_content},
     state::State,
 };
 use moosicbox_app_state::AppStateError;
@@ -44,6 +44,25 @@ use serde::Deserialize;
 use switchy::http::models::Method;
 
 use crate::{DEFAULT_PROFILE, RENDERER, STATE, convert_state, profile};
+
+/// Requests to the connected server carry the active profile and, for
+/// servers that require one, the access token.
+trait ForServer {
+    /// Adds the active profile and access token to the request.
+    fn for_server(self) -> Self;
+}
+
+impl ForServer for switchy::http::RequestBuilder {
+    fn for_server(self) -> Self {
+        use moosicbox_app_native_ui::server;
+
+        let request = self.header("moosicbox-profile", &server::profile());
+        match server::token() {
+            Some(token) => request.header("authorization", &format!("Bearer {token}")),
+            None => request,
+        }
+    }
+}
 
 static CLIENT: LazyLock<switchy::http::Client> =
     LazyLock::new(|| switchy::http::Client::builder().build().unwrap());
@@ -213,12 +232,12 @@ pub async fn albums_list_start_route(req: RouteRequest) -> Result<Content, Route
         .join(",");
     let response = CLIENT
         .get(&format!("{host}/menu/albums"))
-        .query_param("moosicboxProfile", &profile().await)
         .query_param("offset", &offset.to_string())
         .query_param("limit", &limit.to_string())
         .query_param("sort", &sort.to_string())
         .query_param_opt("sources", (!sources.is_empty()).then_some(sources.as_str()))
         .query_param_opt("search", search.map(String::as_str))
+        .for_server()
         .send()
         .await?;
 
@@ -296,10 +315,10 @@ pub async fn recently_added_route(req: RouteRequest) -> Result<View, RouteError>
 
     let response = CLIENT
         .get(&format!("{host}/menu/albums"))
-        .query_param("moosicboxProfile", &profile().await)
         .query_param("offset", "0")
         .query_param("limit", "20")
         .query_param("sort", &AlbumSort::DateAddedDesc.to_string())
+        .for_server()
         .send()
         .await?;
 
@@ -358,10 +377,10 @@ pub async fn artist_albums_list_route(req: RouteRequest) -> Result<View, RouteEr
 
     let response = CLIENT
         .get(&format!("{host}/menu/albums"))
-        .query_param("moosicboxProfile", &profile().await)
         .query_param("artistId", artist_id)
         .query_param("source", source.as_ref())
         .query_param("albumType", album_type.as_ref())
+        .for_server()
         .send()
         .await?;
 
@@ -416,8 +435,8 @@ pub async fn audio_zones_route(req: RouteRequest) -> Result<Content, RouteError>
         Method::Post => Some(
             CLIENT
                 .post(&format!("{host}/audio-zone"))
-                .header("moosicbox-profile", &profile().await)
                 .query_param("name", "New Zone")
+                .for_server()
                 .send()
                 .await?,
         ),
@@ -427,13 +446,13 @@ pub async fn audio_zones_route(req: RouteRequest) -> Result<Content, RouteError>
             Some(
                 CLIENT
                     .patch(&format!("{host}/audio-zone"))
-                    .header("moosicbox-profile", &profile().await)
                     .query_param("id", &id.to_string())
                     .json(&UpdateAudioZone {
                         id,
                         name: Some(name),
                         players: None,
                     })
+                    .for_server()
                     .send()
                     .await?,
             )
@@ -442,8 +461,8 @@ pub async fn audio_zones_route(req: RouteRequest) -> Result<Content, RouteError>
             let id = zone_id()?;
             let response = CLIENT
                 .delete(&format!("{host}/audio-zone"))
-                .header("moosicbox-profile", &profile().await)
                 .query_param("id", &id.to_string())
+                .for_server()
                 .send()
                 .await?;
 
@@ -525,13 +544,13 @@ pub async fn audio_zone_players_route(req: RouteRequest) -> Result<Content, Rout
 
     let response = CLIENT
         .patch(&format!("{host}/audio-zone"))
-        .header("moosicbox-profile", &profile().await)
         .query_param("id", &zone_id.to_string())
         .json(&UpdateAudioZone {
             id: zone_id,
             name: None,
             players: Some(players),
         })
+        .for_server()
         .send()
         .await?;
 
@@ -680,6 +699,7 @@ pub async fn setup_server_route(req: RouteRequest) -> Result<Content, RouteError
                     .unwrap_or_else(|| url.clone()),
                 api_url: url,
                 profile: None,
+                token: None,
             };
 
             STATE.add_connection(connection.clone()).await?;
@@ -782,7 +802,7 @@ pub fn confirm_delete_route(req: &RouteRequest) -> Result<Content, RouteError> {
 async fn fetch_audio_zones(host: &str) -> Result<Vec<ApiAudioZoneWithSession>, RouteError> {
     let response = CLIENT
         .get(&format!("{host}/audio-zone/with-session"))
-        .header("moosicbox-profile", &profile().await)
+        .for_server()
         .send()
         .await?;
 
@@ -973,7 +993,7 @@ pub async fn select_playback_session_route(req: RouteRequest) -> Result<(), Rout
 async fn playback_sessions_content(host: &str) -> Result<Content, RouteError> {
     let response = CLIENT
         .get(&format!("{host}/session/sessions"))
-        .header("moosicbox-profile", &profile().await)
+        .for_server()
         .send()
         .await?;
 
@@ -1150,9 +1170,9 @@ pub async fn artist_route(req: RouteRequest) -> Result<Container, RouteError> {
 
         let response = CLIENT
             .get(&format!("{host}/menu/artist"))
-            .query_param("moosicboxProfile", &profile().await)
             .query_param("artistId", artist_id)
             .query_param_opt("source", source.as_ref().map(AsRef::as_ref))
+            .for_server()
             .send()
             .await?;
 
@@ -1226,9 +1246,9 @@ async fn fetch_artists(
 ) -> Result<Vec<ApiArtist>, RouteError> {
     let response = CLIENT
         .get(&format!("{host}/menu/artists"))
-        .header("moosicbox-profile", &profile().await)
         .query_param("sort", if descending { "name-desc" } else { "name-asc" })
         .query_param_opt("search", search.filter(|search| !search.is_empty()))
+        .for_server()
         .send()
         .await?;
 
@@ -1303,10 +1323,10 @@ pub async fn fetch_download_tasks(
 
     let response = CLIENT
         .get(&format!("{host}/downloader/download-tasks"))
-        .header("moosicbox-profile", &profile().await)
         .query_param("offset", &offset.to_string())
         .query_param("limit", &limit.to_string())
         .query_param("state", states)
+        .for_server()
         .send()
         .await?;
 
@@ -1413,7 +1433,7 @@ pub async fn settings_connection_profiles_route(req: RouteRequest) -> Result<Con
         .find(|connection| &connection.name == name)
         .ok_or_else(|| RouteError::RouteFailed(format!("No connection named {name}").into()))?;
 
-    let profiles = fetch_profiles(&connection.api_url).await;
+    let profiles = fetch_profiles(&connection).await;
     if let Err(e) = &profiles {
         log::debug!("settings_connection_profiles_route: no profiles for {name}: {e:?}");
     }
@@ -1427,17 +1447,146 @@ pub async fn settings_connection_profiles_route(req: RouteRequest) -> Result<Con
     Ok(Content::builder().with_fragments(field).build())
 }
 
+/// Handles a connection's sign-in.
+///
+/// * `GET` shows whether it's signed in, or needs to be.
+/// * `POST` signs in with the `token` form field: an access token, or a magic
+///   link from the server, which is exchanged for one.
+/// * `DELETE` signs out.
+///
+/// Signing in or out reconnects when it's the active connection.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] for any other method
+/// * [`RouteError::MissingQueryParam`] if `name` is missing
+/// * [`RouteError::ParseBody`] if the sign-in form is invalid
+/// * [`RouteError::AppState`] if the connection can't be read, saved, or reconnected
+/// * [`RouteError::RouteFailed`] if there's no connection by that name, or the
+///   magic link can't be exchanged
+pub async fn settings_connection_sign_in_route(req: RouteRequest) -> Result<Content, RouteError> {
+    let name = req
+        .query
+        .get("name")
+        .ok_or(RouteError::MissingQueryParam("name"))?;
+    let mut connection = STATE
+        .get_connections()
+        .await?
+        .into_iter()
+        .find(|connection| &connection.name == name)
+        .ok_or_else(|| RouteError::RouteFailed(format!("No connection named {name}").into()))?;
+
+    match req.method {
+        Method::Get => {}
+        Method::Post => {
+            let SignInRequest { token } = req.parse_form()?;
+            connection.token = Some(sign_in_token(&connection, token.trim()).await?);
+            save_connection_credentials(name, &connection).await?;
+        }
+        Method::Delete => {
+            connection.token = None;
+            save_connection_credentials(name, &connection).await?;
+        }
+        _ => return Err(RouteError::UnsupportedMethod),
+    }
+
+    let is_current = STATE
+        .get_current_connection()
+        .await?
+        .is_some_and(|current| current.name == connection.name);
+    let state = if connection.token.is_some() {
+        SignIn::SignedIn
+    } else if is_current
+        && matches!(
+            STATE.connection_status().await,
+            moosicbox_app_models::ConnectionStatus::AuthenticationRequired
+        )
+    {
+        SignIn::Required
+    } else {
+        SignIn::NotNeeded
+    };
+
+    Ok(Content::builder()
+        .with_fragments(moosicbox_app_native_ui::settings::connection_sign_in(
+            &connection,
+            Some(state),
+        ))
+        .build())
+}
+
+/// The access token to sign in with: the token itself, or the one a magic
+/// link from the server is exchanged for.
+async fn sign_in_token(connection: &Connection, value: &str) -> Result<String, RouteError> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct MagicTokenCredentials {
+        access_token: String,
+    }
+
+    // A magic link looks like `…/auth?magicToken=…`
+    let magic_token = value
+        .split_once("magicToken=")
+        .and_then(|(_, rest)| rest.split('&').next())
+        .filter(|token| !token.is_empty());
+    let Some(magic_token) = magic_token else {
+        return Ok(value.to_string());
+    };
+
+    let response = CLIENT
+        .get(&format!("{}/auth/magic-token", connection.api_url))
+        .query_param("magicToken", magic_token)
+        .send()
+        .await?;
+
+    if !response.status().is_success() {
+        let message = format!("Couldn't sign in with that link: {}", response.status());
+        return Err(RouteError::RouteFailed(message.into()));
+    }
+
+    let credentials: MagicTokenCredentials = response.json().await?;
+
+    Ok(credentials.access_token)
+}
+
+/// Saves a connection's new credentials, reconnecting if it's the active one.
+async fn save_connection_credentials(
+    name: &str,
+    connection: &Connection,
+) -> Result<(), RouteError> {
+    STATE.update_connection(name, connection.clone()).await?;
+
+    if STATE
+        .get_current_connection()
+        .await?
+        .is_some_and(|current| current.name == connection.name)
+    {
+        STATE.select_connection(connection, DEFAULT_PROFILE).await?;
+    }
+
+    Ok(())
+}
+
+/// Form body for signing in to a server.
+#[derive(Deserialize)]
+struct SignInRequest {
+    token: String,
+}
+
 /// Fetches the names of a server's profiles.
-async fn fetch_profiles(api_url: &str) -> Result<Vec<String>, RouteError> {
+async fn fetch_profiles(connection: &Connection) -> Result<Vec<String>, RouteError> {
     #[derive(Deserialize)]
     struct ApiProfile {
         name: String,
     }
 
-    let response = CLIENT
-        .get(&format!("{api_url}/config/profiles"))
-        .send()
-        .await?;
+    // This may be a server other than the active one, so it gets its own token
+    let request = CLIENT.get(&format!("{}/config/profiles", connection.api_url));
+    let request = match &connection.token {
+        Some(token) => request.header("authorization", &format!("Bearer {token}")),
+        None => request,
+    };
+    let response = request.send().await?;
 
     if !response.status().is_success() {
         let message = format!("Error: {} {}", response.status(), response.text().await?);
@@ -1485,6 +1634,14 @@ pub async fn settings_connections_route(req: RouteRequest) -> Result<View, Route
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
                 .map_err(RouteError::RouteFailed)?;
 
+            // The form doesn't hold the access token, so keep the saved one
+            let token = STATE
+                .get_connections()
+                .await?
+                .into_iter()
+                .find(|connection| &connection.name == name)
+                .and_then(|connection| connection.token);
+
             let connections = STATE
                 .update_connection(
                     name,
@@ -1492,6 +1649,7 @@ pub async fn settings_connections_route(req: RouteRequest) -> Result<View, Route
                         name: update.name,
                         api_url: update.api_url,
                         profile: update.profile.filter(|profile| !profile.trim().is_empty()),
+                        token,
                     },
                 )
                 .await?;
@@ -1539,6 +1697,7 @@ pub async fn settings_new_connection_route(req: RouteRequest) -> Result<View, Ro
             name,
             api_url: String::new(),
             profile: None,
+            token: None,
         })
         .await?;
 
@@ -1616,7 +1775,7 @@ async fn settings_music_api_settings_markup(state: &State) -> Result<Container, 
 
     let response = CLIENT
         .get(&format!("{}/music-api", connection.api_url))
-        .query_param("moosicboxProfile", &profile().await)
+        .for_server()
         .send()
         .await?;
 
@@ -1676,7 +1835,7 @@ pub async fn music_api_scan_route(req: RouteRequest) -> Result<Content, RouteErr
         let music_api: ApiMusicApi = CLIENT
             .post(&format!("{host}/music-api/scan"))
             .query_param("apiSource", api_source.as_ref())
-            .query_param("moosicboxProfile", &profile().await)
+            .for_server()
             .send()
             .await
             .inspect(|x| {
@@ -1746,6 +1905,7 @@ mod tests {
                 name: "Offline".into(),
                 api_url: "http://127.0.0.1:1".into(),
                 profile: None,
+                token: None,
             }),
             ..Default::default()
         };
@@ -1776,6 +1936,7 @@ mod tests {
                 name: "Remote".into(),
                 api_url: "http://127.0.0.1:8500".into(),
                 profile: None,
+                token: None,
             }),
             ..Default::default()
         };
@@ -1846,7 +2007,7 @@ pub async fn music_api_enable_scan_origin_route(req: RouteRequest) -> Result<Con
         let music_api: ApiMusicApi = CLIENT
             .post(&format!("{host}/music-api/scan-origins"))
             .query_param("apiSource", api_source.as_ref())
-            .query_param("moosicboxProfile", &profile().await)
+            .for_server()
             .send()
             .await?
             .json()
@@ -1904,8 +2065,8 @@ pub async fn music_api_auth_route(req: RouteRequest) -> Result<Content, RouteErr
         let response = CLIENT
             .post(&format!("{host}/music-api/auth"))
             .query_param("apiSource", api_source.as_ref())
-            .query_param("moosicboxProfile", &profile().await)
             .form(&auth_values)
+            .for_server()
             .send()
             .await?;
 
@@ -2034,9 +2195,9 @@ async fn search_api_source(
     let url = format!("{host}/music-api/search");
     let response = CLIENT
         .get(&url)
-        .query_param("moosicboxProfile", &profile().await)
         .query_param("query", query)
         .query_param("apiSource", api_source.as_ref())
+        .for_server()
         .send()
         .await?;
 
@@ -2107,11 +2268,11 @@ pub async fn download(req: RouteRequest) -> Result<(), RouteError> {
 
     let response = CLIENT
         .post(&format!("{host}/downloader/download"))
-        .header("moosicbox-profile", &profile().await)
         .query_param_opt("albumId", album_id)
         .query_param_opt("trackId", track_id)
         .query_param_opt("locationId", location_id.as_deref())
         .query_param("source", source.as_ref())
+        .for_server()
         .send()
         .await?;
 
@@ -2148,8 +2309,8 @@ pub async fn retry_download_route(req: RouteRequest) -> Result<(), RouteError> {
 
     let response = CLIENT
         .post(&format!("{host}/downloader/retry-download"))
-        .header("moosicbox-profile", &profile().await)
         .query_param("taskId", task_id)
+        .for_server()
         .send()
         .await?;
 
@@ -2199,9 +2360,9 @@ pub async fn library_route(req: RouteRequest) -> Result<Content, RouteError> {
 
     let response = CLIENT
         .request(req.method, &format!("{host}/menu/album"))
-        .header("moosicbox-profile", &profile().await)
         .query_param("albumId", album_id)
         .query_param("source", source.as_ref())
+        .for_server()
         .send()
         .await?;
 
@@ -2237,7 +2398,7 @@ pub async fn settings_download_settings_route(req: RouteRequest) -> Result<Conte
 async fn fetch_download_locations(host: &str) -> Result<Vec<(u64, String)>, RouteError> {
     let response = CLIENT
         .get(&format!("{host}/downloader/download-locations"))
-        .header("moosicbox-profile", &profile().await)
+        .for_server()
         .send()
         .await?;
 
@@ -2305,8 +2466,8 @@ pub async fn settings_downloads_download_location_route(
         _ => return Err(RouteError::UnsupportedMethod),
     };
     let response = request
-        .header("moosicbox-profile", &profile().await)
         .query_param("path", location)
+        .for_server()
         .send()
         .await?;
 
@@ -2376,7 +2537,7 @@ pub async fn settings_scan_settings_route(req: RouteRequest) -> Result<Content, 
 async fn scan_settings(host: &str) -> Result<Content, RouteError> {
     let response = CLIENT
         .get(&format!("{host}/scan/scan-paths"))
-        .header("moosicbox-profile", &profile().await)
+        .for_server()
         .send()
         .await?;
 
@@ -2428,8 +2589,8 @@ pub async fn settings_scan_scan_path_route(req: RouteRequest) -> Result<Content,
         Method::Delete => {
             let response = CLIENT
                 .delete(&format!("{host}/scan/scan-paths"))
-                .header("moosicbox-profile", &profile().await)
                 .query_param("path", path)
+                .for_server()
                 .send()
                 .await?;
 
@@ -2465,10 +2626,7 @@ async fn add_scan_path(host: &str, path: &str) -> Result<(), RouteError> {
     ];
 
     for request in requests {
-        let response = request
-            .header("moosicbox-profile", &profile().await)
-            .send()
-            .await?;
+        let response = request.for_server().send().await?;
 
         if !response.status().is_success() {
             let message = format!("Error: {} {}", response.status(), response.text().await?);
@@ -2528,8 +2686,8 @@ pub async fn settings_downloads_pick_location_route(
     if let Some(path) = pick_folder("Choose a download location").await {
         let response = CLIENT
             .post(&format!("{host}/downloader/download-locations"))
-            .header("moosicbox-profile", &profile().await)
             .query_param("path", &path)
+            .for_server()
             .send()
             .await?;
 

@@ -193,7 +193,8 @@ impl AppState {
         let connection_name = self.get_connection_name().await?;
         let connection_id = self.get_or_init_connection_id().await?;
         let config = ConnectionConfig::new(connection.api_url, profile, connection_id)?
-            .with_connection_name(connection_name);
+            .with_connection_name(connection_name)
+            .with_credentials(None, None, connection.token);
 
         self.activate_connection(config).await
     }
@@ -230,7 +231,8 @@ impl AppState {
 
         let connection_id = self.get_or_init_connection_id().await?;
         let config = ConnectionConfig::new(connection.api_url.clone(), profile, connection_id)?
-            .with_connection_name(Some(connection.name.clone()));
+            .with_connection_name(Some(connection.name.clone()))
+            .with_credentials(None, None, connection.token.clone());
         self.replace_connection(config).await
     }
 
@@ -724,6 +726,7 @@ mod tests {
             name: "Test Server".to_string(),
             api_url: "http://127.0.0.1:9".to_string(),
             profile: None,
+            token: None,
         };
         let persistence = state.persistence().await;
         persistence
@@ -791,6 +794,7 @@ mod tests {
             name: "Test Server".to_string(),
             api_url: "https://test.example.com".to_string(),
             profile: None,
+            token: None,
         };
 
         let connections = state
@@ -821,6 +825,7 @@ mod tests {
             name: "Current Server".to_string(),
             api_url: "https://current.example.com".to_string(),
             profile: None,
+            token: None,
         };
 
         state
@@ -852,6 +857,7 @@ mod tests {
             name: "Selected Server".to_string(),
             api_url: "http://127.0.0.1:9".to_string(),
             profile: None,
+            token: None,
         };
 
         state
@@ -893,6 +899,7 @@ mod tests {
             name: "Temp Server".to_string(),
             api_url: "https://temp.example.com".to_string(),
             profile: None,
+            token: None,
         };
 
         state
@@ -927,12 +934,14 @@ mod tests {
             name: "Server 1".to_string(),
             api_url: "https://server1.example.com".to_string(),
             profile: None,
+            token: None,
         };
 
         let connection2 = Connection {
             name: "Server 2".to_string(),
             api_url: "https://server2.example.com".to_string(),
             profile: None,
+            token: None,
         };
 
         state
@@ -964,6 +973,7 @@ mod tests {
             name: "Current".to_string(),
             api_url: "https://current.example.com".to_string(),
             profile: None,
+            token: None,
         };
 
         state
@@ -1001,6 +1011,7 @@ mod tests {
             name: "Original".to_string(),
             api_url: "https://original.example.com".to_string(),
             profile: None,
+            token: None,
         };
 
         state
@@ -1012,6 +1023,7 @@ mod tests {
             name: "Updated".to_string(),
             api_url: "https://updated.example.com".to_string(),
             profile: None,
+            token: None,
         };
 
         let connections = state

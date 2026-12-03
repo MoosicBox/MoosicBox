@@ -3,11 +3,12 @@
 //! Album and artist images load straight from the server, so their URLs
 //! carry the active profile (and, for servers that need it, the access
 //! token). The app keeps this in step with its connection through
-//! [`set_profile`].
+//! [`set_profile`] and [`set_token`].
 
 use std::sync::RwLock;
 
 static PROFILE: RwLock<String> = RwLock::new(String::new());
+static TOKEN: RwLock<Option<String>> = RwLock::new(None);
 
 /// The profile file URLs ask the server for.
 const DEFAULT_PROFILE: &str = "master";
@@ -37,4 +38,43 @@ pub fn profile() -> String {
     } else {
         profile.clone()
     }
+}
+
+/// Sets the access token server requests and file URLs carry, for servers
+/// that require one.
+///
+/// # Panics
+///
+/// * If the server token lock is poisoned
+pub fn set_token(token: Option<&str>) {
+    let mut current = TOKEN.write().unwrap();
+    if current.as_deref() != token {
+        *current = token.map(ToString::to_string);
+    }
+}
+
+/// The access token server requests and file URLs carry, if any.
+///
+/// # Panics
+///
+/// * If the server token lock is poisoned
+#[must_use]
+pub fn token() -> Option<String> {
+    TOKEN.read().unwrap().clone()
+}
+
+/// The query parameters a file URL needs: the profile, and the access token
+/// when the server requires one.
+#[must_use]
+pub fn files_query() -> String {
+    let profile = crate::albums::encode_query_value(&profile());
+    token().map_or_else(
+        || format!("moosicboxProfile={profile}"),
+        |token| {
+            format!(
+                "moosicboxProfile={profile}&authorization={}",
+                crate::albums::encode_query_value(&token)
+            )
+        },
+    )
 }

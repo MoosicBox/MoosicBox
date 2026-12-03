@@ -348,6 +348,7 @@ fn production_settings_exact_mouse_targets_activate() {
         name: "New connection".into(),
         api_url: "http://127.0.0.1:1".into(),
         profile: None,
+        token: None,
     };
     let connected: hyperchad::transformer::Container = moosicbox_app_native_ui::settings::settings(
         &moosicbox_app_native_ui::state::State::default(),
