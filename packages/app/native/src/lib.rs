@@ -215,6 +215,9 @@ impl AppRoutes for Router {
         .with_no_content_result("/playback-sessions/select", |req| async {
             routes::select_playback_session_route(req).await
         })
+        .with_route_result("/playback-quality", |req| async {
+            routes::handle_route_result(routes::playback_quality_route(req).await)
+        })
     }
 
     fn with_settings_routes(self) -> Self {

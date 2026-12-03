@@ -14,6 +14,7 @@ pub mod audio_zones;
 pub mod downloads;
 pub mod formatting;
 pub mod play_queue;
+pub mod playback_quality;
 pub mod playback_sessions;
 pub mod search;
 pub mod settings;
@@ -28,6 +29,7 @@ use hyperchad::{
 use moosicbox_music_models::{API_SOURCES, ApiSource, TrackApiSource, api::ApiTrack, id::Id};
 use moosicbox_session_models::{ApiSession, ApiUpdateSession};
 use play_queue::play_queue;
+use playback_quality::PLAYBACK_QUALITY_ID;
 use search::search;
 use serde::{Deserialize, Serialize};
 use state::State;
@@ -390,6 +392,17 @@ pub fn player(state: &State) -> Containers {
                             width=(FOOTER_ICON_SIZE)
                             height=(FOOTER_ICON_SIZE)
                             src=(public_img!("speaker-white.svg"));
+                    }
+                    button
+                        width=(FOOTER_ICON_SIZE)
+                        height=(FOOTER_ICON_SIZE)
+                        margin-left=10
+                        fx-click=fx { element_by_id(PLAYBACK_QUALITY_ID).toggle_visibility() }
+                    {
+                        image
+                            width=(FOOTER_ICON_SIZE)
+                            height=(FOOTER_ICON_SIZE)
+                            src=(public_img!("more-options-white.svg"));
                     }
                     button
                         width=(FOOTER_ICON_SIZE)
@@ -814,6 +827,7 @@ pub fn page(state: &State, slot: &Containers) -> Containers {
             (play_queue(state))
             (audio_zones())
             (playback_sessions())
+            (playback_quality::playback_quality_modal())
             (search(state, &api_sources, false, false))
         }
     }

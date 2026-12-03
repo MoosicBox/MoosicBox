@@ -26,7 +26,8 @@ use moosicbox_music_api::{SourceToMusicApi as _, profiles::PROFILES};
 use moosicbox_music_api_api::models::{ApiMusicApi, AuthValues};
 use moosicbox_music_api_models::search::api::ApiSearchResultsResponse;
 use moosicbox_music_models::{
-    API_SOURCES, AlbumSort, AlbumType, ApiSource, TrackApiSource, TryFromStringTrackApiSourceError,
+    API_SOURCES, AlbumSort, AlbumType, ApiSource, AudioFormat, PlaybackQuality, TrackApiSource,
+    TryFromStringTrackApiSourceError,
     api::{ApiAlbum, ApiArtist},
 };
 use moosicbox_paging::Page;
@@ -504,6 +505,41 @@ pub async fn playback_target_route(req: RouteRequest) -> Result<Content, RouteEr
     let connection = require_ready_connection(&state)?;
 
     audio_zones_content(&connection.api_url).await
+}
+
+/// Handles the playback quality picker. `GET` lists the formats and `POST
+/// ?format=` makes one the format playback is transcoded to, applying it to
+/// active players and remembering it. Both answer with the refreshed picker.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] for any other method
+/// * [`RouteError::MissingQueryParam`] if `format` is missing when choosing
+/// * [`RouteError::StrumParse`] if `format` isn't a known format
+/// * [`RouteError::AppState`] if the choice can't be saved or applied
+pub async fn playback_quality_route(req: RouteRequest) -> Result<Content, RouteError> {
+    match req.method {
+        Method::Get => {}
+        Method::Post => {
+            let format = req
+                .query
+                .get("format")
+                .ok_or(RouteError::MissingQueryParam("format"))?
+                .parse::<AudioFormat>()?;
+            STATE
+                .set_playback_quality(PlaybackQuality { format })
+                .await?;
+        }
+        _ => return Err(RouteError::UnsupportedMethod),
+    }
+
+    let current = *STATE.playback_quality.read().await;
+
+    Ok(Content::builder()
+        .with_fragments(moosicbox_app_native_ui::playback_quality::playback_quality(
+            current,
+        ))
+        .build())
 }
 
 /// Fetches the server's audio zones with their sessions.
