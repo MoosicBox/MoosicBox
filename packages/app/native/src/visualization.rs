@@ -23,6 +23,43 @@ use switchy::unsync::{futures::FutureExt, task::JoinHandle, util::CancellationTo
 
 use crate::STATE;
 
+/// How long to wait before asking again for a visualization that failed,
+/// doubling after each failure up to [`MAX_RETRY_DELAY`]. Visualizations
+/// update every frame, so without a wait a failure is asked again ~60 times a
+/// second, and the server passes each on to a music service that can turn
+/// the flood away.
+const RETRY_DELAY: Duration = Duration::from_secs(5);
+/// The longest wait before asking again for a visualization that failed.
+const MAX_RETRY_DELAY: Duration = Duration::from_mins(5);
+
+/// When a visualization that failed may be asked for again.
+#[derive(Debug, Clone, Copy)]
+struct Retry {
+    failures: u32,
+    at: switchy::time::Instant,
+}
+
+impl Retry {
+    /// The retry after one more failure than `previous`.
+    fn after(previous: Option<Self>) -> Self {
+        let failures = previous.map_or(1, |x| x.failures.saturating_add(1));
+        let delay = RETRY_DELAY
+            .saturating_mul(2_u32.saturating_pow(failures - 1))
+            .min(MAX_RETRY_DELAY);
+        let now = switchy::time::Instant::now();
+
+        Self {
+            failures,
+            at: now.checked_add(delay).unwrap_or(now),
+        }
+    }
+
+    /// Whether it's too soon to ask again.
+    fn waiting(self) -> bool {
+        !self.at.remaining().is_zero()
+    }
+}
+
 static INTERVAL_PERIOD: LazyLock<RwLock<Option<Duration>>> =
     LazyLock::new(|| RwLock::new(Some(Duration::from_millis(16))));
 static DIMENSIONS: LazyLock<RwLock<(f32, f32)>> = LazyLock::new(|| RwLock::new((0.0, 0.0)));
@@ -254,6 +291,8 @@ async fn update_visualization(
 
     static CACHE: LazyLock<RwLock<BTreeMap<String, Arc<[u8]>>>> =
         LazyLock::new(|| RwLock::new(BTreeMap::new()));
+    static RETRIES: LazyLock<RwLock<BTreeMap<String, Retry>>> =
+        LazyLock::new(|| RwLock::new(BTreeMap::new()));
 
     let track_id = track.id;
     let api_source = track.api_source;
@@ -295,6 +334,12 @@ async fn update_visualization(
         return;
     }
 
+    // A visualization that just failed waits before it's asked for again
+    let retry = RETRIES.read().await.get(&key).copied();
+    if retry.is_some_and(Retry::waiting) {
+        return;
+    }
+
     clear_canvas().await;
 
     *PREV_CURSOR_X.write().unwrap() = None;
@@ -309,20 +354,26 @@ async fn update_visualization(
             None,
         )
         .await;
-    let Ok(value) = resp else {
-        moosicbox_assert::die_or_error!("Failed to get visualization: {:?}", resp.err().unwrap());
-        return;
+    let buf = resp.map_err(|e| e.to_string()).and_then(|value| {
+        serde_json::from_value::<Arc<[u8]>>(value)
+            .map_err(|e| format!("Invalid visualization data: {e}"))
+    });
+    let buf = match buf {
+        Ok(buf) => buf,
+        Err(e) => {
+            let retry = Retry::after(retry);
+            log::warn!(
+                "Failed to get visualization for {api_source} track {track_id} \
+                 ({} failures, trying again in {:?}): {e}",
+                retry.failures,
+                retry.at.remaining()
+            );
+            RETRIES.write().await.insert(key, retry);
+            return;
+        }
     };
 
-    let buf: Result<Arc<[u8]>, _> = serde_json::from_value(value);
-    let Ok(buf) = buf else {
-        moosicbox_assert::die_or_error!(
-            "Failed to get visualization data from response: {:?}",
-            buf.err().unwrap()
-        );
-        return;
-    };
-
+    RETRIES.write().await.remove(&key);
     binding.insert(key, buf.clone());
 
     drop(binding);
@@ -414,5 +465,34 @@ pub async fn check_visualization_update() {
         }
     } else {
         drop(session);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The wait before the next try, for a retry made just now.
+    fn delay(retry: Retry) -> Duration {
+        retry.at.remaining()
+    }
+
+    #[test]
+    fn failed_visualizations_wait_longer_after_each_failure() {
+        let first = Retry::after(None);
+        assert_eq!(first.failures, 1);
+        assert!(first.waiting());
+        assert!(delay(first) <= RETRY_DELAY && delay(first) > RETRY_DELAY / 2);
+
+        let second = Retry::after(Some(first));
+        assert_eq!(second.failures, 2);
+        assert!(delay(second) > RETRY_DELAY);
+
+        let mut retry = second;
+        for _ in 0..40 {
+            retry = Retry::after(Some(retry));
+        }
+        assert!(delay(retry) <= MAX_RETRY_DELAY);
+        assert!(delay(retry) > MAX_RETRY_DELAY / 2);
     }
 }
