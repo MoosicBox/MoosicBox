@@ -141,6 +141,14 @@ impl Control {
                         label: &self.spec.label,
                     });
                 }
+                if self.spec.button_content == super::spec::ButtonContent::StyledLabel {
+                    return Box::new(StyledButton {
+                        id: LayoutId::from(key.to_owned()),
+                        label: &self.spec.label,
+                        focused,
+                        disabled: self.spec.disabled,
+                    });
+                }
                 Box::new(
                     ButtonComponent::new(key.to_owned(), &self.spec.label, state).styles(
                         bmux_tui_components::button::ButtonStyles {
@@ -179,6 +187,57 @@ impl Component for InlineLink<'_> {
         )
     }
     fn paint(&self, _: &LayoutNode, _: &mut PaintCx<'_, '_>) {}
+}
+
+/// Button with explicit `HyperChad` box styling (`background`, `border`, or
+/// `border-radius`). Paints the centered label in the node's own style instead
+/// of wrapping it in `[ ... ]` brackets.
+struct StyledButton<'a> {
+    id: LayoutId,
+    label: &'a str,
+    focused: bool,
+    disabled: bool,
+}
+impl Component for StyledButton<'_> {
+    fn layout(&self, constraints: Constraints, cx: &mut LayoutCx) -> LayoutNode {
+        cx.record_measurement();
+        let width = unicode_width::UnicodeWidthStr::width(self.label).saturating_add(2);
+        LayoutNode::leaf(
+            self.id.clone(),
+            constraints.constrain(bmux_tui::component::LogicalSize::new(
+                u64::try_from(width).unwrap_or(u64::MAX),
+                1,
+            )),
+        )
+    }
+
+    fn paint(&self, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+        let width = u16::try_from(layout.size.width).unwrap_or(u16::MAX);
+        let height = u16::try_from(layout.size.height).unwrap_or(u16::MAX);
+        if width == 0 || height == 0 {
+            return;
+        }
+        let mut style = Style::new();
+        if self.disabled {
+            style = style.add_modifier(bmux_tui::style::Modifier::DIM);
+        } else if self.focused {
+            style = style
+                .add_modifier(bmux_tui::style::Modifier::BOLD)
+                .add_modifier(bmux_tui::style::Modifier::UNDERLINE);
+        }
+        let label_width =
+            u16::try_from(unicode_width::UnicodeWidthStr::width(self.label)).unwrap_or(u16::MAX);
+        let offset_x = i32::from(width.saturating_sub(label_width) / 2);
+        let offset_y = i64::from(height / 2);
+        let line_width = width.saturating_sub(u16::try_from(offset_x).unwrap_or(0));
+        cx.write_line(
+            bmux_tui::paint::LocalRect::new(offset_x, offset_y, line_width, 1),
+            &bmux_tui::text::Line::from_spans(vec![bmux_tui::text::Span::styled(
+                self.label.to_owned(),
+                style,
+            )]),
+        );
+    }
 }
 
 struct Empty(LayoutId);

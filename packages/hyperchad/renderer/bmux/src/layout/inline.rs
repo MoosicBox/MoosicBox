@@ -7,10 +7,198 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
     CellRect, Color, Container, Draft, Edges, Element, Engine, FontWeight, LayoutOptions,
-    LeafMeasure, LogicalSize, MAX_EXTENT, Modifier, OverflowWrap, Style, TextAlign,
-    TextDecorationLine, TextOverflow, Visibility, WhiteSpace, child_path, distributed, hidden,
-    node_key, signed,
+    LeafMeasure, LogicalSize, MAX_EXTENT, Modifier, Number, OverflowWrap, Style, TerminalMetrics,
+    TextAlign, TextDecorationLine, TextOverflow, Visibility, WhiteSpace, child_path, distributed,
+    hidden, node_key, signed,
 };
+
+/// Resolved border stroke for one side of a box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BorderSide {
+    pub width_px: u16,
+    pub color: Color,
+}
+
+/// Resolved border edges for a box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BorderEdges {
+    pub top: Option<BorderSide>,
+    pub right: Option<BorderSide>,
+    pub bottom: Option<BorderSide>,
+    pub left: Option<BorderSide>,
+}
+
+impl BorderEdges {
+    #[must_use]
+    pub const fn any(&self) -> bool {
+        self.top.is_some() || self.right.is_some() || self.bottom.is_some() || self.left.is_some()
+    }
+
+    #[must_use]
+    pub const fn first_color(&self) -> Option<Color> {
+        if let Some(side) = self.top {
+            Some(side.color)
+        } else if let Some(side) = self.right {
+            Some(side.color)
+        } else if let Some(side) = self.bottom {
+            Some(side.color)
+        } else if let Some(side) = self.left {
+            Some(side.color)
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub const fn max_width_px(&self) -> u16 {
+        let mut max = 0u16;
+        if let Some(side) = self.top
+            && side.width_px > max
+        {
+            max = side.width_px;
+        }
+        if let Some(side) = self.right
+            && side.width_px > max
+        {
+            max = side.width_px;
+        }
+        if let Some(side) = self.bottom
+            && side.width_px > max
+        {
+            max = side.width_px;
+        }
+        if let Some(side) = self.left
+            && side.width_px > max
+        {
+            max = side.width_px;
+        }
+        max
+    }
+}
+
+/// Resolved per-corner radii in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CornerRadii {
+    pub top_left: u16,
+    pub top_right: u16,
+    pub bottom_right: u16,
+    pub bottom_left: u16,
+}
+
+impl CornerRadii {
+    #[must_use]
+    pub const fn any(&self) -> bool {
+        self.top_left > 0 || self.top_right > 0 || self.bottom_right > 0 || self.bottom_left > 0
+    }
+
+    #[must_use]
+    pub const fn as_array(&self) -> [u16; 4] {
+        [
+            self.top_left,
+            self.top_right,
+            self.bottom_right,
+            self.bottom_left,
+        ]
+    }
+}
+
+/// Resolved box-level chrome (borders, corner radii, own background, parent background).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BoxDecoration {
+    pub border: BorderEdges,
+    pub radius: CornerRadii,
+    pub has_own_background: bool,
+    pub parent_bg: Option<Color>,
+    pub styled_box: bool,
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn resolve_radius_px(number: Option<&Number>, min_px: f32) -> u16 {
+    let Some(number) = number else {
+        return 0;
+    };
+    let value = match number {
+        Number::Real(v)
+        | Number::RealVw(v)
+        | Number::RealVh(v)
+        | Number::RealDvw(v)
+        | Number::RealDvh(v) => *v,
+        Number::Integer(v)
+        | Number::IntegerVw(v)
+        | Number::IntegerVh(v)
+        | Number::IntegerDvw(v)
+        | Number::IntegerDvh(v) => *v as f32,
+        Number::RealPercent(p) => (*p / 100.0) * min_px,
+        Number::IntegerPercent(p) => (*p as f32 / 100.0) * min_px,
+        Number::Calc(_) => 0.0,
+    };
+    if !value.is_finite() || value <= 0.0 {
+        0
+    } else {
+        value.round().clamp(0.0, f32::from(u16::MAX)) as u16
+    }
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn resolve_border_side(spec: Option<&(hyperchad_color::Color, Number)>) -> Option<BorderSide> {
+    let (color, width) = spec?;
+    let width_f = match width {
+        Number::Real(v) => *v,
+        Number::Integer(v) => *v as f32,
+        _ => 1.0,
+    };
+    if !width_f.is_finite() || width_f <= 0.0 {
+        return None;
+    }
+    let width_px = width_f.round().clamp(1.0, f32::from(u16::MAX)) as u16;
+    Some(BorderSide {
+        width_px,
+        color: Color::Rgb(color.r, color.g, color.b),
+    })
+}
+
+impl BoxDecoration {
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn from_source(
+        node: &Container,
+        bounds: CellRect,
+        style: &TextStyle,
+        metrics: TerminalMetrics,
+    ) -> Self {
+        let border = BorderEdges {
+            top: resolve_border_side(node.border_top.as_ref()),
+            right: resolve_border_side(node.border_right.as_ref()),
+            bottom: resolve_border_side(node.border_bottom.as_ref()),
+            left: resolve_border_side(node.border_left.as_ref()),
+        };
+        let width_px = (bounds.width as f32) * metrics.cell_width;
+        let height_px = (bounds.height as f32) * metrics.cell_height;
+        let min_px = width_px.min(height_px);
+        let radius = CornerRadii {
+            top_left: resolve_radius_px(node.border_top_left_radius.as_ref(), min_px),
+            top_right: resolve_radius_px(node.border_top_right_radius.as_ref(), min_px),
+            bottom_right: resolve_radius_px(node.border_bottom_right_radius.as_ref(), min_px),
+            bottom_left: resolve_radius_px(node.border_bottom_left_radius.as_ref(), min_px),
+        };
+        let has_own_background = node.background.is_some();
+        Self {
+            border,
+            radius,
+            has_own_background,
+            parent_bg: style.parent_bg,
+            styled_box: has_own_background || border.any() || radius.any(),
+        }
+    }
+}
 
 /// How a node paints its own box background over previously painted cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -36,6 +224,7 @@ fn blend_channel(src: u8, dst: u8, alpha: u8) -> u8 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextStyle {
     pub style: Style,
+    pub parent_bg: Option<Color>,
     pub background_fill: BackgroundFill,
     pub white_space: WhiteSpace,
     pub overflow_wrap: OverflowWrap,
@@ -48,6 +237,7 @@ impl Default for TextStyle {
     fn default() -> Self {
         Self {
             style: Style::default(),
+            parent_bg: None,
             background_fill: BackgroundFill::Opaque,
             white_space: WhiteSpace::Normal,
             overflow_wrap: OverflowWrap::Normal,
@@ -62,6 +252,7 @@ impl TextStyle {
     #[must_use]
     pub fn inherit(&self, node: &Container) -> Self {
         let mut result = self.clone();
+        result.parent_bg = self.style.bg;
         // Descendants of a translucent backdrop without their own background
         // must not overwrite the dimmed backdrop with blank spaces.
         if self.background_fill != BackgroundFill::Opaque {

@@ -24,6 +24,7 @@ pub(super) enum Kind {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ButtonContent {
     NativeLabel,
+    StyledLabel,
     CompositeChildren,
 }
 
@@ -121,6 +122,8 @@ fn walk(
         label: text(node),
         button_content: if crate::layout::composite_button(node) {
             ButtonContent::CompositeChildren
+        } else if crate::layout::styled_box(node) {
+            ButtonContent::StyledLabel
         } else {
             ButtonContent::NativeLabel
         },

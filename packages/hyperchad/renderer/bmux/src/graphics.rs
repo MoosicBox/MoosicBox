@@ -256,10 +256,15 @@ impl ImagePreparation {
 /// })?;
 /// # Ok::<(), hyperchad_renderer_bmux::graphics::GraphicsError>(())
 /// ```
+type RoundedBoxKey = (u32, u32, [u8; 4], Option<([u8; 4], u16)>, [u16; 4]);
+
+const MAX_ROUNDED_BOX_CACHE: usize = 64;
+
 #[derive(Debug)]
 pub struct GraphicsStore {
     limits: GraphicsLimits,
     resources: BTreeMap<String, Resource>,
+    rounded_boxes: BTreeMap<RoundedBoxKey, Arc<[u8]>>,
     bytes: usize,
     clock: u64,
 }
@@ -270,6 +275,7 @@ impl GraphicsStore {
         Self {
             limits,
             resources: BTreeMap::new(),
+            rounded_boxes: BTreeMap::new(),
             bytes: 0,
             clock: 0,
         }
@@ -731,6 +737,44 @@ impl GraphicsStore {
         graphics: bool,
         alt: &str,
     ) -> Result<GraphicsPlacement, GraphicsError> {
+        self.placement_with_radii(
+            resource,
+            placement_key,
+            rect,
+            clip,
+            fit,
+            cell_pixels,
+            graphics,
+            alt,
+            [0; 4],
+        )
+    }
+
+    /// Build a placement with optional per-corner logical pixel radii
+    /// `[top_left, top_right, bottom_right, bottom_left]` for anti-aliased
+    /// rounded-corner image clipping.
+    ///
+    /// # Errors
+    /// Returns `InvalidKey` for an invalid placement identity, `InvalidAction` for
+    /// invalid cell metrics, or `Limit` on allocation or oversized alt text.
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    pub fn placement_with_radii(
+        &mut self,
+        resource: &str,
+        placement_key: &str,
+        rect: Rect,
+        clip: Rect,
+        fit: GraphicsFit,
+        cell_pixels: (f64, f64),
+        graphics: bool,
+        alt: &str,
+        radii_px: [u16; 4],
+    ) -> Result<GraphicsPlacement, GraphicsError> {
         self.key(placement_key)?;
         let visible = intersect(rect, clip);
         if visible.width == 0 || visible.height == 0 {
@@ -758,7 +802,9 @@ impl GraphicsStore {
             .get_mut(resource)
             .ok_or(GraphicsError::Missing)?;
         source.touched = touched;
-        let payload = if let Some(png) = source.png.as_ref().filter(|_| fit == GraphicsFit::Contain)
+        let has_radii = radii_px.iter().any(|&r| r > 0);
+        let payload = if !has_radii
+            && let Some(png) = source.png.as_ref().filter(|_| fit == GraphicsFit::Contain)
         {
             ImagePayload::Png {
                 bytes: Arc::clone(png),
@@ -792,10 +838,25 @@ impl GraphicsStore {
                 let start = (row as usize * source.width as usize + x as usize) * 4;
                 bytes.extend_from_slice(&source.rgba[start..start + width as usize * 4]);
             }
+            if has_radii {
+                let scaled = scale_radii_to_image(radii_px, rect, cell_pixels, width, height);
+                apply_corner_radii_mask(&mut bytes, width, height, scaled);
+            }
             ImagePayload::Pixels {
                 bytes: bytes.into(),
                 width,
                 height,
+                format: ImagePixelFormat::Rgba8,
+            }
+        } else if has_radii {
+            let mut bytes = source.rgba.to_vec();
+            let scaled =
+                scale_radii_to_image(radii_px, rect, cell_pixels, source.width, source.height);
+            apply_corner_radii_mask(&mut bytes, source.width, source.height, scaled);
+            ImagePayload::Pixels {
+                bytes: bytes.into(),
+                width: source.width,
+                height: source.height,
                 format: ImagePixelFormat::Rgba8,
             }
         } else {
@@ -821,6 +882,233 @@ impl GraphicsStore {
             z: 0,
         }))
     }
+
+    /// Build a Kitty `z < 0` anti-aliased rounded-rectangle background placement
+    /// for a styled container with `border_*_radius`.
+    ///
+    /// # Errors
+    /// Returns `InvalidKey` for an invalid placement identity or `Limit` if the
+    /// requested box exceeds pixel budgets.
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    pub fn rounded_box_placement(
+        &mut self,
+        placement_key: &str,
+        rect: Rect,
+        clip: Rect,
+        cell_pixels: (f64, f64),
+        fill: [u8; 4],
+        border: Option<([u8; 4], u16)>,
+        radii_px: [u16; 4],
+        z: i16,
+    ) -> Result<Option<ImagePlacement>, GraphicsError> {
+        self.key(placement_key)?;
+        let visible = intersect(rect, clip);
+        if visible.width == 0 || visible.height == 0 {
+            return Ok(None);
+        }
+        let width_px = (f64::from(rect.width) * cell_pixels.0).round().max(1.0) as u32;
+        let height_px = (f64::from(rect.height) * cell_pixels.1).round().max(1.0) as u32;
+        // Keep synthetic background surfaces bounded so full-viewport boxes do
+        // not allocate giant RGBA buffers.
+        if width_px > 1024 || height_px > 1024 {
+            return Ok(None);
+        }
+        let cache_key: RoundedBoxKey = (width_px, height_px, fill, border, radii_px);
+        let bytes = if let Some(cached) = self.rounded_boxes.get(&cache_key) {
+            Arc::clone(cached)
+        } else {
+            let radii_f = radii_px.map(f32::from);
+            let border_f = border.map(|(color, w)| (color, f32::from(w)));
+            let rasterized: Arc<[u8]> =
+                rasterize_rounded_box(width_px, height_px, fill, border_f, radii_f).into();
+            if self.rounded_boxes.len() >= MAX_ROUNDED_BOX_CACHE
+                && let Some(first_key) = self.rounded_boxes.keys().next().copied()
+            {
+                self.rounded_boxes.remove(&first_key);
+            }
+            self.rounded_boxes
+                .insert(cache_key, Arc::clone(&rasterized));
+            rasterized
+        };
+        Ok(Some(ImagePlacement {
+            key: ImageKey::new(placement_key),
+            payload: ImagePayload::Pixels {
+                bytes,
+                width: width_px,
+                height: height_px,
+                format: ImagePixelFormat::Rgba8,
+            },
+            destination: visible,
+            allocation: Some(ImageBounds::from(rect)),
+            clip: visible,
+            fit: ImageFit::Stretch,
+            lifecycle: ImageLifecycle::Frame,
+            z,
+        }))
+    }
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn scale_radii_to_image(
+    radii_px: [u16; 4],
+    rect: Rect,
+    cell_pixels: (f64, f64),
+    img_width: u32,
+    img_height: u32,
+) -> [f32; 4] {
+    let box_w = (f64::from(rect.width) * cell_pixels.0).max(1.0);
+    let box_h = (f64::from(rect.height) * cell_pixels.1).max(1.0);
+    let scale = (f64::from(img_width) / box_w).min(f64::from(img_height) / box_h) as f32;
+    radii_px.map(|r| f32::from(r) * scale)
+}
+
+/// Signed distance to an axis-aligned rounded rectangle centered at the origin
+/// with half-extents `(hx, hy)` and corner radii `[tl, tr, br, bl]`.
+/// Negative inside, zero on the boundary, positive outside.
+fn sd_rounded_box(px: f32, py: f32, hx: f32, hy: f32, radii: [f32; 4]) -> f32 {
+    let r = if px < 0.0 {
+        if py < 0.0 { radii[0] } else { radii[3] }
+    } else if py < 0.0 {
+        radii[1]
+    } else {
+        radii[2]
+    };
+    let qx = px.abs() - hx + r;
+    let qy = py.abs() - hy + r;
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+}
+
+/// Apply an anti-aliased per-corner rounded-rectangle alpha mask in-place to
+/// an RGBA8 image buffer (`radii_px = [top_left, top_right, bottom_right, bottom_left]`).
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+pub fn apply_corner_radii_mask(rgba: &mut [u8], width: u32, height: u32, radii_px: [f32; 4]) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let width_f = width as f32;
+    let height_f = height as f32;
+    let max_r = (width_f.min(height_f) * 0.5).max(0.0);
+    let radii = radii_px.map(|radius| radius.clamp(0.0, max_r));
+    if radii.iter().all(|&radius| radius <= 0.0) {
+        return;
+    }
+    let half_w = width_f * 0.5;
+    let half_h = height_f * 0.5;
+    let width_usize = width as usize;
+
+    // Only touch the 4 corner bounding boxes; interior pixels stay untouched.
+    let corners = [
+        (0u32, radii[0].ceil() as u32, 0u32, radii[0].ceil() as u32),
+        (
+            width.saturating_sub(radii[1].ceil() as u32),
+            width,
+            0u32,
+            radii[1].ceil() as u32,
+        ),
+        (
+            width.saturating_sub(radii[2].ceil() as u32),
+            width,
+            height.saturating_sub(radii[2].ceil() as u32),
+            height,
+        ),
+        (
+            0u32,
+            radii[3].ceil() as u32,
+            height.saturating_sub(radii[3].ceil() as u32),
+            height,
+        ),
+    ];
+
+    for (x0, x1, y0, y1) in corners {
+        let x1 = x1.min(width);
+        let y1 = y1.min(height);
+        for y in y0..y1 {
+            let py = (y as f32 + 0.5) - half_h;
+            let row = y as usize * width_usize;
+            for x in x0..x1 {
+                let px = (x as f32 + 0.5) - half_w;
+                let dist = sd_rounded_box(px, py, half_w, half_h, radii);
+                let coverage = (0.5 - dist).clamp(0.0, 1.0);
+                if coverage < 1.0 {
+                    let idx = (row + x as usize) * 4 + 3;
+                    if let Some(alpha) = rgba.get_mut(idx) {
+                        *alpha = (f32::from(*alpha) * coverage).round() as u8;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Rasterize an anti-aliased RGBA8 rounded rectangle with optional border stroke.
+#[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+pub fn rasterize_rounded_box(
+    width: u32,
+    height: u32,
+    fill: [u8; 4],
+    border: Option<([u8; 4], f32)>,
+    radii_px: [f32; 4],
+) -> Vec<u8> {
+    let mut out = vec![0u8; width as usize * height as usize * 4];
+    if width == 0 || height == 0 {
+        return out;
+    }
+    let width_f = width as f32;
+    let height_f = height as f32;
+    let max_r = (width_f.min(height_f) * 0.5).max(0.0);
+    let radii = radii_px.map(|radius| radius.clamp(0.0, max_r));
+    let half_w = width_f * 0.5;
+    let half_h = height_f * 0.5;
+    let border_w = border.map_or(0.0, |(_, bw)| bw.max(0.0));
+    let border_color = border.map_or(fill, |(color, _)| color);
+
+    for y in 0..height {
+        let py = (y as f32 + 0.5) - half_h;
+        let row = y as usize * width as usize;
+        for x in 0..width {
+            let px = (x as f32 + 0.5) - half_w;
+            let dist = sd_rounded_box(px, py, half_w, half_h, radii);
+            let outer_cov = (0.5 - dist).clamp(0.0, 1.0);
+            if outer_cov <= 0.0 {
+                continue;
+            }
+            let pixel = if border_w > 0.0 {
+                let inner_cov = (0.5 - (dist + border_w)).clamp(0.0, 1.0);
+                let mix = 1.0 - inner_cov;
+                let blend = |inner: u8, outer: u8| {
+                    f32::mul_add(f32::from(outer), mix, f32::from(inner) * inner_cov)
+                };
+                let red = blend(fill[0], border_color[0]).round() as u8;
+                let green = blend(fill[1], border_color[1]).round() as u8;
+                let blue = blend(fill[2], border_color[2]).round() as u8;
+                let alpha = (blend(fill[3], border_color[3]) * outer_cov).round() as u8;
+                [red, green, blue, alpha]
+            } else {
+                [
+                    fill[0],
+                    fill[1],
+                    fill[2],
+                    (f32::from(fill[3]) * outer_cov).round() as u8,
+                ]
+            };
+            let idx = (row + x as usize) * 4;
+            out[idx..idx + 4].copy_from_slice(&pixel);
+        }
+    }
+    out
 }
 
 // Bounds retained encoder output before allocation. Codec-internal scratch is

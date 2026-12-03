@@ -94,6 +94,8 @@ pub struct BmuxPresenter<W: Write> {
     #[cfg(feature = "images")]
     graphics_available: bool,
     #[cfg(feature = "images")]
+    kitty_graphics_available: bool,
+    #[cfg(feature = "images")]
     inner: bmux_tui_runtime::ImageTerminalPresenter<W, fn(&mut BmuxProgram, &mut PaintCx<'_, '_>)>,
     #[cfg(not(feature = "images"))]
     inner: bmux_tui_runtime::TerminalPresenter<W, fn(&mut BmuxProgram, &mut PaintCx<'_, '_>)>,
@@ -127,6 +129,7 @@ impl<W: Write> BmuxPresenter<W> {
             Self {
                 timing: None,
                 graphics_available: config.enabled && capabilities.any_supported(),
+                kitty_graphics_available: config.enabled && capabilities.kitty_graphics,
                 inner: bmux_tui_runtime::ImageTerminalPresenter::new(
                     terminal,
                     paint_program as fn(&mut BmuxProgram, &mut PaintCx<'_, '_>),
@@ -176,9 +179,15 @@ impl<W: Write> Presenter<BmuxProgram> for BmuxPresenter<W> {
 
     fn present(&mut self, program: &mut BmuxProgram) -> Result<PresentReport, Error> {
         #[cfg(feature = "images")]
-        program.set_graphics_available(self.graphics_available);
+        {
+            program.set_graphics_available(self.graphics_available);
+            program.set_kitty_graphics_available(self.kitty_graphics_available);
+        }
         #[cfg(not(feature = "images"))]
-        program.set_graphics_available(false);
+        {
+            program.set_graphics_available(false);
+            program.set_kitty_graphics_available(false);
+        }
         program.prepare()?;
         let measured = log::log_enabled!(log::Level::Debug) && self.timing.is_some();
         if measured
@@ -260,6 +269,7 @@ type AsyncInner<O> = bmux_tui_runtime::AsyncImageTerminalPresenter<
 #[cfg(all(target_os = "linux", feature = "images"))]
 pub(crate) struct AsyncBmuxPresenter<O: bmux_tui_runtime::CancellableOutput> {
     graphics_available: bool,
+    kitty_graphics_available: bool,
     inner: AsyncInner<O>,
     replies: Option<bmux_tui_runtime::input::OpaqueInputQueue>,
     unmatched: bmux_tui_runtime::input::OpaqueInputQueue,
@@ -277,6 +287,7 @@ impl<O: bmux_tui_runtime::CancellableOutput> AsyncBmuxPresenter<O> {
             replies: None,
             unmatched: bmux_tui_runtime::input::OpaqueInputQueue::default(),
             graphics_available: sync.graphics_available,
+            kitty_graphics_available: sync.kitty_graphics_available,
             inner: bmux_tui_runtime::AsyncImageTerminalPresenter::new(
                 sync.inner,
                 output,
@@ -365,6 +376,7 @@ impl<O: bmux_tui_runtime::CancellableOutput> Presenter<BmuxProgram> for AsyncBmu
     fn start_present(&mut self, program: &mut BmuxProgram) -> Result<Option<PresentReport>, Error> {
         self.process_replies()?;
         program.set_graphics_available(self.graphics_available);
+        program.set_kitty_graphics_available(self.kitty_graphics_available);
         program.prepare()?;
         match self.inner.start_present(program) {
             Ok(report) => Ok(report),
@@ -510,23 +522,26 @@ pub(crate) fn paint_text(
     cx: &mut PaintCx<'_, '_>,
 ) {
     for node in &tree.nodes {
-        paint_node_text(node, controls, cx);
+        paint_node_text_with_options(node, controls, cx, false);
     }
 }
 
-pub(crate) fn paint_node_text(
+pub(crate) fn paint_node_text_with_options(
     node: &crate::layout::ResolvedNode,
     controls: &crate::controls::Controls,
     cx: &mut PaintCx<'_, '_>,
+    kitty_rounded_bg: bool,
 ) {
     if !node.visible {
         return;
     }
-    if let Some(bg) = node.style.style.bg
-        && node.style.background_fill != crate::layout::BackgroundFill::Transparent
-    {
-        // Backgrounds cover the border box, including padding; only ancestors
-        // clip them. The node's own overflow clip applies to its content.
+    let has_border = node.decoration.border.any();
+    let paint_bg = kitty_rounded_bg
+        || (node.style.style.bg.is_some()
+            && node.style.background_fill != crate::layout::BackgroundFill::Transparent);
+    if paint_bg || (has_border && !kitty_rounded_bg) {
+        // Backgrounds and borders cover the border box, including padding;
+        // only ancestors clip them. The node's own overflow clip applies to its content.
         let clip = node.clip.terminal();
         cx.with_child(
             0,
@@ -549,19 +564,33 @@ pub(crate) fn paint_node_text(
                     u16::try_from(bounds.width).unwrap_or(u16::MAX),
                     u16::try_from(bounds.height).unwrap_or(u16::MAX),
                 );
-                match node.style.background_fill {
-                    crate::layout::BackgroundFill::Opaque => {
-                        cx.fill(rect, " ", node.style.style);
+                if kitty_rounded_bg {
+                    // Clear previous cells using the parent background so the
+                    // `z < 0` Kitty rounded rectangle composites cleanly above
+                    // the cell background and below foreground text.
+                    let mut clear_style = node.style.style;
+                    if let Some(parent_bg) = node.decoration.parent_bg {
+                        clear_style.bg = Some(parent_bg);
                     }
-                    crate::layout::BackgroundFill::Translucent => {
-                        cx.restyle(
-                            rect,
-                            bmux_tui::style::Style::new()
-                                .bg(bg)
-                                .add_modifier(bmux_tui::style::Modifier::DIM),
-                        );
+                    cx.fill(rect, " ", clear_style);
+                } else if let Some(bg) = node.style.style.bg {
+                    match node.style.background_fill {
+                        crate::layout::BackgroundFill::Opaque => {
+                            cx.fill(rect, " ", node.style.style);
+                        }
+                        crate::layout::BackgroundFill::Translucent => {
+                            cx.restyle(
+                                rect,
+                                bmux_tui::style::Style::new()
+                                    .bg(bg)
+                                    .add_modifier(bmux_tui::style::Modifier::DIM),
+                            );
+                        }
+                        crate::layout::BackgroundFill::Transparent => {}
                     }
-                    crate::layout::BackgroundFill::Transparent => {}
+                }
+                if has_border && !kitty_rounded_bg {
+                    paint_box_border(rect, &node.decoration, node.style.style.bg, cx);
                 }
             },
         );
@@ -579,6 +608,15 @@ pub(crate) fn paint_node_text(
         |cx| {
             for fragment in &node.text {
                 if fragment.visible {
+                    let mut style = fragment
+                        .sources
+                        .iter()
+                        .fold(fragment.style, |style, source| {
+                            controls.inline_style(&source.path, style)
+                        });
+                    if kitty_rounded_bg && let Some(parent_bg) = node.decoration.parent_bg {
+                        style.bg = Some(parent_bg);
+                    }
                     cx.write_line(
                         LocalRect::new(
                             i32::try_from(fragment.bounds.x).unwrap_or(if fragment.bounds.x < 0 {
@@ -592,18 +630,158 @@ pub(crate) fn paint_node_text(
                         ),
                         &bmux_tui::text::Line::from_spans(vec![bmux_tui::text::Span::styled(
                             fragment.text.clone(),
-                            fragment
-                                .sources
-                                .iter()
-                                .fold(fragment.style, |style, source| {
-                                    controls.inline_style(&source.path, style)
-                                }),
+                            style,
                         )]),
                     );
                 }
             }
         },
     );
+}
+
+#[allow(clippy::too_many_lines)]
+fn paint_box_border(
+    rect: LocalRect,
+    decoration: &crate::layout::BoxDecoration,
+    box_bg: Option<bmux_tui::style::Color>,
+    cx: &mut PaintCx<'_, '_>,
+) {
+    if rect.width == 0 || rect.height == 0 {
+        return;
+    }
+    let border = &decoration.border;
+    let radius = &decoration.radius;
+    let draw_top = border.top.is_some() && (rect.height >= 2 || border.bottom.is_none());
+    let draw_bottom = border.bottom.is_some() && (rect.height >= 2 || border.top.is_none());
+    let draw_left = border.left.is_some() && (rect.width >= 2 || border.right.is_none());
+    let draw_right = border.right.is_some() && (rect.width >= 2 || border.left.is_none());
+
+    let corner_style = |fg: bmux_tui::style::Color, rounded: bool| {
+        let mut style = bmux_tui::style::Style::new().fg(fg);
+        if let Some(bg) = if rounded {
+            decoration.parent_bg.or(box_bg)
+        } else {
+            box_bg.or(decoration.parent_bg)
+        } {
+            style = style.bg(bg);
+        }
+        style
+    };
+    let edge_style = |fg: bmux_tui::style::Color| {
+        let mut style = bmux_tui::style::Style::new().fg(fg);
+        if let Some(bg) = box_bg.or(decoration.parent_bg) {
+            style = style.bg(bg);
+        }
+        style
+    };
+    let write_cell = |cx: &mut PaintCx<'_, '_>, x: i32, y: i64, glyph: &str, style| {
+        cx.write_line(
+            LocalRect::new(x, y, 1, 1),
+            &bmux_tui::text::Line::from_spans(vec![bmux_tui::text::Span::styled(
+                glyph.to_owned(),
+                style,
+            )]),
+        );
+    };
+
+    let right_x = rect.x + i32::from(rect.width - 1);
+    let bottom_y = rect.y + i64::from(rect.height - 1);
+
+    if draw_top && let Some(top) = border.top {
+        let left_inset = u16::from(draw_left);
+        let right_inset = u16::from(draw_right);
+        let span = rect.width.saturating_sub(left_inset + right_inset);
+        if span > 0 {
+            cx.write_line(
+                LocalRect::new(rect.x + i32::from(left_inset), rect.y, span, 1),
+                &bmux_tui::text::Line::from_spans(vec![bmux_tui::text::Span::styled(
+                    "─".repeat(usize::from(span)),
+                    edge_style(top.color),
+                )]),
+            );
+        }
+    }
+    if draw_bottom && let Some(bottom) = border.bottom {
+        let left_inset = u16::from(draw_left);
+        let right_inset = u16::from(draw_right);
+        let span = rect.width.saturating_sub(left_inset + right_inset);
+        if span > 0 {
+            cx.write_line(
+                LocalRect::new(rect.x + i32::from(left_inset), bottom_y, span, 1),
+                &bmux_tui::text::Line::from_spans(vec![bmux_tui::text::Span::styled(
+                    "─".repeat(usize::from(span)),
+                    edge_style(bottom.color),
+                )]),
+            );
+        }
+    }
+    let y_start = i64::from(draw_top);
+    let y_end = i64::from(rect.height.saturating_sub(u16::from(draw_bottom)));
+    if draw_left && let Some(left) = border.left {
+        let style = edge_style(left.color);
+        for row in y_start..y_end {
+            write_cell(cx, rect.x, rect.y + row, "│", style);
+        }
+    }
+    if draw_right && let Some(right) = border.right {
+        let style = edge_style(right.color);
+        for row in y_start..y_end {
+            write_cell(cx, right_x, rect.y + row, "│", style);
+        }
+    }
+
+    if draw_top
+        && draw_left
+        && let Some(top) = border.top
+    {
+        let rounded = radius.top_left > 0;
+        write_cell(
+            cx,
+            rect.x,
+            rect.y,
+            if rounded { "╭" } else { "┌" },
+            corner_style(top.color, rounded),
+        );
+    }
+    if draw_top
+        && draw_right
+        && let Some(top) = border.top
+    {
+        let rounded = radius.top_right > 0;
+        write_cell(
+            cx,
+            right_x,
+            rect.y,
+            if rounded { "╮" } else { "┐" },
+            corner_style(top.color, rounded),
+        );
+    }
+    if draw_bottom
+        && draw_left
+        && let Some(bottom) = border.bottom
+    {
+        let rounded = radius.bottom_left > 0;
+        write_cell(
+            cx,
+            rect.x,
+            bottom_y,
+            if rounded { "╰" } else { "└" },
+            corner_style(bottom.color, rounded),
+        );
+    }
+    if draw_bottom
+        && draw_right
+        && let Some(bottom) = border.bottom
+    {
+        let rounded = radius.bottom_right > 0;
+        write_cell(
+            cx,
+            right_x,
+            bottom_y,
+            if rounded { "╯" } else { "┘" },
+            corner_style(bottom.color, rounded),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -921,5 +1099,240 @@ mod writer_tests {
         assert_eq!(error.to_string(), "test flush");
         assert_eq!(writer.inner.bytes.len(), 0);
         assert_eq!(writer.inner.flushes, 1);
+    }
+}
+
+#[cfg(test)]
+mod box_decoration_tests {
+    use bmux_tui::{
+        buffer::Buffer,
+        frame::Frame,
+        geometry::{Point, Rect},
+        image::{ImageContribution, ImagePayload},
+        paint::PaintCx,
+        style::Color,
+    };
+    use hyperchad_renderer::View;
+    use hyperchad_transformer::{Container, Element, Number};
+
+    use crate::{
+        graphics::{apply_corner_radii_mask, rasterize_rounded_box},
+        program::BmuxProgram,
+        renderer::BmuxConfig,
+    };
+
+    fn make_program() -> BmuxProgram {
+        let (actions, _) = flume::bounded(8);
+        let (resize, _) = flume::bounded(8);
+        BmuxProgram::new(BmuxConfig::default(), actions, resize)
+    }
+
+    #[test]
+    fn rounded_and_sharp_borders_draw_per_corner_with_parent_bg() {
+        let mut program = make_program();
+        program.set_graphics_available(false);
+        let parent_bg = hyperchad_color::Color::from_hex("#102030");
+        let box_bg = hyperchad_color::Color::from_hex("#222222");
+        let border = Some((
+            hyperchad_color::Color::from_hex("#888888"),
+            Number::Integer(2),
+        ));
+        let root = Container {
+            element: Element::Div,
+            width: Some(Number::Integer(160)),
+            height: Some(Number::Integer(160)),
+            background: Some(parent_bg),
+            children: vec![Container {
+                element: Element::Div,
+                str_id: Some("card".into()),
+                width: Some(Number::Integer(80)),
+                height: Some(Number::Integer(48)),
+                background: Some(box_bg),
+                border_top: border.clone(),
+                border_right: border.clone(),
+                border_bottom: border.clone(),
+                border_left: border,
+                border_top_left_radius: Some(Number::Integer(8)),
+                border_top_right_radius: Some(Number::Integer(8)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        program.apply_view(View::from(root), None).unwrap();
+        program.prepare().unwrap();
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 20, 10));
+        let mut frame = Frame::new(&mut buffer);
+        program.paint(&mut PaintCx::new(&mut frame));
+
+        assert_eq!(buffer.get(Point::new(0, 0)).unwrap().symbol, "╭");
+        assert_eq!(
+            buffer.get(Point::new(0, 0)).unwrap().style.bg,
+            Some(Color::Rgb(parent_bg.r, parent_bg.g, parent_bg.b))
+        );
+        assert_eq!(buffer.get(Point::new(11, 0)).unwrap().symbol, "╮");
+        assert_eq!(buffer.get(Point::new(0, 4)).unwrap().symbol, "└");
+        assert_eq!(buffer.get(Point::new(11, 4)).unwrap().symbol, "┘");
+        assert_eq!(buffer.get(Point::new(1, 0)).unwrap().symbol, "─");
+        assert_eq!(buffer.get(Point::new(0, 1)).unwrap().symbol, "│");
+    }
+
+    #[test]
+    fn styled_button_renders_centered_label_without_brackets_and_unstyled_keeps_brackets() {
+        let mut program = make_program();
+        program.set_graphics_available(false);
+        let root = Container {
+            element: Element::Div,
+            width: Some(Number::Integer(320)),
+            height: Some(Number::Integer(160)),
+            background: Some(hyperchad_color::Color::from_hex("#181a1b")),
+            children: vec![
+                Container {
+                    element: Element::Button { r#type: None },
+                    str_id: Some("styled".into()),
+                    background: Some(hyperchad_color::Color::from_hex("#ffffff")),
+                    border_top_left_radius: Some(Number::Integer(5)),
+                    border_top_right_radius: Some(Number::Integer(5)),
+                    border_bottom_left_radius: Some(Number::Integer(5)),
+                    border_bottom_right_radius: Some(Number::Integer(5)),
+                    children: vec![Container {
+                        element: Element::Raw {
+                            value: "Search".into(),
+                        },
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                Container {
+                    element: Element::Button { r#type: None },
+                    str_id: Some("plain".into()),
+                    children: vec![Container {
+                        element: Element::Raw {
+                            value: "Save".into(),
+                        },
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        program.apply_view(View::from(root), None).unwrap();
+        program.prepare().unwrap();
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 40, 10));
+        let mut frame = Frame::new(&mut buffer);
+        program.paint(&mut PaintCx::new(&mut frame));
+
+        let row0: String = (0..40)
+            .map(|x| buffer.get(Point::new(x, 0)).unwrap().symbol.as_str())
+            .collect();
+        let row1: String = (0..40)
+            .map(|x| buffer.get(Point::new(x, 1)).unwrap().symbol.as_str())
+            .collect();
+        assert!(
+            row0.contains("Search") && !row0.contains("[ Search ]"),
+            "row0={row0:?}"
+        );
+        assert!(row1.contains("[ Save ]"), "row1={row1:?}");
+    }
+
+    #[test]
+    fn kitty_rounded_box_emits_negative_z_surface_with_antialiased_corners() {
+        let mut program = make_program();
+        program.set_graphics_available(true);
+        program.set_kitty_graphics_available(true);
+        let parent_bg = hyperchad_color::Color::from_hex("#181a1b");
+        let root = Container {
+            element: Element::Div,
+            width: Some(Number::Integer(160)),
+            height: Some(Number::Integer(160)),
+            background: Some(parent_bg),
+            children: vec![Container {
+                element: Element::Button { r#type: None },
+                str_id: Some("pill".into()),
+                width: Some(Number::Integer(80)),
+                height: Some(Number::Integer(32)),
+                background: Some(hyperchad_color::Color::from_hex("#ffffff")),
+                border_top_left_radius: Some(Number::Integer(8)),
+                border_top_right_radius: Some(Number::Integer(8)),
+                border_bottom_left_radius: Some(Number::Integer(8)),
+                border_bottom_right_radius: Some(Number::Integer(8)),
+                children: vec![Container {
+                    element: Element::Raw {
+                        value: "Play".into(),
+                    },
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        program.apply_view(View::from(root), None).unwrap();
+        program.prepare().unwrap();
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 20, 10));
+        let mut frame = Frame::new(&mut buffer);
+        program.paint(&mut PaintCx::new(&mut frame));
+
+        let placement = frame
+            .images()
+            .iter()
+            .find_map(|contribution| match contribution {
+                ImageContribution::Present(placement)
+                    if placement.key.as_str().ends_with(":pill") =>
+                {
+                    Some(placement.clone())
+                }
+                _ => None,
+            })
+            .expect("expected Kitty rounded background placement");
+        drop(frame);
+
+        // Cell background behind the Kitty rounded rect stays at parent_bg so
+        // transparent corner pixels blend seamlessly into the parent surface.
+        assert_eq!(
+            buffer.get(Point::new(0, 0)).unwrap().style.bg,
+            Some(Color::Rgb(parent_bg.r, parent_bg.g, parent_bg.b))
+        );
+        assert!(
+            placement.z < 0,
+            "rounded background must render behind text"
+        );
+        let ImagePayload::Pixels {
+            bytes,
+            width,
+            height,
+            ..
+        } = &placement.payload
+        else {
+            panic!("expected RGBA pixel payload");
+        };
+        assert_eq!(bytes[3], 0, "top-left corner pixel must be transparent");
+        let center_idx = ((*height as usize / 2) * (*width as usize) + (*width as usize / 2)) * 4;
+        assert_eq!(bytes[center_idx + 3], 255, "center pixel must be opaque");
+    }
+
+    #[test]
+    fn corner_radii_mask_and_rasterizer_clip_corners_and_preserve_center() {
+        let mut rgba = vec![255u8; 32 * 32 * 4];
+        apply_corner_radii_mask(&mut rgba, 32, 32, [16.0, 16.0, 16.0, 16.0]);
+        assert_eq!(
+            rgba[3], 0,
+            "top-left corner of circle mask should be transparent"
+        );
+        assert_eq!(
+            rgba[(16 * 32 + 16) * 4 + 3],
+            255,
+            "center of circle mask should stay opaque"
+        );
+
+        let boxed = rasterize_rounded_box(
+            32,
+            32,
+            [255, 255, 255, 255],
+            Some(([34, 34, 34, 255], 2.0)),
+            [8.0, 8.0, 8.0, 8.0],
+        );
+        assert_eq!(boxed[3], 0);
+        let center = (16 * 32 + 16) * 4;
+        assert_eq!(&boxed[center..center + 4], &[255, 255, 255, 255]);
     }
 }

@@ -493,16 +493,20 @@ fn production_settings_exact_mouse_targets_activate() {
     );
     let save = connected_tree.get("@0/0/1/0/0/1/0/0/1").unwrap();
     assert!(cover.paint_order > save.paint_order);
-    assert!(row(&standalone, 4).contains("[ Save ]"));
+    assert!(row(&standalone, 4).contains("Save"));
     for x in 125..137 {
         let point = Point::new(x, 4);
         let cell = embedded.get(point).unwrap();
         if cover.bounds.contains(i64::from(x), 4) {
-            assert_eq!(cell.symbol, " ");
+            let on_edge =
+                i64::from(x) == cover.bounds.x || i64::from(x) == cover.bounds.right() - 1;
+            assert_eq!(cell.symbol, if on_edge { "│" } else { " " });
             assert_eq!(
                 cell.style.bg,
                 Some(bmux_tui::style::Color::Rgb(255, 255, 255))
             );
+        } else if i64::from(x) == save.bounds.x {
+            assert_eq!(cell.symbol, "│");
         } else {
             assert_eq!(cell.symbol, standalone.get(point).unwrap().symbol);
         }

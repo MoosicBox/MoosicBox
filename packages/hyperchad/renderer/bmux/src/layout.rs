@@ -24,7 +24,10 @@ mod table;
 
 pub use projection::{ProjectionWork, RetainedLayout, ViewportProjection};
 
-pub use inline::{BackgroundFill, InlineFragment, SourceRange, TextStyle};
+pub use inline::{
+    BackgroundFill, BorderEdges, BorderSide, BoxDecoration, CornerRadii, InlineFragment,
+    SourceRange, TextStyle,
+};
 
 /// Maximum logical extent, keeping signed translations and arithmetic bounded.
 const MAX_EXTENT: u64 = i32::MAX as u64;
@@ -195,6 +198,7 @@ pub struct ResolvedNode {
     /// Only the owning formatting context paints these fragments.
     pub text: Vec<InlineFragment>,
     pub style: TextStyle,
+    pub decoration: BoxDecoration,
 }
 
 /// Retained scene shared by painting, selection, hit testing and image placement.
@@ -556,6 +560,7 @@ impl LeafMeasure for DefaultLeafMeasure {
             Element::Input {
                 input: Input::File, ..
             } => ("Choose file".into(), 4, 0, 1),
+            Element::Button { .. } if styled_box(container) => (label, 2, 2, 1),
             Element::Button { .. } | Element::Select { .. } => (label, 4, 4, 1),
             Element::Image { alt, .. } => (alt.clone().unwrap_or_default(), 0, 1, 1),
             Element::Textarea {
@@ -2556,6 +2561,8 @@ impl<M: LeafMeasure> Engine<'_, M> {
             .iter()
             .map(|child| child.key.clone())
             .collect();
+        let decoration =
+            BoxDecoration::from_source(draft.source, bounds, &draft.style, self.options.metrics);
         tree.nodes.push(ResolvedNode {
             key: draft.key.clone(),
             path: draft.path,
@@ -2577,6 +2584,7 @@ impl<M: LeafMeasure> Engine<'_, M> {
                 .collect(),
             text,
             style: draft.style,
+            decoration,
         });
         let next_containing = (if position != Position::Static || order == 0 {
             content
@@ -2686,6 +2694,7 @@ impl FlowItem<'_> {
         }
     }
 }
+#[allow(clippy::large_enum_variant)]
 enum Placed<'a> {
     Block(Draft<'a>),
     Inline {
@@ -2716,6 +2725,18 @@ const fn hidden(node: &Container) -> bool {
 const fn out_of_flow(node: &Container) -> bool {
     matches!(node.position, Some(Position::Absolute | Position::Fixed))
 }
+pub(crate) const fn styled_box(node: &Container) -> bool {
+    node.background.is_some()
+        || node.border_top.is_some()
+        || node.border_right.is_some()
+        || node.border_bottom.is_some()
+        || node.border_left.is_some()
+        || node.border_top_left_radius.is_some()
+        || node.border_top_right_radius.is_some()
+        || node.border_bottom_left_radius.is_some()
+        || node.border_bottom_right_radius.is_some()
+}
+
 pub(crate) fn composite_button(node: &Container) -> bool {
     fn has_image(node: &Container) -> bool {
         matches!(node.element, Element::Image { .. }) || node.children.iter().any(has_image)

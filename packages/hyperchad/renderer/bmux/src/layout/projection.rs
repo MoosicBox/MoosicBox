@@ -1033,6 +1033,7 @@ impl ViewportProjection {
             hit_regions,
             text,
             style: source.style.clone(),
+            decoration: source.decoration,
         }
     }
 
@@ -1113,6 +1114,7 @@ mod artwork_tests {
             hit_regions: Vec::new(),
             text: Vec::new(),
             style: super::super::TextStyle::default(),
+            decoration: super::super::BoxDecoration::default(),
         }
     }
 
