@@ -29,8 +29,9 @@ fn denied(message: &'static str) -> Error {
 
 /// Builds terminal policy using the application's current connection for each artwork request.
 ///
-/// Only configured-origin album/artist artwork is authorized. No redirects, arbitrary HTTP
-/// effects, filesystem access, external links, or remote cookies are authorized here.
+/// Only configured-origin album/artist artwork, and opening web links the user
+/// follows in their browser, are authorized. No redirects, arbitrary HTTP effects,
+/// filesystem access, other external links, or remote cookies are authorized here.
 #[must_use]
 pub fn config() -> BmuxConfig {
     BmuxConfig {
@@ -46,6 +47,12 @@ pub fn config() -> BmuxConfig {
                         }
                         // These notifications contain no origin; never import remote cookies.
                         HostRequest::Cookies(_) => Ok(HostResponse::Complete),
+                        // A link the user followed, such as a music service's
+                        // sign-in page, opens in their browser
+                        HostRequest::ExternalLink { url } => {
+                            open_web_link(&url)?;
+                            Ok(HostResponse::Complete)
+                        }
                         _ => Err(denied("operation not authorized by artwork policy")),
                     }
                 })
@@ -54,6 +61,17 @@ pub fn config() -> BmuxConfig {
         resource_context: Some(Arc::new(|| crate::STATE.resource_context_epoch())),
         ..BmuxConfig::default()
     }
+}
+
+/// Opens the web page `url` in the user's browser. Only `http` and `https`
+/// links open: other schemes could start any program on this computer.
+fn open_web_link(url: &str) -> Result<(), Error> {
+    let parsed = Url::parse(url).map_err(|_| denied("invalid link"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(denied("only web links open in the browser"));
+    }
+
+    open::that_detached(parsed.as_str()).map_err(|e| -> Error { Box::new(e) })
 }
 
 struct Connection {
@@ -235,6 +253,19 @@ async fn fetch(connection: &Connection, url: Url, max_bytes: usize) -> Result<Ve
 mod tests {
     use super::*;
     use std::io::{Read as _, Write as _};
+
+    #[test]
+    fn only_web_links_open_in_the_browser() {
+        // Opening a web link would start a browser, so only refusals are run
+        for url in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "ssh://example.com",
+            "not a link",
+        ] {
+            assert!(open_web_link(url).is_err(), "{url} should not open");
+        }
+    }
 
     fn connection(base: &str) -> Connection {
         Connection {

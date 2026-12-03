@@ -108,6 +108,7 @@ moosicbox_app_native_bundled = { workspace = true, optional = true }
 console-subscriber = { workspace = true, optional = true }
 flume              = { workspace = true }
 log                = { workspace = true }
+open               = { workspace = true, optional = true }
 reqwest            = { workspace = true, optional = true, features = ["stream"] }
 serde              = { workspace = true }
 serde_json         = { workspace = true }
@@ -174,6 +175,7 @@ bmux = [
     "assets",
     # The terminal app plays through this computer's outputs
     "cpal",
+    "dep:open",
     "dep:reqwest",
     "hyperchad/renderer-bmux",
     "hyperchad/renderer-bmux-images",

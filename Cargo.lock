@@ -10697,6 +10697,7 @@ dependencies = [
  "moosicbox_scan_models",
  "moosicbox_session_models",
  "moosicbox_ws",
+ "open",
  "reqwest 0.13.5",
  "serde",
  "serde_json",
