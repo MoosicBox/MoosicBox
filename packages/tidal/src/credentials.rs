@@ -46,14 +46,12 @@ pub struct Client {
     pub secret: Option<String>,
 }
 
-/// The client to refresh sign-ins under for playback.
+/// The client to play under when a profile hasn't set one.
 ///
-/// Tidal decides what each client may stream, so a sign-in's tokens are moved to this
-/// client before playing. It's `TIDAL_PLAYBACK_CLIENT_ID`, with
-/// `TIDAL_PLAYBACK_CLIENT_SECRET` when that client authenticates, else the client
-/// `MoosicBox` signs in with.
+/// It's `TIDAL_PLAYBACK_CLIENT_ID`, with `TIDAL_PLAYBACK_CLIENT_SECRET` when that client
+/// authenticates, else the client `MoosicBox` signs in with.
 #[must_use]
-pub fn playback_client() -> Client {
+pub fn default_playback_client() -> Client {
     static PLAYBACK_CLIENT: LazyLock<Client> = LazyLock::new(|| {
         let var = |name| {
             switchy_env::var(name)

@@ -601,8 +601,12 @@ async fn authenticated_request_inner(
             };
             // Tidal decides what each client may play: a request refused under
             // another client is retried once the sign-in moves to the playback client
-            let moves_client = credentials.client_id.as_deref()
-                != Some(credentials::playback_client().id.as_str());
+            let playback = playback_client(
+                #[cfg(feature = "db")]
+                db,
+            )
+            .await;
+            let moves_client = credentials.client_id.as_deref() != Some(playback.id.as_str());
             if !token_problem && !moves_client {
                 return Err(Error::HttpRequestFailed(status, reason));
             }
@@ -640,6 +644,22 @@ async fn authenticated_request_inner(
     }
 }
 
+/// The client to play under: the one the profile set in its settings, else
+/// [`credentials::default_playback_client`].
+#[cfg_attr(not(feature = "db"), allow(clippy::unused_async))]
+async fn playback_client(#[cfg(feature = "db")] db: &LibraryDatabase) -> credentials::Client {
+    #[cfg(feature = "db")]
+    match db::get_tidal_playback_client(db).await {
+        Ok(Some((id, secret))) => {
+            return credentials::Client { id, secret };
+        }
+        Ok(None) => {}
+        Err(e) => log::warn!("Couldn't read the Tidal playback client: {e:?}"),
+    }
+
+    credentials::default_playback_client()
+}
+
 /// Refreshes the sign-in's access token under the playback client, which the
 /// token then belongs to.
 async fn refetch_access_token(
@@ -647,7 +667,11 @@ async fn refetch_access_token(
     refresh_token: &str,
     #[cfg(feature = "db")] persist: bool,
 ) -> Result<String, Error> {
-    let client = credentials::playback_client();
+    let client = playback_client(
+        #[cfg(feature = "db")]
+        db,
+    )
+    .await;
     log::debug!("Refetching access token under client {}", client.id);
     let url = tidal_api_endpoint!(AuthorizationToken);
 
@@ -2576,6 +2600,67 @@ fn poll_auth(#[cfg(feature = "db")] db: LibraryDatabase) -> PollAuth {
         })
 }
 
+#[cfg(feature = "db")]
+/// The setting for the playback client's id.
+const PLAYBACK_CLIENT_ID_SETTING: &str = "playback_client_id";
+#[cfg(feature = "db")]
+/// The setting for the playback client's secret.
+const PLAYBACK_CLIENT_SECRET_SETTING: &str = "playback_client_secret";
+
+#[cfg(feature = "db")]
+/// The playback client settings, for the client a profile set, if any.
+fn playback_client_settings(
+    client: Option<&(String, Option<String>)>,
+) -> Vec<moosicbox_music_api::models::SourceSetting> {
+    vec![
+        moosicbox_music_api::models::SourceSetting {
+            name: PLAYBACK_CLIENT_ID_SETTING.to_string(),
+            label: "Playback client ID".to_string(),
+            description: Some(
+                "The Tidal client to sign in and play under. Tidal decides what each client \
+                 may stream, and lossless needs one that may. Blank uses \
+                 TIDAL_PLAYBACK_CLIENT_ID, else MoosicBox's own client."
+                    .to_string(),
+            ),
+            value: client.map(|(id, _)| id.clone()),
+            secret: false,
+            is_set: client.is_some(),
+        },
+        moosicbox_music_api::models::SourceSetting {
+            name: PLAYBACK_CLIENT_SECRET_SETTING.to_string(),
+            label: "Playback client secret".to_string(),
+            description: Some("Its secret, for a client that has one.".to_string()),
+            value: None,
+            secret: true,
+            is_set: client.is_some_and(|(_, secret)| secret.is_some()),
+        },
+    ]
+}
+
+#[cfg(feature = "db")]
+/// The playback client the settings `values` set, given the `current` one: a
+/// blank id clears it, and a blank secret keeps the current secret for the same
+/// client.
+fn playback_client_setting(
+    values: &std::collections::BTreeMap<String, String>,
+    current: Option<(String, Option<String>)>,
+) -> Option<(String, Option<String>)> {
+    let value = |name| {
+        values
+            .get(name)
+            .map(|x: &String| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+    };
+    let id = value(PLAYBACK_CLIENT_ID_SETTING)?;
+    let secret = value(PLAYBACK_CLIENT_SECRET_SETTING).or_else(|| {
+        current
+            .filter(|(current_id, _)| *current_id == id)
+            .and_then(|(_, secret)| secret)
+    });
+
+    Some((id, secret))
+}
+
 /// Implementation of the [`MusicApi`] trait for Tidal streaming service.
 pub struct TidalMusicApi {
     #[cfg(feature = "db")]
@@ -3173,6 +3258,37 @@ impl MusicApi for TidalMusicApi {
         Some(&self.auth)
     }
 
+    #[cfg(feature = "db")]
+    async fn settings(
+        &self,
+    ) -> Result<Vec<moosicbox_music_api::models::SourceSetting>, moosicbox_music_api::Error> {
+        let client = db::get_tidal_playback_client(&self.db)
+            .await
+            .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))?;
+
+        Ok(playback_client_settings(client.as_ref()))
+    }
+
+    #[cfg(feature = "db")]
+    async fn set_settings(
+        &self,
+        values: std::collections::BTreeMap<String, String>,
+    ) -> Result<(), moosicbox_music_api::Error> {
+        let current = db::get_tidal_playback_client(&self.db)
+            .await
+            .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))?;
+        let client = playback_client_setting(&values, current);
+
+        db::set_tidal_playback_client(
+            &self.db,
+            client
+                .as_ref()
+                .map(|(id, secret)| (id.as_str(), secret.as_deref())),
+        )
+        .await
+        .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))
+    }
+
     fn supports_search(&self) -> bool {
         true
     }
@@ -3324,6 +3440,67 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "db")]
+    #[test]
+    fn the_playback_client_setting_keeps_its_secret_unless_replaced() {
+        let values = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let current = Some(("client".to_string(), Some("secret".to_string())));
+
+        // A blank secret keeps the saved one for the same client
+        assert_eq!(
+            playback_client_setting(
+                &values(&[
+                    (PLAYBACK_CLIENT_ID_SETTING, "client"),
+                    (PLAYBACK_CLIENT_SECRET_SETTING, ""),
+                ]),
+                current.clone()
+            ),
+            current
+        );
+        // But not for another client
+        assert_eq!(
+            playback_client_setting(
+                &values(&[(PLAYBACK_CLIENT_ID_SETTING, " other ")]),
+                current.clone()
+            ),
+            Some(("other".to_string(), None))
+        );
+        // A new secret replaces it
+        assert_eq!(
+            playback_client_setting(
+                &values(&[
+                    (PLAYBACK_CLIENT_ID_SETTING, "client"),
+                    (PLAYBACK_CLIENT_SECRET_SETTING, "new"),
+                ]),
+                current.clone()
+            ),
+            Some(("client".to_string(), Some("new".to_string())))
+        );
+        // A blank id clears it
+        assert_eq!(
+            playback_client_setting(&values(&[(PLAYBACK_CLIENT_ID_SETTING, "")]), current),
+            None
+        );
+    }
+
+    #[cfg(feature = "db")]
+    #[test]
+    fn the_playback_client_settings_never_give_out_the_secret() {
+        let client = ("client".to_string(), Some("secret".to_string()));
+        let settings = playback_client_settings(Some(&client));
+
+        assert_eq!(settings[0].value.as_deref(), Some("client"));
+        assert!(settings[1].secret);
+        assert!(settings[1].is_set);
+        assert_eq!(settings[1].value, None);
+        assert!(!playback_client_settings(None)[1].is_set);
+    }
+
     #[test]
     fn only_token_problems_are_worth_a_new_token() {
         assert!(!is_token_problem(
@@ -3359,6 +3536,60 @@ mod tests {
 
         assert_eq!(params["client_id"], "public-client");
         assert!(params.get("client_secret").is_none());
+    }
+
+    #[cfg(feature = "db")]
+    #[test_log::test(switchy_async::test)]
+    async fn the_playback_client_is_saved_per_profile_and_used_for_playback() {
+        let database = switchy_database_connection::init_sqlite_sqlx(None)
+            .await
+            .unwrap();
+        moosicbox_schema::migrate_library(&*database).await.unwrap();
+        let db: LibraryDatabase = std::sync::Arc::new(database).into();
+        let api = TidalMusicApi::builder()
+            .with_db(db.clone())
+            .build()
+            .await
+            .unwrap();
+
+        // Unset: the default client
+        assert_eq!(
+            playback_client(&db).await,
+            credentials::default_playback_client()
+        );
+        assert!(!api.settings().await.unwrap()[0].is_set);
+
+        api.set_settings(std::collections::BTreeMap::from([
+            (PLAYBACK_CLIENT_ID_SETTING.to_string(), "client".to_string()),
+            (
+                PLAYBACK_CLIENT_SECRET_SETTING.to_string(),
+                "secret".to_string(),
+            ),
+        ]))
+        .await
+        .unwrap();
+        assert_eq!(
+            playback_client(&db).await,
+            credentials::Client {
+                id: "client".to_string(),
+                secret: Some("secret".to_string()),
+            }
+        );
+        let settings = api.settings().await.unwrap();
+        assert_eq!(settings[0].value.as_deref(), Some("client"));
+        assert!(settings[1].is_set);
+
+        // Cleared: the default again
+        api.set_settings(std::collections::BTreeMap::from([(
+            PLAYBACK_CLIENT_ID_SETTING.to_string(),
+            String::new(),
+        )]))
+        .await
+        .unwrap();
+        assert_eq!(
+            playback_client(&db).await,
+            credentials::default_playback_client()
+        );
     }
 
     #[test_log::test(switchy_async::test)]

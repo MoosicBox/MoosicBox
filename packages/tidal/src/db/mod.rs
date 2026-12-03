@@ -3,7 +3,7 @@
 //! This module handles storage and retrieval of OAuth tokens and user configuration
 //! in the database, enabling persistent authentication across sessions.
 
-use moosicbox_json_utils::ToValueType;
+use moosicbox_json_utils::{ToValueType, database::ToValue as _};
 use switchy::database::{DatabaseError, profiles::LibraryDatabase, query::FilterableQuery};
 use thiserror::Error;
 
@@ -71,6 +71,48 @@ pub async fn delete_tidal_config(
 /// * If a database error occurs
 pub async fn delete_tidal_configs(db: &LibraryDatabase) -> Result<(), DatabaseError> {
     db.delete("tidal_config").execute(&**db).await?;
+
+    Ok(())
+}
+
+/// The Tidal client this profile's sign-in plays under, when one is set:
+/// its id, and its secret when it has one.
+///
+/// # Errors
+///
+/// * If a database error occurs
+pub async fn get_tidal_playback_client(
+    db: &LibraryDatabase,
+) -> Result<Option<(String, Option<String>)>, GetTidalConfigError> {
+    let rows = db.select("tidal_playback_client").execute(&**db).await?;
+
+    Ok(rows
+        .first()
+        .map(|row| -> Result<_, moosicbox_json_utils::ParseError> {
+            Ok((row.to_value("client_id")?, row.to_value("client_secret")?))
+        })
+        .transpose()?)
+}
+
+/// Sets the Tidal client this profile's sign-in plays under, or with `None`,
+/// goes back to the default.
+///
+/// # Errors
+///
+/// * If a database error occurs
+pub async fn set_tidal_playback_client(
+    db: &LibraryDatabase,
+    client: Option<(&str, Option<&str>)>,
+) -> Result<(), DatabaseError> {
+    db.delete("tidal_playback_client").execute(&**db).await?;
+
+    if let Some((client_id, client_secret)) = client {
+        db.insert("tidal_playback_client")
+            .value("client_id", client_id)
+            .value("client_secret", client_secret)
+            .execute(&**db)
+            .await?;
+    }
 
     Ok(())
 }

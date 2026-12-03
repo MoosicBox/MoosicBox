@@ -206,9 +206,11 @@ Tidal decides what each client may stream. A sign-in's tokens are refreshed unde
 playback client before playing, and a request Tidal refuses under another client is
 retried once the sign-in has moved to it:
 
-- `TIDAL_PLAYBACK_CLIENT_ID` - the client to play under (default: the client `MoosicBox`
-  signs in with)
-- `TIDAL_PLAYBACK_CLIENT_SECRET` - its secret, for a client that authenticates
+- Each profile's **Playback client ID** and **Playback client secret** settings, in the
+  app's Settings (stored in the profile's library database)
+- Else `TIDAL_PLAYBACK_CLIENT_ID` and `TIDAL_PLAYBACK_CLIENT_SECRET` (for a client that
+  authenticates)
+- Else the client `MoosicBox` signs in with
 
 Streams come from the track's playback manifest: a single URL, or a DASH manifest of
 segments (as lossless audio is delivered), which `MoosicBox` plays as a segmented
