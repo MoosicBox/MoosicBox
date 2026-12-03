@@ -215,10 +215,12 @@ retried once the sign-in has moved to it:
   at build time (see [`credentials/README.md`](credentials/README.md))
 - Else the client `MoosicBox` signs in with
 
-Signing in under a playback client the profile set uses Tidal's PKCE sign-in: Settings
-links to Tidal's sign-in page, and you finish by pasting the address of the page it ends
-on. The sign-in's tokens then belong to that client from the start. Without one, signing
-in uses Tidal's device authorization flow.
+Signing in uses Tidal's device authorization flow: you approve `MoosicBox` on Tidal's
+site, and it notices on its own. Under a playback client other than the one it signs in
+with, the sign-in then moves to that client, refreshing its token under it. If Tidal
+won't move it, that sign-in is discarded and later ones use Tidal's PKCE sign-in for the
+client instead: Settings links to Tidal's sign-in page, and you finish by pasting the
+address of the page it ends on (which may say it wasn't found).
 
 Streams come from the track's playback manifest: a single URL, or a DASH manifest of
 segments (as lossless audio is delivered), which `MoosicBox` plays as a segmented

@@ -282,7 +282,8 @@ impl From<Error> for actix_web::Error {
             | Error::NoResponseBody
             | Error::Serde(..)
             | Error::Manifest(..)
-            | Error::Dash(..) => {}
+            | Error::Dash(..)
+            | Error::SignInNotMovable => {}
             #[cfg(feature = "db")]
             Error::Database(..) | Error::TidalConfig(..) => {}
         }

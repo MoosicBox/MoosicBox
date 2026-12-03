@@ -141,6 +141,12 @@ pub enum Error {
     /// A track's DASH playback manifest couldn't be read.
     #[error(transparent)]
     Dash(#[from] moosicbox_dash::ParseError),
+    /// Tidal wouldn't let a sign-in play under the playback client.
+    #[error(
+        "Tidal wouldn't let this sign-in play under the playback client. Press Sign in \
+         again to sign in with Tidal's sign-in page instead"
+    )]
+    SignInNotMovable,
 }
 
 /// Device type for Tidal API requests.
@@ -477,7 +483,8 @@ async fn validate_credentials(#[cfg(feature = "db")] db: &LibraryDatabase) -> Re
             | Error::NoResponseBody
             | Error::Serde(..)
             | Error::Manifest(..)
-            | Error::Dash(..) => Err(e),
+            | Error::Dash(..)
+            | Error::SignInNotMovable => Err(e),
             #[cfg(feature = "db")]
             Error::Database(_) | Error::TidalConfig(_) => Err(e),
         }
@@ -694,22 +701,66 @@ async fn refetch_access_token(
 
     #[cfg(feature = "db")]
     if persist {
-        let client_name = value.to_value("clientName")?;
+        // Tidal may rotate the refresh token, and the sign-in keeps the newest
+        let new_refresh_token = value
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .filter(|x| !x.is_empty())
+            .unwrap_or(refresh_token);
+        let current = db::get_tidal_config(db).await?;
+        // Not every client's answer has every detail: the sign-in keeps its own
+        let text = |name: &str, default: &str| {
+            value
+                .get(name)
+                .and_then(Value::as_str)
+                .map_or_else(|| default.to_string(), ToString::to_string)
+        };
+        let client_name = text(
+            "clientName",
+            current
+                .as_ref()
+                .map_or("MoosicBox", |x| x.client_name.as_str()),
+        );
+        let scope = text(
+            "scope",
+            current
+                .as_ref()
+                .map_or("r_usr w_usr w_sub", |x| x.scope.as_str()),
+        );
+        let token_type = text(
+            "token_type",
+            current.as_ref().map_or("Bearer", |x| x.token_type.as_str()),
+        );
         let expires_in = value.to_value("expires_in")?;
-        let scope = value.to_value("scope")?;
-        let token_type = value.to_value("token_type")?;
-        let user = serde_json::to_string(value.to_value::<&Value>("user")?).unwrap();
-        let user_id = value.to_value("user_id")?;
+        let user = value.get("user").map_or_else(
+            || {
+                current
+                    .as_ref()
+                    .map_or_else(|| "{}".to_string(), |x| x.user.clone())
+            },
+            Value::to_string,
+        );
+        let user_id = match value.get("user_id").and_then(Value::as_u64) {
+            Some(user_id) => user_id,
+            None => current
+                .as_ref()
+                .map(|x| x.user_id)
+                .ok_or(Error::NoUserIdAvailable)?,
+        };
+        let user_id = u32::try_from(user_id).map_err(|_| Error::NoUserIdAvailable)?;
 
+        if new_refresh_token != refresh_token {
+            db::delete_tidal_config(db, refresh_token).await?;
+        }
         db::create_tidal_config(
             db,
             &client.id,
             access_token,
-            refresh_token,
-            client_name,
+            new_refresh_token,
+            &client_name,
             expires_in,
-            scope,
-            token_type,
+            &scope,
+            &token_type,
             &user,
             user_id,
         )
@@ -717,6 +768,29 @@ async fn refetch_access_token(
     }
 
     Ok(access_token.to_string())
+}
+
+/// Whether a sign-in from Tidal's device flow failed to move to the playback
+/// client, so sign-ins use Tidal's PKCE sign-in instead.
+#[cfg(feature = "db")]
+static DEVICE_SIGN_IN_CANT_MOVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Moves the saved sign-in to the playback client, refreshing its token under
+/// it, which the token then belongs to.
+///
+/// # Errors
+///
+/// * If there's no saved sign-in, or Tidal refuses the refresh
+#[cfg(feature = "db")]
+async fn move_sign_in_to_playback_client(db: &LibraryDatabase) -> Result<(), Error> {
+    let (_, refresh_token) = db::get_tidal_access_tokens(db)
+        .await?
+        .ok_or(Error::NoAccessTokenAvailable)?;
+
+    refetch_access_token(db, &refresh_token, true).await?;
+
+    Ok(())
 }
 
 /// Whether Tidal's reason for a 401 is about the access token, which a new
@@ -2577,10 +2651,15 @@ fn poll_auth(#[cfg(feature = "db")] db: LibraryDatabase) -> PollAuth {
                 #[cfg(feature = "db")]
                 let db = db.clone();
                 async move {
+                    // Under a playback client, the device flow signs in, then moves
+                    // the sign-in to the client; where Tidal won't, its PKCE
+                    // sign-in signs in under the client directly
                     #[cfg(feature = "db")]
                     {
                         let client = playback_client(&db).await;
-                        if client.id != credentials::client_id() {
+                        if client.id != credentials::client_id()
+                            && DEVICE_SIGN_IN_CANT_MOVE.load(std::sync::atomic::Ordering::SeqCst)
+                        {
                             return Ok(pkce::start(db, client));
                         }
                     }
@@ -2621,9 +2700,29 @@ fn poll_auth(#[cfg(feature = "db")] db: LibraryDatabase) -> PollAuth {
                 .await;
 
                 // Tidal answers with an error until the user approves
-                Ok(token
-                    .inspect_err(|e| log::trace!("Tidal authorization pending: {e}"))
-                    .is_ok())
+                if let Err(e) = token {
+                    log::trace!("Tidal authorization pending: {e}");
+                    return Ok(false);
+                }
+
+                #[cfg(feature = "db")]
+                if playback_client(&db).await.id != credentials::client_id() {
+                    if let Err(e) = move_sign_in_to_playback_client(&db).await {
+                        log::error!(
+                            "Tidal won't move a device sign-in to the playback client: {e:?}. \
+                             Signing in with Tidal's PKCE sign-in from now on"
+                        );
+                        DEVICE_SIGN_IN_CANT_MOVE.store(true, std::sync::atomic::Ordering::SeqCst);
+                        // Signed in, but under a client Tidal won't play for
+                        let _ = db::delete_tidal_configs(&db).await;
+                        return Err(
+                            Box::new(Error::SignInNotMovable) as Box<dyn std::error::Error + Send>
+                        );
+                    }
+                    log::debug!("Moved the Tidal sign-in to the playback client");
+                }
+
+                Ok(true)
             }
         });
 
@@ -3577,7 +3676,10 @@ mod tests {
 
     #[cfg(feature = "db")]
     #[test_log::test(switchy_async::test)]
-    async fn under_a_playback_client_sign_in_is_finished_by_pasting() {
+    async fn once_device_sign_ins_cant_move_sign_in_is_finished_by_pasting() {
+        // Where Tidal won't move a device sign-in to the playback client
+        DEVICE_SIGN_IN_CANT_MOVE.store(true, std::sync::atomic::Ordering::SeqCst);
+
         let database = switchy_database_connection::init_sqlite_sqlx(None)
             .await
             .unwrap();
