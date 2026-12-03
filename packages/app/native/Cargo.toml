@@ -80,8 +80,8 @@ moosicbox_music_api_models = { workspace = true, features = ["api-search"] }
 moosicbox_music_models = { workspace = true }
 moosicbox_paging = { workspace = true }
 moosicbox_player = { workspace = true }
-moosicbox_scan_models = { workspace = true, features = ["api"] }
 moosicbox_playlist_models = { workspace = true }
+moosicbox_scan_models = { workspace = true, features = ["api"] }
 moosicbox_session_models = { workspace = true }
 
 moosicbox_ws = { workspace = true }
@@ -124,6 +124,7 @@ default = [
     "all-decoders",
     "all-sources",
     "console-subscriber",
+    "cpal",
     "dev",
     "egui-wgpu",
     "fltk",
@@ -150,8 +151,8 @@ fail-on-warnings = [
     "moosicbox_music_models/fail-on-warnings",
     "moosicbox_paging/fail-on-warnings",
     "moosicbox_player/fail-on-warnings",
-    "moosicbox_scan_models/fail-on-warnings",
     "moosicbox_playlist_models/fail-on-warnings",
+    "moosicbox_scan_models/fail-on-warnings",
     "moosicbox_session_models/fail-on-warnings",
     "moosicbox_ws/fail-on-warnings",
     "switchy/fail-on-warnings",
@@ -171,6 +172,8 @@ _sse = [
 bmux = [
     "_canvas",
     "assets",
+    # The terminal app plays through this computer's outputs
+    "cpal",
     "dep:reqwest",
     "hyperchad/renderer-bmux",
     "hyperchad/renderer-bmux-images",
@@ -179,6 +182,9 @@ bmux = [
     "all-formats",
     "static-routes",
 ]
+# Plays through this computer's audio outputs, registered with the server
+# as this connection's players.
+cpal = ["moosicbox_player/cpal"]
 egui = ["_calculated_canvas", "hyperchad/renderer-egui"]
 egui-glow = ["egui", "hyperchad/renderer-egui-glow"]
 egui-wgpu = ["egui", "hyperchad/renderer-egui-wgpu"]

@@ -133,12 +133,17 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
 
             // Sessions keep playing where they play; the chosen target only
             // takes over when the user confirms it (see TogglePlayback)
+            // A target with no players left, like an emptied zone, plays nowhere
             let chosen_target = STATE.current_playback_target.read().await.clone();
-            let playback_target = match session
-                .playback_target
-                .clone()
-                .or_else(|| chosen_target.clone())
-            {
+            let chosen_target = match chosen_target {
+                Some(target) if can_play(&target).await => Some(target),
+                _ => None,
+            };
+            let session_target = match session.playback_target.clone() {
+                Some(target) if can_play(&target).await => Some(target),
+                _ => None,
+            };
+            let playback_target = match session_target.or_else(|| chosen_target.clone()) {
                 Some(target) => Some(target),
                 None => default_playback_target().await,
             };
@@ -709,30 +714,76 @@ async fn track_list(
         .map_err(|e| AppStateError::unknown(format!("couldn't load the tracks: {e}")))
 }
 
-/// Picks where playback goes when nothing has been chosen: the first audio
-/// zone, else the first output of a connected player.
+/// Whether `target` has a player to play on: a zone with players, or an
+/// output of a connected player.
+async fn can_play(target: &PlaybackTarget) -> bool {
+    match target {
+        PlaybackTarget::AudioZone { audio_zone_id } => STATE
+            .current_audio_zones
+            .read()
+            .await
+            .iter()
+            .any(|zone| zone.id == *audio_zone_id && !zone.players.is_empty()),
+        PlaybackTarget::ConnectionOutput {
+            connection_id,
+            output_id,
+        } => STATE
+            .current_connections
+            .read()
+            .await
+            .iter()
+            .any(|connection| {
+                &connection.connection_id == connection_id
+                    && connection.alive
+                    && connection
+                        .players
+                        .iter()
+                        .any(|player| &player.audio_output_id == output_id)
+            }),
+    }
+}
+
+/// Picks where playback goes when nothing has been chosen: this app's own
+/// output, else the first audio zone with players, else the first output of
+/// any connected player.
 async fn default_playback_target() -> Option<PlaybackTarget> {
-    if let Some(zone) = STATE.current_audio_zones.read().await.first() {
+    let own_connection_id = STATE.connection_id.read().await.clone();
+    let connections = STATE.current_connections.read().await.clone();
+    let output = |connection: &moosicbox_session_models::ApiConnection| {
+        connection
+            .players
+            .first()
+            .map(|player| PlaybackTarget::ConnectionOutput {
+                connection_id: connection.connection_id.clone(),
+                output_id: player.audio_output_id.clone(),
+            })
+    };
+
+    if let Some(target) = connections
+        .iter()
+        .filter(|connection| Some(&connection.connection_id) == own_connection_id.as_ref())
+        .find_map(output)
+    {
+        return Some(target);
+    }
+
+    // A zone without players would play nowhere
+    if let Some(zone) = STATE
+        .current_audio_zones
+        .read()
+        .await
+        .iter()
+        .find(|zone| !zone.players.is_empty())
+    {
         return Some(PlaybackTarget::AudioZone {
             audio_zone_id: zone.id,
         });
     }
 
-    STATE
-        .current_connections
-        .read()
-        .await
+    connections
         .iter()
         .filter(|connection| connection.alive)
-        .find_map(|connection| {
-            connection
-                .players
-                .first()
-                .map(|player| PlaybackTarget::ConnectionOutput {
-                    connection_id: connection.connection_id.clone(),
-                    output_id: player.audio_output_id.clone(),
-                })
-        })
+        .find_map(output)
 }
 
 /// Sends a session update to the server, applying it locally as well.
