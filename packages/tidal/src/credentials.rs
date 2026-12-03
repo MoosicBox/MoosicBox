@@ -46,27 +46,39 @@ pub struct Client {
     pub secret: Option<String>,
 }
 
-/// The sshenv profile a playback client vault keeps its client in.
+/// The sshenv profile a client vault keeps its clients in.
 pub const VAULT_PROFILE: &str = "tidal";
 /// The variable holding the playback client's id, in the environment and in a vault.
 pub const CLIENT_ID_VAR: &str = "TIDAL_PLAYBACK_CLIENT_ID";
 /// The variable holding the playback client's secret, in the environment and in a vault.
 pub const CLIENT_SECRET_VAR: &str = "TIDAL_PLAYBACK_CLIENT_SECRET";
+/// The variable holding the sign-in client's id, in the environment and in a vault.
+pub const SIGN_IN_CLIENT_ID_VAR: &str = "TIDAL_SIGN_IN_CLIENT_ID";
+/// The variable holding the sign-in client's secret, in the environment and in a vault.
+pub const SIGN_IN_CLIENT_SECRET_VAR: &str = "TIDAL_SIGN_IN_CLIENT_SECRET";
 
-/// Opens an sshenv vault holding a playback client with the SSH private key
-/// `key_base64` (base64-encoded), reading [`CLIENT_ID_VAR`] and
-/// [`CLIENT_SECRET_VAR`] from its [`VAULT_PROFILE`] profile.
-///
-/// Returns `None` for a vault without a client id.
+/// The clients a vault holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VaultClients {
+    /// The client to play under ([`CLIENT_ID_VAR`], [`CLIENT_SECRET_VAR`]).
+    pub playback: Option<Client>,
+    /// The client to sign in with Tidal's device flow under
+    /// ([`SIGN_IN_CLIENT_ID_VAR`], [`SIGN_IN_CLIENT_SECRET_VAR`]).
+    pub sign_in: Option<Client>,
+}
+
+/// Opens an sshenv vault of clients with the SSH private key `key_base64`
+/// (base64-encoded), reading them from its [`VAULT_PROFILE`] profile. A
+/// client without an id isn't there.
 ///
 /// # Errors
 ///
 /// * If the key isn't base64 text, or the vault can't be read or opened with it
 #[cfg(feature = "embedded-client")]
-pub fn open_vault_client(
+pub fn open_vault_clients(
     vault: &[u8],
     key_base64: &str,
-) -> Result<Option<Client>, Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<VaultClients, Box<dyn std::error::Error + Send + Sync>> {
     let key = String::from_utf8(general_purpose::STANDARD.decode(key_base64.trim())?)?;
     let ciphertext = sshenv_vault::Vault::decode_ciphertext(vault)?;
     let (vault, _) =
@@ -80,34 +92,85 @@ pub fn open_vault_client(
             .map(|x| x.trim().to_string())
             .filter(|x| !x.is_empty())
     };
+    let client = |id, secret| {
+        value(id).map(|id| Client {
+            id,
+            secret: value(secret),
+        })
+    };
 
-    Ok(value(CLIENT_ID_VAR).map(|id| Client {
-        id,
-        secret: value(CLIENT_SECRET_VAR),
-    }))
+    Ok(VaultClients {
+        playback: client(CLIENT_ID_VAR, CLIENT_SECRET_VAR),
+        sign_in: client(SIGN_IN_CLIENT_ID_VAR, SIGN_IN_CLIENT_SECRET_VAR),
+    })
 }
 
-/// The playback client in the vault embedded at build time, if any.
+/// The clients in the vault embedded at build time, if any.
 #[cfg(feature = "embedded-client")]
 #[cfg_attr(not(embedded_playback_client), allow(clippy::missing_const_for_fn))]
-fn embedded_playback_client() -> Option<Client> {
+fn embedded_clients() -> VaultClients {
     #[cfg(embedded_playback_client)]
     {
-        static EMBEDDED: LazyLock<Option<Client>> = LazyLock::new(|| {
-            open_vault_client(
+        static EMBEDDED: LazyLock<VaultClients> = LazyLock::new(|| {
+            open_vault_clients(
                 include_bytes!("../credentials/playback-client.vault"),
                 include_str!("../credentials/playback-client.key.b64"),
             )
-            .inspect_err(|e| log::error!("Couldn't open the embedded Tidal playback client: {e}"))
-            .ok()
-            .flatten()
+            .inspect_err(|e| log::error!("Couldn't open the embedded Tidal clients: {e}"))
+            .unwrap_or_default()
         });
 
         EMBEDDED.clone()
     }
 
     #[cfg(not(embedded_playback_client))]
-    None
+    VaultClients::default()
+}
+
+/// The client `id_var` and `secret_var` set in the environment, if any.
+fn env_client(id_var: &str, secret_var: &str) -> Option<Client> {
+    let var = |name| {
+        switchy_env::var(name)
+            .ok()
+            .map(|x: String| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+    };
+
+    var(id_var).map(|id| Client {
+        id,
+        secret: var(secret_var),
+    })
+}
+
+/// The client `MoosicBox` signs in with on its own.
+fn own_client() -> Client {
+    Client {
+        id: client_id(),
+        secret: Some(client_secret()),
+    }
+}
+
+/// The client to sign in with Tidal's device flow under.
+///
+/// It's `TIDAL_SIGN_IN_CLIENT_ID`, with `TIDAL_SIGN_IN_CLIENT_SECRET`; else, with the
+/// `embedded-client` feature, the sign-in client in the vault embedded at build time;
+/// else the client `MoosicBox` signs in with on its own.
+#[must_use]
+pub fn sign_in_client() -> Client {
+    static SIGN_IN_CLIENT: LazyLock<Client> = LazyLock::new(|| {
+        if let Some(client) = env_client(SIGN_IN_CLIENT_ID_VAR, SIGN_IN_CLIENT_SECRET_VAR) {
+            return client;
+        }
+
+        #[cfg(feature = "embedded-client")]
+        if let Some(client) = embedded_clients().sign_in {
+            return client;
+        }
+
+        own_client()
+    });
+
+    SIGN_IN_CLIENT.clone()
 }
 
 /// The client to play under when a profile hasn't set one.
@@ -118,28 +181,16 @@ fn embedded_playback_client() -> Option<Client> {
 #[must_use]
 pub fn default_playback_client() -> Client {
     static PLAYBACK_CLIENT: LazyLock<Client> = LazyLock::new(|| {
-        let var = |name| {
-            switchy_env::var(name)
-                .ok()
-                .map(|x| x.trim().to_string())
-                .filter(|x| !x.is_empty())
-        };
-        if let Some(id) = var(CLIENT_ID_VAR) {
-            return Client {
-                id,
-                secret: var(CLIENT_SECRET_VAR),
-            };
-        }
-
-        #[cfg(feature = "embedded-client")]
-        if let Some(client) = embedded_playback_client() {
+        if let Some(client) = env_client(CLIENT_ID_VAR, CLIENT_SECRET_VAR) {
             return client;
         }
 
-        Client {
-            id: client_id(),
-            secret: Some(client_secret()),
+        #[cfg(feature = "embedded-client")]
+        if let Some(client) = embedded_clients().playback {
+            return client;
         }
+
+        own_client()
     });
 
     PLAYBACK_CLIENT.clone()
@@ -184,7 +235,7 @@ mod tests {
         let (vault, key) = sealed(&[(CLIENT_ID_VAR, "client"), (CLIENT_SECRET_VAR, "secret")]);
 
         assert_eq!(
-            open_vault_client(&vault, &key).unwrap(),
+            open_vault_clients(&vault, &key).unwrap().playback,
             Some(Client {
                 id: "client".to_string(),
                 secret: Some("secret".to_string()),
@@ -193,7 +244,7 @@ mod tests {
 
         let (vault, key) = sealed(&[(CLIENT_ID_VAR, "public-client")]);
         assert_eq!(
-            open_vault_client(&vault, &key).unwrap(),
+            open_vault_clients(&vault, &key).unwrap().playback,
             Some(Client {
                 id: "public-client".to_string(),
                 secret: None,
@@ -203,13 +254,37 @@ mod tests {
 
     #[cfg(feature = "embedded-client")]
     #[test]
+    fn a_vault_holds_a_sign_in_client_beside_the_playback_client() {
+        let (vault, key) = sealed(&[
+            (CLIENT_ID_VAR, "playback"),
+            (SIGN_IN_CLIENT_ID_VAR, "sign-in"),
+            (SIGN_IN_CLIENT_SECRET_VAR, "sign-in-secret"),
+        ]);
+
+        assert_eq!(
+            open_vault_clients(&vault, &key).unwrap(),
+            VaultClients {
+                playback: Some(Client {
+                    id: "playback".to_string(),
+                    secret: None,
+                }),
+                sign_in: Some(Client {
+                    id: "sign-in".to_string(),
+                    secret: Some("sign-in-secret".to_string()),
+                }),
+            }
+        );
+    }
+
+    #[cfg(feature = "embedded-client")]
+    #[test]
     fn a_vault_only_opens_with_its_key_and_needs_a_client() {
         let (vault, _) = sealed(&[(CLIENT_ID_VAR, "client")]);
         let (_, other_key) = sealed(&[(CLIENT_ID_VAR, "other")]);
-        assert!(open_vault_client(&vault, &other_key).is_err());
-        assert!(open_vault_client(&vault, "not base64!").is_err());
+        assert!(open_vault_clients(&vault, &other_key).is_err());
+        assert!(open_vault_clients(&vault, "not base64!").is_err());
 
         let (vault, key) = sealed(&[(CLIENT_SECRET_VAR, "secret")]);
-        assert_eq!(open_vault_client(&vault, &key).unwrap(), None);
+        assert_eq!(open_vault_clients(&vault, &key).unwrap().playback, None);
     }
 }

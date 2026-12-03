@@ -2657,16 +2657,17 @@ fn poll_auth(#[cfg(feature = "db")] db: LibraryDatabase) -> PollAuth {
                     #[cfg(feature = "db")]
                     {
                         let client = playback_client(&db).await;
-                        if client.id != credentials::client_id()
+                        if client.id != credentials::sign_in_client().id
                             && DEVICE_SIGN_IN_CANT_MOVE.load(std::sync::atomic::Ordering::SeqCst)
                         {
                             return Ok(pkce::start(db, client));
                         }
                     }
 
-                    let authorization = device_authorization(credentials::client_id(), false)
-                        .await
-                        .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)?;
+                    let authorization =
+                        device_authorization(credentials::sign_in_client().id, false)
+                            .await
+                            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)?;
                     let field =
                         |name: &str| authorization[name].as_str().unwrap_or_default().to_string();
 
@@ -2691,8 +2692,8 @@ fn poll_auth(#[cfg(feature = "db")] db: LibraryDatabase) -> PollAuth {
                 let token = device_authorization_token(
                     #[cfg(feature = "db")]
                     &db,
-                    credentials::client_id(),
-                    credentials::client_secret(),
+                    credentials::sign_in_client().id,
+                    credentials::sign_in_client().secret.unwrap_or_default(),
                     device_code,
                     #[cfg(feature = "db")]
                     Some(true),
@@ -2706,7 +2707,7 @@ fn poll_auth(#[cfg(feature = "db")] db: LibraryDatabase) -> PollAuth {
                 }
 
                 #[cfg(feature = "db")]
-                if playback_client(&db).await.id != credentials::client_id() {
+                if playback_client(&db).await.id != credentials::sign_in_client().id {
                     if let Err(e) = move_sign_in_to_playback_client(&db).await {
                         log::error!(
                             "Tidal won't move a device sign-in to the playback client: {e:?}. \
