@@ -237,8 +237,19 @@ impl AppState {
                             "moosicbox_app_state: ws ready",
                             async move {
                                 if status_state.is_active_connection_generation(generation) {
-                                    if let Err(e) = status_state.fetch_audio_zones().await {
-                                        log::debug!("ws ready: fetch_audio_zones failed: {e:?}");
+                                    let has_connection_id =
+                                        status_state.connection_id.read().await.is_some();
+                                    let init_result = if has_connection_id {
+                                        status_state
+                                            .initialize_connection_dependencies(generation)
+                                            .await
+                                    } else {
+                                        status_state.fetch_audio_zones().await
+                                    };
+                                    if let Err(e) = init_result {
+                                        log::debug!(
+                                            "ws ready: initialize_connection_dependencies failed: {e:?}"
+                                        );
                                     }
                                     if status_state.is_active_connection_generation(generation) {
                                         status_state

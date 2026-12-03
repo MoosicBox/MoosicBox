@@ -1087,6 +1087,7 @@ pub async fn playing_on_route(req: RouteRequest) -> Result<Content, RouteError> 
     let state = convert_state(&STATE).await;
     let host = require_ready_connection(&state)?.api_url.clone();
     let zones = fetch_audio_zones(&host).await?;
+    STATE.current_audio_zones.write().await.clone_from(&zones);
     let connections = STATE.current_connections.read().await.clone();
 
     let markup = playing_on_markup(&zones, &connections).await;

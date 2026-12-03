@@ -2584,34 +2584,7 @@ impl AppState {
             let state = self.clone();
             let task = switchy_async::runtime::Handle::current().spawn_with_name(
                 "set_state: initialize connection dependencies",
-                async move {
-                    if !state.is_active_connection_generation(generation) {
-                        return Ok(());
-                    }
-                    log::debug!("Attempting to scan_outputs...");
-                    state.scan_outputs().await?;
-
-                    #[cfg(feature = "upnp")]
-                    {
-                        if !state.is_active_connection_generation(generation) {
-                            return Ok(());
-                        }
-                        log::debug!("Attempting to init_upnp_players...");
-                        state.init_upnp_players().await?;
-                    }
-
-                    if !state.is_active_connection_generation(generation) {
-                        return Ok(());
-                    }
-                    log::debug!("Attempting to reinit_players...");
-                    state.reinit_players().await?;
-
-                    if !state.is_active_connection_generation(generation) {
-                        return Ok(());
-                    }
-                    log::debug!("Attempting to fetch_audio_zones...");
-                    state.fetch_audio_zones().await
-                },
+                async move { state.initialize_connection_dependencies(generation).await },
             );
             self.connection_task_handles.write().await.push(task);
         }
@@ -2688,6 +2661,44 @@ impl AppState {
         self.ws_join_handle.write().await.replace(ws);
 
         Ok(())
+    }
+
+    pub(crate) async fn initialize_connection_dependencies(
+        &self,
+        generation: u64,
+    ) -> Result<(), AppStateError> {
+        if !self.is_active_connection_generation(generation) {
+            return Ok(());
+        }
+        log::debug!("Attempting to scan_outputs...");
+        if let Err(e) = self.scan_outputs().await {
+            log::debug!("initialize_connection_dependencies: scan_outputs failed: {e:?}");
+        }
+
+        #[cfg(feature = "upnp")]
+        {
+            if !self.is_active_connection_generation(generation) {
+                return Ok(());
+            }
+            log::debug!("Attempting to init_upnp_players...");
+            if let Err(e) = self.init_upnp_players().await {
+                log::debug!("initialize_connection_dependencies: init_upnp_players failed: {e:?}");
+            }
+        }
+
+        if !self.is_active_connection_generation(generation) {
+            return Ok(());
+        }
+        log::debug!("Attempting to reinit_players...");
+        if let Err(e) = self.reinit_players().await {
+            log::debug!("initialize_connection_dependencies: reinit_players failed: {e:?}");
+        }
+
+        if !self.is_active_connection_generation(generation) {
+            return Ok(());
+        }
+        log::debug!("Attempting to fetch_audio_zones...");
+        self.fetch_audio_zones().await
     }
 
     /// Checks that the server has the connection's profile.
