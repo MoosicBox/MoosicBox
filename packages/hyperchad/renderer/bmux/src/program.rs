@@ -1617,6 +1617,7 @@ impl BmuxProgram {
         });
     }
 
+    #[allow(clippy::too_many_lines)]
     fn drive(&mut self, mut update: Update<Message>) -> Update<Message> {
         self.cancel_stale_reads();
         if self.quitting {
@@ -1679,7 +1680,8 @@ impl BmuxProgram {
                 Some(Message::Advance)
             }));
         }
-        while self.resource_active < 4
+        while self.navigation_pending.is_none()
+            && self.resource_active < 4
             && let Some(index) = self
                 .pending
                 .iter()
@@ -3261,8 +3263,30 @@ impl BmuxProgram {
                     );
                 }
             }
-            MouseEventKind::Up(_) if hit == self.pressed.take() => {
-                if let Some(key) = hit {
+            MouseEventKind::Up(_) => {
+                let pressed = self.pressed.take();
+                let click_key = if hit == pressed {
+                    hit
+                } else if let (Some(hit_key), Some(pressed_key)) = (&hit, &pressed) {
+                    let resolve = |key: &str| {
+                        let node = self.committed_node(key)?;
+                        let target =
+                            event_target_path(self.state.root(), &node.path, &EventKind::Click)?;
+                        let source = at_path(self.state.root(), &target)?;
+                        Some(layout::node_key(source, &target))
+                    };
+                    match (resolve(hit_key), resolve(pressed_key)) {
+                        (Some(hit_target), Some(pressed_target))
+                            if hit_target == pressed_target =>
+                        {
+                            Some(hit_target)
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(key) = click_key {
                     let success = self.dispatch_input(&key, EventKind::Click, None);
                     log::debug!("bmux pointer dispatch event=click key={key:?} success={success}");
                 }
