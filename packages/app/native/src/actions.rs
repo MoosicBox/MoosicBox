@@ -86,6 +86,7 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
         | Action::SetVolume
         | Action::ToggleMute
         | Action::PlayOnChosenTarget
+        | Action::QueueTracks { .. }
         | Action::PlayOnSessionTarget
         | Action::SeekCurrentTrackPercent
         | Action::PlayAlbum { .. }
@@ -408,6 +409,43 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
                         playlist: Some(UpdateSessionPlaylist {
                             session_playlist_id: session.playlist.session_playlist_id,
                             tracks,
+                        }),
+                        ..base
+                    })
+                    .await
+                }
+                Action::QueueTracks {
+                    track_ids,
+                    api_source,
+                    next,
+                } => {
+                    let api = PROFILES
+                        .get(PROFILE)
+                        .unwrap()
+                        .get(api_source)
+                        .ok_or_else(|| AppStateError::unknown("Invalid source"))?;
+                    let tracks = api
+                        .tracks(Some(track_ids), None, None, None, None)
+                        .await
+                        .map_err(|e| AppStateError::unknown(e.to_string()))?
+                        .map(Into::into)
+                        .items()
+                        .to_vec();
+
+                    let mut queue = session.playlist.tracks;
+                    let at = if *next {
+                        queue
+                            .len()
+                            .min(usize::from(session.position.unwrap_or(0)) + 1)
+                    } else {
+                        queue.len()
+                    };
+                    queue.splice(at..at, tracks);
+
+                    send(UpdateSession {
+                        playlist: Some(UpdateSessionPlaylist {
+                            session_playlist_id: session.playlist.session_playlist_id,
+                            tracks: queue,
                         }),
                         ..base
                     })

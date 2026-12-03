@@ -439,8 +439,8 @@ fn assert_track_table(root: &Container, expected_tracks: usize) {
     assert_eq!(header.children.len(), 1);
     assert!(matches!(header.children[0].element, Element::TR));
     let headings = &header.children[0].children;
-    assert_eq!(headings.len(), 4);
-    for (cell, label) in headings.iter().zip(["#", "Title", "Artist", "Time"]) {
+    assert_eq!(headings.len(), 5);
+    for (cell, label) in headings.iter().zip(["#", "Title", "Artist", "Time", ""]) {
         assert!(matches!(cell.element, Element::TH { .. }));
         let mut value = String::new();
         text(cell, &mut value);
@@ -454,7 +454,7 @@ fn assert_track_table(root: &Container, expected_tracks: usize) {
             !row.actions.is_empty(),
             "track hover and playback events survive"
         );
-        assert_eq!(row.children.len(), 4);
+        assert_eq!(row.children.len(), 5);
         assert!(
             row.children
                 .iter()
@@ -467,6 +467,14 @@ fn assert_track_table(root: &Container, expected_tracks: usize) {
             ) && !node.actions.is_empty())
             .is_empty(),
             "track playback action survives"
+        );
+        assert!(
+            !visit(&row.children[4], &|node| matches!(
+                node.element,
+                Element::Button { .. }
+            ) && !node.actions.is_empty())
+            .is_empty(),
+            "track queue actions are present"
         );
     }
 }

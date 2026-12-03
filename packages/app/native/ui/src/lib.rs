@@ -156,6 +156,15 @@ pub enum Action {
         /// The API source for the tracks.
         api_source: ApiSource,
     },
+    /// Adds tracks to the queue, right after the current track when `next`.
+    QueueTracks {
+        /// The track identifiers to queue.
+        track_ids: Vec<Id>,
+        /// The API source for the tracks.
+        api_source: ApiSource,
+        /// Whether to queue them right after the current track.
+        next: bool,
+    },
     /// Plays the queue from the track at `position`.
     PlayQueuePosition {
         /// The track's index in the queue.

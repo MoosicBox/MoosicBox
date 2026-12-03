@@ -307,6 +307,7 @@ pub fn album_page_content(
                                 th padding-x=10 height=50 text-align=start { "Title" }
                                 th padding-x=10 height=50 text-align=start { "Artist" }
                                 th padding-x=10 height=50 text-align=start { "Time" }
+                                th padding-x=10 height=50 {}
                             }
                         }
                         tbody {
@@ -399,6 +400,40 @@ pub fn album_page_tracks_table_body(
                 }
                 td padding-x=10 min-height=50 {
                     (track.duration.into_formatted())
+                }
+                td padding-x=10 min-height=50 {
+                    (track_actions(track))
+                }
+            }
+        }
+    }
+}
+
+/// Renders a track row's actions: play it next, add it to the queue, and
+/// download it when it comes from a streaming service.
+fn track_actions(track: &ApiTrack) -> Containers {
+    let icon_size = 16;
+    let queue = |next| Action::QueueTracks {
+        track_ids: vec![track.track_id.clone()],
+        api_source: track.api_source.clone(),
+        next,
+    };
+
+    container! {
+        div direction=row gap=10 justify-content=end {
+            button width=(icon_size) height=(icon_size) fx-click=(queue(true)) {
+                image width=(icon_size) height=(icon_size) src=(public_img!("next-button-white.svg"));
+            }
+            button width=(icon_size) height=(icon_size) fx-click=(queue(false)) {
+                image width=(icon_size) height=(icon_size) src=(public_img!("plus-white.svg"));
+            }
+            @if let TrackApiSource::Api(source) = &track.track_source {
+                button
+                    width=(icon_size)
+                    height=(icon_size)
+                    hx-post=(format!("/download?source={source}&trackId={}", track.track_id))
+                {
+                    image width=(icon_size) height=(icon_size) src=(public_img!("download-white.svg"));
                 }
             }
         }

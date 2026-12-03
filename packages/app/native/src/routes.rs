@@ -1742,7 +1742,7 @@ async fn search_api_source(
         .map_err(SearchError::Render)
 }
 
-/// Handles initiating an album download.
+/// Handles downloading an album (`albumId`) or a track (`trackId`).
 ///
 /// # Errors
 ///
@@ -1765,9 +1765,11 @@ pub async fn download(req: RouteRequest) -> Result<(), RouteError> {
         })
         .map_err(|e| RouteError::RouteFailed(e.into()))?;
 
-    let Some(album_id) = req.query.get("albumId") else {
+    let album_id = req.query.get("albumId").map(String::as_str);
+    let track_id = req.query.get("trackId").map(String::as_str);
+    if album_id.is_none() && track_id.is_none() {
         return Err(RouteError::MissingQueryParam("albumId"));
-    };
+    }
 
     let state = convert_state(&STATE).await;
     let connection = require_ready_connection(&state)?;
@@ -1776,7 +1778,8 @@ pub async fn download(req: RouteRequest) -> Result<(), RouteError> {
     let response = CLIENT
         .post(&format!("{host}/downloader/download"))
         .header("moosicbox-profile", PROFILE)
-        .query_param("albumId", album_id)
+        .query_param_opt("albumId", album_id)
+        .query_param_opt("trackId", track_id)
         .query_param("source", source.as_ref())
         .send()
         .await?;
