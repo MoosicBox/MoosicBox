@@ -638,14 +638,7 @@ pub fn generate_expression_code(
                     )
                 })
             }
-            Expression::Variable(id) => {
-                let id = format_ident!("{id}");
-                Ok(quote! {
-                    hyperchad_actions::dsl::Expression::ElementByIdRef(
-                        Box::new(hyperchad_actions::dsl::Expression::Variable(#id.to_string()))
-                    )
-                })
-            }
+            Expression::Variable(id) => Ok(element_by_id_variable(context, id)),
             _ => Err("Invalid element_by_id selector".to_string()),
         },
 
@@ -946,6 +939,28 @@ pub fn generate_expression_code(
             Ok(quote! {
                 hyperchad_actions::logic::Arithmetic::Grouping(#inner_code.into())
             })
+        }
+    }
+}
+
+/// Lowers `element_by_id(name)`. A variable the actions declared is looked
+/// up when they run; any other name is a Rust value holding the ID, like a
+/// `const`, so the ID itself is used.
+fn element_by_id_variable(context: &Context, name: &str) -> TokenStream {
+    if context.is_variable_defined(name) {
+        quote! {
+            hyperchad_actions::dsl::Expression::ElementByIdRef(
+                Box::new(hyperchad_actions::dsl::Expression::Variable(#name.to_string()))
+            )
+        }
+    } else {
+        let ident = format_ident!("{name}");
+        quote! {
+            hyperchad_actions::dsl::Expression::ElementByIdRef(
+                Box::new(hyperchad_actions::dsl::Expression::Literal(
+                    hyperchad_actions::dsl::Literal::String(#ident.to_string())
+                ))
+            )
         }
     }
 }
@@ -1650,14 +1665,7 @@ fn generate_function_call_code(
                         )
                     })
                 }
-                Expression::Variable(var_name) => {
-                    let var_ident = format_ident!("{}", var_name);
-                    Ok(quote! {
-                        hyperchad_actions::dsl::Expression::ElementByIdRef(
-                            Box::new(hyperchad_actions::dsl::Expression::Variable(#var_ident.to_string()))
-                        )
-                    })
-                }
+                Expression::Variable(var_name) => Ok(element_by_id_variable(context, var_name)),
                 _ => {
                     let id = generate_expression_code(context, &args[0])?;
                     Ok(quote! {
