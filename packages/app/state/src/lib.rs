@@ -775,7 +775,16 @@ impl AppState {
             profile: Some(Some(config.profile.clone())),
             ..Default::default()
         })
-        .await
+        .await?;
+
+        // `set_state` only restarts the connection when its details changed,
+        // but it was closed above, so activating unchanged details (a retry,
+        // or a profile created on the server) must start it again
+        if self.ws_join_handle.read().await.is_none() {
+            self.update_connection_state().await?;
+        }
+
+        Ok(())
     }
 
     fn configure_remote_music_apis(config: &ConnectionConfig) {
