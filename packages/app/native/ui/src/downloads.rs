@@ -34,11 +34,18 @@ impl std::fmt::Display for DownloadTab {
     }
 }
 
-/// Renders the button that re-queues a failed download task.
-fn retry_button(task_id: u64) -> Containers {
+/// Renders the button for what can be done with a download task: retry it
+/// once it failed or was cancelled, or cancel it while it waits or runs.
+fn task_button(task: &ApiDownloadTask) -> Containers {
+    let (label, route) = match task.state {
+        ApiDownloadTaskState::Error | ApiDownloadTaskState::Cancelled => ("Retry", "retry"),
+        ApiDownloadTaskState::Pending | ApiDownloadTaskState::Started => ("Cancel", "cancel"),
+        ApiDownloadTaskState::Paused | ApiDownloadTaskState::Finished => return container! {},
+    };
+
     container! {
-        button hx-post=(format!("/downloads/retry?taskId={task_id}")) {
-            "Retry"
+        button hx-post=(format!("/downloads/{route}?taskId={}", task.id)) {
+            (label)
         }
     }
 }
@@ -86,7 +93,6 @@ fn download_task_progress(task: &ApiDownloadTask) -> Containers {
 /// Displays different information based on the download item type (track, album cover, or artist cover).
 #[allow(clippy::too_many_lines)]
 fn download_task(host: &str, task: &ApiDownloadTask) -> Containers {
-    let id = task.id;
     let item = &task.item;
 
     container! {
@@ -114,9 +120,7 @@ fn download_task(host: &str, task: &ApiDownloadTask) -> Containers {
                     div gap=5 {
                         div {
                             "Track (" (track_id.to_string()) ") - " (title) " - " (task.state.to_string()) " - " (source.as_ref())
-                            @if task.state == ApiDownloadTaskState::Error {
-                                (retry_button(id))
-                            }
+                            (task_button(task))
                         }
                         div {
                             (task.file_path)
@@ -140,9 +144,7 @@ fn download_task(host: &str, task: &ApiDownloadTask) -> Containers {
                     div gap=5 {
                         div {
                             "Album (" (album_id.to_string()) ") cover - " (title) " - " (task.state.to_string())
-                            @if task.state == ApiDownloadTaskState::Error {
-                                (retry_button(id))
-                            }
+                            (task_button(task))
                         }
                         div {
                             (task.file_path)
@@ -166,9 +168,7 @@ fn download_task(host: &str, task: &ApiDownloadTask) -> Containers {
                     div gap=5 {
                         div {
                             "Artist (" (artist_id.to_string()) ") (album_id: " (album_id.to_string()) ") cover - " (title) " - " (task.state.to_string())
-                            @if task.state == ApiDownloadTaskState::Error {
-                                (retry_button(id))
-                            }
+                            (task_button(task))
                         }
                         div {
                             (task.file_path)

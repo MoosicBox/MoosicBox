@@ -354,6 +354,9 @@ impl AppRoutes for Router {
         .with_no_content_result("/downloads/retry", |req| async move {
             routes::retry_download_route(req).await
         })
+        .with_no_content_result("/downloads/cancel", |req| async move {
+            routes::cancel_download_route(req).await
+        })
     }
 }
 

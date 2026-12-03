@@ -2352,6 +2352,24 @@ pub async fn download(req: RouteRequest) -> Result<(), RouteError> {
 /// * [`RouteError::RouteFailed`] if the server fails to re-queue the task
 /// * [`RouteError::Reqwest`] if the HTTP request to the server fails
 pub async fn retry_download_route(req: RouteRequest) -> Result<(), RouteError> {
+    download_task_route(&req, "retry-download").await
+}
+
+/// Handles cancelling a waiting or running download task.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not POST
+/// * [`RouteError::MissingQueryParam`] if `taskId` is missing
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if the HTTP request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn cancel_download_route(req: RouteRequest) -> Result<(), RouteError> {
+    download_task_route(&req, "cancel-download").await
+}
+
+/// Posts the download task `taskId` to the downloader's `endpoint`.
+async fn download_task_route(req: &RouteRequest, endpoint: &str) -> Result<(), RouteError> {
     if !matches!(req.method, Method::Post) {
         return Err(RouteError::UnsupportedMethod);
     }
@@ -2365,7 +2383,7 @@ pub async fn retry_download_route(req: RouteRequest) -> Result<(), RouteError> {
     let host = &connection.api_url;
 
     let response = CLIENT
-        .post(&format!("{host}/downloader/retry-download"))
+        .post(&format!("{host}/downloader/{endpoint}"))
         .query_param("taskId", task_id)
         .for_server()
         .send()
