@@ -229,54 +229,32 @@ pub fn album_page_content(
                 }
             }
             div direction=row padding-y=20 gap=8 overflow-x=(LayoutOverflow::default()) {
-                button
-                    direction=row
-                    width=130
-                    height=40
-                    background=#fff
-                    border-radius=5
-                    justify-content=center
-                    align-items=center
-                    gap=8
-                    fx-click=(Action::PlayAlbum {
-                        album_id: album.album_id.clone(),
-                        api_source: album.api_source.clone(),
-                        version_source: selected_version.map(|x| x.source.clone()),
-                        sample_rate: selected_version.and_then(|x| x.sample_rate),
-                        bit_depth: selected_version.and_then(|x| x.bit_depth),
-                    })
-                {
-                    @let icon_size = 12;
-                    image
-                        width=(icon_size)
-                        height=(icon_size)
-                        src=(public_img!("play-button.svg"));
-                    "Play"
-                }
-                button
-                    direction=row
-                    width=130
-                    height=40
-                    background=#fff
-                    border-radius=5
-                    justify-content=center
-                    align-items=center
-                    gap=8
-                    fx-click=(Action::AddAlbumToQueue {
-                        album_id: album.album_id.clone(),
-                        api_source: album.api_source.clone(),
-                        version_source: selected_version.map(|x| x.source.clone()),
-                        sample_rate: selected_version.and_then(|x| x.sample_rate),
-                        bit_depth: selected_version.and_then(|x| x.bit_depth),
-                    })
-                {
-                    @let icon_size = 20;
-                    image
-                        width=(icon_size)
-                        height=(icon_size)
-                        src=(public_img!("more-options.svg"));
-                    "Options"
-                }
+                @let album_id = &album.album_id;
+                @let api_source = &album.api_source;
+                @let version_source = selected_version.map(|x| x.source.clone());
+                @let sample_rate = selected_version.and_then(|x| x.sample_rate);
+                @let bit_depth = selected_version.and_then(|x| x.bit_depth);
+                (album_button("Play", public_img!("play-button.svg"), Action::PlayAlbum {
+                    album_id: album_id.clone(),
+                    api_source: api_source.clone(),
+                    version_source: version_source.clone(),
+                    sample_rate,
+                    bit_depth,
+                }))
+                (album_button("Play next", public_img!("next-button.svg"), Action::PlayAlbumNext {
+                    album_id: album_id.clone(),
+                    api_source: api_source.clone(),
+                    version_source: version_source.clone(),
+                    sample_rate,
+                    bit_depth,
+                }))
+                (album_button("Add to queue", public_img!("playlist.svg"), Action::AddAlbumToQueue {
+                    album_id: album_id.clone(),
+                    api_source: api_source.clone(),
+                    version_source,
+                    sample_rate,
+                    bit_depth,
+                }))
                 @if let Some(selected) = selected_version {
                     @let source = &selected.source;
 
@@ -533,6 +511,28 @@ pub fn albums_list_page(
             {
                 "Auto-load more albums / retry"
             }
+        }
+    }
+}
+
+/// Renders one of the album page's action buttons.
+fn album_button(label: &str, icon: &str, action: Action) -> Containers {
+    let icon_size = 14;
+
+    container! {
+        button
+            direction=row
+            width=130
+            height=40
+            background=#fff
+            border-radius=5
+            justify-content=center
+            align-items=center
+            gap=8
+            fx-click=(action)
+        {
+            image width=(icon_size) height=(icon_size) src=(icon);
+            (label)
         }
     }
 }

@@ -95,6 +95,7 @@ switchy = { workspace = true, features = [
     "fs-tokio",
     "http-json",
     "http-reqwest",
+    "random-rand",
     "time-std",
 ] }
 switchy_async = { workspace = true, features = ["tokio"] }

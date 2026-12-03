@@ -108,15 +108,9 @@ pub fn play_queue(state: &State) -> Containers {
                     div direction=row justify-content=space-between align-items=center {
                         h1 { "Play queue" }
                         @if queue.len() > 1 {
-                            button
-                                border-radius=5
-                                background=#111
-                                border="2, #222"
-                                padding-x=10
-                                padding-y=5
-                                fx-click=(Action::ClearQueue)
-                            {
-                                "Clear"
+                            div direction=row gap=5 {
+                                (queue_button("Shuffle", Action::ShuffleQueue))
+                                (queue_button("Clear", Action::ClearQueue))
                             }
                         }
                     }
@@ -149,6 +143,22 @@ pub fn play_queue(state: &State) -> Containers {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Renders one of the play queue's header buttons.
+fn queue_button(label: &str, action: Action) -> Containers {
+    container! {
+        button
+            border-radius=5
+            background=#111
+            border="2, #222"
+            padding-x=10
+            padding-y=5
+            fx-click=(action)
+        {
+            (label)
         }
     }
 }

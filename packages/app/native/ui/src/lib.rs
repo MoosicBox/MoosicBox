@@ -113,6 +113,19 @@ pub enum Action {
         /// The desired bit depth.
         bit_depth: Option<u8>,
     },
+    /// Queues an album to play right after the current track.
+    PlayAlbumNext {
+        /// The album identifier.
+        album_id: Id,
+        /// The API source for the album.
+        api_source: ApiSource,
+        /// The specific version source to use.
+        version_source: Option<TrackApiSource>,
+        /// The desired sample rate in Hz.
+        sample_rate: Option<u32>,
+        /// The desired bit depth.
+        bit_depth: Option<u8>,
+    },
     /// Plays an album starting from a specific track.
     PlayAlbumStartingAtTrackId {
         /// The album identifier.
@@ -147,6 +160,8 @@ pub enum Action {
     },
     /// Clears the queue, keeping only the current track.
     ClearQueue,
+    /// Shuffles the tracks after the current one.
+    ShuffleQueue,
 }
 
 impl IntoActionEffect for Action {
@@ -971,6 +986,7 @@ mod tests {
                 Action::PlayQueuePosition { position: 3 },
                 Action::RemoveFromQueue { position: 5 },
                 Action::ClearQueue,
+                Action::ShuffleQueue,
             ] {
                 let json = action.to_string();
                 let parsed: Action = json.as_str().try_into().unwrap();

@@ -11,6 +11,7 @@ use moosicbox_app_state::AppStateError;
 use moosicbox_music_api::{SourceToMusicApi as _, profiles::PROFILES};
 use moosicbox_session_models::{PlaybackTarget, UpdateSession, UpdateSessionPlaylist};
 use moosicbox_ws::models::{InboundPayload, UpdateSessionPayload};
+use switchy::random::seq::SliceRandom as _;
 
 use crate::{PROFILE, STATE};
 
@@ -83,7 +84,9 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
         | Action::PlayTracks { .. }
         | Action::PlayQueuePosition { .. }
         | Action::RemoveFromQueue { .. }
-        | Action::ClearQueue => {
+        | Action::ClearQueue
+        | Action::PlayAlbumNext { .. }
+        | Action::ShuffleQueue => {
             let Some(session) = STATE.get_current_session().await else {
                 log::debug!("handle_action: no current session");
                 return Ok(());
@@ -252,6 +255,13 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
                     version_source,
                     sample_rate,
                     bit_depth,
+                }
+                | Action::PlayAlbumNext {
+                    album_id,
+                    api_source,
+                    version_source,
+                    sample_rate,
+                    bit_depth,
                 } => {
                     let api = PROFILES
                         .get(PROFILE)
@@ -281,6 +291,7 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
                         action,
                         Action::PlayAlbum { .. } | Action::PlayAlbumStartingAtTrackId { .. }
                     );
+                    let play_next = matches!(action, Action::PlayAlbumNext { .. });
 
                     let tracks =
                         if let Action::PlayAlbumStartingAtTrackId { start_track_id, .. } = action {
@@ -295,10 +306,19 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
                             version.tracks
                         };
 
-                    let mut tracks = tracks.into_iter().map(Into::into).collect();
+                    let mut tracks: Vec<_> = tracks.into_iter().map(Into::into).collect();
 
                     if !play {
-                        tracks = [session.playlist.tracks, tracks].concat();
+                        let mut queue = session.playlist.tracks;
+                        let at = if play_next {
+                            queue
+                                .len()
+                                .min(usize::from(session.position.unwrap_or(0)) + 1)
+                        } else {
+                            queue.len()
+                        };
+                        queue.splice(at..at, tracks);
+                        tracks = queue;
                     }
 
                     let position = if play { Some(0) } else { None };
@@ -308,6 +328,22 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
                         play: Some(play),
                         position,
                         seek,
+                        playlist: Some(UpdateSessionPlaylist {
+                            session_playlist_id: session.playlist.session_playlist_id,
+                            tracks,
+                        }),
+                        ..base
+                    })
+                    .await
+                }
+                Action::ShuffleQueue => {
+                    let next = usize::from(session.position.unwrap_or(0)) + 1;
+                    let mut tracks = session.playlist.tracks;
+                    if let Some(upcoming) = tracks.get_mut(next..) {
+                        upcoming.shuffle(&mut switchy::random::rng());
+                    }
+
+                    send(UpdateSession {
                         playlist: Some(UpdateSessionPlaylist {
                             session_playlist_id: session.playlist.session_playlist_id,
                             tracks,
