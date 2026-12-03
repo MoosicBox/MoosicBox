@@ -2776,6 +2776,7 @@ mod tests {
                 session_playlist_id: 1,
                 tracks: vec![],
             },
+            repeat: moosicbox_session::models::RepeatMode::Off,
         }
     }
 

@@ -88,7 +88,9 @@ use moosicbox_music_api::{MusicApi, models::TrackAudioQuality};
 use moosicbox_music_models::{ApiSource, AudioFormat, PlaybackQuality, Track, id::Id};
 use moosicbox_session::{
     get_session_playlist,
-    models::{ApiSession, PlaybackTarget, Session, UpdateSession, UpdateSessionPlaylist},
+    models::{
+        ApiSession, PlaybackTarget, RepeatMode, Session, UpdateSession, UpdateSessionPlaylist,
+    },
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -475,6 +477,9 @@ pub struct PlaybackHandler {
     pub output: Option<Arc<std::sync::Mutex<AudioOutputInfo>>>,
     /// The underlying player implementation
     pub player: Arc<Box<dyn Player + Sync>>,
+    /// How playback repeats when a track or the whole queue finishes,
+    /// shared with the running play loop
+    pub repeat: Arc<std::sync::RwLock<RepeatMode>>,
 }
 
 #[cfg_attr(feature = "profiling", profiling::all_functions)]
@@ -496,7 +501,37 @@ impl PlaybackHandler {
             playback,
             output,
             player: Arc::new(player),
+            repeat: Arc::default(),
         }
+    }
+
+    /// Sets how playback repeats, taking effect when the current track
+    /// finishes.
+    ///
+    /// # Panics
+    ///
+    /// * If the repeat mode lock is poisoned
+    pub fn set_repeat(&self, repeat: RepeatMode) {
+        *self.repeat.write().unwrap() = repeat;
+    }
+
+    /// Applies a session update's repeat mode, if it has one.
+    #[must_use]
+    pub fn with_repeat(self, repeat: Option<RepeatMode>) -> Self {
+        if let Some(repeat) = repeat {
+            self.set_repeat(repeat);
+        }
+        self
+    }
+
+    /// How playback repeats.
+    ///
+    /// # Panics
+    ///
+    /// * If the repeat mode lock is poisoned
+    #[must_use]
+    pub fn repeat(&self) -> RepeatMode {
+        *self.repeat.read().unwrap()
     }
 
     /// Sets the playback state for this handler.
@@ -589,6 +624,7 @@ impl PlaybackHandler {
             )
         );
         let session_id = init.session_id;
+        self.set_repeat(init.repeat.unwrap_or(session.repeat));
         if let Err(err) = self
             .update_playback(
                 false,
@@ -859,13 +895,13 @@ impl PlaybackHandler {
                         break;
                     }
 
-                    if ((playback.position + 1) as usize) >= playback.tracks.len() {
+                    let Some(next) = next_position(&playback, player.repeat()) else {
                         log::debug!("Playback position at end of tracks. Breaking");
                         break;
-                    }
+                    };
 
                     let old = playback.clone();
-                    playback.position += 1;
+                    playback.position = next;
                     playback.progress = 0.0;
                     player.playback.write().unwrap().replace(playback.clone());
                     trigger_playback_event(&playback, &old);
@@ -1413,6 +1449,20 @@ pub trait Player: std::fmt::Debug + Send {
     fn get_source(&self) -> &PlayerSource;
 }
 
+/// The position to play once the current track finishes, given how
+/// playback repeats, or `None` when playback should stop.
+fn next_position(playback: &Playback, repeat: RepeatMode) -> Option<u16> {
+    let next = playback.position + 1;
+    let at_end = usize::from(next) >= playback.tracks.len();
+
+    match repeat {
+        RepeatMode::One => Some(playback.position),
+        _ if !at_end => Some(next),
+        RepeatMode::All => Some(0),
+        RepeatMode::Off => None,
+    }
+}
+
 #[cfg_attr(feature = "profiling", profiling::function)]
 fn same_active_track(position: Option<u16>, tracks: Option<&[Track]>, playback: &Playback) -> bool {
     match (position, tracks) {
@@ -1567,6 +1617,7 @@ pub fn trigger_playback_event(current: &Playback, previous: &Playback) {
         volume,
         playlist,
         quality,
+        repeat: None,
     };
 
     send_playback_event(&update, current);
@@ -1668,6 +1719,41 @@ mod tests {
             api_source: ApiSource::library(),
             sources: moosicbox_music_models::ApiSources::default(),
         }
+    }
+
+    fn playback_at(position: u16) -> Playback {
+        let tracks = vec![
+            create_test_track(1),
+            create_test_track(2),
+            create_test_track(3),
+        ];
+        Playback::new(
+            tracks,
+            Some(position),
+            AtomicF64::new(1.0),
+            PlaybackQuality::default(),
+            1,
+            "test".to_string(),
+            None,
+        )
+    }
+
+    #[test_log::test]
+    fn next_position_advances_until_the_end_without_repeat() {
+        assert_eq!(next_position(&playback_at(0), RepeatMode::Off), Some(1));
+        assert_eq!(next_position(&playback_at(2), RepeatMode::Off), None);
+    }
+
+    #[test_log::test]
+    fn next_position_starts_over_when_repeating_all() {
+        assert_eq!(next_position(&playback_at(1), RepeatMode::All), Some(2));
+        assert_eq!(next_position(&playback_at(2), RepeatMode::All), Some(0));
+    }
+
+    #[test_log::test]
+    fn next_position_stays_put_when_repeating_one() {
+        assert_eq!(next_position(&playback_at(1), RepeatMode::One), Some(1));
+        assert_eq!(next_position(&playback_at(2), RepeatMode::One), Some(2));
     }
 
     #[test_log::test]

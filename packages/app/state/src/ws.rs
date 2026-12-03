@@ -404,6 +404,7 @@ impl AppState {
                                         volume: None,
                                         playlist: None,
                                         quality: None,
+                                        repeat: None,
                                     },
                                     true,
                                 )
@@ -483,6 +484,7 @@ impl AppState {
                                     volume: None,
                                     playlist: None,
                                     quality: None,
+                                    repeat: None,
                                 },
                                 true,
                             )
@@ -636,6 +638,9 @@ impl AppState {
             if let Some(playlist) = update.playlist.clone() {
                 session.playlist.tracks = playlist.tracks;
             }
+            if let Some(repeat) = update.repeat {
+                session.repeat = repeat;
+            }
         }
         drop(binding);
     }
@@ -771,6 +776,9 @@ impl AppState {
             if let Some(quality) = update.quality {
                 self.playback_quality.write().await.replace(quality);
             }
+            if let Some(repeat) = update.repeat {
+                player.set_repeat(repeat);
+            }
 
             player
                 .update_playback(
@@ -832,6 +840,7 @@ mod tests {
                 session_playlist_id: 1,
                 tracks: vec![],
             },
+            repeat: moosicbox_session::models::RepeatMode::Off,
         }
     }
 
@@ -850,6 +859,7 @@ mod tests {
             volume: None,
             playlist: None,
             quality: None,
+            repeat: None,
         }
     }
 

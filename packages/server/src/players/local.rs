@@ -194,6 +194,7 @@ fn handle_server_playback_update(
                     player
                 }
             }
+            .with_repeat(update.repeat)
             .update_playback(
                 true,
                 update.play,

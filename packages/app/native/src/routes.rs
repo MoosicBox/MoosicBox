@@ -912,6 +912,7 @@ pub async fn playback_sessions_route(req: RouteRequest) -> Result<Option<Content
                     volume: None,
                     playlist: None,
                     quality: None,
+                    repeat: None,
                 },
             })
         }

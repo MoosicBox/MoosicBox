@@ -774,6 +774,7 @@ pub async fn update_session(
         playback_target: payload.playback_target.clone().into(),
         playlist,
         quality: payload.quality,
+        repeat: None,
     };
 
     let session_updated =

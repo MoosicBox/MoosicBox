@@ -839,6 +839,7 @@ fn populated_session_partials_preserve_production_shell() {
                 session_playlist_id: 1,
                 tracks: tracks.clone(),
             },
+            repeat: moosicbox_session_models::RepeatMode::Off,
         };
         let update = ApiUpdateSession {
             session_id: 1,

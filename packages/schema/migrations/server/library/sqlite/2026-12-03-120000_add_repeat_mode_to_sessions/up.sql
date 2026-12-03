@@ -1,0 +1,1 @@
+ALTER TABLE sessions ADD COLUMN repeat_mode TEXT NOT NULL DEFAULT 'OFF';

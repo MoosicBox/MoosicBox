@@ -44,6 +44,35 @@ pub struct CreateSessionPlaylist {
     pub tracks: Vec<u64>,
 }
 
+/// How a session repeats once a track, or its whole queue, finishes.
+#[derive(
+    Debug, Serialize, Deserialize, Clone, Copy, Default, PartialEq, Eq, EnumString, AsRefStr,
+)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub enum RepeatMode {
+    /// Stop after the last track.
+    #[default]
+    Off,
+    /// Start the queue over after the last track.
+    All,
+    /// Play the current track over and over.
+    One,
+}
+
+impl RepeatMode {
+    /// The mode that follows this one when cycling: off, all, one, off.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Off => Self::All,
+            Self::All => Self::One,
+            Self::One => Self::Off,
+        }
+    }
+}
+
 /// Target destination for playback output.
 #[derive(Debug, Serialize, Deserialize, Clone, EnumString, AsRefStr, PartialEq, Eq)]
 #[serde(tag = "type")]
@@ -165,6 +194,9 @@ pub struct UpdateSession {
     /// Playback quality setting.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quality: Option<PlaybackQuality>,
+    /// How the session repeats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<RepeatMode>,
 }
 
 impl UpdateSession {
@@ -181,6 +213,7 @@ impl UpdateSession {
             || self.volume.is_some()
             || self.seek.is_some()
             || self.playlist.is_some()
+            || self.repeat.is_some()
     }
 }
 
@@ -202,6 +235,7 @@ impl From<ApiUpdateSession> for UpdateSession {
             volume: value.volume,
             playlist: value.playlist.map(Into::into),
             quality: value.quality,
+            repeat: value.repeat,
         }
     }
 }
@@ -224,6 +258,7 @@ impl From<UpdateSession> for ApiUpdateSession {
             volume: value.volume,
             playlist: value.playlist.map(Into::into),
             quality: value.quality,
+            repeat: value.repeat,
         }
     }
 }
@@ -347,6 +382,9 @@ pub struct ApiUpdateSession {
     /// Playback quality setting.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quality: Option<PlaybackQuality>,
+    /// How the session repeats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<RepeatMode>,
 }
 
 /// API representation of updated playlist data for a session.
@@ -387,6 +425,9 @@ pub struct Session {
     pub volume: Option<f64>,
     /// The playback target destination.
     pub playback_target: Option<PlaybackTarget>,
+    /// How the session repeats.
+    #[serde(default)]
+    pub repeat: RepeatMode,
     /// The session's playlist.
     pub playlist: SessionPlaylist,
 }
@@ -414,6 +455,10 @@ impl ToValueType<Session> for &switchy_database::Row {
             #[allow(clippy::cast_precision_loss)]
             seek: self.to_value::<Option<i64>>("seek")?.map(|x| x as f64),
             volume: self.to_value("volume")?,
+            repeat: self
+                .to_value::<Option<String>>("repeat_mode")?
+                .and_then(|x| x.parse().ok())
+                .unwrap_or_default(),
             playback_target: match playback_target_type {
                 Some(PlaybackTarget::AudioZone { .. }) => Some(PlaybackTarget::AudioZone {
                     audio_zone_id: self.to_value("audio_zone_id")?,
@@ -461,6 +506,9 @@ pub struct ApiSession {
     pub volume: Option<f64>,
     /// The playback target destination.
     pub playback_target: Option<PlaybackTarget>,
+    /// How the session repeats.
+    #[serde(default)]
+    pub repeat: RepeatMode,
     /// The session's playlist.
     pub playlist: ApiSessionPlaylist,
 }
@@ -478,6 +526,7 @@ impl From<Session> for ApiSession {
             seek: value.seek,
             volume: value.volume,
             playback_target: value.playback_target,
+            repeat: value.repeat,
             playlist: value.playlist.into(),
         }
     }

@@ -188,6 +188,7 @@ pub async fn create_session(
         position: new_session.position,
         seek: new_session.seek,
         volume: new_session.volume,
+        repeat: new_session.repeat,
         name: new_session.name,
         playback_target: session
             .audio_zone_id
@@ -296,6 +297,12 @@ pub async fn update_session(
     }
     if let Some(volume) = session.volume {
         values.push(("volume", DatabaseValue::Real64(volume)));
+    }
+    if let Some(repeat) = session.repeat {
+        values.push((
+            "repeat_mode",
+            DatabaseValue::String(repeat.as_ref().to_string()),
+        ));
     }
 
     if values.is_empty() {
@@ -561,6 +568,10 @@ async fn session_as_model_query(
             #[allow(clippy::cast_precision_loss)]
             seek: row.to_value::<Option<i64>>("seek")?.map(|x| x as f64),
             volume: row.to_value("volume")?,
+            repeat: row
+                .to_value::<Option<String>>("repeat_mode")?
+                .and_then(|x| x.parse().ok())
+                .unwrap_or_default(),
             playback_target: match playback_target_type {
                 Some(PlaybackTarget::AudioZone { .. }) => Some(PlaybackTarget::AudioZone {
                     audio_zone_id: row.to_value("audio_zone_id")?,

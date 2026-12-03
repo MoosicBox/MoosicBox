@@ -158,6 +158,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                 volume: None,
                 playlist: None,
                 quality: None,
+                repeat: None,
             };
 
             match &action {

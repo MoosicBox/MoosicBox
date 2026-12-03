@@ -576,6 +576,7 @@ impl UpnpPlayer {
                                             volume: None,
                                             playlist: None,
                                             quality: None,
+                                            repeat: None,
                                         };
                                         send_playback_event(&update, playback);
                                     }

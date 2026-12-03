@@ -556,6 +556,7 @@ impl LocalPlayer {
             volume: None,
             playlist: None,
             quality: None,
+            repeat: None,
         };
         send_playback_event(&update, &playback);
     }
@@ -592,6 +593,7 @@ impl LocalPlayer {
                 volume: None,
                 playlist: None,
                 quality: None,
+                repeat: None,
             };
             send_playback_event(&update, &old);
         }
