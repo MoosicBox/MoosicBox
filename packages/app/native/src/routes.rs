@@ -977,25 +977,74 @@ pub async fn artist_route(req: RouteRequest) -> Result<Container, RouteError> {
 
         container
     } else {
-        let response = CLIENT
-            .get(&format!(
-                "{host}/menu/artists?moosicboxProfile={PROFILE}&offset=0&limit=2000",
-            ))
-            .send()
-            .await?;
+        let descending = req
+            .query
+            .get("sort")
+            .is_some_and(|sort| sort == "name-desc");
+        let search = req.query.get("search").map(String::as_str);
+        let artists = fetch_artists(host, descending, search).await?;
 
-        if !response.status().is_success() {
-            let message = format!("Error: {} {}", response.status(), response.text().await?);
-            log::error!("{message}");
-            return Err(RouteError::RouteFailed(message.into()));
-        }
-
-        let artists: Vec<ApiArtist> = response.json().await?;
-
-        log::trace!("artists: {artists:?}");
-
-        moosicbox_app_native_ui::artists::artists(&convert_state(&STATE).await, &artists).into()
+        moosicbox_app_native_ui::artists::artists(&state, &artists, descending, search).into()
     })
+}
+
+/// Handles the artist grid, sorted by name (`sort` is `name-asc` or
+/// `name-desc`) and filtered by `search`. Answers with the grid's cards and
+/// the updated artist count.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if the HTTP request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn artists_list_route(req: RouteRequest) -> Result<Content, RouteError> {
+    if !matches!(req.method, Method::Get) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+
+    let state = convert_state(&STATE).await;
+    let connection = require_ready_connection(&state)?;
+    let host = &connection.api_url;
+
+    let descending = req
+        .query
+        .get("sort")
+        .is_some_and(|sort| sort == "name-desc");
+    let search = req.query.get("search").map(String::as_str);
+    let artists = fetch_artists(host, descending, search).await?;
+
+    Ok(Content::builder()
+        .with_primary(moosicbox_app_native_ui::artists::artists_grid(
+            host, &artists,
+        ))
+        .with_fragments(moosicbox_app_native_ui::artists::artists_count(
+            artists.len(),
+        ))
+        .build())
+}
+
+/// Fetches every artist sorted by name, optionally filtered by `search`.
+async fn fetch_artists(
+    host: &str,
+    descending: bool,
+    search: Option<&str>,
+) -> Result<Vec<ApiArtist>, RouteError> {
+    let response = CLIENT
+        .get(&format!("{host}/menu/artists"))
+        .header("moosicbox-profile", PROFILE)
+        .query_param("sort", if descending { "name-desc" } else { "name-asc" })
+        .query_param_opt("search", search.filter(|search| !search.is_empty()))
+        .send()
+        .await?;
+
+    if !response.status().is_success() {
+        let message = format!("Error: {} {}", response.status(), response.text().await?);
+        log::error!("{message}");
+        return Err(RouteError::RouteFailed(message.into()));
+    }
+
+    Ok(response.json().await?)
 }
 
 /// Handles displaying the downloads page with current or historical download tasks.

@@ -7,7 +7,7 @@
 
 use hyperchad::{
     template::{Containers, container},
-    transformer::models::{ImageLoading, LayoutOverflow},
+    transformer::models::{ImageLoading, LayoutOverflow, Selector},
 };
 use moosicbox_music_models::{
     AlbumType, ApiSource,
@@ -159,42 +159,126 @@ pub fn artist(state: &State, artist: &ApiArtist) -> Containers {
     page(state, &artist_page_content(state, artist))
 }
 
-/// Renders the artists list page content.
-///
-/// Displays artists in a grid layout with cover images.
+/// DOM element ID for the artist grid.
+pub const ARTISTS_ID: &str = "artists";
+/// DOM element ID for the artist count.
+pub const ARTISTS_COUNT_ID: &str = "artists-count";
+
+/// Builds the URL for the artist grid, sorted by name in either direction.
+/// Without a `search`, the filter input appends its own value as it changes.
 #[must_use]
-pub fn artists_page_content(state: &State, artists: &[ApiArtist]) -> Containers {
+pub fn artists_list_url(descending: bool, search: Option<&str>) -> String {
+    let sort = if descending { "name-desc" } else { "name-asc" };
+    search.map_or_else(
+        || format!("/artists-list?sort={sort}"),
+        |search| {
+            format!(
+                "/artists-list?sort={sort}&search={}",
+                crate::albums::encode_query_value(search)
+            )
+        },
+    )
+}
+
+/// Renders the artists page: a header with the artist count, a name sort
+/// that flips direction, a filter that applies as you type, and the grid.
+#[must_use]
+pub fn artists_page_content(
+    state: &State,
+    artists: &[ApiArtist],
+    descending: bool,
+    search: Option<&str>,
+) -> Containers {
     let Some(connection) = &state.connection else {
         return container! {};
     };
-
-    let size: u16 = 200;
-    #[allow(clippy::cast_sign_loss)]
-    #[allow(clippy::cast_possible_truncation)]
-    let request_size = (f64::from(size) * 1.33).round() as u16;
+    let icon_size = 12;
 
     container! {
+        div padding-x=30 padding-y=15 gap=10 {
+            div direction=row align-items=center gap=10 {
+                h1 { "Artists" }
+                (artists_count(artists.len()))
+                anchor
+                    href=(format!(
+                        "/artists?sort={}",
+                        if descending { "name-asc" } else { "name-desc" }
+                    ))
+                    direction=row
+                    gap=5
+                    align-items=center
+                {
+                    "Name"
+                    image
+                        width=(icon_size)
+                        height=(icon_size)
+                        src=(if descending {
+                            public_img!("chevron-down-white.svg")
+                        } else {
+                            public_img!("chevron-up-white.svg")
+                        });
+                }
+            }
+            input
+                type=text
+                name="search"
+                placeholder="Filter..."
+                value=[search]
+                hx-get=(artists_list_url(descending, None))
+                hx-trigger="input delay:200ms"
+                hx-target=(Selector::Id(ARTISTS_ID.to_string()))
+                hx-swap="children";
+        }
         div
+            id=(ARTISTS_ID)
             direction=row
             overflow-x=(LayoutOverflow::Wrap { grid: true })
-            grid-cell-size=(size)
+            grid-cell-size=(ARTIST_SIZE)
             justify-content=space-evenly
             gap=15
             padding-x=30
             padding-y=15
         {
-            @for artist in artists {
-                anchor href=(artist_page_url(&artist.artist_id.to_string())) width=(size) {
-                    div width=(size) {
-                        image
-                            loading=(ImageLoading::Lazy)
-                            src=(artist_cover_url_from_artist(&connection.api_url, artist, request_size, request_size))
-                            width=(size)
-                            height=(size);
+            (artists_grid(&connection.api_url, artists))
+        }
+    }
+}
 
-                        (artist.title)
-                    }
+/// Edge length of an artist's picture in the grid.
+const ARTIST_SIZE: u16 = 200;
+
+/// Renders the artist cards of the grid.
+#[must_use]
+pub fn artists_grid(host: &str, artists: &[ApiArtist]) -> Containers {
+    #[allow(clippy::cast_sign_loss)]
+    #[allow(clippy::cast_possible_truncation)]
+    let request_size = (f64::from(ARTIST_SIZE) * 1.33).round() as u16;
+
+    container! {
+        @for artist in artists {
+            anchor href=(artist_page_url(&artist.artist_id.to_string())) width=(ARTIST_SIZE) {
+                div width=(ARTIST_SIZE) {
+                    image
+                        loading=(ImageLoading::Lazy)
+                        src=(artist_cover_url_from_artist(host, artist, request_size, request_size))
+                        width=(ARTIST_SIZE)
+                        height=(ARTIST_SIZE);
+
+                    (artist.title)
                 }
+            }
+        }
+    }
+}
+
+/// Renders how many artists match the current filter.
+#[must_use]
+pub fn artists_count(count: usize) -> Containers {
+    container! {
+        div id=(ARTISTS_COUNT_ID) color=#888 {
+            @match count {
+                1 => "1 artist",
+                count => (format!("{count} artists")),
             }
         }
     }
@@ -202,8 +286,16 @@ pub fn artists_page_content(state: &State, artists: &[ApiArtist]) -> Containers 
 
 /// Renders the complete artists page within the application layout.
 #[must_use]
-pub fn artists(state: &State, artists: &[ApiArtist]) -> Containers {
-    page(state, &artists_page_content(state, artists))
+pub fn artists(
+    state: &State,
+    artists: &[ApiArtist],
+    descending: bool,
+    search: Option<&str>,
+) -> Containers {
+    page(
+        state,
+        &artists_page_content(state, artists, descending, search),
+    )
 }
 
 /// Renders an album list section for an artist page.

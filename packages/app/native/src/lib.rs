@@ -187,6 +187,9 @@ impl AppRoutes for Router {
         .with_route_result("/artists", |req| async move {
             routes::handle_route_result(routes::artist_route(req).await)
         })
+        .with_route_result("/artists-list", |req| async move {
+            routes::handle_route_result(routes::artists_list_route(req).await)
+        })
         .with_route_result("/artists/albums-list", |req| async move {
             routes::handle_route_result(routes::artist_albums_list_route(req).await)
         })
