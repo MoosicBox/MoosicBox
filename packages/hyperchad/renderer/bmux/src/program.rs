@@ -2841,12 +2841,22 @@ impl BmuxProgram {
         request: &crate::actions::RequestEffect,
         mut view: View,
         resumed: bool,
-    ) -> Result<(), Error> {
+    ) {
         if resumed {
             view.response = hyperchad_renderer::ResponseMetadata::default();
         }
         let completed_route = self.completed_load_route(request);
-        self.apply_request_view(request, &view)?;
+        // Like navigations and pushed views: the response applies to a copy of
+        // the document, so a rejected one leaves the page as it was, and the
+        // app keeps running rather than exiting
+        if let Err(e) = self.apply_request_view(request, &view) {
+            log::error!(
+                "bmux: failed to apply the response to {} {}: {e:?}",
+                request.method,
+                request.url
+            );
+            return;
+        }
         if let Some(route) = completed_route
             && self
                 .state
@@ -2855,7 +2865,6 @@ impl BmuxProgram {
         {
             self.completed_loads.insert(request.source.key.clone());
         }
-        Ok(())
     }
 
     fn normalize_route_result(
@@ -2961,7 +2970,7 @@ impl BmuxProgram {
                     Completion::Request(request) | Completion::Read(request),
                     Ok(HostResponse::View(view)),
                 ) => {
-                    self.complete_request_view(&request, view, resumed)?;
+                    self.complete_request_view(&request, view, resumed);
                 }
                 (
                     Completion::Request(request) | Completion::Read(request),
@@ -4613,6 +4622,57 @@ mod runtime_regressions {
         assert!(!program.stopping);
         assert_eq!(program.state.generation(), generation);
         assert!(program.state.find_node("page").is_some());
+    }
+
+    #[test]
+    fn a_request_response_that_cannot_apply_leaves_the_program_running() {
+        let mut program = program();
+        let document = Container {
+            str_id: Some("page".into()),
+            children: vec![Container {
+                str_id: Some("slot".into()),
+                ..Container::default()
+            }],
+            ..Container::default()
+        };
+        program.apply_view(View::from(document), None).unwrap();
+        let generation = program.state.generation();
+        let slot = program.state.find_node("slot").unwrap().clone();
+        let request = crate::actions::RequestEffect {
+            source: Source::at(program.state.root(), vec![0], generation).unwrap(),
+            url: "/section".into(),
+            base_url: "/".into(),
+            method: "GET".into(),
+            body: crate::actions::RequestBody::Empty,
+            headers: BTreeMap::new(),
+            target: hyperchad_transformer_models::Selector::SelfTarget,
+            strategy: hyperchad_transformer_models::SwapStrategy::This,
+            request_id: None,
+            navigation: false,
+        };
+        // Two elements with one ID, so the response can't apply
+        let duplicate = || Container {
+            str_id: Some("twice".into()),
+            ..Container::default()
+        };
+        let response = View::from(Container {
+            children: vec![duplicate(), duplicate()],
+            ..Container::default()
+        });
+
+        let epoch = program.node_epochs["slot"];
+        program
+            .update(RuntimeEvent::Message(Message::Completed {
+                generation: epoch,
+                work: Completion::Request(request),
+                result: Ok(crate::renderer::HostResponse::View(response)),
+            }))
+            .expect("a rejected response is logged, not fatal");
+
+        assert!(!program.stopping);
+        assert_eq!(program.state.generation(), generation);
+        assert_eq!(program.state.find_node("slot"), Some(&slot));
+        assert!(program.state.find_node("twice").is_none());
     }
 
     #[test]
