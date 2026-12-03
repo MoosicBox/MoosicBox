@@ -1818,11 +1818,22 @@ pub async fn download(req: RouteRequest) -> Result<(), RouteError> {
     let connection = require_ready_connection(&state)?;
     let host = &connection.api_url;
 
+    // Downloads go to the default location chosen in settings, if any
+    let location_id = match STATE.get_default_download_location() {
+        Some(default) => fetch_download_locations(host)
+            .await?
+            .into_iter()
+            .find(|(_, path)| *path == default)
+            .map(|(id, _)| id.to_string()),
+        None => None,
+    };
+
     let response = CLIENT
         .post(&format!("{host}/downloader/download"))
         .header("moosicbox-profile", PROFILE)
         .query_param_opt("albumId", album_id)
         .query_param_opt("trackId", track_id)
+        .query_param_opt("locationId", location_id.as_deref())
         .query_param("source", source.as_ref())
         .send()
         .await?;
@@ -1945,8 +1956,8 @@ pub async fn settings_download_settings_route(req: RouteRequest) -> Result<Conte
     download_settings(&connection.api_url).await
 }
 
-/// Renders the download settings section from the server's download locations.
-async fn download_settings(host: &str) -> Result<Content, RouteError> {
+/// Fetches the server's download locations as `(id, path)` pairs.
+async fn fetch_download_locations(host: &str) -> Result<Vec<(u64, String)>, RouteError> {
     let response = CLIENT
         .get(&format!("{host}/downloader/download-locations"))
         .header("moosicbox-profile", PROFILE)
@@ -1961,20 +1972,23 @@ async fn download_settings(host: &str) -> Result<Content, RouteError> {
 
     let locations: Page<ApiDownloadLocation> = response.json().await?;
 
-    let locations = locations.into_items();
-    let locations = locations
+    Ok(locations
+        .into_items()
         .into_iter()
         .map(|x| (x.id, x.path))
-        .collect::<Vec<_>>();
+        .collect())
+}
 
+/// Renders the download settings section from the server's download locations.
+async fn download_settings(host: &str) -> Result<Content, RouteError> {
     let settings = DownloadSettings {
-        download_locations: locations,
+        download_locations: fetch_download_locations(host).await?,
         default_download_location: STATE.get_default_download_location(),
     };
 
-    let markup = download_settings_content(&settings);
-
-    Ok(Content::builder().with_fragments(markup).build())
+    Ok(Content::builder()
+        .with_fragments(download_settings_content(&settings))
+        .build())
 }
 
 /// Request body for download location operations.
