@@ -26,7 +26,8 @@ jobs:
             - uses: actions/setup-node@v6
               name: Install node
               with:
-                  node-version: latest
+                  # Playwright 1.56 hangs extracting its browser on Node 26
+                  node-version: lts/*
 
             - uses: pnpm/action-setup@v3
               name: Install pnpm
