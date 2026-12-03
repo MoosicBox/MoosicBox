@@ -14,7 +14,6 @@ version     = "0.5.0"
 examples = false
 
 [dependencies]
-moosicbox_admin_htmx        = { workspace = true, optional = true }
 moosicbox_app_models        = { workspace = true, optional = true }
 moosicbox_app_native_ui     = { workspace = true, optional = true }
 moosicbox_arb               = { workspace = true, optional = true }
@@ -63,7 +62,6 @@ moosicbox_yt            = { workspace = true, optional = true }
 default = ["all-default"]
 
 fail-on-warnings = [
-    "moosicbox_admin_htmx?/fail-on-warnings",
     "moosicbox_app_models?/fail-on-warnings",
     "moosicbox_app_native_ui?/fail-on-warnings",
     "moosicbox_arb?/fail-on-warnings",
@@ -109,7 +107,6 @@ fail-on-warnings = [
 ]
 
 all = [
-    "admin-htmx",
     "app-models",
     "app-native-ui",
     "arb",
@@ -152,7 +149,6 @@ all = [
 ]
 
 all-default = [
-    "admin-htmx-default",
     "app-models-default",
     "app-native-ui-default",
     "arb-default",
@@ -201,13 +197,11 @@ _flac = ["moosicbox_app_native_ui?/flac"]
 qobuz = [
     "_flac",
     "dep:moosicbox_qobuz",
-    "moosicbox_admin_htmx?/qobuz",
     "moosicbox_app_models?/auth-username-password",
 ]
 tidal = [
     "_flac",
     "dep:moosicbox_tidal",
-    "moosicbox_admin_htmx?/tidal",
     "moosicbox_app_models?/auth-poll",
 ]
 yt = ["_flac", "dep:moosicbox_yt"]
@@ -215,7 +209,6 @@ yt = ["_flac", "dep:moosicbox_yt"]
 tunnel-base64        = ["moosicbox_tunnel?/base64"]
 tunnel-sender-base64 = ["moosicbox_tunnel_sender?/base64"]
 
-admin-htmx = ["dep:moosicbox_admin_htmx"]
 app-models = ["dep:moosicbox_app_models"]
 app-native-ui = ["dep:moosicbox_app_native_ui"]
 arb = ["dep:moosicbox_arb"]
@@ -253,7 +246,6 @@ remote-library = ["dep:moosicbox_remote_library"]
 resampler = ["dep:moosicbox_resampler"]
 scan = [
     "dep:moosicbox_scan",
-    "moosicbox_admin_htmx?/scan",
     "moosicbox_qobuz?/scan",
     "moosicbox_tidal?/scan",
     "moosicbox_yt?/scan",
@@ -267,7 +259,6 @@ tunnel = ["dep:moosicbox_tunnel", "moosicbox_middleware?/tunnel"]
 tunnel-sender = ["dep:moosicbox_tunnel_sender"]
 ws = ["dep:moosicbox_ws", "moosicbox_ws?/ws"]
 
-admin-htmx-default = ["admin-htmx", "moosicbox_admin_htmx/default"]
 app-models-default = ["app-models", "moosicbox_app_models/default"]
 app-native-ui-default = ["app-native-ui", "moosicbox_app_native_ui/default"]
 arb-default = ["arb", "moosicbox_arb/default"]

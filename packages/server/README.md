@@ -173,7 +173,6 @@ The server supports various feature flags for customization:
 
 ### APIs
 
-- `admin-htmx-api` - Admin web interface with HTMX
 - `audio-output-api` - Audio output configuration API
 - `audio-zone-api` - Audio zone management API
 - `auth-api` - Authentication API

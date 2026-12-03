@@ -716,14 +716,6 @@ pub async fn run<T>(
                 &openapi,
             ));
 
-            #[cfg(feature = "admin-htmx-api")]
-            let app = app.wrap(actix_htmx::HtmxMiddleware {});
-
-            #[cfg(feature = "admin-htmx-api")]
-            let app = app.service(moosicbox_admin_htmx::api::bind_services(
-                actix_web::web::scope("/admin"),
-            ));
-
             #[cfg(feature = "audio-output-api")]
             let app = app.service(moosicbox_audio_output::api::bind_services(
                 actix_web::web::scope("/audio-output"),

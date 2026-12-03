@@ -90,7 +90,6 @@ This package re-exports the following MoosicBox components as optional dependenc
 
 - **moosicbox_app_models** - Application data models
 - **moosicbox_app_native_ui** - Native UI components
-- **moosicbox_admin_htmx** - Admin interface
 
 ## Usage
 
@@ -148,7 +147,7 @@ This package provides feature flags that enable specific components and pass thr
 
 Individual components can be enabled with their respective feature flags:
 
-- `admin-htmx`, `app-models`, `app-native-ui`, `arb`, `assert`, `async-service`
+- `app-models`, `app-native-ui`, `arb`, `assert`, `async-service`
 - `audio-decoder`, `audio-encoder`, `audio-output`, `audio-zone`, `audio-zone-models`
 - `auth`, `channel-utils`, `config`, `downloader`, `env-utils`, `files`
 - `image`, `json-utils`, `library`, `library-models`, `load-balancer`, `logging`
@@ -213,7 +212,7 @@ moosicbox (re-export umbrella)
 ├── Utilities (files, image, downloader, search, paging, menu)
 ├── Infrastructure (config, logging, schema, async_service, stream_utils)
 ├── Networking (tunnel, tunnel_sender, ws, middleware)
-└── UI (app_models, app_native_ui, admin_htmx)
+└── UI (app_models, app_native_ui)
 ```
 
 ## Development

@@ -63,7 +63,6 @@ switchy_random              = { workspace = true, features = ["rand"] }
 switchy_telemetry           = { workspace = true, features = ["actix"], optional = true }
 
 # APIs
-moosicbox_admin_htmx = { workspace = true, optional = true }
 moosicbox_downloader = { workspace = true, features = ["api"], optional = true }
 moosicbox_library = { workspace = true, features = ["api"], optional = true }
 moosicbox_library_music_api = { workspace = true, optional = true }
@@ -104,7 +103,6 @@ subtle  = { workspace = true, optional = true }
 rcgen = { workspace = true, optional = true }
 
 actix-cors         = { workspace = true }
-actix-htmx         = { workspace = true, optional = true }
 actix-web          = { workspace = true }
 actix-ws           = { workspace = true }
 console-subscriber = { workspace = true }
@@ -146,7 +144,6 @@ default = [
 ]
 
 fail-on-warnings = [
-    "moosicbox_admin_htmx?/fail-on-warnings",
     "moosicbox_assert/fail-on-warnings",
     "moosicbox_async_service/fail-on-warnings",
     "moosicbox_audio_output/fail-on-warnings",
@@ -421,7 +418,6 @@ sqlite-sqlx = [
     "switchy_database_connection/sqlite-sqlx",
 ]
 
-admin-htmx = ["admin-htmx-api"]
 downloader = ["dep:throttle", "moosicbox_downloader/api"]
 library = ["moosicbox_library/api", "moosicbox_library_music_api/api"]
 player = [
@@ -431,7 +427,6 @@ player = [
 ]
 scan = [
     "dep:throttle",
-    "moosicbox_admin_htmx?/scan",
     "moosicbox_qobuz?/scan",
     "moosicbox_scan/api",
     "moosicbox_tidal?/scan",
@@ -444,12 +439,10 @@ all-sources = ["qobuz", "tidal", "yt"]
 
 qobuz = [
     "dep:moosicbox_qobuz",
-    "moosicbox_admin_htmx?/qobuz",
     "moosicbox_music_api_api?/auth-username-password",
 ]
 tidal = [
     "dep:moosicbox_tidal",
-    "moosicbox_admin_htmx?/tidal",
     "moosicbox_music_api_api?/auth-poll",
 ]
 yt = ["dep:moosicbox_yt"]
@@ -457,7 +450,6 @@ yt = ["dep:moosicbox_yt"]
 # APIs
 all-apis = ["app-apis", "player-api", "upnp-api"]
 app-apis = [
-    "admin-htmx-api",
     "audio-output-api",
     "audio-pipeline-api",
     "audio-zone-api",
@@ -476,15 +468,9 @@ app-apis = [
     "yt-api",
 ]
 
-admin-htmx-api = [
-    "dep:actix-htmx",
-    "dep:moosicbox_admin_htmx",
-    "moosicbox_admin_htmx?/api",
-]
 audio-output-api = ["moosicbox_audio_output/api"]
 audio-pipeline-api = [
     "dep:moosicbox_audio_pipeline",
-    "moosicbox_admin_htmx?/audio-pipeline",
     "moosicbox_audio_pipeline/api",
 ]
 audio-zone-api = ["moosicbox_audio_zone/api"]

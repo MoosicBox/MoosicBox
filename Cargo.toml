@@ -1,7 +1,6 @@
 [workspace]
 default-members = [
     "packages/aconverter",
-    "packages/admin_htmx",
     "packages/app/models",
     "packages/app/native",
     "packages/app/native/bundled",
@@ -198,7 +197,6 @@ default-members = [
 ]
 members = [
     "packages/aconverter",
-    "packages/admin_htmx",
     "packages/app/models",
     "packages/app/native",
     "packages/app/native/bundled",
@@ -449,7 +447,6 @@ switchy_age = { version = "0.5.0", default-features = false, path = "packages/sw
 windows-sys = { version = "0.61.2", default-features = false }
 # Internal MoosicBox
 moosicbox                          = { version = "0.5.0", default-features = false, path = "packages/moosicbox" }
-moosicbox_admin_htmx               = { version = "0.5.0", default-features = false, path = "packages/admin_htmx" }
 moosicbox_app_client               = { version = "0.5.0", default-features = false, path = "packages/app/tauri/client" }
 moosicbox_app_models               = { version = "0.5.0", default-features = false, path = "packages/app/models" }
 moosicbox_app_native               = { version = "0.5.0", default-features = false, path = "packages/app/native" }

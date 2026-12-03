@@ -15,9 +15,6 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-/// HTMX-based admin interface for managing `MoosicBox` server configuration.
-#[cfg(feature = "admin-htmx")]
-pub use moosicbox_admin_htmx as admin_htmx;
 /// Data models for application configuration including connections and music API integrations.
 #[cfg(feature = "app-models")]
 pub use moosicbox_app_models as app_models;

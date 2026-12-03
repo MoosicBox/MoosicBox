@@ -172,7 +172,6 @@ Selected package and example directories. This is a navigation aid, not a count 
 
 - **[moosicbox_menu](menu)** - Menu system utilities
 - **[moosicbox_menu_models](menu/models)** - Data models for menu system
-- **[moosicbox_admin_htmx](admin_htmx)** - HTMX API endpoints for administrative operations
 - **[moosicbox_marketing_site](marketing_site)** - Marketing website implementation
 - **[moosicbox_marketing_site_ui](marketing_site/ui)** - UI components for marketing site
 
