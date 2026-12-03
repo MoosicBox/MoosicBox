@@ -108,6 +108,14 @@ impl Color {
         a: None,
     };
 
+    /// Fully transparent color constant (CSS `transparent`).
+    pub const TRANSPARENT: Self = Self {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: Some(0),
+    };
+
     /// Parses a hex string (a-f/A-F/0-9) as a `Color` from the &str,
     /// ignoring surrounding whitespace.
     ///
@@ -293,36 +301,54 @@ impl std::fmt::Display for Color {
     }
 }
 
-/// Converts a hex string to [`Color`].
+/// Converts a hex string, or the CSS keyword `transparent`, to [`Color`].
 ///
 /// # Panics
 ///
-/// * If the string contains invalid hex characters or has an invalid format.
+/// * If the string is neither `transparent` nor a valid hex color.
 impl From<&str> for Color {
     fn from(s: &str) -> Self {
+        if s.trim().eq_ignore_ascii_case("transparent") {
+            return Self::TRANSPARENT;
+        }
         Self::from_hex(s)
     }
 }
 
-/// Converts an owned [`String`] containing a hex color to [`Color`].
+/// Converts an owned [`String`] containing a hex color or `transparent` to
+/// [`Color`].
 ///
 /// # Panics
 ///
 /// * If the string contains invalid hex characters or has an invalid format.
 impl From<String> for Color {
     fn from(s: String) -> Self {
-        Self::from_hex(&s)
+        Self::from(s.as_str())
     }
 }
 
-/// Converts a reference to [`String`] containing a hex color to [`Color`].
+/// Converts a reference to [`String`] containing a hex color or
+/// `transparent` to [`Color`].
 ///
 /// # Panics
 ///
 /// * If the string contains invalid hex characters or has an invalid format.
 impl From<&String> for Color {
     fn from(s: &String) -> Self {
-        Self::from_hex(s)
+        Self::from(s.as_str())
+    }
+}
+
+#[cfg(test)]
+mod transparent_test {
+    use super::Color;
+
+    #[test]
+    fn transparent_keyword_converts_instead_of_panicking() {
+        assert_eq!(Color::from("transparent"), Color::TRANSPARENT);
+        assert_eq!(Color::from(" Transparent "), Color::TRANSPARENT);
+        assert_eq!(Color::from(String::from("transparent")), Color::TRANSPARENT);
+        assert_eq!(Color::from("#333"), Color::from_hex("333"));
     }
 }
 
