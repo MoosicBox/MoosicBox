@@ -777,6 +777,7 @@ mod tests {
 
     #[cfg(feature = "sqlite")]
     #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn test_get_sqlite_library_migrations_returns_migrations() {
         let migrations = get_sqlite_library_migrations().await.unwrap();
         // Should have at least some migrations
@@ -788,6 +789,7 @@ mod tests {
 
     #[cfg(feature = "sqlite")]
     #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn test_get_sqlite_config_migrations_returns_migrations() {
         let migrations = get_sqlite_config_migrations().await.unwrap();
         // Should have at least some migrations
@@ -799,6 +801,7 @@ mod tests {
 
     #[cfg(feature = "postgres")]
     #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn test_get_postgres_library_migrations_returns_migrations() {
         let migrations = get_postgres_library_migrations().await.unwrap();
         // Should have at least some migrations
@@ -810,6 +813,7 @@ mod tests {
 
     #[cfg(feature = "postgres")]
     #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn test_get_postgres_config_migrations_returns_migrations() {
         let migrations = get_postgres_config_migrations().await.unwrap();
         // Should have at least some migrations
@@ -821,6 +825,7 @@ mod tests {
 
     #[cfg(feature = "sqlite")]
     #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn test_migrate_library_until_with_specific_migration() {
         let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
 
@@ -837,6 +842,7 @@ mod tests {
 
     #[cfg(feature = "sqlite")]
     #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn test_migrate_library_sqlite_until_with_none_runs_all() {
         let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
 
@@ -851,6 +857,7 @@ mod tests {
 
     #[cfg(feature = "sqlite")]
     #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn test_sqlite_library_migrations_are_sorted_by_timestamp() {
         let migrations = get_sqlite_library_migrations().await.unwrap();
 
@@ -869,6 +876,7 @@ mod tests {
 
     #[cfg(feature = "sqlite")]
     #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn test_sqlite_config_migrations_are_sorted_by_timestamp() {
         let migrations = get_sqlite_config_migrations().await.unwrap();
 
@@ -887,6 +895,7 @@ mod tests {
 
     #[cfg(feature = "postgres")]
     #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn test_postgres_library_migrations_are_sorted_by_timestamp() {
         let migrations = get_postgres_library_migrations().await.unwrap();
 
@@ -905,6 +914,7 @@ mod tests {
 
     #[cfg(feature = "postgres")]
     #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn test_postgres_config_migrations_are_sorted_by_timestamp() {
         let migrations = get_postgres_config_migrations().await.unwrap();
 
@@ -950,6 +960,7 @@ mod sqlite_tests {
     use super::*;
 
     #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn sqlx_config_migrations() {
         let db = switchy_database_connection::init_sqlite_sqlx(None)
             .await
@@ -959,6 +970,7 @@ mod sqlite_tests {
     }
 
     #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn sqlx_config_migrations_are_idempotent_for_upgraded_startup() {
         let db = switchy_database_connection::init_sqlite_sqlx(None)
             .await
@@ -969,6 +981,7 @@ mod sqlite_tests {
     }
 
     #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn sqlx_library_migrations_are_idempotent_for_upgraded_startup() {
         let db = switchy_database_connection::init_sqlite_sqlx(None)
             .await
@@ -979,6 +992,7 @@ mod sqlite_tests {
     }
 
     #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn sqlx_library_migrations() {
         let db = switchy_database_connection::init_sqlite_sqlx(None)
             .await
@@ -988,6 +1002,7 @@ mod sqlite_tests {
     }
 
     #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn rusqlite_config_migrations() {
         let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
 
@@ -995,6 +1010,7 @@ mod sqlite_tests {
     }
 
     #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn rusqlite_library_migrations() {
         let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
 
@@ -1002,6 +1018,7 @@ mod sqlite_tests {
     }
 
     #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn test_api_sources_table_migration() {
         let tidal = ApiSource::register("Tidal", "Tidal");
         let qobuz = ApiSource::register("Qobuz", "Qobuz");
@@ -1221,6 +1238,7 @@ mod sqlite_tests {
     }
 
     #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn test_scan_location_origins_are_renamed() {
         let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
         migrate_library_sqlite_until(&*db, Some("2026-12-04-140000_create_liked_tracks"))
@@ -1254,6 +1272,7 @@ mod sqlite_tests {
     }
 
     #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn test_api_sources_column_migration() {
         let tidal = ApiSource::register("Tidal", "Tidal");
         let qobuz = ApiSource::register("Qobuz", "Qobuz");
