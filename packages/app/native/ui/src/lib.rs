@@ -505,6 +505,7 @@ pub fn player(state: &State) -> Containers {
                         align-items=center
                         gap=5
                         margin-left=10
+                        hx-get="/audio-zones"
                         fx-click=fx { element_by_id(AUDIO_ZONES_ID).toggle_visibility() }
                     {
                         image
@@ -517,6 +518,7 @@ pub fn player(state: &State) -> Containers {
                         width=(FOOTER_ICON_SIZE)
                         height=(FOOTER_ICON_SIZE)
                         margin-left=10
+                        hx-get="/playback-quality"
                         fx-click=fx { element_by_id(PLAYBACK_QUALITY_ID).toggle_visibility() }
                     {
                         image
@@ -528,6 +530,7 @@ pub fn player(state: &State) -> Containers {
                         width=(FOOTER_ICON_SIZE)
                         height=(FOOTER_ICON_SIZE)
                         margin-left=10
+                        hx-get="/playback-sessions"
                         fx-click=fx { element_by_id(PLAYBACK_SESSIONS_ID).toggle_visibility() }
                     {
                         image

@@ -164,3 +164,101 @@ fn clicking_and_dragging_visualization_seeks_by_percent() {
         "mouse down on visualization must emit SeekCurrentTrackPercent command"
     );
 }
+
+#[test]
+fn footer_player_buttons_emit_kitty_rounded_tiles_on_initial_home_frame() {
+    use bmux_tui::{
+        buffer::Buffer, frame::Frame, geometry::Rect, image::ImageContribution, paint::PaintCx,
+        terminal::Terminal,
+    };
+    use bmux_tui_runtime::{Presenter, Program, RuntimeEvent};
+    use hyperchad::{
+        renderer::View,
+        renderer_bmux::{
+            presentation::BmuxPresenter,
+            program::{BmuxProgram, Message},
+            renderer::{BmuxConfig, ImageProtocol},
+        },
+    };
+
+    let (actions, _action_rx) = flume::bounded(64);
+    let (resizes, _resize_rx) = flume::bounded(64);
+    let config = BmuxConfig {
+        width: 140,
+        height: 48,
+        image_protocol: ImageProtocol::Kitty,
+        ..BmuxConfig::default()
+    };
+    let mut program = BmuxProgram::new(config.clone(), actions, resizes);
+    program
+        .update(RuntimeEvent::Message(Message::Background(Some(
+            hyperchad::color::Color::from_hex("#181a1b"),
+        ))))
+        .unwrap();
+    let view = View::from(moosicbox_app_native_ui::home(
+        &moosicbox_app_native_ui::state::State::default(),
+    ));
+    program.apply_view(view, None).unwrap();
+
+    struct SharedBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for SharedBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let bytes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let output_terminal = Terminal::new(
+        SharedBuf(std::sync::Arc::clone(&bytes)),
+        Rect::new(0, 0, 140, 48),
+    );
+    let mut presenter = BmuxPresenter::new(output_terminal, &config);
+    presenter.present(&mut program).unwrap();
+    let raw = String::from_utf8_lossy(&bytes.lock().unwrap()).into_owned();
+    let placements_emitted = raw.matches("Ga=p,").count();
+    assert!(
+        placements_emitted >= 16,
+        "expected Kitty Ga=p placements for all initial rounded tiles, got {placements_emitted}"
+    );
+
+    program.prepare().unwrap();
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 140, 48));
+    let mut frame = Frame::new(&mut buffer);
+    program.paint(&mut PaintCx::new(&mut frame));
+
+    let play_tiles: Vec<_> = frame
+        .images()
+        .iter()
+        .filter_map(|contribution| match contribution {
+            ImageContribution::Present(placement)
+                if placement.key.as_str().contains("player-play-button") =>
+            {
+                Some((placement.key.as_str().to_owned(), placement.destination))
+            }
+            _ => None,
+        })
+        .collect();
+    let all_tiles: Vec<_> = frame
+        .images()
+        .iter()
+        .filter_map(|contribution| match contribution {
+            ImageContribution::Present(placement) => {
+                Some((placement.key.as_str().to_owned(), placement.destination))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        play_tiles.len() >= 4,
+        "expected 4 rounded perimeter tiles for #player-play-button on initial frame, got {play_tiles:?}"
+    );
+    // Prev, play, and next buttons should all emit 4 perimeter tiles each (>= 12 total).
+    assert!(
+        all_tiles.len() >= 12,
+        "expected >= 12 tiles for prev/play/next buttons, got {all_tiles:?}"
+    );
+}
