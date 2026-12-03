@@ -1985,11 +1985,11 @@ pub struct DownloadsDownloadLocationRequest {
     pub location: String,
 }
 
-/// Handles deleting a download location.
+/// Handles adding (`POST`) or deleting (`DELETE`) a download location.
 ///
 /// # Errors
 ///
-/// * [`RouteError::UnsupportedMethod`] if the request method is not DELETE
+/// * [`RouteError::UnsupportedMethod`] if the request method is not POST or DELETE
 /// * [`RouteError::MissingConnection`] if no server connection is configured
 /// * [`RouteError::ParseBody`] if fails to parse the form data
 /// * [`RouteError::Reqwest`] if the HTTP request to the server fails
@@ -1998,10 +1998,6 @@ pub struct DownloadsDownloadLocationRequest {
 pub async fn settings_downloads_download_location_route(
     req: RouteRequest,
 ) -> Result<Content, RouteError> {
-    if !matches!(req.method, Method::Delete) {
-        return Err(RouteError::UnsupportedMethod);
-    }
-
     let request = req.parse_form::<DownloadsDownloadLocationRequest>()?;
     let location = &request.location;
 
@@ -2009,8 +2005,12 @@ pub async fn settings_downloads_download_location_route(
     let connection = require_ready_connection(&state)?;
     let host = &connection.api_url;
 
-    let response = CLIENT
-        .delete(&format!("{host}/downloader/download-locations"))
+    let request = match req.method {
+        Method::Post => CLIENT.post(&format!("{host}/downloader/download-locations")),
+        Method::Delete => CLIENT.delete(&format!("{host}/downloader/download-locations")),
+        _ => return Err(RouteError::UnsupportedMethod),
+    };
+    let response = request
         .header("moosicbox-profile", PROFILE)
         .query_param("path", location)
         .send()
@@ -2106,25 +2106,22 @@ async fn scan_settings(host: &str) -> Result<Content, RouteError> {
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct ScanScanPathRequest {
-    /// The scan path to delete.
+    /// The scan path to add or delete.
     pub path: String,
 }
 
-/// Handles deleting a scan path.
+/// Handles adding (`POST`) or deleting (`DELETE`) a scan path. Adding one
+/// also turns on local scanning and scans.
 ///
 /// # Errors
 ///
-/// * [`RouteError::UnsupportedMethod`] if the request method is not DELETE
+/// * [`RouteError::UnsupportedMethod`] if the request method is not POST or DELETE
 /// * [`RouteError::MissingConnection`] if no server connection is configured
 /// * [`RouteError::ParseBody`] if fails to parse the form data
 /// * [`RouteError::Reqwest`] if the HTTP request to the server fails
 /// * [`RouteError::RouteFailed`] if the server returns an error response
 /// * [`RouteError::Parse`] if fails to create the success response view
 pub async fn settings_scan_scan_path_route(req: RouteRequest) -> Result<Content, RouteError> {
-    if !matches!(req.method, Method::Delete) {
-        return Err(RouteError::UnsupportedMethod);
-    }
-
     let request = req.parse_form::<ScanScanPathRequest>()?;
     let path = &request.path;
 
@@ -2132,17 +2129,35 @@ pub async fn settings_scan_scan_path_route(req: RouteRequest) -> Result<Content,
     let connection = require_ready_connection(&state)?;
     let host = &connection.api_url;
 
-    let response = CLIENT
-        .delete(&format!("{host}/scan/scan-paths"))
-        .header("moosicbox-profile", PROFILE)
-        .query_param("path", path)
-        .send()
-        .await?;
+    let requests = match req.method {
+        // Adding a folder turns on local scanning, adds the folder, and scans
+        Method::Post => vec![
+            CLIENT
+                .post(&format!("{host}/scan/scan-origins"))
+                .query_param("origin", "LOCAL"),
+            CLIENT
+                .post(&format!("{host}/scan/scan-paths"))
+                .query_param("path", path),
+            CLIENT
+                .post(&format!("{host}/scan/start-scan"))
+                .query_param("origins", "LOCAL"),
+        ],
+        Method::Delete => vec![
+            CLIENT
+                .delete(&format!("{host}/scan/scan-paths"))
+                .query_param("path", path),
+        ],
+        _ => return Err(RouteError::UnsupportedMethod),
+    };
 
-    if !response.status().is_success() {
-        let message = format!("Error: {} {}", response.status(), response.text().await?);
-        log::error!("{message}");
-        return Err(RouteError::RouteFailed(message.into()));
+    for request in requests {
+        let response = request.header("moosicbox-profile", PROFILE).send().await?;
+
+        if !response.status().is_success() {
+            let message = format!("Error: {} {}", response.status(), response.text().await?);
+            log::error!("{message}");
+            return Err(RouteError::RouteFailed(message.into()));
+        }
     }
 
     scan_settings(host).await

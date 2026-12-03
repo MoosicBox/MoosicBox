@@ -88,6 +88,12 @@ pub fn settings_page_content(
             section hx-get="/settings/music-api-settings" hx-trigger="load" {
                 (music_api_settings_section(&music_api_settings))
             }
+            (add_path_form(
+                "/settings/downloads/download-location",
+                "location",
+                "/path/to/downloads",
+                "Add location",
+            ))
         }
     }
 }
@@ -124,6 +130,26 @@ pub fn scan_settings_content(scan_settings: &ScanSettings) -> Containers {
                         }
                     }
                 }
+            }
+            (add_path_form("/settings/scan/scan-path", "path", "/path/to/music", "Add folder"))
+        }
+    }
+}
+
+/// Renders a form that adds a path to a settings list.
+fn add_path_form(route: &str, name: &str, placeholder: &str, label: &str) -> Containers {
+    container! {
+        form hx-post=(route) direction=row gap=5 padding-top=10 {
+            input type=text name=(name) placeholder=(placeholder) flex=1;
+            button
+                type=submit
+                border-radius=5
+                background=#111
+                border="2, #222"
+                padding-x=10
+                padding-y=5
+            {
+                (label)
             }
         }
     }
