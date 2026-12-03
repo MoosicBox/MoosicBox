@@ -877,7 +877,7 @@ impl BmuxProgram {
             .background
             .map_or([0, 0, 0, 255], |color| [color.r, color.g, color.b, 255]);
         let root_ref = self.effective.as_ref().unwrap_or_else(|| self.state.root());
-        let occupied: Vec<layout::CellRect> =
+        let occupied: Vec<(usize, layout::CellRect)> =
             if self.shared.config.graphics_enabled && self.kitty_graphics_available {
                 collect_occupied_content_rects(nodes, root_ref)
             } else {
@@ -3913,7 +3913,7 @@ fn collect_rounded_corner_tiles(
     default_bg: [u8; 4],
     node: &layout::ResolvedNode,
     occluders: &[(usize, &[usize], layout::CellRect)],
-    occupied: &[layout::CellRect],
+    occupied: &[(usize, layout::CellRect)],
     out: &mut Vec<bmux_tui::image::ImagePlacement>,
 ) -> bool {
     if node.bounds.width < 2 || node.bounds.height == 0 {
@@ -3937,7 +3937,13 @@ fn collect_rounded_corner_tiles(
         return false;
     }
     let radii = node.decoration.radius.as_array();
-    let tiles = rounded_perimeter_tile_rects(node.bounds, radii, border.is_some(), occupied);
+    let tiles = rounded_perimeter_tile_rects(
+        node.bounds,
+        radii,
+        border.is_some(),
+        node.paint_order,
+        occupied,
+    );
     if tiles.is_empty() {
         return false;
     }
@@ -4000,15 +4006,21 @@ fn plain_button_text(node: &Container) -> String {
 fn collect_occupied_content_rects(
     nodes: &[layout::ResolvedNode],
     root: &Container,
-) -> Vec<layout::CellRect> {
+) -> Vec<(usize, layout::CellRect)> {
     let mut occupied = Vec::new();
+    let mut push_clipped = |paint_order: usize, rect: layout::CellRect, clip: layout::CellRect| {
+        let visible = rect.intersection(clip);
+        if visible.width > 0 && visible.height > 0 {
+            occupied.push((paint_order, visible));
+        }
+    };
     for node in nodes {
         if !node.visible {
             continue;
         }
         for fragment in &node.text {
-            if fragment.visible && fragment.bounds.width > 0 && fragment.bounds.height > 0 {
-                occupied.push(fragment.bounds);
+            if fragment.visible {
+                push_clipped(node.paint_order, fragment.bounds, node.clip);
             }
         }
         let Some(source) = at_path(root, &node.path) else {
@@ -4020,9 +4032,7 @@ fn collect_occupied_content_rects(
             | Element::Input { .. }
             | Element::Textarea { .. }
             | Element::Select { .. } => {
-                if node.content_bounds.width > 0 && node.content_bounds.height > 0 {
-                    occupied.push(node.content_bounds);
-                }
+                push_clipped(node.paint_order, node.content_bounds, node.clip);
             }
             Element::Button { .. } if !layout::composite_button(source) => {
                 if layout::styled_box(source) {
@@ -4034,15 +4044,19 @@ fn collect_occupied_content_rects(
                     if label_w > 0 && node.content_bounds.height > 0 {
                         let offset_x = node.content_bounds.width.saturating_sub(label_w) / 2;
                         let offset_y = node.content_bounds.height / 2;
-                        occupied.push(layout::CellRect::new(
-                            node.content_bounds.x + i64::try_from(offset_x).unwrap_or(0),
-                            node.content_bounds.y + i64::try_from(offset_y).unwrap_or(0),
-                            label_w,
-                            1,
-                        ));
+                        push_clipped(
+                            node.paint_order,
+                            layout::CellRect::new(
+                                node.content_bounds.x + i64::try_from(offset_x).unwrap_or(0),
+                                node.content_bounds.y + i64::try_from(offset_y).unwrap_or(0),
+                                label_w,
+                                1,
+                            ),
+                            node.clip,
+                        );
                     }
-                } else if node.content_bounds.width > 0 && node.content_bounds.height > 0 {
-                    occupied.push(node.content_bounds);
+                } else {
+                    push_clipped(node.paint_order, node.content_bounds, node.clip);
                 }
             }
             _ => {}
@@ -4051,8 +4065,15 @@ fn collect_occupied_content_rects(
     occupied
 }
 
-fn rect_overlaps_any(rect: layout::CellRect, occupied: &[layout::CellRect]) -> bool {
-    occupied.iter().any(|other| {
+fn rect_overlaps_any(
+    rect: layout::CellRect,
+    node_paint_order: usize,
+    occupied: &[(usize, layout::CellRect)],
+) -> bool {
+    occupied.iter().any(|(order, other)| {
+        if *order < node_paint_order {
+            return false;
+        }
         let overlap = rect.intersection(*other);
         overlap.width > 0 && overlap.height > 0
     })
@@ -4062,7 +4083,8 @@ fn rounded_perimeter_tile_rects(
     bounds: layout::CellRect,
     radii: [u16; 4],
     has_border: bool,
-    occupied: &[layout::CellRect],
+    node_paint_order: usize,
+    occupied: &[(usize, layout::CellRect)],
 ) -> Vec<layout::CellRect> {
     let mut tiles = Vec::new();
     if bounds.width < 2 || bounds.height == 0 {
@@ -4071,13 +4093,13 @@ fn rounded_perimeter_tile_rects(
     if bounds.height == 1 {
         if radii[0] > 0 || radii[3] > 0 || has_border {
             let left = layout::CellRect::new(bounds.x, bounds.y, 1, 1);
-            if !rect_overlaps_any(left, occupied) {
+            if !rect_overlaps_any(left, node_paint_order, occupied) {
                 tiles.push(left);
             }
         }
         if radii[1] > 0 || radii[2] > 0 || has_border {
             let right = layout::CellRect::new(bounds.right() - 1, bounds.y, 1, 1);
-            if !rect_overlaps_any(right, occupied) {
+            if !rect_overlaps_any(right, node_paint_order, occupied) {
                 tiles.push(right);
             }
         }
@@ -4090,20 +4112,20 @@ fn rounded_perimeter_tile_rects(
     if has_border || max_radius > 16 {
         let top = layout::CellRect::new(bounds.x, bounds.y, bounds.width, 1);
         let bottom = layout::CellRect::new(bounds.x, bounds.bottom() - 1, bounds.width, 1);
-        if !rect_overlaps_any(top, occupied) {
+        if !rect_overlaps_any(top, node_paint_order, occupied) {
             tiles.push(top);
         }
-        if !rect_overlaps_any(bottom, occupied) {
+        if !rect_overlaps_any(bottom, node_paint_order, occupied) {
             tiles.push(bottom);
         }
         if bounds.height > 2 {
             let mid_h = bounds.height - 2;
             let left = layout::CellRect::new(bounds.x, bounds.y + 1, 1, mid_h);
             let right = layout::CellRect::new(bounds.right() - 1, bounds.y + 1, 1, mid_h);
-            if !rect_overlaps_any(left, occupied) {
+            if !rect_overlaps_any(left, node_paint_order, occupied) {
                 tiles.push(left);
             }
-            if !rect_overlaps_any(right, occupied) {
+            if !rect_overlaps_any(right, node_paint_order, occupied) {
                 tiles.push(right);
             }
         }
@@ -4139,11 +4161,11 @@ fn rounded_perimeter_tile_rects(
             layout::CellRect::new(x, y, cw, ch)
         };
         let primary = make_rect(desired_w, desired_h);
-        if !rect_overlaps_any(primary, occupied) {
+        if !rect_overlaps_any(primary, node_paint_order, occupied) {
             tiles.push(primary);
         } else if desired_w > 1 || desired_h > 1 {
             let fallback = make_rect(1, 1);
-            if !rect_overlaps_any(fallback, occupied) {
+            if !rect_overlaps_any(fallback, node_paint_order, occupied) {
                 tiles.push(fallback);
             }
         }

@@ -262,3 +262,84 @@ fn footer_player_buttons_emit_kitty_rounded_tiles_on_initial_home_frame() {
         "expected >= 12 tiles for prev/play/next buttons, got {all_tiles:?}"
     );
 }
+
+#[test]
+fn footer_player_buttons_stay_rounded_when_main_scrollport_overflows_behind_footer() {
+    use bmux_tui::{
+        buffer::Buffer, frame::Frame, geometry::Rect, image::ImageContribution, paint::PaintCx,
+        terminal::Terminal,
+    };
+    use bmux_tui_runtime::{Presenter, Program, RuntimeEvent};
+    use hyperchad::{
+        renderer::View,
+        renderer_bmux::{
+            presentation::BmuxPresenter,
+            program::{BmuxProgram, Message},
+            renderer::{BmuxConfig, ImageProtocol},
+        },
+        template::container,
+    };
+
+    let (actions, _action_rx) = flume::bounded(64);
+    let (resizes, _resize_rx) = flume::bounded(64);
+    let config = BmuxConfig {
+        width: 214,
+        height: 58,
+        image_protocol: ImageProtocol::Kitty,
+        ..BmuxConfig::default()
+    };
+    let mut program = BmuxProgram::new(config.clone(), actions, resizes);
+    program
+        .update(RuntimeEvent::Message(Message::Background(Some(
+            hyperchad::color::Color::from_hex("#181a1b"),
+        ))))
+        .unwrap();
+
+    // Populate `<main overflow-y=auto>` with enough tall image blocks to
+    // overflow past the scrollport bottom directly behind the footer buttons.
+    let overflow_slot = container! {
+        div padding-x=30 padding-y=15 gap=15 {
+            @for i in 0..8 {
+                div direction=row gap=15 {
+                    @for j in 0..6 {
+                        div width=200 height=200 {
+                            image width=200 height=200 src=(format!("/public/img/cover-{i}-{j}.png"));
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let view = View::from(moosicbox_app_native_ui::page(
+        &moosicbox_app_native_ui::state::State::default(),
+        &overflow_slot,
+    ));
+    program.apply_view(view, None).unwrap();
+
+    let output_terminal = Terminal::new(Vec::<u8>::new(), Rect::new(0, 0, 214, 58));
+    let mut presenter = BmuxPresenter::new(output_terminal, &config);
+    presenter.present(&mut program).unwrap();
+
+    program.prepare().unwrap();
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 214, 58));
+    let mut frame = Frame::new(&mut buffer);
+    program.paint(&mut PaintCx::new(&mut frame));
+
+    let play_tiles: Vec<_> = frame
+        .images()
+        .iter()
+        .filter_map(|contribution| match contribution {
+            ImageContribution::Present(placement)
+                if placement.key.as_str().contains("player-play-button") =>
+            {
+                Some((placement.key.as_str().to_owned(), placement.destination))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        play_tiles.len(),
+        4,
+        "overflowing scrollport content behind footer must not suppress #player-play-button rounded tiles: {play_tiles:?}"
+    );
+}
