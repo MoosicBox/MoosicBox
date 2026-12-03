@@ -34,20 +34,17 @@
 #![allow(clippy::multiple_crate_versions)]
 
 use std::{
-    collections::BTreeMap,
     env,
     fmt::{Debug, Write},
     path::PathBuf,
     sync::{LazyLock, OnceLock},
 };
 
-use moosicbox_app_state::{
-    AppStateError, UPNP_LISTENER_HANDLE, UpdateAppState, ws::WsConnectMessage,
-};
+use moosicbox_app_state::{AppStateError, UPNP_LISTENER_HANDLE};
 use moosicbox_mdns::scanner::service::Commander;
-use moosicbox_music_models::{ApiSource, PlaybackQuality, api::ApiTrack, id::Id};
+use moosicbox_music_models::{ApiSource, api::ApiTrack, id::Id};
 use moosicbox_player::{Playback, PlayerError};
-use moosicbox_session::models::{ApiSession, ApiUpdateSession, PlaybackTarget, UpdateSession};
+use moosicbox_session::models::{ApiSession, ApiUpdateSession, UpdateSession};
 use moosicbox_ws::models::{
     InboundPayload, OutboundPayload, SessionUpdatedPayload, UpdateSessionPayload,
 };
@@ -121,175 +118,6 @@ static RT: LazyLock<switchy::unsync::runtime::Runtime> = LazyLock::new(|| {
         .unwrap()
 });
 
-/// Tauri command to show the main application window.
-///
-/// This command makes the main webview window visible. Only available on
-/// desktop platforms (not Android).
-///
-/// # Panics
-///
-/// * If the main webview window cannot be found
-/// * If the window fails to show
-#[cfg(not(target_os = "android"))]
-#[tauri::command]
-async fn show_main_window(window: tauri::Window) {
-    use tauri::Manager as _;
-
-    window.get_webview_window("main").unwrap().show().unwrap();
-}
-
-/// Tauri command invoked when the application starts up.
-///
-/// This command handles application startup logic, including reconnecting
-/// to existing WebSocket connections if present.
-///
-/// # Errors
-///
-/// * If emitting the `ws-connect` event fails
-#[tauri::command]
-async fn on_startup() -> Result<(), tauri::Error> {
-    log::debug!("on_startup");
-
-    let connection_id = { STATE.ws_connection_id.read().await.clone() };
-
-    if let Some(connection_id) = connection_id {
-        APP.get().unwrap().emit(
-            "ws-connect",
-            WsConnectMessage {
-                connection_id,
-                ws_url: STATE.ws_url.read().await.to_owned().unwrap_or_default(),
-            },
-        )?;
-    }
-
-    Ok(())
-}
-
-/// Application state update structure for Tauri IPC.
-///
-/// Connection fields are assembled into a validated runtime configuration before
-/// activation; incomplete connection updates affect playback state only.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TauriUpdateAppState {
-    /// The connection ID for the current server connection.
-    pub connection_id: Option<String>,
-    /// The human-readable name of the current connection.
-    pub connection_name: Option<String>,
-    /// The API URL for the `MoosicBox` server.
-    pub api_url: Option<String>,
-    /// The client ID for authentication.
-    pub client_id: Option<String>,
-    /// The signature token for request signing.
-    pub signature_token: Option<String>,
-    /// The API token for authentication.
-    pub api_token: Option<String>,
-    /// The active user profile.
-    pub profile: Option<String>,
-    /// The target for playback (local or remote).
-    pub playback_target: Option<PlaybackTarget>,
-    /// The ID of the current playback session.
-    pub current_session_id: Option<u64>,
-}
-
-impl From<TauriUpdateAppState> for UpdateAppState {
-    fn from(value: TauriUpdateAppState) -> Self {
-        Self {
-            playback_target: Some(value.playback_target),
-            current_session_id: Some(value.current_session_id),
-            ..Default::default()
-        }
-    }
-}
-
-/// Tauri command to update the application state.
-///
-/// This command updates frontend-owned playback state. Connection selection,
-/// endpoints, profile, identity, and credentials are owned by lifecycle APIs.
-///
-/// # Errors
-///
-/// * If the state update fails in the underlying `AppState`
-#[tauri::command]
-async fn set_state(state: TauriUpdateAppState) -> Result<(), TauriPlayerError> {
-    let connection_config = match (
-        state.api_url.clone(),
-        state.profile.clone(),
-        state.connection_id.clone(),
-    ) {
-        (Some(api_url), Some(profile), Some(connection_id)) => Some(
-            moosicbox_app_state::ConnectionConfig::new(api_url, profile, connection_id)?
-                .with_connection_name(state.connection_name.clone())
-                .with_credentials(
-                    state.client_id.clone(),
-                    state.signature_token.clone(),
-                    state.api_token.clone(),
-                ),
-        ),
-        _ => None,
-    };
-
-    STATE.set_state(state.into()).await?;
-    if let Some(config) = connection_config {
-        STATE.replace_connection_if_changed(config).await?;
-    }
-    Ok(())
-}
-
-async fn update_log_layer(state: UpdateAppState) {
-    log::debug!("update_log_layer: state={state:?}");
-
-    {
-        if let Some(connection_id) = &state.connection_id.flatten() {
-            LOG_LAYER
-                .get()
-                .map(|x| x.set_property("connectionId", connection_id.to_owned().into()));
-        } else {
-            LOG_LAYER.get().map(|x| x.remove_property("connectionId"));
-        }
-    }
-
-    {
-        if let Some(connection_name) = &state.connection_name.flatten() {
-            LOG_LAYER
-                .get()
-                .map(|x| x.set_property("connectionName", connection_name.to_owned().into()));
-        } else {
-            LOG_LAYER.get().map(|x| x.remove_property("connectionName"));
-        }
-    }
-
-    {
-        if let Some(client_id) = &state.client_id.flatten() {
-            LOG_LAYER
-                .get()
-                .map(|x| x.set_property("clientId", client_id.to_owned().into()));
-        } else {
-            LOG_LAYER.get().map(|x| x.remove_property("clientId"));
-        }
-    }
-
-    {
-        if let Some(api_url) = &state.api_url.flatten() {
-            LOG_LAYER
-                .get()
-                .map(|x| x.set_property("apiUrl", api_url.to_owned().into()));
-        } else {
-            LOG_LAYER.get().map(|x| x.remove_property("apiUrl"));
-        }
-    }
-
-    {
-        if let Some(profile) = &state.profile.flatten() {
-            LOG_LAYER
-                .get()
-                .map(|x| x.set_property("profile", profile.to_owned().into()));
-        } else {
-            LOG_LAYER.get().map(|x| x.remove_property("profile"));
-        }
-    }
-}
-
 async fn get_url_and_query() -> Option<(String, String)> {
     let url = { STATE.api_url.read().await.clone() }?;
 
@@ -341,27 +169,6 @@ async fn update_player_plugin_playlist(session: ApiSession) {
     }
 }
 
-async fn handle_before_ws_message(message: OutboundPayload) {
-    if let OutboundPayload::ConnectionId(payload) = &message {
-        let ws_url = STATE.ws_url.read().await.to_owned().unwrap_or_default();
-        if let Err(e) = APP.get().unwrap().emit(
-            "ws-connect",
-            WsConnectMessage {
-                connection_id: payload.connection_id.clone(),
-                ws_url,
-            },
-        ) {
-            log::error!("Failed to emit ws-connect: {e:?}");
-        }
-    }
-}
-
-async fn handle_after_ws_message(message: OutboundPayload) {
-    if let Err(e) = APP.get().unwrap().emit("ws-message", message) {
-        log::error!("Failed to emit ws-message: {e:?}");
-    }
-}
-
 /// Track identifier that can reference tracks from different sources.
 #[derive(Copy, Debug, Serialize, Deserialize, EnumString, AsRefStr, PartialEq, Eq, Clone)]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
@@ -387,115 +194,6 @@ impl From<TrackId> for Id {
             TrackId::Qobuz(id) => Self::Number(id),
         }
     }
-}
-
-/// Tauri command to set the playback quality for all active players.
-///
-/// This command updates the playback quality setting and propagates it to
-/// all active players in the current session.
-///
-/// # Errors
-///
-/// * If updating playback quality on any active player fails
-#[tauri::command]
-async fn set_playback_quality(quality: PlaybackQuality) -> Result<(), TauriPlayerError> {
-    log::debug!("Setting playback quality: {quality:?}");
-
-    Ok(STATE.set_playback_quality(quality).await?)
-}
-
-/// Tauri command to propagate a WebSocket message from the frontend.
-///
-/// This command receives WebSocket messages from the frontend and queues them
-/// for transmission to the connected `MoosicBox` server.
-///
-/// # Errors
-///
-/// * Currently this function always succeeds, but returns a `Result` for
-///   consistency with other Tauri commands. Errors in the spawned task are logged.
-#[tauri::command]
-async fn propagate_ws_message(message: InboundPayload) -> Result<(), TauriPlayerError> {
-    moosicbox_logging::debug_or_trace!(
-        ("propagate_ws_message: received ws message from frontend: {message}"),
-        ("propagate_ws_message: received ws message from frontend: {message:?}")
-    );
-
-    switchy::unsync::runtime::Handle::current().spawn_with_name(
-        "propagate_ws_message",
-        async move {
-            STATE.queue_ws_message(message, true).await?;
-
-            Ok::<_, AppStateError>(())
-        },
-    );
-
-    Ok(())
-}
-
-/// Tauri command to proxy a GET request to the `MoosicBox` server.
-///
-/// This command forwards HTTP GET requests from the frontend to the configured
-/// `MoosicBox` server, handling authentication and connection details automatically.
-///
-/// # Errors
-///
-/// * If the API proxy GET request fails
-///
-/// # Panics
-///
-/// * If the headers JSON value is not an object
-/// * If any header value is not a string
-#[tauri::command]
-async fn api_proxy_get(
-    url: String,
-    headers: Option<serde_json::Value>,
-) -> Result<serde_json::Value, TauriPlayerError> {
-    Ok(STATE
-        .api_proxy_get(
-            url,
-            headers.map(|headers| {
-                let mut map = BTreeMap::new();
-                for (name, value) in headers.as_object().unwrap() {
-                    map.insert(name.clone(), value.as_str().unwrap().to_string());
-                }
-                map
-            }),
-        )
-        .await?)
-}
-
-/// Tauri command to proxy a POST request to the `MoosicBox` server.
-///
-/// This command forwards HTTP POST requests from the frontend to the configured
-/// `MoosicBox` server, handling authentication and connection details automatically.
-///
-/// # Errors
-///
-/// * If the API proxy POST request fails
-///
-/// # Panics
-///
-/// * If the headers JSON value is not an object
-/// * If any header value is not a string
-#[tauri::command]
-async fn api_proxy_post(
-    url: String,
-    body: Option<serde_json::Value>,
-    headers: Option<serde_json::Value>,
-) -> Result<serde_json::Value, TauriPlayerError> {
-    Ok(STATE
-        .api_proxy_post(
-            url,
-            body,
-            headers.map(|headers| {
-                let mut map = BTreeMap::new();
-                for (name, value) in headers.as_object().unwrap() {
-                    map.insert(name.clone(), value.as_str().unwrap().to_string());
-                }
-                map
-            }),
-        )
-        .await?)
 }
 
 async fn propagate_playback_event(update: UpdateSession, to_plugin: bool) -> Result<(), AppError> {
@@ -1146,10 +844,7 @@ pub fn run() {
 
             let state = moosicbox_app_state::AppState::new()
                 .with_on_before_handle_playback_update_listener(propagate_state_to_plugin)
-                .with_on_after_update_playlist_listener(update_player_plugin_playlist)
-                .with_on_before_handle_ws_message_listener(handle_before_ws_message)
-                .with_on_after_handle_ws_message_listener(handle_after_ws_message)
-                .with_on_before_set_state_listener(update_log_layer);
+                .with_on_after_update_playlist_listener(update_player_plugin_playlist);
 
             #[cfg(feature = "moosicbox-app-native")]
             let state = runtime_handle.block_on(async move { moosicbox_app_native::init_app_state(state).await }).unwrap();
@@ -1370,17 +1065,7 @@ pub fn run() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            on_startup,
-            #[cfg(not(target_os = "android"))]
-            show_main_window,
-            set_playback_quality,
-            set_state,
-            propagate_ws_message,
-            api_proxy_get,
-            api_proxy_post,
-            mdns::fetch_moosicbox_servers,
-        ]);
+;
 
     app_builder
         .build(

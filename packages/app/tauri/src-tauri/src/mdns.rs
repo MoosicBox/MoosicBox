@@ -9,8 +9,6 @@ use std::sync::{Arc, LazyLock};
 use serde::Serialize;
 use switchy::unsync::sync::RwLock;
 
-use crate::TauriPlayerError;
-
 /// Information about a discovered `MoosicBox` server on the network.
 ///
 /// This structure is returned by mDNS service discovery and contains
@@ -40,22 +38,6 @@ impl From<moosicbox_mdns::scanner::MoosicBox> for MoosicBox {
 
 static MOOSICBOX_SERVERS: LazyLock<Arc<RwLock<Vec<MoosicBox>>>> =
     LazyLock::new(|| Arc::new(RwLock::new(vec![])));
-
-/// Fetches the list of `MoosicBox` servers discovered via mDNS.
-///
-/// This Tauri command returns all `MoosicBox` servers that have been discovered
-/// on the local network through mDNS/Zeroconf service discovery.
-///
-/// # Errors
-///
-/// * Currently this function always succeeds, but returns a `Result` for
-///   future extensibility and consistency with other Tauri commands.
-#[tauri::command]
-pub async fn fetch_moosicbox_servers() -> Result<Vec<MoosicBox>, TauriPlayerError> {
-    log::debug!("fetch_moosicbox_servers");
-
-    Ok(discovered_servers().await)
-}
 
 /// The `MoosicBox` servers discovered via mDNS so far.
 pub async fn discovered_servers() -> Vec<MoosicBox> {
