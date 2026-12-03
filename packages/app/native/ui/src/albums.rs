@@ -191,7 +191,11 @@ pub fn album_page_content(
         .or_else(|| versions.first());
 
     container! {
-        div padding-x=calc(min(60, 5%)) padding-y=20 {
+        div padding-x=calc(min(60, 5%)) padding-y=20 gap=10 {
+            anchor href="/albums" direction=row gap=5 align-items=center color=#aaa {
+                image width=12 height=12 src=(public_img!("chevron-left-white.svg"));
+                "Albums"
+            }
             div direction=row gap=15 {
                 @let size = crate::ALBUM_ART_SIZE;
                 div width=(size) {
@@ -205,24 +209,29 @@ pub fn album_page_content(
                     @if let Some(date_released) = &album.date_released{
                         h2 { (format_date_string(date_released, "%B %d, %Y")) }
                     }
-                    div direction=row {
+                    @if let Some(version) = selected_version {
+                        div color=#aaa { (tracks_summary(&version.tracks)) }
+                    }
+                    div direction=row gap=5 padding-top=5 {
                         @for version in album.versions.iter().cloned() {
                             @let selected = selected_version.is_some_and(|x| same_version(&version, &x.into()));
-                            anchor href=(
-                                album_page_url(
-                                    &album.album_id.to_string(),
-                                    false,
-                                    Some(&album.api_source),
-                                    Some(&version.source),
-                                    version.sample_rate,
-                                    version.bit_depth,
+                            anchor
+                                href=(
+                                    album_page_url(
+                                        &album.album_id.to_string(),
+                                        false,
+                                        Some(&album.api_source),
+                                        Some(&version.source),
+                                        version.sample_rate,
+                                        version.bit_depth,
+                                    )
                                 )
-                            ) {
-                                h3 {
-                                    (if selected { "*" } else { "" })
-                                    (version.into_formatted())
-                                    (if selected { "*" } else { "" })
-                                }
+                                padding-x=8
+                                padding-y=4
+                                border-radius=5
+                                background=(if selected { "#333" } else { "transparent" })
+                            {
+                                (version.into_formatted())
                             }
                         }
                     }
@@ -512,6 +521,16 @@ pub fn albums_list_page(
                 "Auto-load more albums / retry"
             }
         }
+    }
+}
+
+/// Summarizes a track list, like "12 tracks (48:31)".
+fn tracks_summary(tracks: &[ApiTrack]) -> String {
+    let duration: f64 = tracks.iter().map(|track| track.duration).sum();
+
+    match tracks.len() {
+        1 => format!("1 track ({})", duration.into_formatted()),
+        count => format!("{count} tracks ({})", duration.into_formatted()),
     }
 }
 
