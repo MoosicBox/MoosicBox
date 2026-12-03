@@ -2095,7 +2095,7 @@ pub async fn track_file_url(
         &[
             ("audioquality", audio_quality.as_ref()),
             ("urlusagemode", "STREAM"),
-            ("assetpresentation", "`FULL`")
+            ("assetpresentation", "FULL")
         ]
     );
 
@@ -2167,7 +2167,7 @@ pub async fn track_playback_info(
         &[
             ("audioquality", audio_quality.as_ref()),
             ("playbackmode", "STREAM"),
-            ("assetpresentation", "`FULL`")
+            ("assetpresentation", "FULL")
         ]
     );
 
