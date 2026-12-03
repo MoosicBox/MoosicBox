@@ -399,36 +399,7 @@ impl From<TrackId> for Id {
 async fn set_playback_quality(quality: PlaybackQuality) -> Result<(), TauriPlayerError> {
     log::debug!("Setting playback quality: {quality:?}");
 
-    STATE.playback_quality.write().await.replace(quality);
-
-    let mut binding = STATE.active_players.write().await;
-    let players = binding.iter_mut();
-
-    let profile = { STATE.profile.read().await.clone() };
-
-    for x in players {
-        x.player
-            .update_playback(
-                false,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                *STATE.playback_quality.read().await,
-                Some(x.session_id),
-                profile.clone(),
-                Some(x.playback_target.clone().into()),
-                false,
-                None,
-            )
-            .await?;
-    }
-    drop(binding);
-
-    Ok(())
+    Ok(STATE.set_playback_quality(quality).await?)
 }
 
 /// Tauri command to propagate a WebSocket message from the frontend.

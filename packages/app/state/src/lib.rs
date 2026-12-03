@@ -1330,6 +1330,52 @@ impl AppState {
         Ok(player)
     }
 
+    /// Sets the audio format playback is transcoded to, applies it to every
+    /// active player, and remembers it for future application starts.
+    ///
+    /// # Errors
+    ///
+    /// * If the persistence fails
+    /// * If updating playback quality on an active player fails
+    pub async fn set_playback_quality(
+        &self,
+        playback_quality: PlaybackQuality,
+    ) -> Result<(), AppStateError> {
+        self.persist_playback_quality(&playback_quality).await?;
+        self.playback_quality
+            .write()
+            .await
+            .replace(playback_quality);
+
+        let profile = self.profile.read().await.clone();
+        let mut players = self.active_players.write().await;
+
+        for x in players.iter_mut() {
+            x.player
+                .update_playback(
+                    false,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(playback_quality),
+                    Some(x.session_id),
+                    profile.clone(),
+                    Some(x.playback_target.clone().into()),
+                    false,
+                    None,
+                )
+                .await?;
+        }
+
+        drop(players);
+
+        Ok(())
+    }
+
     /// Gets all active players for a specific session and optional playback target.
     ///
     /// Returns players whose session matches `session_id`, optionally filtered by

@@ -34,6 +34,8 @@ use hyperchad::state::{StatePersistence as _, sqlite::SqlitePersistence};
 use moosicbox_app_models::Connection;
 use strum::{AsRefStr, EnumString};
 
+use moosicbox_music_models::PlaybackQuality;
+
 use crate::{AppState, AppStateError, ConnectionConfig, PlaybackTarget};
 
 /// Keys used for persisting application state to storage.
@@ -55,6 +57,8 @@ pub enum PersistenceKey {
     DefaultDownloadLocation,
     /// The zone or output that playback is sent to
     PlaybackTarget,
+    /// The audio format playback is transcoded to
+    PlaybackQuality,
 }
 
 impl From<PersistenceKey> for String {
@@ -153,9 +157,12 @@ impl AppState {
             .await?;
         let playback_target: Option<PlaybackTarget> =
             persistence.get(PersistenceKey::PlaybackTarget).await?;
+        let playback_quality: Option<PlaybackQuality> =
+            persistence.get(PersistenceKey::PlaybackQuality).await?;
 
         *self.default_download_location.write().unwrap() = default_download_location;
         *self.current_playback_target.write().await = playback_target;
+        *self.playback_quality.write().await = playback_quality;
 
         Ok(())
     }
@@ -480,6 +487,17 @@ impl AppState {
 
         *self.current_playback_target.write().await = playback_target;
 
+        Ok(())
+    }
+
+    pub(crate) async fn persist_playback_quality(
+        &self,
+        playback_quality: &PlaybackQuality,
+    ) -> Result<(), AppStateError> {
+        let persistence = self.persistence().await;
+        persistence
+            .set(PersistenceKey::PlaybackQuality, playback_quality)
+            .await?;
         Ok(())
     }
 
