@@ -10643,7 +10643,6 @@ version = "0.5.0"
 dependencies = [
  "actix-htmx",
  "actix-web",
- "base64 0.23.1",
  "maud",
  "moosicbox_audio_pipeline",
  "moosicbox_config",
@@ -11502,6 +11501,7 @@ dependencies = [
  "actix-web",
  "async-trait",
  "futures",
+ "log 0.4.34",
  "moosicbox_menu_models",
  "moosicbox_music_api_models",
  "moosicbox_music_models",
@@ -12041,6 +12041,7 @@ dependencies = [
  "actix-web",
  "async-recursion",
  "async-trait",
+ "base64 0.23.1",
  "futures",
  "itertools 0.15.0",
  "log 0.4.34",

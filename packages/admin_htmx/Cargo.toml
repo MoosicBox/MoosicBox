@@ -28,7 +28,6 @@ switchy_time         = { workspace = true, optional = true, features = ["std"] }
 moosicbox_qobuz = { workspace = true, optional = true, features = ["db"] }
 
 # Tidal
-base64          = { workspace = true, optional = true }
 moosicbox_tidal = { workspace = true, optional = true, features = ["db"] }
 
 actix-htmx  = { workspace = true }
@@ -61,11 +60,9 @@ fail-on-warnings = [
 audio-pipeline = ["api", "dep:moosicbox_audio_pipeline", "dep:switchy_time"]
 
 qobuz = ["dep:moosicbox_music_api", "dep:moosicbox_qobuz"]
-tidal = ["base64", "dep:moosicbox_music_api", "dep:moosicbox_tidal"]
+tidal = ["dep:moosicbox_music_api", "dep:moosicbox_tidal"]
 
 scan = ["dep:moosicbox_scan", "moosicbox_qobuz?/scan", "moosicbox_tidal?/scan"]
-
-base64 = ["dep:base64"]
 
 api = [
     "dep:actix-web",

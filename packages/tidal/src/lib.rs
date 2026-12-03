@@ -40,6 +40,7 @@
 /// Provides Actix Web route handlers for device authorization, favorites management,
 /// track retrieval, and search functionality.
 pub mod api;
+pub mod credentials;
 #[cfg(feature = "db")]
 /// Database operations for persisting Tidal authentication credentials.
 ///
@@ -68,7 +69,10 @@ use moosicbox_json_utils::{
 use moosicbox_menu_models::AlbumVersion;
 use moosicbox_music_api::{
     MusicApi, TrackOrId,
-    auth::{ApiAuth, poll::PollAuth},
+    auth::{
+        ApiAuth,
+        poll::{DeviceAuthorization, PollAuth},
+    },
     models::{
         AlbumOrder, AlbumOrderDirection, AlbumsRequest, ArtistOrder, ArtistOrderDirection,
         ImageCoverSize, ImageCoverSource, TrackAudioQuality, TrackOrder, TrackOrderDirection,
@@ -2325,7 +2329,10 @@ impl TidalMusicApiBuilder {
         let auth = ApiAuth::builder()
             .with_configured(logged_in)
             .with_logged_in(logged_in)
-            .with_auth(PollAuth::new())
+            .with_auth(poll_auth(
+                #[cfg(feature = "db")]
+                db.clone(),
+            ))
             .with_validate_credentials({
                 #[cfg(feature = "db")]
                 let db = db.clone();
@@ -2361,6 +2368,45 @@ impl TidalMusicApiBuilder {
             auth,
         })
     }
+}
+
+/// Signs in to Tidal with its device authorization flow: the user approves
+/// `MoosicBox` on Tidal's site, and the access token is saved once they have.
+fn poll_auth(#[cfg(feature = "db")] db: LibraryDatabase) -> PollAuth {
+    PollAuth::new()
+        .with_timeout_secs(300)
+        .with_start(|| async {
+            let authorization = device_authorization(credentials::client_id(), false)
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)?;
+            let field = |name: &str| authorization[name].as_str().unwrap_or_default().to_string();
+
+            Ok(DeviceAuthorization {
+                url: field("url"),
+                device_code: field("deviceCode"),
+            })
+        })
+        .with_check(move |device_code| {
+            #[cfg(feature = "db")]
+            let db = db.clone();
+            async move {
+                let token = device_authorization_token(
+                    #[cfg(feature = "db")]
+                    &db,
+                    credentials::client_id(),
+                    credentials::client_secret(),
+                    device_code,
+                    #[cfg(feature = "db")]
+                    Some(true),
+                )
+                .await;
+
+                // Tidal answers with an error until the user approves
+                Ok(token
+                    .inspect_err(|e| log::trace!("Tidal authorization pending: {e}"))
+                    .is_ok())
+            }
+        })
 }
 
 /// Implementation of the [`MusicApi`] trait for Tidal streaming service.

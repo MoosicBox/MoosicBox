@@ -201,7 +201,6 @@ tls = [
 ]
 
 base64 = [
-    "moosicbox_admin_htmx?/base64",
     "moosicbox_tunnel?/base64",
     "moosicbox_tunnel_sender?/base64",
 ]

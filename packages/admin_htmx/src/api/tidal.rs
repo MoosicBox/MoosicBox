@@ -3,8 +3,6 @@
 //! Provides endpoints for Tidal authentication (device authorization flow), settings
 //! management, and library scanning.
 
-use std::sync::LazyLock;
-
 use actix_htmx::{Htmx, TriggerPayload, TriggerType};
 use actix_web::{
     Scope,
@@ -12,7 +10,6 @@ use actix_web::{
     error::ErrorInternalServerError,
     route, web,
 };
-use base64::{Engine as _, engine::general_purpose};
 use maud::{Markup, html};
 #[cfg(feature = "scan")]
 use moosicbox_music_api::MusicApis;
@@ -22,11 +19,6 @@ use moosicbox_tidal::db::GetTidalConfigError;
 use serde::Deserialize;
 use switchy_database::profiles::LibraryDatabase;
 use urlencoding::encode;
-
-static C1: &str = "elU0WEhWVms=";
-static C2: &str = "YzJ0RFBvNHQ=";
-static SP1: &str = "VkpLaERGcUpQcXZzUFZOQlY2dWtYVA==";
-static SP2: &str = "Sm13bHZidHRQN3dsTWxyYzcyc2U0PQ==";
 
 /// Binds Tidal authentication and settings endpoints to the provided Actix web scope.
 #[must_use]
@@ -46,22 +38,6 @@ pub fn bind_services<
     scope.service(nested)
 }
 
-static CLIENT_ID: LazyLock<String> = LazyLock::new(|| {
-    format!(
-        "{}{}",
-        std::str::from_utf8(&general_purpose::STANDARD.decode(C1).unwrap()).unwrap(),
-        std::str::from_utf8(&general_purpose::STANDARD.decode(C2).unwrap()).unwrap()
-    )
-});
-
-static CLIENT_SECRET: LazyLock<String> = LazyLock::new(|| {
-    format!(
-        "{}{}",
-        std::str::from_utf8(&general_purpose::STANDARD.decode(SP1).unwrap()).unwrap(),
-        std::str::from_utf8(&general_purpose::STANDARD.decode(SP2).unwrap()).unwrap()
-    )
-});
-
 /// Endpoint that initiates Tidal device authorization flow.
 ///
 /// # Errors
@@ -73,9 +49,10 @@ pub async fn device_authorization_endpoint(
     htmx: Htmx,
     db: LibraryDatabase,
 ) -> Result<Markup, actix_web::Error> {
-    let response = moosicbox_tidal::device_authorization(CLIENT_ID.clone(), false)
-        .await
-        .map_err(ErrorInternalServerError)?;
+    let response =
+        moosicbox_tidal::device_authorization(moosicbox_tidal::credentials::client_id(), false)
+            .await
+            .map_err(ErrorInternalServerError)?;
     let device_code = response
         .get("deviceCode")
         .ok_or_else(|| ErrorInternalServerError("Missing device code"))?
@@ -126,8 +103,8 @@ async fn device_authorization_token(
 ) -> Result<Markup, moosicbox_tidal::Error> {
     let response = moosicbox_tidal::device_authorization_token(
         db,
-        CLIENT_ID.clone(),
-        CLIENT_SECRET.clone(),
+        moosicbox_tidal::credentials::client_id(),
+        moosicbox_tidal::credentials::client_secret(),
         device_code.to_owned(),
         Some(true),
     )
