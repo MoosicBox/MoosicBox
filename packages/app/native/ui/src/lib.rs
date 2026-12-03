@@ -75,6 +75,19 @@ macro_rules! public_img {
     };
 }
 
+/// A list of tracks the server keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum TrackList {
+    /// A saved playlist.
+    Playlist {
+        /// The playlist's ID.
+        id: u64,
+    },
+    /// The liked tracks.
+    Liked,
+}
+
 /// Custom UI actions that can be triggered in the application.
 ///
 /// Actions are serialized to JSON and sent to the frontend for execution.
@@ -169,19 +182,19 @@ pub enum Action {
         /// Whether to queue them right after the current track.
         next: bool,
     },
-    /// Replaces the queue with a saved playlist, playing from the track at
+    /// Replaces the queue with a saved track list, playing from the track at
     /// `position`.
-    PlayPlaylist {
-        /// The playlist's ID.
-        playlist_id: u64,
+    PlayTrackList {
+        /// The track list.
+        list: TrackList,
         /// The track to start from, counting from zero.
         position: u16,
     },
-    /// Adds a saved playlist's tracks to the queue, right after the current
+    /// Adds a saved track list's tracks to the queue, right after the current
     /// track when `next`.
-    QueuePlaylist {
-        /// The playlist's ID.
-        playlist_id: u64,
+    QueueTrackList {
+        /// The track list.
+        list: TrackList,
         /// Whether to queue them right after the current track.
         next: bool,
     },
@@ -337,6 +350,11 @@ pub fn sidebar_navigation(state: &State) -> Containers {
                     li {
                         anchor href="/playlists" {
                             "Playlists"
+                        }
+                    }
+                    li {
+                        anchor href="/liked-tracks" {
+                            "Liked Tracks"
                         }
                     }
                 }

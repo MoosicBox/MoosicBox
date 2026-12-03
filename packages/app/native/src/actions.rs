@@ -10,7 +10,7 @@ use hyperchad::{
     renderer::View,
     template::Containers,
 };
-use moosicbox_app_native_ui::{Action, DialogChoice, confirm_dialog};
+use moosicbox_app_native_ui::{Action, DialogChoice, TrackList, confirm_dialog};
 use moosicbox_app_state::AppStateError;
 use moosicbox_music_api::{SourceToMusicApi as _, profiles::PROFILES};
 use moosicbox_session_models::{PlaybackTarget, UpdateSession, UpdateSessionPlaylist};
@@ -106,8 +106,8 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
         | Action::ToggleMute
         | Action::PlayOnChosenTarget
         | Action::QueueTracks { .. }
-        | Action::PlayPlaylist { .. }
-        | Action::QueuePlaylist { .. }
+        | Action::PlayTrackList { .. }
+        | Action::QueueTrackList { .. }
         | Action::PlayOnSessionTarget
         | Action::SeekCurrentTrackPercent
         | Action::PlayAlbum { .. }
@@ -482,11 +482,8 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                     })
                     .await
                 }
-                Action::PlayPlaylist {
-                    playlist_id,
-                    position,
-                } => {
-                    let tracks = playlist_tracks(*playlist_id).await?;
+                Action::PlayTrackList { list, position } => {
+                    let tracks = track_list(*list).await?;
 
                     send(UpdateSession {
                         play: Some(true),
@@ -500,8 +497,8 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                     })
                     .await
                 }
-                Action::QueuePlaylist { playlist_id, next } => {
-                    let tracks = playlist_tracks(*playlist_id).await?;
+                Action::QueueTrackList { list, next } => {
+                    let tracks = track_list(*list).await?;
 
                     let mut queue = session.playlist.tracks;
                     let at = if *next {
@@ -608,13 +605,13 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
     }
 }
 
-/// Fetches a saved playlist's tracks from the server.
-async fn playlist_tracks(
-    playlist_id: u64,
+/// Fetches a saved track list's tracks from the server.
+async fn track_list(
+    list: TrackList,
 ) -> Result<Vec<moosicbox_music_models::api::ApiTrack>, AppStateError> {
-    crate::playlists::fetch_playlist_tracks(playlist_id)
+    crate::playlists::fetch_track_list(list)
         .await
-        .map_err(|e| AppStateError::unknown(format!("couldn't load the playlist: {e}")))
+        .map_err(|e| AppStateError::unknown(format!("couldn't load the tracks: {e}")))
 }
 
 /// Picks where playback goes when nothing has been chosen: the first audio

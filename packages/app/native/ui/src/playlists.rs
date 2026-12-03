@@ -3,23 +3,28 @@
 //! The playlists page lists the saved playlists and creates new ones. A
 //! playlist's page plays, queues, renames and deletes it, and plays or removes
 //! its tracks. Tracks get into playlists from album pages and the play queue.
+//!
+//! Liked tracks show the same way, and a heart on each album track likes or
+//! unlikes it.
 
 #![allow(clippy::module_name_repetitions)]
+
+use std::collections::BTreeSet;
 
 use hyperchad::template::{Containers, container};
 use moosicbox_music_models::api::ApiTrack;
 use moosicbox_playlist_models::ApiPlaylist;
 
 use crate::{
-    Action, DialogChoice, OnClick, action_button, albums, back_link, confirm_delete_url, dialog,
-    dialog_button,
+    Action, DialogChoice, OnClick, TrackList, action_button, albums, back_link, confirm_delete_url,
+    dialog, dialog_button,
     formatting::{TimeFormat as _, tracks_summary},
     page, public_img,
     state::State,
 };
 
-/// DOM element ID for the playlists page content: the list of playlists, or
-/// one playlist.
+/// DOM element ID for the playlists page content: the list of playlists, one
+/// playlist, or the liked tracks.
 pub const PLAYLISTS_ID: &str = "playlists";
 
 const ICON_SIZE: u16 = 16;
@@ -75,7 +80,7 @@ fn playlist_row(playlist: &ApiPlaylist) -> Containers {
         {
             (icon_button(
                 public_img!("play-button-white.svg"),
-                Action::PlayPlaylist { playlist_id: playlist.id, position: 0 },
+                Action::PlayTrackList { list: TrackList::Playlist { id: playlist.id }, position: 0 },
             ))
             anchor href=(playlist_url(playlist.id)) flex=1 gap=3 {
                 div { (playlist.name) }
@@ -105,10 +110,12 @@ pub fn playlist_content(host: &str, playlist: &ApiPlaylist, tracks: &[ApiTrack])
     let url = playlist_url(playlist.id);
     let confirm_delete =
         confirm_delete_url(&format!("Delete the playlist \"{}\"?", playlist.name), &url);
-    let duration = tracks.iter().map(|track| track.duration).sum();
 
-    container! {
-        div id=(PLAYLISTS_ID) padding-x=30 padding-y=15 gap=15 {
+    track_list(
+        host,
+        TrackList::Playlist { id: playlist.id },
+        tracks,
+        &container! {
             (back_link("/playlists", "Playlists"))
             input
                 type=text
@@ -118,37 +125,94 @@ pub fn playlist_content(host: &str, playlist: &ApiPlaylist, tracks: &[ApiTrack])
                 max-width=500
                 hx-patch=(url)
                 hx-trigger="change";
+        },
+        &action_button(
+            "Delete",
+            public_img!("trash.svg"),
+            OnClick::Get(confirm_delete),
+        ),
+        "This playlist is empty. Add tracks from an album's page.",
+        |position, _| playlist_track_url(playlist.id, position),
+    )
+}
+
+/// Renders the liked tracks page.
+#[must_use]
+pub fn liked_tracks_page(state: &State, host: &str, tracks: &[ApiTrack]) -> Containers {
+    page(state, &liked_tracks_content(host, tracks))
+}
+
+/// Renders the liked tracks, most recently liked first.
+#[must_use]
+pub fn liked_tracks_content(host: &str, tracks: &[ApiTrack]) -> Containers {
+    track_list(
+        host,
+        TrackList::Liked,
+        tracks,
+        &container! { h1 { "Liked Tracks" } },
+        &container! {},
+        "Tracks you like show up here. Like one with its heart on an album's page.",
+        |_, track| format!("{}&from=liked", liked_track_url(track)),
+    )
+}
+
+/// Renders a page of tracks from `list`: the `header`, a summary, buttons to
+/// play and queue them followed by `button`, and the tracks, each removed
+/// by a `DELETE` to its `remove_url`.
+fn track_list(
+    host: &str,
+    list: TrackList,
+    tracks: &[ApiTrack],
+    header: &Containers,
+    button: &Containers,
+    empty: &str,
+    remove_url: impl Fn(usize, &ApiTrack) -> String,
+) -> Containers {
+    let duration = tracks.iter().map(|track| track.duration).sum();
+
+    container! {
+        div id=(PLAYLISTS_ID) padding-x=30 padding-y=15 gap=15 {
+            (header)
             div color=#aaa { (tracks_summary(tracks.len(), duration)) }
             div direction=row gap=8 {
-                (action_button("Play", public_img!("play-button.svg"), Action::PlayPlaylist {
-                    playlist_id: playlist.id,
-                    position: 0,
-                }))
-                (action_button("Play next", public_img!("next-button.svg"), Action::QueuePlaylist {
-                    playlist_id: playlist.id,
-                    next: true,
-                }))
-                (action_button("Add to queue", public_img!("playlist.svg"), Action::QueuePlaylist {
-                    playlist_id: playlist.id,
-                    next: false,
-                }))
-                (action_button("Delete", public_img!("trash.svg"), OnClick::Get(confirm_delete)))
+                (action_button(
+                    "Play",
+                    public_img!("play-button.svg"),
+                    Action::PlayTrackList { list, position: 0 },
+                ))
+                (action_button(
+                    "Play next",
+                    public_img!("next-button.svg"),
+                    Action::QueueTrackList { list, next: true },
+                ))
+                (action_button(
+                    "Add to queue",
+                    public_img!("playlist.svg"),
+                    Action::QueueTrackList { list, next: false },
+                ))
+                (button)
             }
             @if tracks.is_empty() {
-                div color=#888 { "This playlist is empty. Add tracks from an album's page." }
+                div color=#888 { (empty) }
             }
             div gap=5 {
                 @for (position, track) in tracks.iter().enumerate() {
-                    (track_row(host, playlist.id, position, track))
+                    (track_row(host, list, position, track, &remove_url(position, track)))
                 }
             }
         }
     }
 }
 
-/// Renders one of a playlist's tracks, with buttons to play from it and to
+/// Renders a track in a list, with buttons to play the list from it and to
 /// remove it.
-fn track_row(host: &str, playlist_id: u64, position: usize, track: &ApiTrack) -> Containers {
+fn track_row(
+    host: &str,
+    list: TrackList,
+    position: usize,
+    track: &ApiTrack,
+    remove_url: &str,
+) -> Containers {
     let album_page_url = albums::album_page_url(
         &track.album_id.to_string(),
         false,
@@ -162,8 +226,8 @@ fn track_row(host: &str, playlist_id: u64, position: usize, track: &ApiTrack) ->
         div direction=row gap=10 align-items=center {
             (icon_button(
                 public_img!("play-button-white.svg"),
-                Action::PlayPlaylist {
-                    playlist_id,
+                Action::PlayTrackList {
+                    list,
                     position: u16::try_from(position).unwrap_or(u16::MAX),
                 },
             ))
@@ -175,12 +239,68 @@ fn track_row(host: &str, playlist_id: u64, position: usize, track: &ApiTrack) ->
                 div color=#888 { (track.artist) " - " (track.album) }
             }
             div color=#888 { (track.duration.into_formatted()) }
-            button
-                width=(ICON_SIZE)
-                height=(ICON_SIZE)
-                hx-delete=(playlist_track_url(playlist_id, position))
-            {
+            button width=(ICON_SIZE) height=(ICON_SIZE) hx-delete=(remove_url) {
                 image width=(ICON_SIZE) height=(ICON_SIZE) src=(public_img!("cross-white.svg"));
+            }
+        }
+    }
+}
+
+/// Which tracks are liked.
+#[derive(Debug, Clone, Default)]
+pub struct LikedTracks(BTreeSet<(String, String)>);
+
+impl LikedTracks {
+    /// The set of the liked `tracks`.
+    #[must_use]
+    pub fn new(tracks: &[ApiTrack]) -> Self {
+        Self(tracks.iter().map(Self::key).collect())
+    }
+
+    /// Whether `track` is liked.
+    #[must_use]
+    pub fn contains(&self, track: &ApiTrack) -> bool {
+        self.0.contains(&Self::key(track))
+    }
+
+    fn key(track: &ApiTrack) -> (String, String) {
+        (track.api_source.to_string(), track.track_id.to_string())
+    }
+}
+
+/// The URL of the route that likes or unlikes `track`.
+#[must_use]
+pub fn liked_track_url(track: &ApiTrack) -> String {
+    format!(
+        "/liked-tracks?source={}&trackId={}",
+        track.api_source,
+        albums::encode_query_value(&track.track_id.to_string()),
+    )
+}
+
+/// Renders the heart that likes `track`, or unlikes it when `liked`. The
+/// route answers with the heart in its new state, so it toggles in place.
+#[must_use]
+pub fn like_button(track: &ApiTrack, liked: bool) -> Containers {
+    let id = format!(
+        "like-{}",
+        format!("{}-{}", track.api_source, track.track_id)
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+    );
+    let url = liked_track_url(track);
+
+    if liked {
+        container! {
+            button id=(id) width=(ICON_SIZE) height=(ICON_SIZE) hx-delete=(url) {
+                image width=(ICON_SIZE) height=(ICON_SIZE) src=(public_img!("heart-filled-white.svg"));
+            }
+        }
+    } else {
+        container! {
+            button id=(id) width=(ICON_SIZE) height=(ICON_SIZE) hx-post=(url) {
+                image width=(ICON_SIZE) height=(ICON_SIZE) src=(public_img!("heart-white.svg"));
             }
         }
     }
@@ -277,6 +397,37 @@ mod tests {
         assert!(html.contains("Track 1") && html.contains("Track 2"));
         assert!(html.contains("/playlists/tracks?playlistId=7&amp;position=0"));
         assert!(html.contains("/playlists/tracks?playlistId=7&amp;position=1"));
+    }
+
+    #[test_log::test]
+    fn test_like_button_toggles_by_route_method() {
+        let track = ApiTrack {
+            track_id: Id::Number(5),
+            api_source: moosicbox_music_models::ApiSource::library(),
+            ..ApiTrack::default()
+        };
+        let liked = render(&like_button(&track, true));
+        let unliked = render(&like_button(&track, false));
+
+        assert!(liked.contains("hx-delete=\"/liked-tracks?source=Library&amp;trackId=5\""));
+        assert!(liked.contains("heart-filled-white.svg"));
+        assert!(unliked.contains("hx-post=\"/liked-tracks?source=Library&amp;trackId=5\""));
+        assert!(LikedTracks::new(std::slice::from_ref(&track)).contains(&track));
+        assert!(!LikedTracks::default().contains(&track));
+    }
+
+    #[test_log::test]
+    fn test_liked_tracks_unlike_and_rerender_the_list() {
+        let track = ApiTrack {
+            track_id: Id::Number(5),
+            title: "Liked".into(),
+            api_source: moosicbox_music_models::ApiSource::library(),
+            ..ApiTrack::default()
+        };
+        let html = render(&liked_tracks_content("http://host", &[track]));
+
+        assert!(html.contains("Liked Tracks") && html.contains("Liked"));
+        assert!(html.contains("/liked-tracks?source=Library&amp;trackId=5&amp;from=liked"));
     }
 
     #[test_log::test]

@@ -11,7 +11,7 @@ use hyperchad::{
     renderer::{Content, View},
     router::RouteRequest,
 };
-use moosicbox_app_native_ui::{dialog_slot, playlists as ui, toast};
+use moosicbox_app_native_ui::{TrackList, dialog_slot, playlists as ui, toast};
 use moosicbox_music_models::{ApiSource, api::ApiTrack};
 use moosicbox_playlist_models::{AddPlaylistTracks, ApiPlaylist, CreatePlaylist, UpdatePlaylist};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -194,16 +194,106 @@ pub async fn add_to_playlist_route(req: RouteRequest) -> Result<Content, RouteEr
     )))
 }
 
-/// Fetches the tracks of the playlist with `id`.
+/// Handles the liked tracks.
+///
+/// * `GET` shows the liked tracks page.
+/// * `POST` likes the track named by `source` and `trackId`.
+/// * `DELETE` unlikes it.
+///
+/// Liking and unliking answer with the track's heart in its new state, or
+/// with the liked tracks when `from=liked`.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] for any other method
+/// * [`RouteError::MissingQueryParam`] if `source` or `trackId` is missing
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::MusicApi`] if the track can't be looked up
+/// * [`RouteError::Reqwest`] if a request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn liked_tracks_route(req: RouteRequest) -> Result<Content, RouteError> {
+    let host = host().await?;
+
+    let track = match req.method {
+        Method::Get => {
+            let state = convert_state(&STATE).await;
+            let tracks = fetch_liked(&host).await?;
+            return Ok(View::from(ui::liked_tracks_page(&state, &host, &tracks)).into());
+        }
+        Method::Post => {
+            let track = selected_tracks(&req)
+                .await?
+                .into_iter()
+                .next()
+                .ok_or_else(|| RouteError::RouteFailed("No such track".into()))?;
+            server_ok(
+                CLIENT
+                    .post(&format!("{host}/playlist/liked-tracks"))
+                    .json(&track),
+            )
+            .await?;
+            track
+        }
+        Method::Delete => {
+            let query = |name| {
+                req.query
+                    .get(name)
+                    .ok_or(RouteError::MissingQueryParam(name))
+            };
+            let source = ApiSource::try_from(query("source")?.as_str())?;
+            let track_id = query("trackId")?;
+            server_ok(
+                CLIENT
+                    .delete(&format!("{host}/playlist/liked-tracks"))
+                    .query_param("trackId", track_id)
+                    .query_param("source", source.as_ref()),
+            )
+            .await?;
+            ApiTrack {
+                track_id: track_id.into(),
+                api_source: source,
+                ..ApiTrack::default()
+            }
+        }
+        _ => return Err(RouteError::UnsupportedMethod),
+    };
+
+    if req.query.get("from").is_some_and(|from| from == "liked") {
+        let tracks = fetch_liked(&host).await?;
+        return Ok(fragments(ui::liked_tracks_content(&host, &tracks)));
+    }
+
+    Ok(fragments(ui::like_button(
+        &track,
+        matches!(req.method, Method::Post),
+    )))
+}
+
+/// Fetches the liked tracks, for marking them.
 ///
 /// # Errors
 ///
 /// * [`RouteError::MissingConnection`] if no server connection is configured
 /// * [`RouteError::Reqwest`] if the request to the server fails
 /// * [`RouteError::RouteFailed`] if the server returns an error response
-pub async fn fetch_playlist_tracks(id: u64) -> Result<Vec<ApiTrack>, RouteError> {
+pub async fn fetch_liked_tracks() -> Result<ui::LikedTracks, RouteError> {
     let host = host().await?;
-    fetch_tracks(&host, id).await
+    Ok(ui::LikedTracks::new(&fetch_liked(&host).await?))
+}
+
+/// Fetches the tracks of `list`.
+///
+/// # Errors
+///
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if the request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn fetch_track_list(list: TrackList) -> Result<Vec<ApiTrack>, RouteError> {
+    let host = host().await?;
+    match list {
+        TrackList::Playlist { id } => fetch_tracks(&host, id).await,
+        TrackList::Liked => fetch_liked(&host).await,
+    }
 }
 
 /// Answers an addition by closing the dialog and saying how it went.
@@ -289,6 +379,10 @@ async fn fetch_playlist(host: &str, id: u64) -> Result<(ApiPlaylist, Vec<ApiTrac
     .await?;
 
     Ok((playlist, fetch_tracks(host, id).await?))
+}
+
+async fn fetch_liked(host: &str) -> Result<Vec<ApiTrack>, RouteError> {
+    server_json(CLIENT.get(&format!("{host}/playlist/liked-tracks"))).await
 }
 
 async fn fetch_tracks(host: &str, id: u64) -> Result<Vec<ApiTrack>, RouteError> {

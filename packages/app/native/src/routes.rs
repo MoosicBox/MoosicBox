@@ -1147,6 +1147,13 @@ pub async fn albums_route(req: RouteRequest) -> Result<Container, RouteError> {
 
             log::debug!("versions: {versions:?}");
 
+            let liked = crate::playlists::fetch_liked_tracks()
+                .await
+                .unwrap_or_else(|e| {
+                    log::warn!("Couldn't load the liked tracks: {e:?}");
+                    moosicbox_app_native_ui::playlists::LikedTracks::default()
+                });
+
             let container: Container = moosicbox_app_native_ui::albums::album_page_content(
                 &state,
                 &album,
@@ -1156,6 +1163,7 @@ pub async fn albums_route(req: RouteRequest) -> Result<Container, RouteError> {
                         && bit_depth.is_none_or(|x| v.bit_depth.is_some_and(|b| b == x))
                         && sample_rate.is_none_or(|x| v.sample_rate.is_some_and(|s| s == x))
                 }),
+                &liked,
             )
             .into();
 

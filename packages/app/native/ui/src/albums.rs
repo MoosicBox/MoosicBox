@@ -26,7 +26,9 @@ use crate::{
         AlbumVersionQualityFormat as _, TimeFormat as _, display_album_version_qualities,
         format_date_string, tracks_summary,
     },
-    page, public_img,
+    page,
+    playlists::{LikedTracks, like_button},
+    public_img,
     state::State,
 };
 
@@ -176,6 +178,7 @@ pub fn album_page_content(
     album: &ApiAlbum,
     versions: &[ApiAlbumVersion],
     selected_version: Option<&ApiAlbumVersion>,
+    liked: &LikedTracks,
 ) -> Containers {
     fn same_version(a: &AlbumVersionQuality, b: &AlbumVersionQuality) -> bool {
         a.source == b.source && a.sample_rate == b.sample_rate && a.bit_depth == b.bit_depth
@@ -316,7 +319,7 @@ pub fn album_page_content(
                             }
                         }
                         tbody {
-                            (album_page_tracks_table_body_from_state(state, &version))
+                            (album_page_tracks_table_body_from_state(state, &version, liked))
                         }
                     }
                 }
@@ -333,6 +336,7 @@ pub fn album_page_content(
 pub fn album_page_tracks_table_body(
     version: &ApiAlbumVersion,
     track_id: Option<&Id>,
+    liked: &LikedTracks,
 ) -> Containers {
     container! {
         @for track in &version.tracks {
@@ -407,7 +411,7 @@ pub fn album_page_tracks_table_body(
                     (track.duration.into_formatted())
                 }
                 td padding-x=10 min-height=50 {
-                    (track_actions(track))
+                    (track_actions(track, liked.contains(track)))
                 }
             }
         }
@@ -416,7 +420,7 @@ pub fn album_page_tracks_table_body(
 
 /// Renders a track row's actions: play it next, add it to the queue, and
 /// download it when it comes from a streaming service.
-fn track_actions(track: &ApiTrack) -> Containers {
+fn track_actions(track: &ApiTrack, liked: bool) -> Containers {
     let icon_size = 16;
     let queue = |next| Action::QueueTracks {
         track_ids: vec![track.track_id.clone()],
@@ -426,6 +430,7 @@ fn track_actions(track: &ApiTrack) -> Containers {
 
     container! {
         div direction=row gap=10 justify-content=end {
+            (like_button(track, liked))
             button width=(icon_size) height=(icon_size) fx-click=(queue(true)) {
                 image width=(icon_size) height=(icon_size) src=(public_img!("next-button-white.svg"));
             }
@@ -463,16 +468,17 @@ fn track_actions(track: &ApiTrack) -> Containers {
 pub fn album_page_tracks_table_body_from_state(
     state: &State,
     version: &ApiAlbumVersion,
+    liked: &LikedTracks,
 ) -> Containers {
     if let Some(playback) = &state.player.playback {
         let track: Option<&ApiTrack> = playback.tracks.get(playback.position as usize);
 
         if let Some(track) = track {
-            return album_page_tracks_table_body(version, Some(&track.track_id));
+            return album_page_tracks_table_body(version, Some(&track.track_id), liked);
         }
     }
 
-    album_page_tracks_table_body(version, None)
+    album_page_tracks_table_body(version, None, liked)
 }
 
 /// Renders a complete album page within the application layout.

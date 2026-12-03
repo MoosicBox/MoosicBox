@@ -70,7 +70,8 @@ fn actual_album_action_button_paints_svg_and_legible_label_once() {
         ..Default::default()
     };
     let content: Container =
-        albums::album_page_content(&state, &ApiAlbum::default(), &[], None).into();
+        albums::album_page_content(&state, &ApiAlbum::default(), &[], None, &Default::default())
+            .into();
     let button = find_button(&content).expect("production album play button");
     assert!(!button.actions.is_empty(), "keep production click actions");
     let root = Container {
@@ -525,7 +526,7 @@ fn actual_album_details_keep_artwork_beside_metadata_and_tracks_below() {
         "source": moosicbox_music_models::TrackApiSource::Local,
     }]))
     .unwrap();
-    let content = albums::album_page_content(&state, &album, &versions, None);
+    let content = albums::album_page_content(&state, &album, &versions, None, &Default::default());
     let loading: Container = moosicbox_app_native_ui::page(
         &state,
         &albums::album_page_immediate("0", None, None, None, None),

@@ -222,6 +222,9 @@ impl AppRoutes for Router {
         .with_route_result("/playlists/tracks", |req| async move {
             routes::handle_route_result(playlists::playlist_tracks_route(req).await)
         })
+        .with_route_result("/liked-tracks", |req| async move {
+            routes::handle_route_result(playlists::liked_tracks_route(req).await)
+        })
         .with_route_result("/playlists/add", |req| async move {
             routes::handle_route_result(playlists::add_to_playlist_route(req).await)
         })

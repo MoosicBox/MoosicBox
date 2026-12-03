@@ -523,6 +523,7 @@ fn album_detail_uses_shared_table_columns_for_unequal_track_text() {
         &ApiAlbum::default(),
         &versions,
         None,
+        &Default::default(),
     )
     .into();
     assert_track_table(&root, 2);
