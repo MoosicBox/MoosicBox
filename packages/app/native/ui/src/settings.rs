@@ -594,7 +594,7 @@ fn awaiting_pasted_url(settings: &MusicApiSettings, url: &str, id: &str) -> Cont
                 gap=5
             {
                 div color=#aaa {
-                    "Once you've signed in, paste the address of the page you land on:"
+                    "Once you've signed in, copy the address of the page you land on from your browser's address bar, even if the page says it wasn't found, and paste it here:"
                 }
                 input type=hidden name="type" value="pasted-url";
                 div direction=row gap=5 {
