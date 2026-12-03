@@ -233,16 +233,18 @@ async fn update_playlist_sessions() {
     }
 }
 
-/// Shows a connection status change in the sidebar.
+/// Shows a connection status change in the sidebar, and the profile prompt
+/// when the server doesn't have the connection's profile.
 pub async fn connection_status_updated(status: moosicbox_app_models::ConnectionStatus) {
-    let markup = moosicbox_app_native_ui::connection_indicator(&status);
     let Some(renderer) = RENDERER.get() else {
         return;
     };
-    if let Err(e) = renderer
-        .render(View::builder().with_fragments(markup).build())
-        .await
-    {
+    // The profile prompt shows or goes away wherever it's on the page
+    let view = View::builder()
+        .with_fragments(moosicbox_app_native_ui::connection_indicator(&status))
+        .with_fragments(moosicbox_app_native_ui::profile::profile_prompt(&status))
+        .build();
+    if let Err(e) = renderer.render(view).await {
         log::error!("Failed to render connection status: {e:?}");
     }
 }

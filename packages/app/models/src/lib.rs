@@ -44,6 +44,15 @@ pub enum ConnectionStatus {
     },
     /// User authentication is required before activation can complete.
     AuthenticationRequired,
+    /// The server is reachable, but doesn't have the profile the connection
+    /// uses. A profile must be created or chosen before activation can
+    /// complete.
+    ProfileMissing {
+        /// The profile the connection asked for.
+        profile: String,
+        /// The profiles the server has.
+        available: Vec<String>,
+    },
     /// Connection activation reached a terminal failure.
     Failed {
         /// User-presentable failure description.

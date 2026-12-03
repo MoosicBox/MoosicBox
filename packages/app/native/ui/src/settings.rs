@@ -29,49 +29,53 @@ pub fn settings_page_content(
 ) -> Containers {
     container! {
         div padding=20 gap=10 {
-            section align-items=start {
-                div align-items=end gap=10 {
-                    form
-                        hx-post="/settings/connection-name"
-                        width=100%
-                        align-items=end
-                        gap=5
-                    {
-                        div { "Name: " input type=text name="name" value=(connection_name); }
-                        button
-                            type=submit
-                            border-radius=5
-                            background=#111
-                            border="2, #222"
-                            padding-x=10
-                            padding-y=5
+            // Gapless, so the prompt takes no room until it's shown
+            div {
+                (crate::profile::profile_prompt_loader())
+                section align-items=start {
+                    div align-items=end gap=10 {
+                        form
+                            hx-post="/settings/connection-name"
+                            width=100%
+                            align-items=end
+                            gap=5
                         {
-                            "Save"
+                            div { "Name: " input type=text name="name" value=(connection_name); }
+                            button
+                                type=submit
+                                border-radius=5
+                                background=#111
+                                border="2, #222"
+                                padding-x=10
+                                padding-y=5
+                            {
+                                "Save"
+                            }
                         }
-                    }
 
-                    div width=100% text-align=start {
-                        h2 { "Connections" }
-                    }
+                        div width=100% text-align=start {
+                            h2 { "Connections" }
+                        }
 
-                    (connections_content(connections, selected))
+                        (connections_content(connections, selected))
 
-                    div
-                        direction=row
-                        justify-content=center
-                        width=100%
-                        gap=5
-                    {
-                        button
-                            border-radius=5
-                            background=#111
-                            border="2, #222"
-                            padding-x=10
-                            padding-y=5
-                            hx-post="/settings/new-connection"
-                            hx-target="#settings-connections"
+                        div
+                            direction=row
+                            justify-content=center
+                            width=100%
+                            gap=5
                         {
-                            "New Connection"
+                            button
+                                border-radius=5
+                                background=#111
+                                border="2, #222"
+                                padding-x=10
+                                padding-y=5
+                                hx-post="/settings/new-connection"
+                                hx-target="#settings-connections"
+                            {
+                                "New Connection"
+                            }
                         }
                     }
                 }
@@ -93,6 +97,22 @@ pub fn settings_page_content(
                 (music_api_settings_section(&music_api_settings, None))
             }
         }
+    }
+}
+
+/// Renders placeholders that reload the settings sections from the server.
+///
+/// For when the server's answers change, such as after choosing a profile.
+/// Where those sections aren't shown, the placeholders don't apply.
+#[must_use]
+pub fn reload_server_sections() -> Containers {
+    container! {
+        div #settings-scan-settings-section hx-get="/settings/scan-settings" hx-trigger="load" {}
+        div
+            #settings-music-api-settings-section
+            hx-get="/settings/music-api-settings"
+            hx-trigger="load"
+        {}
     }
 }
 
@@ -646,10 +666,21 @@ pub fn connection_profile_field(
     match profiles {
         ServerProfiles::Known(profiles) => container! {
             div id=(id) direction=row gap=5 align-items=center {
-                select name="profile" selected=(current) {
-                    option value="" { "Default" }
-                    @for profile in profiles {
-                        option value=(profile) { (profile) }
+                @if profiles.is_empty() {
+                    // The field still sends a profile, so saving keeps it
+                    input type=hidden name="profile" value=(current);
+                    div color=#888 { "No profiles yet" }
+                } @else {
+                    select name="profile" selected=(current) {
+                        // "Default" is only a choice where the server has it
+                        @if profiles.iter().any(|x| x == crate::server::DEFAULT_PROFILE) {
+                            option value="" {
+                                (format!("Default ({})", crate::server::DEFAULT_PROFILE))
+                            }
+                        }
+                        @for profile in profiles {
+                            option value=(profile) { (profile) }
+                        }
                     }
                 }
                 input

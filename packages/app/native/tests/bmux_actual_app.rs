@@ -485,7 +485,7 @@ fn production_settings_exact_mouse_targets_activate() {
             height: 5
         }
     );
-    let save = connected_tree.get("@0/0/1/0/0/0/0/1").unwrap();
+    let save = connected_tree.get("@0/0/1/0/0/1/0/0/1").unwrap();
     assert!(cover.paint_order > save.paint_order);
     assert!(row(&standalone, 4).contains("[ Save ]"));
     for x in 125..137 {

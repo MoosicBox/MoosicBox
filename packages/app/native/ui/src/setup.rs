@@ -6,7 +6,8 @@
 //! 1. Welcome.
 //! 2. Server: pick a server found on the network, or type an address. A
 //!    bundled app runs its own server and skips this step.
-//! 3. Music: add music folders and sign in to music services.
+//! 3. Music: add music folders and sign in to music services. A server
+//!    without the connection's profile asks for one first.
 
 #![allow(clippy::module_name_repetitions)]
 
@@ -112,8 +113,12 @@ pub fn music_step() -> Containers {
     step(
         "Add your music",
         &container! {
-            div color=#aaa {
-                "Choose the folders your music is in, and sign in to any music services you use."
+            // Gapless, so the prompt takes no room until it's shown
+            div {
+                (crate::profile::profile_prompt_loader())
+                div color=#aaa {
+                    "Choose the folders your music is in, and sign in to any music services you use."
+                }
             }
             section hx-get="/settings/scan-settings" hx-trigger="load" {
                 div #settings-scan-settings-section {}

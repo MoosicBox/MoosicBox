@@ -2624,6 +2624,16 @@ impl AppState {
                 let generation = self.connection_generation();
                 let state = self.clone();
                 async move {
+                    // The server turns away a WebSocket for a profile it
+                    // doesn't have, so check for it first and ask for one
+                    if let Some(status) = state.missing_profile().await {
+                        log::warn!("Server doesn't have the connection's profile: {status:?}");
+                        if state.is_active_connection_generation(generation) {
+                            state.set_connection_status(status).await;
+                        }
+                        return Ok(());
+                    }
+
                     loop {
                         if !state.is_active_connection_generation(generation) {
                             log::debug!("Ignoring stale connection generation {generation}");
@@ -2678,6 +2688,44 @@ impl AppState {
         self.ws_join_handle.write().await.replace(ws);
 
         Ok(())
+    }
+
+    /// Checks that the server has the connection's profile.
+    ///
+    /// Returns [`ConnectionStatus::ProfileMissing`], with the profiles the
+    /// server does have, when it doesn't. Returns `None` when it does, or when
+    /// the server can't be asked: connecting then reports why.
+    async fn missing_profile(&self) -> Option<ConnectionStatus> {
+        #[derive(serde::Deserialize)]
+        struct ApiProfile {
+            name: String,
+        }
+
+        let profile = self.profile.read().await.clone()?;
+        let profiles = match self
+            .api_proxy_get("config/profiles".to_string(), None)
+            .await
+        {
+            Ok(profiles) => profiles,
+            Err(e) => {
+                log::debug!("missing_profile: couldn't list the server's profiles: {e:?}");
+                return None;
+            }
+        };
+        let profiles: Vec<ApiProfile> = match serde_json::from_value(profiles) {
+            Ok(profiles) => profiles,
+            Err(e) => {
+                log::debug!("missing_profile: unexpected profiles response: {e:?}");
+                return None;
+            }
+        };
+        let available: Vec<String> = profiles.into_iter().map(|x| x.name).collect();
+
+        if available.contains(&profile) {
+            None
+        } else {
+            Some(ConnectionStatus::ProfileMissing { profile, available })
+        }
     }
 
     async fn fetch_signature_token(&self) -> Result<(), AppStateError> {

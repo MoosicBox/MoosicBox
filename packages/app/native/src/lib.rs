@@ -289,6 +289,9 @@ impl AppRoutes for Router {
         .with_no_content_result("/connection/reconnect", |req| async move {
             routes::reconnect_route(req).await
         })
+        .with_route_result("/connection/profile", |req| async move {
+            routes::connection_profile_route(req).await
+        })
         .with_route_result("/playback-quality", |req| async {
             routes::handle_route_result(routes::playback_quality_route(req).await)
         })

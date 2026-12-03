@@ -708,6 +708,76 @@ pub async fn playback_quality_route(req: RouteRequest) -> Result<Content, RouteE
         .build())
 }
 
+/// Handles choosing the profile the current connection uses on its server.
+///
+/// * `GET` shows the profile prompt when the server doesn't have the
+///   connection's profile.
+/// * `POST` creates the profile in the `profile` query parameter or form
+///   field on the server, if it doesn't have it yet, and reconnects with it.
+///   The settings sections that depend on the profile reload.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] for any other method
+/// * [`RouteError::ParseBody`] if the form is invalid
+/// * [`RouteError::RouteFailed`] if the profile name is empty, or the server
+///   can't create it
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::AppState`] if the connection can't be saved or reconnected
+pub async fn connection_profile_route(req: RouteRequest) -> Result<Content, RouteError> {
+    #[derive(Deserialize)]
+    struct ProfileForm {
+        profile: String,
+    }
+
+    match req.method {
+        Method::Get => {
+            let status = STATE.connection_status().await;
+            return Ok(Content::builder()
+                .with_fragments(moosicbox_app_native_ui::profile::profile_prompt(&status))
+                .build());
+        }
+        Method::Post => {}
+        _ => return Err(RouteError::UnsupportedMethod),
+    }
+
+    let profile = match req.query.get("profile") {
+        Some(profile) => profile.clone(),
+        None => req.parse_form::<ProfileForm>()?.profile,
+    };
+    let profile = profile.trim().to_string();
+    if profile.is_empty() {
+        return Err(RouteError::RouteFailed("A profile needs a name".into()));
+    }
+
+    let connection = STATE
+        .get_current_connection()
+        .await?
+        .ok_or(RouteError::MissingConnection)?;
+
+    // Creating a profile the server already has just returns it
+    create_profile(&connection, &profile).await?;
+
+    let name = connection.name.clone();
+    let connection = Connection {
+        profile: Some(profile),
+        ..connection
+    };
+    // Saving the current connection reconnects with the profile
+    STATE.update_connection(&name, connection.clone()).await?;
+
+    let status = STATE.connection_status().await;
+
+    Ok(Content::builder()
+        .with_fragments(moosicbox_app_native_ui::profile::profile_prompt(&status))
+        .with_fragments(moosicbox_app_native_ui::settings::connection_profile_field(
+            &connection,
+            ServerProfiles::Unknown,
+        ))
+        .with_fragments(moosicbox_app_native_ui::settings::reload_server_sections())
+        .build())
+}
+
 /// Handles reconnecting to the current server connection after a failure.
 ///
 /// # Errors
@@ -2179,6 +2249,19 @@ pub async fn settings_music_api_settings_route(req: RouteRequest) -> Result<Cont
 }
 
 async fn settings_music_api_settings_markup(state: &State) -> Result<Container, RouteError> {
+    // The server turns away requests for a profile it doesn't have
+    if let moosicbox_app_models::ConnectionStatus::ProfileMissing { profile, .. } =
+        &state.connection_status
+    {
+        let message = format!(
+            "Choose a profile for this server to see its music services (it doesn't have \"{profile}\")"
+        );
+        return Ok(
+            moosicbox_app_native_ui::settings::music_api_settings_section(&[], Some(&message))
+                .into(),
+        );
+    }
+
     let Some(connection) = state
         .connection
         .as_ref()
@@ -2308,6 +2391,10 @@ mod tests {
             ConnectionStatus::Connecting,
             ConnectionStatus::Reconnecting { attempt: 1 },
             ConnectionStatus::AuthenticationRequired,
+            ConnectionStatus::ProfileMissing {
+                profile: "master".to_string(),
+                available: vec![],
+            },
             ConnectionStatus::Failed {
                 message: "failed".to_string(),
             },
@@ -2373,6 +2460,10 @@ mod tests {
             ConnectionStatus::Unconfigured,
             ConnectionStatus::StartingBackend,
             ConnectionStatus::AuthenticationRequired,
+            ConnectionStatus::ProfileMissing {
+                profile: "master".into(),
+                available: vec![],
+            },
             ConnectionStatus::Failed {
                 message: "denied".into(),
             },

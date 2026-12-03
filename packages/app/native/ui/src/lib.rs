@@ -17,6 +17,7 @@ pub mod play_queue;
 pub mod playback_quality;
 pub mod playback_sessions;
 pub mod playlists;
+pub mod profile;
 pub mod search;
 pub mod server;
 pub mod settings;
@@ -395,6 +396,7 @@ pub fn connection_indicator(status: &moosicbox_app_models::ConnectionStatus) -> 
         ConnectionStatus::Connecting | ConnectionStatus::StartingBackend => ("#cc4", "Connecting…"),
         ConnectionStatus::Reconnecting { .. } => ("#cc4", "Reconnecting…"),
         ConnectionStatus::AuthenticationRequired => ("#c84", "Sign-in required"),
+        ConnectionStatus::ProfileMissing { .. } => ("#c84", "Profile needed"),
         ConnectionStatus::Failed { .. } => ("#c44", "Can't reach the server"),
         ConnectionStatus::Unconfigured => ("#888", "No server"),
         ConnectionStatus::ShuttingDown => ("#888", "Disconnecting…"),
@@ -407,6 +409,9 @@ pub fn connection_indicator(status: &moosicbox_app_models::ConnectionStatus) -> 
             (label)
             @if matches!(status, ConnectionStatus::Failed { .. }) {
                 button hx-post="/connection/reconnect" color=#8af { "Retry" }
+            }
+            @if matches!(status, ConnectionStatus::ProfileMissing { .. }) {
+                anchor href="/settings" color=#8af { "Fix" }
             }
         }
     }
@@ -905,19 +910,20 @@ pub fn main(slot: &Containers) -> Containers {
 pub fn connection_status_content(
     status: &moosicbox_app_models::ConnectionStatus,
 ) -> hyperchad::template::Containers {
+    use moosicbox_app_models::ConnectionStatus;
+
     let message = match status {
-        moosicbox_app_models::ConnectionStatus::Unconfigured => {
-            "Configure a server connection in Settings"
+        ConnectionStatus::Unconfigured => "Configure a server connection in Settings".to_string(),
+        ConnectionStatus::StartingBackend => "Starting bundled server…".to_string(),
+        ConnectionStatus::Connecting => "Connecting to server…".to_string(),
+        ConnectionStatus::Ready => "Server connection is ready".to_string(),
+        ConnectionStatus::Reconnecting { .. } => "Reconnecting to server…".to_string(),
+        ConnectionStatus::AuthenticationRequired => "Server authentication required".to_string(),
+        ConnectionStatus::ProfileMissing { profile, .. } => {
+            format!("The server doesn't have a profile named \"{profile}\" yet")
         }
-        moosicbox_app_models::ConnectionStatus::StartingBackend => "Starting bundled server…",
-        moosicbox_app_models::ConnectionStatus::Connecting => "Connecting to server…",
-        moosicbox_app_models::ConnectionStatus::Ready => "Server connection is ready",
-        moosicbox_app_models::ConnectionStatus::Reconnecting { .. } => "Reconnecting to server…",
-        moosicbox_app_models::ConnectionStatus::AuthenticationRequired => {
-            "Server authentication required"
-        }
-        moosicbox_app_models::ConnectionStatus::Failed { .. } => "Unable to connect to server",
-        moosicbox_app_models::ConnectionStatus::ShuttingDown => "Shutting down…",
+        ConnectionStatus::Failed { .. } => "Unable to connect to server".to_string(),
+        ConnectionStatus::ShuttingDown => "Shutting down…".to_string(),
     };
     container! { (message) }
 }
@@ -928,7 +934,11 @@ pub fn connection_status_content(
 pub fn home(state: &State) -> Containers {
     let content = container! {
         div padding-x=30 padding-y=15 gap=15 {
-            (home_status(&state.connection_status, true))
+            // Gapless, so the prompt takes no room until it's shown
+            div {
+                (home_status(&state.connection_status, true))
+                (profile::profile_prompt_loader())
+            }
             h1 { "Recently Played" }
             (album_shelf(RECENTLY_PLAYED_ID, &recently_played_loader(false)))
             h1 { "Recently Added" }
@@ -951,8 +961,9 @@ pub const HOME_STATUS_ID: &str = "home-status";
 pub fn home_status(status: &moosicbox_app_models::ConnectionStatus, refresh: bool) -> Containers {
     use moosicbox_app_models::ConnectionStatus;
 
+    // A missing profile shows the profile prompt instead
     let content = container! {
-        @if !matches!(status, ConnectionStatus::Ready) {
+        @if !matches!(status, ConnectionStatus::Ready | ConnectionStatus::ProfileMissing { .. }) {
             div color=#aaa { (connection_status_content(status)) }
         }
         @if matches!(status, ConnectionStatus::Unconfigured) {
@@ -1555,6 +1566,10 @@ mod tests {
             state::ConnectionStatus::Ready,
             state::ConnectionStatus::Reconnecting { attempt: 2 },
             state::ConnectionStatus::AuthenticationRequired,
+            state::ConnectionStatus::ProfileMissing {
+                profile: "master".to_string(),
+                available: vec![],
+            },
             state::ConnectionStatus::Failed {
                 message: "failed".to_string(),
             },

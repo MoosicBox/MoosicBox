@@ -10,8 +10,8 @@ use std::sync::RwLock;
 static PROFILE: RwLock<String> = RwLock::new(String::new());
 static TOKEN: RwLock<Option<String>> = RwLock::new(None);
 
-/// The profile file URLs ask the server for.
-const DEFAULT_PROFILE: &str = "master";
+/// The profile used when a connection doesn't choose one.
+pub(crate) const DEFAULT_PROFILE: &str = "master";
 
 /// Sets the profile file URLs ask the server for.
 ///
