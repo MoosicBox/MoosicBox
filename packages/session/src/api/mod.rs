@@ -13,6 +13,7 @@
 //! * GET `/session-playlist-tracks` - Get tracks in a session playlist
 //! * GET `/session-audio-zone` - Get a session's audio zone
 //! * GET `/session-playing` - Check if a session is currently playing
+//! * GET `/play-history` - The most recently played tracks
 //!
 //! Connection and player operations:
 //! * POST `/register-connection` - Register a new connection
@@ -46,7 +47,7 @@ use switchy_database::{config::ConfigDatabase, profiles::LibraryDatabase};
 
 use crate::{
     CreatePlayersError,
-    models::{ApiSession, ApiSessionPlaylist, RegisterPlayer},
+    models::{ApiPlayedTrack, ApiSession, ApiSessionPlaylist, RegisterPlayer},
 };
 
 /// API data models for session endpoints.
@@ -64,6 +65,7 @@ pub fn bind_services<
         .service(session_playlist_tracks_endpoint)
         .service(session_audio_zone_endpoint)
         .service(session_playing_endpoint)
+        .service(play_history_endpoint)
         .service(session_endpoint)
         .service(sessions_endpoint)
         .service(register_players_endpoint)
@@ -80,11 +82,13 @@ pub fn bind_services<
         session_playlist_tracks_endpoint,
         session_audio_zone_endpoint,
         session_playing_endpoint,
+        play_history_endpoint,
         session_endpoint,
         sessions_endpoint,
         register_players_endpoint,
     ),
     components(schemas(
+        ApiPlayedTrack,
         ApiSessionPlaylist,
         ApiPlayer,
         ApiSession,
@@ -158,6 +162,51 @@ pub async fn session_playlist_tracks_endpoint(
         limit,
         total,
     }))
+}
+
+/// Query parameters for fetching the play history.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetPlayHistory {
+    /// How many plays to return, newest first. Defaults to 50, at most 500.
+    limit: Option<usize>,
+}
+
+/// Retrieves the most recently played tracks across all sessions.
+///
+/// # Errors
+///
+/// * If reading the play history from the database fails
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Session"],
+        get,
+        path = "/play-history",
+        description = "Get the most recently played tracks, newest first",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("limit" = Option<usize>, Query, description = "How many plays to return (default 50, max 500)"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "The most recently played tracks",
+                body = Vec<ApiPlayedTrack>,
+            )
+        )
+    )
+)]
+#[route("/play-history", method = "GET")]
+pub async fn play_history_endpoint(
+    query: web::Query<GetPlayHistory>,
+    db: LibraryDatabase,
+) -> Result<Json<Vec<ApiPlayedTrack>>> {
+    let limit = query.limit.unwrap_or(50).min(500);
+    let history = crate::get_play_history(&db, limit)
+        .await
+        .map_err(ErrorInternalServerError)?;
+
+    Ok(Json(history))
 }
 
 /// Query parameters for fetching a session playlist.

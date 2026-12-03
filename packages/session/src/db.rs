@@ -600,3 +600,67 @@ async fn session_playlist_as_model_query(
 
     Ok(SessionPlaylist { id, tracks })
 }
+
+/// Records that `session_id` started playing `track`, unless it is already the
+/// session's most recent play.
+pub async fn record_play(
+    db: &LibraryDatabase,
+    session_id: u64,
+    track: &ApiTrack,
+) -> Result<(), DatabaseFetchError> {
+    let track_id = track.track_id.to_string();
+    let source = track.api_source.to_string();
+
+    let last = db
+        .select("play_history")
+        .where_eq("session_id", session_id)
+        .sort("id", SortDirection::Desc)
+        .limit(1)
+        .execute_first(&**db)
+        .await?;
+
+    if let Some(last) = &last
+        && last.to_value::<String>("track_id")? == track_id
+        && last.to_value::<String>("type")? == source
+    {
+        return Ok(());
+    }
+
+    db.insert("play_history")
+        .value("session_id", session_id)
+        .value("track_id", track_id)
+        .value("type", source)
+        .value(
+            "data",
+            serde_json::to_string(track).map_err(|e| {
+                DatabaseFetchError::Parse(ParseError::Parse(format!("data: {e:?}")))
+            })?,
+        )
+        .execute(&**db)
+        .await?;
+
+    Ok(())
+}
+
+/// Returns the most recent `limit` plays across all sessions, newest first.
+pub async fn get_play_history(
+    db: &LibraryDatabase,
+    limit: usize,
+) -> Result<Vec<models::ApiPlayedTrack>, DatabaseFetchError> {
+    db.select("play_history")
+        .sort("id", SortDirection::Desc)
+        .limit(limit)
+        .execute(&**db)
+        .await?
+        .iter()
+        .map(|row| {
+            let data: String = row.to_value("data")?;
+            Ok(models::ApiPlayedTrack {
+                played_at: row.to_value("played_at")?,
+                track: serde_json::from_str(&data).map_err(|e| {
+                    DatabaseFetchError::Parse(ParseError::Parse(format!("data: {e:?}")))
+                })?,
+            })
+        })
+        .collect()
+}

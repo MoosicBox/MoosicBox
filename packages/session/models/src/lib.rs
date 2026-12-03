@@ -575,6 +575,17 @@ impl AsId for SessionPlaylist {
     }
 }
 
+/// A track a session played, and when it started.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ApiPlayedTrack {
+    /// When the track started playing, as an RFC 3339 timestamp.
+    pub played_at: String,
+    /// The track that played.
+    pub track: ApiTrack,
+}
+
 /// API representation of a session's playlist.
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]

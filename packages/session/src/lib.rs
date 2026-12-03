@@ -187,7 +187,48 @@ pub async fn update_session(
     db: &LibraryDatabase,
     session: &UpdateSession,
 ) -> Result<(), DatabaseFetchError> {
-    crate::db::update_session(db, session).await
+    crate::db::update_session(db, session).await?;
+
+    if session.playing.is_some() || session.position.is_some() || session.playlist.is_some() {
+        record_current_track(db, session.session_id).await?;
+    }
+
+    Ok(())
+}
+
+/// Adds the session's current track to the play history if the session is
+/// playing it and it isn't already the session's latest play.
+async fn record_current_track(
+    db: &LibraryDatabase,
+    session_id: u64,
+) -> Result<(), DatabaseFetchError> {
+    let Some(session) = crate::db::get_session(db, session_id).await? else {
+        return Ok(());
+    };
+    if !session.playing {
+        return Ok(());
+    }
+    let Some(track) = session
+        .position
+        .and_then(|position| session.playlist.tracks.get(usize::from(position)))
+    else {
+        return Ok(());
+    };
+
+    crate::db::record_play(db, session_id, track).await
+}
+
+/// Returns the most recently played tracks across all sessions, newest first.
+///
+/// # Errors
+///
+/// * If a database error occurs
+/// * If a stored track can't be parsed
+pub async fn get_play_history(
+    db: &LibraryDatabase,
+    limit: usize,
+) -> Result<Vec<models::ApiPlayedTrack>, DatabaseFetchError> {
+    crate::db::get_play_history(db, limit).await
 }
 
 /// Deletes a session by its ID.
