@@ -530,16 +530,15 @@ pub(crate) fn paint_node_text_with_options(
     node: &crate::layout::ResolvedNode,
     controls: &crate::controls::Controls,
     cx: &mut PaintCx<'_, '_>,
-    kitty_rounded_bg: bool,
+    skip_unicode_border: bool,
 ) {
     if !node.visible {
         return;
     }
     let has_border = node.decoration.border.any();
-    let paint_bg = kitty_rounded_bg
-        || (node.style.style.bg.is_some()
-            && node.style.background_fill != crate::layout::BackgroundFill::Transparent);
-    if paint_bg || (has_border && !kitty_rounded_bg) {
+    let paint_bg = node.style.style.bg.is_some()
+        && node.style.background_fill != crate::layout::BackgroundFill::Transparent;
+    if paint_bg || (has_border && !skip_unicode_border) {
         // Backgrounds and borders cover the border box, including padding;
         // only ancestors clip them. The node's own overflow clip applies to its content.
         let clip = node.clip.terminal();
@@ -564,16 +563,7 @@ pub(crate) fn paint_node_text_with_options(
                     u16::try_from(bounds.width).unwrap_or(u16::MAX),
                     u16::try_from(bounds.height).unwrap_or(u16::MAX),
                 );
-                if kitty_rounded_bg {
-                    // Clear previous cells using the parent background so the
-                    // `z < 0` Kitty rounded rectangle composites cleanly above
-                    // the cell background and below foreground text.
-                    let mut clear_style = node.style.style;
-                    if let Some(parent_bg) = node.decoration.parent_bg {
-                        clear_style.bg = Some(parent_bg);
-                    }
-                    cx.fill(rect, " ", clear_style);
-                } else if let Some(bg) = node.style.style.bg {
+                if let Some(bg) = node.style.style.bg {
                     match node.style.background_fill {
                         crate::layout::BackgroundFill::Opaque => {
                             cx.fill(rect, " ", node.style.style);
@@ -589,7 +579,7 @@ pub(crate) fn paint_node_text_with_options(
                         crate::layout::BackgroundFill::Transparent => {}
                     }
                 }
-                if has_border && !kitty_rounded_bg {
+                if has_border && !skip_unicode_border {
                     paint_box_border(rect, &node.decoration, node.style.style.bg, cx);
                 }
             },
@@ -608,15 +598,12 @@ pub(crate) fn paint_node_text_with_options(
         |cx| {
             for fragment in &node.text {
                 if fragment.visible {
-                    let mut style = fragment
+                    let style = fragment
                         .sources
                         .iter()
                         .fold(fragment.style, |style, source| {
                             controls.inline_style(&source.path, style)
                         });
-                    if kitty_rounded_bg && let Some(parent_bg) = node.decoration.parent_bg {
-                        style.bg = Some(parent_bg);
-                    }
                     cx.write_line(
                         LocalRect::new(
                             i32::try_from(fragment.bounds.x).unwrap_or(if fragment.bounds.x < 0 {
