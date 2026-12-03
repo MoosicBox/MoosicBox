@@ -800,6 +800,50 @@ async fn handle_media_event(
     Ok(())
 }
 
+/// Handles a command from the desktop's media keys or now playing controls
+/// with the app's own playback actions.
+#[cfg(all(not(target_os = "android"), feature = "moosicbox-app-native"))]
+async fn handle_media_event(
+    event: app_tauri_plugin_player::MediaEvent,
+) -> Result<(), TauriPlayerError> {
+    use hyperchad::actions::logic::Value;
+    use moosicbox_app_native::actions::handle_action;
+    use moosicbox_app_native_ui::Action;
+
+    log::debug!("handle_media_event: event={event:?}");
+    let session = STATE.get_current_session().await;
+
+    if let Some(play) = event.play
+        && session
+            .as_ref()
+            .is_some_and(|session| session.playing != play)
+    {
+        handle_action(Action::TogglePlayback, None).await?;
+    }
+    if event.next_track == Some(true) {
+        handle_action(Action::NextTrack, None).await?;
+    }
+    if event.prev_track == Some(true) {
+        handle_action(Action::PreviousTrack, None).await?;
+    }
+    if let Some(seek) = event.seek {
+        let duration = session.as_ref().and_then(|session| {
+            session
+                .playlist
+                .tracks
+                .get(usize::from(session.position.unwrap_or(0)))
+                .map(|track| track.duration)
+        });
+        if let Some(duration) = duration.filter(|duration| *duration > 0.0) {
+            #[allow(clippy::cast_possible_truncation)]
+            let percent = (seek / duration) as f32;
+            handle_action(Action::SeekCurrentTrackPercent, Some(Value::Real(percent))).await?;
+        }
+    }
+
+    Ok(())
+}
+
 #[allow(unused)]
 fn get_data_dir() -> Result<PathBuf, TauriPlayerError> {
     log::debug!("get_data_dir");
@@ -1285,7 +1329,10 @@ pub fn run() {
             *MDNS_HANDLE.lock().unwrap() = Some(mdns_handle);
             *JOIN_MDNS_SERVICE.lock().unwrap() = Some(join_mdns_service);
 
-            #[cfg(target_os = "android")]
+            // The player plugin reports the system's media controls: the
+            // notification and lock screen on Android, media keys and the
+            // OS's now playing controls on desktop
+            #[cfg(any(target_os = "android", feature = "moosicbox-app-native"))]
             {
                 use app_tauri_plugin_player::PlayerExt as _;
 
