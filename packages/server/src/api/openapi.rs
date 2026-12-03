@@ -80,6 +80,8 @@ pub fn init() -> OpenApi {
     );
     #[cfg(feature = "player-api")]
     let api = nest_api(api, "/player", moosicbox_player::api::Api::openapi());
+    #[cfg(feature = "playlist-api")]
+    let api = nest_api(api, "/playlist", moosicbox_playlist::api::Api::openapi());
     #[cfg(all(feature = "qobuz", feature = "qobuz-api"))]
     let api = nest_api(api, "/qobuz", moosicbox_qobuz::api::Api::openapi());
     #[cfg(feature = "scan-api")]

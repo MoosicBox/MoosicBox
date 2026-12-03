@@ -1,0 +1,357 @@
+//! HTTP endpoints for saved playlists.
+//!
+//! * GET `/playlists` - Every playlist, most recently changed first
+//! * POST `/playlists` - Create a playlist
+//! * GET `/playlist` - One playlist
+//! * PATCH `/playlist` - Rename a playlist
+//! * DELETE `/playlist` - Delete a playlist
+//! * GET `/playlist-tracks` - A playlist's tracks
+//! * POST `/playlist-tracks` - Add tracks to the end of a playlist
+//! * DELETE `/playlist-tracks` - Remove a track from a playlist
+//!
+//! ```rust,no_run
+//! # use actix_web::App;
+//! # use moosicbox_playlist::api::bind_services;
+//! let app = App::new().service(bind_services(actix_web::web::scope("/playlist")));
+//! ```
+
+#![allow(clippy::needless_for_each)]
+
+use actix_web::{
+    HttpResponse, Result, Scope,
+    dev::{ServiceFactory, ServiceRequest},
+    error::{ErrorInternalServerError, ErrorNotFound},
+    route,
+    web::{self, Json},
+};
+use moosicbox_music_models::api::ApiTrack;
+use serde::Deserialize;
+use switchy_database::profiles::LibraryDatabase;
+
+use crate::models::{AddPlaylistTracks, ApiPlaylist, CreatePlaylist, UpdatePlaylist};
+
+/// Binds the playlist endpoints to `scope`.
+#[must_use]
+pub fn bind_services<
+    T: ServiceFactory<ServiceRequest, Config = (), Error = actix_web::Error, InitError = ()>,
+>(
+    scope: Scope<T>,
+) -> Scope<T> {
+    scope
+        .service(playlists_endpoint)
+        .service(create_playlist_endpoint)
+        .service(playlist_endpoint)
+        .service(rename_playlist_endpoint)
+        .service(delete_playlist_endpoint)
+        .service(playlist_tracks_endpoint)
+        .service(add_playlist_tracks_endpoint)
+        .service(remove_playlist_track_endpoint)
+}
+
+/// `OpenAPI` documentation for the playlist endpoints.
+#[cfg(feature = "openapi")]
+#[derive(utoipa::OpenApi)]
+#[openapi(
+    tags((name = "Playlist")),
+    paths(
+        playlists_endpoint,
+        create_playlist_endpoint,
+        playlist_endpoint,
+        rename_playlist_endpoint,
+        delete_playlist_endpoint,
+        playlist_tracks_endpoint,
+        add_playlist_tracks_endpoint,
+        remove_playlist_track_endpoint,
+    ),
+    components(schemas(ApiPlaylist, CreatePlaylist, UpdatePlaylist, AddPlaylistTracks))
+)]
+pub struct Api;
+
+/// Query parameters naming a playlist.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistQuery {
+    /// The playlist's ID.
+    playlist_id: u64,
+}
+
+/// Query parameters naming a track in a playlist.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistTrackQuery {
+    /// The playlist's ID.
+    playlist_id: u64,
+    /// The track's position in the playlist, counting from zero.
+    position: usize,
+}
+
+/// Lists every playlist, most recently changed first.
+///
+/// # Errors
+///
+/// * If reading the playlists from the database fails
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Playlist"],
+        get,
+        path = "/playlists",
+        description = "Get every playlist, most recently changed first",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+        ),
+        responses((status = 200, description = "The playlists", body = Vec<ApiPlaylist>))
+    )
+)]
+#[route("/playlists", method = "GET")]
+pub async fn playlists_endpoint(db: LibraryDatabase) -> Result<Json<Vec<ApiPlaylist>>> {
+    Ok(Json(
+        crate::get_playlists(&db)
+            .await
+            .map_err(ErrorInternalServerError)?,
+    ))
+}
+
+/// Creates a playlist.
+///
+/// # Errors
+///
+/// * If writing the playlist to the database fails
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Playlist"],
+        post,
+        path = "/playlists",
+        description = "Create a playlist",
+        request_body = CreatePlaylist,
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+        ),
+        responses((status = 200, description = "The new playlist", body = ApiPlaylist))
+    )
+)]
+#[route("/playlists", method = "POST")]
+pub async fn create_playlist_endpoint(
+    body: Json<CreatePlaylist>,
+    db: LibraryDatabase,
+) -> Result<Json<ApiPlaylist>> {
+    Ok(Json(
+        crate::create_playlist(&db, &body)
+            .await
+            .map_err(ErrorInternalServerError)?,
+    ))
+}
+
+/// Gets one playlist.
+///
+/// # Errors
+///
+/// * If there's no playlist with that ID
+/// * If reading the playlist from the database fails
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Playlist"],
+        get,
+        path = "/playlist",
+        description = "Get a playlist",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("playlistId" = u64, Query, description = "The playlist's ID"),
+        ),
+        responses(
+            (status = 200, description = "The playlist", body = ApiPlaylist),
+            (status = 404, description = "There's no playlist with that ID"),
+        )
+    )
+)]
+#[route("/playlist", method = "GET")]
+pub async fn playlist_endpoint(
+    query: web::Query<PlaylistQuery>,
+    db: LibraryDatabase,
+) -> Result<Json<ApiPlaylist>> {
+    crate::get_playlist(&db, query.playlist_id)
+        .await
+        .map_err(ErrorInternalServerError)?
+        .map(Json)
+        .ok_or_else(|| ErrorNotFound("Playlist not found"))
+}
+
+/// Renames a playlist.
+///
+/// # Errors
+///
+/// * If there's no playlist with that ID
+/// * If writing the playlist to the database fails
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Playlist"],
+        patch,
+        path = "/playlist",
+        description = "Rename a playlist",
+        request_body = UpdatePlaylist,
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("playlistId" = u64, Query, description = "The playlist's ID"),
+        ),
+        responses(
+            (status = 200, description = "The renamed playlist", body = ApiPlaylist),
+            (status = 404, description = "There's no playlist with that ID"),
+        )
+    )
+)]
+#[route("/playlist", method = "PATCH")]
+pub async fn rename_playlist_endpoint(
+    query: web::Query<PlaylistQuery>,
+    body: Json<UpdatePlaylist>,
+    db: LibraryDatabase,
+) -> Result<Json<ApiPlaylist>> {
+    crate::rename_playlist(&db, query.playlist_id, &body.name)
+        .await
+        .map_err(ErrorInternalServerError)?
+        .map(Json)
+        .ok_or_else(|| ErrorNotFound("Playlist not found"))
+}
+
+/// Deletes a playlist and its tracks.
+///
+/// # Errors
+///
+/// * If deleting the playlist from the database fails
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Playlist"],
+        delete,
+        path = "/playlist",
+        description = "Delete a playlist",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("playlistId" = u64, Query, description = "The playlist's ID"),
+        ),
+        responses((status = 204, description = "The playlist is gone"))
+    )
+)]
+#[route("/playlist", method = "DELETE")]
+pub async fn delete_playlist_endpoint(
+    query: web::Query<PlaylistQuery>,
+    db: LibraryDatabase,
+) -> Result<HttpResponse> {
+    crate::delete_playlist(&db, query.playlist_id)
+        .await
+        .map_err(ErrorInternalServerError)?;
+
+    Ok(HttpResponse::NoContent().finish())
+}
+
+/// Gets a playlist's tracks, in order.
+///
+/// # Errors
+///
+/// * If reading the tracks from the database fails
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Playlist"],
+        get,
+        path = "/playlist-tracks",
+        description = "Get a playlist's tracks, in order",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("playlistId" = u64, Query, description = "The playlist's ID"),
+        ),
+        responses((status = 200, description = "The playlist's tracks", body = Vec<ApiTrack>))
+    )
+)]
+#[route("/playlist-tracks", method = "GET")]
+pub async fn playlist_tracks_endpoint(
+    query: web::Query<PlaylistQuery>,
+    db: LibraryDatabase,
+) -> Result<Json<Vec<ApiTrack>>> {
+    Ok(Json(
+        crate::get_playlist_tracks(&db, query.playlist_id)
+            .await
+            .map_err(ErrorInternalServerError)?,
+    ))
+}
+
+/// Adds tracks to the end of a playlist.
+///
+/// # Errors
+///
+/// * If there's no playlist with that ID
+/// * If writing the tracks to the database fails
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Playlist"],
+        post,
+        path = "/playlist-tracks",
+        description = "Add tracks to the end of a playlist",
+        request_body = AddPlaylistTracks,
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("playlistId" = u64, Query, description = "The playlist's ID"),
+        ),
+        responses(
+            (status = 200, description = "The playlist with its new tracks", body = ApiPlaylist),
+            (status = 404, description = "There's no playlist with that ID"),
+        )
+    )
+)]
+#[route("/playlist-tracks", method = "POST")]
+pub async fn add_playlist_tracks_endpoint(
+    query: web::Query<PlaylistQuery>,
+    body: Json<AddPlaylistTracks>,
+    db: LibraryDatabase,
+) -> Result<Json<ApiPlaylist>> {
+    if crate::get_playlist(&db, query.playlist_id)
+        .await
+        .map_err(ErrorInternalServerError)?
+        .is_none()
+    {
+        return Err(ErrorNotFound("Playlist not found"));
+    }
+    crate::add_playlist_tracks(&db, query.playlist_id, &body.tracks)
+        .await
+        .map_err(ErrorInternalServerError)?;
+
+    crate::get_playlist(&db, query.playlist_id)
+        .await
+        .map_err(ErrorInternalServerError)?
+        .map(Json)
+        .ok_or_else(|| ErrorNotFound("Playlist not found"))
+}
+
+/// Removes a track from a playlist.
+///
+/// # Errors
+///
+/// * If the playlist has no track at that position
+/// * If deleting the track from the database fails
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Playlist"],
+        delete,
+        path = "/playlist-tracks",
+        description = "Remove a track from a playlist",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("playlistId" = u64, Query, description = "The playlist's ID"),
+            ("position" = usize, Query, description = "The track's position, counting from zero"),
+        ),
+        responses(
+            (status = 204, description = "The track is gone"),
+            (status = 404, description = "The playlist has no track at that position"),
+        )
+    )
+)]
+#[route("/playlist-tracks", method = "DELETE")]
+pub async fn remove_playlist_track_endpoint(
+    query: web::Query<PlaylistTrackQuery>,
+    db: LibraryDatabase,
+) -> Result<HttpResponse> {
+    if crate::remove_playlist_track(&db, query.playlist_id, query.position)
+        .await
+        .map_err(ErrorInternalServerError)?
+    {
+        Ok(HttpResponse::NoContent().finish())
+    } else {
+        Err(ErrorNotFound("Track not found"))
+    }
+}

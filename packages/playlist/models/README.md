@@ -1,0 +1,17 @@
+# MoosicBox Playlist Models
+
+Data models for saved playlists in MoosicBox: the playlist summary returned by
+the API and the request bodies for creating, renaming and adding tracks to
+playlists.
+
+## Installation
+
+```toml
+[dependencies]
+moosicbox_playlist_models = "0.5.0"
+```
+
+## Features
+
+- `openapi`: derives `utoipa::ToSchema` for the models (default)
+- `aac`, `flac`, `mp3`, `opus`: audio format support for the tracks

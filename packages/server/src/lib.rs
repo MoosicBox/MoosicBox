@@ -786,6 +786,11 @@ pub async fn run<T>(
                 "/qobuz",
             )));
 
+            #[cfg(feature = "playlist-api")]
+            let app = app.service(moosicbox_playlist::api::bind_services(
+                actix_web::web::scope("/playlist"),
+            ));
+
             #[cfg(feature = "session-api")]
             let app = app.service(moosicbox_session::api::bind_services(
                 actix_web::web::scope("/session"),

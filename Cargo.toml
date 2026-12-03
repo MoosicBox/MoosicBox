@@ -101,6 +101,8 @@ default-members = [
     "packages/paging",
     "packages/parsing_utils",
     "packages/player",
+    "packages/playlist",
+    "packages/playlist/models",
     "packages/profiles",
     "packages/qobuz",
     "packages/remote_library",
@@ -300,6 +302,8 @@ members = [
     "packages/paging",
     "packages/parsing_utils",
     "packages/player",
+    "packages/playlist",
+    "packages/playlist/models",
     "packages/profiles",
     "packages/qobuz",
     "packages/remote_library",
@@ -499,6 +503,8 @@ moosicbox_opus_native_test_vectors = { version = "0.5.0", default-features = fal
 moosicbox_paging                   = { version = "0.5.0", default-features = false, path = "packages/paging" }
 moosicbox_parsing_utils            = { version = "0.5.0", default-features = false, path = "packages/parsing_utils" }
 moosicbox_player                   = { version = "0.5.0", default-features = false, path = "packages/player" }
+moosicbox_playlist                 = { version = "0.5.0", default-features = false, path = "packages/playlist" }
+moosicbox_playlist_models          = { version = "0.5.0", default-features = false, path = "packages/playlist/models" }
 moosicbox_profiles                 = { version = "0.5.0", default-features = false, path = "packages/profiles" }
 moosicbox_qobuz                    = { version = "0.5.0", default-features = false, path = "packages/qobuz" }
 moosicbox_remote_library           = { version = "0.5.0", default-features = false, path = "packages/remote_library" }

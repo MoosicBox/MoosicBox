@@ -1,0 +1,69 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "MoosicBox saved playlists package"
+edition     = { workspace = true }
+keywords    = ["music", "playlist"]
+license     = { workspace = true }
+name        = "moosicbox_playlist"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.5.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+moosicbox_json_utils      = { workspace = true, features = ["database"] }
+moosicbox_music_models    = { workspace = true, features = ["api"] }
+moosicbox_playlist_models = { workspace = true }
+switchy_database          = { workspace = true }
+
+# API Dependencies
+actix-web = { workspace = true, optional = true }
+utoipa    = { workspace = true, optional = true }
+
+serde      = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+moosicbox_schema = { workspace = true, features = ["sqlite"] }
+switchy_async = { workspace = true, features = ["macros", "tokio"] }
+switchy_database_connection = { workspace = true, features = [
+    "sqlite-rusqlite",
+] }
+test-log = { workspace = true }
+
+[features]
+default = ["all-formats", "api", "openapi"]
+
+fail-on-warnings = [
+    "moosicbox_json_utils/fail-on-warnings",
+    "moosicbox_music_models/fail-on-warnings",
+    "moosicbox_playlist_models/fail-on-warnings",
+    "switchy_database/fail-on-warnings",
+]
+
+api = ["dep:actix-web", "moosicbox_music_models/api", "switchy_database/api"]
+openapi = [
+    "dep:utoipa",
+    "moosicbox_music_models/openapi",
+    "moosicbox_playlist_models/openapi",
+]
+
+all-formats = [
+    "all-os-formats",
+    "moosicbox_music_models/all-formats",
+    "mp3",
+]
+all-os-formats = [
+    "aac",
+    "flac",
+    "moosicbox_music_models/all-os-formats",
+    "opus",
+]
+
+aac  = ["moosicbox_music_models/aac", "moosicbox_playlist_models/aac"]
+flac = ["moosicbox_music_models/flac", "moosicbox_playlist_models/flac"]
+mp3  = ["moosicbox_music_models/mp3", "moosicbox_playlist_models/mp3"]
+opus = ["moosicbox_music_models/opus", "moosicbox_playlist_models/opus"]

@@ -11663,6 +11663,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_playlist"
+version = "0.5.0"
+dependencies = [
+ "actix-web",
+ "moosicbox_json_utils",
+ "moosicbox_music_models",
+ "moosicbox_playlist_models",
+ "moosicbox_schema",
+ "serde",
+ "serde_json",
+ "switchy_async",
+ "switchy_database",
+ "switchy_database_connection",
+ "test-log",
+ "utoipa",
+]
+
+[[package]]
+name = "moosicbox_playlist_models"
+version = "0.5.0"
+dependencies = [
+ "moosicbox_music_models",
+ "serde",
+ "utoipa",
+]
+
+[[package]]
 name = "moosicbox_profiles"
 version = "0.5.0"
 dependencies = [
@@ -11875,6 +11902,7 @@ dependencies = [
  "moosicbox_music_api_api",
  "moosicbox_music_models",
  "moosicbox_player",
+ "moosicbox_playlist",
  "moosicbox_profiles",
  "moosicbox_qobuz",
  "moosicbox_scan",
