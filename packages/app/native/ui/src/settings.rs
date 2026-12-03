@@ -99,27 +99,46 @@ pub fn settings_page_content(
 /// DOM element ID for the app settings section.
 pub const APP_SETTINGS_ID: &str = "settings-app-section";
 
-/// Renders the settings for the app itself, which only some hosts have.
-/// `close_to_tray` is `None` where there's no system tray.
+/// Renders the settings for the app itself. `close_to_tray` is `None`
+/// where there's no system tray.
 #[must_use]
-pub fn app_settings_content(close_to_tray: Option<bool>) -> Containers {
+pub fn app_settings_content(
+    close_to_tray: Option<bool>,
+    show_all_audio_outputs: bool,
+) -> Containers {
     container! {
         div id=(APP_SETTINGS_ID) gap=10 {
+            h2 { "App" }
             @if let Some(close_to_tray) = close_to_tray {
-                h2 { "App" }
-                div direction=row gap=10 align-items=center {
-                    div { "Keep running in the system tray when the window closes" }
-                    button
-                        hx-post={"/settings/app?closeToTray="(!close_to_tray)}
-                        border-radius=5
-                        background=(if close_to_tray { "#2a5" } else { "#111" })
-                        border="2, #222"
-                        padding-x=10
-                        padding-y=5
-                    {
-                        (if close_to_tray { "On" } else { "Off" })
-                    }
-                }
+                (setting_switch(
+                    "Keep running in the system tray when the window closes",
+                    "closeToTray",
+                    close_to_tray,
+                ))
+            }
+            (setting_switch(
+                "Show all of this computer's audio outputs, including aliases of the same device",
+                "showAllAudioOutputs",
+                show_all_audio_outputs,
+            ))
+        }
+    }
+}
+
+/// Renders an on/off switch for the app setting `name`.
+fn setting_switch(label: &str, name: &str, on: bool) -> Containers {
+    container! {
+        div direction=row gap=10 align-items=center {
+            div { (label) }
+            button
+                hx-post={"/settings/app?"(name)"="(!on)}
+                border-radius=5
+                background=(if on { "#2a5" } else { "#111" })
+                border="2, #222"
+                padding-x=10
+                padding-y=5
+            {
+                (if on { "On" } else { "Off" })
             }
         }
     }

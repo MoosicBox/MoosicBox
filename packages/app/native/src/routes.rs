@@ -5,7 +5,12 @@
 //! music API integration. Most routes communicate with a backend server via HTTP requests
 //! and render UI updates using the global renderer.
 
-use std::{collections::BTreeMap, num::ParseIntError, str::FromStr, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::ParseIntError,
+    str::FromStr,
+    sync::LazyLock,
+};
 
 use hyperchad::{
     renderer::{Content, View},
@@ -35,7 +40,7 @@ use moosicbox_music_models::{
 use moosicbox_paging::Page;
 use moosicbox_scan_models::api::ApiScanPath;
 use moosicbox_session_models::{
-    ApiPlayedTrack, ApiSession, CreateSession, CreateSessionPlaylist, DeleteSession,
+    ApiConnection, ApiPlayedTrack, ApiSession, CreateSession, CreateSessionPlaylist, DeleteSession,
     PlaybackTarget, UpdateSession,
 };
 use moosicbox_ws::models::{
@@ -617,7 +622,13 @@ pub async fn audio_zone_players_route(req: RouteRequest) -> Result<Content, Rout
         return Err(RouteError::RouteFailed(message.into()));
     }
 
-    audio_zones_content(host).await
+    // The toggle is in the zone's players dialog, which updates with the panel
+    let panel = audio_zones_markup(host).await?;
+    let dialog = zone_players_dialog_markup(host, zone_id).await?;
+    Ok(Content::builder()
+        .with_fragments(panel)
+        .with_fragments(dialog)
+        .build())
 }
 
 /// Handles choosing where playback goes: an audio zone (`audioZoneId`) or one
@@ -879,13 +890,149 @@ async fn fetch_audio_zones(host: &str) -> Result<Vec<ApiAudioZoneWithSession>, R
 async fn audio_zones_markup(host: &str) -> Result<Containers, RouteError> {
     let zones = fetch_audio_zones(host).await?;
     let connections = STATE.current_connections.read().await.clone();
-    let playback_target = STATE.current_playback_target.read().await.clone();
 
-    Ok(moosicbox_app_native_ui::audio_zones::audio_zones(
-        &zones,
-        &connections,
-        playback_target.as_ref(),
-    ))
+    Ok(outputs_markup(&zones, &connections, |view| {
+        moosicbox_app_native_ui::audio_zones::audio_zones(view)
+    })
+    .await)
+}
+
+/// Renders part of the outputs panel with `render`, from the app's state:
+/// its own connection, where playback goes, and which players are in use.
+pub async fn outputs_markup(
+    zones: &[ApiAudioZoneWithSession],
+    connections: &[ApiConnection],
+    render: impl FnOnce(&moosicbox_app_native_ui::audio_zones::OutputsView<'_>) -> Containers,
+) -> Containers {
+    let own_connection_id = STATE.connection_id.read().await.clone();
+    let target = STATE.current_playback_target.read().await.clone();
+    let session_targets = STATE
+        .current_sessions
+        .read()
+        .await
+        .iter()
+        .filter_map(|session| session.playback_target.clone())
+        .collect::<Vec<_>>();
+
+    // The player an output target plays on
+    let output_player = |target: &PlaybackTarget| match target {
+        PlaybackTarget::ConnectionOutput {
+            connection_id,
+            output_id,
+        } => connections
+            .iter()
+            .filter(|connection| &connection.connection_id == connection_id)
+            .flat_map(|connection| &connection.players)
+            .find(|player| &player.audio_output_id == output_id)
+            .map(|player| player.player_id),
+        PlaybackTarget::AudioZone { .. } => None,
+    };
+    let used_players = zones
+        .iter()
+        .flat_map(|zone| zone.players.iter().map(|player| player.player_id))
+        .chain(
+            target
+                .iter()
+                .chain(&session_targets)
+                .filter_map(output_player),
+        )
+        .collect::<BTreeSet<_>>();
+
+    render(&moosicbox_app_native_ui::audio_zones::OutputsView {
+        zones,
+        connections,
+        own_connection_id: own_connection_id.as_deref(),
+        target: target.as_ref(),
+        used_players: &used_players,
+    })
+}
+
+/// Handles the dialog that chooses a zone's players.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+/// * [`RouteError::MissingQueryParam`] if `id` is missing
+/// * [`RouteError::ParseInt`] if `id` is not a number
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::RouteFailed`] if there's no such zone
+pub async fn edit_zone_players_route(req: RouteRequest) -> Result<Content, RouteError> {
+    if !matches!(req.method, Method::Get) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+    let zone_id = req
+        .query
+        .get("id")
+        .ok_or(RouteError::MissingQueryParam("id"))?
+        .parse::<u64>()?;
+    let state = convert_state(&STATE).await;
+    let host = require_ready_connection(&state)?.api_url.clone();
+
+    let dialog = zone_players_dialog_markup(&host, zone_id).await?;
+    Ok(Content::builder().with_fragments(dialog).build())
+}
+
+/// Renders the dialog choosing the players of zone `zone_id`.
+async fn zone_players_dialog_markup(host: &str, zone_id: u64) -> Result<Containers, RouteError> {
+    let zones = fetch_audio_zones(host).await?;
+    let zone = zones
+        .iter()
+        .find(|zone| zone.id == zone_id)
+        .ok_or_else(|| RouteError::RouteFailed(format!("No audio zone {zone_id}").into()))?;
+    let connections = STATE.current_connections.read().await.clone();
+
+    Ok(outputs_markup(&zones, &connections, |view| {
+        moosicbox_app_native_ui::audio_zones::zone_players_dialog(zone, view)
+    })
+    .await)
+}
+
+/// Handles forgetting an offline device (`connectionId`) and its outputs.
+/// A device that's still running registers itself again.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not DELETE
+/// * [`RouteError::MissingQueryParam`] if `connectionId` is missing
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if the request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn forget_device_route(req: RouteRequest) -> Result<Content, RouteError> {
+    if !matches!(req.method, Method::Delete) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+    let connection_id = req
+        .query
+        .get("connectionId")
+        .ok_or(RouteError::MissingQueryParam("connectionId"))?
+        .clone();
+    let state = convert_state(&STATE).await;
+    let host = require_ready_connection(&state)?.api_url.clone();
+
+    let response = CLIENT
+        .delete(&format!("{host}/session/connection"))
+        .query_param("connectionId", &connection_id)
+        .for_server()
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        let message = format!("Error: {} {}", response.status(), response.text().await?);
+        log::error!("{message}");
+        return Err(RouteError::RouteFailed(message.into()));
+    }
+
+    // Updated connections arrive from the server; until then, leave it out
+    STATE
+        .current_connections
+        .write()
+        .await
+        .retain(|connection| connection.connection_id != connection_id);
+
+    let panel = audio_zones_markup(&host).await?;
+    Ok(Content::builder()
+        .with_fragments(moosicbox_app_native_ui::dialog_slot())
+        .with_fragments(panel)
+        .build())
 }
 
 /// Renders the zones list as a response.
@@ -2698,24 +2845,27 @@ pub async fn settings_download_settings_route(req: RouteRequest) -> Result<Conte
     download_settings(&connection.api_url).await
 }
 
-/// Handles the app settings: shows them, and with a `POST` changes whether
-/// the app keeps running in the tray, from `closeToTray`.
+/// Handles the app settings: shows them, and with a `POST` changes the one
+/// given: `closeToTray`, or `showAllAudioOutputs` (which registers this
+/// computer's outputs again to match).
 ///
 /// # Errors
 ///
 /// * [`RouteError::UnsupportedMethod`] if the method is not GET or POST
-/// * [`RouteError::MissingQueryParam`] if a POST has no `closeToTray`
+/// * [`RouteError::MissingQueryParam`] if a POST names no setting
 /// * [`RouteError::AppState`] if the setting can't be read or saved
 pub async fn settings_app_route(req: RouteRequest) -> Result<Content, RouteError> {
     match req.method {
         Method::Get => {}
         Method::Post => {
-            let close_to_tray = req
-                .query
-                .get("closeToTray")
-                .ok_or(RouteError::MissingQueryParam("closeToTray"))?
-                == "true";
-            STATE.set_close_to_tray(close_to_tray).await?;
+            let setting = |name| req.query.get(name).map(|value| value == "true");
+            if let Some(close_to_tray) = setting("closeToTray") {
+                STATE.set_close_to_tray(close_to_tray).await?;
+            } else if let Some(show_all) = setting("showAllAudioOutputs") {
+                STATE.set_show_all_audio_outputs(show_all).await?;
+            } else {
+                return Err(RouteError::MissingQueryParam("closeToTray"));
+            }
         }
         _ => return Err(RouteError::UnsupportedMethod),
     }
@@ -2725,10 +2875,12 @@ pub async fn settings_app_route(req: RouteRequest) -> Result<Content, RouteError
     } else {
         None
     };
+    let show_all_audio_outputs = STATE.show_all_audio_outputs().await?;
 
     Ok(Content::builder()
         .with_fragments(moosicbox_app_native_ui::settings::app_settings_content(
             close_to_tray,
+            show_all_audio_outputs,
         ))
         .build())
 }

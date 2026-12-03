@@ -61,6 +61,8 @@ pub enum PersistenceKey {
     PlaybackQuality,
     /// Whether closing the window keeps the app running in the tray
     CloseToTray,
+    /// Whether every audio output is registered, including aliases
+    ShowAllAudioOutputs,
 }
 
 impl From<PersistenceKey> for String {
@@ -161,6 +163,10 @@ impl AppState {
             persistence.get(PersistenceKey::PlaybackTarget).await?;
         let playback_quality: Option<PlaybackQuality> =
             persistence.get(PersistenceKey::PlaybackQuality).await?;
+
+        let show_all_audio_outputs: Option<bool> =
+            persistence.get(PersistenceKey::ShowAllAudioOutputs).await?;
+        moosicbox_audio_output::set_show_all_outputs(show_all_audio_outputs.unwrap_or(false));
 
         *self.default_download_location.write().unwrap() = default_download_location;
         *self.current_playback_target.write().await = playback_target;
@@ -539,6 +545,36 @@ impl AppState {
             .set(PersistenceKey::CloseToTray, &close_to_tray)
             .await?;
         Ok(())
+    }
+
+    /// Whether every audio output this computer lists is offered, including
+    /// ALSA's plugin aliases, rather than the outputs people play to.
+    ///
+    /// # Errors
+    ///
+    /// * If reading the persisted setting fails
+    pub async fn show_all_audio_outputs(&self) -> Result<bool, AppStateError> {
+        let persistence = self.persistence().await;
+        Ok(persistence
+            .get(PersistenceKey::ShowAllAudioOutputs)
+            .await?
+            .unwrap_or(false))
+    }
+
+    /// Sets whether every audio output this computer lists is offered,
+    /// remembers it, and registers the outputs again to match.
+    ///
+    /// # Errors
+    ///
+    /// * If the persistence fails
+    /// * If scanning or registering the outputs fails
+    pub async fn set_show_all_audio_outputs(&self, show_all: bool) -> Result<(), AppStateError> {
+        let persistence = self.persistence().await;
+        persistence
+            .set(PersistenceKey::ShowAllAudioOutputs, &show_all)
+            .await?;
+        moosicbox_audio_output::set_show_all_outputs(show_all);
+        self.rescan_outputs().await
     }
 
     pub(crate) async fn persist_playback_quality(

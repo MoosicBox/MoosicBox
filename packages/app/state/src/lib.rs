@@ -2162,6 +2162,22 @@ impl AppState {
     /// * If failed to update audio zones
     /// * If failed to update connection outputs
     pub async fn scan_outputs(&self) -> Result<(), AppStateError> {
+        self.register_outputs(false).await
+    }
+
+    /// Like [`Self::scan_outputs`], but always scans again, picking up
+    /// outputs that appeared or went away and setting changes.
+    ///
+    /// # Errors
+    ///
+    /// * If failed to scan outputs
+    /// * If failed to update audio zones
+    /// * If failed to update connection outputs
+    pub async fn rescan_outputs(&self) -> Result<(), AppStateError> {
+        self.register_outputs(true).await
+    }
+
+    async fn register_outputs(&self, rescan: bool) -> Result<(), AppStateError> {
         log::debug!("scan_outputs: attempting to scan outputs");
         {
             if self.api_url.as_ref().read().await.is_none()
@@ -2172,7 +2188,7 @@ impl AppState {
             }
         }
 
-        if moosicbox_audio_output::outputs().await.is_empty() {
+        if rescan || moosicbox_audio_output::outputs().await.is_empty() {
             moosicbox_audio_output::scan_outputs()
                 .await
                 .map_err(ScanOutputsError::AudioOutputScanner)?;

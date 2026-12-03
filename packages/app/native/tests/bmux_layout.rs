@@ -647,7 +647,15 @@ fn actual_named_producer_containers_preserve_shell_and_untouched_siblings() {
     moosicbox_app_native::register_api_sources();
     let source = ApiSource::library();
     let outputs = [
-        moosicbox_app_native_ui::audio_zones::audio_zones(&[], &[], None),
+        moosicbox_app_native_ui::audio_zones::audio_zones(
+            &moosicbox_app_native_ui::audio_zones::OutputsView {
+                zones: &[],
+                connections: &[],
+                own_connection_id: None,
+                target: None,
+                used_players: &std::collections::BTreeSet::new(),
+            },
+        ),
         albums::load_albums(
             moosicbox_app_native_ui::ALBUM_ART_SIZE,
             AlbumSort::NameAsc,
@@ -751,7 +759,15 @@ fn unsolicited_modal_fragments_target_loading_slots_before_routes_settle() {
         assert_eq!(slot, id);
     }
     let mut document = ViewState::from_root(root.clone()).unwrap();
-    let audio = moosicbox_app_native_ui::audio_zones::audio_zones(&[], &[], None);
+    let audio = moosicbox_app_native_ui::audio_zones::audio_zones(
+        &moosicbox_app_native_ui::audio_zones::OutputsView {
+            zones: &[],
+            connections: &[],
+            own_connection_id: None,
+            target: None,
+            used_players: &std::collections::BTreeSet::new(),
+        },
+    );
     document
         .apply_response(
             View::builder().with_fragments(audio).build(),
