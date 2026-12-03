@@ -146,7 +146,7 @@ fn target_button(
             align-items=center
             padding=5
             border-radius=5
-            background=(if active { ACTIVE_BACKGROUND } else { "transparent" })
+            background=[active.then_some(ACTIVE_BACKGROUND)]
             hx-post=(playback_target_url(target))
         {
             image

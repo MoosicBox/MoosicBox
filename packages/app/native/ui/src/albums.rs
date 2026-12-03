@@ -235,7 +235,7 @@ pub fn album_page_content(
                                 padding-x=8
                                 padding-y=4
                                 border-radius=5
-                                background=(if selected { "#333" } else { "transparent" })
+                                background=[selected.then_some("#333")]
                             {
                                 (version.into_formatted())
                             }
@@ -1188,6 +1188,46 @@ pub fn load_albums(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_log::test]
+    fn test_album_page_renders_unselected_version_pills() {
+        let state = State {
+            connection: Some(moosicbox_app_models::Connection {
+                name: "Test".into(),
+                api_url: "http://host".into(),
+                profile: None,
+                token: None,
+            }),
+            ..State::default()
+        };
+        let version = |sample_rate| ApiAlbumVersion {
+            tracks: vec![],
+            format: Some(moosicbox_music_models::AudioFormat::Source),
+            bit_depth: Some(16),
+            sample_rate: Some(sample_rate),
+            channels: None,
+            source: TrackApiSource::Local,
+        };
+        let versions = [version(44_100), version(96_000)];
+        let album = ApiAlbum {
+            versions: versions.iter().map(Into::into).collect(),
+            ..ApiAlbum::default()
+        };
+
+        // The unselected pill once panicked parsing `background="transparent"`
+        let html: String = album_page_content(
+            &state,
+            &album,
+            &versions,
+            Some(&versions[0]),
+            &LikedTracks::default(),
+        )
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+
+        assert!(html.contains("sampleRate=96000"), "{html}");
+    }
 
     mod show_played_albums_tests {
         use super::*;

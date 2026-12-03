@@ -54,7 +54,7 @@ pub fn playback_quality(current: Option<PlaybackQuality>) -> Containers {
                 button
                     padding=10
                     border-radius=5
-                    background=(if *format == current { "#333" } else { "transparent" })
+                    background=[(*format == current).then_some("#333")]
                     hx-post=(format!("/playback-quality?format={format}"))
                 {
                     (format_label(*format))
