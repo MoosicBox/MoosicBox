@@ -990,6 +990,53 @@ pub async fn outputs_panel(
     markup
 }
 
+/// Refreshes the audio zones, "playing on" label, and playback sessions panels
+/// from the server after a connection becomes ready.
+pub async fn refresh_zones_and_sessions_from_server() {
+    let Some(renderer) = RENDERER.get() else {
+        return;
+    };
+    let state = convert_state(&STATE).await;
+    let Some(connection) = &state.connection else {
+        return;
+    };
+    let host = &connection.api_url;
+
+    let zones_markup = audio_zones_markup(host).await.map_err(|e| format!("{e:?}"));
+    match zones_markup {
+        Ok(markup) => {
+            if let Err(e) = renderer
+                .render(View::builder().with_fragments(markup).build())
+                .await
+            {
+                log::error!(
+                    "refresh_zones_and_sessions_from_server: failed to render zones: {e:?}"
+                );
+            }
+        }
+        Err(e) => {
+            log::debug!("refresh_zones_and_sessions_from_server: failed to fetch zones: {e}");
+        }
+    }
+
+    let sessions_content = playback_sessions_content(host)
+        .await
+        .map_err(|e| format!("{e:?}"));
+    match sessions_content {
+        Ok(Content::View(view)) => {
+            if let Err(e) = renderer.render(*view).await {
+                log::error!(
+                    "refresh_zones_and_sessions_from_server: failed to render sessions: {e:?}"
+                );
+            }
+        }
+        Ok(_) => {}
+        Err(e) => {
+            log::debug!("refresh_zones_and_sessions_from_server: failed to fetch sessions: {e}");
+        }
+    }
+}
+
 /// Renders where Play would go now, by the same choice Play makes.
 async fn playing_on_markup(
     zones: &[ApiAudioZoneWithSession],
@@ -2783,11 +2830,7 @@ pub async fn search_route(req: RouteRequest) -> Result<(), RouteError> {
     }
 
     let request = req.parse_form::<SearchRequest>()?;
-    let query = &request.query;
-
-    let state = convert_state(&STATE).await;
-    let connection = require_ready_connection(&state)?;
-    let host = &connection.api_url;
+    let query = request.query.trim();
 
     let api_sources = API_SOURCES
         .read()
@@ -2796,9 +2839,26 @@ pub async fn search_route(req: RouteRequest) -> Result<(), RouteError> {
         .cloned()
         .collect::<Vec<_>>();
 
+    if query.is_empty() {
+        if let Some(renderer) = RENDERER.get() {
+            let markup = moosicbox_app_native_ui::search::search_results(&api_sources, None, false);
+            if let Err(e) = renderer
+                .render(View::builder().with_fragments(markup).build())
+                .await
+            {
+                log::error!("search_route: failed to reset search results: {e:?}");
+            }
+        }
+        return Ok(());
+    }
+
+    let state = convert_state(&STATE).await;
+    let connection = require_ready_connection(&state)?;
+    let host = &connection.api_url;
+
     for api_source in api_sources {
         let host = host.clone();
-        let query = query.clone();
+        let query = query.to_owned();
 
         switchy::unsync::task::spawn(async move {
             if let Err(e) = search_api_source(&host, &query, &api_source).await {

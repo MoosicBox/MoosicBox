@@ -321,3 +321,108 @@ fn search_input_change_sends_query_form_body() {
         request.body
     );
 }
+
+#[test]
+fn search_modal_open_type_and_click_search_emits_query() {
+    use bmux_tui::{
+        buffer::Buffer,
+        event::{Event, MouseButton, MouseEvent, MouseEventKind},
+        frame::Frame,
+        geometry::{Point, Rect, Size},
+        paint::PaintCx,
+    };
+    use bmux_tui_runtime::PresentReport;
+    use hyperchad::{
+        renderer::View,
+        renderer_bmux::{
+            controls::Controls,
+            layout::{self, LayoutOptions},
+            presentation::EmbeddedSurface,
+            renderer::{BmuxConfig, BmuxRenderer},
+        },
+        transformer::Element,
+    };
+    use moosicbox_app_models::Connection;
+    use moosicbox_app_native_ui::state::State;
+
+    fn commit(surface: &mut EmbeddedSurface) -> Buffer {
+        let ticket = surface.prepare(Size::new(140, 40)).unwrap();
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 140, 40));
+        let mut frame = Frame::new(&mut buffer);
+        surface
+            .paint(ticket, &mut PaintCx::new(&mut frame))
+            .unwrap();
+        drop(surface.commit(ticket, PresentReport::default()).unwrap());
+        buffer
+    }
+
+    let state = State {
+        connection: Some(Connection {
+            name: "Local".into(),
+            api_url: "http://127.0.0.1:8006".into(),
+            profile: None,
+            token: None,
+        }),
+        ..State::default()
+    };
+    let root: Container = moosicbox_app_native_ui::search::search(
+        &state,
+        &[moosicbox_music_models::ApiSource::library()],
+        false,
+        false,
+    )
+    .into();
+    let mut controls = Controls::new();
+    controls.reconcile(&root);
+    let tree = layout::layout(
+        &root,
+        &LayoutOptions {
+            viewport: Size::new(140, 40),
+            ..LayoutOptions::default()
+        },
+        &controls.measurer(&root),
+    )
+    .unwrap();
+    let button = tree.get("search-button").expect("search-button").bounds;
+
+    let (action_tx, _) = flume::unbounded();
+    let (resize_tx, _) = flume::unbounded();
+    let renderer = BmuxRenderer::new(BmuxConfig::default(), action_tx, resize_tx);
+    let mut surface = renderer.into_embedded().unwrap();
+    surface.program.apply_view(View::from(root), None).unwrap();
+    commit(&mut surface);
+
+    // 1. Click #search-button
+    let cx = u16::try_from(button.x + (button.width / 2) as i64).unwrap();
+    let cy = u16::try_from(button.y + (button.height / 2) as i64).unwrap();
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        surface
+            .event(Event::Mouse(MouseEvent::new(kind, Point::new(cx, cy))))
+            .unwrap();
+    }
+    commit(&mut surface);
+
+    // 2. Paste "hi" into the focused #search-input
+    let update = surface.event(Event::Paste("hi".into())).unwrap();
+    eprintln!(
+        "after paste: focused={:?} value={:?} commands={}",
+        surface.program.controls.focused(),
+        surface.program.controls.value("search-input"),
+        update.commands.len()
+    );
+    assert_eq!(surface.program.controls.focused(), Some("search-input"));
+    assert_eq!(
+        surface.program.controls.value("search-input"),
+        Some(hyperchad::renderer_bmux::controls::ControlValue::Text(
+            "hi".into()
+        ))
+    );
+    assert!(
+        !update.commands.is_empty(),
+        "typing in #search-input must dispatch a POST /search command"
+    );
+    let _ = Element::Div;
+}

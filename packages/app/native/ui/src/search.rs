@@ -27,7 +27,7 @@ use crate::{
 /// and a floating search button when closed.
 #[allow(clippy::too_many_lines)]
 #[must_use]
-pub fn search(state: &State, api_sources: &[ApiSource], searched: bool, open: bool) -> Containers {
+pub fn search(_state: &State, api_sources: &[ApiSource], searched: bool, open: bool) -> Containers {
     container! {
         div
             #search
@@ -106,9 +106,7 @@ pub fn search(state: &State, api_sources: &[ApiSource], searched: bool, open: bo
                         }
                     }
 
-                    @if state.connection.is_some() {
-                        (search_results(api_sources, None, searched))
-                    }
+                    (search_results(api_sources, None, searched))
                 }
             }
         }

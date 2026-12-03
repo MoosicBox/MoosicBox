@@ -41,6 +41,7 @@ pub async fn current_sessions_updated(sessions: Vec<ApiSession>) {
                 "current_sessions_updated: no matching session with session_id={session_id}"
             );
             STATE.current_session_id.write().await.take();
+            update_playlist_sessions().await;
         }
     } else {
         if let Some(first) = sessions.into_iter().next() {
@@ -49,6 +50,7 @@ pub async fn current_sessions_updated(sessions: Vec<ApiSession>) {
         } else {
             log::debug!("current_sessions_updated: no sessions");
             STATE.current_session_id.write().await.take();
+            update_playlist_sessions().await;
         }
         #[cfg(any(feature = "egui", feature = "fltk"))]
         {
@@ -94,9 +96,12 @@ async fn refresh_audio_zone_with_sessions() {
 }
 
 async fn update_audio_zones(zones: &[ApiAudioZoneWithSession], connections: &[ApiConnection]) {
+    let Some(renderer) = RENDERER.get() else {
+        return;
+    };
     let container = crate::routes::outputs_panel(zones, connections).await;
     let view = View::builder().with_fragments(container).build();
-    let response = RENDERER.get().unwrap().render(view).await;
+    let response = renderer.render(view).await;
     if let Err(e) = response {
         log::error!("Failed to render: {e:?}");
     }
@@ -181,7 +186,9 @@ pub async fn set_current_session(session: ApiSession) {
 }
 
 async fn handle_session_update(state: &State, update: &ApiUpdateSession, session: &ApiSession) {
-    let renderer = RENDERER.get().unwrap();
+    let Some(renderer) = RENDERER.get() else {
+        return;
+    };
 
     let markup = moosicbox_app_native_ui::session_updated(state, update, session);
     let view = View::builder().with_fragments(markup).build();
@@ -214,6 +221,9 @@ async fn handle_session_update(state: &State, update: &ApiUpdateSession, session
 }
 
 async fn update_playlist_sessions() {
+    let Some(renderer) = RENDERER.get() else {
+        return;
+    };
     let state = convert_state(&STATE).await;
     let Some(connection) = &state.connection else {
         return;
@@ -227,9 +237,26 @@ async fn update_playlist_sessions() {
         current_session_id,
     );
     let view = View::builder().with_fragments(container).build();
-    let response = RENDERER.get().unwrap().render(view).await;
+    let response = renderer.render(view).await;
     if let Err(e) = response {
         log::error!("Failed to render: {e:?}");
+    }
+}
+
+async fn refresh_search_results() {
+    let Some(renderer) = RENDERER.get() else {
+        return;
+    };
+    let api_sources = moosicbox_music_models::API_SOURCES
+        .read()
+        .unwrap()
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    let markup = moosicbox_app_native_ui::search::search_results(&api_sources, None, false);
+    let view = View::builder().with_fragments(markup).build();
+    if let Err(e) = renderer.render(view).await {
+        log::error!("Failed to render search results: {e:?}");
     }
 }
 
@@ -246,5 +273,13 @@ pub async fn connection_status_updated(status: moosicbox_app_models::ConnectionS
         .build();
     if let Err(e) = renderer.render(view).await {
         log::error!("Failed to render connection status: {e:?}");
+    }
+
+    if status == moosicbox_app_models::ConnectionStatus::Ready {
+        // When the server comes up after the UI has already mounted, initial
+        // `hx-trigger="load"` requests for zones, sessions, and search tabs
+        // may have failed or rendered before API sources were registered.
+        refresh_search_results().await;
+        crate::routes::refresh_zones_and_sessions_from_server().await;
     }
 }
