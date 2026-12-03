@@ -3482,7 +3482,25 @@ impl BmuxProgram {
         Ok(())
     }
 
-    fn apply_unsolicited(&mut self, view: View, target: Option<&str>) -> Result<(), Error> {
+    fn apply_unsolicited(&mut self, mut view: View, target: Option<&str>) -> Result<(), Error> {
+        // Pushed updates are asynchronous, like canvas updates: the document
+        // can change before they arrive, or they can arrive before the page
+        // that holds their targets. Parts aimed at nothing are dropped.
+        if target.is_none() && view.primary.is_none() {
+            let root = self.state.root();
+            view.fragments.retain(|fragment| {
+                let found = crate::state::selects(root, &fragment.selector);
+                if !found {
+                    log::debug!(
+                        "apply_unsolicited: no target for {:?}, skipping",
+                        fragment.selector
+                    );
+                }
+                found
+            });
+            view.delete_selectors
+                .retain(|selector| crate::state::selects(root, selector));
+        }
         self.apply_view(view, target)?;
         if target.is_none() {
             self.history_document_valid = true;
@@ -4524,6 +4542,55 @@ mod runtime_regressions {
         let (actions, _) = flume::bounded(8);
         let (resize, _) = flume::bounded(8);
         BmuxProgram::new(BmuxConfig::default(), actions, resize)
+    }
+
+    #[test]
+    fn pushed_fragments_without_targets_are_skipped() {
+        use hyperchad_renderer::ReplaceContainer;
+        use hyperchad_transformer_models::Selector;
+
+        fn with_id(id: &str, text: &str) -> Container {
+            Container {
+                str_id: Some(id.into()),
+                children: vec![Container {
+                    element: Element::Text { value: text.into() },
+                    ..Container::default()
+                }],
+                ..Container::default()
+            }
+        }
+
+        let mut program = program();
+        program
+            .apply_view(
+                View::from(Container {
+                    children: vec![with_id("present", "old")],
+                    ..Container::default()
+                }),
+                None,
+            )
+            .unwrap();
+
+        // Like a status update that arrives before the page holding it
+        let mut pushed = View::builder().build();
+        pushed.fragments = vec![
+            ReplaceContainer {
+                selector: Selector::Id("missing".into()),
+                container: with_id("missing", "new"),
+            },
+            ReplaceContainer {
+                selector: Selector::Id("present".into()),
+                container: with_id("present", "new"),
+            },
+        ];
+        program.apply_unsolicited(pushed, None).unwrap();
+
+        let present = program.state.find_node("present").expect("present target");
+        assert!(matches!(
+            &present.children[0].element,
+            Element::Text { value } if value == "new"
+        ));
+        assert!(program.state.find_node("missing").is_none());
     }
 
     #[test]

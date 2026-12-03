@@ -1229,6 +1229,11 @@ fn resolve_trigger(root: &Container, target: Option<&str>) -> Result<Path, Apply
         .ok_or_else(|| ApplyError::MissingTarget(target.into()))
 }
 
+/// Whether `selector` matches anything in the document at `root`.
+pub(crate) fn selects(root: &Container, selector: &Selector) -> bool {
+    select(root, selector, None).is_ok_and(|paths| !paths.is_empty())
+}
+
 fn missing(selector: &Selector) -> ApplyError {
     ApplyError::MissingTarget(format!("{selector:?}"))
 }
