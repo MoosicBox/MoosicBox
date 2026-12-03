@@ -50,6 +50,7 @@ open            = { workspace = true }
 serde           = { workspace = true, features = ["derive"] }
 serde_json      = { workspace = true }
 sha2            = { workspace = true }
+sshenv_vault    = { workspace = true, optional = true }
 strum           = { workspace = true }
 strum_macros    = { workspace = true }
 switchy_async   = { workspace = true, features = ["sync", "tokio"] }
@@ -57,6 +58,8 @@ thiserror       = { workspace = true }
 url             = { workspace = true }
 
 [dev-dependencies]
+ssh-key = { workspace = true, features = ["ed25519", "getrandom", "std"] }
+zeroize = { workspace = true, features = ["alloc"] }
 moosicbox_schema            = { workspace = true, features = ["sqlite"] }
 pretty_assertions           = { workspace = true }
 switchy_database_connection = { workspace = true, features = ["sqlite-sqlx"] }
@@ -64,6 +67,10 @@ test-log                    = { workspace = true }
 
 [features]
 default = ["api", "db", "openapi", "scan"]
+
+# Built-in playback client credentials, from an sshenv vault embedded at build
+# time (see credentials/README.md)
+embedded-client = ["dep:sshenv_vault"]
 
 fail-on-warnings = [
     "moosicbox_assert/fail-on-warnings",
@@ -79,6 +86,7 @@ fail-on-warnings = [
     "switchy/fail-on-warnings",
     "switchy_async/fail-on-warnings",
     "switchy_env/fail-on-warnings",
+    "sshenv_vault?/fail-on-warnings",
 ]
 
 api = [
@@ -100,3 +108,7 @@ openapi = [
 ]
 
 scan = ["db", "moosicbox_music_api_helpers/scan"]
+
+[[example]]
+name              = "seal_playback_client"
+required-features = ["embedded-client"]

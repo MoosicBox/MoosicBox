@@ -141,6 +141,7 @@ default = [
     "profiling",
     "sqlite-sqlx",
     "telemetry",
+    "tidal-embedded-client",
     "tunnel",
 ]
 
@@ -454,6 +455,9 @@ tidal = [
     "dep:moosicbox_tidal",
     "moosicbox_music_api_api?/auth-poll",
 ]
+# Tidal's built-in playback client, from the sshenv vault the tidal package
+# embeds when it's sealed (packages/tidal/credentials/README.md)
+tidal-embedded-client = ["moosicbox_tidal?/embedded-client", "tidal"]
 yt = ["dep:moosicbox_yt"]
 
 # APIs

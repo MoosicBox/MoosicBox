@@ -184,6 +184,7 @@ remove_favorite_track(
 - `db` - Enable database persistence for credentials
 - `openapi` - Enable OpenAPI/Swagger documentation (requires utoipa)
 - `scan` - Enable library scanning functionality
+- `embedded-client` - Embed the playback client sealed in `credentials/` (an sshenv vault)
 - `fail-on-warnings` - Treat warnings as errors during compilation
 
 ### Audio Quality
@@ -210,6 +211,8 @@ retried once the sign-in has moved to it:
   app's Settings (stored in the profile's library database)
 - Else `TIDAL_PLAYBACK_CLIENT_ID` and `TIDAL_PLAYBACK_CLIENT_SECRET` (for a client that
   authenticates)
+- Else, with the `embedded-client` feature, the client sealed in the sshenv vault embedded
+  at build time (see [`credentials/README.md`](credentials/README.md))
 - Else the client `MoosicBox` signs in with
 
 Signing in under a playback client the profile set uses Tidal's PKCE sign-in: Settings
