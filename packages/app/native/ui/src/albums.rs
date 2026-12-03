@@ -274,6 +274,12 @@ pub fn album_page_content(
                     "/playlists/add?source={api_source}&albumId={}",
                     encode_query_value(&album_id.to_string()),
                 ))))
+                @if api_source.is_library() {
+                    (action_button("Send to…", public_img!("download.svg"), OnClick::Get(format!(
+                        "/albums/transfer?albumId={}",
+                        encode_query_value(&album_id.to_string()),
+                    ))))
+                }
                 @if let Some(selected) = selected_version {
                     @let source = &selected.source;
 
@@ -328,6 +334,38 @@ pub fn album_page_content(
             }
         }
     }
+}
+
+/// Renders the dialog that sends the library album `album_id` to another of
+/// the saved servers, `servers`, by name.
+#[must_use]
+pub fn transfer_dialog(album_id: &str, servers: &[String]) -> Containers {
+    crate::dialog(&container! {
+        h2 { "Send this album to another server" }
+        @if servers.is_empty() {
+            div color=#888 { "Add another server under Settings to send albums to it." }
+        }
+        div gap=5 {
+            @for server in servers {
+                button
+                    padding-x=10
+                    padding-y=8
+                    border-radius=5
+                    background=#181818
+                    hx-post=(format!(
+                        "/albums/transfer?albumId={}&server={}",
+                        encode_query_value(album_id),
+                        encode_query_value(server),
+                    ))
+                {
+                    (server)
+                }
+            }
+        }
+        div direction=row justify-content=end {
+            (crate::dialog_button(crate::DialogChoice::Dismiss("Cancel")))
+        }
+    })
 }
 
 /// DOM element ID for the album page's full-size artwork.

@@ -1083,6 +1083,84 @@ pub async fn album_music_api(
         })
 }
 
+/// Handles sending a library album to another saved server, which downloads
+/// it from this one.
+///
+/// * `GET` opens the dialog to pick the server.
+/// * `POST` sends the album `albumId` to the saved server named `server`.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the method is not GET or POST
+/// * [`RouteError::MissingQueryParam`] if `albumId` or `server` is missing
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::AppState`] if the saved servers can't be read
+/// * [`RouteError::Reqwest`] if the request to the other server fails
+/// * [`RouteError::RouteFailed`] if there's no such server, or it refuses
+pub async fn album_transfer_route(req: RouteRequest) -> Result<Content, RouteError> {
+    let query = |name| {
+        req.query
+            .get(name)
+            .ok_or(RouteError::MissingQueryParam(name))
+    };
+    let album_id = query("albumId")?;
+    let state = convert_state(&STATE).await;
+    let current = require_ready_connection(&state)?.clone();
+    let others = STATE
+        .get_connections()
+        .await?
+        .into_iter()
+        .filter(|connection| connection.api_url != current.api_url)
+        .collect::<Vec<_>>();
+
+    match req.method {
+        Method::Get => {
+            let servers = others.into_iter().map(|c| c.name).collect::<Vec<_>>();
+            Ok(Content::builder()
+                .with_fragments(moosicbox_app_native_ui::albums::transfer_dialog(
+                    album_id, &servers,
+                ))
+                .build())
+        }
+        Method::Post => {
+            let name = query("server")?;
+            let target = others
+                .into_iter()
+                .find(|connection| &connection.name == name)
+                .ok_or_else(|| RouteError::RouteFailed(format!("No server named {name}").into()))?;
+
+            let request = CLIENT
+                .post(&format!("{}/downloader/download", target.api_url))
+                .query_param("albumId", album_id)
+                .query_param("source", "MOOSIC_BOX")
+                .query_param("url", &current.api_url)
+                .header(
+                    "moosicbox-profile",
+                    target.profile.as_deref().unwrap_or(DEFAULT_PROFILE),
+                );
+            let request = match &target.token {
+                Some(token) => request.header("authorization", &format!("Bearer {token}")),
+                None => request,
+            };
+            let response = request.send().await?;
+
+            if !response.status().is_success() {
+                let message = format!("Error: {} {}", response.status(), response.text().await?);
+                log::error!("album_transfer_route: {message}");
+                return Err(RouteError::RouteFailed(message.into()));
+            }
+
+            Ok(Content::builder()
+                .with_fragments(moosicbox_app_native_ui::dialog_slot())
+                .with_fragments(moosicbox_app_native_ui::toast(&format!(
+                    "Sending the album to {name}"
+                )))
+                .build())
+        }
+        _ => Err(RouteError::UnsupportedMethod),
+    }
+}
+
 /// Handles displaying either a specific album or the albums list.
 ///
 /// If an `albumId` query parameter is provided, displays the album details page.
