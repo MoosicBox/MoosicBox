@@ -522,7 +522,9 @@ pub(crate) fn paint_node_text(
     if !node.visible {
         return;
     }
-    if node.style.style.bg.is_some() {
+    if let Some(bg) = node.style.style.bg
+        && node.style.background_fill != crate::layout::BackgroundFill::Transparent
+    {
         // Backgrounds cover the border box, including padding; only ancestors
         // clip them. The node's own overflow clip applies to its content.
         let clip = node.clip.terminal();
@@ -537,20 +539,30 @@ pub(crate) fn paint_node_text(
             ),
             |cx| {
                 let bounds = node.bounds;
-                cx.fill(
-                    LocalRect::new(
-                        i32::try_from(bounds.x).unwrap_or(if bounds.x < 0 {
-                            i32::MIN
-                        } else {
-                            i32::MAX
-                        }),
-                        bounds.y,
-                        u16::try_from(bounds.width).unwrap_or(u16::MAX),
-                        u16::try_from(bounds.height).unwrap_or(u16::MAX),
-                    ),
-                    " ",
-                    node.style.style,
+                let rect = LocalRect::new(
+                    i32::try_from(bounds.x).unwrap_or(if bounds.x < 0 {
+                        i32::MIN
+                    } else {
+                        i32::MAX
+                    }),
+                    bounds.y,
+                    u16::try_from(bounds.width).unwrap_or(u16::MAX),
+                    u16::try_from(bounds.height).unwrap_or(u16::MAX),
                 );
+                match node.style.background_fill {
+                    crate::layout::BackgroundFill::Opaque => {
+                        cx.fill(rect, " ", node.style.style);
+                    }
+                    crate::layout::BackgroundFill::Translucent => {
+                        cx.restyle(
+                            rect,
+                            bmux_tui::style::Style::new()
+                                .bg(bg)
+                                .add_modifier(bmux_tui::style::Modifier::DIM),
+                        );
+                    }
+                    crate::layout::BackgroundFill::Transparent => {}
+                }
             },
         );
     }

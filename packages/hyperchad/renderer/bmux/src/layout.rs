@@ -24,7 +24,7 @@ mod table;
 
 pub use projection::{ProjectionWork, RetainedLayout, ViewportProjection};
 
-pub use inline::{InlineFragment, SourceRange, TextStyle};
+pub use inline::{BackgroundFill, InlineFragment, SourceRange, TextStyle};
 
 /// Maximum logical extent, keeping signed translations and arithmetic bounded.
 const MAX_EXTENT: u64 = i32::MAX as u64;

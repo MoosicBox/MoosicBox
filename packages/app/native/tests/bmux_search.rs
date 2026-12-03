@@ -486,3 +486,78 @@ fn search_modal_open_type_and_click_search_emits_query() {
     );
     let _ = Element::Div;
 }
+
+#[test]
+fn translucent_search_backdrop_dims_underlying_page_instead_of_blacking_out() {
+    use bmux_tui::{
+        buffer::Buffer,
+        frame::Frame,
+        geometry::{Point, Rect, Size},
+        paint::PaintCx,
+        style::{Color as TuiColor, Modifier},
+    };
+    use bmux_tui_runtime::PresentReport;
+    use hyperchad::{
+        renderer::View,
+        renderer_bmux::renderer::{BmuxConfig, BmuxRenderer},
+        transformer::{Element, models::Position},
+    };
+
+    let root = Container {
+        background: Some(hyperchad::color::Color::from_hex("#181a1b")),
+        children: vec![
+            Container {
+                children: vec![Container {
+                    element: Element::Text {
+                        value: "Underlying page text".into(),
+                    },
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            Container {
+                str_id: Some("backdrop".into()),
+                position: Some(Position::Fixed),
+                top: Some(0.into()),
+                left: Some(0.into()),
+                right: Some(0.into()),
+                bottom: Some(0.into()),
+                background: Some(hyperchad::color::Color::from_hex("#00000088")),
+                children: vec![Container {
+                    // Unstyled child must not wipe out the dimmed backdrop
+                    width: Some(hyperchad::transformer::Number::IntegerPercent(100)),
+                    height: Some(hyperchad::transformer::Number::IntegerPercent(100)),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+
+    let (action_tx, _) = flume::unbounded();
+    let (resize_tx, _) = flume::unbounded();
+    let renderer = BmuxRenderer::new(BmuxConfig::default(), action_tx, resize_tx);
+    let mut surface = renderer.into_embedded().unwrap();
+    surface.program.apply_view(View::from(root), None).unwrap();
+    let ticket = surface.prepare(Size::new(60, 10)).unwrap();
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 60, 10));
+    let mut frame = Frame::new(&mut buffer);
+    surface
+        .paint(ticket, &mut PaintCx::new(&mut frame))
+        .unwrap();
+    drop(surface.commit(ticket, PresentReport::default()).unwrap());
+
+    let cell = buffer.get(Point::new(0, 0)).unwrap();
+    assert_eq!(cell.symbol, "U", "underlying text symbol must be preserved");
+    assert!(
+        cell.style.modifiers.contains(Modifier::DIM),
+        "underlying cell must be dimmed by translucent backdrop: {:?}",
+        cell.style
+    );
+    assert_ne!(
+        cell.style.bg,
+        Some(TuiColor::Rgb(0, 0, 0)),
+        "translucent #00000088 over #181a1b must blend instead of painting pitch black"
+    );
+}

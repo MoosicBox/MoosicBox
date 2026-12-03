@@ -17,7 +17,7 @@ use moosicbox_music_api_models::search::api::{
 use moosicbox_music_models::ApiSource;
 
 use crate::{
-    Action, BACKGROUND, DARK_BACKGROUND, albums::album_cover_url, artists::artist_cover_url,
+    Action, BACKGROUND, albums::album_cover_url, artists::artist_cover_url,
     formatting::classify_name, public_img, state::State,
 };
 
@@ -39,7 +39,7 @@ pub fn search(_state: &State, api_sources: &[ApiSource], searched: bool, open: b
             left=0
             right=0
             bottom=0
-            background=(DARK_BACKGROUND)
+            background=#00000088
         {
             section
                 align-items=start

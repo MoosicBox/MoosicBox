@@ -12,10 +12,31 @@ use super::{
     node_key, signed,
 };
 
+/// How a node paints its own box background over previously painted cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackgroundFill {
+    /// Fill the box with spaces using `style.bg` (default for opaque backgrounds).
+    #[default]
+    Opaque,
+    /// Composite a translucent backdrop over existing cells, dimming their text
+    /// and blending their background without erasing underlying symbols.
+    Translucent,
+    /// Do not paint a box fill (transparent background or descendant of a
+    /// translucent backdrop without its own background).
+    Transparent,
+}
+
+fn blend_channel(src: u8, dst: u8, alpha: u8) -> u8 {
+    let a = u32::from(alpha);
+    let inv = 255 - a;
+    u8::try_from((u32::from(src) * a + u32::from(dst) * inv + 127) / 255).unwrap_or(src)
+}
+
 /// Inherited terminal text policy. Font size never changes cell advance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextStyle {
     pub style: Style,
+    pub background_fill: BackgroundFill,
     pub white_space: WhiteSpace,
     pub overflow_wrap: OverflowWrap,
     pub text_overflow: TextOverflow,
@@ -27,6 +48,7 @@ impl Default for TextStyle {
     fn default() -> Self {
         Self {
             style: Style::default(),
+            background_fill: BackgroundFill::Opaque,
             white_space: WhiteSpace::Normal,
             overflow_wrap: OverflowWrap::Normal,
             text_overflow: TextOverflow::Clip,
@@ -40,15 +62,36 @@ impl TextStyle {
     #[must_use]
     pub fn inherit(&self, node: &Container) -> Self {
         let mut result = self.clone();
+        // Descendants of a translucent backdrop without their own background
+        // must not overwrite the dimmed backdrop with blank spaces.
+        if self.background_fill != BackgroundFill::Opaque {
+            result.background_fill = BackgroundFill::Transparent;
+        }
         if let Some(color) = node.color {
             result.style.fg = Some(Color::Rgb(color.r, color.g, color.b));
         }
         if let Some(color) = node.background {
-            result.style.bg = Some(Color::Rgb(color.r, color.g, color.b));
+            let alpha = color.a.unwrap_or(255);
+            if alpha == 0 {
+                result.background_fill = BackgroundFill::Transparent;
+            } else if alpha < 255 {
+                let (dr, dg, db) = match self.style.bg {
+                    Some(Color::Rgb(r, g, b)) => (r, g, b),
+                    _ => (0x18, 0x1a, 0x1b),
+                };
+                let r = blend_channel(color.r, dr, alpha);
+                let g = blend_channel(color.g, dg, alpha);
+                let b = blend_channel(color.b, db, alpha);
+                result.style.bg = Some(Color::Rgb(r, g, b));
+                result.background_fill = BackgroundFill::Translucent;
+            } else {
+                result.style.bg = Some(Color::Rgb(color.r, color.g, color.b));
+                result.background_fill = BackgroundFill::Opaque;
+            }
             // A native button's own background establishes its default content
             // foreground. Explicit author colors still win. Avoid inheriting
             // white page text into a white action button.
-            if matches!(node.element, Element::Button { .. }) && node.color.is_none() {
+            if alpha > 0 && matches!(node.element, Element::Button { .. }) && node.color.is_none() {
                 let luminance =
                     299 * u32::from(color.r) + 587 * u32::from(color.g) + 114 * u32::from(color.b);
                 result.style.fg = Some(if luminance >= 128_000 {
