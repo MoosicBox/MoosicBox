@@ -247,6 +247,21 @@ pub async fn albums_list_start_route(req: RouteRequest) -> Result<Content, Route
         .build())
 }
 
+/// Handles refreshing the home page's connection status.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+pub async fn home_status_route(req: RouteRequest) -> Result<View, RouteError> {
+    if !matches!(req.method, Method::Get) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+
+    let status = STATE.connection_status().await;
+
+    Ok(moosicbox_app_native_ui::home_status(&status, false).into())
+}
+
 /// Handles the home page's most recently added albums.
 ///
 /// # Errors
@@ -625,6 +640,106 @@ pub async fn reconnect_route(req: RouteRequest) -> Result<(), RouteError> {
     STATE.select_connection(&connection, PROFILE).await?;
 
     Ok(())
+}
+
+/// Handles the first-run setup page.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+pub async fn setup_route(req: RouteRequest) -> Result<View, RouteError> {
+    if !matches!(req.method, Method::Get) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+
+    let state = convert_state(&STATE).await;
+
+    Ok(moosicbox_app_native_ui::setup::setup(&state, cfg!(feature = "bundled")).into())
+}
+
+/// Handles setup's server step. `GET` shows it; `POST` connects to the
+/// server in the `url` (and optional `name`) form fields and moves on to the
+/// music step.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET or POST
+/// * [`RouteError::ParseBody`] if the form is invalid
+/// * [`RouteError::AppState`] if saving or connecting to the server fails
+pub async fn setup_server_route(req: RouteRequest) -> Result<Content, RouteError> {
+    let step = match req.method {
+        Method::Get => moosicbox_app_native_ui::setup::server_step(&discovered_servers().await),
+        Method::Post => {
+            let SetupServerRequest { url, name } = req.parse_form()?;
+            let url = url.trim().trim_end_matches('/').to_string();
+            let connection = Connection {
+                name: name
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| url.clone()),
+                api_url: url,
+            };
+
+            STATE.add_connection(connection.clone()).await?;
+            STATE.select_connection(&connection, PROFILE).await?;
+
+            moosicbox_app_native_ui::setup::music_step()
+        }
+        _ => return Err(RouteError::UnsupportedMethod),
+    };
+
+    Ok(Content::builder().with_fragments(step).build())
+}
+
+/// Handles refreshing setup's list of servers found on the network.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+pub async fn setup_servers_route(req: RouteRequest) -> Result<Content, RouteError> {
+    if !matches!(req.method, Method::Get) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+
+    Ok(Content::builder()
+        .with_fragments(moosicbox_app_native_ui::setup::discovered_servers(
+            &discovered_servers().await,
+        ))
+        .build())
+}
+
+/// Handles setup's music step.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+pub fn setup_music_route(req: &RouteRequest) -> Result<Content, RouteError> {
+    if !matches!(req.method, Method::Get) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+
+    Ok(Content::builder()
+        .with_fragments(moosicbox_app_native_ui::setup::music_step())
+        .build())
+}
+
+/// The servers the host found on the network, as `(name, url)` pairs.
+async fn discovered_servers() -> Vec<(String, String)> {
+    let Some(host) = crate::host::host() else {
+        return vec![];
+    };
+
+    host.discovered_servers()
+        .await
+        .into_iter()
+        .map(|server| (server.name, server.url))
+        .collect()
+}
+
+/// Form body for choosing a server during setup.
+#[derive(Deserialize)]
+struct SetupServerRequest {
+    url: String,
+    name: Option<String>,
 }
 
 /// Renders a dialog that confirms deleting a route's resource: `message`

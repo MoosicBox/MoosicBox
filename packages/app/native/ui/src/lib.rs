@@ -18,6 +18,7 @@ pub mod playback_quality;
 pub mod playback_sessions;
 pub mod search;
 pub mod settings;
+pub mod setup;
 pub mod state;
 
 use albums::album_cover_img_from_album;
@@ -826,16 +827,9 @@ pub fn connection_status_content(
 /// and the most recently added albums.
 #[must_use]
 pub fn home(state: &State) -> Containers {
-    let ready = matches!(
-        state.connection_status,
-        moosicbox_app_models::ConnectionStatus::Ready
-    );
-
     let content = container! {
         div padding-x=30 padding-y=15 gap=15 {
-            @if !ready {
-                div color=#aaa { (connection_status_content(&state.connection_status)) }
-            }
+            (home_status(&state.connection_status, true))
             h1 { "Recently Added" }
             div
                 id=(RECENTLY_ADDED_ID)
@@ -850,6 +844,47 @@ pub fn home(state: &State) -> Containers {
     };
 
     page(state, &content)
+}
+
+/// DOM element ID for the home page's connection status.
+pub const HOME_STATUS_ID: &str = "home-status";
+
+/// Renders the home page's connection status, with a way into setup.
+///
+/// The status shows until the server is ready, and the way into setup shows
+/// when no server is configured. The home page can be rendered ahead of
+/// time, so with `refresh` the status reloads itself once the page loads.
+#[must_use]
+pub fn home_status(status: &moosicbox_app_models::ConnectionStatus, refresh: bool) -> Containers {
+    use moosicbox_app_models::ConnectionStatus;
+
+    let content = container! {
+        @if !matches!(status, ConnectionStatus::Ready) {
+            div color=#aaa { (connection_status_content(status)) }
+        }
+        @if matches!(status, ConnectionStatus::Unconfigured) {
+            div direction=row {
+                anchor
+                    href="/setup"
+                    border-radius=5
+                    background=#fff
+                    color=#000
+                    padding-x=15
+                    padding-y=8
+                {
+                    "Set up MoosicBox"
+                }
+            }
+        }
+    };
+
+    if refresh {
+        container! {
+            div id=(HOME_STATUS_ID) gap=10 hx-get="/home/status" hx-trigger="load" { (content) }
+        }
+    } else {
+        container! { div id=(HOME_STATUS_ID) gap=10 { (content) } }
+    }
 }
 
 /// DOM element ID for the home page's recently added albums.

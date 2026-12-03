@@ -1,0 +1,164 @@
+//! First-run setup.
+//!
+//! Setup walks through connecting to a server and choosing music. Each step
+//! replaces the previous one in the setup container:
+//!
+//! 1. Welcome.
+//! 2. Server: pick a server found on the network, or type an address. A
+//!    bundled app runs its own server and skips this step.
+//! 3. Music: add music folders and sign in to music services.
+
+#![allow(clippy::module_name_repetitions)]
+
+use hyperchad::template::{Containers, container};
+
+use crate::{page, state::State};
+
+/// DOM element ID for the current setup step.
+pub const SETUP_ID: &str = "setup";
+/// DOM element ID for the list of servers found on the network.
+pub const SETUP_SERVERS_ID: &str = "setup-servers";
+
+/// Renders the setup page, starting at the welcome step.
+#[must_use]
+pub fn setup(state: &State, bundled: bool) -> Containers {
+    page(state, &welcome_step(bundled))
+}
+
+/// Renders the welcome step.
+#[must_use]
+pub fn welcome_step(bundled: bool) -> Containers {
+    let next = if bundled {
+        "/setup/music"
+    } else {
+        "/setup/server"
+    };
+
+    step(
+        "Welcome to MoosicBox",
+        &container! {
+            div color=#aaa {
+                "Let's get your music playing. This only takes a minute."
+            }
+            div direction=row {
+                (setup_button("Get started", next))
+            }
+        },
+    )
+}
+
+/// Renders the server step: servers found on the network, and a form to
+/// type in an address.
+#[must_use]
+pub fn server_step(servers: &[(String, String)]) -> Containers {
+    step(
+        "Connect to a server",
+        &container! {
+            div color=#aaa { "Pick a MoosicBox server on your network, or enter its address." }
+            (discovered_servers(servers))
+            form hx-post="/setup/server" direction=row gap=5 {
+                input type=text name="url" placeholder="http://localhost:8000" flex=1;
+                button
+                    type=submit
+                    border-radius=5
+                    background=#111
+                    border="2, #222"
+                    padding-x=10
+                    padding-y=5
+                {
+                    "Connect"
+                }
+            }
+            anchor href="/" color=#888 { "Skip for now" }
+        },
+    )
+}
+
+/// Renders the servers found on the network so far, checking for more every
+/// couple of seconds.
+#[must_use]
+pub fn discovered_servers(servers: &[(String, String)]) -> Containers {
+    container! {
+        div id=(SETUP_SERVERS_ID) gap=5 {
+            @if servers.is_empty() {
+                div color=#888 { "Looking for servers on your network…" }
+            }
+            @for (name, url) in servers {
+                form hx-post="/setup/server" direction=row gap=10 align-items=center {
+                    input type=hidden name="name" value=(name);
+                    input type=hidden name="url" value=(url);
+                    div flex=1 { (name) " - " (url) }
+                    button
+                        type=submit
+                        border-radius=5
+                        background=#111
+                        border="2, #222"
+                        padding-x=10
+                        padding-y=5
+                    {
+                        "Select"
+                    }
+                }
+            }
+            div hx-get="/setup/servers" hx-trigger="load delay:2s" {}
+        }
+    }
+}
+
+/// Renders the music step: the music folders to scan and the music services
+/// to sign in to, loaded from their settings sections.
+#[must_use]
+pub fn music_step() -> Containers {
+    step(
+        "Add your music",
+        &container! {
+            div color=#aaa {
+                "Choose the folders your music is in, and sign in to any music services you use."
+            }
+            section hx-get="/settings/scan-settings" hx-trigger="load" {
+                div #settings-scan-settings-section {}
+            }
+            section hx-get="/settings/music-api-settings" hx-trigger="load" {
+                div #settings-music-api-settings-section {}
+            }
+            div direction=row {
+                anchor
+                    href="/albums"
+                    border-radius=5
+                    background=#fff
+                    color=#000
+                    padding-x=15
+                    padding-y=8
+                {
+                    "Finish"
+                }
+            }
+        },
+    )
+}
+
+/// Renders a setup step in the setup container.
+fn step(title: &str, body: &Containers) -> Containers {
+    container! {
+        div id=(SETUP_ID) padding-x=30 padding-y=30 gap=20 max-width=700 {
+            h1 { (title) }
+            (body)
+        }
+    }
+}
+
+/// Renders a button that moves setup to the step at `route`.
+fn setup_button(label: &str, route: &str) -> Containers {
+    container! {
+        button
+            hx-get=(route)
+            border-radius=5
+            background=#fff
+            color=#000
+            padding-x=15
+            padding-y=8
+        {
+            (label)
+        }
+    }
+}

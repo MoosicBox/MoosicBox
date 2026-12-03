@@ -156,6 +156,18 @@ pub fn init() -> Router {
         .with_static_route(&["/", "/home"], |_| async {
             moosicbox_app_native_ui::home(&convert_state(&STATE).await)
         })
+        .with_route_result("/setup", |req| async {
+            routes::handle_route_result(routes::setup_route(req).await)
+        })
+        .with_route_result("/setup/server", |req| async {
+            routes::handle_route_result(routes::setup_server_route(req).await)
+        })
+        .with_route_result("/setup/servers", |req| async {
+            routes::handle_route_result(routes::setup_servers_route(req).await)
+        })
+        .with_route_result("/setup/music", |req| async move {
+            routes::handle_route_result(routes::setup_music_route(&req))
+        })
         .with_library_routes()
         .with_playback_routes()
         .with_settings_routes()
@@ -184,6 +196,9 @@ impl AppRoutes for Router {
             "/albums",
             |req| async move { routes::albums_route(req).await },
         )
+        .with_route_result("/home/status", |req| async move {
+            routes::handle_route_result(routes::home_status_route(req).await)
+        })
         .with_route_result("/home/recently-added", |req| async move {
             routes::handle_route_result(routes::recently_added_route(req).await)
         })
