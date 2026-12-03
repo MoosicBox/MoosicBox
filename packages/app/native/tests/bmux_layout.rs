@@ -645,11 +645,17 @@ fn actual_named_producer_containers_preserve_shell_and_untouched_siblings() {
             "",
         ),
         search::results_content("http://example.invalid", &source, &[]),
-        settings::download_settings_content(&moosicbox_app_models::DownloadSettings {
-            download_locations: vec![],
-            default_download_location: None,
-        }),
-        settings::scan_settings_content(&moosicbox_app_models::ScanSettings { scan_paths: vec![] }),
+        settings::download_settings_content(
+            &moosicbox_app_models::DownloadSettings {
+                download_locations: vec![],
+                default_download_location: None,
+            },
+            false,
+        ),
+        settings::scan_settings_content(
+            &moosicbox_app_models::ScanSettings { scan_paths: vec![] },
+            false,
+        ),
     ];
     for output in outputs {
         assert!(!output.is_empty());

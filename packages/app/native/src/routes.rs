@@ -2064,7 +2064,10 @@ async fn download_settings(host: &str) -> Result<Content, RouteError> {
     };
 
     Ok(Content::builder()
-        .with_fragments(download_settings_content(&settings))
+        .with_fragments(download_settings_content(
+            &settings,
+            crate::host::can_pick_folders(),
+        ))
         .build())
 }
 
@@ -2188,7 +2191,7 @@ async fn scan_settings(host: &str) -> Result<Content, RouteError> {
 
     let settings = ScanSettings { scan_paths: paths };
 
-    let markup = scan_settings_content(&settings);
+    let markup = scan_settings_content(&settings, crate::host::can_pick_folders());
 
     Ok(Content::builder().with_fragments(markup).build())
 }
@@ -2220,26 +2223,46 @@ pub async fn settings_scan_scan_path_route(req: RouteRequest) -> Result<Content,
     let connection = require_ready_connection(&state)?;
     let host = &connection.api_url;
 
-    let requests = match req.method {
-        // Adding a folder turns on local scanning, adds the folder, and scans
-        Method::Post => vec![
-            CLIENT
-                .post(&format!("{host}/scan/scan-origins"))
-                .query_param("origin", "LOCAL"),
-            CLIENT
-                .post(&format!("{host}/scan/scan-paths"))
-                .query_param("path", path),
-            CLIENT
-                .post(&format!("{host}/scan/start-scan"))
-                .query_param("origins", "LOCAL"),
-        ],
-        Method::Delete => vec![
-            CLIENT
+    match req.method {
+        Method::Post => add_scan_path(host, path).await?,
+        Method::Delete => {
+            let response = CLIENT
                 .delete(&format!("{host}/scan/scan-paths"))
-                .query_param("path", path),
-        ],
+                .header("moosicbox-profile", PROFILE)
+                .query_param("path", path)
+                .send()
+                .await?;
+
+            if !response.status().is_success() {
+                let message = format!("Error: {} {}", response.status(), response.text().await?);
+                log::error!("{message}");
+                return Err(RouteError::RouteFailed(message.into()));
+            }
+        }
         _ => return Err(RouteError::UnsupportedMethod),
-    };
+    }
+
+    scan_settings(host).await
+}
+
+/// Adds a music folder: turns on local scanning, adds the folder, and scans.
+///
+/// # Errors
+///
+/// * [`RouteError::Reqwest`] if an HTTP request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+async fn add_scan_path(host: &str, path: &str) -> Result<(), RouteError> {
+    let requests = [
+        CLIENT
+            .post(&format!("{host}/scan/scan-origins"))
+            .query_param("origin", "LOCAL"),
+        CLIENT
+            .post(&format!("{host}/scan/scan-paths"))
+            .query_param("path", path),
+        CLIENT
+            .post(&format!("{host}/scan/start-scan"))
+            .query_param("origins", "LOCAL"),
+    ];
 
     for request in requests {
         let response = request.header("moosicbox-profile", PROFILE).send().await?;
@@ -2251,5 +2274,76 @@ pub async fn settings_scan_scan_path_route(req: RouteRequest) -> Result<Content,
         }
     }
 
+    Ok(())
+}
+
+/// Handles choosing a music folder with the system folder picker, then adding
+/// it like a typed-in one. Answers with the refreshed scan settings.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not POST
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if an HTTP request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn settings_scan_pick_folder_route(req: RouteRequest) -> Result<Content, RouteError> {
+    if !matches!(req.method, Method::Post) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+
+    let state = convert_state(&STATE).await;
+    let connection = require_ready_connection(&state)?;
+    let host = &connection.api_url;
+
+    if let Some(path) = pick_folder("Choose a music folder").await {
+        add_scan_path(host, &path).await?;
+    }
+
     scan_settings(host).await
+}
+
+/// Handles choosing a download location with the system folder picker.
+/// Answers with the refreshed download settings.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not POST
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if an HTTP request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn settings_downloads_pick_location_route(
+    req: RouteRequest,
+) -> Result<Content, RouteError> {
+    if !matches!(req.method, Method::Post) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+
+    let state = convert_state(&STATE).await;
+    let connection = require_ready_connection(&state)?;
+    let host = &connection.api_url;
+
+    if let Some(path) = pick_folder("Choose a download location").await {
+        let response = CLIENT
+            .post(&format!("{host}/downloader/download-locations"))
+            .header("moosicbox-profile", PROFILE)
+            .query_param("path", &path)
+            .send()
+            .await?;
+
+        if !response.status().is_success() {
+            let message = format!("Error: {} {}", response.status(), response.text().await?);
+            log::error!("{message}");
+            return Err(RouteError::RouteFailed(message.into()));
+        }
+    }
+
+    download_settings(host).await
+}
+
+/// Asks the host to show its folder picker, if it has one.
+async fn pick_folder(title: &str) -> Option<String> {
+    match crate::host::host() {
+        Some(host) => host.pick_folder(title).await,
+        None => None,
+    }
 }

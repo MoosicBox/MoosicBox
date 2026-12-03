@@ -88,12 +88,6 @@ pub fn settings_page_content(
             section hx-get="/settings/music-api-settings" hx-trigger="load" {
                 (music_api_settings_section(&music_api_settings))
             }
-            (add_path_form(
-                "/settings/downloads/download-location",
-                "location",
-                "/path/to/downloads",
-                "Add location",
-            ))
         }
     }
 }
@@ -102,7 +96,7 @@ pub fn settings_page_content(
 ///
 /// Displays the list of configured scan paths with delete controls.
 #[must_use]
-pub fn scan_settings_content(scan_settings: &ScanSettings) -> Containers {
+pub fn scan_settings_content(scan_settings: &ScanSettings, can_pick: bool) -> Containers {
     container! {
         div #settings-scan-settings-section {
             h2 { "Scan Settings" }
@@ -131,35 +125,84 @@ pub fn scan_settings_content(scan_settings: &ScanSettings) -> Containers {
                     }
                 }
             }
-            (add_path_form("/settings/scan/scan-path", "path", "/path/to/music", "Add folder"))
+            (add_path_form(&AddPath {
+                route: "/settings/scan/scan-path",
+                pick_route: can_pick.then_some("/settings/scan/pick-folder"),
+                name: "path",
+                placeholder: "/path/to/music",
+                label: "Add folder",
+            }))
         }
     }
 }
 
+/// A form that adds a path to a settings list, typed in or, where the host
+/// has one, chosen with the system folder picker.
+struct AddPath<'a> {
+    route: &'a str,
+    pick_route: Option<&'a str>,
+    name: &'a str,
+    placeholder: &'a str,
+    label: &'a str,
+}
+
 /// Renders a form that adds a path to a settings list.
-fn add_path_form(route: &str, name: &str, placeholder: &str, label: &str) -> Containers {
+fn add_path_form(add: &AddPath<'_>) -> Containers {
     container! {
-        form hx-post=(route) direction=row gap=5 padding-top=10 {
-            input type=text name=(name) placeholder=(placeholder) flex=1;
-            button
-                type=submit
-                border-radius=5
-                background=#111
-                border="2, #222"
-                padding-x=10
-                padding-y=5
-            {
-                (label)
+        form hx-post=(add.route) direction=row gap=5 padding-top=10 {
+            input type=text name=(add.name) placeholder=(add.placeholder) flex=1;
+            (settings_button(add.label, None))
+            @if let Some(pick_route) = add.pick_route {
+                (settings_button("Choose folder…", Some(pick_route)))
             }
         }
     }
+}
+
+/// Renders a settings button: a submit button, or one that posts to
+/// `route`.
+fn settings_button(label: &str, route: Option<&str>) -> Containers {
+    route.map_or_else(
+        || {
+            container! {
+                button
+                    type=submit
+                    border-radius=5
+                    background=#111
+                    border="2, #222"
+                    padding-x=10
+                    padding-y=5
+                {
+                    (label)
+                }
+            }
+        },
+        |route| {
+            container! {
+                button
+                    type=button
+                    hx-post=(route)
+                    border-radius=5
+                    background=#111
+                    border="2, #222"
+                    padding-x=10
+                    padding-y=5
+                {
+                    (label)
+                }
+            }
+        },
+    )
 }
 
 /// Renders the download settings section content.
 ///
 /// Displays configured download locations with controls to delete or set as default.
 #[must_use]
-pub fn download_settings_content(download_settings: &DownloadSettings) -> Containers {
+pub fn download_settings_content(
+    download_settings: &DownloadSettings,
+    can_pick: bool,
+) -> Containers {
     container! {
         div #settings-download-settings-section {
             h2 { "Download Settings" }
@@ -205,6 +248,13 @@ pub fn download_settings_content(download_settings: &DownloadSettings) -> Contai
                     }
                 }
             }
+            (add_path_form(&AddPath {
+                route: "/settings/downloads/download-location",
+                pick_route: can_pick.then_some("/settings/downloads/pick-location"),
+                name: "location",
+                placeholder: "/path/to/downloads",
+                label: "Add location",
+            }))
         }
     }
 }

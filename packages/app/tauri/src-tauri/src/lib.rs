@@ -57,6 +57,8 @@ use tauri::{AppHandle, Emitter, Manager as _};
 use tauri_plugin_fs::FsExt as _;
 use thiserror::Error;
 
+#[cfg(feature = "moosicbox-app-native")]
+mod host;
 mod mdns;
 
 /// Error type for Tauri player operations.
@@ -1172,6 +1174,7 @@ pub fn run() {
                 use moosicbox_app_native_ui::Action;
 
                 moosicbox_app_native::STATE_LOCK.set(STATE.clone()).unwrap();
+                moosicbox_app_native::host::set_host(host::TauriHost::new(app.handle().clone()));
 
                 let router = moosicbox_app_native::init();
 

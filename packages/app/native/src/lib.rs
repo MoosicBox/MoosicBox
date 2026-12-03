@@ -37,6 +37,7 @@ use moosicbox_music_models::ApiSource;
 pub mod actions;
 mod downloads;
 mod events;
+pub mod host;
 #[cfg(feature = "bmux")]
 pub mod renderer_bmux;
 mod routes;
@@ -274,6 +275,12 @@ impl AppRoutes for Router {
         })
         .with_route_result("/settings/scan/scan-path", |req| async move {
             routes::handle_route_result(routes::settings_scan_scan_path_route(req).await)
+        })
+        .with_route_result("/settings/scan/pick-folder", |req| async move {
+            routes::handle_route_result(routes::settings_scan_pick_folder_route(req).await)
+        })
+        .with_route_result("/settings/downloads/pick-location", |req| async move {
+            routes::handle_route_result(routes::settings_downloads_pick_location_route(req).await)
         })
         .with_route_result("/music-api/scan", |req| async move {
             routes::handle_route_result(routes::music_api_scan_route(req).await)

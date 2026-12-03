@@ -54,7 +54,12 @@ static MOOSICBOX_SERVERS: LazyLock<Arc<RwLock<Vec<MoosicBox>>>> =
 pub async fn fetch_moosicbox_servers() -> Result<Vec<MoosicBox>, TauriPlayerError> {
     log::debug!("fetch_moosicbox_servers");
 
-    Ok(MOOSICBOX_SERVERS.read().await.clone())
+    Ok(discovered_servers().await)
+}
+
+/// The `MoosicBox` servers discovered via mDNS so far.
+pub async fn discovered_servers() -> Vec<MoosicBox> {
+    MOOSICBOX_SERVERS.read().await.clone()
 }
 
 /// Spawns the mDNS scanner service for discovering `MoosicBox` servers.

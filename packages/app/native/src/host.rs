@@ -1,0 +1,54 @@
+//! Capabilities of the program hosting the app.
+//!
+//! The desktop and mobile shell can do things the app's pages can't, like
+//! showing the system folder picker or finding servers on the local network.
+//! The shell registers a [`Host`] at startup with [`set_host`], and the app
+//! offers those features only when one is registered.
+
+use std::{future::Future, pin::Pin, sync::OnceLock};
+
+/// A boxed future returned by a [`Host`] capability.
+pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// A `MoosicBox` server found on the local network.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredServer {
+    /// The server's name.
+    pub name: String,
+    /// The server's address, such as `http://192.168.1.20:8000`.
+    pub url: String,
+}
+
+/// What the program hosting the app can do for it.
+pub trait Host: Send + Sync {
+    /// Whether [`Host::pick_folder`] can show a folder picker here.
+    fn can_pick_folders(&self) -> bool;
+
+    /// Asks the user to choose a folder, answering its path, or `None` if
+    /// they cancel.
+    fn pick_folder<'a>(&'a self, title: &'a str) -> HostFuture<'a, Option<String>>;
+
+    /// The `MoosicBox` servers found on the local network so far.
+    fn discovered_servers(&self) -> HostFuture<'_, Vec<DiscoveredServer>>;
+}
+
+static HOST: OnceLock<Box<dyn Host>> = OnceLock::new();
+
+/// Registers the program hosting the app. Only the first registration counts.
+pub fn set_host(host: impl Host + 'static) {
+    if HOST.set(Box::new(host)).is_err() {
+        log::warn!("set_host: a host is already registered");
+    }
+}
+
+/// The program hosting the app, if it registered one.
+#[must_use]
+pub fn host() -> Option<&'static dyn Host> {
+    HOST.get().map(AsRef::as_ref)
+}
+
+/// Whether the host can show a folder picker.
+#[must_use]
+pub fn can_pick_folders() -> bool {
+    host().is_some_and(Host::can_pick_folders)
+}
