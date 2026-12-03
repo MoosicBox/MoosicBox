@@ -25,9 +25,7 @@ nix develop .#tunnel-server    # Tunnel server (minimal)
 nix develop .#gtk-marketing-site    # Marketing site
 
 # Tauri applications (Linux uses GTK/WebKitGTK; macOS uses the system WebKit)
-nix develop .#tauri-solidjs                       # Tauri with SolidJS/Astro frontend
 nix develop .#tauri-hyperchad-vanilla-js          # Tauri with HyperChad Vanilla JS frontend
-nix develop .#tauri-solidjs-bundled               # Tauri SolidJS with embedded server
 nix develop .#tauri-hyperchad-vanilla-js-bundled  # Tauri HyperChad Vanilla JS with embedded server
 nix develop .#tauri-full                          # Full Tauri development (all backends)
 
@@ -111,13 +109,9 @@ nix develop .#server --command cargo build -p moosicbox_server
 # Work on FLTK interface
 nix develop .#fltk-renderer --command cargo run --bin fltk_renderer
 
-# Work on Tauri app with SolidJS
-nix develop .#tauri-solidjs --command cargo tauri dev
-
-# Work on Tauri app with HyperChad Vanilla JS
+# Work on the Tauri app
 cd packages/app/tauri
 nix develop ../../..#tauri-hyperchad-vanilla-js --command pnpm tauri dev \
-  --config src-tauri/tauri.hyperchad.conf.json \
   --features desktop,client,moosicbox-app-native
 cd ../../..
 
@@ -134,7 +128,7 @@ Create `.envrc` files in specific packages:
 use flake ../..#server
 
 # packages/app/tauri/.envrc
-use flake ../../..#tauri-solidjs
+use flake ../../..#tauri-hyperchad-vanilla-js
 ```
 
 Then:
@@ -172,7 +166,7 @@ nix develop .#server --command cargo build -p moosicbox_server
 nix develop .#fltk-renderer --command cargo build -p hyperchad
 
 # Run tests with appropriate environment
-nix develop .#tauri-solidjs --command cargo test -p moosicbox_app
+nix develop .#tauri-hyperchad-vanilla-js --command cargo test -p moosicbox_app
 
 # Format code (any environment)
 nix develop .#ci --command cargo fmt
@@ -303,7 +297,6 @@ MoosicBox Project
 ├── GTK Backend Apps
 │   └── marketing-site (WebKit)
 ├── Tauri Apps (system webview)
-│   ├── tauri-solidjs (SolidJS/Astro frontend)
 │   ├── tauri-hyperchad-vanilla-js (generated HyperChad HTML/Vanilla JS frontend)
 │   └── tauri-*-bundled (with embedded server)
 ├── FLTK Backend Apps

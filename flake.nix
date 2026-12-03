@@ -490,8 +490,8 @@
               echo "Available environments:"
               echo "  Server: .#server, .#tunnel-server"
               echo "  Coverage: .#coverage (nightly with llvm-tools-preview)"
-              echo "  Tauri: .#tauri-solidjs, .#tauri-hyperchad-vanilla-js"
-              echo "  Tauri Bundled: .#tauri-solidjs-bundled, .#tauri-hyperchad-vanilla-js-bundled"
+              echo "  Tauri: .#tauri-hyperchad-vanilla-js"
+              echo "  Tauri Bundled: .#tauri-hyperchad-vanilla-js-bundled"
               echo "  GUI: .#fltk-*, .#egui-*, .#gtk-*"
               echo "  Android: .#android (compose with Tauri shells)"
               echo "  Full: .#tauri-full (all Tauri variants)"
@@ -609,26 +609,12 @@
           # ===== TAURI-BASED APPLICATIONS =====
 
           # Base Tauri variants (external server)
-          tauri-solidjs = mkTauriShell {
-            name = "SolidJS";
-            extraPackages = [ ];
-          };
-
           tauri-hyperchad-vanilla-js = mkTauriShell {
             name = "HyperChad Vanilla JS";
             extraPackages = [ ];
           };
 
           # Bundled variants (with embedded server)
-          tauri-solidjs-bundled = mkTauriShell {
-            name = "SolidJS Bundled";
-            extraPackages = with pkgs; [
-              postgresql
-              sqlite
-              vips
-            ];
-          };
-
           tauri-hyperchad-vanilla-js-bundled = mkTauriShell {
             name = "HyperChad Vanilla JS Bundled";
             extraPackages = with pkgs; [
@@ -761,7 +747,7 @@
               echo "For Android development, first enter this shell:"
               echo "  nix develop .#android"
               echo "Then in a separate terminal for Tauri:"
-              echo "  nix develop .#tauri-solidjs"
+              echo "  nix develop .#tauri-hyperchad-vanilla-js"
               echo "Or create a combined shell for your specific use case."
 
               # Only exec fish if we're in an interactive shell (not running a command)

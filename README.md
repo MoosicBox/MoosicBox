@@ -43,10 +43,9 @@ BIND_ADDR=127.0.0.1 PORT=8000 cargo run --locked -p moosicbox_server
 
 Then open:
 
-- `http://127.0.0.1:8000/health` to check the server response;
-- `http://127.0.0.1:8000/admin` for the feature-gated administration interface.
+- `http://127.0.0.1:8000/health` to check the server response.
 
-The server root is not the listening application's web UI. Connect a separate MoosicBox client to the server for browsing/playback. The web application's source lives in [`app-website`](app-website).
+The server root is not the listening application's web UI. Connect a separate MoosicBox client, such as the app in [`packages/app`](packages/app), to the server for browsing and playback.
 
 **Keep this evaluation local.** The server otherwise defaults to `0.0.0.0`, and static-token authentication is an optional feature rather than a default protection. Review authentication, TLS/reverse-proxy configuration, network exposure, provider credentials, and backups before remote deployment. Do not expose an evaluation server directly to the internet.
 

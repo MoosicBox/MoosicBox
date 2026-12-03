@@ -10689,17 +10689,6 @@ name = "moosicbox_app_client"
 version = "0.5.0"
 
 [[package]]
-name = "moosicbox_app_create_config"
-version = "0.5.0"
-dependencies = [
- "clap",
- "moosicbox_log_runtime",
- "serde",
- "serde_json",
- "switchy_fs",
-]
-
-[[package]]
 name = "moosicbox_app_models"
 version = "0.5.0"
 dependencies = [

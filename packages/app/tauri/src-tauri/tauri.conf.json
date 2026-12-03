@@ -1,9 +1,9 @@
 {
     "build": {
-        "beforeDevCommand": "pnpm dev",
-        "beforeBuildCommand": "pnpm build",
-        "devUrl": "http://localhost:1420",
-        "frontendDist": "../dist"
+        "beforeDevCommand": "cargo run -p moosicbox_app_native --no-default-features --features vanilla-js,all-formats,all-sources,static-routes,assets,tauri gen --output ./hyperchad_gen",
+        "beforeBuildCommand": "cargo run -p moosicbox_app_native --no-default-features --features vanilla-js,all-formats,all-sources,static-routes,assets,tauri gen --output ./hyperchad_gen",
+        "devUrl": null,
+        "frontendDist": "../hyperchad_gen"
     },
     "identifier": "com.moosicbox",
     "productName": "MoosicBox",
@@ -23,7 +23,7 @@
         }
     },
     "app": {
-        "withGlobalTauri": false,
+        "withGlobalTauri": true,
         "windows": [
             {
                 "fullscreen": false,
@@ -39,7 +39,13 @@
         "security": {
             "csp": null,
             "assetProtocol": {
-                "scope": ["https://*", "http://*", "wss://*", "ws://*"],
+                "scope": [
+                    "https://*",
+                    "http://*",
+                    "wss://*",
+                    "ws://*",
+                    "tauri://*"
+                ],
                 "enable": true
             }
         }

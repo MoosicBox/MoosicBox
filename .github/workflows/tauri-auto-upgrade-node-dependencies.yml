@@ -22,12 +22,6 @@ jobs:
               working-directory: .
               run: git pull
 
-            - name: Copy Files
-              working-directory: packages/app/tauri
-              shell: bash
-              run: |
-                  ./copy-files.sh
-
             - uses: pnpm/action-setup@v3
               name: Install pnpm
               with:
@@ -38,12 +32,6 @@ jobs:
               shell: bash
               run: |
                   echo "STORE_PATH=$(pnpm store path --silent)" >> $GITHUB_ENV
-
-            - uses: dtolnay/rust-toolchain@stable
-
-            - name: Generate config
-              working-directory: packages/app/tauri
-              run: cargo run --package moosicbox_app_create_config -- -o src/config.ts
 
             - name: pnpm install
               working-directory: packages/app/tauri
@@ -62,12 +50,6 @@ jobs:
                       echo "No upgrades"
                       echo "upgraded=false" >> "$GITHUB_OUTPUT"
                   fi
-
-            - name: Validate
-              if: ${{ steps.upgrade.outputs.upgraded == 'true'}}
-              working-directory: packages/app/tauri
-              shell: bash
-              run: pnpm validate
 
             - name: Format
               if: ${{ steps.upgrade.outputs.upgraded == 'true'}}

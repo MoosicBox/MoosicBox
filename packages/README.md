@@ -61,7 +61,6 @@ Selected package and example directories. This is a navigation aid, not a count 
 
 - **[moosicbox_app_tauri_bundled](app/tauri/bundled)** - Bundled Tauri application
 - **[moosicbox_app_client](app/tauri/client)** - Tauri client utilities and bindings
-- **[tauri_create_config](app/tauri/create_config)** - Tauri configuration generator
 - **[moosicbox](app/tauri/src-tauri)** - MoosicBox Tauri desktop application
 - **[app-tauri-plugin-player](app/tauri/tauri-plugin-player)** - Tauri plugin for audio player
 - **[moosicbox_app_ws](app/tauri/ws)** - Tauri WebSocket integration
