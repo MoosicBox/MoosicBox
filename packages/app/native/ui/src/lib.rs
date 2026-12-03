@@ -166,6 +166,16 @@ pub enum Action {
         /// The desired bit depth.
         bit_depth: Option<u8>,
     },
+    /// Replaces the queue with an artist's albums and singles, shuffled when
+    /// `shuffle`, and plays them.
+    PlayArtist {
+        /// The artist's ID.
+        artist_id: Id,
+        /// The source of the artist.
+        api_source: ApiSource,
+        /// Whether to shuffle the tracks.
+        shuffle: bool,
+    },
     /// Plays a list of specific tracks.
     PlayTracks {
         /// The track identifiers to play.

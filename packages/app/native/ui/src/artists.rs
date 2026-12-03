@@ -16,6 +16,7 @@ use moosicbox_music_models::{
 };
 
 use crate::{
+    Action, action_button,
     formatting::{AlbumTypeFormat as _, ApiSourceFormat},
     page, public_img,
     state::State,
@@ -141,8 +142,20 @@ pub fn artist_page_content(state: &State, artist: &ApiArtist) -> Containers {
                 div {
                     (artist_cover_img(&connection.api_url, &artist, size))
                 }
-                div {
+                div gap=15 {
                     h1 { (artist.title) }
+                    div direction=row gap=8 {
+                        (action_button("Play", public_img!("play-button.svg"), Action::PlayArtist {
+                            artist_id: artist.artist_id.clone(),
+                            api_source: artist.api_source.clone(),
+                            shuffle: false,
+                        }))
+                        (action_button("Shuffle", public_img!("playlist.svg"), Action::PlayArtist {
+                            artist_id: artist.artist_id.clone(),
+                            api_source: artist.api_source.clone(),
+                            shuffle: true,
+                        }))
+                    }
                 }
             }
             @for source in sources {

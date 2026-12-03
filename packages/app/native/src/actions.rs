@@ -114,6 +114,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
         | Action::AddAlbumToQueue { .. }
         | Action::PlayAlbumStartingAtTrackId { .. }
         | Action::PlayTracks { .. }
+        | Action::PlayArtist { .. }
         | Action::PlayQueuePosition { .. }
         | Action::RemoveFromQueue { .. }
         | Action::MoveInQueue { .. }
@@ -591,6 +592,28 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                     })
                     .await
                 }
+                Action::PlayArtist {
+                    artist_id,
+                    api_source,
+                    shuffle,
+                } => {
+                    let mut tracks = artist_tracks(artist_id, api_source).await?;
+                    if *shuffle {
+                        tracks.shuffle(&mut switchy::random::rng());
+                    }
+
+                    send(UpdateSession {
+                        play: Some(true),
+                        position: Some(0),
+                        seek: Some(0.0),
+                        playlist: Some(UpdateSessionPlaylist {
+                            session_playlist_id: session.playlist.session_playlist_id,
+                            tracks,
+                        }),
+                        ..base
+                    })
+                    .await
+                }
                 Action::PlayTracks {
                     track_ids,
                     api_source,
@@ -626,6 +649,39 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
             }
         }
     }
+}
+
+/// Collects the tracks of an artist's albums and singles, album by album.
+async fn artist_tracks(
+    artist_id: &moosicbox_music_models::id::Id,
+    api_source: &moosicbox_music_models::ApiSource,
+) -> Result<Vec<moosicbox_music_models::api::ApiTrack>, AppStateError> {
+    use moosicbox_music_models::AlbumType;
+
+    let api = PROFILES
+        .get(&crate::profile().await)
+        .and_then(|apis| apis.get(api_source))
+        .ok_or_else(|| AppStateError::unknown("Invalid source"))?;
+    let error = |e: moosicbox_music_api::Error| AppStateError::unknown(e.to_string());
+
+    let mut tracks = vec![];
+    for album_type in [AlbumType::Lp, AlbumType::EpsAndSingles] {
+        let albums = api
+            .artist_albums(artist_id, Some(album_type), None, None, None, None)
+            .await
+            .map_err(error)?;
+        for album in albums.items() {
+            let versions = api
+                .album_versions(&album.id, None, None)
+                .await
+                .map_err(error)?;
+            if let Some(version) = versions.items().first() {
+                tracks.extend(version.tracks.iter().cloned().map(Into::into));
+            }
+        }
+    }
+
+    Ok(tracks)
 }
 
 /// Where the track at `current` ends up when the track at `from` moves to
