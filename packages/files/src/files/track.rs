@@ -47,6 +47,8 @@ pub fn track_source_to_content_type(source: &TrackSource) -> Option<String> {
 #[must_use]
 #[allow(clippy::missing_const_for_fn)]
 pub fn audio_format_to_content_type(format: &AudioFormat) -> Option<String> {
+    // Formats this build doesn't handle (another crate can enable them in the models)
+    #[allow(unreachable_patterns)]
     match format {
         #[cfg(feature = "format-aac")]
         AudioFormat::Aac => Some("audio/mp4".into()),
@@ -57,6 +59,7 @@ pub fn audio_format_to_content_type(format: &AudioFormat) -> Option<String> {
         #[cfg(feature = "format-opus")]
         AudioFormat::Opus => Some("audio/ogg".into()),
         AudioFormat::Source => None,
+        _ => None,
     }
 }
 
