@@ -836,6 +836,12 @@ pub fn run() {
         app_builder = app_builder.on_window_event(tray::on_window_event);
     }
 
+    // The window opens where it was last left, at the size it was
+    #[cfg(desktop)]
+    {
+        app_builder = app_builder.plugin(tauri_plugin_window_state::Builder::default().build());
+    }
+
     app_builder = app_builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())

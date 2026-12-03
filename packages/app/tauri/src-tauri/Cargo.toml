@@ -95,7 +95,8 @@ moosicbox_app_native_ui = { workspace = true, optional = true }
 qstring = { workspace = true, optional = true }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-tauri = { workspace = true, features = ["protocol-asset", "tray-icon"] }
+tauri                     = { workspace = true, features = ["protocol-asset", "tray-icon"] }
+tauri-plugin-window-state = { workspace = true }
 
 [features]
 default = ["all-formats", "all-sources", "cpal"]
