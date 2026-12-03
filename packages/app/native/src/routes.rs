@@ -770,7 +770,19 @@ pub async fn setup_server_route(req: RouteRequest) -> Result<Content, RouteError
                 token: None,
             };
 
-            STATE.add_connection(connection.clone()).await?;
+            // Setting up the same server again replaces its saved connection
+            if STATE
+                .get_connections()
+                .await?
+                .iter()
+                .any(|existing| existing.name == connection.name)
+            {
+                STATE
+                    .update_connection(&connection.name, connection.clone())
+                    .await?;
+            } else {
+                STATE.add_connection(connection.clone()).await?;
+            }
             STATE
                 .select_connection(&connection, DEFAULT_PROFILE)
                 .await?;

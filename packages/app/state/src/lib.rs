@@ -233,6 +233,9 @@ pub enum AppStateError {
     /// Runtime connection configuration is incomplete or invalid.
     #[error("Invalid connection configuration: {0}")]
     InvalidConnectionConfiguration(&'static str),
+    /// Another saved connection already has this name.
+    #[error("A connection named \"{0}\" already exists")]
+    DuplicateConnectionName(String),
     /// Persistence layer error
     #[error(transparent)]
     Persistence(#[from] hyperchad::state::Error),

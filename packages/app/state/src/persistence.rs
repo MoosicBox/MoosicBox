@@ -28,7 +28,7 @@
 //! # }
 //! ```
 
-use std::{path::Path, sync::Arc};
+use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 use hyperchad::state::{StatePersistence as _, sqlite::SqlitePersistence};
 use moosicbox_app_models::Connection;
@@ -275,10 +275,7 @@ impl AppState {
     /// * If the persistence fails
     pub async fn get_connections(&self) -> Result<Vec<Connection>, AppStateError> {
         let persistence = self.persistence().await;
-        Ok(persistence
-            .get(PersistenceKey::Connections)
-            .await?
-            .unwrap_or_default())
+        load_connections(&persistence).await
     }
 
     /// Retrieves the currently active connection from persistent storage.
@@ -391,6 +388,8 @@ impl AppState {
     ///
     /// # Errors
     ///
+    /// * [`AppStateError::DuplicateConnectionName`] if a connection with the same
+    ///   name is already saved
     /// * If the persistence fails
     pub async fn add_connection(
         &self,
@@ -398,10 +397,11 @@ impl AppState {
     ) -> Result<Vec<Connection>, AppStateError> {
         let persistence = self.persistence().await;
         let connection = connection.into();
-        let mut connections: Vec<Connection> = persistence
-            .get(PersistenceKey::Connections)
-            .await?
-            .unwrap_or_default();
+        let mut connections = load_connections(&persistence).await?;
+
+        if connections.iter().any(|x| x.name == connection.name) {
+            return Err(AppStateError::DuplicateConnectionName(connection.name));
+        }
 
         // A connection without an address can't connect, so it waits until
         // it's saved with one (see `update_connection`)
@@ -427,10 +427,7 @@ impl AppState {
     /// * If the persistence fails
     pub async fn delete_connection(&self, name: &str) -> Result<Vec<Connection>, AppStateError> {
         let persistence = self.persistence().await;
-        let mut connections: Vec<Connection> = persistence
-            .get(PersistenceKey::Connections)
-            .await?
-            .unwrap_or_default();
+        let mut connections = load_connections(&persistence).await?;
 
         if let Some(current_connection) = self.get_current_connection().await?
             && current_connection.name == name
@@ -456,6 +453,8 @@ impl AppState {
     ///
     /// # Errors
     ///
+    /// * [`AppStateError::DuplicateConnectionName`] if the connection is renamed to
+    ///   the name of another saved connection
     /// * If the persistence fails
     pub async fn update_connection(
         &self,
@@ -465,10 +464,11 @@ impl AppState {
         let connection = connection.into();
 
         let persistence = self.persistence().await;
-        let mut connections: Vec<Connection> = persistence
-            .get(PersistenceKey::Connections)
-            .await?
-            .unwrap_or_default();
+        let mut connections = load_connections(&persistence).await?;
+
+        if connection.name != name && connections.iter().any(|x| x.name == connection.name) {
+            return Err(AppStateError::DuplicateConnectionName(connection.name));
+        }
 
         for existing in &mut connections {
             if existing.name == name {
@@ -599,6 +599,59 @@ impl AppState {
             .await?;
         Ok(())
     }
+}
+
+/// Reads the saved connections, repairing any that share a name.
+///
+/// Names identify connections, so duplicates (saved before names were
+/// required to be unique) would make them ambiguous. Each later duplicate is
+/// renamed with a numeric suffix, and the repaired list is saved.
+async fn load_connections(
+    persistence: &SqlitePersistence,
+) -> Result<Vec<Connection>, AppStateError> {
+    let mut connections: Vec<Connection> = persistence
+        .get(PersistenceKey::Connections)
+        .await?
+        .unwrap_or_default();
+
+    if dedupe_connection_names(&mut connections) {
+        log::warn!("Renamed saved connections that shared a name");
+        persistence
+            .set(PersistenceKey::Connections, &connections)
+            .await?;
+    }
+
+    Ok(connections)
+}
+
+/// Renames connections whose names are already taken by an earlier one, by
+/// appending the first free numeric suffix (`"Name 2"`, `"Name 3"`, ...).
+///
+/// Returns whether any connection was renamed.
+fn dedupe_connection_names(connections: &mut [Connection]) -> bool {
+    let mut taken: BTreeSet<String> = BTreeSet::new();
+    let mut renamed = false;
+
+    for i in 0..connections.len() {
+        let name = &connections[i].name;
+        if taken.insert(name.clone()) {
+            continue;
+        }
+
+        let mut n = 2;
+        let unique = loop {
+            let candidate = format!("{name} {n}");
+            if !taken.contains(&candidate) && connections.iter().all(|x| x.name != candidate) {
+                break candidate;
+            }
+            n += 1;
+        };
+        taken.insert(unique.clone());
+        connections[i].name = unique;
+        renamed = true;
+    }
+
+    renamed
 }
 
 #[cfg(test)]
@@ -1157,6 +1210,95 @@ mod tests {
         assert_eq!(connections.len(), 1);
         assert_eq!(connections[0].name, "Updated");
         assert_eq!(connections[0].api_url, "https://updated.example.com");
+    }
+
+    fn named(name: &str) -> Connection {
+        Connection {
+            name: name.to_string(),
+            api_url: format!("https://{name}.example.com"),
+            profile: None,
+            token: None,
+        }
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_add_connection_rejects_duplicate_name() {
+        let state = AppState::new()
+            .with_persistence_in_memory()
+            .await
+            .expect("Failed to create in-memory persistence");
+
+        state.add_connection(named("Bundled")).await.unwrap();
+        let result = state.add_connection(named("Bundled")).await;
+
+        assert!(matches!(
+            result,
+            Err(AppStateError::DuplicateConnectionName(name)) if name == "Bundled"
+        ));
+        assert_eq!(state.get_connections().await.unwrap().len(), 1);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_update_connection_rejects_renaming_onto_another() {
+        let state = AppState::new()
+            .with_persistence_in_memory()
+            .await
+            .expect("Failed to create in-memory persistence");
+
+        state.add_connection(named("A")).await.unwrap();
+        state.add_connection(named("B")).await.unwrap();
+
+        let result = state.update_connection("B", named("A")).await;
+        assert!(matches!(
+            result,
+            Err(AppStateError::DuplicateConnectionName(name)) if name == "A"
+        ));
+
+        // Saving a connection under its own name is still fine
+        state.update_connection("B", named("B")).await.unwrap();
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_saved_duplicate_names_are_repaired_on_load() {
+        let state = AppState::new()
+            .with_persistence_in_memory()
+            .await
+            .expect("Failed to create in-memory persistence");
+
+        let saved = vec![
+            named("Bundled"),
+            named("Bundled"),
+            named("Bundled 2"),
+            named("Bundled"),
+        ];
+        state
+            .persistence()
+            .await
+            .set(PersistenceKey::Connections, &saved)
+            .await
+            .unwrap();
+
+        let names: Vec<String> = state
+            .get_connections()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|x| x.name)
+            .collect();
+        assert_eq!(names, ["Bundled", "Bundled 3", "Bundled 2", "Bundled 4"]);
+
+        // The repair is saved
+        let persisted: Vec<Connection> = state
+            .persistence()
+            .await
+            .get(PersistenceKey::Connections)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            persisted.into_iter().map(|x| x.name).collect::<Vec<_>>(),
+            names
+        );
     }
 
     #[test_log::test(switchy_async::test)]
