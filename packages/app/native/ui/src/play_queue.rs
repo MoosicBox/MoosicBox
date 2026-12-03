@@ -5,7 +5,10 @@
 
 #![allow(clippy::module_name_repetitions)]
 
-use hyperchad::template::{Containers, container};
+use hyperchad::{
+    actions::{ActionType, Target},
+    template::{Containers, container},
+};
 use moosicbox_music_models::api::ApiTrack;
 
 use crate::{Action, OnClick, public_img, state::State};
@@ -90,6 +93,9 @@ fn move_button(icon: &str, from: u16, to: u16) -> Containers {
     }
 }
 
+/// DOM element ID for where the play queue's current track starts.
+pub const PLAY_QUEUE_CURRENT_ID: &str = "play-queue-current";
+
 /// Renders the play queue panel.
 ///
 /// Displays the current playback queue including played history, current track,
@@ -129,6 +135,9 @@ pub fn play_queue(state: &State) -> Containers {
                     div direction=row justify-content=space-between align-items=center {
                         h1 { "Play queue" }
                         div direction=row gap=5 {
+                            @if current_track.is_some() {
+                                (queue_button("Now playing", ActionType::scroll_into_view_by_id(Target::literal(PLAY_QUEUE_CURRENT_ID))))
+                            }
                             @if !queue.is_empty() {
                                 (queue_button("Save as playlist", OnClick::Get("/playlists/add?queue=true".into())))
                             }
@@ -142,7 +151,7 @@ pub fn play_queue(state: &State) -> Containers {
                         (render_play_queue_item(state, track, position, current, last))
                     }
                     @if let Some(track) = current_track {
-                        div direction=row {
+                        div id=(PLAY_QUEUE_CURRENT_ID) direction=row {
                             "Playing from: "
                             anchor href=(
                                 crate::albums::album_page_url(

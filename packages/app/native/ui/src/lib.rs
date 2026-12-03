@@ -1134,15 +1134,21 @@ pub fn playback_sessions() -> Containers {
 
 /// What a button does when clicked.
 pub enum OnClick {
-    /// Runs an action.
-    Action(Action),
+    /// Runs an action: one of the app's, or a page effect like scrolling.
+    Action(hyperchad::actions::ActionEffect),
     /// Loads a route, which answers with fragments to swap in.
     Get(String),
 }
 
 impl From<Action> for OnClick {
     fn from(action: Action) -> Self {
-        Self::Action(action)
+        Self::Action(action.into_action_effect())
+    }
+}
+
+impl From<ActionType> for OnClick {
+    fn from(action: ActionType) -> Self {
+        Self::Action(action.into())
     }
 }
 
