@@ -901,17 +901,19 @@ pub fn dialog_slot() -> Containers {
     }
 }
 
-/// Renders a confirmation dialog into the dialog slot, already open. Each
-/// choice runs its action, which closes the dialog.
-#[must_use]
-pub fn confirm_dialog(
-    message: &str,
-    confirm: (&str, Action),
-    cancel: (&str, Action),
-) -> Containers {
-    let (confirm_label, confirm_action) = confirm;
-    let (cancel_label, cancel_action) = cancel;
+/// One of a dialog's choices.
+pub enum DialogChoice<'a> {
+    /// Runs an action, which is responsible for closing the dialog.
+    Action(&'a str, Action),
+    /// Sends a `DELETE` to a route, whose response closes the dialog.
+    Delete(&'a str, String),
+    /// Closes the dialog without doing anything.
+    Dismiss(&'a str),
+}
 
+/// Renders a confirmation dialog into the dialog slot, already open.
+#[must_use]
+pub fn confirm_dialog(message: &str, choices: Vec<DialogChoice<'_>>) -> Containers {
     container! {
         div
             id=(DIALOG_ID)
@@ -920,6 +922,11 @@ pub fn confirm_dialog(
             height=100%
             align-items=center
             justify-content=center
+            fx-global-key-down=fx {
+                if get_event_value() == Key::Escape {
+                    element_by_id(DIALOG_ID).hide();
+                }
+            }
         {
             div
                 gap=20
@@ -930,27 +937,64 @@ pub fn confirm_dialog(
             {
                 h2 { (message) }
                 div direction=row gap=10 justify-content=end {
-                    (dialog_button(cancel_label, cancel_action))
-                    (dialog_button(confirm_label, confirm_action))
+                    @for choice in choices {
+                        (dialog_button(choice))
+                    }
                 }
             }
         }
     }
 }
 
+/// Builds the URL of a dialog that confirms deleting `url` with `message`.
+#[must_use]
+pub fn confirm_delete_url(message: &str, url: &str) -> String {
+    format!(
+        "/confirm-delete?message={}&url={}",
+        albums::encode_query_value(message),
+        albums::encode_query_value(url),
+    )
+}
+
 /// Renders one of a dialog's choices.
-fn dialog_button(label: &str, action: Action) -> Containers {
-    container! {
-        button
-            border-radius=5
-            background=#111
-            border="2, #222"
-            padding-x=15
-            padding-y=8
-            fx-click=(action)
-        {
-            (label)
-        }
+fn dialog_button(choice: DialogChoice<'_>) -> Containers {
+    match choice {
+        DialogChoice::Action(label, action) => container! {
+            button
+                border-radius=5
+                background=#111
+                border="2, #222"
+                padding-x=15
+                padding-y=8
+                fx-click=(action)
+            {
+                (label)
+            }
+        },
+        DialogChoice::Delete(label, url) => container! {
+            button
+                border-radius=5
+                background=#511
+                border="2, #722"
+                padding-x=15
+                padding-y=8
+                hx-delete=(url)
+            {
+                (label)
+            }
+        },
+        DialogChoice::Dismiss(label) => container! {
+            button
+                border-radius=5
+                background=#111
+                border="2, #222"
+                padding-x=15
+                padding-y=8
+                fx-click=fx { element_by_id(DIALOG_ID).hide() }
+            {
+                (label)
+            }
+        },
     }
 }
 
@@ -982,7 +1026,13 @@ pub fn modal(id: &str, header: &Containers, content: &Containers) -> Containers 
                 min-height=calc(min(vh(90), 300))
                 max-height=vh90
                 border-radius=15
-                fx-click-outside=fx { element_by_id(id).hide() }
+                fx-click-outside=fx {
+                    // Clicks in a dialog opened from this modal stay in it
+                    let dialog = element_by_id(DIALOG_ID);
+                    if dialog.visibility() == hidden() {
+                        element_by_id(id).hide();
+                    }
+                }
                 overflow-y=auto
             {
                 div

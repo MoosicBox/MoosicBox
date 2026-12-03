@@ -10,7 +10,7 @@ use hyperchad::{
     renderer::View,
     template::Containers,
 };
-use moosicbox_app_native_ui::Action;
+use moosicbox_app_native_ui::{Action, DialogChoice, confirm_dialog};
 use moosicbox_app_state::AppStateError;
 use moosicbox_music_api::{SourceToMusicApi as _, profiles::PROFILES};
 use moosicbox_session_models::{PlaybackTarget, UpdateSession, UpdateSessionPlaylist};
@@ -146,10 +146,12 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
                         && !session.playing
                         && chosen != base.playback_target
                     {
-                        show_dialog(moosicbox_app_native_ui::confirm_dialog(
+                        show_dialog(confirm_dialog(
                             "Change playback target?",
-                            ("Yes", Action::PlayOnChosenTarget),
-                            ("No", Action::PlayOnSessionTarget),
+                            vec![
+                                DialogChoice::Action("No", Action::PlayOnSessionTarget),
+                                DialogChoice::Action("Yes", Action::PlayOnChosenTarget),
+                            ],
                         ))
                         .await;
                         return Ok(());

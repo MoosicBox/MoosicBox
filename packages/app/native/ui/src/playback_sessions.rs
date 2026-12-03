@@ -8,7 +8,7 @@
 use hyperchad::template::{Containers, container};
 use moosicbox_session_models::ApiSession;
 
-use crate::{PLAYBACK_SESSIONS_CONTENT_ID, public_img};
+use crate::{PLAYBACK_SESSIONS_CONTENT_ID, confirm_delete_url, public_img};
 
 const ICON_SIZE: u16 = 20;
 const PREVIEW_TRACKS: usize = 4;
@@ -40,6 +40,10 @@ pub fn playback_sessions(
 /// button, and a preview of its upcoming tracks.
 fn session_card(host: &str, session: &ApiSession, current: bool) -> Containers {
     let session_url = format!("/playback-sessions?id={}", session.session_id);
+    let confirm_delete = confirm_delete_url(
+        &format!("Delete the playback session \"{}\"?", session.name),
+        &session_url,
+    );
     let upcoming = session
         .playlist
         .tracks
@@ -87,7 +91,7 @@ fn session_card(host: &str, session: &ApiSession, current: bool) -> Containers {
                     width=150
                     hx-patch=(session_url)
                     hx-trigger="change";
-                button hx-delete=(session_url) width=(ICON_SIZE) height=(ICON_SIZE) {
+                button hx-get=(confirm_delete) width=(ICON_SIZE) height=(ICON_SIZE) {
                     image
                         width=(ICON_SIZE)
                         height=(ICON_SIZE)

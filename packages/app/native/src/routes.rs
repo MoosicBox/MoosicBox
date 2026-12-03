@@ -10,10 +10,12 @@ use std::{collections::BTreeMap, num::ParseIntError, str::FromStr, sync::LazyLoc
 use hyperchad::{
     renderer::{Content, View},
     router::{Container, RouteRequest},
+    template::Containers,
     transformer::html::ParseError,
 };
 use moosicbox_app_models::{Connection, DownloadSettings, MusicApiSettings, ScanSettings};
 use moosicbox_app_native_ui::{
+    DialogChoice,
     downloads::DownloadTab,
     search::results_content,
     settings::{AuthState, download_settings_content, scan_settings_content},
@@ -327,6 +329,7 @@ pub async fn artist_albums_list_route(req: RouteRequest) -> Result<View, RouteEr
 /// * [`RouteError::Reqwest`] if an HTTP request to the server fails
 /// * [`RouteError::RouteFailed`] if the server returns an error response
 pub async fn audio_zones_route(req: RouteRequest) -> Result<Content, RouteError> {
+    let deleting = matches!(req.method, Method::Delete);
     let state = convert_state(&STATE).await;
     let connection = require_ready_connection(&state)?;
     let host = &connection.api_url;
@@ -396,7 +399,12 @@ pub async fn audio_zones_route(req: RouteRequest) -> Result<Content, RouteError>
         return Err(RouteError::RouteFailed(message.into()));
     }
 
-    audio_zones_content(host).await
+    let mut markup = audio_zones_markup(host).await?;
+    if deleting {
+        markup.extend(moosicbox_app_native_ui::dialog_slot());
+    }
+
+    Ok(Content::builder().with_fragments(markup).build())
 }
 
 /// Handles adding a player to an audio zone, or removing it.
@@ -542,6 +550,37 @@ pub async fn playback_quality_route(req: RouteRequest) -> Result<Content, RouteE
         .build())
 }
 
+/// Renders a dialog that confirms deleting a route's resource: `message`
+/// explains what's deleted, and confirming sends a `DELETE` to `url`.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+/// * [`RouteError::MissingQueryParam`] if `message` or `url` is missing
+pub fn confirm_delete_route(req: &RouteRequest) -> Result<Content, RouteError> {
+    if !matches!(req.method, Method::Get) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+
+    let query = |name| {
+        req.query
+            .get(name)
+            .ok_or(RouteError::MissingQueryParam(name))
+    };
+    let message = query("message")?;
+    let url = query("url")?;
+
+    Ok(Content::builder()
+        .with_fragments(moosicbox_app_native_ui::confirm_dialog(
+            message,
+            vec![
+                DialogChoice::Dismiss("Cancel"),
+                DialogChoice::Delete("Delete", url.clone()),
+            ],
+        ))
+        .build())
+}
+
 /// Fetches the server's audio zones with their sessions.
 async fn fetch_audio_zones(host: &str) -> Result<Vec<ApiAudioZoneWithSession>, RouteError> {
     let response = CLIENT
@@ -563,18 +602,23 @@ async fn fetch_audio_zones(host: &str) -> Result<Vec<ApiAudioZoneWithSession>, R
 
 /// Renders the zones list, with this app's view of the connections and the
 /// current playback target.
-async fn audio_zones_content(host: &str) -> Result<Content, RouteError> {
+async fn audio_zones_markup(host: &str) -> Result<Containers, RouteError> {
     let zones = fetch_audio_zones(host).await?;
     let connections = STATE.current_connections.read().await.clone();
     let playback_target = STATE.current_playback_target.read().await.clone();
 
-    let markup = moosicbox_app_native_ui::audio_zones::audio_zones(
+    Ok(moosicbox_app_native_ui::audio_zones::audio_zones(
         &zones,
         &connections,
         playback_target.as_ref(),
-    );
+    ))
+}
 
-    Ok(Content::builder().with_fragments(markup).build())
+/// Renders the zones list as a response.
+async fn audio_zones_content(host: &str) -> Result<Content, RouteError> {
+    Ok(Content::builder()
+        .with_fragments(audio_zones_markup(host).await?)
+        .build())
 }
 
 /// Form body for renaming an audio zone or playback session.
@@ -682,9 +726,14 @@ pub async fn playback_sessions_route(req: RouteRequest) -> Result<Option<Content
         _ => return Err(RouteError::UnsupportedMethod),
     };
 
+    let deleting = matches!(message, InboundPayload::DeleteSession(_));
     STATE.queue_ws_message(message, false).await?;
 
-    Ok(None)
+    Ok(deleting.then(|| {
+        Content::builder()
+            .with_fragments(moosicbox_app_native_ui::dialog_slot())
+            .build()
+    }))
 }
 
 /// Handles making a playback session the current one, which the player bar

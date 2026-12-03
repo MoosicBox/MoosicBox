@@ -215,6 +215,9 @@ impl AppRoutes for Router {
         .with_no_content_result("/playback-sessions/select", |req| async {
             routes::select_playback_session_route(req).await
         })
+        .with_route_result("/confirm-delete", |req| async move {
+            routes::handle_route_result(routes::confirm_delete_route(&req))
+        })
         .with_route_result("/playback-quality", |req| async {
             routes::handle_route_result(routes::playback_quality_route(req).await)
         })

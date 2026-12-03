@@ -9,7 +9,7 @@ use hyperchad::template::{Containers, container};
 use moosicbox_audio_zone_models::{ApiAudioZoneWithSession, ApiPlayer};
 use moosicbox_session_models::{ApiConnection, PlaybackTarget};
 
-use crate::{AUDIO_ZONES_CONTENT_ID, albums::encode_query_value, public_img};
+use crate::{AUDIO_ZONES_CONTENT_ID, albums::encode_query_value, confirm_delete_url, public_img};
 
 const ICON_SIZE: u16 = 20;
 const ACTIVE_BACKGROUND: &str = "#333";
@@ -63,6 +63,10 @@ fn zone_card(
         audio_zone_id: zone.id,
     };
     let zone_url = format!("/audio-zones?id={}", zone.id);
+    let confirm_delete = confirm_delete_url(
+        &format!("Delete the audio zone \"{}\"?", zone.name),
+        &zone_url,
+    );
 
     container! {
         div gap=5 padding=10 border-radius=10 background=#181818 {
@@ -75,7 +79,7 @@ fn zone_card(
                     width=150
                     hx-patch=(zone_url)
                     hx-trigger="change";
-                button hx-delete=(zone_url) width=(ICON_SIZE) height=(ICON_SIZE) {
+                button hx-get=(confirm_delete) width=(ICON_SIZE) height=(ICON_SIZE) {
                     image
                         width=(ICON_SIZE)
                         height=(ICON_SIZE)
