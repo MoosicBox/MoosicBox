@@ -64,6 +64,7 @@ fn actual_album_action_button_paints_svg_and_legible_label_once() {
         connection: Some(moosicbox_app_models::Connection {
             name: "button fixture".into(),
             api_url: "http://example.invalid".into(),
+            profile: None,
         }),
         ..Default::default()
     };
@@ -138,6 +139,7 @@ fn production_hundred_album_document_fits_history_snapshot_budget() {
         connection: Some(moosicbox_app_models::Connection {
             name: "History budget fixture".into(),
             api_url: "http://example.invalid".into(),
+            profile: None,
         }),
         ..State::default()
     };
@@ -235,6 +237,7 @@ fn actual_populated_albums_scroll_reuses_committed_geometry() {
         connection: Some(moosicbox_app_models::Connection {
             name: "Scroll reuse fixture (no network)".into(),
             api_url: "http://example.invalid".into(),
+            profile: None,
         }),
         player: PlayerState {
             playback: Some(PlaybackState {
@@ -494,6 +497,7 @@ fn actual_album_details_keep_artwork_beside_metadata_and_tracks_below() {
         connection: Some(moosicbox_app_models::Connection {
             name: "Geometry fixture".into(),
             api_url: "http://example.invalid".into(),
+            profile: None,
         }),
         ..State::default()
     };
@@ -805,6 +809,7 @@ fn populated_session_partials_preserve_production_shell() {
         connection: Some(moosicbox_app_models::Connection {
             name: "Fixture".into(),
             api_url: "http://example.invalid".into(),
+            profile: None,
         }),
         ..Default::default()
     };
@@ -959,6 +964,7 @@ fn assert_album_shell(width: u16, height: u16, columns: usize) {
         connection: Some(moosicbox_app_models::Connection {
             name: "Geometry fixture (no network)".into(),
             api_url: "http://example.invalid".into(),
+            profile: None,
         }),
         ..State::default()
     };

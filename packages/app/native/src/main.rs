@@ -32,7 +32,7 @@ use std::sync::Arc;
 use flume::SendError;
 use hyperchad::{actions::logic::Value, app::AppBuilder, renderer::Color};
 use moosicbox_app_native::{
-    PROFILE, RENDERER, STATE, STATE_LOCK, actions::handle_action, init_app_state,
+    DEFAULT_PROFILE, RENDERER, STATE, STATE_LOCK, actions::handle_action, init_app_state,
 };
 use moosicbox_app_native_ui::Action;
 use switchy_env::{var_parse_opt, var_parse_or};
@@ -218,9 +218,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     #[cfg(feature = "bundled")]
-    runtime.block_on(STATE.activate_endpoint(ready.endpoint, PROFILE, "Bundled server"))?;
+    runtime.block_on(STATE.activate_endpoint(ready.endpoint, DEFAULT_PROFILE, "Bundled server"))?;
     #[cfg(not(feature = "bundled"))]
-    runtime.block_on(STATE.activate_persisted_connection(PROFILE))?;
+    runtime.block_on(STATE.activate_persisted_connection(DEFAULT_PROFILE))?;
 
     #[cfg(feature = "bundled")]
     {

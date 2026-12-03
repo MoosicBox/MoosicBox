@@ -59,7 +59,17 @@ pub static STATE: LazyLock<moosicbox_app_state::AppState> =
     LazyLock::new(|| STATE_LOCK.get().unwrap().clone());
 
 /// Application profile identifier.
-pub static PROFILE: &str = "master";
+pub static DEFAULT_PROFILE: &str = "master";
+
+/// The server profile of the active connection, else [`DEFAULT_PROFILE`].
+pub async fn profile() -> String {
+    STATE
+        .profile
+        .read()
+        .await
+        .clone()
+        .unwrap_or_else(|| DEFAULT_PROFILE.to_string())
+}
 
 #[cfg(feature = "assets")]
 pub mod assets {
@@ -356,7 +366,7 @@ pub async fn init_app_state(
     state: moosicbox_app_state::AppState,
 ) -> Result<moosicbox_app_state::AppState, moosicbox_app_state::AppStateError> {
     register_api_sources();
-    let persistence_db = moosicbox_config::get_profile_dir_path(AppType::App, PROFILE)
+    let persistence_db = moosicbox_config::get_profile_dir_path(AppType::App, DEFAULT_PROFILE)
         .map(|x| x.join("persistence.db"))
         .unwrap();
 

@@ -451,6 +451,7 @@ pub fn connections_content(
                     div text-align=end {
                         div { "Name: " (connection_input(ConnectionInput::Name, Some("New connection"))) }
                         div { "API URL: " (connection_input(ConnectionInput::ApiUrl, None)) }
+                        div { "Profile: " (connection_input(ConnectionInput::Profile, Some("master"))) }
                     }
                     div
                         direction=row
@@ -507,6 +508,8 @@ pub enum ConnectionInput {
     Name,
     /// API URL field.
     ApiUrl,
+    /// Server profile field.
+    Profile,
 }
 
 /// Renders an input field for connection configuration.
@@ -536,6 +539,7 @@ fn connection_input(
         @let value = match input {
             ConnectionInput::Name => connection.name.clone(),
             ConnectionInput::ApiUrl => connection.api_url.clone(),
+            ConnectionInput::Profile => connection.profile.clone().unwrap_or_default(),
         };
         input
             type=text

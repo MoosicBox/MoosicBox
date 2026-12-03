@@ -204,6 +204,7 @@ fn terminal_album_pagination_reveals_one_successor_and_retains_filters() {
         connection: Some(Connection {
             name: "Offline pagination".into(),
             api_url: "http://example.invalid".into(),
+            profile: None,
         }),
         ..Default::default()
     };
@@ -298,6 +299,7 @@ fn terminal_album_sentinel_handles_unknown_totals_and_initial_search_encoding() 
         connection: Some(Connection {
             name: "Offline pagination".into(),
             api_url: "http://example.invalid".into(),
+            profile: None,
         }),
         ..Default::default()
     };
@@ -369,6 +371,7 @@ fn terminal_empty_album_pages_advance_without_discarding_continuations() {
         connection: Some(Connection {
             name: "Empty pagination".into(),
             api_url: "http://example.invalid".into(),
+            profile: None,
         }),
         ..Default::default()
     };
@@ -486,6 +489,7 @@ fn album_detail_uses_shared_table_columns_for_unequal_track_text() {
         connection: Some(Connection {
             name: "Offline table regression".into(),
             api_url: "http://example.invalid".into(),
+            profile: None,
         }),
         ..Default::default()
     };
@@ -582,6 +586,7 @@ fn live_albums_load_while_websocket_is_connecting_or_reconnecting() {
             .set_current_connection(&Connection {
                 name: "Read-only acceptance".into(),
                 api_url: endpoint.clone(),
+                profile: None,
             })
             .await
             .unwrap();

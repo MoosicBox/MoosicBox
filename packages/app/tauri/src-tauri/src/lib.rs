@@ -1295,7 +1295,7 @@ pub fn run() {
                 let (bundled_endpoint, server_task) = bundled_endpoint;
                 RT.block_on(STATE.activate_endpoint(
                     bundled_endpoint,
-                    moosicbox_app_native::PROFILE,
+                    moosicbox_app_native::DEFAULT_PROFILE,
                     "Bundled server",
                 ))?;
                 let generation = STATE.connection_generation();
@@ -1313,7 +1313,7 @@ pub fn run() {
             }
             #[cfg(all(feature = "moosicbox-app-native", not(feature = "bundled")))]
             tauri::async_runtime::block_on(STATE.activate_persisted_connection(
-                moosicbox_app_native::PROFILE,
+                moosicbox_app_native::DEFAULT_PROFILE,
             ))?;
 
             moosicbox_player::on_playback_event(crate::on_playback_event);

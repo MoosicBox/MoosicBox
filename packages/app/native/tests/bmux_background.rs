@@ -28,10 +28,12 @@ fn settings_navigation_and_connection_fragments_keep_opaque_backgrounds() {
         Connection {
             name: "Disconnected A".into(),
             api_url: "http://127.0.0.1:1".into(),
+            profile: None,
         },
         Connection {
             name: "Disconnected B".into(),
             api_url: "http://127.0.0.1:2".into(),
+            profile: None,
         },
     ];
     let settings: Container = moosicbox_app_native_ui::settings::settings(

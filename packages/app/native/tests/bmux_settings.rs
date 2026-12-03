@@ -42,19 +42,20 @@ fn saved_connection_fields_are_unique_and_stable_across_selection_and_reordering
         .map(|name| Connection {
             name: name.into(),
             api_url: "http://127.0.0.1:8500".into(),
+            profile: None,
         })
         .collect();
     let root: Container =
         moosicbox_app_native_ui::settings::connections_content(&connections, Some(&connections[0]))
             .into();
     let before = fields(&root);
-    assert_eq!(before.len(), connections.len() * 2);
+    assert_eq!(before.len(), connections.len() * 3);
     assert_eq!(
         before
             .values()
             .map(|(name, _)| name.as_str())
             .collect::<BTreeSet<_>>(),
-        BTreeSet::from(["api-url", "name"])
+        BTreeSet::from(["api-url", "name", "profile"])
     );
     ViewState::from_root(root).expect("saved connections must not crash duplicate detection");
 
@@ -106,6 +107,7 @@ fn saved_connection_save_dispatch_serializes_only_its_own_form() {
         .map(|(index, name)| Connection {
             name: name.into(),
             api_url: format!("http://original-{index}.invalid/api"),
+            profile: None,
         })
         .collect();
     for reverse in [false, true] {
@@ -120,7 +122,7 @@ fn saved_connection_save_dispatch_serializes_only_its_own_form() {
             .into();
             ViewState::from_root(root.clone()).unwrap();
             let declared = fields(&root);
-            assert_eq!(declared.len(), 8);
+            assert_eq!(declared.len(), 12);
             let url = format!("/settings/connections?name={}", connection.name);
             let form_path = find_path(
                 &root,
@@ -129,7 +131,7 @@ fn saved_connection_save_dispatch_serializes_only_its_own_form() {
             .expect("actual connection PATCH form");
             let form = at_path(&root, &form_path);
             let own_fields = fields(form);
-            assert_eq!(own_fields.len(), 2);
+            assert_eq!(own_fields.len(), 3);
             let mut values: FormValues = declared
                 .keys()
                 .map(|key| (key.clone(), ControlValue::Text(format!("POISON-{key}"))))
@@ -138,6 +140,7 @@ fn saved_connection_save_dispatch_serializes_only_its_own_form() {
                 let value = match name.as_str() {
                     "name" => format!("Edited connection {selected}"),
                     "api-url" => format!("http://edited-{selected}.invalid/api"),
+                    "profile" => format!("profile-{selected}"),
                     _ => panic!("unexpected connection field {name}"),
                 };
                 values.insert(key, ControlValue::Text(value));
@@ -167,7 +170,7 @@ fn saved_connection_save_dispatch_serializes_only_its_own_form() {
             assert_eq!(
                 request.body,
                 RequestBody::UrlEncoded(format!(
-                    "name=Edited+connection+{selected}&api-url=http%3A%2F%2Fedited-{selected}.invalid%2Fapi"
+                    "name=Edited+connection+{selected}&api-url=http%3A%2F%2Fedited-{selected}.invalid%2Fapi&profile=profile-{selected}"
                 ))
             );
             assert_eq!(fields(&root), declared, "dispatch must not mutate siblings");

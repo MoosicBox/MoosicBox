@@ -17,7 +17,7 @@ use moosicbox_session_models::{PlaybackTarget, UpdateSession, UpdateSessionPlayl
 use moosicbox_ws::models::{InboundPayload, UpdateSessionPayload};
 use switchy::random::seq::SliceRandom as _;
 
-use crate::{PROFILE, RENDERER, STATE};
+use crate::{RENDERER, STATE};
 
 /// The volume to restore when playback is unmuted.
 static VOLUME_BEFORE_MUTE: std::sync::RwLock<f64> = std::sync::RwLock::new(1.0);
@@ -45,7 +45,7 @@ static VOLUME_BEFORE_MUTE: std::sync::RwLock<f64> = std::sync::RwLock::new(1.0);
 ///
 /// # Panics
 ///
-/// * If the default `PROFILE` is missing
+/// * If the active profile has no music APIs
 #[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
 pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), AppStateError> {
     let result = run_action(action, value).await;
@@ -346,7 +346,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                     bit_depth,
                 } => {
                     let api = PROFILES
-                        .get(PROFILE)
+                        .get(&crate::profile().await)
                         .unwrap()
                         .get(api_source)
                         .ok_or_else(|| AppStateError::unknown("Invalid source"))?;
@@ -440,7 +440,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                     next,
                 } => {
                     let api = PROFILES
-                        .get(PROFILE)
+                        .get(&crate::profile().await)
                         .unwrap()
                         .get(api_source)
                         .ok_or_else(|| AppStateError::unknown("Invalid source"))?;
@@ -525,7 +525,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                     api_source,
                 } => {
                     let api = PROFILES
-                        .get(PROFILE)
+                        .get(&crate::profile().await)
                         .unwrap()
                         .get(api_source)
                         .ok_or_else(|| AppStateError::unknown("Invalid source"))?;

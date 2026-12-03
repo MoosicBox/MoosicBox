@@ -167,7 +167,8 @@ impl AppState {
         Ok(())
     }
 
-    /// Activates the persisted connection with a complete runtime context.
+    /// Activates the persisted connection with a complete runtime context,
+    /// using the connection's own profile, else `default_profile`.
     ///
     /// The endpoint, profile, connection name, and stable connection identifier are
     /// applied in one state update so connection-dependent services cannot observe a
@@ -179,12 +180,16 @@ impl AppState {
     /// * If activating the connection state fails
     pub async fn activate_persisted_connection(
         &self,
-        profile: impl Into<String>,
+        default_profile: impl Into<String>,
     ) -> Result<(), AppStateError> {
         let Some(connection) = self.get_current_connection().await? else {
             self.disconnect().await?;
             return Ok(());
         };
+        let profile = connection
+            .profile
+            .clone()
+            .unwrap_or_else(|| default_profile.into());
         let connection_name = self.get_connection_name().await?;
         let connection_id = self.get_or_init_connection_id().await?;
         let config = ConnectionConfig::new(connection.api_url, profile, connection_id)?
@@ -196,7 +201,8 @@ impl AppState {
     /// Selects and immediately activates a persisted remote connection.
     ///
     /// Persistence remains the owner of the user's backend selection while the
-    /// runtime lifecycle receives one complete validated configuration.
+    /// runtime lifecycle receives one complete validated configuration. The
+    /// connection's own profile is used, else `default_profile`.
     ///
     /// # Errors
     ///
@@ -207,9 +213,13 @@ impl AppState {
     pub async fn select_connection(
         &self,
         connection: impl AsRef<Connection>,
-        profile: impl Into<String>,
+        default_profile: impl Into<String>,
     ) -> Result<(), AppStateError> {
         let connection = connection.as_ref();
+        let profile = connection
+            .profile
+            .clone()
+            .unwrap_or_else(|| default_profile.into());
         let persistence = self.persistence().await;
         persistence
             .set(PersistenceKey::Connection, connection)
@@ -713,6 +723,7 @@ mod tests {
         let connection = Connection {
             name: "Test Server".to_string(),
             api_url: "http://127.0.0.1:9".to_string(),
+            profile: None,
         };
         let persistence = state.persistence().await;
         persistence
@@ -779,6 +790,7 @@ mod tests {
         let connection = Connection {
             name: "Test Server".to_string(),
             api_url: "https://test.example.com".to_string(),
+            profile: None,
         };
 
         let connections = state
@@ -808,6 +820,7 @@ mod tests {
         let connection = Connection {
             name: "Current Server".to_string(),
             api_url: "https://current.example.com".to_string(),
+            profile: None,
         };
 
         state
@@ -838,6 +851,7 @@ mod tests {
         let connection = Connection {
             name: "Selected Server".to_string(),
             api_url: "http://127.0.0.1:9".to_string(),
+            profile: None,
         };
 
         state
@@ -878,6 +892,7 @@ mod tests {
         let connection = Connection {
             name: "Temp Server".to_string(),
             api_url: "https://temp.example.com".to_string(),
+            profile: None,
         };
 
         state
@@ -911,11 +926,13 @@ mod tests {
         let connection1 = Connection {
             name: "Server 1".to_string(),
             api_url: "https://server1.example.com".to_string(),
+            profile: None,
         };
 
         let connection2 = Connection {
             name: "Server 2".to_string(),
             api_url: "https://server2.example.com".to_string(),
+            profile: None,
         };
 
         state
@@ -946,6 +963,7 @@ mod tests {
         let connection = Connection {
             name: "Current".to_string(),
             api_url: "https://current.example.com".to_string(),
+            profile: None,
         };
 
         state
@@ -982,6 +1000,7 @@ mod tests {
         let connection = Connection {
             name: "Original".to_string(),
             api_url: "https://original.example.com".to_string(),
+            profile: None,
         };
 
         state
@@ -992,6 +1011,7 @@ mod tests {
         let updated_connection = Connection {
             name: "Updated".to_string(),
             api_url: "https://updated.example.com".to_string(),
+            profile: None,
         };
 
         let connections = state
