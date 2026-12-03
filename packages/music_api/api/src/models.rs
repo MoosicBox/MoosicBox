@@ -17,6 +17,11 @@ pub enum AuthState {
     NotConfigured,
     /// User interaction is required to authenticate.
     AuthenticationRequired,
+    /// The user is approving this device on a verification page.
+    AwaitingAuthorization {
+        /// The page where the user approves this device.
+        url: String,
+    },
     /// Credentials are being checked.
     Validating,
     /// Credentials are accepted.
@@ -36,6 +41,9 @@ impl From<moosicbox_music_api::auth::AuthState> for AuthState {
             moosicbox_music_api::auth::AuthState::NotConfigured => Self::NotConfigured,
             moosicbox_music_api::auth::AuthState::AuthenticationRequired => {
                 Self::AuthenticationRequired
+            }
+            moosicbox_music_api::auth::AuthState::AwaitingAuthorization { url } => {
+                Self::AwaitingAuthorization { url }
             }
             moosicbox_music_api::auth::AuthState::Validating => Self::Validating,
             moosicbox_music_api::auth::AuthState::Authenticated => Self::Authenticated,

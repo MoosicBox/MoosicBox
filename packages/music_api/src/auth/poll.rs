@@ -1,19 +1,45 @@
 //! Poll-based authentication implementation.
 //!
-//! This module provides `PollAuth`, which implements an authentication flow that polls
-//! for authentication status until success or timeout. This is typically used for OAuth-style
-//! flows where the user authenticates on a separate device or browser.
+//! This module provides `PollAuth`, which implements a device authorization
+//! flow: the user approves this device on a verification page, usually in a
+//! browser on another device, while the server checks until they have.
 
-use std::time::Duration;
-
-use switchy_async::futures::FutureExt as _;
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use super::Auth;
 
+/// An error from a source's authorization handlers.
+type BoxError = Box<dyn std::error::Error + Send>;
+
+/// A boxed future returned by an authorization handler.
+type BoxFuture<T> = Pin<Box<dyn Future<Output = Result<T, BoxError>> + Send>>;
+
+/// A started device authorization: where the user approves this device, and
+/// the code that identifies the attempt when checking on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceAuthorization {
+    /// The page where the user approves this device.
+    pub url: String,
+    /// The code that identifies this authorization attempt.
+    pub device_code: String,
+}
+
 /// Poll-based authentication configuration.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PollAuth {
     timeout: Duration,
+    interval: Duration,
+    start: Option<Arc<dyn Fn() -> BoxFuture<DeviceAuthorization> + Send + Sync>>,
+    check: Option<Arc<dyn Fn(String) -> BoxFuture<bool> + Send + Sync>>,
+}
+
+impl std::fmt::Debug for PollAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PollAuth")
+            .field("timeout", &self.timeout)
+            .field("interval", &self.interval)
+            .finish_non_exhaustive()
+    }
 }
 
 impl From<PollAuth> for Auth {
@@ -30,148 +56,233 @@ impl Default for PollAuth {
 }
 
 impl PollAuth {
-    /// Creates a new poll authentication with default timeout (60 seconds).
+    /// Creates a new poll authentication that gives the user a minute to
+    /// approve, checking every two seconds.
     #[must_use]
     pub const fn new() -> Self {
         Self {
             timeout: Duration::from_mins(1),
+            interval: Duration::from_secs(2),
+            start: None,
+            check: None,
         }
     }
 
-    /// Sets the timeout duration.
+    /// Sets how to start an authorization attempt.
+    #[must_use]
+    pub fn with_start<
+        Fut: Future<Output = Result<DeviceAuthorization, BoxError>> + Send + 'static,
+        Func: Fn() -> Fut + Send + Sync + 'static,
+    >(
+        mut self,
+        start: Func,
+    ) -> Self {
+        self.start = Some(Arc::new(move || Box::pin(start())));
+        self
+    }
+
+    /// Sets how to check whether the user has approved an attempt, given its
+    /// device code. The check answers `Ok(false)` while approval is pending.
+    #[must_use]
+    pub fn with_check<
+        Fut: Future<Output = Result<bool, BoxError>> + Send + 'static,
+        Func: Fn(String) -> Fut + Send + Sync + 'static,
+    >(
+        mut self,
+        check: Func,
+    ) -> Self {
+        self.check = Some(Arc::new(move |device_code| Box::pin(check(device_code))));
+        self
+    }
+
+    /// Sets how long the user has to approve.
     #[must_use]
     pub fn with_timeout(mut self, timeout: impl Into<Duration>) -> Self {
         self.timeout = timeout.into();
         self
     }
 
-    /// Sets the timeout duration to the given number of seconds.
+    /// Sets how long the user has to approve, in seconds.
     #[must_use]
     pub const fn with_timeout_secs(mut self, timeout: u64) -> Self {
         self.timeout = Duration::from_secs(timeout);
         self
     }
 
-    /// Sets the timeout duration to the given number of milliseconds.
+    /// Sets how long the user has to approve, in milliseconds.
     #[must_use]
     pub const fn with_timeout_millis(mut self, timeout: u64) -> Self {
         self.timeout = Duration::from_millis(timeout);
         self
     }
 
-    /// Sets the timeout duration.
+    /// Sets how often to check for approval.
+    #[must_use]
+    pub fn with_interval(mut self, interval: impl Into<Duration>) -> Self {
+        self.interval = interval.into();
+        self
+    }
+
+    /// Sets how long the user has to approve.
     pub fn timeout(&mut self, timeout: impl Into<Duration>) -> &mut Self {
         self.timeout = timeout.into();
         self
     }
 
-    /// Sets the timeout duration to the given number of seconds.
+    /// Sets how long the user has to approve, in seconds.
     pub const fn timeout_secs(&mut self, timeout: u64) -> &mut Self {
         self.timeout = Duration::from_secs(timeout);
         self
     }
 
-    /// Sets the timeout duration to the given number of milliseconds.
+    /// Sets how long the user has to approve, in milliseconds.
     pub const fn timeout_millis(&mut self, timeout: u64) -> &mut Self {
         self.timeout = Duration::from_millis(timeout);
         self
     }
 
-    /// Polls for authentication status.
+    /// Starts an authorization attempt.
     ///
     /// # Errors
     ///
-    /// * If the poll operation fails
-    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
-    pub async fn poll(&self) -> Result<bool, Box<dyn std::error::Error + Send>> {
-        Ok(false)
-    }
-}
+    /// * If the source has no way to start one
+    /// * If starting it fails
+    pub async fn start(&self) -> Result<DeviceAuthorization, BoxError> {
+        let Some(start) = &self.start else {
+            return Err(Box::new(std::io::Error::other(
+                "Poll authentication has no start handler",
+            )));
+        };
 
-impl PollAuth {
-    /// Attempts to log in by polling until success or timeout.
+        start().await
+    }
+
+    /// Checks once whether the user has approved the attempt with `device_code`.
     ///
     /// # Errors
     ///
-    /// * If the poll authentication fails
-    pub async fn login(&self) -> Result<bool, Box<dyn std::error::Error + Send>> {
-        switchy_async::select! {
-            success = self.poll().fuse() => {
-                Ok(success?)
-            },
-            () = switchy_async::time::sleep(self.timeout) => {
-                Ok(false)
+    /// * If the check fails
+    pub async fn check(&self, device_code: &str) -> Result<bool, BoxError> {
+        let Some(check) = &self.check else {
+            return Ok(false);
+        };
+
+        check(device_code.to_string()).await
+    }
+
+    /// Checks for approval of the attempt with `device_code` until the user
+    /// approves or the timeout passes, answering whether they approved.
+    ///
+    /// # Errors
+    ///
+    /// * If a check fails
+    pub async fn wait_for_authorization(&self, device_code: &str) -> Result<bool, BoxError> {
+        let checks = self.timeout.as_millis() / self.interval.as_millis().max(1);
+
+        for _ in 0..checks.max(1) {
+            if self.check(device_code).await? {
+                return Ok(true);
             }
+            switchy_async::time::sleep(self.interval).await;
         }
+
+        Ok(false)
     }
 }
 
 #[cfg(test)]
 mod test {
-    use std::time::Duration;
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicU32, Ordering},
+        },
+        time::Duration,
+    };
 
     use pretty_assertions::assert_eq;
 
-    use super::PollAuth;
+    use super::{DeviceAuthorization, PollAuth};
 
     #[test_log::test]
-    fn poll_auth_new_has_default_timeout() {
+    fn poll_auth_new_has_default_timeout_and_interval() {
         let auth = PollAuth::new();
         assert_eq!(auth.timeout, Duration::from_mins(1));
+        assert_eq!(auth.interval, Duration::from_secs(2));
     }
 
     #[test_log::test]
-    fn poll_auth_with_timeout_sets_timeout() {
-        let auth = PollAuth::new().with_timeout(Duration::from_mins(2));
-        assert_eq!(auth.timeout, Duration::from_mins(2));
-    }
+    fn poll_auth_timeout_builders_set_timeout() {
+        assert_eq!(
+            PollAuth::new().with_timeout(Duration::from_mins(2)).timeout,
+            Duration::from_mins(2)
+        );
+        assert_eq!(
+            PollAuth::new().with_timeout_secs(90).timeout,
+            Duration::from_secs(90)
+        );
+        assert_eq!(
+            PollAuth::new().with_timeout_millis(5000).timeout,
+            Duration::from_secs(5)
+        );
 
-    #[test_log::test]
-    fn poll_auth_with_timeout_secs_sets_timeout() {
-        let auth = PollAuth::new().with_timeout_secs(90);
-        assert_eq!(auth.timeout, Duration::from_secs(90));
-    }
-
-    #[test_log::test]
-    fn poll_auth_with_timeout_millis_sets_timeout() {
-        let auth = PollAuth::new().with_timeout_millis(5000);
-        assert_eq!(auth.timeout, Duration::from_secs(5));
-    }
-
-    #[test_log::test]
-    fn poll_auth_timeout_mutable_sets_timeout() {
-        let mut auth = PollAuth::new();
-        let _ = auth.timeout(Duration::from_secs(30));
-        assert_eq!(auth.timeout, Duration::from_secs(30));
-    }
-
-    #[test_log::test]
-    fn poll_auth_timeout_secs_mutable_sets_timeout() {
         let mut auth = PollAuth::new();
         let _ = auth.timeout_secs(45);
         assert_eq!(auth.timeout, Duration::from_secs(45));
     }
 
-    #[test_log::test]
-    fn poll_auth_timeout_millis_mutable_sets_timeout() {
-        let mut auth = PollAuth::new();
-        let _ = auth.timeout_millis(3000);
-        assert_eq!(auth.timeout, Duration::from_secs(3));
+    #[test_log::test(switchy_async::test)]
+    async fn start_fails_without_a_start_handler() {
+        assert!(PollAuth::new().start().await.is_err());
     }
 
     #[test_log::test(switchy_async::test)]
-    async fn poll_auth_poll_returns_false() {
-        let auth = PollAuth::new();
-        let result = auth.poll().await.unwrap();
-        assert!(!result);
+    async fn start_returns_the_verification_page() {
+        let auth = PollAuth::new().with_start(|| async {
+            Ok(DeviceAuthorization {
+                url: "https://example.com/verify".to_string(),
+                device_code: "code".to_string(),
+            })
+        });
+
+        let authorization = auth.start().await.unwrap();
+
+        assert_eq!(authorization.url, "https://example.com/verify");
+        assert_eq!(authorization.device_code, "code");
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn check_is_pending_without_a_check_handler() {
+        assert!(!PollAuth::new().check("code").await.unwrap());
     }
 
     #[test_log::test(switchy_async::test(no_simulator))]
-    async fn poll_auth_login_times_out_when_poll_never_succeeds() {
-        let auth = PollAuth::new().with_timeout_millis(100);
+    async fn wait_for_authorization_returns_once_approved() {
+        let checks = Arc::new(AtomicU32::new(0));
+        let auth = PollAuth::new()
+            .with_interval(Duration::from_millis(5))
+            .with_check({
+                let checks = checks.clone();
+                move |device_code| {
+                    let checks = checks.clone();
+                    async move {
+                        assert_eq!(device_code, "code");
+                        Ok(checks.fetch_add(1, Ordering::SeqCst) == 2)
+                    }
+                }
+            });
 
-        let result = auth.login().await.unwrap();
+        assert!(auth.wait_for_authorization("code").await.unwrap());
+        assert_eq!(checks.load(Ordering::SeqCst), 3);
+    }
 
-        assert!(!result);
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn wait_for_authorization_gives_up_at_the_timeout() {
+        let auth = PollAuth::new()
+            .with_timeout_millis(50)
+            .with_interval(Duration::from_millis(10))
+            .with_check(|_| async { Ok(false) });
+
+        assert!(!auth.wait_for_authorization("code").await.unwrap());
     }
 }

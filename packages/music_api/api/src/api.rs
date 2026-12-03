@@ -242,19 +242,17 @@ pub async fn auth_music_api_endpoint(
             #[cfg(not(feature = "auth-poll"))]
             return Err(ErrorBadRequest("Auth not supported"));
 
+            // Answers right away with the verification page in the auth
+            // state; the login finishes in the background once approved
             #[cfg(feature = "auth-poll")]
             if let Some(auth) = music_api.auth() {
-                let poll_auth = auth
-                    .clone()
-                    .into_poll()
-                    .ok_or_else(|| ErrorBadRequest("Auth not supported"))?;
+                if auth.as_poll().is_none() {
+                    return Err(ErrorBadRequest("Auth not supported"));
+                }
 
-                auth.attempt_login(move |_| {
-                    let poll_auth = poll_auth.clone();
-                    async move { poll_auth.login().await }
-                })
-                .await
-                .map_err(ErrorInternalServerError)?;
+                auth.begin_poll_login()
+                    .await
+                    .map_err(ErrorInternalServerError)?;
             }
         }
     }

@@ -23,6 +23,11 @@ pub enum AuthState {
     NotConfigured,
     /// User interaction is required to authenticate.
     AuthenticationRequired,
+    /// The user is approving this device on a verification page.
+    AwaitingAuthorization {
+        /// The page where the user approves this device.
+        url: String,
+    },
     /// Stored or newly supplied credentials are being checked.
     Validating,
     /// Credentials are accepted.
@@ -398,6 +403,49 @@ impl ApiAuth {
                 Err(error)
             }
         }
+    }
+
+    /// Starts a device authorization login and returns where the user
+    /// approves this device. The state becomes
+    /// [`AuthState::AwaitingAuthorization`] while the login waits in the
+    /// background for approval, then [`AuthState::Authenticated`], or back to
+    /// [`AuthState::AuthenticationRequired`] if the user doesn't approve in
+    /// time.
+    ///
+    /// # Errors
+    ///
+    /// * If the source doesn't use poll authentication
+    /// * If starting the authorization fails
+    #[cfg(feature = "auth-poll")]
+    pub async fn begin_poll_login(
+        &self,
+    ) -> Result<poll::DeviceAuthorization, Box<dyn std::error::Error + Send>> {
+        let Some(poll_auth) = self.as_poll().cloned() else {
+            return Err(Box::new(std::io::Error::other(
+                "Source doesn't use poll authentication",
+            )));
+        };
+
+        let authorization = poll_auth.start().await?;
+        self.set_state(AuthState::AwaitingAuthorization {
+            url: authorization.url.clone(),
+        });
+
+        let auth = self.clone();
+        let device_code = authorization.device_code.clone();
+        switchy_async::task::spawn(async move {
+            match poll_auth.wait_for_authorization(&device_code).await {
+                Ok(logged_in) => auth.set_logged_in(logged_in),
+                Err(e) => {
+                    log::error!("Poll authentication failed: {e:?}");
+                    auth.set_state(AuthState::Failed {
+                        message: e.to_string(),
+                    });
+                }
+            }
+        });
+
+        Ok(authorization)
     }
 
     /// Returns a reference to poll authentication if applicable.
