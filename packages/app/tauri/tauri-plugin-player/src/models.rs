@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
 /// Represents a music track with metadata.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Track {
     /// Unique identifier for the track.
@@ -76,7 +76,7 @@ pub struct InitChannel {
 pub struct InitChannelResponse {}
 
 /// Media control event from the platform.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaEvent {
     /// Play/pause event.

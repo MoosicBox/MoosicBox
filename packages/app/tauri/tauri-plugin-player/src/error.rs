@@ -14,6 +14,9 @@ pub enum Error {
     /// I/O error.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    /// Tauri error, such as failing to reach the main thread.
+    #[error(transparent)]
+    Tauri(#[from] tauri::Error),
     /// Mobile plugin invocation error.
     #[cfg(mobile)]
     #[error(transparent)]
