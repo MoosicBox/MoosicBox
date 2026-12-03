@@ -17,8 +17,8 @@ use moosicbox_music_api_models::search::api::{
 use moosicbox_music_models::ApiSource;
 
 use crate::{
-    BACKGROUND, albums::album_cover_url, artists::artist_cover_url, formatting::classify_name,
-    public_img, state::State,
+    Action, BACKGROUND, albums::album_cover_url, artists::artist_cover_url,
+    formatting::classify_name, public_img, state::State,
 };
 
 /// Renders the global search interface.
@@ -106,8 +106,8 @@ pub fn search(state: &State, api_sources: &[ApiSource], searched: bool, open: bo
                         }
                     }
 
-                    @if let Some(host) = state.connection.as_ref().map(|x| x.api_url.as_str()) {
-                        (search_results(host, api_sources, None, searched))
+                    @if state.connection.is_some() {
+                        (search_results(api_sources, None, searched))
                     }
                 }
             }
@@ -155,7 +155,6 @@ pub fn search(state: &State, api_sources: &[ApiSource], searched: bool, open: bo
 /// or specified source selected by default.
 #[must_use]
 pub fn search_results(
-    host: &str,
     api_sources: &[ApiSource],
     selected: Option<&ApiSource>,
     _searched: bool,
@@ -189,7 +188,9 @@ pub fn search_results(
                         @let selected = selected.is_some_and(|x| x == source);
 
                         div id=(id) .search-results-container hidden=(!selected) {
-                            (results_content(host, source, &[]))
+                            div id=(results_content_id(source)) padding=10 color=#888 {
+                                "Search for artists, albums and tracks"
+                            }
                         }
                     }
                 }
@@ -232,6 +233,9 @@ pub fn results_content(
             gap=10
             overflow-y=auto
         {
+            @if results.is_empty() {
+                div padding=10 color=#888 { "No results" }
+            }
             @for result in results {
                 @match result {
                     ApiGlobalSearchResult::Artist(artist) => {
@@ -249,72 +253,134 @@ pub fn results_content(
     }
 }
 
-/// Renders a search result item for an artist.
-///
-/// Displays artist cover image and name with a link to the artist page.
+/// Renders a search result for an artist, linking to their page.
 #[must_use]
 fn artist_result(host: &str, artist: &ApiGlobalArtistSearchResult) -> Containers {
-    let artist_id = artist.artist_id.clone();
-    let source = artist.api_source.clone();
-    container! {
-        div direction=row {
-            @let size = 70;
-            anchor href={"/artists?artistId="(artist_id)"&source="(source)} {
-                image
-                    src=(artist_cover_url(host, &artist_id, &source, artist.contains_cover, size, size))
-                    width=(size)
-                    height=(size);
-            }
-            anchor href={"/artists?artistId="(artist_id)"&source="(source)} {
-                (artist.title)
-            }
-        }
-    }
+    let source = &artist.api_source;
+    let cover = artist_cover_url(
+        host,
+        &artist.artist_id,
+        source,
+        artist.contains_cover,
+        RESULT_COVER_SIZE,
+        RESULT_COVER_SIZE,
+    );
+    let href = format!("/artists?artistId={}&source={source}", artist.artist_id);
+
+    result_row(&cover, &href, &artist.title, "Artist", &container! {})
 }
 
-/// Renders a search result item for an album.
-///
-/// Displays album cover image and title with a link to the album page.
+/// Renders a search result for an album, linking to its page, with
+/// buttons to play it or add it to the queue.
 #[must_use]
 fn album_result(host: &str, album: &ApiGlobalAlbumSearchResult) -> Containers {
-    let album_id = album.album_id.clone();
-    let source = album.api_source.clone();
+    let source = &album.api_source;
+    let cover = album_cover_url(
+        host,
+        &album.album_id,
+        source,
+        album.contains_cover,
+        RESULT_COVER_SIZE,
+        RESULT_COVER_SIZE,
+    );
+    let href = format!("/albums?albumId={}&source={source}", album.album_id);
+    let play = Action::PlayAlbum {
+        album_id: album.album_id.clone(),
+        api_source: source.clone(),
+        version_source: None,
+        sample_rate: None,
+        bit_depth: None,
+    };
+    let queue = Action::AddAlbumToQueue {
+        album_id: album.album_id.clone(),
+        api_source: source.clone(),
+        version_source: None,
+        sample_rate: None,
+        bit_depth: None,
+    };
+
+    result_row(
+        &cover,
+        &href,
+        &album.title,
+        &format!("Album by {}", album.artist),
+        &container! {
+            (result_action(public_img!("play-button-white.svg"), play))
+            (result_action(public_img!("plus-white.svg"), queue))
+        },
+    )
+}
+
+/// Renders a search result for a track, linking to its album, with
+/// buttons to play it, play it next, or add it to the queue.
+#[must_use]
+fn track_result(host: &str, track: &ApiGlobalTrackSearchResult) -> Containers {
+    let source = &track.api_source;
+    let cover = album_cover_url(
+        host,
+        &track.album_id,
+        source,
+        track.contains_cover,
+        RESULT_COVER_SIZE,
+        RESULT_COVER_SIZE,
+    );
+    let href = format!("/albums?albumId={}&source={source}", track.album_id);
+    let play = Action::PlayTracks {
+        track_ids: vec![track.track_id.clone()],
+        api_source: source.clone(),
+    };
+    let queue = |next| Action::QueueTracks {
+        track_ids: vec![track.track_id.clone()],
+        api_source: source.clone(),
+        next,
+    };
+
+    result_row(
+        &cover,
+        &href,
+        &track.title,
+        &format!("Track on {} by {}", track.album, track.artist),
+        &container! {
+            (result_action(public_img!("play-button-white.svg"), play))
+            (result_action(public_img!("next-button-white.svg"), queue(true)))
+            (result_action(public_img!("plus-white.svg"), queue(false)))
+        },
+    )
+}
+
+/// Edge length of a search result's cover.
+const RESULT_COVER_SIZE: u16 = 70;
+
+/// Renders a search result: its cover and title linking to `href`, what
+/// kind of result it is, and its actions.
+fn result_row(
+    cover: &str,
+    href: &str,
+    title: &str,
+    kind: &str,
+    actions: &Containers,
+) -> Containers {
     container! {
-        div direction=row {
-            @let size = 70;
-            anchor href={"/albums?albumId="(album_id)"&source="(source)} {
-                image
-                    src=(album_cover_url(host, &album_id, &source, album.contains_cover, size, size))
-                    width=(size)
-                    height=(size);
+        div direction=row gap=10 align-items=center {
+            anchor href=(href) width=(RESULT_COVER_SIZE) height=(RESULT_COVER_SIZE) {
+                image src=(cover) width=(RESULT_COVER_SIZE) height=(RESULT_COVER_SIZE);
             }
-            anchor href={"/albums?albumId="(album_id)"&source="(source)} {
-                (album.title)
+            div flex=1 gap=3 {
+                anchor href=(href) { (title) }
+                div color=#888 { (kind) }
             }
+            div direction=row gap=10 padding-right=10 { (actions) }
         }
     }
 }
 
-/// Renders a search result item for a track.
-///
-/// Displays album cover image and track title with a link to the album page.
-#[must_use]
-fn track_result(host: &str, track: &ApiGlobalTrackSearchResult) -> Containers {
-    let album_id = track.album_id.clone();
-    let title = track.title.clone();
-    let source = track.api_source.clone();
+/// Renders one of a search result's action buttons.
+fn result_action(icon: &str, action: Action) -> Containers {
+    let size = 18;
+
     container! {
-        div direction=row {
-            @let size = 70;
-            anchor href={"/albums?albumId="(album_id)"&source="(source)} {
-                image
-                    src=(album_cover_url(host, &album_id, &source, track.contains_cover, size, size))
-                    width=(size)
-                    height=(size);
-            }
-            anchor href={"/albums?albumId="(album_id)"&source="(source)} {
-                (title)
-            }
+        button width=(size) height=(size) fx-click=(action) {
+            image width=(size) height=(size) src=(icon);
         }
     }
 }
