@@ -18,7 +18,18 @@ export default defineConfig({
                     setupFiles: ['tests/setup.ts'],
                     browser: {
                         enabled: true,
-                        provider: playwright(),
+                        // CI runners come with Chrome installed; using it avoids
+                        // downloading Playwright's Chromium, whose CDN stalls
+                        provider: playwright(
+                            process.env.PLAYWRIGHT_CHANNEL
+                                ? {
+                                      launchOptions: {
+                                          channel:
+                                              process.env.PLAYWRIGHT_CHANNEL,
+                                      },
+                                  }
+                                : {},
+                        ),
                         instances: [{ browser: 'chromium' }],
                         headless: true,
                         screenshotFailures: false,
