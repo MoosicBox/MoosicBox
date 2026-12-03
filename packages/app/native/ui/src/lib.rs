@@ -253,10 +253,10 @@ impl<'a> TryFrom<&'a str> for Action {
 ///
 /// Includes the application logo, settings link, and navigation links to main sections.
 #[must_use]
-pub fn sidebar_navigation() -> Containers {
+pub fn sidebar_navigation(state: &State) -> Containers {
     container! {
         aside width=calc(max(240, min(280, 15%))) height=100% background=(DARK_BACKGROUND) {
-            div .navigation-bar padding=20 {
+            div .navigation-bar padding=20 gap=10 {
                 @let size = 36;
                 div .navigation-bar-header direction=row align-items=center height=(size) {
                     @let icon_size = 36;
@@ -313,6 +313,38 @@ pub fn sidebar_navigation() -> Containers {
                         }
                     }
                 }
+                (connection_indicator(&state.connection_status))
+            }
+        }
+    }
+}
+
+/// DOM element ID for the sidebar's connection status.
+pub const CONNECTION_INDICATOR_ID: &str = "connection-indicator";
+
+/// Renders the server connection's status as a colored dot and label, with
+/// a retry button when the connection failed.
+#[must_use]
+pub fn connection_indicator(status: &moosicbox_app_models::ConnectionStatus) -> Containers {
+    use moosicbox_app_models::ConnectionStatus;
+
+    let (color, label) = match status {
+        ConnectionStatus::Ready => ("#4c4", "Connected"),
+        ConnectionStatus::Connecting | ConnectionStatus::StartingBackend => ("#cc4", "Connecting…"),
+        ConnectionStatus::Reconnecting { .. } => ("#cc4", "Reconnecting…"),
+        ConnectionStatus::AuthenticationRequired => ("#c84", "Sign-in required"),
+        ConnectionStatus::Failed { .. } => ("#c44", "Can't reach the server"),
+        ConnectionStatus::Unconfigured => ("#888", "No server"),
+        ConnectionStatus::ShuttingDown => ("#888", "Disconnecting…"),
+    };
+    let dot_size = 8;
+
+    container! {
+        div id=(CONNECTION_INDICATOR_ID) direction=row gap=8 align-items=center color=#aaa {
+            div width=(dot_size) height=(dot_size) border-radius=(dot_size) background=(color) {}
+            (label)
+            @if matches!(status, ConnectionStatus::Failed { .. }) {
+                button hx-post="/connection/reconnect" color=#8af { "Retry" }
             }
         }
     }
@@ -833,7 +865,7 @@ pub fn page(state: &State, slot: &Containers) -> Containers {
                 direction=row
                 height=calc(100% - FOOTER_HEIGHT)
             {
-                (sidebar_navigation())
+                (sidebar_navigation(state))
                 (main(&slot))
             }
             (footer(state))

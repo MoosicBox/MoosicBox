@@ -223,6 +223,9 @@ impl AppRoutes for Router {
         .with_route_result("/confirm-delete", |req| async move {
             routes::handle_route_result(routes::confirm_delete_route(&req))
         })
+        .with_no_content_result("/connection/reconnect", |req| async move {
+            routes::reconnect_route(req).await
+        })
         .with_route_result("/playback-quality", |req| async {
             routes::handle_route_result(routes::playback_quality_route(req).await)
         })
@@ -340,6 +343,7 @@ pub async fn init_app_state(
         .with_on_current_sessions_updated_listener(events::current_sessions_updated)
         .with_on_audio_zone_with_sessions_updated_listener(events::audio_zone_with_sessions_updated)
         .with_on_connections_updated_listener(events::connections_updated)
+        .with_on_connection_status_updated_listener(events::connection_status_updated)
         .with_on_after_handle_playback_update_listener(events::handle_playback_update)
         .with_on_after_handle_ws_message_listener(downloads::handle_ws_message)
         .with_on_after_handle_ws_message_listener(scans::handle_ws_message)

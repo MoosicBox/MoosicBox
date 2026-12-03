@@ -236,3 +236,17 @@ async fn update_playlist_sessions() {
         log::error!("Failed to render: {e:?}");
     }
 }
+
+/// Shows a connection status change in the sidebar.
+pub async fn connection_status_updated(status: moosicbox_app_models::ConnectionStatus) {
+    let markup = moosicbox_app_native_ui::connection_indicator(&status);
+    let Some(renderer) = RENDERER.get() else {
+        return;
+    };
+    if let Err(e) = renderer
+        .render(View::builder().with_fragments(markup).build())
+        .await
+    {
+        log::error!("Failed to render connection status: {e:?}");
+    }
+}

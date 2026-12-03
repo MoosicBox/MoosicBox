@@ -554,6 +554,27 @@ pub async fn playback_quality_route(req: RouteRequest) -> Result<Content, RouteE
         .build())
 }
 
+/// Handles reconnecting to the current server connection after a failure.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not POST
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::AppState`] if reconnecting fails
+pub async fn reconnect_route(req: RouteRequest) -> Result<(), RouteError> {
+    if !matches!(req.method, Method::Post) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+
+    let Some(connection) = STATE.get_current_connection().await? else {
+        return Err(RouteError::MissingConnection);
+    };
+
+    STATE.select_connection(&connection, PROFILE).await?;
+
+    Ok(())
+}
+
 /// Renders a dialog that confirms deleting a route's resource: `message`
 /// explains what's deleted, and confirming sends a `DELETE` to `url`.
 ///
