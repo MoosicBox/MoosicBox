@@ -875,6 +875,7 @@ pub fn page(state: &State, slot: &Containers) -> Containers {
             (playback_quality::playback_quality_modal())
             (dialog_slot())
             (scan_status(None))
+            (toast_slot())
             (search(state, &api_sources, false, false))
         }
     }
@@ -965,24 +966,34 @@ pub fn scan_status(progress: Option<ScanProgress>) -> Containers {
             scanned,
             total,
             finished: false,
-        }) => scan_banner(&format!("Scanning: {scanned} of {total} tracks"), false),
+        }) => notice(
+            SCAN_STATUS_ID,
+            &format!("Scanning: {scanned} of {total} tracks"),
+            10,
+            false,
+        ),
         Some(ScanProgress {
             scanned,
             finished: true,
             ..
-        }) => scan_banner(&format!("Scan finished: {scanned} tracks"), true),
+        }) => notice(
+            SCAN_STATUS_ID,
+            &format!("Scan finished: {scanned} tracks"),
+            10,
+            true,
+        ),
     }
 }
 
-/// Renders the scan banner with `message`, fading out after a few seconds
-/// when `fade` is set.
-fn scan_banner(message: &str, fade: bool) -> Containers {
+/// Renders a notice floating at the top of the app, `top` pixels down,
+/// fading out after a few seconds when `fade` is set.
+fn notice(id: &str, message: &str, top: u16, fade: bool) -> Containers {
     let banner = container! {
         div
             position=fixed
-            top=10
-            left=calc(50% - 150)
-            width=300
+            top=(top)
+            left=calc(50% - 175)
+            width=350
             padding=10
             border-radius=10
             background=(DARK_BACKGROUND)
@@ -995,17 +1006,29 @@ fn scan_banner(message: &str, fade: bool) -> Containers {
 
     if fade {
         container! {
-            div
-                id=(SCAN_STATUS_ID)
-                visibility=hidden
-                fx-immediate=fx { show_self().delay_off(5000) }
-            {
+            div id=(id) visibility=hidden fx-immediate=fx { show_self().delay_off(5000) } {
                 (banner)
             }
         }
     } else {
-        container! { div id=(SCAN_STATUS_ID) { (banner) } }
+        container! { div id=(id) { (banner) } }
     }
+}
+
+/// DOM element ID for the error toast.
+pub const TOAST_ID: &str = "toast";
+
+/// Renders the empty toast slot.
+#[must_use]
+pub fn toast_slot() -> Containers {
+    container! { div id=(TOAST_ID) visibility=hidden {} }
+}
+
+/// Renders a toast telling the user something went wrong, which fades out
+/// after a few seconds.
+#[must_use]
+pub fn toast(message: &str) -> Containers {
+    notice(TOAST_ID, message, 60, true)
 }
 
 /// DOM element ID of the page's dialog slot, which routes and actions fill

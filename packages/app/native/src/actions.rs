@@ -48,6 +48,21 @@ static VOLUME_BEFORE_MUTE: std::sync::RwLock<f64> = std::sync::RwLock::new(1.0);
 /// * If the default `PROFILE` is missing
 #[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
 pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), AppStateError> {
+    let result = run_action(action, value).await;
+
+    if let Err(e) = &result {
+        show(moosicbox_app_native_ui::toast(&format!(
+            "Something went wrong: {e}"
+        )))
+        .await;
+    }
+
+    result
+}
+
+/// Runs an action, without reporting failures to the user.
+#[allow(clippy::too_many_lines)]
+async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppStateError> {
     log::debug!("handle_action: action={action:?} value={value:?}");
 
     match &action {
@@ -147,7 +162,7 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
                         && !session.playing
                         && chosen != base.playback_target
                     {
-                        show_dialog(confirm_dialog(
+                        show(confirm_dialog(
                             "Change playback target?",
                             vec![
                                 DialogChoice::Action("No", Action::PlayOnSessionTarget),
@@ -573,15 +588,19 @@ async fn send(update: UpdateSession) -> Result<(), AppStateError> {
         .await
 }
 
-/// Shows a dialog rendered into the page's dialog slot.
-async fn show_dialog(dialog: Containers) {
-    let view = View::builder().with_fragments(dialog).build();
-    if let Err(e) = RENDERER.get().unwrap().render(view).await {
-        log::error!("Failed to show dialog: {e:?}");
+/// Shows markup rendered into one of the page's slots, such as a dialog or
+/// a toast.
+async fn show(markup: Containers) {
+    let Some(renderer) = RENDERER.get() else {
+        return;
+    };
+    let view = View::builder().with_fragments(markup).build();
+    if let Err(e) = renderer.render(view).await {
+        log::error!("Failed to show {e:?}");
     }
 }
 
 /// Closes the dialog in the page's dialog slot.
 async fn close_dialog() {
-    show_dialog(moosicbox_app_native_ui::dialog_slot()).await;
+    show(moosicbox_app_native_ui::dialog_slot()).await;
 }
