@@ -84,9 +84,7 @@ impl Rules {
                 && self.os_named_in.is_empty()
                 && self.forbid.is_empty())
             {
-                return Err(
-                    "`runs = false` scans nothing, so it takes no other rules".to_owned(),
-                );
+                return Err("`runs = false` scans nothing, so it takes no other rules".to_owned());
             }
             return Ok(());
         }
@@ -117,13 +115,19 @@ mod tests {
     use super::*;
 
     fn rules(metadata: &serde_json::Value) -> Result<Rules, String> {
-        Rules::from_metadata(metadata, Path::new(env!("CARGO_MANIFEST_DIR")).join("src").as_path())
+        Rules::from_metadata(
+            metadata,
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src").as_path(),
+        )
     }
 
     #[test]
     fn a_crate_without_the_table_runs_and_is_scanned_whole() {
         assert_eq!(rules(&serde_json::json!(null)), Ok(Rules::default()));
-        assert_eq!(rules(&serde_json::json!({ "other": 1 })), Ok(Rules::default()));
+        assert_eq!(
+            rules(&serde_json::json!({ "other": 1 })),
+            Ok(Rules::default())
+        );
     }
 
     #[test]
@@ -139,7 +143,8 @@ mod tests {
 
     #[test]
     fn a_crate_that_does_not_run_says_why_and_nothing_else() {
-        let ok = serde_json::json!({ "switchy": { "simulation": { "runs": false, "reason": "types" }}});
+        let ok =
+            serde_json::json!({ "switchy": { "simulation": { "runs": false, "reason": "types" }}});
         assert!(rules(&ok).is_ok());
         let no_reason = serde_json::json!({ "switchy": { "simulation": { "runs": false }}});
         assert!(rules(&no_reason).unwrap_err().contains("reason"));

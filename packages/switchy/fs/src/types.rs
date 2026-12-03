@@ -237,7 +237,8 @@ impl Metadata {
     /// # Errors
     /// * `Unsupported` when the platform does not report it.
     pub fn modified(&self) -> std::io::Result<SystemTime> {
-        self.modified.ok_or_else(|| time_unsupported("modification"))
+        self.modified
+            .ok_or_else(|| time_unsupported("modification"))
     }
 
     /// The creation (birth) time.

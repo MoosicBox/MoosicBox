@@ -1182,7 +1182,9 @@ pub mod sync {
             return crate::standard::sync::create_dir(path);
         }
 
-        with_vfs(OpClass::DirOp, |vfs| vfs.create_dir(ROOT, path.as_ref(), 0o777))
+        with_vfs(OpClass::DirOp, |vfs| {
+            vfs.create_dir(ROOT, path.as_ref(), 0o777)
+        })
     }
 
     /// Creates a directory and all missing parent directories
@@ -1197,7 +1199,9 @@ pub mod sync {
             return crate::standard::sync::create_dir_all(path);
         }
 
-        with_vfs(OpClass::DirOp, |vfs| vfs.create_dir_all(ROOT, path.as_ref(), 0o777))
+        with_vfs(OpClass::DirOp, |vfs| {
+            vfs.create_dir_all(ROOT, path.as_ref(), 0o777)
+        })
     }
 
     /// Removes a directory and all its contents recursively
@@ -1214,7 +1218,9 @@ pub mod sync {
             return crate::standard::sync::remove_dir_all(path);
         }
 
-        with_vfs(OpClass::DirOp, |vfs| vfs.remove_dir_all(ROOT, path.as_ref()))
+        with_vfs(OpClass::DirOp, |vfs| {
+            vfs.remove_dir_all(ROOT, path.as_ref())
+        })
     }
 
     /// Exclusively create a writable file with owner-only (`0o600`) permissions.
@@ -1246,7 +1252,9 @@ pub mod sync {
         if super::real_fs_support::is_real_fs() {
             return crate::standard::sync::symlink_metadata(path);
         }
-        with_vfs(OpClass::Metadata, |vfs| vfs.stat(ROOT, path.as_ref(), false))
+        with_vfs(OpClass::Metadata, |vfs| {
+            vfs.stat(ROOT, path.as_ref(), false)
+        })
     }
 
     /// Inspect an entry, following symbolic links.
@@ -1327,7 +1335,9 @@ pub mod sync {
         if super::real_fs_support::is_real_fs() {
             return crate::standard::sync::rename(from, to);
         }
-        with_vfs(OpClass::Rename, |vfs| vfs.rename(ROOT, from.as_ref(), ROOT, to.as_ref(), false))
+        with_vfs(OpClass::Rename, |vfs| {
+            vfs.rename(ROOT, from.as_ref(), ROOT, to.as_ref(), false)
+        })
     }
 
     /// Rename without replacing: fails with `EEXIST` if `to` exists (also a dangling
@@ -1340,7 +1350,9 @@ pub mod sync {
         if super::real_fs_support::is_real_fs() {
             return crate::standard::sync::rename_noreplace(from, to);
         }
-        with_vfs(OpClass::Rename, |vfs| vfs.rename(ROOT, from.as_ref(), ROOT, to.as_ref(), true))
+        with_vfs(OpClass::Rename, |vfs| {
+            vfs.rename(ROOT, from.as_ref(), ROOT, to.as_ref(), true)
+        })
     }
 
     /// Remove a file or symbolic link (never a directory).
@@ -1378,7 +1390,9 @@ pub mod sync {
         if super::real_fs_support::is_real_fs() {
             return crate::standard::sync::hard_link(original, link);
         }
-        with_vfs(OpClass::DirOp, |vfs| vfs.hard_link(ROOT, original.as_ref(), ROOT, link.as_ref()))
+        with_vfs(OpClass::DirOp, |vfs| {
+            vfs.hard_link(ROOT, original.as_ref(), ROOT, link.as_ref())
+        })
     }
 
     /// Create a symbolic link at `link` pointing to `original` (which need not exist).
@@ -1390,7 +1404,9 @@ pub mod sync {
         if super::real_fs_support::is_real_fs() {
             return crate::standard::sync::symlink(original, link);
         }
-        with_vfs(OpClass::DirOp, |vfs| vfs.symlink(original.as_ref(), ROOT, link.as_ref()))
+        with_vfs(OpClass::DirOp, |vfs| {
+            vfs.symlink(original.as_ref(), ROOT, link.as_ref())
+        })
     }
 
     /// Read the target of a symbolic link.
@@ -1418,7 +1434,9 @@ pub mod sync {
         if super::real_fs_support::is_real_fs() {
             return crate::standard::sync::set_permissions(path, permissions);
         }
-        with_vfs(OpClass::Metadata, |vfs| vfs.set_mode(ROOT, path.as_ref(), permissions.mode()))
+        with_vfs(OpClass::Metadata, |vfs| {
+            vfs.set_mode(ROOT, path.as_ref(), permissions.mode())
+        })
     }
 
     /// The simulated effective user id of the current namespace.
@@ -1492,7 +1510,9 @@ pub mod sync {
             return crate::standard::sync::canonicalize(path);
         }
 
-        with_vfs(OpClass::Metadata, |vfs| vfs.canonicalize(ROOT, path.as_ref()))
+        with_vfs(OpClass::Metadata, |vfs| {
+            vfs.canonicalize(ROOT, path.as_ref())
+        })
     }
 
     fn list_dir(path: &Path) -> std::io::Result<Vec<DirEntry>> {
@@ -3970,7 +3990,11 @@ pub mod temp_dir {
         fn create_in(&self, dir: &Path) -> std::io::Result<TempDir> {
             let filesystem = super::current_filesystem();
             super::sync::create_dir_all(dir)?;
-            let attempts = if self.rand_bytes == 0 { 1 } else { MAX_ATTEMPTS };
+            let attempts = if self.rand_bytes == 0 {
+                1
+            } else {
+                MAX_ATTEMPTS
+            };
             for _ in 0..attempts {
                 let path = dir.join(generate_temp_name(
                     self.prefix.as_deref(),
@@ -4127,17 +4151,20 @@ pub mod temp_dir {
             assert!(exists(second.path()));
 
             drop(first);
-            assert!(exists(second.path()), "dropping one must not remove another");
+            assert!(
+                exists(second.path()),
+                "dropping one must not remove another"
+            );
         }
 
         #[test_log::test]
         fn test_tempdir_retries_when_name_exists() {
             let seed = 42;
             // The first name this seed draws.
-            let taken = switchy_simulation::with_context(
-                switchy_simulation::Context::new(seed),
-                || generate_temp_name(None, None, 6),
-            );
+            let taken =
+                switchy_simulation::with_context(switchy_simulation::Context::new(seed), || {
+                    generate_temp_name(None, None, 6)
+                });
             switchy_simulation::with_context(switchy_simulation::Context::new(seed), || {
                 crate::simulator::sync::create_dir_all(Path::new("/tmp").join(&taken)).unwrap();
                 let temp = TempDir::new().unwrap();
@@ -4161,12 +4188,14 @@ pub mod temp_dir {
         #[test_log::test]
         fn test_tempdir_dropped_on_another_thread_is_removed_from_its_namespace() {
             let filesystem = std::sync::Arc::new(crate::simulator::Filesystem::new());
-            let temp =
-                crate::simulator::with_filesystem(&filesystem, || TempDir::new().unwrap());
+            let temp = crate::simulator::with_filesystem(&filesystem, || TempDir::new().unwrap());
             let path = temp.path().to_path_buf();
             std::thread::spawn(move || drop(temp)).join().unwrap();
             crate::simulator::with_filesystem(&filesystem, || {
-                assert!(!exists(&path), "directory should be removed from its namespace");
+                assert!(
+                    !exists(&path),
+                    "directory should be removed from its namespace"
+                );
                 assert!(exists("/tmp"));
             });
             assert!(filesystem.temp_dirs.lock().unwrap().is_empty());

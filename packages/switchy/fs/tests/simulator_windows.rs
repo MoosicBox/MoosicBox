@@ -7,8 +7,8 @@ use std::{io::Write as _, sync::Arc};
 use switchy_fs::{
     simulator::{Filesystem, Personality, set_run_personality, with_filesystem},
     sync::{
-        Dir, File, OpenOptions, create_dir, create_dir_all, hard_link, metadata,
-        read_dir_sorted, read_to_string, remove_dir_all, remove_file, rename, symlink, write,
+        Dir, File, OpenOptions, create_dir, create_dir_all, hard_link, metadata, read_dir_sorted,
+        read_to_string, remove_dir_all, remove_file, rename, symlink, write,
     },
 };
 use switchy_simulation::{Context, with_context};

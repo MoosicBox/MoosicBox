@@ -142,7 +142,11 @@ fn check_claims(args: &Args, export: &std::path::Path) -> ExitCode {
     println!(
         "{} files in the profile; `runs = false` claims {}",
         executed.files(),
-        if passed { "held" } else { "BROKEN: remove the crate's `runs = false` so the check scans it" }
+        if passed {
+            "held"
+        } else {
+            "BROKEN: remove the crate's `runs = false` so the check scans it"
+        }
     );
     if passed {
         ExitCode::SUCCESS

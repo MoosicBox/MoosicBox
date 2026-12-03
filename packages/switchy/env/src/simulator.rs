@@ -830,9 +830,9 @@ mod tests {
                 let vars_clone = vars.clone();
                 let handle = thread::spawn(move || {
                     let env = SimulatorEnv {
-            vars: vars_clone,
-            base: host_vars,
-        };
+                        vars: vars_clone,
+                        base: host_vars,
+                    };
                     for _ in 0..100 {
                         // Read operations
                         let _ = env.var("PORT");
@@ -848,9 +848,9 @@ mod tests {
             let vars_clone = vars.clone();
             let writer = thread::spawn(move || {
                 let env = SimulatorEnv {
-            vars: vars_clone,
-            base: host_vars,
-        };
+                    vars: vars_clone,
+                    base: host_vars,
+                };
                 for j in 0..100 {
                     env.set_var("CONCURRENT_VAR", &format!("value_{j}"));
                 }
@@ -959,20 +959,29 @@ mod tests {
         let run = switchy_simulation::Context::new(1);
         run.begin_run();
         switchy_simulation::with_context(Arc::clone(&run), || {
-            assert!(var("SWITCHY_ENV_SEALED_HOST").is_err(), "a run cannot read the host");
+            assert!(
+                var("SWITCHY_ENV_SEALED_HOST").is_err(),
+                "a run cannot read the host"
+            );
             assert_eq!(var("SWITCHY_ENV_SEALED_PASSED").unwrap(), "passed");
             assert_eq!(var("SIMULATOR_SEALED_KNOB").unwrap(), "knob");
             assert_eq!(var("PORT").unwrap(), "8080", "the defaults are there");
             set_var("SWITCHY_ENV_SEALED_WRITTEN", "run");
             reset();
             assert!(var("SWITCHY_ENV_SEALED_WRITTEN").is_err());
-            assert!(var("SWITCHY_ENV_SEALED_HOST").is_err(), "a reset stays sealed");
+            assert!(
+                var("SWITCHY_ENV_SEALED_HOST").is_err(),
+                "a reset stays sealed"
+            );
             set_var("SWITCHY_ENV_SEALED_WRITTEN", "run");
         });
         let other = switchy_simulation::Context::new(2);
         other.begin_run();
         switchy_simulation::with_context(other, || {
-            assert!(var("SWITCHY_ENV_SEALED_WRITTEN").is_err(), "runs are separate");
+            assert!(
+                var("SWITCHY_ENV_SEALED_WRITTEN").is_err(),
+                "runs are separate"
+            );
         });
         // Outside a run, the host's environment.
         std::thread::spawn(|| {

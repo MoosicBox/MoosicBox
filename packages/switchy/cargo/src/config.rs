@@ -126,16 +126,23 @@ mod tests {
         .unwrap();
         assert_eq!(config.forbid, ["x("]);
         let v = |s: &str| semver::Version::parse(s).unwrap();
-        assert_eq!(config.audit("uuid", &v("1.18.0")).unwrap().verdict, Verdict::Restricted);
+        assert_eq!(
+            config.audit("uuid", &v("1.18.0")).unwrap().verdict,
+            Verdict::Restricted
+        );
         assert!(config.audit("uuid", &v("2.0.0")).is_none());
         assert!(config.audit("itoa", &v("9.9.9")).is_some());
-        assert_eq!(config.audit("hyper", &v("1.0.0")).unwrap().verdict, Verdict::NotRun);
+        assert_eq!(
+            config.audit("hyper", &v("1.0.0")).unwrap().verdict,
+            Verdict::NotRun
+        );
         assert!(config.audit("rand", &v("0.8.5")).is_none());
     }
 
     #[test]
     fn malformed_entries_are_errors() {
-        let bad_version = "[[audit]]\nname = \"a\"\nversion = \"~~1\"\nverdict = \"pure\"\nreason = \"r\"";
+        let bad_version =
+            "[[audit]]\nname = \"a\"\nversion = \"~~1\"\nverdict = \"pure\"\nreason = \"r\"";
         assert!(Config::parse(bad_version).unwrap_err().contains("version"));
         let no_reason = "[[audit]]\nname = \"a\"\nverdict = \"pure\"\nreason = \" \"";
         assert!(Config::parse(no_reason).unwrap_err().contains("reason"));

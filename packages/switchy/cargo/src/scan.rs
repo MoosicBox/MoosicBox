@@ -46,7 +46,9 @@ use std::{
 
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use quote::ToTokens as _;
-use syn::{Attribute, Expr, Item, ItemMod, ItemUse, Meta, UseTree, spanned::Spanned as _, visit::Visit};
+use syn::{
+    Attribute, Expr, Item, ItemMod, ItemUse, Meta, UseTree, spanned::Spanned as _, visit::Visit,
+};
 
 use crate::manifest::Rules;
 
@@ -244,7 +246,11 @@ pub fn scan(
     // `SWITCHY_CARGO_SHOW_UNREACHED`: name the source files no module declaration reached
     // (test-only modules, other platforms' backends, or a declaration the walk cannot see).
     if std::env::var_os("SWITCHY_CARGO_SHOW_UNREACHED").is_some() {
-        let reached: BTreeSet<&str> = crate_tree.files.iter().map(|f| f.relative.as_str()).collect();
+        let reached: BTreeSet<&str> = crate_tree
+            .files
+            .iter()
+            .map(|f| f.relative.as_str())
+            .collect();
         let mut all = Vec::new();
         collect_sources(src, src, &mut all);
         for file in all.iter().filter(|f| !reached.contains(f.as_str())) {
@@ -255,7 +261,10 @@ pub fn scan(
     for module in &crate_tree.files {
         let relative = &module.relative;
         if (!rules.only.is_empty()
-            && !rules.only.iter().any(|only| relative.starts_with(only.as_str())))
+            && !rules
+                .only
+                .iter()
+                .any(|only| relative.starts_with(only.as_str())))
             || rules
                 .native
                 .iter()
@@ -488,8 +497,7 @@ impl CrateTree {
                     child.push(name.clone());
                     let path_attr = path_attribute(&item_mod.attrs);
                     if let Some((_, inner)) = &item_mod.content {
-                        let inner_dir =
-                            path_attr.map_or_else(|| dir.join(&name), |p| dir.join(p));
+                        let inner_dir = path_attr.map_or_else(|| dir.join(&name), |p| dir.join(p));
                         self.index_items(inner, &child, &inner_dir, features, children);
                     } else {
                         let file = path_attr.map_or_else(
@@ -633,10 +641,7 @@ fn wrapped_items(tokens: &TokenStream) -> Option<Vec<Item>> {
 
 /// The directory a module file's child modules live in.
 fn module_dir(path: &Path) -> PathBuf {
-    let dir = path
-        .parent()
-        .unwrap_or_else(|| Path::new(""))
-        .to_path_buf();
+    let dir = path.parent().unwrap_or_else(|| Path::new("")).to_path_buf();
     match path.file_name().and_then(|n| n.to_str()) {
         Some("lib.rs" | "main.rs" | "mod.rs") => dir,
         _ => dir.join(
@@ -914,8 +919,7 @@ impl Scanner<'_> {
         for item in items {
             match item {
                 Item::Macro(item_macro)
-                    if item_macro.ident.is_none()
-                        && compiled(&item_macro.attrs, self.features) =>
+                    if item_macro.ident.is_none() && compiled(&item_macro.attrs, self.features) =>
                 {
                     match wrapped_items(&item_macro.mac.tokens) {
                         Some(inner) => expanded.extend(inner),
@@ -1054,9 +1058,7 @@ impl Scanner<'_> {
 
     fn method(&mut self, span: Span, name: &str, after_call: bool) {
         let hit = self.patterns.iter().any(|p| match p {
-            Pattern::Method(method, needs_call) => {
-                method == name && (!needs_call || after_call)
-            }
+            Pattern::Method(method, needs_call) => method == name && (!needs_call || after_call),
             Pattern::Path(segments) => segments.len() == 1 && segments[0] == name,
             Pattern::Literal(_) => false,
         });
@@ -1090,10 +1092,7 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
                         .last()
                         .map(|s| s.ident.to_string());
                     if name.as_deref() == Some("thread_local") {
-                        self.report(
-                            item_macro.span(),
-                            "process-wide: thread_local!".to_owned(),
-                        );
+                        self.report(item_macro.span(), "process-wide: thread_local!".to_owned());
                     }
                     self.visit_path(&item_macro.mac.path);
                     self.tokens(&item_macro.mac.tokens);
@@ -1334,7 +1333,9 @@ mod tests {
     #[test]
     fn aliases_and_groups_resolve_to_what_they_import() {
         assert_eq!(
-            check("use std::{path::PathBuf, sync::{Arc, Mutex as Lock}};\nfn f() { Lock::new(0); }"),
+            check(
+                "use std::{path::PathBuf, sync::{Arc, Mutex as Lock}};\nfn f() { Lock::new(0); }"
+            ),
             ["src/lib.rs:1: imports std::sync::Mutex"]
         );
         assert_eq!(check("use std::sync::{Arc, PoisonError};"), NONE);
@@ -1345,7 +1346,10 @@ mod tests {
     fn the_crates_own_re_exports_are_followed() {
         let findings = scan_crate(
             &[
-                ("lib.rs", "mod sync;\nuse crate::sync::Lock;\nfn f() { Lock::new(0); }"),
+                (
+                    "lib.rs",
+                    "mod sync;\nuse crate::sync::Lock;\nfn f() { Lock::new(0); }",
+                ),
                 ("sync.rs", "pub use std::sync::Mutex as Lock;"),
             ],
             &Rules::default(),
@@ -1383,7 +1387,10 @@ mod tests {
         // grew exponentially.
         let findings = scan_crate(
             &[
-                ("lib.rs", "mod generated;\npub use generated::*;\npub fn g() {}"),
+                (
+                    "lib.rs",
+                    "mod generated;\npub use generated::*;\npub fn g() {}",
+                ),
                 (
                     "generated.rs",
                     "use core::ffi::*;\nuse core::ptr::*;\nuse crate::*;\nuse std::sync::*;\n\
@@ -1443,7 +1450,10 @@ mod tests {
         let findings = scan_crate(
             &[
                 ("lib.rs", "switchy_async::inject_yields_mod! { mod a; }"),
-                ("a.rs", "use std::time::Instant as Clock;\nfn f() { Clock::now(); }"),
+                (
+                    "a.rs",
+                    "use std::time::Instant as Clock;\nfn f() { Clock::now(); }",
+                ),
             ],
             &Rules::default(),
             &[],

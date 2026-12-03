@@ -98,10 +98,7 @@ fn hook_sees_every_operation_class() {
 
         write("/again", b"x").unwrap();
         remove_file("/again").unwrap();
-        assert_eq!(
-            take(&seen),
-            [OpClass::Open, OpClass::Write, OpClass::DirOp]
-        );
+        assert_eq!(take(&seen), [OpClass::Open, OpClass::Write, OpClass::DirOp]);
     });
 }
 

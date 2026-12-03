@@ -10,10 +10,10 @@ use moosicbox_json_utils::database::DatabaseFetchError;
 use moosicbox_music_api::{MusicApi, models::AlbumsRequest};
 use moosicbox_music_models::{Album, AudioFormat, Track};
 use moosicbox_paging::PagingRequest;
+use switchy_async::sync::RwLock;
 use switchy_async::util::CancellationToken;
 use switchy_database::profiles::LibraryDatabase;
 use thiserror::Error;
-use switchy_async::sync::RwLock;
 use tokio::select;
 
 use crate::{

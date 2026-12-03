@@ -1967,7 +1967,8 @@ impl Handle {
             return Err(Errno::BadF.into());
         }
         let offset = (!self.append).then_some(self.position);
-        let (count, position) = self.with(OpClass::Write, |vfs, ino| vfs.write_at(ino, offset, buf))?;
+        let (count, position) =
+            self.with(OpClass::Write, |vfs, ino| vfs.write_at(ino, offset, buf))?;
         self.position = position;
         Ok(count)
     }
@@ -2007,7 +2008,9 @@ impl Handle {
 
     pub fn try_lock(&self, exclusive: bool) -> std::io::Result<()> {
         let id = self.id;
-        self.with(OpClass::Metadata, |vfs, ino| vfs.try_lock(ino, id, exclusive))
+        self.with(OpClass::Metadata, |vfs, ino| {
+            vfs.try_lock(ino, id, exclusive)
+        })
     }
 
     pub fn unlock(&self) -> std::io::Result<()> {

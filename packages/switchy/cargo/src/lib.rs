@@ -79,7 +79,11 @@ impl Check {
     /// A check of `package` in the simulation workspace at `manifest_path`, configured by
     /// `config` (the workspace's `determinism.toml`).
     #[must_use]
-    pub fn new(manifest_path: impl Into<PathBuf>, package: impl Into<String>, config: Config) -> Self {
+    pub fn new(
+        manifest_path: impl Into<PathBuf>,
+        package: impl Into<String>,
+        config: Config,
+    ) -> Self {
         Self {
             manifest_path: manifest_path.into(),
             package: package.into(),
@@ -124,9 +128,7 @@ impl Check {
             let src = krate.dir.join("src");
             let outcome = match Rules::from_metadata(&krate.metadata, &src) {
                 Err(e) => CrateOutcome::BadRules(e),
-                Ok(rules) if !rules.runs => {
-                    CrateOutcome::NotRun(rules.reason.unwrap_or_default())
-                }
+                Ok(rules) if !rules.runs => CrateOutcome::NotRun(rules.reason.unwrap_or_default()),
                 Ok(rules) => match scan::scan(&src, &rules, &forbidden, &krate.features) {
                     Ok(findings) => CrateOutcome::Scanned(findings),
                     Err(e) => CrateOutcome::BadRules(format!("cannot read src/: {e}")),
@@ -135,7 +137,11 @@ impl Check {
             report.crates.push((krate.name.clone(), outcome));
         }
         for krate in graph.external {
-            match self.config.audit(&krate.name, &krate.version).map(|a| a.verdict) {
+            match self
+                .config
+                .audit(&krate.name, &krate.version)
+                .map(|a| a.verdict)
+            {
                 None => report.unaudited_missing.push(krate),
                 Some(Verdict::Unaudited) => report.unaudited.push(krate),
                 Some(_) => report.audited += 1,
@@ -272,7 +278,11 @@ impl fmt::Display for Report {
                     scanned += 1;
                     findings += list.len();
                     if !list.is_empty() {
-                        writeln!(f, "{name}: {} lines reach what no seed controls:", list.len())?;
+                        writeln!(
+                            f,
+                            "{name}: {} lines reach what no seed controls:",
+                            list.len()
+                        )?;
                         for finding in list {
                             writeln!(f, "  {finding}")?;
                         }

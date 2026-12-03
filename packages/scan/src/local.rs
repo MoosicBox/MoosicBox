@@ -18,11 +18,11 @@ use std::{
     pin::Pin,
     sync::{Arc, LazyLock},
 };
+use switchy_async::sync::RwLock;
 use switchy_async::task::JoinError;
 use switchy_async::util::CancellationToken;
 use switchy_database::profiles::LibraryDatabase;
 use thiserror::Error;
-use switchy_async::sync::RwLock;
 use tokio::fs::{self, DirEntry};
 
 use crate::{

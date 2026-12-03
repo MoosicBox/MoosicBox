@@ -89,11 +89,17 @@ fn directory_times_follow_entry_changes_and_listing() {
         let created = at(1);
         create_dir("/dir").unwrap();
         create_dir("/other").unwrap();
-        assert_eq!(times(&metadata("/dir").unwrap()), (created, created, created));
+        assert_eq!(
+            times(&metadata("/dir").unwrap()),
+            (created, created, created)
+        );
 
         let linked = at(2);
         write("/dir/file", b"x").unwrap();
-        assert_eq!(times(&metadata("/dir").unwrap()), (created, linked, created));
+        assert_eq!(
+            times(&metadata("/dir").unwrap()),
+            (created, linked, created)
+        );
 
         let listed = at(3);
         assert_eq!(read_dir_sorted("/dir").unwrap().len(), 1);
@@ -104,10 +110,7 @@ fn directory_times_follow_entry_changes_and_listing() {
         assert_eq!(metadata("/dir").unwrap().modified().unwrap(), renamed);
         assert_eq!(metadata("/other").unwrap().modified().unwrap(), renamed);
         // Renaming does not change the file's own data timestamps.
-        assert_eq!(
-            metadata("/other/file").unwrap().modified().unwrap(),
-            linked
-        );
+        assert_eq!(metadata("/other/file").unwrap().modified().unwrap(), linked);
 
         let removed = at(5);
         remove_file("/other/file").unwrap();
