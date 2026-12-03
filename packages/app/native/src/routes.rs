@@ -665,7 +665,45 @@ pub async fn playback_target_route(req: RouteRequest) -> Result<Content, RouteEr
         }
     };
 
-    STATE.set_playback_target(Some(target)).await?;
+    STATE.set_playback_target(Some(target.clone())).await?;
+
+    // If the current session is idle or aimed at a target that can no longer
+    // play (e.g. a disconnected audio zone), move the session onto the newly
+    // chosen target immediately so both playback and `#playing-on` switch over.
+    if let Some(session) = STATE.get_current_session().await
+        && session.playback_target.as_ref() != Some(&target)
+        && let Some(profile) = STATE.profile.read().await.clone()
+    {
+        let old_playable = match session.playback_target.as_ref() {
+            Some(old) => crate::actions::can_play(old).await,
+            None => false,
+        };
+        if !session.playing || !old_playable {
+            let update = UpdateSession {
+                session_id: session.session_id,
+                profile,
+                playback_target: target,
+                play: None,
+                stop: None,
+                name: None,
+                active: None,
+                playing: None,
+                position: None,
+                seek: None,
+                volume: None,
+                playlist: None,
+                quality: None,
+                repeat: None,
+            };
+            STATE.apply_session_update(&update.clone().into()).await;
+            STATE
+                .queue_ws_message(
+                    InboundPayload::UpdateSession(UpdateSessionPayload { payload: update }),
+                    true,
+                )
+                .await?;
+        }
+    }
 
     let state = convert_state(&STATE).await;
     let connection = require_ready_connection(&state)?;

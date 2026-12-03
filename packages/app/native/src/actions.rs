@@ -730,45 +730,73 @@ pub async fn effective_playback_target(
     default_playback_target().await
 }
 
-/// Whether `target` has a player to play on: a zone with players, or an
-/// output of a connected player.
-async fn can_play(target: &PlaybackTarget) -> bool {
-    match target {
-        PlaybackTarget::AudioZone { audio_zone_id } => STATE
-            .current_audio_zones
-            .read()
-            .await
+/// Whether `player` can actually play audio right now: marked available by the
+/// server and, if owned by a tracked client connection, that connection is alive.
+fn player_is_playable(
+    player: &moosicbox_audio_zone_models::ApiPlayer,
+    connections: &[moosicbox_session_models::ApiConnection],
+) -> bool {
+    if !player.available {
+        return false;
+    }
+    let owner = connections.iter().find(|connection| {
+        connection
+            .players
             .iter()
-            .any(|zone| zone.id == *audio_zone_id && !zone.players.is_empty()),
+            .any(|candidate| candidate.player_id == player.player_id)
+    });
+    owner.is_none_or(|connection| connection.alive)
+}
+
+/// Pure check for whether `target` has at least one currently available,
+/// connected player.
+#[must_use]
+pub fn target_can_play(
+    target: &PlaybackTarget,
+    zones: &[moosicbox_audio_zone_models::ApiAudioZoneWithSession],
+    connections: &[moosicbox_session_models::ApiConnection],
+) -> bool {
+    match target {
+        PlaybackTarget::AudioZone { audio_zone_id } => zones.iter().any(|zone| {
+            zone.id == *audio_zone_id
+                && zone
+                    .players
+                    .iter()
+                    .any(|player| player_is_playable(player, connections))
+        }),
         PlaybackTarget::ConnectionOutput {
             connection_id,
             output_id,
-        } => STATE
-            .current_connections
-            .read()
-            .await
-            .iter()
-            .any(|connection| {
-                &connection.connection_id == connection_id
-                    && connection.alive
-                    && connection
-                        .players
-                        .iter()
-                        .any(|player| &player.audio_output_id == output_id)
-            }),
+        } => connections.iter().any(|connection| {
+            &connection.connection_id == connection_id
+                && connection.alive
+                && connection
+                    .players
+                    .iter()
+                    .any(|player| &player.audio_output_id == output_id && player.available)
+        }),
     }
 }
 
+/// Whether `target` has a player to play on: a zone with an available,
+/// connected player, or an available output of a connected player.
+pub async fn can_play(target: &PlaybackTarget) -> bool {
+    let zones = STATE.current_audio_zones.read().await;
+    let connections = STATE.current_connections.read().await;
+    target_can_play(target, &zones, &connections)
+}
+
 /// Picks where playback goes when nothing has been chosen: this app's own
-/// output, else the first audio zone with players, else the first output of
-/// any connected player.
+/// output, else the first audio zone with playable players, else the first
+/// available output of any connected player.
 async fn default_playback_target() -> Option<PlaybackTarget> {
     let own_connection_id = STATE.connection_id.read().await.clone();
     let connections = STATE.current_connections.read().await.clone();
     let output = |connection: &moosicbox_session_models::ApiConnection| {
         connection
             .players
-            .first()
+            .iter()
+            .find(|player| player.available)
             .map(|player| PlaybackTarget::ConnectionOutput {
                 connection_id: connection.connection_id.clone(),
                 output_id: player.audio_output_id.clone(),
@@ -777,20 +805,20 @@ async fn default_playback_target() -> Option<PlaybackTarget> {
 
     if let Some(target) = connections
         .iter()
-        .filter(|connection| Some(&connection.connection_id) == own_connection_id.as_ref())
+        .filter(|connection| {
+            connection.alive && Some(&connection.connection_id) == own_connection_id.as_ref()
+        })
         .find_map(output)
     {
         return Some(target);
     }
 
-    // A zone without players would play nowhere
-    if let Some(zone) = STATE
-        .current_audio_zones
-        .read()
-        .await
-        .iter()
-        .find(|zone| !zone.players.is_empty())
-    {
+    // A zone without available connected players would play nowhere
+    if let Some(zone) = STATE.current_audio_zones.read().await.iter().find(|zone| {
+        zone.players
+            .iter()
+            .any(|player| player_is_playable(player, &connections))
+    }) {
         return Some(PlaybackTarget::AudioZone {
             audio_zone_id: zone.id,
         });
@@ -844,5 +872,83 @@ mod tests {
         assert_eq!(moved_position(2, 0, 3), 1);
         assert_eq!(moved_position(2, 4, 1), 3);
         assert_eq!(moved_position(2, 2, 4), 4);
+    }
+
+    #[test]
+    fn test_target_can_play_rejects_disconnected_or_unavailable_audio_zones() {
+        use moosicbox_audio_zone_models::{ApiAudioZoneWithSession, ApiPlayer};
+        use moosicbox_session_models::{ApiConnection, PlaybackTarget};
+
+        let dead_player = ApiPlayer {
+            player_id: 1,
+            audio_output_id: "out-1".into(),
+            name: "Dead".into(),
+            playing: false,
+            available: true,
+        };
+        let unavailable_player = ApiPlayer {
+            player_id: 2,
+            audio_output_id: "out-2".into(),
+            name: "Unavailable".into(),
+            playing: false,
+            available: false,
+        };
+        let live_player = ApiPlayer {
+            player_id: 3,
+            audio_output_id: "out-3".into(),
+            name: "Live".into(),
+            playing: false,
+            available: true,
+        };
+        let zones = vec![
+            ApiAudioZoneWithSession {
+                id: 10,
+                session_id: 1,
+                name: "Dead Zone".into(),
+                players: vec![dead_player.clone()],
+            },
+            ApiAudioZoneWithSession {
+                id: 11,
+                session_id: 1,
+                name: "Unavailable Zone".into(),
+                players: vec![unavailable_player.clone()],
+            },
+            ApiAudioZoneWithSession {
+                id: 12,
+                session_id: 1,
+                name: "Live Zone".into(),
+                players: vec![live_player.clone()],
+            },
+        ];
+        let connections = vec![
+            ApiConnection {
+                connection_id: "dead-conn".into(),
+                name: "Old Client".into(),
+                alive: false,
+                players: vec![dead_player],
+            },
+            ApiConnection {
+                connection_id: "live-conn".into(),
+                name: "Current Client".into(),
+                alive: true,
+                players: vec![unavailable_player, live_player],
+            },
+        ];
+
+        assert!(!super::target_can_play(
+            &PlaybackTarget::AudioZone { audio_zone_id: 10 },
+            &zones,
+            &connections
+        ));
+        assert!(!super::target_can_play(
+            &PlaybackTarget::AudioZone { audio_zone_id: 11 },
+            &zones,
+            &connections
+        ));
+        assert!(super::target_can_play(
+            &PlaybackTarget::AudioZone { audio_zone_id: 12 },
+            &zones,
+            &connections
+        ));
     }
 }

@@ -657,6 +657,14 @@ impl AppState {
             if let Some(repeat) = update.repeat {
                 session.repeat = repeat;
             }
+            if !matches!(
+                update.playback_target,
+                moosicbox_session::models::ApiPlaybackTarget::AudioZone { audio_zone_id: 0 }
+            ) {
+                session
+                    .playback_target
+                    .replace(update.playback_target.clone().into());
+            }
         }
         drop(binding);
     }
@@ -1229,6 +1237,23 @@ mod tests {
         assert_eq!(sessions[0].position, Some(3));
         assert!(sessions[0].active);
         assert!(sessions[0].playing);
+        drop(sessions);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_apply_session_update_updates_playback_target() {
+        let state = crate::AppState::new();
+        *state.current_sessions.write().await = vec![create_test_session(1, "Test")];
+
+        let mut update = create_update(1);
+        update.playback_target = ApiPlaybackTarget::AudioZone { audio_zone_id: 7 };
+        state.apply_session_update(&update).await;
+
+        let sessions = state.current_sessions.read().await;
+        assert_eq!(
+            sessions[0].playback_target,
+            Some(moosicbox_session::models::PlaybackTarget::AudioZone { audio_zone_id: 7 })
+        );
         drop(sessions);
     }
 
