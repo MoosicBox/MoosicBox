@@ -80,6 +80,8 @@ pub struct RemoteLibraryMusicApi {
     api_source: ApiSource,
     /// Profile name to use for authentication/authorization.
     profile: String,
+    /// Access token for servers that require one.
+    token: Option<String>,
 }
 
 impl RemoteLibraryMusicApi {
@@ -112,6 +114,28 @@ impl RemoteLibraryMusicApi {
             host,
             api_source,
             profile,
+            token: None,
+        }
+    }
+
+    /// Sets the access token sent with every request, for servers that
+    /// require one.
+    #[must_use]
+    pub fn with_token(mut self, token: Option<String>) -> Self {
+        self.token = token;
+        self
+    }
+
+    /// The `Authorization` header value for the access token, if there is one.
+    fn authorization(&self) -> Option<String> {
+        self.token.as_ref().map(|token| format!("Bearer {token}"))
+    }
+
+    /// Adds the access token to a request, if there is one.
+    fn authorize(&self, request: switchy_http::RequestBuilder) -> switchy_http::RequestBuilder {
+        match self.authorization() {
+            Some(authorization) => request.header("authorization", &authorization),
+            None => request,
         }
     }
 }
@@ -158,6 +182,7 @@ impl MusicApi for RemoteLibraryMusicApi {
                 ),
             )
             .header("moosicbox-profile", &self.profile);
+        let request = self.authorize(request);
 
         let response = request
             .send()
@@ -227,6 +252,7 @@ impl MusicApi for RemoteLibraryMusicApi {
                 ),
             )
             .header("moosicbox-profile", &self.profile);
+        let request = self.authorize(request);
 
         let response = request
             .send()
@@ -292,6 +318,7 @@ impl MusicApi for RemoteLibraryMusicApi {
                 ),
             )
             .header("moosicbox-profile", &self.profile);
+        let request = self.authorize(request);
 
         let response = request
             .send()
@@ -331,6 +358,7 @@ impl MusicApi for RemoteLibraryMusicApi {
         let request = CLIENT
             .request(switchy_http::models::Method::Head, &url)
             .header("moosicbox-profile", &self.profile);
+        let request = self.authorize(request);
 
         let response = request
             .send()
@@ -348,10 +376,14 @@ impl MusicApi for RemoteLibraryMusicApi {
 
         Ok(Some(ImageCoverSource::RemoteUrl {
             url,
-            headers: Some(vec![(
-                "moosicbox-profile".to_string(),
-                self.profile.clone(),
-            )]),
+            headers: Some(
+                std::iter::once(("moosicbox-profile".to_string(), self.profile.clone()))
+                    .chain(
+                        self.authorization()
+                            .map(|authorization| ("authorization".to_string(), authorization)),
+                    )
+                    .collect(),
+            ),
         }))
     }
 
@@ -421,6 +453,7 @@ impl MusicApi for RemoteLibraryMusicApi {
         let req = CLIENT
             .request(switchy_http::models::Method::Get, &url)
             .header("moosicbox-profile", &self.profile);
+        let req = self.authorize(req);
 
         let response = req
             .send()
@@ -478,6 +511,7 @@ impl MusicApi for RemoteLibraryMusicApi {
                 ),
             )
             .header("moosicbox-profile", &self.profile);
+        let request = self.authorize(request);
 
         let response = request
             .send()
@@ -532,6 +566,7 @@ impl MusicApi for RemoteLibraryMusicApi {
                 ),
             )
             .header("moosicbox-profile", &self.profile);
+        let request = self.authorize(request);
 
         let response = request
             .send()
@@ -661,6 +696,7 @@ impl MusicApi for RemoteLibraryMusicApi {
         let request = CLIENT
             .request(switchy_http::models::Method::Head, &url)
             .header("moosicbox-profile", &self.profile);
+        let request = self.authorize(request);
 
         let response = request
             .send()
@@ -678,10 +714,14 @@ impl MusicApi for RemoteLibraryMusicApi {
 
         Ok(Some(ImageCoverSource::RemoteUrl {
             url,
-            headers: Some(vec![(
-                "moosicbox-profile".to_string(),
-                self.profile.clone(),
-            )]),
+            headers: Some(
+                std::iter::once(("moosicbox-profile".to_string(), self.profile.clone()))
+                    .chain(
+                        self.authorization()
+                            .map(|authorization| ("authorization".to_string(), authorization)),
+                    )
+                    .collect(),
+            ),
         }))
     }
 
@@ -725,6 +765,7 @@ impl MusicApi for RemoteLibraryMusicApi {
                 ),
             )
             .header("moosicbox-profile", &self.profile);
+        let request = self.authorize(request);
 
         let response = request
             .send()
@@ -809,6 +850,7 @@ impl MusicApi for RemoteLibraryMusicApi {
                 ),
             )
             .header("moosicbox-profile", &self.profile);
+        let request = self.authorize(request);
 
         let response = request
             .send()
@@ -881,6 +923,7 @@ impl MusicApi for RemoteLibraryMusicApi {
                 ),
             )
             .header("moosicbox-profile", &self.profile);
+        let request = self.authorize(request);
 
         let response = request
             .send()
@@ -1003,6 +1046,7 @@ impl MusicApi for RemoteLibraryMusicApi {
         let request = CLIENT
             .request(switchy_http::models::Method::Get, &url)
             .header("moosicbox-profile", &self.profile);
+        let request = self.authorize(request);
 
         let response = request
             .send()
