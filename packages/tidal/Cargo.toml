@@ -59,7 +59,6 @@ url             = { workspace = true }
 
 [dev-dependencies]
 ssh-key = { workspace = true, features = ["ed25519", "getrandom", "std"] }
-zeroize = { workspace = true, features = ["alloc"] }
 moosicbox_schema            = { workspace = true, features = ["sqlite"] }
 pretty_assertions           = { workspace = true }
 switchy_database_connection = { workspace = true, features = ["sqlite-sqlx"] }

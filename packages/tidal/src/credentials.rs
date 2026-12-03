@@ -163,31 +163,19 @@ mod tests {
             ssh_key::Algorithm::Ed25519,
         )
         .unwrap();
-        let key_text = key.to_openssh(ssh_key::LineEnding::LF).unwrap();
-        let dir = std::env::temp_dir().join(format!("moosicbox-tidal-vault-{}", nanoid::nanoid!()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let identity = dir.join("identity");
-        std::fs::write(&identity, key_text.as_bytes()).unwrap();
-        let vault_path = dir.join("vault");
-
-        let store = sshenv_vault::SshenvStore::new(
-            sshenv_vault::SshenvStoreConfig::new(&vault_path)
-                .with_private_key_paths(vec![identity]),
-        );
-        store.init(&key.public_key().to_openssh().unwrap()).unwrap();
+        let (mut vault, data_key) =
+            sshenv_vault::Vault::create(&key.public_key().to_openssh().unwrap()).unwrap();
         for (name, value) in vars {
-            store
-                .set_secret(
-                    VAULT_PROFILE,
-                    name,
-                    zeroize::Zeroizing::new((*value).to_string()),
-                )
-                .unwrap();
+            vault
+                .profiles
+                .set(VAULT_PROFILE, name, (*value).to_string());
         }
-        let vault = std::fs::read(&vault_path).unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
 
-        (vault, general_purpose::STANDARD.encode(key_text.as_bytes()))
+        (
+            vault.encrypt(&data_key).unwrap(),
+            general_purpose::STANDARD
+                .encode(key.to_openssh(ssh_key::LineEnding::LF).unwrap().as_bytes()),
+        )
     }
 
     #[cfg(feature = "embedded-client")]
