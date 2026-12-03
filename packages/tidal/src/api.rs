@@ -280,7 +280,9 @@ impl From<Error> for actix_web::Error {
             | Error::RequestFailed(..)
             | Error::MaxFailedAttempts
             | Error::NoResponseBody
-            | Error::Serde(..) => {}
+            | Error::Serde(..)
+            | Error::Manifest(..)
+            | Error::Dash(..) => {}
             #[cfg(feature = "db")]
             Error::Database(..) | Error::TidalConfig(..) => {}
         }

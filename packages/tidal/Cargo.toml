@@ -15,6 +15,7 @@ examples = true
 
 [dependencies]
 moosicbox_assert = { workspace = true }
+moosicbox_dash = { workspace = true }
 moosicbox_date_utils = { workspace = true, features = ["chrono"] }
 moosicbox_files = { workspace = true, features = ["format-flac"] }
 moosicbox_json_utils = { workspace = true, features = [
@@ -24,7 +25,7 @@ moosicbox_json_utils = { workspace = true, features = [
 moosicbox_menu_models = { workspace = true }
 moosicbox_music_api = { workspace = true, features = ["auth-poll"] }
 moosicbox_music_api_helpers = { workspace = true }
-moosicbox_music_models = { workspace = true, features = ["flac"] }
+moosicbox_music_models = { workspace = true, features = ["aac", "flac"] }
 moosicbox_paging = { workspace = true }
 switchy = { workspace = true, features = [
     "async-tokio",
@@ -32,6 +33,7 @@ switchy = { workspace = true, features = [
     "http-json",
     "http-reqwest",
 ] }
+switchy_env = { workspace = true, features = ["std"] }
 
 # API Dependencies
 actix-web = { workspace = true, optional = true }
@@ -63,6 +65,7 @@ default = ["api", "db", "openapi", "scan"]
 
 fail-on-warnings = [
     "moosicbox_assert/fail-on-warnings",
+    "moosicbox_dash/fail-on-warnings",
     "moosicbox_date_utils/fail-on-warnings",
     "moosicbox_files/fail-on-warnings",
     "moosicbox_json_utils/fail-on-warnings",
@@ -73,6 +76,7 @@ fail-on-warnings = [
     "moosicbox_paging/fail-on-warnings",
     "switchy/fail-on-warnings",
     "switchy_async/fail-on-warnings",
+    "switchy_env/fail-on-warnings",
 ]
 
 api = [

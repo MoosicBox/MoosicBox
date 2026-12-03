@@ -37,6 +37,45 @@ pub fn client_secret() -> String {
     CLIENT_SECRET.clone()
 }
 
+/// A Tidal client a sign-in's tokens can belong to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Client {
+    /// The client id.
+    pub id: String,
+    /// The client secret, for a client that authenticates.
+    pub secret: Option<String>,
+}
+
+/// The client to refresh sign-ins under for playback.
+///
+/// Tidal decides what each client may stream, so a sign-in's tokens are moved to this
+/// client before playing. It's `TIDAL_PLAYBACK_CLIENT_ID`, with
+/// `TIDAL_PLAYBACK_CLIENT_SECRET` when that client authenticates, else the client
+/// `MoosicBox` signs in with.
+#[must_use]
+pub fn playback_client() -> Client {
+    static PLAYBACK_CLIENT: LazyLock<Client> = LazyLock::new(|| {
+        let var = |name| {
+            switchy_env::var(name)
+                .ok()
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+        };
+        var("TIDAL_PLAYBACK_CLIENT_ID").map_or_else(
+            || Client {
+                id: client_id(),
+                secret: Some(client_secret()),
+            },
+            |id| Client {
+                id,
+                secret: var("TIDAL_PLAYBACK_CLIENT_SECRET"),
+            },
+        )
+    });
+
+    PLAYBACK_CLIENT.clone()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

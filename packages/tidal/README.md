@@ -200,6 +200,20 @@ let quality = TidalAudioQuality::HiResLossless; // Hi-Res FLAC
 
 Note: Available quality levels depend on the user's Tidal subscription tier.
 
+### Playback Client
+
+Tidal decides what each client may stream. A sign-in's tokens are refreshed under the
+playback client before playing, and a request Tidal refuses under another client is
+retried once the sign-in has moved to it:
+
+- `TIDAL_PLAYBACK_CLIENT_ID` - the client to play under (default: the client `MoosicBox`
+  signs in with)
+- `TIDAL_PLAYBACK_CLIENT_SECRET` - its secret, for a client that authenticates
+
+Streams come from the track's playback manifest: a single URL, or a DASH manifest of
+segments (as lossless audio is delivered), which `MoosicBox` plays as a segmented
+track.
+
 ## Integration with MoosicBox
 
 ### Server Integration

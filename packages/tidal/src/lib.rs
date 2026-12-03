@@ -62,6 +62,7 @@ use switchy::database::{DatabaseError, profiles::LibraryDatabase};
 
 use async_recursion::async_recursion;
 use async_trait::async_trait;
+use base64::{Engine as _, engine::general_purpose};
 use moosicbox_files::get_content_length;
 use moosicbox_json_utils::{
     MissingValue, ParseError, ToValueType, database::AsModelResult as _, serde_json::ToValue,
@@ -75,8 +76,8 @@ use moosicbox_music_api::{
     },
     models::{
         AlbumOrder, AlbumOrderDirection, AlbumsRequest, ArtistOrder, ArtistOrderDirection,
-        ImageCoverSize, ImageCoverSource, TrackAudioQuality, TrackOrder, TrackOrderDirection,
-        TrackSource, search::api::ApiSearchResultsResponse,
+        ImageCoverSize, ImageCoverSource, SegmentedStream, TrackAudioQuality, TrackOrder,
+        TrackOrderDirection, TrackSource, search::api::ApiSearchResultsResponse,
     },
 };
 use moosicbox_music_models::{
@@ -131,6 +132,12 @@ pub enum Error {
     /// Failed to serialize or deserialize JSON data.
     #[error(transparent)]
     Serde(#[from] serde_json::Error),
+    /// A track's playback manifest can't be played.
+    #[error("Unsupported Tidal playback manifest: {0}")]
+    Manifest(String),
+    /// A track's DASH playback manifest couldn't be read.
+    #[error(transparent)]
+    Dash(#[from] moosicbox_dash::ParseError),
 }
 
 /// Device type for Tidal API requests.
@@ -212,7 +219,9 @@ impl ToUrl for TidalApiEndpoint {
             }
             Self::AlbumTracks => format!("{TIDAL_API_BASE_URL}/albums/:albumId/tracks"),
             Self::TrackUrl => format!("{TIDAL_API_BASE_URL}/tracks/:trackId/urlpostpaywall"),
-            Self::TrackPlaybackInfo => format!("{TIDAL_API_BASE_URL}/tracks/:trackId/playbackinfo"),
+            Self::TrackPlaybackInfo => {
+                format!("{TIDAL_API_BASE_URL}/tracks/:trackId/playbackinfopostpaywall")
+            }
             Self::Search => format!("{TIDAL_API_BASE_URL}/search/top-hits"),
         }
     }
@@ -463,7 +472,9 @@ async fn validate_credentials(#[cfg(feature = "db")] db: &LibraryDatabase) -> Re
             | Error::HttpRequestFailed(..)
             | Error::MaxFailedAttempts
             | Error::NoResponseBody
-            | Error::Serde(..) => Err(e),
+            | Error::Serde(..)
+            | Error::Manifest(..)
+            | Error::Dash(..) => Err(e),
             #[cfg(feature = "db")]
             Error::Database(_) | Error::TidalConfig(_) => Err(e),
         }
@@ -579,37 +590,43 @@ async fn authenticated_request_inner(
             // this sign-in, which a new token doesn't fix
             let reason = response.text().await.unwrap_or_default();
             log::warn!("Tidal refused {method} {url} (401): {reason}");
-            if !is_token_problem(&reason) {
+            let token_problem = is_token_problem(&reason);
+            let Some(refresh_token) = &credentials.refresh_token else {
+                log::debug!("No refresh_token available. Unauthorized");
+                return Err(if token_problem {
+                    Error::Unauthorized
+                } else {
+                    Error::HttpRequestFailed(status, reason)
+                });
+            };
+            // Tidal decides what each client may play: a request refused under
+            // another client is retried once the sign-in moves to the playback client
+            let moves_client = credentials.client_id.as_deref()
+                != Some(credentials::playback_client().id.as_str());
+            if !token_problem && !moves_client {
                 return Err(Error::HttpRequestFailed(status, reason));
             }
-            if let (Some(client_id), Some(refresh_token)) =
-                (&credentials.client_id, &credentials.refresh_token)
-            {
-                return authenticated_request_inner(
-                    #[cfg(feature = "db")]
-                    db,
-                    method,
-                    url,
-                    Some(
-                        refetch_access_token(
-                            #[cfg(feature = "db")]
-                            db,
-                            client_id,
-                            refresh_token,
-                            #[cfg(feature = "db")]
-                            credentials.persist,
-                        )
-                        .await?,
-                    ),
-                    body,
-                    form,
-                    attempt + 1,
-                )
-                .await;
-            }
 
-            log::debug!("No client_id or refresh_token available. Unauthorized");
-            Err(Error::Unauthorized)
+            authenticated_request_inner(
+                #[cfg(feature = "db")]
+                db,
+                method,
+                url,
+                Some(
+                    refetch_access_token(
+                        #[cfg(feature = "db")]
+                        db,
+                        refresh_token,
+                        #[cfg(feature = "db")]
+                        credentials.persist,
+                    )
+                    .await?,
+                ),
+                body,
+                form,
+                attempt + 1,
+            )
+            .await
         }
         400..=599 => Err(Error::HttpRequestFailed(
             status,
@@ -623,16 +640,18 @@ async fn authenticated_request_inner(
     }
 }
 
+/// Refreshes the sign-in's access token under the playback client, which the
+/// token then belongs to.
 async fn refetch_access_token(
     #[cfg(feature = "db")] db: &LibraryDatabase,
-    client_id: &str,
     refresh_token: &str,
     #[cfg(feature = "db")] persist: bool,
 ) -> Result<String, Error> {
-    log::debug!("Refetching access token");
+    let client = credentials::playback_client();
+    log::debug!("Refetching access token under client {}", client.id);
     let url = tidal_api_endpoint!(AuthorizationToken);
 
-    let params = refresh_params(client_id, refresh_token);
+    let params = refresh_params(&client, refresh_token);
 
     let response = CLIENT.post(&url).form(&params).send().await?;
     let status = response.status();
@@ -657,7 +676,7 @@ async fn refetch_access_token(
 
         db::create_tidal_config(
             db,
-            client_id,
+            &client.id,
             access_token,
             refresh_token,
             client_name,
@@ -685,21 +704,18 @@ fn is_token_problem(reason: &str) -> bool {
     !sub_status.is_some_and(|x| (4000..5000).contains(&x))
 }
 
-/// The form that refreshes the access token of a sign-in with `client_id`.
-///
-/// Tidal only refreshes for a client that authenticates, as signing in did,
-/// so `MoosicBox`'s own client sends its secret. A sign-in with another
-/// client has no secret here to send.
-fn refresh_params(client_id: &str, refresh_token: &str) -> Value {
+/// The form that refreshes a sign-in's access token under `client`, with its
+/// secret when the client authenticates.
+fn refresh_params(client: &credentials::Client, refresh_token: &str) -> Value {
     let mut params = serde_json::json!({
-        "client_id": client_id,
+        "client_id": client.id,
         "refresh_token": refresh_token,
         "grant_type": "refresh_token",
         "scope": "r_usr w_usr w_sub",
     });
 
-    if client_id == credentials::client_id() {
-        params["client_secret"] = Value::String(credentials::client_secret());
+    if let Some(secret) = &client.secret {
+        params["client_secret"] = Value::String(secret.clone());
     }
 
     params
@@ -2159,8 +2175,10 @@ pub async fn track_file_url(
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TidalTrackPlaybackInfo {
     /// Album peak amplitude for normalization.
+    #[serde(default)]
     pub album_peak_amplitude: f64,
     /// Album replay gain in dB.
+    #[serde(default)]
     pub album_replay_gain: f64,
     /// Asset presentation format (e.g., "`FULL`").
     pub asset_presentation: String,
@@ -2181,9 +2199,104 @@ pub struct TidalTrackPlaybackInfo {
     /// Tidal track ID.
     pub track_id: u64,
     /// Track peak amplitude for normalization.
+    #[serde(default)]
     pub track_peak_amplitude: f64,
     /// Track replay gain in dB.
+    #[serde(default)]
     pub track_replay_gain: f64,
+}
+
+/// Where a track's audio is, from its playback manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlaybackStream {
+    /// One resource.
+    Url {
+        /// Where it is.
+        url: String,
+        /// Its audio format.
+        format: AudioFormat,
+    },
+    /// Segments read in order, as DASH delivers lossless audio.
+    Segmented {
+        /// The segments.
+        stream: SegmentedStream,
+        /// The audio format.
+        format: AudioFormat,
+    },
+}
+
+/// Reads where a track's audio is from its playback info's manifest: a single
+/// URL (`application/vnd.tidal.bts`) or a DASH manifest
+/// (`application/dash+xml`).
+///
+/// # Errors
+///
+/// * [`Error::Manifest`] for a manifest that isn't base64 text, is of another
+///   type, is encrypted, or lists no URL
+/// * [`Error::Serde`] for a single-URL manifest that isn't the expected JSON
+/// * [`Error::Dash`] for a DASH manifest that can't be read
+pub fn playback_stream(info: &TidalTrackPlaybackInfo) -> Result<PlaybackStream, Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct SingleUrl {
+        #[serde(default)]
+        codecs: String,
+        encryption_type: Option<String>,
+        urls: Vec<String>,
+    }
+
+    let manifest = general_purpose::STANDARD
+        .decode(info.manifest.trim())
+        .map_err(|e| Error::Manifest(format!("not base64: {e}")))?;
+    let manifest =
+        String::from_utf8(manifest).map_err(|e| Error::Manifest(format!("not text: {e}")))?;
+
+    match info.manifest_mime_type.as_str() {
+        "application/vnd.tidal.bts" => {
+            let manifest: SingleUrl = serde_json::from_str(&manifest)?;
+            if let Some(encryption) = manifest
+                .encryption_type
+                .filter(|x| !x.eq_ignore_ascii_case("NONE"))
+            {
+                return Err(Error::Manifest(format!("encrypted ({encryption})")));
+            }
+            let url = manifest
+                .urls
+                .into_iter()
+                .next()
+                .ok_or_else(|| Error::Manifest("no URL".to_string()))?;
+            Ok(PlaybackStream::Url {
+                url,
+                format: codec_format(&manifest.codecs),
+            })
+        }
+        "application/dash+xml" => Ok(PlaybackStream::Segmented {
+            stream: moosicbox_dash::parse(&manifest, None)?,
+            format: quality_format(&info.audio_quality),
+        }),
+        other => Err(Error::Manifest(format!("type {other}"))),
+    }
+}
+
+/// The audio format of a manifest's `codecs`, such as `flac` or `mp4a.40.2`.
+fn codec_format(codecs: &str) -> AudioFormat {
+    let codecs = codecs.to_ascii_lowercase();
+    if codecs.starts_with("flac") {
+        AudioFormat::Flac
+    } else if codecs.starts_with("mp4a") || codecs.starts_with("aac") {
+        AudioFormat::Aac
+    } else {
+        AudioFormat::Source
+    }
+}
+
+/// The audio format Tidal delivers an audio quality in.
+fn quality_format(audio_quality: &str) -> AudioFormat {
+    match audio_quality {
+        "LOSSLESS" | "HI_RES" | "HI_RES_LOSSLESS" => AudioFormat::Flac,
+        "LOW" | "HIGH" => AudioFormat::Aac,
+        _ => AudioFormat::Source,
+    }
 }
 
 /// Retrieves detailed playback information for a track including audio metadata.
@@ -2986,53 +3099,52 @@ impl MusicApi for TidalMusicApi {
         track: TrackOrId,
         quality: TrackAudioQuality,
     ) -> Result<Option<TrackSource>, moosicbox_music_api::Error> {
-        let url = track_file_url(
+        let info = track_playback_info(
             #[cfg(feature = "db")]
             &self.db,
             quality.into(),
             track.id(),
             None,
         )
-        .await?
-        .first()
-        .map(ToString::to_string);
+        .await?;
+        let stream = playback_stream(&info)?;
 
-        let Some(url) = url else {
+        let Some(track) = track.track(self).await? else {
             return Ok(None);
         };
+        let track_id = Some(track.id.clone());
+        let source = track.track_source;
 
-        Ok(track
-            .track(self)
-            .await?
-            .map(|track| TrackSource::RemoteUrl {
+        Ok(Some(match stream {
+            PlaybackStream::Url { url, format } => TrackSource::RemoteUrl {
                 url,
-                format: track.format.unwrap_or(AudioFormat::Source),
-                track_id: Some(track.id.clone()),
-                source: track.track_source,
+                format,
+                track_id,
+                source,
                 headers: None,
-            }))
+            },
+            PlaybackStream::Segmented { stream, format } => TrackSource::Segmented {
+                stream,
+                format,
+                track_id,
+                source,
+                headers: None,
+            },
+        }))
     }
 
     async fn track_size(
         &self,
-        track: TrackOrId,
-        _source: &TrackSource,
+        _track: TrackOrId,
+        source: &TrackSource,
         _quality: PlaybackQuality,
     ) -> Result<Option<u64>, moosicbox_music_api::Error> {
-        let Some(url) = track_file_url(
-            #[cfg(feature = "db")]
-            &self.db,
-            TidalAudioQuality::High,
-            track.id(),
-            None,
-        )
-        .await?
-        .into_iter()
-        .next() else {
+        // The source's own size: a segmented one's isn't known until it's read
+        let TrackSource::RemoteUrl { url, .. } = source else {
             return Ok(None);
         };
 
-        Ok(get_content_length(&url, None, None)
+        Ok(get_content_length(url, None, None)
             .await
             .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))?)
     }
@@ -3099,6 +3211,118 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
 
+    fn playback_info(
+        mime_type: &str,
+        manifest: &str,
+        audio_quality: &str,
+    ) -> TidalTrackPlaybackInfo {
+        TidalTrackPlaybackInfo {
+            album_peak_amplitude: 1.0,
+            album_replay_gain: -7.0,
+            asset_presentation: "FULL".to_string(),
+            audio_mode: "STEREO".to_string(),
+            audio_quality: audio_quality.to_string(),
+            bit_depth: Some(16),
+            manifest: general_purpose::STANDARD.encode(manifest),
+            manifest_hash: String::new(),
+            manifest_mime_type: mime_type.to_string(),
+            sample_rate: Some(44_100),
+            track_id: 1,
+            track_peak_amplitude: 1.0,
+            track_replay_gain: -7.0,
+        }
+    }
+
+    #[test]
+    fn a_single_url_manifest_is_one_resource_in_its_codec() {
+        let flac = playback_info(
+            "application/vnd.tidal.bts",
+            r#"{"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["https://cdn.example.com/1.flac"]}"#,
+            "LOSSLESS",
+        );
+        let aac = playback_info(
+            "application/vnd.tidal.bts",
+            r#"{"mimeType":"audio/mp4","codecs":"mp4a.40.2","encryptionType":"NONE","urls":["https://cdn.example.com/1.m4a"]}"#,
+            "HIGH",
+        );
+
+        assert_eq!(
+            playback_stream(&flac).unwrap(),
+            PlaybackStream::Url {
+                url: "https://cdn.example.com/1.flac".to_string(),
+                format: AudioFormat::Flac,
+            }
+        );
+        assert_eq!(
+            playback_stream(&aac).unwrap(),
+            PlaybackStream::Url {
+                url: "https://cdn.example.com/1.m4a".to_string(),
+                format: AudioFormat::Aac,
+            }
+        );
+    }
+
+    #[test]
+    fn a_dash_manifest_is_segments() {
+        let info = playback_info(
+            "application/dash+xml",
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT8.2S">
+  <Period id="0">
+    <AdaptationSet id="0" contentType="audio" mimeType="audio/mp4">
+      <Representation id="FLAC,44100,16" codecs="flac" bandwidth="845000">
+        <SegmentTemplate timescale="44100" startNumber="1"
+            initialization="https://cdn.example.com/0.mp4?token=x"
+            media="https://cdn.example.com/$Number$.mp4?token=x">
+          <SegmentTimeline><S d="176128" r="1"/><S d="10000"/></SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>"#,
+            "LOSSLESS",
+        );
+
+        let PlaybackStream::Segmented { stream, format } = playback_stream(&info).unwrap() else {
+            panic!("expected segments");
+        };
+        assert_eq!(format, AudioFormat::Flac);
+        assert_eq!(
+            stream.init.map(|x| x.url).as_deref(),
+            Some("https://cdn.example.com/0.mp4?token=x")
+        );
+        assert_eq!(stream.segments.len(), 3);
+        assert_eq!(
+            stream.segments[2].url,
+            "https://cdn.example.com/3.mp4?token=x"
+        );
+    }
+
+    #[test]
+    fn manifests_that_cannot_play_are_refused() {
+        let encrypted = playback_info(
+            "application/vnd.tidal.bts",
+            r#"{"codecs":"flac","encryptionType":"OLD_AES","urls":["https://cdn.example.com/1.flac"]}"#,
+            "LOSSLESS",
+        );
+        let unknown = playback_info("application/vnd.example", "{}", "LOSSLESS");
+        let no_url = playback_info(
+            "application/vnd.tidal.bts",
+            r#"{"codecs":"flac","encryptionType":"NONE","urls":[]}"#,
+            "LOSSLESS",
+        );
+
+        assert!(
+            matches!(playback_stream(&encrypted), Err(Error::Manifest(x)) if x.contains("encrypted"))
+        );
+        assert!(
+            matches!(playback_stream(&unknown), Err(Error::Manifest(x)) if x.contains("vnd.example"))
+        );
+        assert!(
+            matches!(playback_stream(&no_url), Err(Error::Manifest(x)) if x.contains("no URL"))
+        );
+    }
+
     #[test]
     fn only_token_problems_are_worth_a_new_token() {
         assert!(!is_token_problem(
@@ -3111,20 +3335,28 @@ mod tests {
     }
 
     #[test]
-    fn refreshing_authenticates_moosicbox_s_own_client() {
-        let params = refresh_params(&credentials::client_id(), "refresh");
+    fn refreshing_authenticates_a_client_with_a_secret() {
+        let client = credentials::Client {
+            id: "client".to_string(),
+            secret: Some("secret".to_string()),
+        };
+        let params = refresh_params(&client, "refresh");
 
-        assert_eq!(params["client_id"], credentials::client_id());
-        assert_eq!(params["client_secret"], credentials::client_secret());
+        assert_eq!(params["client_id"], "client");
+        assert_eq!(params["client_secret"], "secret");
         assert_eq!(params["refresh_token"], "refresh");
         assert_eq!(params["grant_type"], "refresh_token");
     }
 
     #[test]
-    fn refreshing_another_client_doesn_t_send_moosicbox_s_secret() {
-        let params = refresh_params("another-client", "refresh");
+    fn refreshing_a_client_without_a_secret_sends_none() {
+        let client = credentials::Client {
+            id: "public-client".to_string(),
+            secret: None,
+        };
+        let params = refresh_params(&client, "refresh");
 
-        assert_eq!(params["client_id"], "another-client");
+        assert_eq!(params["client_id"], "public-client");
         assert!(params.get("client_secret").is_none());
     }
 
