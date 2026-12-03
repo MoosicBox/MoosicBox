@@ -2243,9 +2243,18 @@ pub async fn settings_music_api_settings_route(req: RouteRequest) -> Result<Cont
 
     let state = convert_state(&STATE).await;
 
-    Ok(Content::builder()
-        .with_fragment(settings_music_api_settings_markup(&state).await?)
-        .build())
+    Ok(music_api_settings_response(
+        settings_music_api_settings_markup(&state).await?,
+    ))
+}
+
+/// The music API settings section as a response that replaces the section by
+/// its ID, wherever its request came from: the page's section loading it, or
+/// a sign-in inside it checking back. The markup's own wrapper has no ID, and
+/// would replace the element that asked, nesting a second section inside the
+/// first.
+fn music_api_settings_response(markup: Container) -> Content {
+    Content::builder().with_fragments(markup.children).build()
 }
 
 async fn settings_music_api_settings_markup(state: &State) -> Result<Container, RouteError> {
@@ -2371,6 +2380,24 @@ pub async fn music_api_scan_route(req: RouteRequest) -> Result<Content, RouteErr
 mod tests {
     use super::*;
     use moosicbox_app_models::ConnectionStatus;
+
+    #[switchy::unsync::test]
+    async fn music_api_settings_replace_the_section_by_its_id() {
+        let state = moosicbox_app_native_ui::state::State::default();
+        let Content::View(view) =
+            music_api_settings_response(settings_music_api_settings_markup(&state).await.unwrap())
+        else {
+            panic!("expected a view");
+        };
+
+        assert_eq!(view.fragments.len(), 1);
+        assert_eq!(
+            view.fragments[0].selector,
+            hyperchad::transformer::models::Selector::Id(
+                "settings-music-api-settings-section".to_string()
+            )
+        );
+    }
 
     #[switchy::unsync::test]
     async fn music_api_settings_fragment_keeps_a_single_target_identity() {

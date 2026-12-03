@@ -179,3 +179,83 @@ fn saved_connection_save_dispatch_serializes_only_its_own_form() {
         }
     }
 }
+
+/// While a sign-in waits, its music service checks back from inside the music
+/// services section, which the answer replaces: it must replace the section
+/// by its ID, not nest a second one where the check was.
+#[test]
+fn a_waiting_sign_in_s_check_replaces_the_music_services_section() {
+    use hyperchad::{
+        renderer::View,
+        transformer::models::{Route, SwapStrategy},
+    };
+    use moosicbox_app_models::{AuthState, MusicApiSettings};
+
+    fn tidal(auth_state: AuthState) -> MusicApiSettings {
+        MusicApiSettings {
+            id: "Tidal".to_string(),
+            name: "Tidal".to_string(),
+            logged_in: false,
+            auth_state,
+            supports_scan: true,
+            scan_enabled: false,
+            run_scan_endpoint: None,
+            auth_method: Some(moosicbox_app_models::AuthMethod::Poll),
+            settings: vec![],
+        }
+    }
+    fn section(auth_state: AuthState) -> Container {
+        Container {
+            children: moosicbox_app_native_ui::settings::music_api_settings_section(
+                &[tidal(auth_state)],
+                None,
+            ),
+            ..Container::default()
+        }
+    }
+    /// The key of the element that checks back.
+    fn check_key(node: &Container, path: &mut Vec<usize>) -> Option<String> {
+        if matches!(&node.route, Some(Route::Get { route, .. }) if route == "/settings/music-api-settings")
+        {
+            return Some(hyperchad::renderer_bmux::layout::node_key(node, path));
+        }
+        node.children.iter().enumerate().find_map(|(i, child)| {
+            path.push(i);
+            let key = check_key(child, path);
+            path.pop();
+            key
+        })
+    }
+
+    let waiting = section(AuthState::AwaitingAuthorization {
+        url: "https://link.tidal.com/ABCDE".to_string(),
+        needs_pasted_url: false,
+    });
+    let failed = section(AuthState::Failed {
+        message: "Tidal wouldn't let this sign-in play".to_string(),
+    });
+    let check = check_key(&waiting, &mut vec![]).expect("a waiting sign-in checks back");
+
+    // As the route answers: the section, by its ID
+    let mut state = ViewState::from_root(waiting.clone()).unwrap();
+    let mut answer = View::builder()
+        .with_fragments(failed.children.clone())
+        .build();
+    answer.primary = None;
+    state
+        .apply_response(answer, Some(&check), SwapStrategy::This)
+        .expect("the check's answer replaces the section");
+    assert!(
+        format!("{:?}", state.root()).contains("wouldn't let this sign-in play"),
+        "the section shows the sign-in failed"
+    );
+
+    // Its wrapper, which has no ID, would nest a second section
+    let mut state = ViewState::from_root(waiting).unwrap();
+    let wrapped = View::builder().with_fragment(failed).build();
+    assert!(
+        state
+            .apply_response(wrapped, Some(&check), SwapStrategy::This)
+            .is_err()
+    );
+}
