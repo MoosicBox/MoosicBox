@@ -842,6 +842,7 @@ pub fn page(state: &State, slot: &Containers) -> Containers {
             (playback_sessions())
             (playback_quality::playback_quality_modal())
             (dialog_slot())
+            (scan_status(None))
             (search(state, &api_sources, false, false))
         }
     }
@@ -905,6 +906,73 @@ pub fn back_link(href: &str, label: &str) -> Containers {
             image width=12 height=12 src=(public_img!("chevron-left-white.svg"));
             (label)
         }
+    }
+}
+
+/// DOM element ID for the scan status banner.
+pub const SCAN_STATUS_ID: &str = "scan-status";
+
+/// How a library scan is going.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScanProgress {
+    /// Tracks scanned so far.
+    pub scanned: usize,
+    /// Tracks found to scan.
+    pub total: usize,
+    /// Whether the scan has finished.
+    pub finished: bool,
+}
+
+/// Renders the scan status banner: hidden with no scan, showing progress
+/// while one runs, and showing the result for a few seconds once it ends.
+#[must_use]
+pub fn scan_status(progress: Option<ScanProgress>) -> Containers {
+    match progress {
+        None => container! { div id=(SCAN_STATUS_ID) visibility=hidden {} },
+        Some(ScanProgress {
+            scanned,
+            total,
+            finished: false,
+        }) => scan_banner(&format!("Scanning: {scanned} of {total} tracks"), false),
+        Some(ScanProgress {
+            scanned,
+            finished: true,
+            ..
+        }) => scan_banner(&format!("Scan finished: {scanned} tracks"), true),
+    }
+}
+
+/// Renders the scan banner with `message`, fading out after a few seconds
+/// when `fade` is set.
+fn scan_banner(message: &str, fade: bool) -> Containers {
+    let banner = container! {
+        div
+            position=fixed
+            top=10
+            left=calc(50% - 150)
+            width=300
+            padding=10
+            border-radius=10
+            background=(DARK_BACKGROUND)
+            border="2, #222"
+            text-align=center
+        {
+            (message)
+        }
+    };
+
+    if fade {
+        container! {
+            div
+                id=(SCAN_STATUS_ID)
+                visibility=hidden
+                fx-immediate=fx { show_self().delay_off(5000) }
+            {
+                (banner)
+            }
+        }
+    } else {
+        container! { div id=(SCAN_STATUS_ID) { (banner) } }
     }
 }
 
