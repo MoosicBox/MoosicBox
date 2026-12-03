@@ -8,6 +8,7 @@
 use std::slice;
 
 use hyperchad::{
+    actions::Key,
     template::{Containers, container},
     transformer::models::{ImageLoading, LayoutOverflow, Visibility},
 };
@@ -195,11 +196,12 @@ pub fn album_page_content(
         .or_else(|| versions.first());
 
     container! {
+        (artwork_preview(host, album))
         div padding-x=calc(min(60, 5%)) padding-y=20 gap=10 {
             (crate::back_link("/albums", "Albums"))
             div direction=row gap=15 {
                 @let size = crate::ALBUM_ART_SIZE;
-                div width=(size) {
+                button width=(size) fx-click=fx { element_by_id(ARTWORK_PREVIEW_ID).show() } {
                     (album_cover_img_from_album(host, &album, size))
                 }
                 div flex=1 {
@@ -324,6 +326,40 @@ pub fn album_page_content(
                     }
                 }
             }
+        }
+    }
+}
+
+/// DOM element ID for the album page's full-size artwork.
+pub const ARTWORK_PREVIEW_ID: &str = "album-artwork-preview";
+
+/// Renders the album's artwork at full size over the page, hidden until the
+/// cover is clicked. A click or Escape hides it again.
+fn artwork_preview(host: &str, album: &ApiAlbum) -> Containers {
+    container! {
+        div
+            id=(ARTWORK_PREVIEW_ID)
+            visibility=hidden
+            position=fixed
+            top=0
+            left=0
+            width=100%
+            height=100%
+            align-items=center
+            justify-content=center
+            background=#000000d9
+            fx-click=fx { element_by_id(ARTWORK_PREVIEW_ID).hide() }
+            fx-global-key-down=fx {
+                if get_event_value() == Key::Escape {
+                    element_by_id(ARTWORK_PREVIEW_ID).hide();
+                }
+            }
+        {
+            image
+                loading=(ImageLoading::Lazy)
+                src=(album_cover_url_from_album(host, album, 1280, 1280))
+                max-width=90%
+                max-height=90%;
         }
     }
 }
