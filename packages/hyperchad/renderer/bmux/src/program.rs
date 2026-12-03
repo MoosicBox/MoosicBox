@@ -877,76 +877,17 @@ impl BmuxProgram {
             if !node.visible {
                 continue;
             }
-            let source = at_path(
-                self.effective.as_ref().unwrap_or_else(|| self.state.root()),
-                &node.path,
-            );
-            let is_media = source
-                .is_some_and(|s| matches!(s.element, Element::Image { .. } | Element::Canvas));
-            let mut kitty_rounded_bg = false;
-            if self.shared.config.graphics_enabled
-                && self.kitty_graphics_available
-                && !is_media
-                && node.decoration.has_own_background
-                && node.style.background_fill == crate::layout::BackgroundFill::Opaque
-                && node.decoration.radius.any()
-                && let Some(bg) = node.style.style.bg
-                && let Some(fill) = color_to_rgba(bg)
-            {
-                let placement_key = format!("{}:{}", self.namespace, node.key);
-                let border = node
-                    .decoration
-                    .border
-                    .first_color()
-                    .and_then(color_to_rgba)
-                    .map(|color| (color, node.decoration.border.max_width_px()));
-                #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-                let z = -1000i16 + (node.paint_order.min(999) as i16);
-                if let Ok(Some(mut bg_image)) = self.graphics.rounded_box_placement(
-                    &placement_key,
-                    node.bounds.terminal(),
-                    node.clip.terminal(),
-                    (8.0, 16.0),
-                    fill,
-                    border,
-                    node.decoration.radius.as_array(),
-                    z,
-                ) && let Some(allocation) = image_allocation(node.bounds)
-                {
-                    bg_image.allocation = Some(allocation);
-                    let regions = box_visible_regions(&occluders, node);
-                    for (fragment, region) in regions.into_iter().enumerate() {
-                        let mut part = bg_image.clone();
-                        let visible = region.terminal();
-                        if fragment != 0 {
-                            part.key = bmux_tui::image::ImageKey::new(format!(
-                                "{placement_key}:fragment:{fragment}"
-                            ));
-                        }
-                        part.destination = visible;
-                        part.clip = visible;
-                        cx.push_image(ImageContribution::Present(part));
-                    }
-                    kitty_rounded_bg = true;
-                }
-            }
             // Paint each node completely before advancing to the next layer.
             // A later overlay must cover earlier controls and image fallbacks,
             // not just the text/background pass.
-            crate::presentation::paint_node_text_with_options(
-                node,
-                &self.controls,
-                cx,
-                kitty_rounded_bg,
-            );
-            let mut control_style = node.style.style;
-            if kitty_rounded_bg && let Some(parent_bg) = node.decoration.parent_bg {
-                control_style.bg = Some(parent_bg);
-            }
-            cx.with_style(control_style, |cx| {
+            crate::presentation::paint_node_text_with_options(node, &self.controls, cx, false);
+            cx.with_style(node.style.style, |cx| {
                 self.controls.paint(&node.key, cx);
             });
-            let Some(source) = source else {
+            let Some(source) = at_path(
+                self.effective.as_ref().unwrap_or_else(|| self.state.root()),
+                &node.path,
+            ) else {
                 continue;
             };
             let alt = match &source.element {
@@ -3930,29 +3871,16 @@ impl BmuxProgram {
     }
 }
 
-const fn color_to_rgba(color: bmux_tui::style::Color) -> Option<[u8; 4]> {
-    match color {
-        bmux_tui::style::Color::Rgb(r, g, b) => Some([r, g, b, 255]),
-        bmux_tui::style::Color::Black => Some([0, 0, 0, 255]),
-        bmux_tui::style::Color::White => Some([255, 255, 255, 255]),
-        _ => None,
-    }
-}
-
-fn subtract_occluders(
-    initial: layout::CellRect,
-    paint_order: usize,
-    skip_descendants_of: Option<&[usize]>,
+// Unrepresentable allocations must not be refitted from a truncated rectangle.
+// Subtract later cell backgrounds from native image placements. Retain the full
+// allocation on every piece so clipping never rescales or shifts the artwork.
+fn image_visible_regions(
     occluders: &[(usize, &[usize], layout::CellRect)],
+    image: &layout::ResolvedNode,
 ) -> Vec<layout::CellRect> {
-    let mut regions = vec![initial];
-    for &(order, path, cover) in occluders {
-        if order <= paint_order {
-            continue;
-        }
-        if let Some(ancestor) = skip_descendants_of
-            && path.starts_with(ancestor)
-        {
+    let mut regions = vec![image.content_bounds.intersection(image.clip)];
+    for &(order, _, cover) in occluders {
+        if order <= image.paint_order {
             continue;
         }
         let mut next = Vec::new();
@@ -4004,33 +3932,6 @@ fn subtract_occluders(
         }
     }
     regions
-}
-
-// Unrepresentable allocations must not be refitted from a truncated rectangle.
-// Subtract later cell backgrounds from native image placements. Retain the full
-// allocation on every piece so clipping never rescales or shifts the artwork.
-fn image_visible_regions(
-    occluders: &[(usize, &[usize], layout::CellRect)],
-    image: &layout::ResolvedNode,
-) -> Vec<layout::CellRect> {
-    subtract_occluders(
-        image.content_bounds.intersection(image.clip),
-        image.paint_order,
-        None,
-        occluders,
-    )
-}
-
-fn box_visible_regions(
-    occluders: &[(usize, &[usize], layout::CellRect)],
-    node: &layout::ResolvedNode,
-) -> Vec<layout::CellRect> {
-    subtract_occluders(
-        node.bounds.intersection(node.clip),
-        node.paint_order,
-        Some(&node.path),
-        occluders,
-    )
 }
 
 fn image_allocation(bounds: layout::CellRect) -> Option<bmux_tui::image::ImageBounds> {

@@ -1108,7 +1108,6 @@ mod box_decoration_tests {
         buffer::Buffer,
         frame::Frame,
         geometry::{Point, Rect},
-        image::{ImageContribution, ImagePayload},
         paint::PaintCx,
         style::Color,
     };
@@ -1236,7 +1235,7 @@ mod box_decoration_tests {
     }
 
     #[test]
-    fn kitty_rounded_box_emits_negative_z_surface_with_antialiased_corners() {
+    fn rounded_text_container_does_not_emit_kitty_background_over_text() {
         let mut program = make_program();
         program.set_graphics_available(true);
         program.set_kitty_graphics_available(true);
@@ -1272,42 +1271,21 @@ mod box_decoration_tests {
         let mut frame = Frame::new(&mut buffer);
         program.paint(&mut PaintCx::new(&mut frame));
 
-        let placement = frame
-            .images()
-            .iter()
-            .find_map(|contribution| match contribution {
-                ImageContribution::Present(placement)
-                    if placement.key.as_str().ends_with(":pill") =>
-                {
-                    Some(placement.clone())
-                }
-                _ => None,
-            })
-            .expect("expected Kitty rounded background placement");
-        drop(frame);
-
-        // Cell background behind the Kitty rounded rect stays at parent_bg so
-        // transparent corner pixels blend seamlessly into the parent surface.
-        assert_eq!(
-            buffer.get(Point::new(0, 0)).unwrap().style.bg,
-            Some(Color::Rgb(parent_bg.r, parent_bg.g, parent_bg.b))
-        );
         assert!(
-            placement.z < 0,
-            "rounded background must render behind text"
+            frame.images().is_empty(),
+            "rounded text containers must not emit Kitty images that can occlude text"
         );
-        let ImagePayload::Pixels {
-            bytes,
-            width,
-            height,
-            ..
-        } = &placement.payload
-        else {
-            panic!("expected RGBA pixel payload");
-        };
-        assert_eq!(bytes[3], 0, "top-left corner pixel must be transparent");
-        let center_idx = ((*height as usize / 2) * (*width as usize) + (*width as usize / 2)) * 4;
-        assert_eq!(bytes[center_idx + 3], 255, "center pixel must be opaque");
+        drop(frame);
+        let row0: String = (0..10)
+            .map(|x| buffer.get(Point::new(x, 0)).unwrap().symbol.as_str())
+            .collect();
+        let row1: String = (0..10)
+            .map(|x| buffer.get(Point::new(x, 1)).unwrap().symbol.as_str())
+            .collect();
+        assert!(
+            row0.contains("Play") || row1.contains("Play"),
+            "row0={row0:?} row1={row1:?}"
+        );
     }
 
     #[test]
