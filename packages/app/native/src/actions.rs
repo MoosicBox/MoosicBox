@@ -116,7 +116,8 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
         | Action::RemoveFromQueue { .. }
         | Action::ClearQueue
         | Action::PlayAlbumNext { .. }
-        | Action::ShuffleQueue => {
+        | Action::ShuffleQueue
+        | Action::CycleRepeat => {
             let Some(session) = STATE.get_current_session().await else {
                 return Err(AppStateError::unknown(
                     "there's no playback session; create one under Playback Sessions",
@@ -415,6 +416,13 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                             session_playlist_id: session.playlist.session_playlist_id,
                             tracks,
                         }),
+                        ..base
+                    })
+                    .await
+                }
+                Action::CycleRepeat => {
+                    send(UpdateSession {
+                        repeat: Some(session.repeat.next()),
                         ..base
                     })
                     .await

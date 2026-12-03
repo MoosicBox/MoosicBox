@@ -8,6 +8,7 @@
 use moosicbox_app_models::Connection;
 pub use moosicbox_app_models::ConnectionStatus;
 use moosicbox_music_models::api::ApiTrack;
+use moosicbox_session_models::RepeatMode;
 use serde::{Deserialize, Serialize};
 
 /// Represents the current playback state of a music session.
@@ -26,6 +27,8 @@ pub struct PlaybackState {
     pub volume: f64,
     /// The list of tracks in the current playlist.
     pub tracks: Vec<ApiTrack>,
+    /// How the session repeats.
+    pub repeat: RepeatMode,
 }
 
 /// Represents the state of the music player.

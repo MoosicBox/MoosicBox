@@ -29,7 +29,7 @@ use hyperchad::{
     transformer::models::LayoutOverflow,
 };
 use moosicbox_music_models::{API_SOURCES, ApiSource, TrackApiSource, api::ApiTrack, id::Id};
-use moosicbox_session_models::{ApiSession, ApiUpdateSession};
+use moosicbox_session_models::{ApiSession, ApiUpdateSession, RepeatMode};
 use play_queue::play_queue;
 use playback_quality::PLAYBACK_QUALITY_ID;
 use search::search;
@@ -181,6 +181,8 @@ pub enum Action {
     ClearQueue,
     /// Shuffles the tracks after the current one.
     ShuffleQueue,
+    /// Cycles how the session repeats: off, all, one.
+    CycleRepeat,
 }
 
 impl IntoActionEffect for Action {
@@ -427,6 +429,7 @@ pub fn player(state: &State) -> Containers {
                                 height=(icon_size)
                                 src=(public_img!("next-button-white.svg"));
                         }
+                        (repeat_button(state.player.playback.as_ref().map_or_default(|x| x.repeat)))
                     }
                     div height=(progress_size) margin-top=10 {
                         (player_current_progress_from_state(state))
@@ -508,6 +511,38 @@ fn volume(state: &State, size: u16) -> Containers {
         {
             (mute_button(size, volume_percent))
             (volume_slider(size, volume_percent))
+        }
+    }
+}
+
+/// DOM element ID for the repeat button.
+pub const REPEAT_BUTTON_ID: &str = "repeat-button";
+
+/// Renders the button that cycles how the session repeats, showing the
+/// current mode: dimmed when off, a "1" when repeating one track.
+fn repeat_button(repeat: RepeatMode) -> Containers {
+    let icon_size = 18;
+
+    container! {
+        button
+            id=(REPEAT_BUTTON_ID)
+            width=(icon_size + 12)
+            height=(icon_size + 12)
+            margin-x=5
+            direction=row
+            justify-content=center
+            align-items=center
+            opacity=[(repeat == RepeatMode::Off).then_some(0.5)]
+            fx-click=(Action::CycleRepeat)
+        {
+            image
+                width=(icon_size)
+                height=(icon_size)
+                src=(if repeat == RepeatMode::One {
+                    public_img!("repeat-one-white.svg")
+                } else {
+                    public_img!("repeat-white.svg")
+                });
         }
     }
 }
@@ -770,6 +805,10 @@ pub fn session_updated(
             partials.extend(player_current_progress(seek, track.duration));
         }
     }
+    if let Some(repeat) = update.repeat {
+        partials.extend(repeat_button(repeat));
+    }
+
     if let Some(volume) = update.volume {
         log::debug!("session_updated: rendering volume");
         partials.extend(mute_button(FOOTER_ICON_SIZE, volume));
@@ -1370,6 +1409,7 @@ mod tests {
                 Action::RemoveFromQueue { position: 5 },
                 Action::ClearQueue,
                 Action::ShuffleQueue,
+                Action::CycleRepeat,
                 Action::ToggleMute,
                 Action::PlayOnChosenTarget,
                 Action::PlayOnSessionTarget,
