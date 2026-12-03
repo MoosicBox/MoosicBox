@@ -1682,11 +1682,14 @@ pub async fn settings_connections_route(req: RouteRequest) -> Result<View, Route
 
             let current_connection = STATE.get_current_connection().await?;
 
-            Ok(moosicbox_app_native_ui::settings::connections_content(
-                &connections,
-                current_connection.as_ref(),
-            )
-            .into())
+            // Deleting is confirmed in a dialog, which closes as the list updates
+            Ok(View::builder()
+                .with_fragments(moosicbox_app_native_ui::dialog_slot())
+                .with_fragments(moosicbox_app_native_ui::settings::connections_content(
+                    &connections,
+                    current_connection.as_ref(),
+                ))
+                .build())
         }
         Method::Patch => {
             let name = req
@@ -2108,13 +2111,10 @@ pub async fn music_api_enable_scan_origin_route(req: RouteRequest) -> Result<Con
 /// * [`RouteError::Reqwest`] if the HTTP request to the server fails
 /// * [`RouteError::AppState`] if fails to get the current connection
 pub async fn music_api_auth_route(req: RouteRequest) -> Result<Content, RouteError> {
-    if !matches!(req.method, Method::Post) {
+    if !matches!(req.method, Method::Post | Method::Delete) {
         return Err(RouteError::UnsupportedMethod);
     }
 
-    let auth_values = req.parse_form::<AuthValues>()?;
-
-    log::debug!("music_api_auth_route: auth_type={auth_values:#?}");
     let Some(api_source) = req.query.get("apiSource") else {
         return Err(RouteError::MissingQueryParam("apiSource"));
     };
@@ -2123,6 +2123,13 @@ pub async fn music_api_auth_route(req: RouteRequest) -> Result<Content, RouteErr
             moosicbox_assert::die_or_error!("Invalid apiSource: {e:?}");
         })
         .map_err(|e| RouteError::RouteFailed(e.into()))?;
+
+    if matches!(req.method, Method::Delete) {
+        return music_api_sign_out(&api_source).await;
+    }
+
+    let auth_values = req.parse_form::<AuthValues>()?;
+    log::debug!("music_api_auth_route: auth_type={auth_values:#?}");
 
     if let Some(connection) = &STATE.get_current_connection().await? {
         let host = &connection.api_url;
@@ -2164,6 +2171,38 @@ pub async fn music_api_auth_route(req: RouteRequest) -> Result<Content, RouteErr
             &api_source,
             Some("Failed to authenticate"),
         ))
+        .build())
+}
+
+/// Signs out of a music service, answering with its settings signed out.
+async fn music_api_sign_out(api_source: &ApiSource) -> Result<Content, RouteError> {
+    let state = convert_state(&STATE).await;
+    let host = &require_ready_connection(&state)?.api_url;
+
+    let response = CLIENT
+        .delete(&format!("{host}/music-api/auth"))
+        .query_param("apiSource", api_source.as_ref())
+        .for_server()
+        .send()
+        .await?;
+
+    if !response.status().is_success() {
+        let message = format!("Sign-out failed: {}", response.text().await?);
+        log::error!("music_api_sign_out: {message}");
+        return Ok(Content::builder()
+            .with_fragment(moosicbox_app_native_ui::settings::auth_error_message(
+                api_source,
+                Some(&message),
+            ))
+            .build());
+    }
+
+    let music_api: ApiMusicApi = response.json().await?;
+
+    Ok(Content::builder()
+        .with_primary(
+            moosicbox_app_native_ui::settings::music_api_settings_content(&music_api.into(), None),
+        )
         .build())
 }
 

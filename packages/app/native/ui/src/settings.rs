@@ -284,6 +284,31 @@ pub fn music_api_settings_section(
     }
 }
 
+/// Renders that a music service is signed in, with a way to sign out of
+/// services that have a sign-in. The sign-out answers with the settings in
+/// `id`.
+fn signed_in(settings: &MusicApiSettings, id: &str) -> Containers {
+    container! {
+        div direction=row gap=10 align-items=center {
+            div { "Logged in!" }
+            @if settings.auth_method.is_some() {
+                button
+                    type=button
+                    hx-delete={"/music-api/auth?apiSource="(settings.id)}
+                    hx-target=(Selector::Id(id.to_string()))
+                    border-radius=5
+                    background=#111
+                    border="2, #222"
+                    padding-x=10
+                    padding-y=5
+                {
+                    "Sign out"
+                }
+            }
+        }
+    }
+}
+
 /// Renders the music API settings section content.
 ///
 /// Displays authentication forms, scan controls, and status information for a
@@ -307,7 +332,7 @@ pub fn music_api_settings_content(settings: &MusicApiSettings, error: Option<&st
             @if settings.auth_method.is_none() || settings.logged_in {
                 div gap=10 {
                     @if settings.logged_in {
-                        div { "Logged in!" }
+                        (signed_in(settings, &id))
                     }
                     @if settings.supports_scan {
                         @if settings.scan_enabled {
@@ -487,8 +512,10 @@ pub fn connections_content(
                             border="2, #222"
                             padding-x=10
                             padding-y=5
-                            hx-delete={"/settings/connections?name="(connection.name)}
-                            hx-target="#settings-connections"
+                            hx-get=(crate::confirm_delete_url(
+                                &format!("Delete the connection \"{}\"?", connection.name),
+                                &format!("/settings/connections?name={}", crate::albums::encode_query_value(&connection.name)),
+                            ))
                         {
                             "Delete"
                         }
