@@ -7,6 +7,7 @@
 #![allow(clippy::module_name_repetitions)]
 
 use std::{
+    collections::BTreeMap,
     path::PathBuf,
     pin::Pin,
     str::FromStr as _,
@@ -79,6 +80,42 @@ pub enum ProcessDownloadQueueError {
     /// No downloader configured
     #[error("No downloader")]
     NoDownloader,
+    /// The task was cancelled
+    #[error("Cancelled")]
+    Cancelled,
+}
+
+/// Cancellation tokens of the tasks waiting in or running in any download
+/// queue, by task ID.
+static CANCELLATIONS: LazyLock<std::sync::Mutex<BTreeMap<u64, CancellationToken>>> =
+    LazyLock::new(|| std::sync::Mutex::new(BTreeMap::new()));
+
+/// Returns the cancellation token of the task with `task_id`, registering
+/// one if needed.
+fn cancellation(task_id: u64) -> CancellationToken {
+    CANCELLATIONS
+        .lock()
+        .unwrap()
+        .entry(task_id)
+        .or_default()
+        .clone()
+}
+
+/// Cancels the task with `task_id` if a download queue has it: a waiting
+/// task is skipped, and a running one stops and its partial file is
+/// removed. Returns whether a queue had it.
+///
+/// # Panics
+///
+/// * If the cancellation registry's lock is poisoned
+#[must_use]
+pub fn cancel_task(task_id: u64) -> bool {
+    CANCELLATIONS
+        .lock()
+        .unwrap()
+        .get(&task_id)
+        .map(CancellationToken::cancel)
+        .is_some()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -273,11 +310,15 @@ impl DownloadQueue {
 
     /// Adds a task to the download queue.
     pub async fn add_task_to_queue(&mut self, task: DownloadTask) {
+        cancellation(task.id);
         self.state.write().await.add_task_to_queue(task);
     }
 
     /// Adds multiple tasks to the download queue.
     pub async fn add_tasks_to_queue(&mut self, tasks: Vec<DownloadTask>) {
+        for task in &tasks {
+            cancellation(task.id);
+        }
         self.state.write().await.add_tasks_to_queue(tasks);
     }
 
@@ -334,14 +375,37 @@ impl DownloadQueue {
             let state = self.state.as_ref().read().await;
             state.tasks.first().cloned()
         } {
-            let result = self.process_task(&mut task).await;
+            let token = cancellation(task.id);
+            let result = if token.is_cancelled() {
+                Err(ProcessDownloadQueueError::Cancelled)
+            } else {
+                tokio::select! {
+                    result = self.process_task(&mut task) => result,
+                    () = token.cancelled() => {
+                        // The download stopped partway, so its file is incomplete
+                        if let Err(e) = tokio::fs::remove_file(&task.file_path).await {
+                            log::debug!("No partial download to remove at {}: {e:?}", task.file_path);
+                        }
+                        Err(ProcessDownloadQueueError::Cancelled)
+                    }
+                }
+            };
+            CANCELLATIONS.lock().unwrap().remove(&task.id);
 
             let mut state = self.state.write().await;
 
-            if let Err(err) = &result {
-                log::error!("Encountered error when processing task in DownloadQueue: {err:?}");
-                self.update_task_state(&mut task, DownloadTaskState::Error)
-                    .await?;
+            match &result {
+                Err(ProcessDownloadQueueError::Cancelled) => {
+                    log::debug!("Cancelled download task {}", task.id);
+                    self.update_task_state(&mut task, DownloadTaskState::Cancelled)
+                        .await?;
+                }
+                Err(err) => {
+                    log::error!("Encountered error when processing task in DownloadQueue: {err:?}");
+                    self.update_task_state(&mut task, DownloadTaskState::Error)
+                        .await?;
+                }
+                Ok(_) => {}
             }
 
             state.results.push(result);
@@ -906,6 +970,59 @@ mod tests {
         assert_eq!(
             responses,
             vec![Some(ProcessDownloadTaskResponse { task_id: 1 })]
+        );
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_cancelled_waiting_task_is_skipped() {
+        let mut queue = new_queue();
+        let file_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("test")
+            .join("test.m4a")
+            .to_str()
+            .unwrap()
+            .to_string();
+        let task = |id: u64| DownloadTask {
+            id,
+            state: DownloadTaskState::Pending,
+            item: DownloadItem::Track {
+                track_id: id.into(),
+                source: DownloadApiSource::Api(TIDAL_API_SOURCE.clone()),
+                quality: TrackAudioQuality::FlacHighestRes,
+                artist_id: 1.into(),
+                artist: "artist".into(),
+                album_id: 1.into(),
+                album: "album".into(),
+                title: "title".into(),
+                contains_cover: false,
+            },
+            file_path: file_path.clone(),
+            created: String::new(),
+            updated: String::new(),
+            total_bytes: None,
+        };
+
+        queue.add_tasks_to_queue(vec![task(9001), task(9002)]).await;
+        assert!(cancel_task(9001));
+        assert!(!cancel_task(9003), "a task no queue has can't be cancelled");
+
+        queue.process().await.unwrap().unwrap();
+        queue.shutdown().await.unwrap();
+
+        let state = queue.state.read().await;
+        assert!(matches!(
+            state.results.as_slice(),
+            [
+                Err(ProcessDownloadQueueError::Cancelled),
+                Ok(ProcessDownloadTaskResponse { task_id: 9002 }),
+            ]
+        ));
+        drop(state);
+        assert!(!cancel_task(9001), "finished tasks leave the registry");
+        assert!(
+            PathBuf::from(&file_path).exists(),
+            "skipped tasks keep files"
         );
     }
 

@@ -49,6 +49,7 @@ pub fn bind_services<
     scope
         .service(download_endpoint)
         .service(retry_download_endpoint)
+        .service(cancel_download_endpoint)
         .service(delete_download_endpoint)
         .service(download_tasks_endpoint)
         .service(get_download_locations_endpoint)
@@ -64,6 +65,7 @@ pub fn bind_services<
     paths(
         download_endpoint,
         retry_download_endpoint,
+        cancel_download_endpoint,
         delete_download_endpoint,
         download_tasks_endpoint,
         get_download_locations_endpoint,
@@ -317,6 +319,51 @@ pub async fn retry_download_endpoint(
     download_queue.process();
 
     Ok(Json(serde_json::json!({"success": true})))
+}
+
+/// Query parameters for the cancel download endpoint.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelDownloadQuery {
+    /// Task ID to cancel
+    task_id: u64,
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Downloader"],
+        post,
+        path = "/cancel-download",
+        description = "Cancel a waiting or running download task",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("taskId" = u64, Query, description = "The task ID to cancel"),
+        ),
+        responses(
+            (status = 200, description = "The task is cancelled", body = Value),
+            (status = 404, description = "No queue has the task"),
+        )
+    )
+)]
+#[route("/cancel-download", method = "POST")]
+/// Cancels a waiting or running download task. A running task stops and its
+/// partial file is removed; either way the task ends up cancelled.
+///
+/// # Errors
+///
+/// * If no download queue has the task, because it already ended or doesn't
+///   exist
+pub async fn cancel_download_endpoint(
+    query: web::Query<CancelDownloadQuery>,
+) -> Result<Json<Value>> {
+    if crate::queue::cancel_task(query.task_id) {
+        Ok(Json(serde_json::json!({"success": true})))
+    } else {
+        Err(ErrorNotFound(format!(
+            "Download task isn't waiting or running: {}",
+            query.task_id
+        )))
+    }
 }
 
 /// Query parameters for the delete download task endpoint.
