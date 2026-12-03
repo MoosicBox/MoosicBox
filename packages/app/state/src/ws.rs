@@ -237,8 +237,9 @@ impl AppState {
                             "moosicbox_app_state: ws ready",
                             async move {
                                 if status_state.is_active_connection_generation(generation) {
-                                    *status_state.connection_status.write().await =
-                                        crate::ConnectionStatus::Ready;
+                                    status_state
+                                        .set_connection_status(crate::ConnectionStatus::Ready)
+                                        .await;
                                 }
                             },
                         );
@@ -277,8 +278,11 @@ impl AppState {
                             "moosicbox_app_state: ws reconnecting",
                             async move {
                                 if state.is_active_connection_generation(generation) {
-                                    *state.connection_status.write().await =
-                                        crate::ConnectionStatus::Reconnecting { attempt };
+                                    state
+                                        .set_connection_status(
+                                            crate::ConnectionStatus::Reconnecting { attempt },
+                                        )
+                                        .await;
                                 }
                             },
                         );

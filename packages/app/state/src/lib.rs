@@ -558,6 +558,15 @@ pub struct AppState {
             Box<dyn Fn(&[ApiConnection]) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>,
         >,
     >,
+    /// Listeners called when the connection status changes
+    #[allow(clippy::type_complexity)]
+    pub on_connection_status_updated_listeners: Vec<
+        Arc<
+            Box<
+                dyn Fn(&ConnectionStatus) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync,
+            >,
+        >,
+    >,
     /// Currently selected session identifier
     pub current_session_id: Arc<RwLock<Option<u64>>>,
     /// List of all audio zones with their sessions
@@ -669,6 +678,15 @@ impl AppState {
         self.connection_status.read().await.clone()
     }
 
+    /// Sets the connection lifecycle status and tells the status listeners.
+    pub async fn set_connection_status(&self, status: ConnectionStatus) {
+        *self.connection_status.write().await = status.clone();
+
+        for listener in &self.on_connection_status_updated_listeners {
+            listener(&status).await;
+        }
+    }
+
     /// Returns the active connection generation.
     #[must_use]
     pub fn connection_generation(&self) -> u64 {
@@ -736,7 +754,8 @@ impl AppState {
         self.connection_generation.fetch_add(1, Ordering::SeqCst);
         self.close_ws_connection().await?;
         self.cancel_connection_tasks().await;
-        *self.connection_status.write().await = ConnectionStatus::Connecting;
+        self.set_connection_status(ConnectionStatus::Connecting)
+            .await;
         {
             let _publication = self.resource_publication.lock().await;
             *self.connection_config.write().await = Some(config.clone());
@@ -830,9 +849,10 @@ impl AppState {
         if !self.is_active_connection_generation(generation) {
             return false;
         }
-        *self.connection_status.write().await = ConnectionStatus::Failed {
+        self.set_connection_status(ConnectionStatus::Failed {
             message: message.into(),
-        };
+        })
+        .await;
         true
     }
 
@@ -846,11 +866,13 @@ impl AppState {
             .store(true, Ordering::SeqCst);
         self.resource_epoch.fetch_add(1, Ordering::SeqCst);
         self.connection_generation.fetch_add(1, Ordering::SeqCst);
-        *self.connection_status.write().await = ConnectionStatus::ShuttingDown;
+        self.set_connection_status(ConnectionStatus::ShuttingDown)
+            .await;
         self.close_ws_connection().await?;
         self.cancel_connection_tasks().await;
         self.connection_config.write().await.take();
-        *self.connection_status.write().await = ConnectionStatus::Unconfigured;
+        self.set_connection_status(ConnectionStatus::Unconfigured)
+            .await;
         Ok(())
     }
 
@@ -1068,6 +1090,22 @@ impl AppState {
                 let listener = listener.clone();
                 let message = message.to_owned();
                 Box::pin(async move { listener(message).await })
+            })));
+        self
+    }
+
+    /// Adds a listener called whenever the connection status changes.
+    #[must_use]
+    pub fn with_on_connection_status_updated_listener<F: Future<Output = ()> + Send>(
+        mut self,
+        listener: impl Fn(ConnectionStatus) -> F + Send + Sync + 'static,
+    ) -> Self {
+        let listener = Arc::new(Box::new(listener));
+        self.on_connection_status_updated_listeners
+            .push(Arc::new(Box::new(move |status| {
+                let listener = listener.clone();
+                let status = status.to_owned();
+                Box::pin(async move { listener(status).await })
             })));
         self
     }
@@ -2579,18 +2617,22 @@ impl AppState {
 
                                     log::warn!("WebSocket authentication required");
                                     if state.is_active_connection_generation(generation) {
-                                        *state.connection_status.write().await =
-                                            ConnectionStatus::AuthenticationRequired;
+                                        state
+                                            .set_connection_status(
+                                                ConnectionStatus::AuthenticationRequired,
+                                            )
+                                            .await;
                                     }
                                     return Err(e);
                                 }
 
                                 log::error!("WebSocket connection reached terminal failure: {e}");
                                 if state.is_active_connection_generation(generation) {
-                                    *state.connection_status.write().await =
-                                        ConnectionStatus::Failed {
+                                    state
+                                        .set_connection_status(ConnectionStatus::Failed {
                                             message: e.to_string(),
-                                        };
+                                        })
+                                        .await;
                                 }
 
                                 return Err(e);
