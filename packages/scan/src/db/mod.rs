@@ -91,13 +91,31 @@ pub async fn disable_scan_origin(
 pub async fn get_enabled_scan_origins(
     db: &LibraryDatabase,
 ) -> Result<Vec<ScanOrigin>, DatabaseFetchError> {
-    Ok(db
+    let rows = db
         .select("scan_locations")
         .distinct()
         .columns(&["origin"])
         .execute(&**db)
-        .await?
-        .to_value_type()?)
+        .await?;
+
+    Ok(parse_rows(&rows, "scan origin"))
+}
+
+/// Parses each row, skipping rows that don't parse, such as an origin for a
+/// music service this server doesn't have, so one row can't hide the rest.
+fn parse_rows<'a, T>(rows: &'a [switchy_database::Row], what: &str) -> Vec<T>
+where
+    &'a switchy_database::Row: ToValueType<T>,
+{
+    rows.iter()
+        .filter_map(|row| match row.to_value_type() {
+            Ok(value) => Some(value),
+            Err(e) => {
+                log::warn!("Skipping unreadable {what} {row:?}: {e:?}");
+                None
+            }
+        })
+        .collect()
 }
 
 /// Retrieves all scan locations from the database.
@@ -108,11 +126,9 @@ pub async fn get_enabled_scan_origins(
 pub async fn get_scan_locations(
     db: &LibraryDatabase,
 ) -> Result<Vec<ScanLocation>, DatabaseFetchError> {
-    Ok(db
-        .select("scan_locations")
-        .execute(&**db)
-        .await?
-        .to_value_type()?)
+    let rows = db.select("scan_locations").execute(&**db).await?;
+
+    Ok(parse_rows(&rows, "scan location"))
 }
 
 /// Retrieves scan locations for a specific origin from the database.

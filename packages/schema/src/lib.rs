@@ -1221,6 +1221,39 @@ mod sqlite_tests {
     }
 
     #[test_log::test(switchy_async::test)]
+    async fn test_scan_location_origins_are_renamed() {
+        let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
+        migrate_library_sqlite_until(&*db, Some("2026-12-04-140000_create_liked_tracks"))
+            .await
+            .unwrap();
+        db.exec_raw(
+            "
+            INSERT INTO scan_locations (origin, path) VALUES
+                ('TIDAL', NULL),
+                ('QOBUZ', NULL),
+                ('API:Qobuz', NULL),
+                ('LOCAL', '/music');
+            ",
+        )
+        .await
+        .unwrap();
+
+        migrate_library_sqlite_until(&*db, None).await.unwrap();
+
+        let mut origins = db
+            .select("scan_locations")
+            .columns(&["origin"])
+            .execute(&*db)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get("origin").unwrap().as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        origins.sort();
+        assert_eq!(origins, ["API:Qobuz", "API:Tidal", "LOCAL"]);
+    }
+
+    #[test_log::test(switchy_async::test)]
     async fn test_api_sources_column_migration() {
         let tidal = ApiSource::register("Tidal", "Tidal");
         let qobuz = ApiSource::register("Qobuz", "Qobuz");
