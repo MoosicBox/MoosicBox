@@ -561,3 +561,63 @@ fn translucent_search_backdrop_dims_underlying_page_instead_of_blacking_out() {
         "translucent #00000088 over #181a1b must blend instead of painting pitch black"
     );
 }
+
+#[test]
+fn artist_filter_retains_text_focus_and_editing_across_grid_updates() {
+    use bmux_tui::event::Event;
+    use hyperchad::{
+        renderer::View,
+        renderer_bmux::{
+            controls::{ControlValue, Controls},
+            layout::{self, LayoutOptions},
+            state::ViewState,
+        },
+        transformer::models::SwapStrategy,
+    };
+    use moosicbox_app_models::Connection;
+    use moosicbox_app_native_ui::{artists, state::State};
+
+    let state = State {
+        connection: Some(Connection {
+            name: "Local".into(),
+            api_url: "http://127.0.0.1:8006".into(),
+            profile: None,
+            token: None,
+        }),
+        ..State::default()
+    };
+    let root: Container = artists::artists_page_content(&state, &[], false, None).into();
+    let mut view_state = ViewState::from_root(root).unwrap();
+    let mut controls = Controls::new();
+    controls.reconcile(view_state.root());
+    controls.focus(Some("artists-filter"));
+
+    for text in ["m", "i", "l"] {
+        let tree = layout::layout(
+            view_state.root(),
+            &LayoutOptions::default(),
+            &controls.measurer(view_state.root()),
+        )
+        .unwrap();
+        controls.prepare(&tree);
+        controls.event(&Event::Paste(text.into()));
+        let edited = controls.value("artists-filter");
+
+        // Same response shape returned by artists_list_route: primary fragment
+        // targeting #artists plus #artists-count fragment.
+        let view = View::builder()
+            .with_primary_fragment(artists::artists_grid("http://127.0.0.1:8006", &[]))
+            .with_fragments(artists::artists_count(0))
+            .build();
+        let report = view_state
+            .apply_response(view, Some(artists::ARTISTS_ID), SwapStrategy::Children)
+            .unwrap();
+        controls.reconcile_report(view_state.root(), &report);
+        assert_eq!(controls.value("artists-filter"), edited);
+        assert_eq!(controls.focused(), Some("artists-filter"));
+    }
+    assert_eq!(
+        controls.value("artists-filter"),
+        Some(ControlValue::Text("mil".into()))
+    );
+}

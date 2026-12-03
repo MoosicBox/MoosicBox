@@ -232,6 +232,7 @@ pub fn artists_page_content(
                 }
             }
             input
+                #artists-filter
                 type=text
                 name="search"
                 placeholder="Filter..."
