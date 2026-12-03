@@ -272,9 +272,18 @@ pub async fn get_track_bytes(
         "get_track_bytes: Getting track bytes track_id={track_id} format={format:?} try_to_get_size={try_to_get_size} start={start:?} end={end:?}"
     );
 
+    // A segmented source's bytes are several resources, never passed on as they are:
+    // asked for as it is, it's produced in its own format
+    let segmented = matches!(source, TrackSource::Segmented { .. });
+    let format = if segmented && format == AudioFormat::Source {
+        source.format()
+    } else {
+        format
+    };
+
     // A transcode's size is not known up front (sizing it used to mean running the whole
     // transcode first, K4); only passthrough has one.
-    let passthrough = format == AudioFormat::Source || source.format() == format;
+    let passthrough = !segmented && (format == AudioFormat::Source || source.format() == format);
     let size = if try_to_get_size && passthrough {
         match get_or_init_track_size(api, track_id, &source, PlaybackQuality { format }).await {
             Ok(size) => Some(size),
@@ -316,7 +325,7 @@ pub async fn get_track_bytes(
         _ => format,
     };
 
-    if format == AudioFormat::Source || source.format() == format {
+    if passthrough {
         return passthrough_bytes(source, format, size, start, end).await;
     }
     if start.is_some() || end.is_some() {

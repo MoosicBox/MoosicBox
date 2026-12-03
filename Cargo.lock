@@ -11136,6 +11136,7 @@ dependencies = [
  "moosicbox_ogg_opus",
  "moosicbox_parsing_utils",
  "moosicbox_stream_utils",
+ "moosicbox_stream_utils_models",
  "pretty_assertions",
  "regex",
  "serde",

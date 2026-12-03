@@ -27,6 +27,7 @@ use moosicbox_music_api::models::TrackSource;
 use moosicbox_music_models::AudioFormat;
 use moosicbox_stream_utils::{
     http_range_source::{HeaderHttpFetcher, HttpRangeSource},
+    segmented_http_source::SegmentedHttpSource,
     stalled_monitor::StalledReadMonitor,
 };
 use symphonia::core::formats::probe::Hint;
@@ -130,11 +131,21 @@ pub fn decode_pipeline(
             });
             builder
         }
-        TrackSource::Segmented { .. } => {
-            return Err(PipelineError::new(
-                moosicbox_audio_pipeline::ErrorKind::Unsupported,
-                "segmented track sources are not supported yet",
+        TrackSource::Segmented {
+            stream, headers, ..
+        } => {
+            // The segments, read in order, are one stream, seekable by byte offset;
+            // the source's request headers go with every segment's request
+            let fetcher = HeaderHttpFetcher::new(headers.clone().unwrap_or_default());
+            let mut builder = PipelineBuilder::new_async(SegmentedHttpSource::with_fetcher(
+                stream.clone(),
+                fetcher,
             ));
+            let hint = hint(source);
+            builder.reader(256 * 1024, move |reader| {
+                SymphoniaDemuxer::from_reader(reader, hint)
+            });
+            builder
         }
     }
     .with_options(pipeline)

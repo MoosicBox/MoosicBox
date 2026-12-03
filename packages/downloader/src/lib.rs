@@ -983,6 +983,13 @@ async fn download_track_inner(
         }
     };
 
+    // A segmented source is produced in its own format rather than passed on, so a
+    // partial download can't be resumed by byte offset: it starts over
+    let segmented = matches!(source, TrackSource::Segmented { .. });
+    if segmented {
+        start = None;
+    }
+
     let size = match &source {
         TrackSource::LocalFilePath { path, .. } => {
             if let Ok(file) = tokio::fs::File::open(path).await {
@@ -1019,7 +1026,7 @@ async fn download_track_inner(
 
     tokio::fs::create_dir_all(&track_path.parent().unwrap()).await?;
 
-    if switchy_fs::unsync::is_file(&track_path).await {
+    if !segmented && switchy_fs::unsync::is_file(&track_path).await {
         log::debug!("Track already downloaded");
         if start.is_none() {
             if let Ok(metadata) = switchy_fs::unsync::metadata(&track_path).await {
@@ -1087,7 +1094,9 @@ async fn download_track_inner(
             } = e
                 && source.kind() == tokio::io::ErrorKind::TimedOut
             {
-                return Err(DownloadTrackInnerError::Timeout(Some(bytes_read)));
+                return Err(DownloadTrackInnerError::Timeout(
+                    (!segmented).then_some(bytes_read),
+                ));
             }
 
             return Err(DownloadTrackInnerError::SaveBytesStreamToFile(e));
