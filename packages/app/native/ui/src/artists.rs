@@ -111,27 +111,25 @@ pub fn artist_page_content(state: &State, artist: &ApiArtist) -> Containers {
 
     let size = 200;
 
-    let mut sources = vec![];
-
-    {
-        let artist_id = artist.artist_id.clone();
-        let source = ApiSource::library_ref();
-        sources.extend(vec![
-            source_html(&artist_id, source, AlbumType::Lp, size),
-            source_html(&artist_id, source, AlbumType::EpsAndSingles, size),
-            source_html(&artist_id, source, AlbumType::Compilations, size),
-        ]);
-    }
-
-    for source in &artist.api_sources {
-        let artist_id = source.id.clone();
-        let source = &source.source;
-        sources.extend(vec![
-            source_html(&artist_id, source, AlbumType::Lp, size),
-            source_html(&artist_id, source, AlbumType::EpsAndSingles, size),
-            source_html(&artist_id, source, AlbumType::Compilations, size),
-        ]);
-    }
+    // The artist's own source first, then every other source it's on
+    let sources = std::iter::once((&artist.api_source, &artist.artist_id))
+        .chain(
+            artist
+                .api_sources
+                .iter()
+                .filter(|x| x.source != artist.api_source)
+                .map(|x| (&x.source, &x.id)),
+        )
+        .flat_map(|(source, artist_id)| {
+            [
+                AlbumType::Lp,
+                AlbumType::EpsAndSingles,
+                AlbumType::Compilations,
+            ]
+            .into_iter()
+            .map(move |album_type| source_html(artist_id, source, album_type, size))
+        })
+        .collect::<Vec<_>>();
 
     container! {
         div padding-x=60 padding-y=20 {
