@@ -581,7 +581,8 @@ fn awaiting_authorization(name: &str, url: &str) -> Containers {
 /// Renders where to sign in to a music service whose sign-in finishes by
 /// pasting the address of the page it lands on. It doesn't check back on its
 /// own, which would clear a half-pasted address; the paste answers with the
-/// settings in `id`.
+/// settings in `id`, or why it failed in the sign-in form's error, which is
+/// shown with it.
 fn awaiting_pasted_url(settings: &MusicApiSettings, url: &str, id: &str) -> Containers {
     container! {
         div gap=5 {
@@ -610,7 +611,6 @@ fn awaiting_pasted_url(settings: &MusicApiSettings, url: &str, id: &str) -> Cont
                     }
                 }
             }
-            (auth_error_message(&settings.id, None))
         }
     }
 }
@@ -972,6 +972,16 @@ mod tests {
         assert!(markup.contains("Finish signing in"), "{markup}");
         // It doesn't reload itself, which would clear a half-pasted address
         assert!(!markup.contains("load delay"), "{markup}");
+        // Shown beside the sign-in form, with no ID the two share
+        let root = Container {
+            children: music_api_settings_content(&settings, None),
+            ..Container::default()
+        };
+        let mut found = Vec::new();
+        ids(&root, &mut found);
+        let unique: BTreeSet<_> = found.iter().collect();
+        assert_eq!(unique.len(), found.len(), "duplicate IDs in {found:?}");
+        assert!(found.iter().any(|id| id == "settings-auth-error-tidal"));
     }
 
     #[test]
