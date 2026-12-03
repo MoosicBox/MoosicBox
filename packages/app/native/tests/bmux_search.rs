@@ -424,5 +424,65 @@ fn search_modal_open_type_and_click_search_emits_query() {
         !update.commands.is_empty(),
         "typing in #search-input must dispatch a POST /search command"
     );
+
+    // 3. Apply pushed search results fragment (same as search_api_source)
+    let results = moosicbox_app_native_ui::search::results_content(
+        "http://127.0.0.1:8006",
+        &moosicbox_music_models::ApiSource::library(),
+        &[
+            moosicbox_music_api_models::search::api::ApiGlobalSearchResult::Album(
+                moosicbox_music_api_models::search::api::ApiGlobalAlbumSearchResult {
+                    artist_id: 1.into(),
+                    artist: "Miles Davis".into(),
+                    album_id: 2.into(),
+                    title: "Kind of Blue".into(),
+                    contains_cover: false,
+                    blur: false,
+                    date_released: None,
+                    date_added: None,
+                    versions: vec![],
+                    api_source: moosicbox_music_models::ApiSource::library(),
+                },
+            ),
+        ],
+    );
+    surface
+        .program
+        .apply_view(View::builder().with_fragments(results).build(), None)
+        .unwrap();
+    let buffer = commit(&mut surface);
+    let mut screen = String::new();
+    for y in 0..40_u16 {
+        for x in 0..140_u16 {
+            if let Some(cell) = buffer.get(Point::new(x, y)) {
+                screen.push_str(&cell.symbol);
+            }
+        }
+        screen.push('\n');
+    }
+    assert!(
+        screen.contains("Kind of Blue"),
+        "expected search result on screen, got:\n{screen}"
+    );
+    let open_tree = layout::layout(
+        surface.program.state.root(),
+        &LayoutOptions {
+            viewport: Size::new(140, 40),
+            ..LayoutOptions::default()
+        },
+        &surface
+            .program
+            .controls
+            .measurer(surface.program.state.root()),
+    )
+    .unwrap();
+    let close_bounds = open_tree
+        .get("close-search-button")
+        .expect("close-search-button")
+        .bounds;
+    assert!(
+        close_bounds.height <= 6,
+        "close-search-button must stay compact, got: {close_bounds:?}"
+    );
     let _ = Element::Div;
 }

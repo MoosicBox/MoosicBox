@@ -17,7 +17,7 @@ use moosicbox_music_api_models::search::api::{
 use moosicbox_music_models::ApiSource;
 
 use crate::{
-    Action, BACKGROUND, albums::album_cover_url, artists::artist_cover_url,
+    Action, BACKGROUND, DARK_BACKGROUND, albums::album_cover_url, artists::artist_cover_url,
     formatting::classify_name, public_img, state::State,
 };
 
@@ -39,7 +39,7 @@ pub fn search(_state: &State, api_sources: &[ApiSource], searched: bool, open: b
             left=0
             right=0
             bottom=0
-            background=#00000088
+            background=(DARK_BACKGROUND)
         {
             section
                 align-items=start
@@ -56,6 +56,7 @@ pub fn search(_state: &State, api_sources: &[ApiSource], searched: bool, open: b
                         hx-post="/search"
                         width=100%
                         direction=row
+                        align-items=center
                         gap=5
                         padding=10
                     {
@@ -160,7 +161,7 @@ pub fn search_results(
     let selected = selected.or_else(|| api_sources.first());
 
     container! {
-        div #search-results width=100% gap=10 overflow-y=auto {
+        div #search-results width=100% flex-grow=1 gap=10 overflow-y=auto {
             div {
                 div direction=row gap=10 {
                     @for source in api_sources {

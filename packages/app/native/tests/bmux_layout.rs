@@ -682,18 +682,25 @@ fn actual_named_producer_containers_preserve_shell_and_untouched_siblings() {
             &hyperchad::template::container! { div #untouched { "Sibling" } },
         )
         .into();
-        fn insert_slots(node: &mut Container, output: &[Container]) -> bool {
+        fn has_id(node: &Container, id: &str) -> bool {
+            node.str_id.as_deref() == Some(id)
+                || node.children.iter().any(|child| has_id(child, id))
+        }
+        let missing: Vec<_> = output
+            .iter()
+            .filter_map(|item| {
+                let id = item
+                    .str_id
+                    .clone()
+                    .expect("actual producer output must have a named target");
+                (!has_id(&root, &id)).then_some(id)
+            })
+            .collect();
+        fn insert_slots(node: &mut Container, missing: &[String]) -> bool {
             if matches!(node.element, Element::Main) {
-                for item in output {
-                    let id = item
-                        .str_id
-                        .clone()
-                        .expect("actual producer output must have a named target");
-                    if id == moosicbox_app_native_ui::AUDIO_ZONES_CONTENT_ID {
-                        continue;
-                    }
+                for id in missing {
                     node.children.push(Container {
-                        str_id: Some(id),
+                        str_id: Some(id.clone()),
                         ..Default::default()
                     });
                 }
@@ -701,11 +708,11 @@ fn actual_named_producer_containers_preserve_shell_and_untouched_siblings() {
             }
             node.children
                 .iter_mut()
-                .any(|child| insert_slots(child, output))
+                .any(|child| insert_slots(child, missing))
         }
         // These outputs belong to different routes. Model each route's existing
         // named slot, while retaining actual output IDs and unmodified shell.
-        assert!(insert_slots(&mut root, &output));
+        assert!(insert_slots(&mut root, &missing));
         let sibling = key_for(&root, |node| node.str_id.as_deref() == Some("untouched"));
         let mut document = ViewState::from_root(root.clone()).unwrap();
         document

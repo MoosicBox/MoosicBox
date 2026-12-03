@@ -1948,7 +1948,7 @@ impl<M: LeafMeasure> Engine<'_, M> {
                 }
             }
         }
-        if !row && !wrap && !vertical_wrap {
+        if !row && !wrap && !vertical_wrap && definite_height {
             self.flex_heights(
                 &mut all,
                 available,
