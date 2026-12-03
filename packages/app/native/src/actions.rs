@@ -51,8 +51,12 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
     let result = run_action(action, value).await;
 
     if let Err(e) = &result {
+        let reason = match e {
+            AppStateError::Unknown(reason) => reason.clone(),
+            e => e.to_string(),
+        };
         show(moosicbox_app_native_ui::toast(&format!(
-            "Something went wrong: {e}"
+            "Couldn't do that: {reason}"
         )))
         .await;
     }
@@ -114,12 +118,12 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
         | Action::PlayAlbumNext { .. }
         | Action::ShuffleQueue => {
             let Some(session) = STATE.get_current_session().await else {
-                log::debug!("handle_action: no current session");
-                return Ok(());
+                return Err(AppStateError::unknown(
+                    "there's no playback session; create one under Playback Sessions",
+                ));
             };
             let Some(profile) = STATE.profile.read().await.clone() else {
-                log::debug!("handle_action: no current session");
-                return Ok(());
+                return Err(AppStateError::unknown("there's no server connection"));
             };
 
             // Sessions keep playing where they play; the chosen target only
@@ -135,8 +139,9 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
             };
 
             let Some(playback_target) = playback_target else {
-                log::debug!("handle_action: no playback_target");
-                return Ok(());
+                return Err(AppStateError::unknown(
+                    "there's nowhere to play; choose a player under Audio Zones",
+                ));
             };
 
             let base = UpdateSession {
