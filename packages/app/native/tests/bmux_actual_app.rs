@@ -44,6 +44,9 @@ impl ResourceServer {
                         thread::sleep(Duration::from_millis(5));
                         continue;
                     };
+                    // Accepted sockets can inherit the listener's non-blocking
+                    // mode, which would drop a request that hasn't arrived yet
+                    socket.set_nonblocking(false).unwrap();
                     socket
                         .set_read_timeout(Some(Duration::from_secs(1)))
                         .unwrap();
