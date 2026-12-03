@@ -28,6 +28,7 @@ default-members = [
     "packages/clippier",
     "packages/clippier/md",
     "packages/config",
+    "packages/dash",
     "packages/date_utils",
     "packages/downloader",
     "packages/env_utils",
@@ -226,6 +227,7 @@ members = [
     "packages/clippier",
     "packages/clippier/md",
     "packages/config",
+    "packages/dash",
     "packages/date_utils",
     "packages/downloader",
     "packages/env_utils",
@@ -474,6 +476,7 @@ moosicbox_auth                     = { version = "0.5.0", default-features = fal
 moosicbox_channel_utils            = { version = "0.5.0", default-features = false, path = "packages/channel_utils" }
 moosicbox_config                   = { version = "0.5.0", default-features = false, path = "packages/config" }
 moosicbox_date_utils               = { version = "0.5.0", default-features = false, path = "packages/date_utils" }
+moosicbox_dash                     = { version = "0.5.0", default-features = false, path = "packages/dash" }
 moosicbox_downloader               = { version = "0.5.0", default-features = false, path = "packages/downloader" }
 moosicbox_env_utils                = { version = "0.5.0", default-features = false, path = "packages/env_utils" }
 moosicbox_files                    = { version = "0.5.0", default-features = false, path = "packages/files" }

@@ -1,0 +1,30 @@
+[package]
+authors     = { workspace = true }
+categories  = ["multimedia", "parser-implementations"]
+description = "MoosicBox MPEG-DASH manifest parsing"
+edition     = { workspace = true }
+keywords    = ["audio", "dash", "manifest", "mpd", "stream"]
+license     = { workspace = true }
+name        = "moosicbox_dash"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.5.0"
+
+[package.metadata]
+examples = false
+tests    = false
+
+[dependencies]
+moosicbox_stream_utils_models = { workspace = true }
+
+roxmltree = { workspace = true }
+thiserror = { workspace = true }
+url       = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = ["moosicbox_stream_utils_models/fail-on-warnings"]
