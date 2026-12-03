@@ -456,8 +456,8 @@ impl ApiAuth {
         }
     }
 
-    /// Starts a device authorization login and returns where the user
-    /// approves this device. The state becomes
+    /// Starts a device authorization login asked for by `request`, and
+    /// returns where the user approves this device. The state becomes
     /// [`AuthState::AwaitingAuthorization`] while the login waits in the
     /// background for approval, then [`AuthState::Authenticated`], or back to
     /// [`AuthState::AuthenticationRequired`] if the user doesn't approve in
@@ -470,6 +470,7 @@ impl ApiAuth {
     #[cfg(feature = "auth-poll")]
     pub async fn begin_poll_login(
         &self,
+        request: poll::AuthorizationRequest,
     ) -> Result<poll::DeviceAuthorization, Box<dyn std::error::Error + Send>> {
         let Some(poll_auth) = self.as_poll().cloned() else {
             return Err(Box::new(std::io::Error::other(
@@ -477,7 +478,7 @@ impl ApiAuth {
             )));
         };
 
-        let authorization = poll_auth.start().await?;
+        let authorization = poll_auth.start(request).await?;
         self.set_state(AuthState::AwaitingAuthorization {
             url: authorization.url.clone(),
         });

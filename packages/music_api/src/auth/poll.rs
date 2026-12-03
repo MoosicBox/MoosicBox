@@ -24,12 +24,23 @@ pub struct DeviceAuthorization {
     pub device_code: String,
 }
 
+/// Where an authorization attempt was asked for from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuthorizationRequest {
+    /// The address the asking client reached this server at, such as
+    /// `http://localhost:8000`. A browser on the same device can reach it
+    /// too, so a source whose authorization page redirects back to this
+    /// server sends it here.
+    pub server_url: Option<String>,
+}
+
 /// Poll-based authentication configuration.
 #[derive(Clone)]
 pub struct PollAuth {
     timeout: Duration,
     interval: Duration,
-    start: Option<Arc<dyn Fn() -> BoxFuture<DeviceAuthorization> + Send + Sync>>,
+    start:
+        Option<Arc<dyn Fn(AuthorizationRequest) -> BoxFuture<DeviceAuthorization> + Send + Sync>>,
     check: Option<Arc<dyn Fn(String) -> BoxFuture<bool> + Send + Sync>>,
 }
 
@@ -68,16 +79,17 @@ impl PollAuth {
         }
     }
 
-    /// Sets how to start an authorization attempt.
+    /// Sets how to start an authorization attempt, given where it was asked
+    /// for from.
     #[must_use]
     pub fn with_start<
         Fut: Future<Output = Result<DeviceAuthorization, BoxError>> + Send + 'static,
-        Func: Fn() -> Fut + Send + Sync + 'static,
+        Func: Fn(AuthorizationRequest) -> Fut + Send + Sync + 'static,
     >(
         mut self,
         start: Func,
     ) -> Self {
-        self.start = Some(Arc::new(move || Box::pin(start())));
+        self.start = Some(Arc::new(move |request| Box::pin(start(request))));
         self
     }
 
@@ -141,20 +153,23 @@ impl PollAuth {
         self
     }
 
-    /// Starts an authorization attempt.
+    /// Starts an authorization attempt asked for by `request`.
     ///
     /// # Errors
     ///
     /// * If the source has no way to start one
     /// * If starting it fails
-    pub async fn start(&self) -> Result<DeviceAuthorization, BoxError> {
+    pub async fn start(
+        &self,
+        request: AuthorizationRequest,
+    ) -> Result<DeviceAuthorization, BoxError> {
         let Some(start) = &self.start else {
             return Err(Box::new(std::io::Error::other(
                 "Poll authentication has no start handler",
             )));
         };
 
-        start().await
+        start(request).await
     }
 
     /// Checks once whether the user has approved the attempt with `device_code`.
@@ -202,7 +217,7 @@ mod test {
 
     use pretty_assertions::assert_eq;
 
-    use super::{DeviceAuthorization, PollAuth};
+    use super::{AuthorizationRequest, DeviceAuthorization, PollAuth};
 
     #[test_log::test]
     fn poll_auth_new_has_default_timeout_and_interval() {
@@ -233,21 +248,37 @@ mod test {
 
     #[test_log::test(switchy_async::test)]
     async fn start_fails_without_a_start_handler() {
-        assert!(PollAuth::new().start().await.is_err());
+        assert!(
+            PollAuth::new()
+                .start(AuthorizationRequest::default())
+                .await
+                .is_err()
+        );
     }
 
     #[test_log::test(switchy_async::test)]
     async fn start_returns_the_verification_page() {
-        let auth = PollAuth::new().with_start(|| async {
+        let auth = PollAuth::new().with_start(|request: AuthorizationRequest| async move {
             Ok(DeviceAuthorization {
-                url: "https://example.com/verify".to_string(),
+                url: format!(
+                    "https://example.com/verify?back={}",
+                    request.server_url.unwrap_or_default()
+                ),
                 device_code: "code".to_string(),
             })
         });
 
-        let authorization = auth.start().await.unwrap();
+        let authorization = auth
+            .start(AuthorizationRequest {
+                server_url: Some("http://localhost:8000".to_string()),
+            })
+            .await
+            .unwrap();
 
-        assert_eq!(authorization.url, "https://example.com/verify");
+        assert_eq!(
+            authorization.url,
+            "https://example.com/verify?back=http://localhost:8000"
+        );
         assert_eq!(authorization.device_code, "code");
     }
 

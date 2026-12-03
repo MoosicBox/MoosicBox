@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use actix_web::{
     Result, Scope,
-    dev::{ServiceFactory, ServiceRequest},
+    dev::{ConnectionInfo, ServiceFactory, ServiceRequest},
     error::{ErrorBadRequest, ErrorInternalServerError, ErrorNotFound},
     route,
     web::{self, Json},
@@ -209,6 +209,7 @@ pub struct AuthMusicApi {
 /// type=username-password&username=alice&password=secret
 /// ```
 pub async fn auth_music_api_endpoint(
+    #[cfg_attr(not(feature = "auth-poll"), allow(unused_variables))] connection: ConnectionInfo,
     query: web::Query<AuthMusicApi>,
     form: web::Form<AuthValues>,
     music_apis: MusicApis,
@@ -252,7 +253,13 @@ pub async fn auth_music_api_endpoint(
                     return Err(ErrorBadRequest("Auth not supported"));
                 }
 
-                auth.begin_poll_login()
+                // A browser on the asking device reaches this server where
+                // that device did, for sources that redirect back here
+                let request = moosicbox_music_api::auth::poll::AuthorizationRequest {
+                    server_url: Some(format!("{}://{}", connection.scheme(), connection.host())),
+                };
+
+                auth.begin_poll_login(request)
                     .await
                     .map_err(ErrorInternalServerError)?;
             }

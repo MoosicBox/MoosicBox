@@ -2387,7 +2387,7 @@ impl TidalMusicApiBuilder {
 fn poll_auth(#[cfg(feature = "db")] db: LibraryDatabase) -> PollAuth {
     PollAuth::new()
         .with_timeout_secs(300)
-        .with_start(|| async {
+        .with_start(|_| async {
             let authorization = device_authorization(credentials::client_id(), false)
                 .await
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)?;
