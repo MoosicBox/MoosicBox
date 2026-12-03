@@ -193,31 +193,18 @@ pub fn music_api_settings_section(settings: &[MusicApiSettings]) -> Containers {
             @for settings in settings {
                 section {
                     h2 { (settings.name) }
-                    (music_api_settings_content(settings, &AuthState::Initial))
+                    (music_api_settings_content(settings))
                 }
             }
         }
     }
 }
 
-/// Authentication state while interacting with a music API.
-#[derive(Default, Clone, Debug, PartialEq, Eq)]
-pub enum AuthState {
-    /// Render the provider's canonical status.
-    #[default]
-    Initial,
-    /// Currently polling for authentication completion.
-    Polling,
-}
-
 /// Renders the music API settings section content.
 ///
 /// Displays authentication forms, scan controls, and status information for a music API.
 #[must_use]
-pub fn music_api_settings_content(
-    settings: &MusicApiSettings,
-    auth_state: &AuthState,
-) -> Containers {
+pub fn music_api_settings_content(settings: &MusicApiSettings) -> Containers {
     container! {
         @let id = format!("settings-{}", classify_name(&settings.id));
         div id=(id) {
@@ -225,6 +212,9 @@ pub fn music_api_settings_content(
                 moosicbox_app_models::AuthState::Validating => { div { "Validating credentials..." } }
                 moosicbox_app_models::AuthState::Expired => { div { "Stored credentials expired. Please log in again." } }
                 moosicbox_app_models::AuthState::Failed { message } => { div { (message) } }
+                moosicbox_app_models::AuthState::AwaitingAuthorization { url } => {
+                    (awaiting_authorization(&settings.name, url))
+                }
                 moosicbox_app_models::AuthState::NotConfigured
                 | moosicbox_app_models::AuthState::AuthenticationRequired
                 | moosicbox_app_models::AuthState::Authenticated => {}
@@ -289,22 +279,22 @@ pub fn music_api_settings_content(
                             }
                         }
                         AuthMethod::Poll => {
-                            @match auth_state {
-                                AuthState::Initial => {
-                                    input type=hidden name="type" value="poll";
-                                    button
-                                        type=submit
-                                        border-radius=5
-                                        background=#111
-                                        border="2, #222"
-                                        padding-x=10
-                                        padding-y=5
-                                    {
-                                        "Start web authentication"
-                                    }
-                                }
-                                AuthState::Polling => {
-                                    "Polling..."
+                            input type=hidden name="type" value="poll";
+                            button
+                                type=submit
+                                border-radius=5
+                                background=#111
+                                border="2, #222"
+                                padding-x=10
+                                padding-y=5
+                            {
+                                @if matches!(
+                                    settings.auth_state,
+                                    moosicbox_app_models::AuthState::AwaitingAuthorization { .. }
+                                ) {
+                                    "Get a new sign-in link"
+                                } @else {
+                                    "Sign in"
                                 }
                             }
                         }
@@ -312,6 +302,18 @@ pub fn music_api_settings_content(
                     (auth_error_message(&settings.id, None))
                 }
             }
+        }
+    }
+}
+
+/// Renders where to approve `MoosicBox` for a music service, checking back
+/// every couple of seconds until the sign-in completes.
+fn awaiting_authorization(name: &str, url: &str) -> Containers {
+    container! {
+        div gap=5 {
+            (format!("Open this link to sign in to {name}:"))
+            anchor href=(url) target="_blank" color=#8af { (url) }
+            div hx-get="/settings/music-api-settings" hx-trigger="load delay:2s" {}
         }
     }
 }

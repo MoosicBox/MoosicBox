@@ -18,7 +18,7 @@ use moosicbox_app_native_ui::{
     DialogChoice,
     downloads::DownloadTab,
     search::results_content,
-    settings::{AuthState, download_settings_content, scan_settings_content},
+    settings::{download_settings_content, scan_settings_content},
     state::State,
 };
 use moosicbox_app_state::AppStateError;
@@ -1415,12 +1415,7 @@ pub async fn music_api_scan_route(req: RouteRequest) -> Result<Content, RouteErr
         let settings = music_api.into();
 
         return Ok(Content::builder()
-            .with_primary(
-                moosicbox_app_native_ui::settings::music_api_settings_content(
-                    &settings,
-                    &AuthState::Initial,
-                ),
-            )
+            .with_primary(moosicbox_app_native_ui::settings::music_api_settings_content(&settings))
             .build());
     }
 
@@ -1583,12 +1578,7 @@ pub async fn music_api_enable_scan_origin_route(req: RouteRequest) -> Result<Con
         let settings = music_api.into();
 
         return Ok(Content::builder()
-            .with_primary(
-                moosicbox_app_native_ui::settings::music_api_settings_content(
-                    &settings,
-                    &AuthState::Initial,
-                ),
-            )
+            .with_primary(moosicbox_app_native_ui::settings::music_api_settings_content(&settings))
             .build());
     }
 
@@ -1647,18 +1637,8 @@ pub async fn music_api_auth_route(req: RouteRequest) -> Result<Content, RouteErr
 
         let settings = music_api.into();
 
-        let auth_state = match auth_values {
-            AuthValues::UsernamePassword { .. } => AuthState::Initial,
-            AuthValues::Poll => AuthState::Polling,
-        };
-
         return Ok(Content::builder()
-            .with_primary(
-                moosicbox_app_native_ui::settings::music_api_settings_content(
-                    &settings,
-                    &auth_state,
-                ),
-            )
+            .with_primary(moosicbox_app_native_ui::settings::music_api_settings_content(&settings))
             .build());
     }
 
