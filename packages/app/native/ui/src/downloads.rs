@@ -43,25 +43,42 @@ fn retry_button(task_id: u64) -> Containers {
     }
 }
 
-/// Renders the progress indicator for a download task.
-///
-/// Displays bytes downloaded, total size, progress percentage, and download speed if available.
-fn download_task_progress(task: &ApiDownloadTask) -> Containers {
+/// DOM element ID for a download task's progress line.
+#[must_use]
+pub fn download_progress_id(task_id: u64) -> String {
+    format!("download-task-{task_id}-progress")
+}
+
+/// Renders a running download's progress: bytes downloaded, percent, and
+/// speed, updated live as the download runs.
+#[must_use]
+pub fn download_progress(
+    task_id: u64,
+    bytes: u64,
+    total_bytes: Option<u64>,
+    speed: Option<u64>,
+) -> Containers {
+    #[allow(clippy::cast_precision_loss)]
+    let percent = total_bytes
+        .filter(|total| *total > 0)
+        .map_or(0.0, |total| bytes as f64 / total as f64 * 100.0);
+
     container! {
-        div {
-            @if let Some(total_bytes) = task.total_bytes {
-                (format!("{}/{} MiB - ", format_size(task.bytes), format_size(total_bytes)))
-            } @else {
-                ""
+        div id=(download_progress_id(task_id)) {
+            @if let Some(total_bytes) = total_bytes {
+                (format!("{}/{} MiB - ", format_size(bytes), format_size(total_bytes)))
             }
-            (format!("{:.0}%", task.progress))
-            @if let Some(speed) = task.speed {
+            (format!("{percent:.0}%"))
+            @if let Some(speed) = speed {
                 (format!(" - {} KiB/s", format_size(speed)))
-            } @else {
-                ""
             }
         }
     }
+}
+
+/// Renders a download task's progress from the task as last fetched.
+fn download_task_progress(task: &ApiDownloadTask) -> Containers {
+    download_progress(task.id, task.bytes, task.total_bytes, task.speed)
 }
 
 /// Renders a download task card with cover art, title, and progress information.
@@ -208,20 +225,28 @@ pub fn downloads_page_content(
                     "History"
                 }
             }
-            div
-                #downloads-content
-                background=#333
-                gap=10
-                padding=10
-                border-radius=10
-                border-top-left-radius=0
-            {
-                @if tasks.is_empty() {
-                    "No download tasks"
-                } @else {
-                    @for task in tasks {
-                        (download_task(host, task))
-                    }
+            (downloads_content(host, tasks))
+        }
+    }
+}
+
+/// Renders the list of download tasks in the active tab.
+#[must_use]
+pub fn downloads_content(host: &str, tasks: &[ApiDownloadTask]) -> Containers {
+    container! {
+        div
+            #downloads-content
+            background=#333
+            gap=10
+            padding=10
+            border-radius=10
+            border-top-left-radius=0
+        {
+            @if tasks.is_empty() {
+                "No download tasks"
+            } @else {
+                @for task in tasks {
+                    (download_task(host, task))
                 }
             }
         }

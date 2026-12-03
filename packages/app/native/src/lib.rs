@@ -35,6 +35,7 @@ use moosicbox_config::AppType;
 use moosicbox_music_models::ApiSource;
 
 pub mod actions;
+mod downloads;
 mod events;
 #[cfg(feature = "bmux")]
 pub mod renderer_bmux;
@@ -339,6 +340,7 @@ pub async fn init_app_state(
         .with_on_audio_zone_with_sessions_updated_listener(events::audio_zone_with_sessions_updated)
         .with_on_connections_updated_listener(events::connections_updated)
         .with_on_after_handle_playback_update_listener(events::handle_playback_update)
+        .with_on_after_handle_ws_message_listener(downloads::handle_ws_message)
         .with_persistence(persistence_db)
         .await
 }

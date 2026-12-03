@@ -1083,42 +1083,46 @@ pub async fn downloads_route(req: RouteRequest) -> Result<Container, RouteError>
 
     let state = convert_state(&STATE).await;
     let connection = require_ready_connection(&state)?;
-    let host = &connection.api_url;
+    let tasks = fetch_download_tasks(&connection.api_url, active_tab, offset, limit).await?;
 
-    let tasks_response = match active_tab {
-        DownloadTab::Current => {
-            CLIENT
-                .get(&format!(
-                    "{host}/downloader/download-tasks?moosicboxProfile={PROFILE}&offset={offset}&limit={limit}&state=PENDING,PAUSED,STARTED",
-                ))
-                .send()
-                .await?
-        }
-        DownloadTab::History => {
-            CLIENT
-                .get(&format!(
-                    "{host}/downloader/download-tasks?moosicboxProfile={PROFILE}&offset={offset}&limit={limit}&state=CANCELLED,FINISHED,ERROR",
-                ))
-                .send()
-                .await?
-        }
+    crate::downloads::set_viewed_tab(active_tab);
+
+    Ok(moosicbox_app_native_ui::downloads::downloads(&state, &tasks, active_tab).into())
+}
+
+/// Fetches a page of the download tasks shown in `tab`.
+///
+/// # Errors
+///
+/// * [`RouteError::Reqwest`] if the HTTP request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn fetch_download_tasks(
+    host: &str,
+    tab: DownloadTab,
+    offset: u32,
+    limit: u32,
+) -> Result<Page<ApiDownloadTask>, RouteError> {
+    let states = match tab {
+        DownloadTab::Current => "PENDING,PAUSED,STARTED",
+        DownloadTab::History => "CANCELLED,FINISHED,ERROR",
     };
 
-    if !tasks_response.status().is_success() {
-        let message = format!(
-            "Error: {} {}",
-            tasks_response.status(),
-            tasks_response.text().await?
-        );
+    let response = CLIENT
+        .get(&format!("{host}/downloader/download-tasks"))
+        .header("moosicbox-profile", PROFILE)
+        .query_param("offset", &offset.to_string())
+        .query_param("limit", &limit.to_string())
+        .query_param("state", states)
+        .send()
+        .await?;
+
+    if !response.status().is_success() {
+        let message = format!("Error: {} {}", response.status(), response.text().await?);
         log::error!("{message}");
         return Err(RouteError::RouteFailed(message.into()));
     }
 
-    let tasks: Page<ApiDownloadTask> = tasks_response.json().await?;
-
-    log::trace!("downloads_route: active_tab={active_tab} tasks={tasks:?}");
-
-    Ok(moosicbox_app_native_ui::downloads::downloads(&state, &tasks, active_tab).into())
+    Ok(response.json().await?)
 }
 
 /// Handles displaying the settings page with connections and configurations.
