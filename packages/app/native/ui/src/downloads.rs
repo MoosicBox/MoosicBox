@@ -7,6 +7,7 @@
 
 use hyperchad::template::{Containers, container};
 use moosicbox_downloader::api::models::{ApiDownloadItem, ApiDownloadTask, ApiDownloadTaskState};
+use moosicbox_paging::Page;
 use strum::{AsRefStr, EnumString};
 
 use crate::{
@@ -191,7 +192,7 @@ fn download_task(host: &str, task: &ApiDownloadTask) -> Containers {
 #[must_use]
 pub fn downloads_page_content(
     host: &str,
-    tasks: &[ApiDownloadTask],
+    tasks: &Page<ApiDownloadTask>,
     active_tab: DownloadTab,
 ) -> Containers {
     container! {
@@ -239,14 +240,22 @@ pub fn downloads_page_content(
                     }
                 }
             }
-            (downloads_content(host, tasks))
+            (downloads_content(host, tasks, active_tab))
         }
     }
 }
 
-/// Renders the list of download tasks in the active tab.
+/// How many more download tasks "Show more" shows.
+pub const DOWNLOADS_PAGE_SIZE: u32 = 30;
+
+/// Renders the list of download tasks in `tab`, with a link to show more
+/// when there are more.
 #[must_use]
-pub fn downloads_content(host: &str, tasks: &[ApiDownloadTask]) -> Containers {
+pub fn downloads_content(
+    host: &str,
+    tasks: &Page<ApiDownloadTask>,
+    tab: DownloadTab,
+) -> Containers {
     container! {
         div
             #downloads-content
@@ -259,8 +268,16 @@ pub fn downloads_content(host: &str, tasks: &[ApiDownloadTask]) -> Containers {
             @if tasks.is_empty() {
                 "No download tasks"
             } @else {
-                @for task in tasks {
+                @for task in tasks.iter() {
                     (download_task(host, task))
+                }
+                @if tasks.has_more() {
+                    anchor
+                        href={"/downloads?tab="(tab)"&limit="(tasks.limit() + DOWNLOADS_PAGE_SIZE)}
+                        color=#aaa
+                    {
+                        "Show more"
+                    }
                 }
             }
         }
@@ -269,7 +286,11 @@ pub fn downloads_content(host: &str, tasks: &[ApiDownloadTask]) -> Containers {
 
 /// Renders the complete downloads page within the application layout.
 #[must_use]
-pub fn downloads(state: &State, tasks: &[ApiDownloadTask], active_tab: DownloadTab) -> Containers {
+pub fn downloads(
+    state: &State,
+    tasks: &Page<ApiDownloadTask>,
+    active_tab: DownloadTab,
+) -> Containers {
     let Some(connection) = &state.connection else {
         return container! {};
     };

@@ -1351,7 +1351,7 @@ pub async fn downloads_route(req: RouteRequest) -> Result<Container, RouteError>
         .get("limit")
         .map(|x| x.parse::<u32>())
         .transpose()?
-        .unwrap_or(30);
+        .unwrap_or(moosicbox_app_native_ui::downloads::DOWNLOADS_PAGE_SIZE);
     let active_tab = req
         .query
         .get("tab")
@@ -1364,7 +1364,7 @@ pub async fn downloads_route(req: RouteRequest) -> Result<Container, RouteError>
     let connection = require_ready_connection(&state)?;
     let tasks = fetch_download_tasks(&connection.api_url, active_tab, offset, limit).await?;
 
-    crate::downloads::set_viewed_tab(active_tab);
+    crate::downloads::set_viewed(active_tab, limit);
 
     Ok(moosicbox_app_native_ui::downloads::downloads(&state, &tasks, active_tab).into())
 }
@@ -2445,7 +2445,13 @@ pub async fn clear_download_history_route(req: RouteRequest) -> Result<Content, 
     Ok(Content::builder()
         .with_fragments(moosicbox_app_native_ui::downloads::downloads_content(
             &host,
-            &[],
+            &Page::WithTotal {
+                items: vec![],
+                offset: 0,
+                limit: moosicbox_app_native_ui::downloads::DOWNLOADS_PAGE_SIZE,
+                total: 0,
+            },
+            DownloadTab::History,
         ))
         .build())
 }

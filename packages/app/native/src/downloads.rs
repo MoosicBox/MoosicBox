@@ -10,7 +10,9 @@ use std::{
 };
 
 use hyperchad::{renderer::View, template::Containers};
-use moosicbox_app_native_ui::downloads::{DownloadTab, download_progress, downloads_content};
+use moosicbox_app_native_ui::downloads::{
+    DOWNLOADS_PAGE_SIZE, DownloadTab, download_progress, downloads_content,
+};
 use moosicbox_downloader::api::models::ApiProgressEvent;
 use moosicbox_ws::models::OutboundPayload;
 
@@ -29,15 +31,16 @@ struct Progress {
 }
 
 static PROGRESS: LazyLock<Mutex<BTreeMap<u64, Progress>>> = LazyLock::new(Mutex::default);
-static VIEWED_TAB: Mutex<DownloadTab> = Mutex::new(DownloadTab::Current);
+static VIEWED: Mutex<(DownloadTab, u32)> = Mutex::new((DownloadTab::Current, DOWNLOADS_PAGE_SIZE));
 
-/// Remembers which downloads tab was last shown, so state changes refresh it.
+/// Remembers which downloads tab was last shown, and how many of its tasks,
+/// so state changes refresh it.
 ///
 /// # Panics
 ///
 /// * If the viewed tab lock is poisoned
-pub fn set_viewed_tab(tab: DownloadTab) {
-    *VIEWED_TAB.lock().unwrap() = tab;
+pub fn set_viewed(tab: DownloadTab, limit: u32) {
+    *VIEWED.lock().unwrap() = (tab, limit);
 }
 
 /// Handles a message from the server, acting on download events.
@@ -125,10 +128,10 @@ async fn refresh_downloads() {
     let Some(connection) = &state.connection else {
         return;
     };
-    let tab = *VIEWED_TAB.lock().unwrap();
+    let (tab, limit) = *VIEWED.lock().unwrap();
 
-    let markup = match fetch_download_tasks(&connection.api_url, tab, 0, 30).await {
-        Ok(tasks) => downloads_content(&connection.api_url, &tasks),
+    let markup = match fetch_download_tasks(&connection.api_url, tab, 0, limit).await {
+        Ok(tasks) => downloads_content(&connection.api_url, &tasks, tab),
         Err(e) => {
             log::error!("downloads: failed to refresh downloads: {e:?}");
             return;
