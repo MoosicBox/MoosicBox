@@ -308,7 +308,15 @@ pub fn sidebar_navigation() -> Containers {
 #[must_use]
 pub fn player(state: &State) -> Containers {
     container! {
-        div height=(FOOTER_HEIGHT) border-top=((FOOTER_BORDER_SIZE, "#222")) {
+        div
+            height=(FOOTER_HEIGHT)
+            border-top=((FOOTER_BORDER_SIZE, "#222"))
+            fx-global-shortcut=fx {
+                if get_event_value() == Key::Space {
+                    invoke(Action::TogglePlayback, get_event_value());
+                }
+            }
+        {
             div height=(VIZ_HEIGHT) padding-y=(VIZ_PADDING) direction=row {
                 canvas
                     #visualization
@@ -611,7 +619,7 @@ fn player_current_album_from_state(state: &State, size: u16) -> Containers {
 fn player_current_progress(progress: f64, duration: f64) -> Containers {
     container! {
         div #player-current-progress {
-            (progress.into_formatted()) " // " (duration.into_formatted())
+            (progress.into_formatted()) " / " (duration.into_formatted())
         }
     }
 }

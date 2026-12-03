@@ -131,6 +131,15 @@ pub fn search(state: &State, api_sources: &[ApiSource], searched: bool, open: bo
                 input.focus();
                 input.select();
             }
+            fx-global-shortcut=fx {
+                if get_event_value() == Key::Slash {
+                    hide_self();
+                    element_by_id("search").show();
+                    let input = element_by_id("search-input");
+                    input.focus();
+                    input.select();
+                }
+            }
         {
             image
                 width=20
