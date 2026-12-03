@@ -897,6 +897,17 @@ pub fn playback_sessions() -> Containers {
     )
 }
 
+/// Renders a link back to a parent page, like the albums list from an album.
+#[must_use]
+pub fn back_link(href: &str, label: &str) -> Containers {
+    container! {
+        anchor href=(href) direction=row gap=5 align-items=center color=#aaa {
+            image width=12 height=12 src=(public_img!("chevron-left-white.svg"));
+            (label)
+        }
+    }
+}
+
 /// DOM element ID of the page's dialog slot, which routes and actions fill
 /// with a dialog to show it.
 pub const DIALOG_ID: &str = "dialog";

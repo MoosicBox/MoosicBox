@@ -192,10 +192,7 @@ pub fn album_page_content(
 
     container! {
         div padding-x=calc(min(60, 5%)) padding-y=20 gap=10 {
-            anchor href="/albums" direction=row gap=5 align-items=center color=#aaa {
-                image width=12 height=12 src=(public_img!("chevron-left-white.svg"));
-                "Albums"
-            }
+            (crate::back_link("/albums", "Albums"))
             div direction=row gap=15 {
                 @let size = crate::ALBUM_ART_SIZE;
                 div width=(size) {

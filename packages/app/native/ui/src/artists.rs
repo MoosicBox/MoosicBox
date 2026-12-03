@@ -136,7 +136,7 @@ pub fn artist_page_content(state: &State, artist: &ApiArtist) -> Containers {
     container! {
         div padding-x=60 padding-y=20 {
             div padding-y=20 {
-                "Back"
+                (crate::back_link("/artists", "Artists"))
             }
             div direction=row gap=15 {
                 div {
