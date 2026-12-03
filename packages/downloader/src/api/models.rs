@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// Progress event for HTTP API responses.
-#[derive(Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[serde(tag = "type")]
 pub enum ApiProgressEvent {
