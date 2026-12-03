@@ -179,6 +179,38 @@ describe('routing', () => {
         });
     });
 
+    describe('hx-trigger="load delay:…"', () => {
+        test('loads after the delay', async ({ worker }) => {
+            let requests = 0;
+
+            worker.use(
+                http.get('/api/status', () => {
+                    requests++;
+                    return new HttpResponse('<div>Status</div>', {
+                        headers: { 'content-type': 'text/html' },
+                    });
+                }),
+            );
+
+            const { processElement } = await import('../../src/core');
+            await import('../../src/routing');
+
+            const div = document.createElement('div');
+            div.setAttribute('hx-get', '/api/status');
+            div.setAttribute('hx-trigger', 'load delay:300ms');
+            document.body.appendChild(div);
+
+            processElement(div, true);
+
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            expect(requests).toBe(0);
+
+            await vi.waitFor(() => expect(requests).toBe(1), {
+                timeout: 3000,
+            });
+        });
+    });
+
     describe('hx-trigger="revealed"', () => {
         test('waits until the element scrolls into view', async ({
             worker,

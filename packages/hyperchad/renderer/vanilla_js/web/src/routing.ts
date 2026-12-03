@@ -228,9 +228,16 @@ const revealedObserver = new IntersectionObserver((entries) => {
 });
 
 onAttr('hx-trigger', ({ element, attr }) => {
-    switch (parseTrigger(attr).event) {
+    const { event, delay } = parseTrigger(attr);
+    switch (event) {
         case 'load':
-            return processRoute(element);
+            if (delay === undefined) return processRoute(element);
+            // `load delay:2s` loads once the element has been in the page a
+            // while, the way a status panel checks back on itself
+            setTimeout(() => {
+                if (element.isConnected) processRoute(element);
+            }, delay);
+            return;
         case 'revealed':
             return revealedObserver.observe(element);
     }
