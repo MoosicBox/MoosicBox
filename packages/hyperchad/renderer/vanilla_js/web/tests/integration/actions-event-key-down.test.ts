@@ -78,4 +78,56 @@ describe('actions-event-key-down', () => {
         const keys = (window as unknown as Record<string, string[]>).__keys;
         expect(keys).toEqual(['a', 'Escape', 'ArrowUp']);
     });
+
+    describe('v-shortcut', () => {
+        let shortcuts: string[];
+        const record = ((e: CustomEvent) => {
+            shortcuts.push(e.detail);
+        }) as EventListener;
+
+        beforeEach(() => {
+            shortcuts = [];
+            window.addEventListener('v-shortcut', record);
+        });
+
+        afterEach(() => {
+            window.removeEventListener('v-shortcut', record);
+        });
+
+        it('fires for plain key presses outside text fields', async () => {
+            await import('../../src/actions-event-key-down');
+
+            document.body.dispatchEvent(
+                new KeyboardEvent('keydown', { key: ' ', bubbles: true }),
+            );
+
+            expect(shortcuts).toEqual([' ']);
+        });
+
+        it('skips typing and modified key presses', async () => {
+            await import('../../src/actions-event-key-down');
+
+            const input = document.createElement('input');
+            document.body.appendChild(input);
+            input.dispatchEvent(
+                new KeyboardEvent('keydown', { key: ' ', bubbles: true }),
+            );
+            document.body.dispatchEvent(
+                new KeyboardEvent('keydown', {
+                    key: 'k',
+                    ctrlKey: true,
+                    bubbles: true,
+                }),
+            );
+
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            document.body.appendChild(checkbox);
+            checkbox.dispatchEvent(
+                new KeyboardEvent('keydown', { key: '/', bubbles: true }),
+            );
+
+            expect(shortcuts).toEqual(['/']);
+        });
+    });
 });

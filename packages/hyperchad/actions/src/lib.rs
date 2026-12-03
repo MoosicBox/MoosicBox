@@ -90,6 +90,10 @@ pub enum Key {
     Backspace,
     /// Enter key
     Enter,
+    /// Space bar
+    Space,
+    /// Slash key
+    Slash,
     /// Insert key
     Insert,
     /// F1 function key
@@ -242,6 +246,8 @@ impl Key {
             Self::Delete => "Delete",
             Self::Backspace => "Backspace",
             Self::Enter => "Enter",
+            Self::Space => " ",
+            Self::Slash => "/",
             Self::Insert => "Insert",
             Self::F1 => "F1",
             Self::F2 => "F2",
