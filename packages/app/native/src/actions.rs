@@ -745,22 +745,33 @@ pub fn resolve_playback_target(
     connections: &[moosicbox_session_models::ApiConnection],
 ) -> Option<PlaybackTarget> {
     if let Some(target) = session_target
-        && target_can_play(&target, zones, connections)
+        && target_can_play(&target, own_connection_id, zones, connections)
     {
         return Some(target);
     }
     if let Some(target) = chosen_target
-        && target_can_play(&target, zones, connections)
+        && target_can_play(&target, own_connection_id, zones, connections)
     {
         return Some(target);
     }
     default_playback_target_from_snapshot(own_connection_id, zones, connections)
 }
 
+/// Whether `connection` should be treated as online: either the server reports
+/// it alive or it is this app's own connection (matching `OutputsView::online`).
+fn connection_is_online(
+    connection: &moosicbox_session_models::ApiConnection,
+    own_connection_id: Option<&str>,
+) -> bool {
+    connection.alive || own_connection_id == Some(connection.connection_id.as_str())
+}
+
 /// Whether `player` can actually play audio right now: marked available by the
-/// server and, if owned by a tracked client connection, that connection is alive.
+/// server and, if owned by a tracked client connection, that connection is
+/// online (alive or this app's own connection).
 fn player_is_playable(
     player: &moosicbox_audio_zone_models::ApiPlayer,
+    own_connection_id: Option<&str>,
     connections: &[moosicbox_session_models::ApiConnection],
 ) -> bool {
     if !player.available {
@@ -772,7 +783,7 @@ fn player_is_playable(
             .iter()
             .any(|candidate| candidate.player_id == player.player_id)
     });
-    owner.is_none_or(|connection| connection.alive)
+    owner.is_none_or(|connection| connection_is_online(connection, own_connection_id))
 }
 
 /// Pure check for whether `target` has at least one currently available,
@@ -780,6 +791,7 @@ fn player_is_playable(
 #[must_use]
 pub fn target_can_play(
     target: &PlaybackTarget,
+    own_connection_id: Option<&str>,
     zones: &[moosicbox_audio_zone_models::ApiAudioZoneWithSession],
     connections: &[moosicbox_session_models::ApiConnection],
 ) -> bool {
@@ -789,14 +801,14 @@ pub fn target_can_play(
                 && zone
                     .players
                     .iter()
-                    .any(|player| player_is_playable(player, connections))
+                    .any(|player| player_is_playable(player, own_connection_id, connections))
         }),
         PlaybackTarget::ConnectionOutput {
             connection_id,
             output_id,
         } => connections.iter().any(|connection| {
             &connection.connection_id == connection_id
-                && connection.alive
+                && connection_is_online(connection, own_connection_id)
                 && connection
                     .players
                     .iter()
@@ -808,9 +820,10 @@ pub fn target_can_play(
 /// Whether `target` has a player to play on: a zone with an available,
 /// connected player, or an available output of a connected player.
 pub async fn can_play(target: &PlaybackTarget) -> bool {
+    let own_connection_id = STATE.connection_id.read().await.clone();
     let zones = STATE.current_audio_zones.read().await.clone();
     let connections = STATE.current_connections.read().await.clone();
-    target_can_play(target, &zones, &connections)
+    target_can_play(target, own_connection_id.as_deref(), &zones, &connections)
 }
 
 /// Picks where playback goes when nothing has been chosen: this app's own
@@ -834,9 +847,7 @@ fn default_playback_target_from_snapshot(
 
     if let Some(target) = connections
         .iter()
-        .filter(|connection| {
-            connection.alive && own_connection_id == Some(connection.connection_id.as_str())
-        })
+        .filter(|connection| own_connection_id == Some(connection.connection_id.as_str()))
         .find_map(output)
     {
         return Some(target);
@@ -846,7 +857,7 @@ fn default_playback_target_from_snapshot(
     if let Some(zone) = zones.iter().find(|zone| {
         zone.players
             .iter()
-            .any(|player| player_is_playable(player, connections))
+            .any(|player| player_is_playable(player, own_connection_id, connections))
     }) {
         return Some(PlaybackTarget::AudioZone {
             audio_zone_id: zone.id,
@@ -855,7 +866,7 @@ fn default_playback_target_from_snapshot(
 
     connections
         .iter()
-        .filter(|connection| connection.alive)
+        .filter(|connection| connection_is_online(connection, own_connection_id))
         .find_map(output)
 }
 
@@ -966,18 +977,83 @@ mod tests {
 
         assert!(!super::target_can_play(
             &PlaybackTarget::AudioZone { audio_zone_id: 10 },
+            None,
             &zones,
             &connections
         ));
         assert!(!super::target_can_play(
             &PlaybackTarget::AudioZone { audio_zone_id: 11 },
+            None,
             &zones,
             &connections
         ));
         assert!(super::target_can_play(
             &PlaybackTarget::AudioZone { audio_zone_id: 12 },
+            None,
             &zones,
             &connections
         ));
+    }
+
+    #[test]
+    fn test_resolve_playback_target_treats_own_connection_as_online() {
+        use moosicbox_audio_zone_models::ApiPlayer;
+        use moosicbox_session_models::{ApiConnection, PlaybackTarget};
+
+        let own_player = ApiPlayer {
+            player_id: 1,
+            audio_output_id: "cpal:Speakers".into(),
+            name: "MacBook Pro Speakers".into(),
+            playing: false,
+            available: true,
+        };
+        let server_player = ApiPlayer {
+            player_id: 2,
+            audio_output_id: "cpal:Server".into(),
+            name: "Server Speakers".into(),
+            playing: false,
+            available: true,
+        };
+        let connections = vec![
+            ApiConnection {
+                connection_id: "own-conn".into(),
+                name: "This device (Bundled)".into(),
+                alive: false,
+                players: vec![own_player],
+            },
+            ApiConnection {
+                connection_id: "server-conn".into(),
+                name: "MoosicBox Server".into(),
+                alive: true,
+                players: vec![server_player],
+            },
+        ];
+
+        let own_target = PlaybackTarget::ConnectionOutput {
+            connection_id: "own-conn".into(),
+            output_id: "cpal:Speakers".into(),
+        };
+        assert!(!super::target_can_play(
+            &own_target,
+            Some("other-conn"),
+            &[],
+            &connections
+        ));
+        assert!(super::target_can_play(
+            &own_target,
+            Some("own-conn"),
+            &[],
+            &connections
+        ));
+        assert_eq!(
+            super::resolve_playback_target(
+                Some(own_target.clone()),
+                Some(own_target.clone()),
+                Some("own-conn"),
+                &[],
+                &connections,
+            ),
+            Some(own_target)
+        );
     }
 }
