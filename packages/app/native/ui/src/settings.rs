@@ -626,13 +626,23 @@ pub fn connection_profile_field(
 
     match profiles {
         ServerProfiles::Known(profiles) => container! {
-            div id=(id) {
+            div id=(id) direction=row gap=5 align-items=center {
                 select name="profile" selected=(current) {
                     option value="" { "Default" }
                     @for profile in profiles {
                         option value=(profile) { (profile) }
                     }
                 }
+                input
+                    type=text
+                    name="new-profile"
+                    placeholder="New profile"
+                    width=120
+                    hx-post=(format!(
+                        "/settings/connection-profiles?name={}",
+                        crate::albums::encode_query_value(&connection.name)
+                    ))
+                    hx-trigger="change";
             }
         },
         ServerProfiles::Unknown => container! {

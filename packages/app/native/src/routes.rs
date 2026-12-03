@@ -1474,18 +1474,31 @@ struct ConnectionUpdate {
 }
 
 /// Handles a connection's profile field: a dropdown of the profiles its
-/// server has, or a text field if the server can't be reached.
+/// server has, or a text field if the server can't be reached. A `POST`
+/// creates the profile in the `new-profile` form field first and selects it.
 ///
 /// # Errors
 ///
-/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET or POST
 /// * [`RouteError::MissingQueryParam`] if `name` is missing
+/// * [`RouteError::ParseBody`] if the new profile form is invalid
 /// * [`RouteError::AppState`] if the saved connections can't be read
-/// * [`RouteError::RouteFailed`] if there's no connection by that name
+/// * [`RouteError::Reqwest`] if creating the profile fails to reach the server
+/// * [`RouteError::RouteFailed`] if there's no connection by that name, or the
+///   server won't create the profile
 pub async fn settings_connection_profiles_route(req: RouteRequest) -> Result<Content, RouteError> {
-    if !matches!(req.method, Method::Get) {
-        return Err(RouteError::UnsupportedMethod);
+    #[derive(Deserialize)]
+    struct NewProfile {
+        #[serde(rename = "new-profile")]
+        name: String,
     }
+
+    let new_profile = match req.method {
+        Method::Get => None,
+        Method::Post => Some(req.parse_form::<NewProfile>()?.name.trim().to_string())
+            .filter(|name| !name.is_empty()),
+        _ => return Err(RouteError::UnsupportedMethod),
+    };
 
     let name = req
         .query
@@ -1497,6 +1510,18 @@ pub async fn settings_connection_profiles_route(req: RouteRequest) -> Result<Con
         .into_iter()
         .find(|connection| &connection.name == name)
         .ok_or_else(|| RouteError::RouteFailed(format!("No connection named {name}").into()))?;
+
+    // A new profile is created on the server and selected; Save keeps it
+    let connection = match new_profile {
+        Some(profile) => {
+            create_profile(&connection, &profile).await?;
+            Connection {
+                profile: Some(profile),
+                ..connection
+            }
+        }
+        None => connection,
+    };
 
     let profiles = fetch_profiles(&connection).await;
     if let Err(e) = &profiles {
@@ -1639,6 +1664,25 @@ struct SignInRequest {
 }
 
 /// Fetches the names of a server's profiles.
+/// Creates the profile `name` on the connection's server.
+async fn create_profile(connection: &Connection, name: &str) -> Result<(), RouteError> {
+    let request = CLIENT
+        .post(&format!("{}/config/profiles", connection.api_url))
+        .query_param("name", name);
+    let request = match &connection.token {
+        Some(token) => request.header("authorization", &format!("Bearer {token}")),
+        None => request,
+    };
+    let response = request.send().await?;
+
+    if !response.status().is_success() {
+        let message = format!("Error: {} {}", response.status(), response.text().await?);
+        return Err(RouteError::RouteFailed(message.into()));
+    }
+
+    Ok(())
+}
+
 async fn fetch_profiles(connection: &Connection) -> Result<Vec<String>, RouteError> {
     #[derive(Deserialize)]
     struct ApiProfile {
