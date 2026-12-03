@@ -32,6 +32,7 @@ moosicbox_menu_models = { workspace = true, features = ["api"] }
 moosicbox_music_api_models = { workspace = true, features = ["api-search"] }
 moosicbox_music_models = { workspace = true, features = ["api"] }
 moosicbox_paging = { workspace = true }
+moosicbox_playlist_models = { workspace = true }
 moosicbox_session_models = { workspace = true }
 
 bytesize            = { workspace = true }
@@ -55,6 +56,7 @@ fail-on-warnings = [
     "moosicbox_music_api_models/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
     "moosicbox_paging/fail-on-warnings",
+    "moosicbox_playlist_models/fail-on-warnings",
     "moosicbox_session_models/fail-on-warnings",
 ]
 
@@ -77,24 +79,28 @@ aac = [
     "_any-format",
     "moosicbox_downloader/format-aac",
     "moosicbox_music_models/aac",
+    "moosicbox_playlist_models/aac",
     "moosicbox_session_models/aac",
 ]
 flac = [
     "_any-format",
     "moosicbox_downloader/format-flac",
     "moosicbox_music_models/flac",
+    "moosicbox_playlist_models/flac",
     "moosicbox_session_models/flac",
 ]
 mp3 = [
     "_any-format",
     "moosicbox_downloader/format-mp3",
     "moosicbox_music_models/mp3",
+    "moosicbox_playlist_models/mp3",
     "moosicbox_session_models/mp3",
 ]
 opus = [
     "_any-format",
     "moosicbox_downloader/format-opus",
     "moosicbox_music_models/opus",
+    "moosicbox_playlist_models/opus",
     "moosicbox_session_models/opus",
 ]
 

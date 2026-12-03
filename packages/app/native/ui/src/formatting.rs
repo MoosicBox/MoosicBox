@@ -225,6 +225,15 @@ impl AlbumTypeFormat for AlbumType {
     }
 }
 
+/// Summarizes a track list, like "12 tracks (48:31)".
+#[must_use]
+pub fn tracks_summary(count: usize, duration: f64) -> String {
+    match count {
+        1 => format!("1 track ({})", duration.into_formatted()),
+        count => format!("{count} tracks ({})", duration.into_formatted()),
+    }
+}
+
 /// Formats a date string into a specific format.
 ///
 /// Returns "n/a" if the date string cannot be parsed.

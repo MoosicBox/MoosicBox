@@ -16,6 +16,7 @@ pub mod formatting;
 pub mod play_queue;
 pub mod playback_quality;
 pub mod playback_sessions;
+pub mod playlists;
 pub mod search;
 pub mod server;
 pub mod settings;
@@ -168,6 +169,22 @@ pub enum Action {
         /// Whether to queue them right after the current track.
         next: bool,
     },
+    /// Replaces the queue with a saved playlist, playing from the track at
+    /// `position`.
+    PlayPlaylist {
+        /// The playlist's ID.
+        playlist_id: u64,
+        /// The track to start from, counting from zero.
+        position: u16,
+    },
+    /// Adds a saved playlist's tracks to the queue, right after the current
+    /// track when `next`.
+    QueuePlaylist {
+        /// The playlist's ID.
+        playlist_id: u64,
+        /// Whether to queue them right after the current track.
+        next: bool,
+    },
     /// Plays the queue from the track at `position`.
     PlayQueuePosition {
         /// The track's index in the queue.
@@ -315,6 +332,11 @@ pub fn sidebar_navigation(state: &State) -> Containers {
                     li {
                         anchor href="/artists" {
                             "Artists"
+                        }
+                    }
+                    li {
+                        anchor href="/playlists" {
+                            "Playlists"
                         }
                     }
                 }
@@ -1075,6 +1097,64 @@ pub fn playback_sessions() -> Containers {
     )
 }
 
+/// What a button does when clicked.
+pub enum OnClick {
+    /// Runs an action.
+    Action(Action),
+    /// Loads a route, which answers with fragments to swap in.
+    Get(String),
+}
+
+impl From<Action> for OnClick {
+    fn from(action: Action) -> Self {
+        Self::Action(action)
+    }
+}
+
+/// Renders a white button with an icon and a label, like an album's Play
+/// button.
+#[must_use]
+pub fn action_button(label: &str, icon: &str, on_click: impl Into<OnClick>) -> Containers {
+    let icon_size = 14;
+    let content = container! {
+        image width=(icon_size) height=(icon_size) src=(icon);
+        (label)
+    };
+
+    match on_click.into() {
+        OnClick::Action(action) => container! {
+            button
+                direction=row
+                width=130
+                height=40
+                background=#fff
+                border-radius=5
+                justify-content=center
+                align-items=center
+                gap=8
+                fx-click=(action)
+            {
+                (content)
+            }
+        },
+        OnClick::Get(route) => container! {
+            button
+                direction=row
+                width=130
+                height=40
+                background=#fff
+                border-radius=5
+                justify-content=center
+                align-items=center
+                gap=8
+                hx-get=(route)
+            {
+                (content)
+            }
+        },
+    }
+}
+
 /// Renders a link back to a parent page, like the albums list from an album.
 #[must_use]
 pub fn back_link(href: &str, label: &str) -> Containers {
@@ -1201,6 +1281,20 @@ pub enum DialogChoice<'a> {
 /// Renders a confirmation dialog into the dialog slot, already open.
 #[must_use]
 pub fn confirm_dialog(message: &str, choices: Vec<DialogChoice<'_>>) -> Containers {
+    dialog(&container! {
+        h2 { (message) }
+        div direction=row gap=10 justify-content=end {
+            @for choice in choices {
+                (dialog_button(choice))
+            }
+        }
+    })
+}
+
+/// Renders a dialog with `content` into the dialog slot, already open. The
+/// Escape key closes it.
+#[must_use]
+pub fn dialog(content: &Containers) -> Containers {
     container! {
         div
             id=(DIALOG_ID)
@@ -1222,12 +1316,7 @@ pub fn confirm_dialog(message: &str, choices: Vec<DialogChoice<'_>>) -> Containe
                 background=(DARK_BACKGROUND)
                 border="2, #222"
             {
-                h2 { (message) }
-                div direction=row gap=10 justify-content=end {
-                    @for choice in choices {
-                        (dialog_button(choice))
-                    }
-                }
+                (content)
             }
         }
     }
@@ -1244,7 +1333,7 @@ pub fn confirm_delete_url(message: &str, url: &str) -> String {
 }
 
 /// Renders one of a dialog's choices.
-fn dialog_button(choice: DialogChoice<'_>) -> Containers {
+pub(crate) fn dialog_button(choice: DialogChoice<'_>) -> Containers {
     match choice {
         DialogChoice::Action(label, action) => container! {
             button

@@ -106,6 +106,8 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
         | Action::ToggleMute
         | Action::PlayOnChosenTarget
         | Action::QueueTracks { .. }
+        | Action::PlayPlaylist { .. }
+        | Action::QueuePlaylist { .. }
         | Action::PlayOnSessionTarget
         | Action::SeekCurrentTrackPercent
         | Action::PlayAlbum { .. }
@@ -480,6 +482,46 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                     })
                     .await
                 }
+                Action::PlayPlaylist {
+                    playlist_id,
+                    position,
+                } => {
+                    let tracks = playlist_tracks(*playlist_id).await?;
+
+                    send(UpdateSession {
+                        play: Some(true),
+                        position: Some(*position),
+                        seek: Some(0.0),
+                        playlist: Some(UpdateSessionPlaylist {
+                            session_playlist_id: session.playlist.session_playlist_id,
+                            tracks,
+                        }),
+                        ..base
+                    })
+                    .await
+                }
+                Action::QueuePlaylist { playlist_id, next } => {
+                    let tracks = playlist_tracks(*playlist_id).await?;
+
+                    let mut queue = session.playlist.tracks;
+                    let at = if *next {
+                        queue
+                            .len()
+                            .min(usize::from(session.position.unwrap_or(0)) + 1)
+                    } else {
+                        queue.len()
+                    };
+                    queue.splice(at..at, tracks);
+
+                    send(UpdateSession {
+                        playlist: Some(UpdateSessionPlaylist {
+                            session_playlist_id: session.playlist.session_playlist_id,
+                            tracks: queue,
+                        }),
+                        ..base
+                    })
+                    .await
+                }
                 Action::PlayQueuePosition { position } => {
                     send(UpdateSession {
                         play: Some(true),
@@ -564,6 +606,15 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
             }
         }
     }
+}
+
+/// Fetches a saved playlist's tracks from the server.
+async fn playlist_tracks(
+    playlist_id: u64,
+) -> Result<Vec<moosicbox_music_models::api::ApiTrack>, AppStateError> {
+    crate::playlists::fetch_playlist_tracks(playlist_id)
+        .await
+        .map_err(|e| AppStateError::unknown(format!("couldn't load the playlist: {e}")))
 }
 
 /// Picks where playback goes when nothing has been chosen: the first audio

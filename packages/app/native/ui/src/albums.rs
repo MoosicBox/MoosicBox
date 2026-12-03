@@ -20,11 +20,11 @@ use moosicbox_music_models::{
 use moosicbox_paging::Page;
 
 use crate::{
-    Action, DARK_BACKGROUND,
+    Action, DARK_BACKGROUND, OnClick, action_button,
     artists::artist_page_url,
     formatting::{
         AlbumVersionQualityFormat as _, TimeFormat as _, display_album_version_qualities,
-        format_date_string,
+        format_date_string, tracks_summary,
     },
     page, public_img,
     state::State,
@@ -208,7 +208,10 @@ pub fn album_page_content(
                         h2 { (format_date_string(date_released, "%B %d, %Y")) }
                     }
                     @if let Some(version) = selected_version {
-                        div color=#aaa { (tracks_summary(&version.tracks)) }
+                        div color=#aaa { (tracks_summary(
+                            version.tracks.len(),
+                            version.tracks.iter().map(|track| track.duration).sum(),
+                        )) }
                     }
                     div direction=row gap=5 padding-top=5 {
                         @for version in album.versions.iter().cloned() {
@@ -241,27 +244,31 @@ pub fn album_page_content(
                 @let version_source = selected_version.map(|x| x.source.clone());
                 @let sample_rate = selected_version.and_then(|x| x.sample_rate);
                 @let bit_depth = selected_version.and_then(|x| x.bit_depth);
-                (album_button("Play", public_img!("play-button.svg"), Action::PlayAlbum {
+                (action_button("Play", public_img!("play-button.svg"), Action::PlayAlbum {
                     album_id: album_id.clone(),
                     api_source: api_source.clone(),
                     version_source: version_source.clone(),
                     sample_rate,
                     bit_depth,
                 }))
-                (album_button("Play next", public_img!("next-button.svg"), Action::PlayAlbumNext {
+                (action_button("Play next", public_img!("next-button.svg"), Action::PlayAlbumNext {
                     album_id: album_id.clone(),
                     api_source: api_source.clone(),
                     version_source: version_source.clone(),
                     sample_rate,
                     bit_depth,
                 }))
-                (album_button("Add to queue", public_img!("playlist.svg"), Action::AddAlbumToQueue {
+                (action_button("Add to queue", public_img!("playlist.svg"), Action::AddAlbumToQueue {
                     album_id: album_id.clone(),
                     api_source: api_source.clone(),
                     version_source,
                     sample_rate,
                     bit_depth,
                 }))
+                (action_button("Add to playlist", public_img!("plus.svg"), OnClick::Get(format!(
+                    "/playlists/add?source={api_source}&albumId={}",
+                    encode_query_value(&album_id.to_string()),
+                ))))
                 @if let Some(selected) = selected_version {
                     @let source = &selected.source;
 
@@ -425,6 +432,17 @@ fn track_actions(track: &ApiTrack) -> Containers {
             button width=(icon_size) height=(icon_size) fx-click=(queue(false)) {
                 image width=(icon_size) height=(icon_size) src=(public_img!("plus-white.svg"));
             }
+            button
+                width=(icon_size)
+                height=(icon_size)
+                hx-get=(format!(
+                    "/playlists/add?source={}&trackId={}",
+                    track.api_source,
+                    encode_query_value(&track.track_id.to_string()),
+                ))
+            {
+                image width=(icon_size) height=(icon_size) src=(public_img!("playlist-white.svg"));
+            }
             @if let TrackApiSource::Api(source) = &track.track_source {
                 button
                     width=(icon_size)
@@ -486,7 +504,9 @@ pub fn albums_list_start(
     albums_list_page(state, albums, filtered_sources, sort, size, search)
 }
 
-pub(crate) fn encode_query_value(value: &str) -> String {
+/// Percent-encodes `value` for use in a URL query.
+#[must_use]
+pub fn encode_query_value(value: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut encoded = String::new();
     for byte in value.bytes() {
@@ -553,38 +573,6 @@ pub fn albums_list_page(
             {
                 "Auto-load more albums / retry"
             }
-        }
-    }
-}
-
-/// Summarizes a track list, like "12 tracks (48:31)".
-fn tracks_summary(tracks: &[ApiTrack]) -> String {
-    let duration: f64 = tracks.iter().map(|track| track.duration).sum();
-
-    match tracks.len() {
-        1 => format!("1 track ({})", duration.into_formatted()),
-        count => format!("{count} tracks ({})", duration.into_formatted()),
-    }
-}
-
-/// Renders one of the album page's action buttons.
-fn album_button(label: &str, icon: &str, action: Action) -> Containers {
-    let icon_size = 14;
-
-    container! {
-        button
-            direction=row
-            width=130
-            height=40
-            background=#fff
-            border-radius=5
-            justify-content=center
-            align-items=center
-            gap=8
-            fx-click=(action)
-        {
-            image width=(icon_size) height=(icon_size) src=(icon);
-            (label)
         }
     }
 }

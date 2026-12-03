@@ -48,7 +48,7 @@ use crate::{DEFAULT_PROFILE, RENDERER, STATE, convert_state, profile};
 
 /// Requests to the connected server carry the active profile and, for
 /// servers that require one, the access token.
-trait ForServer {
+pub trait ForServer {
     /// Adds the active profile and access token to the request.
     fn for_server(self) -> Self;
 }
@@ -65,7 +65,7 @@ impl ForServer for switchy::http::RequestBuilder {
     }
 }
 
-static CLIENT: LazyLock<switchy::http::Client> =
+pub static CLIENT: LazyLock<switchy::http::Client> =
     LazyLock::new(|| switchy::http::Client::builder().build().unwrap());
 
 /// Errors that can occur during route handling.
@@ -143,7 +143,7 @@ pub fn handle_optional_route_result(
     }
 }
 
-fn require_ready_connection(
+pub fn require_ready_connection(
     state: &State,
 ) -> Result<&moosicbox_app_models::Connection, RouteError> {
     // HTTP browsing/settings requests do not depend on the WebSocket handshake.
@@ -1072,7 +1072,7 @@ async fn playback_sessions_content(host: &str) -> Result<Content, RouteError> {
     Ok(Content::builder().with_fragments(markup).build())
 }
 
-async fn album_music_api(
+pub async fn album_music_api(
     source: &ApiSource,
 ) -> Result<std::sync::Arc<Box<dyn moosicbox_music_api::MusicApi>>, RouteError> {
     PROFILES

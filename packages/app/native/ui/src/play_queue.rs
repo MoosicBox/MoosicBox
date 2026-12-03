@@ -8,7 +8,7 @@
 use hyperchad::template::{Containers, container};
 use moosicbox_music_models::api::ApiTrack;
 
-use crate::{Action, public_img, state::State};
+use crate::{Action, OnClick, public_img, state::State};
 
 /// Renders a single track in the play queue.
 ///
@@ -107,8 +107,11 @@ pub fn play_queue(state: &State) -> Containers {
                 div padding=20 gap=10 {
                     div direction=row justify-content=space-between align-items=center {
                         h1 { "Play queue" }
-                        @if queue.len() > 1 {
-                            div direction=row gap=5 {
+                        div direction=row gap=5 {
+                            @if !queue.is_empty() {
+                                (queue_button("Save as playlist", OnClick::Get("/playlists/add?queue=true".into())))
+                            }
+                            @if queue.len() > 1 {
                                 (queue_button("Shuffle", Action::ShuffleQueue))
                                 (queue_button("Clear", Action::ClearQueue))
                             }
@@ -148,17 +151,31 @@ pub fn play_queue(state: &State) -> Containers {
 }
 
 /// Renders one of the play queue's header buttons.
-fn queue_button(label: &str, action: Action) -> Containers {
-    container! {
-        button
-            border-radius=5
-            background=#111
-            border="2, #222"
-            padding-x=10
-            padding-y=5
-            fx-click=(action)
-        {
-            (label)
-        }
+fn queue_button(label: &str, on_click: impl Into<OnClick>) -> Containers {
+    match on_click.into() {
+        OnClick::Action(action) => container! {
+            button
+                border-radius=5
+                background=#111
+                border="2, #222"
+                padding-x=10
+                padding-y=5
+                fx-click=(action)
+            {
+                (label)
+            }
+        },
+        OnClick::Get(route) => container! {
+            button
+                border-radius=5
+                background=#111
+                border="2, #222"
+                padding-x=10
+                padding-y=5
+                hx-get=(route)
+            {
+                (label)
+            }
+        },
     }
 }

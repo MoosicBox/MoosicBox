@@ -38,6 +38,7 @@ pub mod actions;
 mod downloads;
 mod events;
 pub mod host;
+mod playlists;
 #[cfg(feature = "bmux")]
 pub mod renderer_bmux;
 mod routes;
@@ -214,6 +215,15 @@ impl AppRoutes for Router {
         )
         .with_route_result("/home/status", |req| async move {
             routes::handle_route_result(routes::home_status_route(req).await)
+        })
+        .with_route_result::<Content, _, _, _>("/playlists", |req| async move {
+            routes::handle_optional_route_result(playlists::playlists_route(req).await)
+        })
+        .with_route_result("/playlists/tracks", |req| async move {
+            routes::handle_route_result(playlists::playlist_tracks_route(req).await)
+        })
+        .with_route_result("/playlists/add", |req| async move {
+            routes::handle_route_result(playlists::add_to_playlist_route(req).await)
         })
         .with_route_result("/home/recently-played", |req| async move {
             routes::handle_route_result(routes::recently_played_route(req).await)
