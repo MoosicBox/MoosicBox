@@ -127,6 +127,9 @@ pub mod assets {
 pub async fn convert_state(app_state: &moosicbox_app_state::AppState) -> state::State {
     let mut state = state::State::default();
 
+    // Keep the image URLs the pages render asking for the active profile
+    moosicbox_app_native_ui::server::set_profile(&profile().await);
+
     let session = app_state.get_current_session_ref().await;
     if let Some(session) = &session {
         state.player.playback = Some(state::PlaybackState {

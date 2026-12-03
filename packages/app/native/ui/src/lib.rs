@@ -17,6 +17,7 @@ pub mod play_queue;
 pub mod playback_quality;
 pub mod playback_sessions;
 pub mod search;
+pub mod server;
 pub mod settings;
 pub mod setup;
 pub mod state;
