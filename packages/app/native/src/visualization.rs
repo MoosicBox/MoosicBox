@@ -74,13 +74,25 @@ pub fn get_dimensions() -> (f32, f32) {
     *DIMENSIONS.read().unwrap()
 }
 
-/// Sets the visualization canvas dimensions.
+/// Sets the visualization canvas dimensions and forces the next draw to repaint
+/// the full waveform.
 ///
 /// # Panics
 ///
-/// * If the `DIMENSIONS` lock is poisoned
+/// * If the `DIMENSIONS` or `PREV_CURSOR_X` lock is poisoned
 pub fn set_dimensions(width: f32, height: f32) {
     *DIMENSIONS.write().unwrap() = (width, height);
+    reset_canvas();
+}
+
+/// Forces the next visualization update to clear and redraw the entire canvas
+/// (for example after navigating to a new page with a fresh canvas surface).
+///
+/// # Panics
+///
+/// * If the `PREV_CURSOR_X` lock is poisoned
+pub fn reset_canvas() {
+    *PREV_CURSOR_X.write().unwrap() = None;
 }
 
 /// Sets the visualization update interval period.
@@ -114,15 +126,35 @@ pub struct CurrentTrack {
     /// The API source the track belongs to (e.g., Library, Tidal, Qobuz).
     #[allow(unused)]
     api_source: ApiSource,
-    /// Current playback position in seconds.
+    /// Effective playback position in seconds at `time`.
     #[allow(unused)]
     seek: f64,
+    /// Last `session.seek` observed from session state, used to distinguish
+    /// real seek updates from unrelated refreshes.
+    #[allow(unused)]
+    session_seek: f64,
     /// Total track duration in seconds.
     #[allow(unused)]
     duration: f64,
-    /// Timestamp when the playback state was captured, used for calculating elapsed time.
+    /// Whether playback is currently advancing.
+    #[allow(unused)]
+    playing: bool,
+    /// Timestamp when `seek` was captured, used for calculating elapsed time.
     #[allow(unused)]
     time: SystemTime,
+}
+
+impl CurrentTrack {
+    fn current_seek(&self, now: SystemTime) -> f64 {
+        let elapsed = if self.playing {
+            now.duration_since(self.time)
+                .unwrap_or_default()
+                .as_secs_f64()
+        } else {
+            0.0
+        };
+        (self.seek + elapsed).clamp(0.0, self.duration.max(0.0))
+    }
 }
 
 static PREV_CURSOR_X: LazyLock<RwLock<Option<f32>>> = LazyLock::new(|| RwLock::new(None));
@@ -130,11 +162,13 @@ static CURRENT_TRACK: LazyLock<RwLock<Option<CurrentTrack>>> = LazyLock::new(|| 
 static INTERVAL: LazyLock<RwLock<Option<JoinHandle<()>>>> = LazyLock::new(|| RwLock::new(None));
 static CANCEL_INTERVAL: LazyLock<RwLock<CancellationToken>> =
     LazyLock::new(|| RwLock::new(CancellationToken::new()));
-static CURRENT_STROKE_COLOR: LazyLock<RwLock<Color>> = LazyLock::new(|| RwLock::new(Color::BLACK));
 
-fn stroke_color(color: Color, canvas_actions: &mut Vec<CanvasAction>) {
-    let current_color = *CURRENT_STROKE_COLOR.read().unwrap();
-    if current_color != color {
+fn stroke_color(
+    color: Color,
+    current_color: &mut Option<Color>,
+    canvas_actions: &mut Vec<CanvasAction>,
+) {
+    if *current_color != Some(color) {
         let len = canvas_actions.len();
         // compress stroke color actions
         for i in 1..=len {
@@ -145,7 +179,7 @@ fn stroke_color(color: Color, canvas_actions: &mut Vec<CanvasAction>) {
                 canvas_actions.remove(len - i);
             }
         }
-        *CURRENT_STROKE_COLOR.write().unwrap() = color;
+        *current_color = Some(color);
         canvas_actions.push(canvas::CanvasAction::StrokeColor(color));
     }
 }
@@ -162,6 +196,7 @@ async fn visualization_updated(
     duration: f32,
     prev_cursor_x: Option<f32>,
     last_update: SystemTime,
+    playing: bool,
     progress_percent: f32,
     visualization: &[u8],
 ) {
@@ -171,20 +206,30 @@ async fn visualization_updated(
 
     log::trace!("visualization_updated");
 
+    let Some(renderer) = RENDERER.get() else {
+        return;
+    };
+
     let mut canvas_actions = if prev_cursor_x.is_some() {
         Vec::with_capacity(1)
     } else {
         Vec::with_capacity(visualization.len())
     };
+    let mut current_color = None;
 
     let cursor_half_width = cursor_width / 2.0;
-    let step_1_second = visualization_width / duration;
-    let delta = switchy::time::now()
-        .duration_since(last_update)
-        .unwrap()
-        .as_secs_f32()
-        * step_1_second;
-    let cursor_x = visualization_width.mul_add(progress_percent, -cursor_half_width) + delta;
+    let delta = if playing && duration > 0.0 {
+        let step_1_second = visualization_width / duration;
+        switchy::time::now()
+            .duration_since(last_update)
+            .unwrap_or_default()
+            .as_secs_f32()
+            * step_1_second
+    } else {
+        0.0
+    };
+    let cursor_x = (visualization_width.mul_add(progress_percent, -cursor_half_width) + delta)
+        .clamp(0.0, (visualization_width - cursor_width).max(0.0));
     let bar_y_offset = (visualization_height - bar_height) / 2.0;
 
     let clear_buffer = cursor_half_width + BUFFER_WIDTH;
@@ -202,7 +247,11 @@ async fn visualization_updated(
         canvas_actions.push(canvas::CanvasAction::Clear);
     }
 
-    stroke_color(Color::from_hex("222"), &mut canvas_actions);
+    stroke_color(
+        Color::from_hex("222"),
+        &mut current_color,
+        &mut canvas_actions,
+    );
 
     let mut past = true;
 
@@ -227,7 +276,7 @@ async fn visualization_updated(
         if past && x >= cursor_x {
             past = false;
 
-            stroke_color(Color::WHITE, &mut canvas_actions);
+            stroke_color(Color::WHITE, &mut current_color, &mut canvas_actions);
         }
 
         canvas_actions.push(canvas::CanvasAction::FillRect(
@@ -242,7 +291,7 @@ async fn visualization_updated(
         let x = cursor_x;
         let y = cursor_y_offset;
         let height = cursor_height;
-        stroke_color(Color::WHITE, &mut canvas_actions);
+        stroke_color(Color::WHITE, &mut current_color, &mut canvas_actions);
         canvas_actions.push(canvas::CanvasAction::FillRect(
             Pos(x, y),
             Pos(x + cursor_width, y + height),
@@ -255,7 +304,7 @@ async fn visualization_updated(
         target: "visualization".to_string(),
         canvas_actions,
     };
-    let response = RENDERER.get().unwrap().render_canvas(view).await;
+    let response = renderer.render_canvas(view).await;
     if let Err(e) = response {
         log::error!("Failed to render_canvas: {e:?}");
     }
@@ -266,16 +315,21 @@ async fn clear_canvas() {
 
     use crate::RENDERER;
 
+    let Some(renderer) = RENDERER.get() else {
+        return;
+    };
+
     let view = canvas::CanvasUpdate {
         target: "visualization".to_string(),
         canvas_actions: vec![canvas::CanvasAction::Clear],
     };
-    let response = RENDERER.get().unwrap().render_canvas(view).await;
+    let response = renderer.render_canvas(view).await;
     if let Err(e) = response {
         log::error!("Failed to render_canvas: {e:?}");
     }
 }
 
+#[allow(clippy::too_many_lines)]
 async fn update_visualization(
     visualization_width: f32,
     visualization_height: f32,
@@ -294,17 +348,26 @@ async fn update_visualization(
     static RETRIES: LazyLock<RwLock<BTreeMap<String, Retry>>> =
         LazyLock::new(|| RwLock::new(BTreeMap::new()));
 
+    if visualization_width <= 0.0 || visualization_height <= 0.0 {
+        return;
+    }
+
     let track_id = track.id;
     let api_source = track.api_source;
     let seek = track.seek;
     let duration = track.duration;
+    let playing = track.playing;
     let last_update = track.time;
     let prev_cursor_x = *PREV_CURSOR_X.read().unwrap();
-    let bar_height = visualization_height - 5.0;
+    let bar_height = (visualization_height - 5.0).max(1.0);
     let cursor_height = visualization_height;
 
     #[allow(clippy::cast_possible_truncation)]
-    let progress_percent = (seek / duration) as f32;
+    let progress_percent = if duration > 0.0 {
+        (seek / duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
     #[allow(clippy::cast_possible_truncation)]
     let duration = duration as f32;
 
@@ -314,8 +377,8 @@ async fn update_visualization(
 
     let key = format!("{api_source}|{track_id}|{visualization_width}|{visualization_height}");
 
-    let mut binding = CACHE.write().await;
-    if let Some(data) = binding.get(&key) {
+    let cached = CACHE.read().await.get(&key).cloned();
+    if let Some(data) = cached {
         visualization_updated(
             CURSOR_WIDTH,
             cursor_height,
@@ -327,8 +390,9 @@ async fn update_visualization(
             duration,
             prev_cursor_x,
             last_update,
+            playing,
             progress_percent,
-            data,
+            &data,
         )
         .await;
         return;
@@ -374,9 +438,7 @@ async fn update_visualization(
     };
 
     RETRIES.write().await.remove(&key);
-    binding.insert(key, buf.clone());
-
-    drop(binding);
+    CACHE.write().await.insert(key, buf.clone());
 
     visualization_updated(
         CURSOR_WIDTH,
@@ -389,6 +451,7 @@ async fn update_visualization(
         duration,
         prev_cursor_x,
         last_update,
+        playing,
         progress_percent,
         &buf,
     )
@@ -418,16 +481,65 @@ pub async fn check_visualization_update() {
             let track_id = track.track_id.clone();
             let duration = track.duration;
             let api_source = track.api_source.clone();
-            let seek = session.seek.unwrap_or_default();
+            let session_seek = session.seek.unwrap_or_default();
             let playing = session.playing;
             drop(session);
-            CURRENT_TRACK.write().unwrap().replace(CurrentTrack {
-                id: track_id,
-                api_source,
-                seek,
-                duration,
-                time: switchy::time::now(),
-            });
+
+            let now = switchy::time::now();
+            let mut track_changed = false;
+            {
+                let mut current = CURRENT_TRACK.write().unwrap();
+                let next = match current.as_ref() {
+                    Some(prev) if prev.id == track_id && prev.api_source == api_source => {
+                        if (prev.session_seek - session_seek).abs() >= 1e-3 {
+                            // Explicit seek update from the session.
+                            CurrentTrack {
+                                id: track_id,
+                                api_source,
+                                seek: session_seek,
+                                session_seek,
+                                duration,
+                                playing,
+                                time: now,
+                            }
+                        } else if prev.playing != playing {
+                            // Play/pause transition: freeze or resume from the current position.
+                            CurrentTrack {
+                                id: track_id,
+                                api_source,
+                                seek: prev.current_seek(now),
+                                session_seek,
+                                duration,
+                                playing,
+                                time: now,
+                            }
+                        } else {
+                            // Same track, same session seek, same playing state: keep the
+                            // running anchor so unrelated refreshes never snap back to 0.
+                            CurrentTrack {
+                                duration,
+                                ..prev.clone()
+                            }
+                        }
+                    }
+                    _ => {
+                        track_changed = true;
+                        CurrentTrack {
+                            id: track_id,
+                            api_source,
+                            seek: session_seek,
+                            session_seek,
+                            duration,
+                            playing,
+                            time: now,
+                        }
+                    }
+                };
+                *current = Some(next);
+            }
+            if track_changed {
+                reset_canvas();
+            }
 
             if let Some(interval_period) = { *INTERVAL_PERIOD.read().unwrap() } {
                 let mut interval = INTERVAL.write().unwrap();

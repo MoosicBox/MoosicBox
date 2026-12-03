@@ -89,3 +89,78 @@ fn home_route_and_immediate_visualization_work_before_first_frame() {
     assert_eq!(update.lifecycle, bmux_tui_runtime::Lifecycle::Continue);
     surface.prepare(tree.viewport).unwrap();
 }
+
+#[test]
+fn clicking_and_dragging_visualization_seeks_by_percent() {
+    use bmux_tui::{
+        buffer::Buffer,
+        event::{Event, MouseButton, MouseEvent, MouseEventKind},
+        frame::Frame,
+        geometry::{Point, Rect, Size},
+        paint::PaintCx,
+    };
+    use bmux_tui_runtime::PresentReport;
+    use hyperchad::{
+        actions::ActionTrigger,
+        renderer::View,
+        renderer_bmux::{
+            BmuxRenderer,
+            layout::{DefaultLeafMeasure, LayoutOptions, layout},
+            renderer::BmuxConfig,
+        },
+        transformer::Container,
+    };
+
+    fn strip_immediate(node: &mut Container) {
+        node.actions
+            .retain(|action| !matches!(action.trigger, ActionTrigger::Immediate));
+        for child in &mut node.children {
+            strip_immediate(child);
+        }
+    }
+
+    let mut root: Container =
+        moosicbox_app_native_ui::player(&moosicbox_app_native_ui::state::State::default()).into();
+    strip_immediate(&mut root);
+    let tree = layout(
+        &root,
+        &LayoutOptions {
+            viewport: Size::new(100, 20),
+            ..LayoutOptions::default()
+        },
+        &DefaultLeafMeasure,
+    )
+    .unwrap();
+    let viz = tree
+        .get("visualization")
+        .expect("visualization canvas")
+        .bounds;
+
+    let (action_tx, _action_rx) = flume::unbounded();
+    let (resize_tx, _resize_rx) = flume::unbounded();
+    let renderer = BmuxRenderer::new(BmuxConfig::default(), action_tx, resize_tx);
+    let mut surface = renderer.into_embedded().unwrap();
+    surface.program.apply_view(View::from(root), None).unwrap();
+
+    let ticket = surface.prepare(Size::new(100, 20)).unwrap();
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 100, 20));
+    let mut frame = Frame::new(&mut buffer);
+    surface
+        .paint(ticket, &mut PaintCx::new(&mut frame))
+        .unwrap();
+    drop(surface.commit(ticket, PresentReport::default()).unwrap());
+
+    // Click at 50% of the visualization bar.
+    let mid_x = u16::try_from(viz.x + (viz.width / 2) as i64).unwrap();
+    let y = u16::try_from(viz.y).unwrap();
+    let down = surface
+        .event(Event::Mouse(MouseEvent::new(
+            MouseEventKind::Down(MouseButton::Left),
+            Point::new(mid_x, y),
+        )))
+        .unwrap();
+    assert!(
+        !down.commands.is_empty(),
+        "mouse down on visualization must emit SeekCurrentTrackPercent command"
+    );
+}

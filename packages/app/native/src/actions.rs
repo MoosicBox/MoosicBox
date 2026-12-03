@@ -92,6 +92,8 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                         "handle_action: updating visualization width={width} height={height}"
                     );
                     crate::visualization::set_dimensions(width, height);
+                } else {
+                    crate::visualization::reset_canvas();
                 }
 
                 crate::visualization::check_visualization_update().await;
@@ -290,7 +292,9 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                                         "handle_action: SeekCurrentTrackPercent: target seek is out of track duration bounds"
                                     );
                                     Ok(())
-                                } else if session.seek.is_some_and(|x| (x - seek).abs() < 0.1) {
+                                } else if !session.playing
+                                    && session.seek.is_some_and(|x| (x - seek).abs() < 0.1)
+                                {
                                     log::debug!(
                                         "handle_action: SeekCurrentTrackPercent: already at desired position"
                                     );

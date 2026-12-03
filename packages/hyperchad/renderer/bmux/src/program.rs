@@ -389,6 +389,7 @@ pub struct BmuxProgram {
     resource_observer: Option<bmux_tui_runtime::SubscriptionKey>,
     node_epochs: BTreeMap<String, u64>,
     key_chord: Vec<hyperchad_actions::Key>,
+    pointer: Option<(f32, f32)>,
     http_headers: Option<BTreeMap<String, String>>,
     responsive: BTreeMap<String, ResponsiveTrigger>,
     background: Option<Color>,
@@ -488,6 +489,7 @@ impl BmuxProgram {
             resource_observer: None,
             node_epochs: BTreeMap::new(),
             key_chord: Vec::new(),
+            pointer: None,
             http_headers: None,
             responsive: BTreeMap::new(),
             background: None,
@@ -2396,6 +2398,7 @@ impl BmuxProgram {
         let mut context = EventContext::new(source, kind, self.now_ms());
         context.value = value;
         context.keys.clone_from(&self.key_chord);
+        context.pointer = self.pointer;
         context.location.clone_from(&self.location);
         if geometry.is_none() {
             context.scene_geometry =
@@ -3211,6 +3214,7 @@ impl BmuxProgram {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn pointer(&mut self, mouse: bmux_tui::event::MouseEvent) -> Result<(), Error> {
         if matches!(
             mouse.kind,
@@ -3260,6 +3264,16 @@ impl BmuxProgram {
                     let success = self.dispatch_input(&key, EventKind::MouseDown, None);
                     log::debug!(
                         "bmux pointer dispatch event=mouse-down key={key:?} success={success}"
+                    );
+                }
+            }
+            MouseEventKind::Drag(_) => {
+                if let Some(key) = self.pressed.clone()
+                    && self.input_continuous(&key)
+                {
+                    let success = self.dispatch_input(&key, EventKind::MouseDown, None);
+                    log::debug!(
+                        "bmux pointer dispatch event=drag-mouse-down key={key:?} success={success}"
                     );
                 }
             }
@@ -3732,6 +3746,7 @@ impl BmuxProgram {
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     fn terminal_inner(&mut self, event: &Event) -> Result<(), Error> {
         self.resource_paint_only = false;
         if !matches!(event, Event::Mouse(mouse) if mouse.kind == MouseEventKind::Move) {
@@ -3740,6 +3755,13 @@ impl BmuxProgram {
         if !matches!(event, Event::Key(_)) {
             self.key_chord.clear();
         }
+        self.pointer = match event {
+            Event::Mouse(mouse) => Some((
+                (f32::from(mouse.position.x) + 0.5) * 8.0,
+                (f32::from(mouse.position.y) + 0.5) * 16.0,
+            )),
+            _ => None,
+        };
         if let Event::Resize(size) = event {
             self.resize(*size);
             self.broadcast(&EventKind::Resize, None)?;
