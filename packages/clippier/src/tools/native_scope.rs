@@ -1057,7 +1057,9 @@ impl BiomePatterns {
             if pattern.is_empty() {
                 return Err(invalid(config, "empty Biome glob"));
             }
-            if pattern.contains('?') {
+            // `?` and forced negation (`!!`, left here as a leading `!`) are
+            // delegated before validation, since `!**` isn't a bad globstar
+            if pattern.contains('?') || pattern.starts_with('!') {
                 delegated = true;
                 continue;
             }

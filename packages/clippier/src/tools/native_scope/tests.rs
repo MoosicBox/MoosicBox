@@ -183,10 +183,11 @@ fn unknown_biome_patterns_and_extends_never_overexclude() {
     let dir = Fixture::new();
     dir.write(
         "biome.json",
-        r#"{"files":{"includes":["**", "!!generated/**"]}}"#,
+        r#"{"files":{"includes":["**", "!!generated/**", "!!**/target"]}}"#,
     );
     let mut scope = dir.scope("biome", &["format"]);
     assert!(scope.allows("biome", Path::new("generated/a.js")).unwrap());
+    assert!(scope.allows("biome", Path::new("a/target/b.js")).unwrap());
     assert!(
         scope
             .diagnostics()
