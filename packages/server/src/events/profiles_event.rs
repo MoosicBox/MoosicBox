@@ -148,11 +148,12 @@ async fn add_profile(
 /// Removes a profile and cleans up its resources.
 ///
 /// This function removes the profile from all registries (database profiles, music API profiles,
-/// library profiles) and optionally deletes the profile directory from disk.
+/// library profiles) and, with SQLite, deletes the profile's library database. The profile's
+/// directory stays: other parts of an app, like the bundled app's state, live there too.
 ///
 /// # Errors
 ///
-/// * If the profile directory deletion fails (with `sqlite` and without `postgres` features)
+/// * If deleting the library database fails (with `sqlite` and without `postgres` features)
 #[allow(clippy::unused_async)]
 async fn remove_profile(
     #[allow(unused)] app_type: AppType,
@@ -165,9 +166,19 @@ async fn remove_profile(
     #[cfg(feature = "library")]
     moosicbox_library_music_api::profiles::PROFILES.remove(profile);
 
+    // Only the server's own files go: the profile's folder is shared, and in
+    // the bundled app it also holds the app's state database
     #[cfg(all(not(feature = "postgres"), feature = "sqlite"))]
-    if let Some(path) = moosicbox_config::get_profile_dir_path(app_type, profile) {
-        tokio::fs::remove_dir_all(path).await?;
+    if let Some(path) = crate::db::get_profile_library_db_path(app_type, profile) {
+        for suffix in ["", "-wal", "-shm"] {
+            let mut file = path.clone().into_os_string();
+            file.push(suffix);
+            match tokio::fs::remove_file(&file).await {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     Ok(())
