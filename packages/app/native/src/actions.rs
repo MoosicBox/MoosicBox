@@ -5,7 +5,11 @@
 //! Actions are dispatched to the appropriate handlers and communicate with the backend via
 //! WebSocket messages.
 
-use hyperchad::actions::{self, logic::Value};
+use hyperchad::{
+    actions::{self, logic::Value},
+    renderer::View,
+    template::Containers,
+};
 use moosicbox_app_native_ui::Action;
 use moosicbox_app_state::AppStateError;
 use moosicbox_music_api::{SourceToMusicApi as _, profiles::PROFILES};
@@ -13,7 +17,7 @@ use moosicbox_session_models::{PlaybackTarget, UpdateSession, UpdateSessionPlayl
 use moosicbox_ws::models::{InboundPayload, UpdateSessionPayload};
 use switchy::random::seq::SliceRandom as _;
 
-use crate::{PROFILE, STATE};
+use crate::{PROFILE, RENDERER, STATE};
 
 /// The volume to restore when playback is unmuted.
 static VOLUME_BEFORE_MUTE: std::sync::RwLock<f64> = std::sync::RwLock::new(1.0);
@@ -81,6 +85,8 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
         | Action::NextTrack
         | Action::SetVolume
         | Action::ToggleMute
+        | Action::PlayOnChosenTarget
+        | Action::PlayOnSessionTarget
         | Action::SeekCurrentTrackPercent
         | Action::PlayAlbum { .. }
         | Action::AddAlbumToQueue { .. }
@@ -100,10 +106,16 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
                 return Ok(());
             };
 
+            // Sessions keep playing where they play; the chosen target only
+            // takes over when the user confirms it (see TogglePlayback)
             let chosen_target = STATE.current_playback_target.read().await.clone();
-            let playback_target = match chosen_target {
+            let playback_target = match session
+                .playback_target
+                .clone()
+                .or_else(|| chosen_target.clone())
+            {
                 Some(target) => Some(target),
-                None => session.playback_target.or(default_playback_target().await),
+                None => default_playback_target().await,
             };
 
             let Some(playback_target) = playback_target else {
@@ -130,8 +142,36 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
             match &action {
                 Action::RefreshVisualization => unreachable!(),
                 Action::TogglePlayback => {
+                    if let Some(chosen) = chosen_target
+                        && !session.playing
+                        && chosen != base.playback_target
+                    {
+                        show_dialog(moosicbox_app_native_ui::confirm_dialog(
+                            "Change playback target?",
+                            ("Yes", Action::PlayOnChosenTarget),
+                            ("No", Action::PlayOnSessionTarget),
+                        ))
+                        .await;
+                        return Ok(());
+                    }
+
                     send(UpdateSession {
                         playing: Some(!session.playing),
+                        ..base
+                    })
+                    .await
+                }
+                Action::PlayOnChosenTarget | Action::PlayOnSessionTarget => {
+                    close_dialog().await;
+
+                    let playback_target = match (&action, chosen_target) {
+                        (Action::PlayOnChosenTarget, Some(chosen)) => chosen,
+                        _ => base.playback_target.clone(),
+                    };
+
+                    send(UpdateSession {
+                        playing: Some(true),
+                        playback_target,
                         ..base
                     })
                     .await
@@ -491,4 +531,17 @@ async fn send(update: UpdateSession) -> Result<(), AppStateError> {
             true,
         )
         .await
+}
+
+/// Shows a dialog rendered into the page's dialog slot.
+async fn show_dialog(dialog: Containers) {
+    let view = View::builder().with_fragments(dialog).build();
+    if let Err(e) = RENDERER.get().unwrap().render(view).await {
+        log::error!("Failed to show dialog: {e:?}");
+    }
+}
+
+/// Closes the dialog in the page's dialog slot.
+async fn close_dialog() {
+    show_dialog(moosicbox_app_native_ui::dialog_slot()).await;
 }

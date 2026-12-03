@@ -89,6 +89,10 @@ pub enum Action {
     SetVolume,
     /// Mutes playback, or restores the volume from before muting.
     ToggleMute,
+    /// Starts playback on the chosen playback target, moving the session there.
+    PlayOnChosenTarget,
+    /// Starts playback where the session was already playing.
+    PlayOnSessionTarget,
     /// Seeks to a specific position in the current track as a percentage.
     SeekCurrentTrackPercent,
     /// Plays an album from the beginning.
@@ -828,6 +832,7 @@ pub fn page(state: &State, slot: &Containers) -> Containers {
             (audio_zones())
             (playback_sessions())
             (playback_quality::playback_quality_modal())
+            (dialog_slot())
             (search(state, &api_sources, false, false))
         }
     }
@@ -881,6 +886,72 @@ pub fn playback_sessions() -> Containers {
             }
         },
     )
+}
+
+/// DOM element ID of the page's dialog slot, which routes and actions fill
+/// with a dialog to show it.
+pub const DIALOG_ID: &str = "dialog";
+
+/// Renders the empty, hidden dialog slot. Rendering it again closes any
+/// dialog shown in it.
+#[must_use]
+pub fn dialog_slot() -> Containers {
+    container! {
+        div id=(DIALOG_ID) visibility=hidden {}
+    }
+}
+
+/// Renders a confirmation dialog into the dialog slot, already open. Each
+/// choice runs its action, which closes the dialog.
+#[must_use]
+pub fn confirm_dialog(
+    message: &str,
+    confirm: (&str, Action),
+    cancel: (&str, Action),
+) -> Containers {
+    let (confirm_label, confirm_action) = confirm;
+    let (cancel_label, cancel_action) = cancel;
+
+    container! {
+        div
+            id=(DIALOG_ID)
+            position=fixed
+            width=100%
+            height=100%
+            align-items=center
+            justify-content=center
+        {
+            div
+                gap=20
+                padding=30
+                border-radius=15
+                background=(DARK_BACKGROUND)
+                border="2, #222"
+            {
+                h2 { (message) }
+                div direction=row gap=10 justify-content=end {
+                    (dialog_button(cancel_label, cancel_action))
+                    (dialog_button(confirm_label, confirm_action))
+                }
+            }
+        }
+    }
+}
+
+/// Renders one of a dialog's choices.
+fn dialog_button(label: &str, action: Action) -> Containers {
+    container! {
+        button
+            border-radius=5
+            background=#111
+            border="2, #222"
+            padding-x=15
+            padding-y=8
+            fx-click=(action)
+        {
+            (label)
+        }
+    }
 }
 
 /// Renders a reusable modal dialog component.
@@ -1028,6 +1099,8 @@ mod tests {
                 Action::ClearQueue,
                 Action::ShuffleQueue,
                 Action::ToggleMute,
+                Action::PlayOnChosenTarget,
+                Action::PlayOnSessionTarget,
             ] {
                 let json = action.to_string();
                 let parsed: Action = json.as_str().try_into().unwrap();
