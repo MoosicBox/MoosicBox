@@ -26,6 +26,7 @@ async-trait            = { workspace = true }
 criterion              = { workspace = true }
 futures                = { workspace = true }
 moosicbox_stream_utils = { workspace = true, features = ["http-range-source"] }
+moosicbox_stream_utils_models = { workspace = true }
 pretty_assertions      = { workspace = true }
 switchy_async          = { workspace = true, features = ["macros", "tokio"] }
 switchy_thread         = { workspace = true, features = ["std"] }

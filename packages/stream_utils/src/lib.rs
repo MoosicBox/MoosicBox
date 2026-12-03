@@ -2,7 +2,10 @@
 //!
 //! * [`http_range_source::HttpRangeSource`] - an HTTP resource as an audio pipeline source,
 //!   fetched by ranged requests and seekable (requires `http-range-source`)
-//! * [`http_fetcher::HttpFetcher`] - how it fetches ranges (requires `http-range-source`)
+//! * [`segmented_http_source::SegmentedHttpSource`] - a stream split across several HTTP
+//!   resources (DASH, HLS) as one seekable audio pipeline source (requires
+//!   `http-range-source`)
+//! * [`http_fetcher::HttpFetcher`] - how they fetch ranges (requires `http-range-source`)
 //! * [`stalled_monitor::StalledReadMonitor`] - timeout and throttling for streams (requires
 //!   `stalled-monitor`)
 //! * [`new_byte_writer_id`] - unique ids for byte streams
@@ -17,6 +20,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub mod http_fetcher;
 #[cfg(feature = "http-range-source")]
 pub mod http_range_source;
+#[cfg(feature = "http-range-source")]
+pub mod segmented_http_source;
 #[cfg(feature = "stalled-monitor")]
 pub mod stalled_monitor;
 

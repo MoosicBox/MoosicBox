@@ -16,6 +16,7 @@ examples = true
 [dependencies]
 moosicbox_assert         = { workspace = true }
 moosicbox_audio_pipeline = { workspace = true, optional = true }
+moosicbox_stream_utils_models = { workspace = true, optional = true }
 switchy_async = { workspace = true, features = [
     "macros",
     "sync",
@@ -46,6 +47,7 @@ default = ["http-range-source", "stalled-monitor"]
 fail-on-warnings = [
     "moosicbox_assert/fail-on-warnings",
     "moosicbox_audio_pipeline?/fail-on-warnings",
+    "moosicbox_stream_utils_models?/fail-on-warnings",
     "switchy_async/fail-on-warnings",
     "switchy_http?/fail-on-warnings",
 ]
@@ -53,6 +55,7 @@ fail-on-warnings = [
 # An HTTP byte stream as an audio pipeline source.
 http-range-source = [
     "dep:moosicbox_audio_pipeline",
+    "dep:moosicbox_stream_utils_models",
     "dep:switchy_http",
     "stalled-monitor",
     "switchy_async/util",

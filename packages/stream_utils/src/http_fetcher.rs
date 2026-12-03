@@ -41,6 +41,60 @@ pub trait HttpFetcher: Send + Sync + Clone + 'static {
         >,
         Box<dyn std::error::Error + Send + Sync>,
     >;
+
+    /// The length in bytes of the resource at `url`, when the server says.
+    /// The default doesn't ask.
+    ///
+    /// # Errors
+    ///
+    /// * If asking the server fails
+    async fn resource_len(
+        &self,
+        url: &str,
+    ) -> Result<Option<u64>, Box<dyn std::error::Error + Send + Sync>> {
+        let _ = url;
+        Ok(None)
+    }
+}
+
+/// The length of the resource `request` asks for: its `Content-Length` from a
+/// `HEAD`, else the total of a `Content-Range` from a ranged `GET` of its first
+/// byte, for servers that answer `HEAD` without one.
+///
+/// # Errors
+///
+/// * If either request fails
+pub async fn probe_resource_len(
+    url: &str,
+    headers: &[(String, String)],
+) -> Result<Option<u64>, Box<dyn std::error::Error + Send + Sync>> {
+    let client = Client::new();
+
+    let mut request = client.head(url);
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    let mut response = request.send().await?;
+    if response.status().is_success()
+        && let Some(len) = response
+            .headers()
+            .get("content-length")
+            .and_then(|x| x.trim().parse().ok())
+    {
+        return Ok(Some(len));
+    }
+
+    let mut request = client.get(url).header("Range", "bytes=0-0");
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    let mut response = request.send().await?;
+    // `Content-Range: bytes 0-0/<total>`
+    Ok(response
+        .headers()
+        .get("content-range")
+        .and_then(|x| x.rsplit_once('/'))
+        .and_then(|(_, total)| total.trim().parse().ok()))
 }
 
 /// Default implementation of [`HttpFetcher`] using [`switchy_http::Client`].
@@ -100,5 +154,12 @@ impl HttpFetcher for DefaultHttpFetcher {
         Ok(Box::new(Box::pin(stream.map(|item| {
             item.map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
         }))))
+    }
+
+    async fn resource_len(
+        &self,
+        url: &str,
+    ) -> Result<Option<u64>, Box<dyn std::error::Error + Send + Sync>> {
+        probe_resource_len(url, &[]).await
     }
 }

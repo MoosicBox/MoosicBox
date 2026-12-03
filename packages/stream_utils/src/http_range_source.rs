@@ -87,6 +87,10 @@ impl HttpFetcher for HeaderHttpFetcher {
             item.map_err(|error| Box::new(error) as BoxError)
         }))))
     }
+
+    async fn resource_len(&self, url: &str) -> std::result::Result<Option<u64>, BoxError> {
+        crate::http_fetcher::probe_resource_len(url, &self.headers).await
+    }
 }
 
 /// Streams an HTTP resource by ranged GETs, seekable by byte offset.
