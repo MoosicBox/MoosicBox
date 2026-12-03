@@ -198,6 +198,13 @@ pub enum Action {
         /// Whether to queue them right after the current track.
         next: bool,
     },
+    /// Moves the track at `from` in the queue to `to`.
+    MoveInQueue {
+        /// The track's index in the queue.
+        from: u16,
+        /// Its new index.
+        to: u16,
+    },
     /// Plays the queue from the track at `position`.
     PlayQueuePosition {
         /// The track's index in the queue.

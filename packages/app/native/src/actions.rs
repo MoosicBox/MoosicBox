@@ -116,6 +116,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
         | Action::PlayTracks { .. }
         | Action::PlayQueuePosition { .. }
         | Action::RemoveFromQueue { .. }
+        | Action::MoveInQueue { .. }
         | Action::ClearQueue
         | Action::PlayAlbumNext { .. }
         | Action::ShuffleQueue
@@ -551,6 +552,28 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                     })
                     .await
                 }
+                Action::MoveInQueue { from, to } => {
+                    let mut tracks = session.playlist.tracks;
+                    let (from, to) = (usize::from(*from), usize::from(*to));
+                    if from >= tracks.len() || to >= tracks.len() || from == to {
+                        log::debug!("handle_action: can't move queue track {from} to {to}");
+                        return Ok(());
+                    }
+                    let track = tracks.remove(from);
+                    tracks.insert(to, track);
+
+                    send(UpdateSession {
+                        position: session
+                            .position
+                            .map(|current| moved_position(current, from, to)),
+                        playlist: Some(UpdateSessionPlaylist {
+                            session_playlist_id: session.playlist.session_playlist_id,
+                            tracks,
+                        }),
+                        ..base
+                    })
+                    .await
+                }
                 Action::ClearQueue => {
                     let current = session
                         .playlist
@@ -603,6 +626,22 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
             }
         }
     }
+}
+
+/// Where the track at `current` ends up when the track at `from` moves to
+/// `to`.
+fn moved_position(current: u16, from: usize, to: usize) -> u16 {
+    let current_index = usize::from(current);
+    let index = if current_index == from {
+        to
+    } else if from < current_index && to >= current_index {
+        current_index - 1
+    } else if from > current_index && to <= current_index {
+        current_index + 1
+    } else {
+        current_index
+    };
+    u16::try_from(index).unwrap_or(current)
 }
 
 /// Fetches a saved track list's tracks from the server.
@@ -665,4 +704,22 @@ async fn show(markup: Containers) {
 /// Closes the dialog in the page's dialog slot.
 async fn close_dialog() {
     show(moosicbox_app_native_ui::dialog_slot()).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moved_position;
+
+    #[test]
+    fn test_moving_upcoming_tracks_keeps_the_current_track() {
+        assert_eq!(moved_position(1, 3, 2), 1);
+        assert_eq!(moved_position(1, 2, 3), 1);
+    }
+
+    #[test]
+    fn test_current_track_follows_tracks_moved_across_it() {
+        assert_eq!(moved_position(2, 0, 3), 1);
+        assert_eq!(moved_position(2, 4, 1), 3);
+        assert_eq!(moved_position(2, 2, 4), 4);
+    }
 }

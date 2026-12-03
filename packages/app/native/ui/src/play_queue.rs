@@ -13,12 +13,15 @@ use crate::{Action, OnClick, public_img, state::State};
 /// Renders a single track in the play queue.
 ///
 /// Clicking the cover plays the queue from this track, and the cross removes
-/// it. The current track can't be removed, and played tracks are dimmed.
+/// it. Upcoming tracks move up and down among themselves. The current track
+/// can't be removed, and played tracks are dimmed. `last` is the queue's last
+/// position.
 fn render_play_queue_item(
     state: &State,
     track: &ApiTrack,
     position: u16,
     current: u16,
+    last: u16,
 ) -> Containers {
     let Some(connection) = &state.connection else {
         return container! {};
@@ -54,6 +57,12 @@ fn render_play_queue_item(
                 anchor href=(album_page_url) { (track.title) " - " (track.album) }
                 anchor href=(artist_page_url) { (track.artist) }
             }
+            @if position > current + 1 {
+                (move_button(public_img!("chevron-up-white.svg"), position, position - 1))
+            }
+            @if position > current && position < last {
+                (move_button(public_img!("chevron-down-white.svg"), position, position + 1))
+            }
             @if position != current {
                 button
                     width=(icon_size)
@@ -66,6 +75,17 @@ fn render_play_queue_item(
                         src=(public_img!("cross-white.svg"));
                 }
             }
+        }
+    }
+}
+
+/// Renders a button that moves the track at `from` in the queue to `to`.
+fn move_button(icon: &str, from: u16, to: u16) -> Containers {
+    let icon_size = 20;
+
+    container! {
+        button width=(icon_size) height=(icon_size) fx-click=(Action::MoveInQueue { from, to }) {
+            image width=(icon_size) height=(icon_size) src=(icon);
         }
     }
 }
@@ -88,6 +108,7 @@ pub fn play_queue(state: &State) -> Containers {
         .skip_while(|(position, _)| *position <= current)
         .peekable();
     let current_track = queue.get(usize::from(current));
+    let last = u16::try_from(queue.len().saturating_sub(1)).unwrap_or(u16::MAX);
 
     container! {
         div
@@ -118,7 +139,7 @@ pub fn play_queue(state: &State) -> Containers {
                         }
                     }
                     @for (position, track) in history {
-                        (render_play_queue_item(state, track, position, current))
+                        (render_play_queue_item(state, track, position, current, last))
                     }
                     @if let Some(track) = current_track {
                         div direction=row {
@@ -136,13 +157,13 @@ pub fn play_queue(state: &State) -> Containers {
                                 (track.album)
                             }
                         }
-                        (render_play_queue_item(state, track, current, current))
+                        (render_play_queue_item(state, track, current, current, last))
                     }
                     @if upcoming.peek().is_some() {
                         div { "Next up:" }
                     }
                     @for (position, track) in upcoming {
-                        (render_play_queue_item(state, track, position, current))
+                        (render_play_queue_item(state, track, position, current, last))
                     }
                 }
             }
