@@ -85,6 +85,8 @@ pub enum Action {
     NextTrack,
     /// Sets the playback volume.
     SetVolume,
+    /// Mutes playback, or restores the volume from before muting.
+    ToggleMute,
     /// Seeks to a specific position in the current track as a percentage.
     SeekCurrentTrackPercent,
     /// Plays an album from the beginning.
@@ -439,13 +441,28 @@ fn volume(state: &State, size: u16) -> Containers {
             position=relative
             fx-hover=fx { element_by_id(VOLUME_SLIDER_ID).show().delay_off(400) }
         {
-            button {
-                image
-                    width=(size)
-                    height=(size)
-                    src=(public_img!("audio-white.svg"));
-            }
+            (mute_button(size, volume_percent))
             (volume_slider(size, volume_percent))
+        }
+    }
+}
+
+/// DOM element ID for the mute button.
+pub const MUTE_BUTTON_ID: &str = "mute-button";
+
+/// Renders the speaker button that mutes playback, or restores the volume,
+/// showing whether playback is muted.
+fn mute_button(size: u16, volume_percent: f64) -> Containers {
+    container! {
+        button id=(MUTE_BUTTON_ID) fx-click=(Action::ToggleMute) {
+            image
+                width=(size)
+                height=(size)
+                src=(if volume_percent > 0.0 {
+                    public_img!("audio-white.svg")
+                } else {
+                    public_img!("audio-off-white.svg")
+                });
         }
     }
 }
@@ -690,6 +707,7 @@ pub fn session_updated(
     }
     if let Some(volume) = update.volume {
         log::debug!("session_updated: rendering volume");
+        partials.extend(mute_button(FOOTER_ICON_SIZE, volume));
         partials.extend(volume_slider_value(FOOTER_ICON_SIZE, volume));
     }
 
@@ -995,6 +1013,7 @@ mod tests {
                 Action::RemoveFromQueue { position: 5 },
                 Action::ClearQueue,
                 Action::ShuffleQueue,
+                Action::ToggleMute,
             ] {
                 let json = action.to_string();
                 let parsed: Action = json.as_str().try_into().unwrap();

@@ -15,6 +15,9 @@ use switchy::random::seq::SliceRandom as _;
 
 use crate::{PROFILE, STATE};
 
+/// The volume to restore when playback is unmuted.
+static VOLUME_BEFORE_MUTE: std::sync::RwLock<f64> = std::sync::RwLock::new(1.0);
+
 /// Handles UI actions and dispatches them to the appropriate handlers.
 ///
 /// # Examples
@@ -77,6 +80,7 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
         | Action::PreviousTrack
         | Action::NextTrack
         | Action::SetVolume
+        | Action::ToggleMute
         | Action::SeekCurrentTrackPercent
         | Action::PlayAlbum { .. }
         | Action::AddAlbumToQueue { .. }
@@ -186,6 +190,21 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
                         })
                         .await
                     }
+                }
+                Action::ToggleMute => {
+                    let volume = session.volume.unwrap_or(1.0);
+                    let volume = if volume > 0.0 {
+                        *VOLUME_BEFORE_MUTE.write().unwrap() = volume;
+                        0.0
+                    } else {
+                        *VOLUME_BEFORE_MUTE.read().unwrap()
+                    };
+
+                    send(UpdateSession {
+                        volume: Some(volume),
+                        ..base
+                    })
+                    .await
                 }
                 Action::SeekCurrentTrackPercent => {
                     log::debug!("handle_action: SeekCurrentTrackPercent: {value:?}");
