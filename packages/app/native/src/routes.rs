@@ -667,27 +667,24 @@ pub async fn playback_target_route(req: RouteRequest) -> Result<Content, RouteEr
 
     STATE.set_playback_target(Some(target.clone())).await?;
 
-    // If the current session is idle or aimed at a target that can no longer
-    // play (e.g. a disconnected audio zone), move the session onto the newly
-    // chosen target immediately so both playback and `#playing-on` switch over.
+    // Move the current session onto the newly chosen target immediately so
+    // playback and `#playing-on` always match the selected output.
     if let Some(session) = STATE.get_current_session().await
         && session.playback_target.as_ref() != Some(&target)
         && let Some(profile) = STATE.profile.read().await.clone()
     {
-        let old_playable = match session.playback_target.as_ref() {
-            Some(old) => crate::actions::can_play(old).await,
-            None => false,
-        };
-        if !session.playing || !old_playable {
-            let update = UpdateSession {
+        if session.playing
+            && let Some(old_target) = session.playback_target.clone()
+        {
+            let stop_old = UpdateSession {
                 session_id: session.session_id,
-                profile,
-                playback_target: target,
+                profile: profile.clone(),
+                playback_target: old_target,
                 play: None,
-                stop: None,
+                stop: Some(true),
                 name: None,
                 active: None,
-                playing: None,
+                playing: Some(false),
                 position: None,
                 seek: None,
                 volume: None,
@@ -695,14 +692,37 @@ pub async fn playback_target_route(req: RouteRequest) -> Result<Content, RouteEr
                 quality: None,
                 repeat: None,
             };
-            STATE.apply_session_update(&update.clone().into()).await;
             STATE
                 .queue_ws_message(
-                    InboundPayload::UpdateSession(UpdateSessionPayload { payload: update }),
+                    InboundPayload::UpdateSession(UpdateSessionPayload { payload: stop_old }),
                     true,
                 )
                 .await?;
         }
+
+        let update = UpdateSession {
+            session_id: session.session_id,
+            profile,
+            playback_target: target,
+            play: session.playing.then_some(true),
+            stop: None,
+            name: None,
+            active: None,
+            playing: session.playing.then_some(true),
+            position: session.playing.then_some(session.position).flatten(),
+            seek: session.playing.then_some(session.seek).flatten(),
+            volume: None,
+            playlist: None,
+            quality: None,
+            repeat: None,
+        };
+        STATE.apply_session_update(&update.clone().into()).await;
+        STATE
+            .queue_ws_message(
+                InboundPayload::UpdateSession(UpdateSessionPayload { payload: update }),
+                true,
+            )
+            .await?;
     }
 
     let state = convert_state(&STATE).await;

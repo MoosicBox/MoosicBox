@@ -124,7 +124,9 @@ impl<W: Write> BmuxPresenter<W> {
                 enabled: policy.graphics_enabled
                     && protocol != crate::renderer::ImageProtocol::Disabled,
                 max_image_bytes: policy.graphics.max_resource_bytes,
-                max_images_per_pane: policy.graphics.max_entries,
+                // Allow headroom for lightweight synthetic rounded-corner tiles
+                // alongside decoded artwork and icons.
+                max_images_per_pane: policy.graphics.max_entries.saturating_mul(4),
             };
             Self {
                 timing: None,

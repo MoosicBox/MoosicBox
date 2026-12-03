@@ -883,6 +883,7 @@ impl BmuxProgram {
             } else {
                 Vec::new()
             };
+        let mut deferred_corner_tiles: Vec<bmux_tui::image::ImagePlacement> = Vec::new();
         for node in nodes {
             if !node.visible {
                 continue;
@@ -896,14 +897,14 @@ impl BmuxProgram {
                 && node.decoration.has_own_background
                 && node.style.background_fill == crate::layout::BackgroundFill::Opaque
                 && node.decoration.radius.any()
-                && paint_rounded_corner_tiles(
+                && collect_rounded_corner_tiles(
                     &mut self.graphics,
                     &self.namespace,
                     default_bg,
                     node,
                     &occluders,
                     &occupied,
-                    cx,
+                    &mut deferred_corner_tiles,
                 );
             // Paint each node completely before advancing to the next layer.
             // A later overlay must cover earlier controls and image fallbacks,
@@ -989,6 +990,11 @@ impl BmuxProgram {
                 Ok(GraphicsPlacement::Hidden) => {}
                 Err(error) => log::warn!("graphics placement rejected for {}: {error}", node.key),
             }
+        }
+        // Push synthetic rounded-corner tiles after real media placements so
+        // icons, album art, and canvases always get priority in pane budgets.
+        for placement in deferred_corner_tiles {
+            cx.push_image(ImageContribution::Present(placement));
         }
     }
 
@@ -3901,14 +3907,14 @@ impl BmuxProgram {
     }
 }
 
-fn paint_rounded_corner_tiles(
+fn collect_rounded_corner_tiles(
     graphics: &mut GraphicsStore,
     namespace: &str,
     default_bg: [u8; 4],
     node: &layout::ResolvedNode,
     occluders: &[(usize, &[usize], layout::CellRect)],
     occupied: &[layout::CellRect],
-    cx: &mut PaintCx<'_, '_>,
+    out: &mut Vec<bmux_tui::image::ImagePlacement>,
 ) -> bool {
     if node.bounds.width < 2 || node.bounds.height == 0 {
         return false;
@@ -3963,7 +3969,7 @@ fn paint_rounded_corner_tiles(
             ) {
                 placement.destination = region_rect;
                 placement.clip = region_rect;
-                cx.push_image(ImageContribution::Present(placement));
+                out.push(placement);
                 fragment_index += 1;
             }
         }
