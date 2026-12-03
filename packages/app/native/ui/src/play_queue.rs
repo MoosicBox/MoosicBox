@@ -8,12 +8,18 @@
 use hyperchad::template::{Containers, container};
 use moosicbox_music_models::api::ApiTrack;
 
-use crate::{public_img, state::State};
+use crate::{Action, public_img, state::State};
 
-/// Renders a single track item in the play queue.
+/// Renders a single track in the play queue.
 ///
-/// Displays track cover art, title, album, and artist with reduced opacity for historical tracks.
-fn render_play_queue_item(state: &State, track: &ApiTrack, is_history: bool) -> Containers {
+/// Clicking the cover plays the queue from this track, and the cross removes
+/// it. The current track can't be removed, and played tracks are dimmed.
+fn render_play_queue_item(
+    state: &State,
+    track: &ApiTrack,
+    position: u16,
+    current: u16,
+) -> Containers {
     let Some(connection) = &state.connection else {
         return container! {};
     };
@@ -27,31 +33,33 @@ fn render_play_queue_item(state: &State, track: &ApiTrack, is_history: bool) -> 
         track.bit_depth,
     );
     let artist_page_url = crate::artists::artist_page_url(&track.artist_id.to_string());
+    let cover_size = 50;
+    let icon_size = 20;
+
     container! {
         div
             direction=row
             gap=10
-            opacity=[if is_history { Some(0.5) } else { None }]
+            align-items=center
+            opacity=[(position < current).then_some(0.5)]
         {
-            div {
-                @let icon_size = 50;
-                anchor href=(album_page_url) width=(icon_size) height=(icon_size) {
-                    (crate::albums::album_cover_img_from_track(&connection.api_url, track, icon_size))
-                }
+            button
+                width=(cover_size)
+                height=(cover_size)
+                fx-click=(Action::PlayQueuePosition { position })
+            {
+                (crate::albums::album_cover_img_from_track(&connection.api_url, track, cover_size))
             }
             div flex=1 {
-                div {
-                    anchor href=(album_page_url) {
-                        (track.title) " - " (track.album)
-                    }
-                }
-                div {
-                    anchor href=(artist_page_url) { (track.artist) }
-                }
+                anchor href=(album_page_url) { (track.title) " - " (track.album) }
+                anchor href=(artist_page_url) { (track.artist) }
             }
-            div align-items=end background=#000 {
-                @let icon_size = 20;
-                button width=(icon_size) height=(icon_size) {
+            @if position != current {
+                button
+                    width=(icon_size)
+                    height=(icon_size)
+                    fx-click=(Action::RemoveFromQueue { position })
+                {
                     image
                         width=(icon_size)
                         height=(icon_size)
@@ -68,32 +76,18 @@ fn render_play_queue_item(state: &State, track: &ApiTrack, is_history: bool) -> 
 /// and upcoming tracks with interactive controls.
 #[must_use]
 pub fn play_queue(state: &State) -> Containers {
-    static EMPTY_QUEUE: Vec<ApiTrack> = vec![];
-
-    let position = state.player.playback.as_ref().map_or(0, |x| x.position);
-
-    let queue: &[ApiTrack] = state
+    let (queue, current) = state
         .player
         .playback
         .as_ref()
-        .map_or(&EMPTY_QUEUE, |x| &x.tracks);
+        .map_or((&[][..], 0), |x| (x.tracks.as_slice(), x.position));
 
-    let history = queue
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| *i < position as usize)
-        .map(|(_, x)| x);
-
-    let current = queue.get(position as usize);
-
-    let mut future = queue
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| *i > position as usize)
-        .map(|(_, x)| x)
+    let positioned = || (0..).zip(queue);
+    let history = positioned().take_while(|(position, _)| *position < current);
+    let mut upcoming = positioned()
+        .skip_while(|(position, _)| *position <= current)
         .peekable();
-
-    log::debug!("state: {state:?}");
+    let current_track = queue.get(usize::from(current));
 
     container! {
         div
@@ -110,14 +104,26 @@ pub fn play_queue(state: &State) -> Containers {
             fx-click-outside=fx { hide_self() }
         {
             div overflow-y=auto {
-                div padding=20 {
-                    h1 height=30 { "Play queue" }
-                    div gap=10 {
-                        @for track in history {
-                            (render_play_queue_item(state, track, true))
+                div padding=20 gap=10 {
+                    div direction=row justify-content=space-between align-items=center {
+                        h1 { "Play queue" }
+                        @if queue.len() > 1 {
+                            button
+                                border-radius=5
+                                background=#111
+                                border="2, #222"
+                                padding-x=10
+                                padding-y=5
+                                fx-click=(Action::ClearQueue)
+                            {
+                                "Clear"
+                            }
                         }
                     }
-                    @if let Some(track) = current {
+                    @for (position, track) in history {
+                        (render_play_queue_item(state, track, position, current))
+                    }
+                    @if let Some(track) = current_track {
                         div direction=row {
                             "Playing from: "
                             anchor href=(
@@ -133,13 +139,13 @@ pub fn play_queue(state: &State) -> Containers {
                                 (track.album)
                             }
                         }
-                        (render_play_queue_item(state, track, false))
+                        (render_play_queue_item(state, track, current, current))
                     }
-                    @if future.peek().is_some() {
+                    @if upcoming.peek().is_some() {
                         div { "Next up:" }
                     }
-                    @for track in future {
-                        (render_play_queue_item(state, track, false))
+                    @for (position, track) in upcoming {
+                        (render_play_queue_item(state, track, position, current))
                     }
                 }
             }

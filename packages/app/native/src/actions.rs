@@ -80,7 +80,10 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
         | Action::PlayAlbum { .. }
         | Action::AddAlbumToQueue { .. }
         | Action::PlayAlbumStartingAtTrackId { .. }
-        | Action::PlayTracks { .. } => {
+        | Action::PlayTracks { .. }
+        | Action::PlayQueuePosition { .. }
+        | Action::RemoveFromQueue { .. }
+        | Action::ClearQueue => {
             let Some(session) = STATE.get_current_session().await else {
                 log::debug!("handle_action: no current session");
                 return Ok(());
@@ -308,6 +311,55 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
                         playlist: Some(UpdateSessionPlaylist {
                             session_playlist_id: session.playlist.session_playlist_id,
                             tracks,
+                        }),
+                        ..base
+                    })
+                    .await
+                }
+                Action::PlayQueuePosition { position } => {
+                    send(UpdateSession {
+                        play: Some(true),
+                        position: Some(*position),
+                        seek: Some(0.0),
+                        ..base
+                    })
+                    .await
+                }
+                Action::RemoveFromQueue { position } => {
+                    let current = session.position.unwrap_or(0);
+                    let mut tracks = session.playlist.tracks;
+                    if *position == current || usize::from(*position) >= tracks.len() {
+                        log::debug!("handle_action: can't remove queue position {position}");
+                        return Ok(());
+                    }
+                    tracks.remove(usize::from(*position));
+
+                    send(UpdateSession {
+                        position: Some(if *position < current {
+                            current - 1
+                        } else {
+                            current
+                        }),
+                        playlist: Some(UpdateSessionPlaylist {
+                            session_playlist_id: session.playlist.session_playlist_id,
+                            tracks,
+                        }),
+                        ..base
+                    })
+                    .await
+                }
+                Action::ClearQueue => {
+                    let current = session
+                        .playlist
+                        .tracks
+                        .into_iter()
+                        .nth(usize::from(session.position.unwrap_or(0)));
+
+                    send(UpdateSession {
+                        position: Some(0),
+                        playlist: Some(UpdateSessionPlaylist {
+                            session_playlist_id: session.playlist.session_playlist_id,
+                            tracks: current.into_iter().collect(),
                         }),
                         ..base
                     })

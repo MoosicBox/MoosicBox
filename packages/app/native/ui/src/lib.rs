@@ -135,6 +135,18 @@ pub enum Action {
         /// The API source for the tracks.
         api_source: ApiSource,
     },
+    /// Plays the queue from the track at `position`.
+    PlayQueuePosition {
+        /// The track's index in the queue.
+        position: u16,
+    },
+    /// Removes the track at `position` from the queue.
+    RemoveFromQueue {
+        /// The track's index in the queue.
+        position: u16,
+    },
+    /// Clears the queue, keeping only the current track.
+    ClearQueue,
 }
 
 impl IntoActionEffect for Action {
@@ -951,6 +963,19 @@ mod tests {
             let json = action.to_string();
             let parsed: Action = json.as_str().try_into().unwrap();
             assert!(matches!(parsed, Action::TogglePlayback));
+        }
+
+        #[test_log::test]
+        fn test_queue_actions_roundtrip() {
+            for action in [
+                Action::PlayQueuePosition { position: 3 },
+                Action::RemoveFromQueue { position: 5 },
+                Action::ClearQueue,
+            ] {
+                let json = action.to_string();
+                let parsed: Action = json.as_str().try_into().unwrap();
+                assert_eq!(parsed.to_string(), json);
+            }
         }
 
         #[test_log::test]
