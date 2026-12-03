@@ -575,7 +575,13 @@ async fn authenticated_request_inner(
 
     match status {
         401 => {
-            log::debug!("Received unauthorized response");
+            // Tidal says why: an expired token, or a request it won't allow
+            // this sign-in, which a new token doesn't fix
+            let reason = response.text().await.unwrap_or_default();
+            log::warn!("Tidal refused {method} {url} (401): {reason}");
+            if !is_token_problem(&reason) {
+                return Err(Error::HttpRequestFailed(status, reason));
+            }
             if let (Some(client_id), Some(refresh_token)) =
                 (&credentials.client_id, &credentials.refresh_token)
             {
@@ -626,14 +632,17 @@ async fn refetch_access_token(
     log::debug!("Refetching access token");
     let url = tidal_api_endpoint!(AuthorizationToken);
 
-    let params = serde_json::json!({
-        "client_id": &client_id,
-        "refresh_token": &refresh_token,
-        "grant_type": "refresh_token",
-        "scope": "r_usr w_usr w_sub",
-    });
+    let params = refresh_params(client_id, refresh_token);
 
-    let value: Value = CLIENT.post(&url).form(&params).send().await?.json().await?;
+    let response = CLIENT.post(&url).form(&params).send().await?;
+    let status = response.status();
+    if !status.is_success() {
+        let message = response.text().await.unwrap_or_default();
+        log::error!("Failed to refresh the Tidal access token ({status:?}): {message}");
+        return Err(Error::HttpRequestFailed(status.into(), message));
+    }
+
+    let value: Value = response.json().await?;
 
     let access_token = value.to_value::<&str>("access_token")?;
 
@@ -662,6 +671,38 @@ async fn refetch_access_token(
     }
 
     Ok(access_token.to_string())
+}
+
+/// Whether Tidal's reason for a 401 is about the access token, which a new
+/// token could fix. Tidal's 4xxx sub-statuses are about the asset asked for,
+/// such as 4005 "Asset is not ready for playback", and a new token doesn't
+/// change those.
+fn is_token_problem(reason: &str) -> bool {
+    let sub_status = serde_json::from_str::<Value>(reason)
+        .ok()
+        .and_then(|x| x.get("subStatus").and_then(Value::as_u64));
+
+    !sub_status.is_some_and(|x| (4000..5000).contains(&x))
+}
+
+/// The form that refreshes the access token of a sign-in with `client_id`.
+///
+/// Tidal only refreshes for a client that authenticates, as signing in did,
+/// so `MoosicBox`'s own client sends its secret. A sign-in with another
+/// client has no secret here to send.
+fn refresh_params(client_id: &str, refresh_token: &str) -> Value {
+    let mut params = serde_json::json!({
+        "client_id": client_id,
+        "refresh_token": refresh_token,
+        "grant_type": "refresh_token",
+        "scope": "r_usr w_usr w_sub",
+    });
+
+    if client_id == credentials::client_id() {
+        params["client_secret"] = Value::String(credentials::client_secret());
+    }
+
+    params
 }
 
 /// Order field for artist queries.
@@ -3057,6 +3098,35 @@ mod tests {
 
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn only_token_problems_are_worth_a_new_token() {
+        assert!(!is_token_problem(
+            r#"{"status":401,"subStatus":4005,"userMessage":"Asset is not ready for playback"}"#
+        ));
+        assert!(is_token_problem(
+            r#"{"status":401,"subStatus":11003,"userMessage":"The token has expired."}"#
+        ));
+        assert!(is_token_problem(""));
+    }
+
+    #[test]
+    fn refreshing_authenticates_moosicbox_s_own_client() {
+        let params = refresh_params(&credentials::client_id(), "refresh");
+
+        assert_eq!(params["client_id"], credentials::client_id());
+        assert_eq!(params["client_secret"], credentials::client_secret());
+        assert_eq!(params["refresh_token"], "refresh");
+        assert_eq!(params["grant_type"], "refresh_token");
+    }
+
+    #[test]
+    fn refreshing_another_client_doesn_t_send_moosicbox_s_secret() {
+        let params = refresh_params("another-client", "refresh");
+
+        assert_eq!(params["client_id"], "another-client");
+        assert!(params.get("client_secret").is_none());
+    }
 
     #[test_log::test(switchy_async::test)]
     async fn tidal_auth_state_covers_stored_credential_outcomes() {
