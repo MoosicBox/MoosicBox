@@ -86,7 +86,7 @@ pub fn settings_page_content(
             }
 
             section hx-get="/settings/music-api-settings" hx-trigger="load" {
-                (music_api_settings_section(&music_api_settings))
+                (music_api_settings_section(&music_api_settings, None))
             }
         }
     }
@@ -263,9 +263,17 @@ pub fn download_settings_content(
 ///
 /// Displays all configured music API services with their authentication and scan settings.
 #[must_use]
-pub fn music_api_settings_section(settings: &[MusicApiSettings]) -> Containers {
+pub fn music_api_settings_section(
+    settings: &[MusicApiSettings],
+    error: Option<&str>,
+) -> Containers {
     container! {
-        div #settings-music-api-settings-section {
+        div #settings-music-api-settings-section gap=10 {
+            @if let Some(error) = error {
+                div color=#c66 { (error) }
+            } @else if settings.is_empty() {
+                div color=#888 { "This server has no music services to sign in to" }
+            }
             @for settings in settings {
                 section {
                     h2 { (settings.name) }
@@ -451,7 +459,7 @@ pub fn connections_content(
                     div text-align=end {
                         div { "Name: " (connection_input(ConnectionInput::Name, Some("New connection"))) }
                         div { "API URL: " (connection_input(ConnectionInput::ApiUrl, None)) }
-                        div { "Profile: " (connection_input(ConnectionInput::Profile, Some("master"))) }
+                        div { "Profile: " (connection_profile_field(connection, ServerProfiles::Unknown)) }
                     }
                     div
                         direction=row
@@ -512,18 +520,14 @@ pub enum ConnectionInput {
     Profile,
 }
 
-/// Renders an input field for connection configuration.
+/// A stable, unique ID fragment for a connection's controls.
 ///
-/// Creates a text input element with the current connection value pre-filled.
-fn connection_input(
-    connection: &Connection,
-    input: ConnectionInput,
-    placeholder: Option<&str>,
-) -> Containers {
+/// Connection names are unique persistence keys. Encode them rather than using
+/// list positions, so retained controls keep their identity after reordering.
+fn connection_scope(connection: &Connection) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    // Connection names are unique persistence keys. Encode them rather than using
-    // list positions, so retained controls keep their identity after reordering.
-    let scope: String = connection
+
+    connection
         .name
         .bytes()
         .flat_map(|byte| {
@@ -532,8 +536,77 @@ fn connection_input(
                 char::from(HEX[usize::from(byte & 0x0f)]),
             ]
         })
-        .collect();
-    let id = format!("connection-{}-{scope}", input.as_ref());
+        .collect()
+}
+
+/// What's known about the profiles a connection's server has.
+#[derive(Debug, Clone, Copy)]
+pub enum ServerProfiles<'a> {
+    /// Not asked yet: the field asks the server.
+    Unknown,
+    /// The profiles the server has.
+    Known(&'a [String]),
+    /// The server couldn't be asked.
+    Unavailable,
+}
+
+/// Renders a connection's profile field.
+///
+/// It's a dropdown of the server's profiles once they're known, else a text
+/// field. A field that doesn't know the profiles yet asks the server for them
+/// and replaces itself.
+#[must_use]
+pub fn connection_profile_field(
+    connection: &Connection,
+    profiles: ServerProfiles<'_>,
+) -> Containers {
+    let id = format!("connection-profile-field-{}", connection_scope(connection));
+    let current = connection.profile.as_deref().unwrap_or_default();
+
+    match profiles {
+        ServerProfiles::Known(profiles) => container! {
+            div id=(id) {
+                select name="profile" selected=(current) {
+                    option value="" { "Default" }
+                    @for profile in profiles {
+                        option value=(profile) { (profile) }
+                    }
+                }
+            }
+        },
+        ServerProfiles::Unknown => container! {
+            div
+                id=(id)
+                hx-get=(format!(
+                    "/settings/connection-profiles?name={}",
+                    crate::albums::encode_query_value(&connection.name)
+                ))
+                hx-trigger="load"
+            {
+                (connection_input(connection, ConnectionInput::Profile, Some("master")))
+            }
+        },
+        ServerProfiles::Unavailable => container! {
+            div id=(id) {
+                (connection_input(connection, ConnectionInput::Profile, Some("master")))
+            }
+        },
+    }
+}
+
+/// Renders an input field for connection configuration.
+///
+/// Creates a text input element with the current connection value pre-filled.
+fn connection_input(
+    connection: &Connection,
+    input: ConnectionInput,
+    placeholder: Option<&str>,
+) -> Containers {
+    let id = format!(
+        "connection-{}-{}",
+        input.as_ref(),
+        connection_scope(connection)
+    );
     container! {
         @let name = input.as_ref();
         @let value = match input {

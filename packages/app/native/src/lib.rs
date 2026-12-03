@@ -267,6 +267,9 @@ impl AppRoutes for Router {
         .with_route_result("/settings/connections", |req| async {
             routes::handle_route_result(routes::settings_connections_route(req).await)
         })
+        .with_route_result("/settings/connection-profiles", |req| async {
+            routes::handle_route_result(routes::settings_connection_profiles_route(req).await)
+        })
         .with_route_result("/settings/new-connection", |req| async {
             routes::handle_route_result(routes::settings_new_connection_route(req).await)
         })

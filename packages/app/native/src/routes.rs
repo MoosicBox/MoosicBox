@@ -18,7 +18,7 @@ use moosicbox_app_native_ui::{
     DialogChoice,
     downloads::DownloadTab,
     search::results_content,
-    settings::{download_settings_content, scan_settings_content},
+    settings::{ServerProfiles, download_settings_content, scan_settings_content},
     state::State,
 };
 use moosicbox_app_state::AppStateError;
@@ -1388,6 +1388,67 @@ struct ConnectionUpdate {
     profile: Option<String>,
 }
 
+/// Handles a connection's profile field: a dropdown of the profiles its
+/// server has, or a text field if the server can't be reached.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+/// * [`RouteError::MissingQueryParam`] if `name` is missing
+/// * [`RouteError::AppState`] if the saved connections can't be read
+/// * [`RouteError::RouteFailed`] if there's no connection by that name
+pub async fn settings_connection_profiles_route(req: RouteRequest) -> Result<Content, RouteError> {
+    if !matches!(req.method, Method::Get) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+
+    let name = req
+        .query
+        .get("name")
+        .ok_or(RouteError::MissingQueryParam("name"))?;
+    let connection = STATE
+        .get_connections()
+        .await?
+        .into_iter()
+        .find(|connection| &connection.name == name)
+        .ok_or_else(|| RouteError::RouteFailed(format!("No connection named {name}").into()))?;
+
+    let profiles = fetch_profiles(&connection.api_url).await;
+    if let Err(e) = &profiles {
+        log::debug!("settings_connection_profiles_route: no profiles for {name}: {e:?}");
+    }
+    let field = moosicbox_app_native_ui::settings::connection_profile_field(
+        &connection,
+        profiles
+            .as_deref()
+            .map_or(ServerProfiles::Unavailable, ServerProfiles::Known),
+    );
+
+    Ok(Content::builder().with_fragments(field).build())
+}
+
+/// Fetches the names of a server's profiles.
+async fn fetch_profiles(api_url: &str) -> Result<Vec<String>, RouteError> {
+    #[derive(Deserialize)]
+    struct ApiProfile {
+        name: String,
+    }
+
+    let response = CLIENT
+        .get(&format!("{api_url}/config/profiles"))
+        .send()
+        .await?;
+
+    if !response.status().is_success() {
+        let message = format!("Error: {} {}", response.status(), response.text().await?);
+        return Err(RouteError::RouteFailed(message.into()));
+    }
+
+    let profiles: Vec<ApiProfile> = response.json().await?;
+
+    Ok(profiles.into_iter().map(|profile| profile.name).collect())
+}
+
 /// Handles managing server connections (delete or update).
 ///
 /// # Errors
@@ -1544,36 +1605,46 @@ pub async fn settings_music_api_settings_route(req: RouteRequest) -> Result<Cont
 }
 
 async fn settings_music_api_settings_markup(state: &State) -> Result<Container, RouteError> {
-    let mut music_api_settings: Vec<MusicApiSettings> = vec![];
-
-    if let Some(connection) = &state.connection
-        && !connection.api_url.trim().is_empty()
-    {
-        let host = &connection.api_url;
-
-        let music_apis: Page<ApiMusicApi> = CLIENT
-            .get(&format!("{host}/music-api"))
-            .query_param("moosicboxProfile", &profile().await)
-            .send()
-            .await
-            .inspect(|x| {
-                if !x.status().is_success() {
-                    log::error!("Error fetching music_apis: status={}", x.status());
-                }
-            })?
-            .json()
-            .await
-            .inspect_err(|e| log::error!("Error parsing music_apis response body: {e}"))
-            .unwrap_or_else(|_| Page::empty());
-
-        let music_apis = music_apis.into_items();
-
-        music_api_settings.extend(music_apis.into_iter().map(Into::into));
-    } else {
+    let Some(connection) = state
+        .connection
+        .as_ref()
+        .filter(|connection| !connection.api_url.trim().is_empty())
+    else {
         log::debug!("No connection");
+        return Ok(moosicbox_app_native_ui::settings::music_api_settings_section(&[], None).into());
+    };
+
+    let response = CLIENT
+        .get(&format!("{}/music-api", connection.api_url))
+        .query_param("moosicboxProfile", &profile().await)
+        .send()
+        .await?;
+
+    if !response.status().is_success() {
+        let message = format!(
+            "Couldn't load music services for profile \"{}\": {} {}",
+            profile().await,
+            response.status(),
+            response.text().await?
+        );
+        log::error!("{message}");
+        return Ok(
+            moosicbox_app_native_ui::settings::music_api_settings_section(&[], Some(&message))
+                .into(),
+        );
     }
 
-    Ok(moosicbox_app_native_ui::settings::music_api_settings_section(&music_api_settings).into())
+    let music_apis: Page<ApiMusicApi> = response.json().await?;
+    let music_api_settings: Vec<MusicApiSettings> = music_apis
+        .into_items()
+        .into_iter()
+        .map(Into::into)
+        .collect();
+
+    Ok(
+        moosicbox_app_native_ui::settings::music_api_settings_section(&music_api_settings, None)
+            .into(),
+    )
 }
 
 /// Handles triggering a music API scan operation.
