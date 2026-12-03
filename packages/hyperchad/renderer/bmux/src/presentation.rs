@@ -1108,6 +1108,7 @@ mod box_decoration_tests {
         buffer::Buffer,
         frame::Frame,
         geometry::{Point, Rect},
+        image::{ImageContribution, ImagePayload},
         paint::PaintCx,
         style::Color,
     };
@@ -1235,7 +1236,7 @@ mod box_decoration_tests {
     }
 
     #[test]
-    fn rounded_text_container_does_not_emit_kitty_background_over_text() {
+    fn rounded_text_container_emits_only_non_text_corner_tiles() {
         let mut program = make_program();
         program.set_graphics_available(true);
         program.set_kitty_graphics_available(true);
@@ -1271,21 +1272,51 @@ mod box_decoration_tests {
         let mut frame = Frame::new(&mut buffer);
         program.paint(&mut PaintCx::new(&mut frame));
 
-        assert!(
-            frame.images().is_empty(),
-            "rounded text containers must not emit Kitty images that can occlude text"
-        );
+        let placements: Vec<_> = frame
+            .images()
+            .iter()
+            .filter_map(|contribution| match contribution {
+                ImageContribution::Present(placement) => Some(placement.clone()),
+                ImageContribution::Remove(_) => None,
+            })
+            .collect();
         drop(frame);
+
+        // Must emit corner tiles, and none of them may overlap the centered "Play" text.
+        assert!(
+            !placements.is_empty(),
+            "expected Kitty anti-aliased corner tiles"
+        );
         let row0: String = (0..10)
             .map(|x| buffer.get(Point::new(x, 0)).unwrap().symbol.as_str())
             .collect();
         let row1: String = (0..10)
             .map(|x| buffer.get(Point::new(x, 1)).unwrap().symbol.as_str())
             .collect();
-        assert!(
-            row0.contains("Play") || row1.contains("Play"),
-            "row0={row0:?} row1={row1:?}"
+        let (text_row, text_col) = row0.find("Play").map_or_else(
+            || {
+                (
+                    1u16,
+                    u16::try_from(row1.find("Play").expect("Play label must be painted")).unwrap(),
+                )
+            },
+            |col| (0u16, u16::try_from(col).unwrap()),
         );
+        let text_rect = Rect::new(text_col, text_row, 4, 1);
+        for placement in &placements {
+            let overlap = placement.destination.intersection(text_rect);
+            assert!(
+                overlap.width == 0 || overlap.height == 0,
+                "corner tile {:?} overlapped text rect {:?}",
+                placement.destination,
+                text_rect
+            );
+            let ImagePayload::Pixels { bytes, .. } = &placement.payload else {
+                panic!("expected RGBA pixel payload");
+            };
+            // Pre-composited over parent_bg so every pixel is opaque.
+            assert_eq!(bytes[3], 255);
+        }
     }
 
     #[test]

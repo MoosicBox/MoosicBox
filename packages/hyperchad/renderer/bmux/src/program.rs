@@ -873,6 +873,16 @@ impl BmuxProgram {
                 ))
             })
             .collect();
+        let default_bg = self
+            .background
+            .map_or([0, 0, 0, 255], |color| [color.r, color.g, color.b, 255]);
+        let root_ref = self.effective.as_ref().unwrap_or_else(|| self.state.root());
+        let occupied: Vec<layout::CellRect> =
+            if self.shared.config.graphics_enabled && self.kitty_graphics_available {
+                collect_occupied_content_rects(nodes, root_ref)
+            } else {
+                Vec::new()
+            };
         for node in nodes {
             if !node.visible {
                 continue;
@@ -884,10 +894,28 @@ impl BmuxProgram {
             cx.with_style(node.style.style, |cx| {
                 self.controls.paint(&node.key, cx);
             });
-            let Some(source) = at_path(
-                self.effective.as_ref().unwrap_or_else(|| self.state.root()),
-                &node.path,
-            ) else {
+            let source = at_path(root_ref, &node.path);
+            let is_media = source
+                .is_some_and(|s| matches!(s.element, Element::Image { .. } | Element::Canvas));
+            if self.shared.config.graphics_enabled
+                && self.kitty_graphics_available
+                && !is_media
+                && node.decoration.has_own_background
+                && node.style.background_fill == crate::layout::BackgroundFill::Opaque
+                && node.decoration.radius.any()
+                && !node.decoration.border.any()
+            {
+                paint_rounded_corner_tiles(
+                    &mut self.graphics,
+                    &self.namespace,
+                    default_bg,
+                    node,
+                    &occluders,
+                    &occupied,
+                    cx,
+                );
+            }
+            let Some(source) = source else {
                 continue;
             };
             let alt = match &source.element {
@@ -3869,6 +3897,272 @@ impl BmuxProgram {
         }
         Ok(())
     }
+}
+
+fn paint_rounded_corner_tiles(
+    graphics: &mut GraphicsStore,
+    namespace: &str,
+    default_bg: [u8; 4],
+    node: &layout::ResolvedNode,
+    occluders: &[(usize, &[usize], layout::CellRect)],
+    occupied: &[layout::CellRect],
+    cx: &mut PaintCx<'_, '_>,
+) {
+    if node.bounds.width < 2 || node.bounds.height == 0 {
+        return;
+    }
+    let Some(fill) = node.style.style.bg.and_then(color_to_rgba) else {
+        return;
+    };
+    let parent = node
+        .decoration
+        .parent_bg
+        .and_then(color_to_rgba)
+        .unwrap_or(default_bg);
+    if fill == parent {
+        return;
+    }
+    let radii = node.decoration.radius.as_array();
+    let corners = rounded_corner_tile_rects(node.bounds, radii, occupied);
+    if corners.is_empty() {
+        return;
+    }
+    let placement_key = format!("{namespace}:{}", node.key);
+    let box_rect = node.bounds.terminal();
+    let clip_rect = node.clip.terminal();
+    let mut fragment_index = 0usize;
+    for tile in corners {
+        let visible_regions =
+            subtract_non_descendant_occluders(tile.intersection(node.clip), node, occluders);
+        for region in visible_regions {
+            let tile_rect = tile.terminal();
+            let region_rect = region.terminal();
+            let key = if fragment_index == 0 {
+                placement_key.clone()
+            } else {
+                format!("{placement_key}:fragment:{fragment_index}")
+            };
+            if let Ok(Some(mut placement)) = graphics.rounded_corner_tile_placement(
+                &key,
+                box_rect,
+                tile_rect,
+                clip_rect,
+                (8.0, 16.0),
+                fill,
+                parent,
+                radii,
+            ) {
+                placement.destination = region_rect;
+                placement.clip = region_rect;
+                cx.push_image(ImageContribution::Present(placement));
+                fragment_index += 1;
+            }
+        }
+    }
+}
+
+const fn color_to_rgba(color: bmux_tui::style::Color) -> Option<[u8; 4]> {
+    match color {
+        bmux_tui::style::Color::Rgb(r, g, b) => Some([r, g, b, 255]),
+        bmux_tui::style::Color::Black => Some([0, 0, 0, 255]),
+        bmux_tui::style::Color::White => Some([255, 255, 255, 255]),
+        _ => None,
+    }
+}
+
+fn plain_button_text(node: &Container) -> String {
+    let mut out = match &node.element {
+        Element::Text { value } | Element::Raw { value } => value.clone(),
+        _ => String::new(),
+    };
+    for child in &node.children {
+        out.push_str(&plain_button_text(child));
+    }
+    out
+}
+
+fn collect_occupied_content_rects(
+    nodes: &[layout::ResolvedNode],
+    root: &Container,
+) -> Vec<layout::CellRect> {
+    let mut occupied = Vec::new();
+    for node in nodes {
+        if !node.visible {
+            continue;
+        }
+        for fragment in &node.text {
+            if fragment.visible && fragment.bounds.width > 0 && fragment.bounds.height > 0 {
+                occupied.push(fragment.bounds);
+            }
+        }
+        let Some(source) = at_path(root, &node.path) else {
+            continue;
+        };
+        match &source.element {
+            Element::Image { .. }
+            | Element::Canvas
+            | Element::Input { .. }
+            | Element::Textarea { .. }
+            | Element::Select { .. } => {
+                if node.content_bounds.width > 0 && node.content_bounds.height > 0 {
+                    occupied.push(node.content_bounds);
+                }
+            }
+            Element::Button { .. } if !layout::composite_button(source) => {
+                if layout::styled_box(source) {
+                    let label = plain_button_text(source);
+                    let label_w =
+                        u64::try_from(unicode_width::UnicodeWidthStr::width(label.as_str()))
+                            .unwrap_or(node.content_bounds.width)
+                            .min(node.content_bounds.width);
+                    if label_w > 0 && node.content_bounds.height > 0 {
+                        let offset_x = node.content_bounds.width.saturating_sub(label_w) / 2;
+                        let offset_y = node.content_bounds.height / 2;
+                        occupied.push(layout::CellRect::new(
+                            node.content_bounds.x + i64::try_from(offset_x).unwrap_or(0),
+                            node.content_bounds.y + i64::try_from(offset_y).unwrap_or(0),
+                            label_w,
+                            1,
+                        ));
+                    }
+                } else if node.content_bounds.width > 0 && node.content_bounds.height > 0 {
+                    occupied.push(node.content_bounds);
+                }
+            }
+            _ => {}
+        }
+    }
+    occupied
+}
+
+fn rect_overlaps_any(rect: layout::CellRect, occupied: &[layout::CellRect]) -> bool {
+    occupied.iter().any(|other| {
+        let overlap = rect.intersection(*other);
+        overlap.width > 0 && overlap.height > 0
+    })
+}
+
+fn rounded_corner_tile_rects(
+    bounds: layout::CellRect,
+    radii: [u16; 4],
+    occupied: &[layout::CellRect],
+) -> Vec<layout::CellRect> {
+    let mut tiles = Vec::new();
+    if bounds.width < 2 || bounds.height == 0 {
+        return tiles;
+    }
+    if bounds.height == 1 {
+        if radii[0] > 0 || radii[3] > 0 {
+            let left = layout::CellRect::new(bounds.x, bounds.y, 1, 1);
+            if !rect_overlaps_any(left, occupied) {
+                tiles.push(left);
+            }
+        }
+        if radii[1] > 0 || radii[2] > 0 {
+            let right = layout::CellRect::new(bounds.right() - 1, bounds.y, 1, 1);
+            if !rect_overlaps_any(right, occupied) {
+                tiles.push(right);
+            }
+        }
+        return tiles;
+    }
+    let max_cols = (bounds.width / 2).min(2);
+    let max_rows = (bounds.height / 2).min(2);
+    let corner_specs = [
+        (radii[0], false, false),
+        (radii[1], true, false),
+        (radii[2], true, true),
+        (radii[3], false, true),
+    ];
+    for (radius, is_right, is_bottom) in corner_specs {
+        if radius == 0 {
+            continue;
+        }
+        let desired_w = u64::from(radius.div_ceil(8)).clamp(1, max_cols);
+        let desired_h = u64::from(radius.div_ceil(16)).clamp(1, max_rows);
+        let make_rect = |cw: u64, ch: u64| {
+            let x = if is_right {
+                bounds.right() - i64::try_from(cw).unwrap_or(1)
+            } else {
+                bounds.x
+            };
+            let y = if is_bottom {
+                bounds.bottom() - i64::try_from(ch).unwrap_or(1)
+            } else {
+                bounds.y
+            };
+            layout::CellRect::new(x, y, cw, ch)
+        };
+        let primary = make_rect(desired_w, desired_h);
+        if !rect_overlaps_any(primary, occupied) {
+            tiles.push(primary);
+        } else if desired_w > 1 || desired_h > 1 {
+            let fallback = make_rect(1, 1);
+            if !rect_overlaps_any(fallback, occupied) {
+                tiles.push(fallback);
+            }
+        }
+    }
+    tiles
+}
+
+fn subtract_non_descendant_occluders(
+    initial: layout::CellRect,
+    node: &layout::ResolvedNode,
+    occluders: &[(usize, &[usize], layout::CellRect)],
+) -> Vec<layout::CellRect> {
+    let mut regions = vec![initial];
+    for &(order, path, cover) in occluders {
+        if order <= node.paint_order || path.starts_with(&node.path) {
+            continue;
+        }
+        let mut next = Vec::new();
+        for region in regions {
+            let overlap = region.intersection(cover);
+            if overlap.width == 0 || overlap.height == 0 {
+                next.push(region);
+                continue;
+            }
+            for piece in [
+                layout::CellRect::new(
+                    region.x,
+                    region.y,
+                    region.width,
+                    overlap.y.abs_diff(region.y),
+                ),
+                layout::CellRect::new(
+                    region.x,
+                    overlap.bottom(),
+                    region.width,
+                    region.bottom().abs_diff(overlap.bottom()),
+                ),
+                layout::CellRect::new(
+                    region.x,
+                    overlap.y,
+                    overlap.x.abs_diff(region.x),
+                    overlap.height,
+                ),
+                layout::CellRect::new(
+                    overlap.right(),
+                    overlap.y,
+                    region.right().abs_diff(overlap.right()),
+                    overlap.height,
+                ),
+            ] {
+                if piece.width > 0 && piece.height > 0 {
+                    next.push(piece);
+                }
+            }
+            if next.len() > 64 {
+                return Vec::new();
+            }
+        }
+        regions = next;
+        if regions.is_empty() {
+            break;
+        }
+    }
+    regions
 }
 
 // Unrepresentable allocations must not be refitted from a truncated rectangle.

@@ -257,6 +257,7 @@ impl ImagePreparation {
 /// # Ok::<(), hyperchad_renderer_bmux::graphics::GraphicsError>(())
 /// ```
 type RoundedBoxKey = (u32, u32, [u8; 4], Option<([u8; 4], u16)>, [u16; 4]);
+type RoundedCornerTileKey = (u32, u32, u32, u32, u32, u32, [u8; 4], [u8; 4], [u16; 4]);
 
 const MAX_ROUNDED_BOX_CACHE: usize = 64;
 
@@ -265,6 +266,7 @@ pub struct GraphicsStore {
     limits: GraphicsLimits,
     resources: BTreeMap<String, Resource>,
     rounded_boxes: BTreeMap<RoundedBoxKey, Arc<[u8]>>,
+    rounded_corner_tiles: BTreeMap<RoundedCornerTileKey, Arc<[u8]>>,
     bytes: usize,
     clock: u64,
 }
@@ -276,6 +278,7 @@ impl GraphicsStore {
             limits,
             resources: BTreeMap::new(),
             rounded_boxes: BTreeMap::new(),
+            rounded_corner_tiles: BTreeMap::new(),
             bytes: 0,
             clock: 0,
         }
@@ -950,6 +953,101 @@ impl GraphicsStore {
             z,
         }))
     }
+
+    /// Build a Kitty placement for a single anti-aliased rounded corner tile
+    /// pre-composited over `parent`, covering only non-text corner cells.
+    ///
+    /// # Errors
+    /// Returns `InvalidKey` for an invalid placement identity.
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    pub fn rounded_corner_tile_placement(
+        &mut self,
+        placement_key: &str,
+        box_rect: Rect,
+        tile_rect: Rect,
+        clip: Rect,
+        cell_pixels: (f64, f64),
+        fill: [u8; 4],
+        parent: [u8; 4],
+        radii_px: [u16; 4],
+    ) -> Result<Option<ImagePlacement>, GraphicsError> {
+        self.key(placement_key)?;
+        let visible = intersect(tile_rect, clip);
+        if visible.width == 0 || visible.height == 0 {
+            return Ok(None);
+        }
+        let box_width = (f64::from(box_rect.width) * cell_pixels.0).round().max(1.0) as u32;
+        let box_height = (f64::from(box_rect.height) * cell_pixels.1)
+            .round()
+            .max(1.0) as u32;
+        let offset_x = (f64::from(tile_rect.x.saturating_sub(box_rect.x)) * cell_pixels.0)
+            .round()
+            .max(0.0) as u32;
+        let offset_y = (f64::from(tile_rect.y.saturating_sub(box_rect.y)) * cell_pixels.1)
+            .round()
+            .max(0.0) as u32;
+        let tile_width = (f64::from(tile_rect.width) * cell_pixels.0)
+            .round()
+            .max(1.0) as u32;
+        let tile_height = (f64::from(tile_rect.height) * cell_pixels.1)
+            .round()
+            .max(1.0) as u32;
+        let cache_key: RoundedCornerTileKey = (
+            box_width,
+            box_height,
+            offset_x,
+            offset_y,
+            tile_width,
+            tile_height,
+            fill,
+            parent,
+            radii_px,
+        );
+        let bytes = if let Some(cached) = self.rounded_corner_tiles.get(&cache_key) {
+            Arc::clone(cached)
+        } else {
+            let radii_f = radii_px.map(f32::from);
+            let rasterized: Arc<[u8]> = rasterize_rounded_corner_tile(
+                box_width,
+                box_height,
+                offset_x,
+                offset_y,
+                tile_width,
+                tile_height,
+                fill,
+                parent,
+                radii_f,
+            )
+            .into();
+            if self.rounded_corner_tiles.len() >= MAX_ROUNDED_BOX_CACHE
+                && let Some(first_key) = self.rounded_corner_tiles.keys().next().copied()
+            {
+                self.rounded_corner_tiles.remove(&first_key);
+            }
+            self.rounded_corner_tiles
+                .insert(cache_key, Arc::clone(&rasterized));
+            rasterized
+        };
+        Ok(Some(ImagePlacement {
+            key: ImageKey::new(placement_key),
+            payload: ImagePayload::Pixels {
+                bytes,
+                width: tile_width,
+                height: tile_height,
+                format: ImagePixelFormat::Rgba8,
+            },
+            destination: visible,
+            allocation: Some(ImageBounds::from(tile_rect)),
+            clip: visible,
+            fit: ImageFit::Stretch,
+            lifecycle: ImageLifecycle::Frame,
+            z: 0,
+        }))
+    }
 }
 
 #[allow(clippy::cast_possible_truncation)]
@@ -1104,6 +1202,60 @@ pub fn rasterize_rounded_box(
                     (f32::from(fill[3]) * outer_cov).round() as u8,
                 ]
             };
+            let idx = (row + x as usize) * 4;
+            out[idx..idx + 4].copy_from_slice(&pixel);
+        }
+    }
+    out
+}
+
+/// Rasterize a single corner sub-tile of an anti-aliased rounded rectangle,
+/// pre-composited over `parent` so it needs no terminal alpha or `z < 0`
+/// behind-text compositing.
+#[must_use]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+pub fn rasterize_rounded_corner_tile(
+    box_width: u32,
+    box_height: u32,
+    tile_x: u32,
+    tile_y: u32,
+    tile_width: u32,
+    tile_height: u32,
+    fill: [u8; 4],
+    parent: [u8; 4],
+    radii_px: [f32; 4],
+) -> Vec<u8> {
+    let mut out = vec![0u8; tile_width as usize * tile_height as usize * 4];
+    if box_width == 0 || box_height == 0 || tile_width == 0 || tile_height == 0 {
+        return out;
+    }
+    let width_f = box_width as f32;
+    let height_f = box_height as f32;
+    let max_r = (width_f.min(height_f) * 0.5).max(0.0);
+    let radii = radii_px.map(|radius| radius.clamp(0.0, max_r));
+    let half_w = width_f * 0.5;
+    let half_h = height_f * 0.5;
+
+    for y in 0..tile_height {
+        let py = ((tile_y + y) as f32 + 0.5) - half_h;
+        let row = y as usize * tile_width as usize;
+        for x in 0..tile_width {
+            let px = ((tile_x + x) as f32 + 0.5) - half_w;
+            let dist = sd_rounded_box(px, py, half_w, half_h, radii);
+            let cov = (0.5 - dist).clamp(0.0, 1.0);
+            let inv = 1.0 - cov;
+            let blend = |fg: u8, bg: u8| f32::mul_add(f32::from(bg), inv, f32::from(fg) * cov);
+            let pixel = [
+                blend(fill[0], parent[0]).round() as u8,
+                blend(fill[1], parent[1]).round() as u8,
+                blend(fill[2], parent[2]).round() as u8,
+                255,
+            ];
             let idx = (row + x as usize) * 4;
             out[idx..idx + 4].copy_from_slice(&pixel);
         }
