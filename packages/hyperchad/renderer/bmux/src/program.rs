@@ -3607,10 +3607,18 @@ impl BmuxProgram {
                 }
             }
             Message::InputFailed(error) => return Err(std::io::Error::other(error).into()),
+            // Views apply to a copy of the document, so a rejected one leaves
+            // the page as it was; the app keeps running rather than exiting
             Message::NavigationComplete { id, url, view } => {
-                self.complete_navigation(id, url, view)?;
+                if let Err(e) = self.complete_navigation(id, url.clone(), view) {
+                    log::error!("bmux: failed to show {url}: {e:?}");
+                }
             }
-            Message::View(view, target) => self.apply_unsolicited(view, target.as_deref())?,
+            Message::View(view, target) => {
+                if let Err(e) = self.apply_unsolicited(view, target.as_deref()) {
+                    log::error!("bmux: failed to apply a pushed view: {e:?}");
+                }
+            }
             Message::Canvas(update) => self.update_canvas(&update)?,
             Message::Emit(name, value) => {
                 self.emit_named(&name, value.as_deref())?;
@@ -4542,6 +4550,29 @@ mod runtime_regressions {
         let (actions, _) = flume::bounded(8);
         let (resize, _) = flume::bounded(8);
         BmuxProgram::new(BmuxConfig::default(), actions, resize)
+    }
+
+    #[test]
+    fn a_view_that_cannot_apply_leaves_the_program_running() {
+        let mut program = program();
+        let document = Container {
+            str_id: Some("page".into()),
+            ..Container::default()
+        };
+        program.apply_view(View::from(document), None).unwrap();
+        let generation = program.state.generation();
+
+        // Targeted at an element the page doesn't have, so it can't apply
+        program
+            .message(Message::View(
+                View::from(Container::default()),
+                Some("nowhere".into()),
+            ))
+            .expect("a failed view is logged, not fatal");
+
+        assert!(!program.stopping);
+        assert_eq!(program.state.generation(), generation);
+        assert!(program.state.find_node("page").is_some());
     }
 
     #[test]

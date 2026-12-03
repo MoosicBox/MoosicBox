@@ -1136,8 +1136,13 @@ impl<R: Renderer + ToRenderRunner + Generator + Cleaner + Clone + 'static> App<R
                 while let Some(content) = router.wait_for_navigation().await {
                     log::debug!("app_native_lib::start: router received content");
                     match content {
+                        // One page failing to render mustn't stop navigation
                         hyperchad_renderer::Content::View(boxed_view) => {
-                            apply_native_view_response(&renderer, &router, *boxed_view).await?;
+                            if let Err(e) =
+                                apply_native_view_response(&renderer, &router, *boxed_view).await
+                            {
+                                log::error!("app_native_lib::start: failed to render view: {e:?}");
+                            }
                         }
                         hyperchad_renderer::Content::Raw { .. } => {
                             moosicbox_assert::die_or_warn!("Received invalid content type");
