@@ -397,7 +397,9 @@ impl AppState {
             .await?
             .unwrap_or_default();
 
-        if self.get_current_connection().await?.is_none() {
+        // A connection without an address can't connect, so it waits until
+        // it's saved with one (see `update_connection`)
+        if self.get_current_connection().await?.is_none() && !connection.api_url.trim().is_empty() {
             self.set_current_connection(connection.clone()).await?;
         }
 
@@ -442,7 +444,8 @@ impl AppState {
     ///
     /// Finds the connection with the given name and replaces it with the new
     /// connection data. If the updated connection is the current connection,
-    /// it will also update the current connection. Returns the updated list
+    /// it reconnects with the new data; if no usable connection is selected
+    /// and the updated one has an address, it's selected. Returns the updated list
     /// of all connections.
     ///
     /// # Errors
@@ -461,20 +464,27 @@ impl AppState {
             .await?
             .unwrap_or_default();
 
-        if let Some(current_connection) = self.get_current_connection().await?
-            && current_connection.name == name
-        {
-            self.select_connection(&connection, "master").await?;
-        }
-
         for existing in &mut connections {
             if existing.name == name {
-                *existing = connection;
+                *existing = connection.clone();
                 persistence
                     .set(PersistenceKey::Connections, &connections)
                     .await?;
                 break;
             }
+        }
+
+        // Saving the current connection reconnects with its new details, and
+        // saving one with an address selects it when nothing usable is
+        let current_connection = self.get_current_connection().await?;
+        let replaces_current = current_connection
+            .as_ref()
+            .is_some_and(|current| current.name == name);
+        let nothing_usable = current_connection
+            .as_ref()
+            .is_none_or(|current| current.api_url.trim().is_empty());
+        if replaces_current || (nothing_usable && !connection.api_url.trim().is_empty()) {
+            self.select_connection(&connection, "master").await?;
         }
 
         Ok(connections)
@@ -874,6 +884,54 @@ mod tests {
             ConnectionStatus::Unconfigured
         );
         assert!(state.connection_config.read().await.is_none());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_new_connection_is_selected_once_saved_with_an_address() {
+        let state = AppState::new()
+            .with_persistence_in_memory()
+            .await
+            .expect("Failed to create in-memory persistence");
+        let blank = |name: &str| Connection {
+            name: name.to_string(),
+            api_url: String::new(),
+            profile: None,
+            token: None,
+        };
+
+        // Settings' "New connection" adds one with no address yet
+        state.add_connection(blank("New connection")).await.unwrap();
+        state
+            .add_connection(blank("New connection 2"))
+            .await
+            .unwrap();
+        assert_eq!(state.get_current_connection().await.unwrap(), None);
+
+        let saved = Connection {
+            api_url: "http://127.0.0.1:9".to_string(),
+            profile: Some("master".to_string()),
+            ..blank("Home")
+        };
+        state
+            .update_connection("New connection 2", saved.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            state.get_current_connection().await.unwrap(),
+            Some(saved.clone())
+        );
+
+        // Saving another doesn't take over a usable selection
+        let other = Connection {
+            api_url: "http://127.0.0.1:10".to_string(),
+            ..blank("Other")
+        };
+        state
+            .update_connection("New connection", other.clone())
+            .await
+            .unwrap();
+        assert_eq!(state.get_current_connection().await.unwrap(), Some(saved));
+        assert!(state.get_connections().await.unwrap().contains(&other));
     }
 
     #[test_log::test(switchy_async::test)]

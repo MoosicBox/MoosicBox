@@ -1960,7 +1960,13 @@ async fn settings_music_api_settings_markup(state: &State) -> Result<Container, 
         .filter(|connection| !connection.api_url.trim().is_empty())
     else {
         log::debug!("No connection");
-        return Ok(moosicbox_app_native_ui::settings::music_api_settings_section(&[], None).into());
+        return Ok(moosicbox_app_native_ui::settings::music_api_settings_section(
+            &[],
+            Some(
+                "Not connected to a server. Enter its address under Connections, Save, and Select it.",
+            ),
+        )
+        .into());
     };
 
     let response = CLIENT
