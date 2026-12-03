@@ -237,9 +237,14 @@ impl AppState {
                             "moosicbox_app_state: ws ready",
                             async move {
                                 if status_state.is_active_connection_generation(generation) {
-                                    status_state
-                                        .set_connection_status(crate::ConnectionStatus::Ready)
-                                        .await;
+                                    if let Err(e) = status_state.fetch_audio_zones().await {
+                                        log::debug!("ws ready: fetch_audio_zones failed: {e:?}");
+                                    }
+                                    if status_state.is_active_connection_generation(generation) {
+                                        status_state
+                                            .set_connection_status(crate::ConnectionStatus::Ready)
+                                            .await;
+                                    }
                                 }
                             },
                         );

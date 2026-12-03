@@ -971,6 +971,7 @@ async fn fetch_audio_zones(host: &str) -> Result<Vec<ApiAudioZoneWithSession>, R
 /// current playback target.
 async fn audio_zones_markup(host: &str) -> Result<Containers, RouteError> {
     let zones = fetch_audio_zones(host).await?;
+    STATE.current_audio_zones.write().await.clone_from(&zones);
     let connections = STATE.current_connections.read().await.clone();
 
     Ok(outputs_panel(&zones, &connections).await)
@@ -1403,6 +1404,7 @@ async fn playback_sessions_content(host: &str) -> Result<Content, RouteError> {
     }
 
     let sessions: Page<ApiSession> = response.json().await?;
+    *STATE.current_sessions.write().await = sessions.items().to_vec();
     let current_session_id = *STATE.current_session_id.read().await;
 
     let markup = moosicbox_app_native_ui::playback_sessions::playback_sessions(
