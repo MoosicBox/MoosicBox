@@ -21,6 +21,10 @@ pub enum AuthState {
     AwaitingAuthorization {
         /// The page where the user approves this device.
         url: String,
+        /// Whether the user finishes by pasting the address of the page they
+        /// land on after approving.
+        #[serde(default, rename = "needsPastedUrl")]
+        needs_pasted_url: bool,
     },
     /// Credentials are being checked.
     Validating,
@@ -42,9 +46,13 @@ impl From<moosicbox_music_api::auth::AuthState> for AuthState {
             moosicbox_music_api::auth::AuthState::AuthenticationRequired => {
                 Self::AuthenticationRequired
             }
-            moosicbox_music_api::auth::AuthState::AwaitingAuthorization { url } => {
-                Self::AwaitingAuthorization { url }
-            }
+            moosicbox_music_api::auth::AuthState::AwaitingAuthorization {
+                url,
+                needs_pasted_url,
+            } => Self::AwaitingAuthorization {
+                url,
+                needs_pasted_url,
+            },
             moosicbox_music_api::auth::AuthState::Validating => Self::Validating,
             moosicbox_music_api::auth::AuthState::Authenticated => Self::Authenticated,
             moosicbox_music_api::auth::AuthState::Expired => Self::Expired,
@@ -168,6 +176,12 @@ pub enum AuthValues {
     },
     /// No credentials needed - OAuth polling will be initiated
     Poll,
+    /// The address of the page the user landed on after approving a poll
+    /// login that needs it pasted
+    PastedUrl {
+        /// The address
+        url: String,
+    },
 }
 
 #[cfg(test)]
@@ -246,7 +260,9 @@ mod tests {
                 assert_eq!(username, "test_user");
                 assert_eq!(password, "secret123");
             }
-            AuthValues::Poll => panic!("Expected UsernamePassword variant"),
+            AuthValues::Poll | AuthValues::PastedUrl { .. } => {
+                panic!("Expected UsernamePassword variant")
+            }
         }
 
         assert!(json.contains("\"type\":\"username-password\""));
@@ -261,10 +277,52 @@ mod tests {
 
         match deserialized {
             AuthValues::Poll => {}
-            AuthValues::UsernamePassword { .. } => panic!("Expected Poll variant"),
+            AuthValues::UsernamePassword { .. } | AuthValues::PastedUrl { .. } => {
+                panic!("Expected Poll variant")
+            }
         }
 
         assert!(json.contains("\"type\":\"poll\""));
+    }
+
+    #[test_log::test]
+    fn test_auth_values_pasted_url_form() {
+        // As the app's sign-in form posts it
+        let auth: AuthValues = serde_json::from_value(serde_json::json!({
+            "type": "pasted-url",
+            "url": "https://example.com/done?code=abc",
+        }))
+        .unwrap();
+
+        assert!(matches!(
+            auth,
+            AuthValues::PastedUrl { url } if url == "https://example.com/done?code=abc"
+        ));
+    }
+
+    #[test_log::test]
+    fn test_awaiting_authorization_says_whether_to_paste() {
+        let state = AuthState::AwaitingAuthorization {
+            url: "https://example.com/sign-in".to_string(),
+            needs_pasted_url: true,
+        };
+        let json = serde_json::to_value(&state).unwrap();
+
+        assert_eq!(json["type"], "AWAITING_AUTHORIZATION");
+        assert_eq!(json["needsPastedUrl"], true);
+        // Older servers don't say: no paste
+        let older: AuthState = serde_json::from_value(serde_json::json!({
+            "type": "AWAITING_AUTHORIZATION",
+            "url": "https://example.com/sign-in",
+        }))
+        .unwrap();
+        assert!(matches!(
+            older,
+            AuthState::AwaitingAuthorization {
+                needs_pasted_url: false,
+                ..
+            }
+        ));
     }
 
     #[test_log::test]

@@ -107,6 +107,8 @@ async fn start(
     Ok(DeviceAuthorization {
         url,
         device_code: state,
+        // Qobuz sends the browser back to this server
+        needs_pasted_url: false,
     })
 }
 

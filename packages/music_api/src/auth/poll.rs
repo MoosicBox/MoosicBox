@@ -22,6 +22,10 @@ pub struct DeviceAuthorization {
     pub url: String,
     /// The code that identifies this authorization attempt.
     pub device_code: String,
+    /// Whether the user finishes by pasting the address of the page they land
+    /// on after approving, for a source whose approval can't come back to this
+    /// server on its own.
+    pub needs_pasted_url: bool,
 }
 
 /// Where an authorization attempt was asked for from.
@@ -42,6 +46,7 @@ pub struct PollAuth {
     start:
         Option<Arc<dyn Fn(AuthorizationRequest) -> BoxFuture<DeviceAuthorization> + Send + Sync>>,
     check: Option<Arc<dyn Fn(String) -> BoxFuture<bool> + Send + Sync>>,
+    complete: Option<Arc<dyn Fn(String, String) -> BoxFuture<()> + Send + Sync>>,
 }
 
 impl std::fmt::Debug for PollAuth {
@@ -76,6 +81,7 @@ impl PollAuth {
             interval: Duration::from_secs(2),
             start: None,
             check: None,
+            complete: None,
         }
     }
 
@@ -104,6 +110,22 @@ impl PollAuth {
         check: Func,
     ) -> Self {
         self.check = Some(Arc::new(move |device_code| Box::pin(check(device_code))));
+        self
+    }
+
+    /// Sets how to finish an attempt with the address the user pasted, given
+    /// its device code, for authorizations that need one.
+    #[must_use]
+    pub fn with_complete<
+        Fut: Future<Output = Result<(), BoxError>> + Send + 'static,
+        Func: Fn(String, String) -> Fut + Send + Sync + 'static,
+    >(
+        mut self,
+        complete: Func,
+    ) -> Self {
+        self.complete = Some(Arc::new(move |device_code, pasted_url| {
+            Box::pin(complete(device_code, pasted_url))
+        }));
         self
     }
 
@@ -170,6 +192,23 @@ impl PollAuth {
         };
 
         start(request).await
+    }
+
+    /// Finishes the attempt with `device_code` with the address the user
+    /// pasted after approving.
+    ///
+    /// # Errors
+    ///
+    /// * If the source doesn't take a pasted address
+    /// * If finishing fails
+    pub async fn complete(&self, device_code: &str, pasted_url: &str) -> Result<(), BoxError> {
+        let Some(complete) = &self.complete else {
+            return Err(Box::new(std::io::Error::other(
+                "This music service doesn't take a pasted address",
+            )));
+        };
+
+        complete(device_code.to_string(), pasted_url.to_string()).await
     }
 
     /// Checks once whether the user has approved the attempt with `device_code`.
@@ -265,6 +304,7 @@ mod test {
                     request.server_url.unwrap_or_default()
                 ),
                 device_code: "code".to_string(),
+                needs_pasted_url: false,
             })
         });
 

@@ -264,6 +264,19 @@ pub async fn auth_music_api_endpoint(
                     .map_err(ErrorInternalServerError)?;
             }
         }
+        #[cfg_attr(not(feature = "auth-poll"), allow(unused_variables))]
+        AuthValues::PastedUrl { url } => {
+            #[cfg(not(feature = "auth-poll"))]
+            return Err(ErrorBadRequest("Auth not supported"));
+
+            // Finishes the login in progress, which completes in the background
+            #[cfg(feature = "auth-poll")]
+            if let Some(auth) = music_api.auth() {
+                auth.complete_poll_login(url.trim())
+                    .await
+                    .map_err(ErrorBadRequest)?;
+            }
+        }
     }
 
     Ok(Json(

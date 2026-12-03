@@ -2550,6 +2550,7 @@ fn poll_auth(#[cfg(feature = "db")] db: LibraryDatabase) -> PollAuth {
             Ok(DeviceAuthorization {
                 url: field("url"),
                 device_code: field("deviceCode"),
+                needs_pasted_url: false,
             })
         })
         .with_check(move |device_code| {

@@ -27,6 +27,9 @@ pub enum AuthState {
     AwaitingAuthorization {
         /// The page where the user approves this device.
         url: String,
+        /// Whether the user finishes by pasting the address of the page they
+        /// land on after approving.
+        needs_pasted_url: bool,
     },
     /// Stored or newly supplied credentials are being checked.
     Validating,
@@ -295,6 +298,8 @@ impl ApiAuthBuilder {
             auth,
             validate_credentials: self.validate_credentials,
             logout: self.logout,
+            #[cfg(feature = "auth-poll")]
+            pending_authorization: Arc::new(RwLock::new(None)),
         }
     }
 }
@@ -316,6 +321,9 @@ pub struct ApiAuth {
         >,
     >,
     logout: Option<LogoutHook>,
+    /// The device code of the poll login in progress.
+    #[cfg(feature = "auth-poll")]
+    pending_authorization: Arc<RwLock<Option<String>>>,
 }
 
 impl std::fmt::Debug for ApiAuth {
@@ -467,6 +475,10 @@ impl ApiAuth {
     ///
     /// * If the source doesn't use poll authentication
     /// * If starting the authorization fails
+    ///
+    /// # Panics
+    ///
+    /// * If the pending authorization lock is poisoned
     #[cfg(feature = "auth-poll")]
     pub async fn begin_poll_login(
         &self,
@@ -481,12 +493,21 @@ impl ApiAuth {
         let authorization = poll_auth.start(request).await?;
         self.set_state(AuthState::AwaitingAuthorization {
             url: authorization.url.clone(),
+            needs_pasted_url: authorization.needs_pasted_url,
         });
+        *self.pending_authorization.write().unwrap() = Some(authorization.device_code.clone());
 
         let auth = self.clone();
         let device_code = authorization.device_code.clone();
         switchy_async::task::spawn(async move {
-            match poll_auth.wait_for_authorization(&device_code).await {
+            let result = poll_auth.wait_for_authorization(&device_code).await;
+            {
+                let mut pending = auth.pending_authorization.write().unwrap();
+                if pending.as_deref() == Some(device_code.as_str()) {
+                    pending.take();
+                }
+            }
+            match result {
                 Ok(logged_in) => auth.set_logged_in(logged_in),
                 Err(e) => {
                     log::error!("Poll authentication failed: {e:?}");
@@ -498,6 +519,46 @@ impl ApiAuth {
         });
 
         Ok(authorization)
+    }
+
+    /// Finishes the poll login in progress with the address the user pasted
+    /// after approving, signing in once the source accepts it.
+    ///
+    /// # Errors
+    ///
+    /// * If the source doesn't use poll authentication
+    /// * If no poll login is in progress
+    /// * If finishing fails
+    ///
+    /// # Panics
+    ///
+    /// * If the pending authorization lock is poisoned
+    #[cfg(feature = "auth-poll")]
+    pub async fn complete_poll_login(
+        &self,
+        pasted_url: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send>> {
+        let Some(poll_auth) = self.as_poll().cloned() else {
+            return Err(Box::new(std::io::Error::other(
+                "Source doesn't use poll authentication",
+            )));
+        };
+        let device_code = self
+            .pending_authorization
+            .read()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| {
+                Box::new(std::io::Error::other(
+                    "No sign-in is in progress. Start it again",
+                )) as Box<dyn std::error::Error + Send>
+            })?;
+
+        poll_auth.complete(&device_code, pasted_url).await?;
+        // The source accepted it: signed in, without waiting for the next check
+        self.set_logged_in(true);
+
+        Ok(())
     }
 
     /// Returns a reference to poll authentication if applicable.
@@ -1040,5 +1101,66 @@ mod test {
         auth.validate_credentials().await.unwrap();
 
         assert!(!auth.is_logged_in().await.unwrap());
+    }
+
+    #[cfg(feature = "auth-poll")]
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn a_pasted_url_finishes_the_poll_login_in_progress() {
+        let pasted = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let poll = super::poll::PollAuth::new()
+            .with_start(|_| async {
+                Ok(super::poll::DeviceAuthorization {
+                    url: "https://example.com/sign-in".to_string(),
+                    device_code: "attempt".to_string(),
+                    needs_pasted_url: true,
+                })
+            })
+            .with_complete({
+                let pasted = std::sync::Arc::clone(&pasted);
+                move |device_code, url| {
+                    *pasted.lock().unwrap() = Some((device_code, url));
+                    async { Ok(()) }
+                }
+            });
+        let auth = ApiAuth::builder().with_auth(poll).build();
+
+        // Nothing to finish before a login starts
+        assert!(auth.complete_poll_login("https://x").await.is_err());
+
+        auth.begin_poll_login(super::poll::AuthorizationRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            auth.state(),
+            AuthState::AwaitingAuthorization {
+                url: "https://example.com/sign-in".to_string(),
+                needs_pasted_url: true,
+            }
+        );
+
+        auth.complete_poll_login("https://example.com/done?code=1")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            pasted.lock().unwrap().clone(),
+            Some((
+                "attempt".to_string(),
+                "https://example.com/done?code=1".to_string()
+            ))
+        );
+        assert!(auth.is_logged_in().await.unwrap());
+        assert_eq!(auth.state(), AuthState::Authenticated);
+    }
+
+    #[cfg(feature = "auth-poll")]
+    #[test_log::test(switchy_async::test)]
+    async fn a_pasted_url_is_refused_without_a_complete_handler() {
+        assert!(
+            super::poll::PollAuth::new()
+                .complete("attempt", "https://x")
+                .await
+                .is_err()
+        );
     }
 }

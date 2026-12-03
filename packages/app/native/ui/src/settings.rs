@@ -356,6 +356,27 @@ pub fn music_api_settings_section(
     }
 }
 
+/// Renders where a music service's sign-in is, for the settings in `id`.
+fn auth_state_status(settings: &MusicApiSettings, id: &str) -> Containers {
+    container! {
+        @match &settings.auth_state {
+            moosicbox_app_models::AuthState::Validating => { div { "Validating credentials..." } }
+            moosicbox_app_models::AuthState::Expired => { div { "Stored credentials expired. Please log in again." } }
+            moosicbox_app_models::AuthState::Failed { message } => { div { (message) } }
+            moosicbox_app_models::AuthState::AwaitingAuthorization { url, needs_pasted_url } => {
+                @if *needs_pasted_url {
+                    (awaiting_pasted_url(settings, url, id))
+                } @else {
+                    (awaiting_authorization(&settings.name, url))
+                }
+            }
+            moosicbox_app_models::AuthState::NotConfigured
+            | moosicbox_app_models::AuthState::AuthenticationRequired
+            | moosicbox_app_models::AuthState::Authenticated => {}
+        }
+    }
+}
+
 /// Renders that a music service is signed in, with a way to sign out of
 /// services that have a sign-in. The sign-out answers with the settings in
 /// `id`.
@@ -390,17 +411,7 @@ pub fn music_api_settings_content(settings: &MusicApiSettings, error: Option<&st
     container! {
         @let id = format!("settings-{}", classify_name(&settings.id));
         div id=(id) {
-            @match &settings.auth_state {
-                moosicbox_app_models::AuthState::Validating => { div { "Validating credentials..." } }
-                moosicbox_app_models::AuthState::Expired => { div { "Stored credentials expired. Please log in again." } }
-                moosicbox_app_models::AuthState::Failed { message } => { div { (message) } }
-                moosicbox_app_models::AuthState::AwaitingAuthorization { url } => {
-                    (awaiting_authorization(&settings.name, url))
-                }
-                moosicbox_app_models::AuthState::NotConfigured
-                | moosicbox_app_models::AuthState::AuthenticationRequired
-                | moosicbox_app_models::AuthState::Authenticated => {}
-            }
+            (auth_state_status(settings, &id))
             @if settings.auth_method.is_none() || settings.logged_in {
                 div gap=10 {
                     @if settings.logged_in {
@@ -498,6 +509,43 @@ fn awaiting_authorization(name: &str, url: &str) -> Containers {
             (format!("Open this link to sign in to {name}:"))
             anchor href=(url) target="_blank" color=#8af { (url) }
             div hx-get="/settings/music-api-settings" hx-trigger="load delay:2s" {}
+        }
+    }
+}
+
+/// Renders where to sign in to a music service whose sign-in finishes by
+/// pasting the address of the page it lands on. It doesn't check back on its
+/// own, which would clear a half-pasted address; the paste answers with the
+/// settings in `id`.
+fn awaiting_pasted_url(settings: &MusicApiSettings, url: &str, id: &str) -> Containers {
+    container! {
+        div gap=5 {
+            (format!("Open this link to sign in to {}:", settings.name))
+            anchor href=(url) target="_blank" color=#8af { (url) }
+            form
+                hx-post={"/music-api/auth?apiSource="(settings.id)}
+                hx-target=(Selector::Id(id.to_string()))
+                gap=5
+            {
+                div color=#aaa {
+                    "Once you've signed in, paste the address of the page you land on:"
+                }
+                input type=hidden name="type" value="pasted-url";
+                div direction=row gap=5 {
+                    input type=text name="url" placeholder="https://" flex=1;
+                    button
+                        type=submit
+                        border-radius=5
+                        background=#111
+                        border="2, #222"
+                        padding-x=10
+                        padding-y=5
+                    {
+                        "Finish signing in"
+                    }
+                }
+            }
+            (auth_error_message(&settings.id, None))
         }
     }
 }
@@ -829,6 +877,35 @@ mod tests {
         for child in &node.children {
             ids(child, found);
         }
+    }
+
+    #[test]
+    fn a_sign_in_finished_by_pasting_shows_where_to_paste_and_waits() {
+        let settings = MusicApiSettings {
+            id: "Tidal".to_string(),
+            name: "Tidal".to_string(),
+            logged_in: false,
+            auth_state: moosicbox_app_models::AuthState::AwaitingAuthorization {
+                url: "https://example.com/sign-in".to_string(),
+                needs_pasted_url: true,
+            },
+            supports_scan: true,
+            scan_enabled: false,
+            run_scan_endpoint: None,
+            auth_method: Some(AuthMethod::Poll),
+        };
+        let markup = format!(
+            "{:?}",
+            Container {
+                children: music_api_settings_content(&settings, None),
+                ..Container::default()
+            }
+        );
+
+        assert!(markup.contains("pasted-url"), "{markup}");
+        assert!(markup.contains("Finish signing in"), "{markup}");
+        // It doesn't reload itself, which would clear a half-pasted address
+        assert!(!markup.contains("load delay"), "{markup}");
     }
 
     #[test]
