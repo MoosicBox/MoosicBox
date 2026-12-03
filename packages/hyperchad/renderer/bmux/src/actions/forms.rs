@@ -306,7 +306,15 @@ impl Work<'_> {
                 {
                     return Err(ActionError::Limit("loaded routes"));
                 }
-                self.route(route, Vec::new(), self.event.source.clone())?;
+                let parts = if matches!(
+                    node.element,
+                    Element::Input { .. } | Element::Textarea { .. } | Element::Select { .. }
+                ) {
+                    self.fields(&self.event.source.path, false)?.0
+                } else {
+                    Vec::new()
+                };
+                self.route(route, parts, self.event.source.clone())?;
                 if automatic {
                     self.engine
                         .loaded_routes

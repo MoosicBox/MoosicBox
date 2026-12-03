@@ -242,3 +242,82 @@ fn album_filter_retains_text_focus_and_editing_across_grid_updates() {
         Some(ControlValue::Text("server".into()))
     );
 }
+
+#[test]
+fn album_filter_change_sends_search_query_param() {
+    use hyperchad::renderer_bmux::actions::ControlValue;
+
+    let mut root: Container = moosicbox_app_native_ui::albums::albums_page_content(
+        &[],
+        moosicbox_music_models::AlbumSort::NameAsc,
+        None,
+    )
+    .into();
+    let path = path_to(&root, "albums-filter").expect("albums-filter");
+    let source = Source::at(&root, path, 0).unwrap();
+    let event = EventContext::new(source.clone(), EventKind::Change, 0);
+    let mut values = FormValues::new();
+    values.insert(source.key, ControlValue::Text("miles davis".into()));
+
+    let mut engine = ActionEngine::default();
+    let effects = engine.dispatch(&mut root, &event, &values).unwrap();
+    let request = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Request(request) => Some(request),
+            _ => None,
+        })
+        .expect("album filter change must emit a route request");
+
+    assert_eq!(request.method, "GET");
+    assert!(
+        request.url.starts_with("/albums-list-start?"),
+        "unexpected url: {}",
+        request.url
+    );
+    assert!(
+        request.url.contains("&search=miles+davis")
+            || request.url.contains("&search=miles%20davis"),
+        "expected search query param in url, got: {}",
+        request.url
+    );
+}
+
+#[test]
+fn search_input_change_sends_query_form_body() {
+    use hyperchad::renderer_bmux::actions::{ControlValue, RequestBody};
+
+    let mut root: Container = moosicbox_app_native_ui::search::search(
+        &moosicbox_app_native_ui::state::State::default(),
+        &[],
+        true,
+        false,
+    )
+    .into();
+    let path = path_to(&root, "search-input").expect("search-input");
+    let source = Source::at(&root, path, 0).unwrap();
+    let event = EventContext::new(source.clone(), EventKind::Change, 0);
+    let mut values = FormValues::new();
+    values.insert(source.key, ControlValue::Text("miles davis".into()));
+
+    let mut engine = ActionEngine::default();
+    let effects = engine.dispatch(&mut root, &event, &values).unwrap();
+    let request = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Request(request) => Some(request),
+            _ => None,
+        })
+        .expect("search input change must emit a route request");
+
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.url, "/search");
+    assert!(
+        matches!(
+            &request.body,
+            RequestBody::UrlEncoded(body) if body == "query=miles+davis" || body == "query=miles%20davis"
+        ),
+        "expected url-encoded query body, got: {:?}",
+        request.body
+    );
+}
