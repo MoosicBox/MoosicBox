@@ -407,12 +407,14 @@ pub fn music_api_settings_content(settings: &MusicApiSettings, error: Option<&st
                         (signed_in(settings, &id))
                     }
                     @if settings.supports_scan {
+                        // One per music service, so each needs its own ID
+                        @let scan_button_id = format!("run-scan-button-{}", classify_name(&settings.id));
                         @if settings.scan_enabled {
                             button
                                 type=button
                                 hx-post={"/music-api/scan?apiSource="(settings.id)}
                                 hx-target=(Selector::Id(id))
-                                #run-scan-button
+                                id=(scan_button_id)
                                 border-radius=5
                                 background=#111
                                 border="2, #222"
@@ -426,7 +428,7 @@ pub fn music_api_settings_content(settings: &MusicApiSettings, error: Option<&st
                                 type=button
                                 hx-post={"/music-api/enable-scan-origin?apiSource="(settings.id)}
                                 hx-target=(Selector::Id(id))
-                                #run-scan-button
+                                id=(scan_button_id)
                                 border-radius=5
                                 background=#111
                                 border="2, #222"
@@ -812,4 +814,51 @@ pub fn settings(
         state,
         &settings_page_content(connection_name, connections, selected, music_api_settings),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use hyperchad::transformer::Container;
+
+    use super::*;
+
+    fn ids(node: &Container, found: &mut Vec<String>) {
+        found.extend(node.str_id.clone());
+        for child in &node.children {
+            ids(child, found);
+        }
+    }
+
+    #[test]
+    fn music_services_that_scan_have_unique_ids() {
+        let service = |id: &str, scan_enabled| MusicApiSettings {
+            id: id.to_string(),
+            name: id.to_string(),
+            logged_in: false,
+            auth_state: moosicbox_app_models::AuthState::NotConfigured,
+            supports_scan: true,
+            scan_enabled,
+            run_scan_endpoint: None,
+            auth_method: None,
+        };
+        let root = Container {
+            children: music_api_settings_section(
+                &[
+                    service("Library", true),
+                    service("Tidal", true),
+                    service("Qobuz", false),
+                ],
+                None,
+            ),
+            ..Container::default()
+        };
+
+        let mut found = Vec::new();
+        ids(&root, &mut found);
+        let unique: BTreeSet<_> = found.iter().collect();
+        assert_eq!(unique.len(), found.len(), "duplicate IDs in {found:?}");
+        assert!(found.iter().any(|id| id == "run-scan-button-library"));
+    }
 }
