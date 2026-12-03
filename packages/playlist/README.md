@@ -1,7 +1,7 @@
 # MoosicBox Playlist
 
 Saved playlists for MoosicBox: named, ordered lists of tracks from any music
-source, stored in the library database.
+source, stored in the library database, and the liked tracks.
 
 ## Installation
 
@@ -18,6 +18,7 @@ With the `api` feature, `api::bind_services` serves:
 - `GET`, `PATCH`, `DELETE /playlist?playlistId=`: get, rename and delete one
 - `GET`, `POST /playlist-tracks?playlistId=`: list and append tracks
 - `DELETE /playlist-tracks?playlistId=&position=`: remove a track
+- `GET`, `POST`, `DELETE /liked-tracks`: list, like and unlike tracks
 
 ## Features
 

@@ -5,8 +5,11 @@
 //! queue, so a playlist can mix library and streaming tracks and still play
 //! when a streaming service is unavailable to look them up.
 //!
-//! With the `api` feature, [`api::bind_services`] serves the playlists over
-//! HTTP.
+//! Liked tracks are kept the same way, as one list ordered by when each
+//! track was liked.
+//!
+//! With the `api` feature, [`api::bind_services`] serves the playlists and
+//! liked tracks over HTTP.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
@@ -242,6 +245,80 @@ pub async fn remove_playlist_track(
     Ok(true)
 }
 
+/// Returns the liked tracks, most recently liked first.
+///
+/// # Errors
+///
+/// * If a database error occurs
+/// * If a stored track can't be parsed
+pub async fn get_liked_tracks(db: &LibraryDatabase) -> Result<Vec<ApiTrack>, DatabaseFetchError> {
+    db.select("liked_tracks")
+        .columns(&["data"])
+        .sort("id", SortDirection::Desc)
+        .execute(&**db)
+        .await?
+        .iter()
+        .map(|row| {
+            let data: String = row.to_value("data")?;
+            serde_json::from_str(&data).map_err(|e| parse_error(&e))
+        })
+        .collect()
+}
+
+/// Likes `track`. Liking a liked track does nothing.
+///
+/// # Errors
+///
+/// * If a database error occurs
+/// * If the track can't be serialized
+pub async fn like_track(db: &LibraryDatabase, track: &ApiTrack) -> Result<(), DatabaseFetchError> {
+    let track_id = track.track_id.to_string();
+    let source = track.api_source.to_string();
+
+    if db
+        .select("liked_tracks")
+        .columns(&["id"])
+        .where_eq("track_id", track_id.as_str())
+        .where_eq("type", source.as_str())
+        .execute_first(&**db)
+        .await?
+        .is_some()
+    {
+        return Ok(());
+    }
+
+    db.insert("liked_tracks")
+        .value("track_id", track_id)
+        .value("type", source)
+        .value(
+            "data",
+            serde_json::to_string(track).map_err(|e| parse_error(&e))?,
+        )
+        .execute(&**db)
+        .await?;
+
+    Ok(())
+}
+
+/// Unlikes the track with `track_id` from `source`.
+///
+/// # Errors
+///
+/// * If a database error occurs
+pub async fn unlike_track(
+    db: &LibraryDatabase,
+    track_id: &str,
+    source: &str,
+) -> Result<(), DatabaseFetchError> {
+    db.delete("liked_tracks")
+        .where_eq("track_id", track_id)
+        .where_eq("type", source)
+        .execute(&**db)
+        .await?;
+
+    Ok(())
+}
+
 /// Stores `tracks` at the end of the playlist with `id`.
 async fn insert_tracks(
     db: &LibraryDatabase,
@@ -354,6 +431,23 @@ mod tests {
         assert_eq!(get_playlist(&db, created.id).await.unwrap(), None);
         assert_eq!(get_playlists(&db).await.unwrap(), []);
         assert_eq!(get_playlist_tracks(&db, created.id).await.unwrap(), []);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_liked_tracks() {
+        let db = library().await;
+
+        like_track(&db, &track(1, 60.0)).await.unwrap();
+        like_track(&db, &track(2, 60.0)).await.unwrap();
+        like_track(&db, &track(1, 60.0)).await.unwrap();
+        let liked = get_liked_tracks(&db).await.unwrap();
+        assert_eq!(titles(&liked), ["Track 2", "Track 1"]);
+
+        let source = ApiSource::library().to_string();
+        unlike_track(&db, "1", &source).await.unwrap();
+        unlike_track(&db, "1", "Tidal").await.unwrap();
+        let liked = get_liked_tracks(&db).await.unwrap();
+        assert_eq!(titles(&liked), ["Track 2"]);
     }
 
     #[test_log::test(switchy_async::test)]

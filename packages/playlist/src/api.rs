@@ -8,6 +8,9 @@
 //! * GET `/playlist-tracks` - A playlist's tracks
 //! * POST `/playlist-tracks` - Add tracks to the end of a playlist
 //! * DELETE `/playlist-tracks` - Remove a track from a playlist
+//! * GET `/liked-tracks` - The liked tracks, most recently liked first
+//! * POST `/liked-tracks` - Like a track
+//! * DELETE `/liked-tracks` - Unlike a track
 //!
 //! ```rust,no_run
 //! # use actix_web::App;
@@ -46,6 +49,9 @@ pub fn bind_services<
         .service(playlist_tracks_endpoint)
         .service(add_playlist_tracks_endpoint)
         .service(remove_playlist_track_endpoint)
+        .service(liked_tracks_endpoint)
+        .service(like_track_endpoint)
+        .service(unlike_track_endpoint)
 }
 
 /// `OpenAPI` documentation for the playlist endpoints.
@@ -62,6 +68,9 @@ pub fn bind_services<
         playlist_tracks_endpoint,
         add_playlist_tracks_endpoint,
         remove_playlist_track_endpoint,
+        liked_tracks_endpoint,
+        like_track_endpoint,
+        unlike_track_endpoint,
     ),
     components(schemas(ApiPlaylist, CreatePlaylist, UpdatePlaylist, AddPlaylistTracks))
 )]
@@ -354,4 +363,101 @@ pub async fn remove_playlist_track_endpoint(
     } else {
         Err(ErrorNotFound("Track not found"))
     }
+}
+
+/// Query parameters naming a liked track.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LikedTrackQuery {
+    /// The track's ID.
+    track_id: String,
+    /// The track's source.
+    source: String,
+}
+
+/// Lists the liked tracks, most recently liked first.
+///
+/// # Errors
+///
+/// * If reading the liked tracks from the database fails
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Playlist"],
+        get,
+        path = "/liked-tracks",
+        description = "Get the liked tracks, most recently liked first",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+        ),
+        responses((status = 200, description = "The liked tracks", body = Vec<ApiTrack>))
+    )
+)]
+#[route("/liked-tracks", method = "GET")]
+pub async fn liked_tracks_endpoint(db: LibraryDatabase) -> Result<Json<Vec<ApiTrack>>> {
+    Ok(Json(
+        crate::get_liked_tracks(&db)
+            .await
+            .map_err(ErrorInternalServerError)?,
+    ))
+}
+
+/// Likes a track.
+///
+/// # Errors
+///
+/// * If writing the track to the database fails
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Playlist"],
+        post,
+        path = "/liked-tracks",
+        description = "Like a track",
+        request_body = ApiTrack,
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+        ),
+        responses((status = 204, description = "The track is liked"))
+    )
+)]
+#[route("/liked-tracks", method = "POST")]
+pub async fn like_track_endpoint(
+    body: Json<ApiTrack>,
+    db: LibraryDatabase,
+) -> Result<HttpResponse> {
+    crate::like_track(&db, &body)
+        .await
+        .map_err(ErrorInternalServerError)?;
+
+    Ok(HttpResponse::NoContent().finish())
+}
+
+/// Unlikes a track.
+///
+/// # Errors
+///
+/// * If deleting the track from the database fails
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Playlist"],
+        delete,
+        path = "/liked-tracks",
+        description = "Unlike a track",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("trackId" = String, Query, description = "The track's ID"),
+            ("source" = String, Query, description = "The track's source"),
+        ),
+        responses((status = 204, description = "The track isn't liked"))
+    )
+)]
+#[route("/liked-tracks", method = "DELETE")]
+pub async fn unlike_track_endpoint(
+    query: web::Query<LikedTrackQuery>,
+    db: LibraryDatabase,
+) -> Result<HttpResponse> {
+    crate::unlike_track(&db, &query.track_id, &query.source)
+        .await
+        .map_err(ErrorInternalServerError)?;
+
+    Ok(HttpResponse::NoContent().finish())
 }
