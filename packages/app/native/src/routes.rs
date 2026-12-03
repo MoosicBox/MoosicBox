@@ -891,10 +891,76 @@ async fn audio_zones_markup(host: &str) -> Result<Containers, RouteError> {
     let zones = fetch_audio_zones(host).await?;
     let connections = STATE.current_connections.read().await.clone();
 
-    Ok(outputs_markup(&zones, &connections, |view| {
+    Ok(outputs_panel(&zones, &connections).await)
+}
+
+/// Renders the outputs panel and, since what it changes can change where
+/// playback goes, the player bar's "playing on" label.
+pub async fn outputs_panel(
+    zones: &[ApiAudioZoneWithSession],
+    connections: &[ApiConnection],
+) -> Containers {
+    let mut markup = outputs_markup(zones, connections, |view| {
         moosicbox_app_native_ui::audio_zones::audio_zones(view)
     })
-    .await)
+    .await;
+    markup.extend(playing_on_markup(zones, connections).await);
+    markup
+}
+
+/// Renders where Play would go now, by the same choice Play makes.
+async fn playing_on_markup(
+    zones: &[ApiAudioZoneWithSession],
+    connections: &[ApiConnection],
+) -> Containers {
+    let session_target = STATE
+        .get_current_session()
+        .await
+        .and_then(|session| session.playback_target);
+    let target = crate::actions::effective_playback_target(session_target).await;
+    let label = target.map(|target| match target {
+        PlaybackTarget::AudioZone { audio_zone_id } => zones
+            .iter()
+            .find(|zone| zone.id == audio_zone_id)
+            .map_or_else(|| "An audio zone".to_string(), |zone| zone.name.clone()),
+        PlaybackTarget::ConnectionOutput {
+            connection_id,
+            output_id,
+        } => connections
+            .iter()
+            .find(|connection| connection.connection_id == connection_id)
+            .and_then(|connection| {
+                connection
+                    .players
+                    .iter()
+                    .find(|player| player.audio_output_id == output_id)
+                    .map(|player| format!("{} - {}", connection.name, player.name))
+            })
+            .unwrap_or(output_id),
+    });
+
+    moosicbox_app_native_ui::playing_on(label.as_deref())
+}
+
+/// Handles the player bar's "playing on" label.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if fetching the zones fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn playing_on_route(req: RouteRequest) -> Result<Content, RouteError> {
+    if !matches!(req.method, Method::Get) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+    let state = convert_state(&STATE).await;
+    let host = require_ready_connection(&state)?.api_url.clone();
+    let zones = fetch_audio_zones(&host).await?;
+    let connections = STATE.current_connections.read().await.clone();
+
+    let markup = playing_on_markup(&zones, &connections).await;
+    Ok(Content::builder().with_fragments(markup).build())
 }
 
 /// Renders part of the outputs panel with `render`, from the app's state:

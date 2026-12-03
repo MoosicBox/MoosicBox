@@ -496,8 +496,9 @@ pub fn player(state: &State) -> Containers {
                 div flex=1 direction=row justify-content=end align-items=center padding-right=20 {
                     (volume(state, FOOTER_ICON_SIZE))
                     button
-                        width=(FOOTER_ICON_SIZE)
-                        height=(FOOTER_ICON_SIZE)
+                        direction=row
+                        align-items=center
+                        gap=5
                         margin-left=10
                         fx-click=fx { element_by_id(AUDIO_ZONES_ID).toggle_visibility() }
                     {
@@ -505,6 +506,7 @@ pub fn player(state: &State) -> Containers {
                             width=(FOOTER_ICON_SIZE)
                             height=(FOOTER_ICON_SIZE)
                             src=(public_img!("speaker-white.svg"));
+                        div id=(PLAYING_ON_ID) hx-get="/playing-on" hx-trigger="load" {}
                     }
                     button
                         width=(FOOTER_ICON_SIZE)
@@ -1083,6 +1085,23 @@ pub fn page(state: &State, slot: &Containers) -> Containers {
 }
 
 /// DOM element ID for the audio zones modal.
+/// DOM element ID for where playback goes, shown in the player bar.
+pub const PLAYING_ON_ID: &str = "playing-on";
+
+/// Renders where playback goes, `label`, beside the outputs button, or a
+/// prompt to choose when there's nowhere to play.
+#[must_use]
+pub fn playing_on(label: Option<&str>) -> Containers {
+    container! {
+        div id=(PLAYING_ON_ID) color=#aaa max-width=200 overflow-x=hidden white-space=preserve text-overflow=ellipsis {
+            @match label {
+                Some(label) => { (label) }
+                None => "Choose where to play",
+            }
+        }
+    }
+}
+
 pub static AUDIO_ZONES_ID: &str = "audio-zones";
 /// DOM element ID for the audio zones modal content.
 pub static AUDIO_ZONES_CONTENT_ID: &str = "audio-zones-content";

@@ -262,6 +262,9 @@ impl AppRoutes for Router {
         self.with_route_result("/audio-zones", |req| async {
             routes::handle_route_result(routes::audio_zones_route(req).await)
         })
+        .with_route_result("/playing-on", |req| async {
+            routes::handle_route_result(routes::playing_on_route(req).await)
+        })
         .with_route_result("/audio-zones/edit-players", |req| async {
             routes::handle_route_result(routes::edit_zone_players_route(req).await)
         })

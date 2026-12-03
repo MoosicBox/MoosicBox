@@ -133,20 +133,8 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
 
             // Sessions keep playing where they play; the chosen target only
             // takes over when the user confirms it (see TogglePlayback)
-            // A target with no players left, like an emptied zone, plays nowhere
-            let chosen_target = STATE.current_playback_target.read().await.clone();
-            let chosen_target = match chosen_target {
-                Some(target) if can_play(&target).await => Some(target),
-                _ => None,
-            };
-            let session_target = match session.playback_target.clone() {
-                Some(target) if can_play(&target).await => Some(target),
-                _ => None,
-            };
-            let playback_target = match session_target.or_else(|| chosen_target.clone()) {
-                Some(target) => Some(target),
-                None => default_playback_target().await,
-            };
+            let chosen_target = playable(STATE.current_playback_target.read().await.clone()).await;
+            let playback_target = effective_playback_target(session.playback_target.clone()).await;
 
             let Some(playback_target) = playback_target else {
                 return Err(AppStateError::unknown(
@@ -712,6 +700,30 @@ async fn track_list(
     crate::playlists::fetch_track_list(list)
         .await
         .map_err(|e| AppStateError::unknown(format!("couldn't load the tracks: {e}")))
+}
+
+/// `target`, if it has a player to play on. A target with no players left,
+/// like an emptied zone, plays nowhere.
+async fn playable(target: Option<PlaybackTarget>) -> Option<PlaybackTarget> {
+    match target {
+        Some(target) if can_play(&target).await => Some(target),
+        _ => None,
+    }
+}
+
+/// Where Play goes for a session aimed at `session_target`: there, else the
+/// chosen target, else this app's own output or another default, skipping
+/// any that can't play.
+pub async fn effective_playback_target(
+    session_target: Option<PlaybackTarget>,
+) -> Option<PlaybackTarget> {
+    if let Some(target) = playable(session_target).await {
+        return Some(target);
+    }
+    if let Some(target) = playable(STATE.current_playback_target.read().await.clone()).await {
+        return Some(target);
+    }
+    default_playback_target().await
 }
 
 /// Whether `target` has a player to play on: a zone with players, or an
