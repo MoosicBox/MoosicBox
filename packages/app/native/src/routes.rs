@@ -2570,6 +2570,41 @@ pub async fn settings_download_settings_route(req: RouteRequest) -> Result<Conte
     download_settings(&connection.api_url).await
 }
 
+/// Handles the app settings: shows them, and with a `POST` changes whether
+/// the app keeps running in the tray, from `closeToTray`.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the method is not GET or POST
+/// * [`RouteError::MissingQueryParam`] if a POST has no `closeToTray`
+/// * [`RouteError::AppState`] if the setting can't be read or saved
+pub async fn settings_app_route(req: RouteRequest) -> Result<Content, RouteError> {
+    match req.method {
+        Method::Get => {}
+        Method::Post => {
+            let close_to_tray = req
+                .query
+                .get("closeToTray")
+                .ok_or(RouteError::MissingQueryParam("closeToTray"))?
+                == "true";
+            STATE.set_close_to_tray(close_to_tray).await?;
+        }
+        _ => return Err(RouteError::UnsupportedMethod),
+    }
+
+    let close_to_tray = if crate::host::has_tray() {
+        Some(STATE.close_to_tray().await?)
+    } else {
+        None
+    };
+
+    Ok(Content::builder()
+        .with_fragments(moosicbox_app_native_ui::settings::app_settings_content(
+            close_to_tray,
+        ))
+        .build())
+}
+
 /// Fetches the server's download locations as `(id, path)` pairs.
 async fn fetch_download_locations(host: &str) -> Result<Vec<(u64, String)>, RouteError> {
     let response = CLIENT

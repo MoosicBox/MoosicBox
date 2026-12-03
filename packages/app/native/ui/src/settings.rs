@@ -77,6 +77,10 @@ pub fn settings_page_content(
                 }
             }
 
+            section hx-get="/settings/app" hx-trigger="load" {
+                div #settings-app-section {}
+            }
+
             section hx-get="/settings/download-settings" hx-trigger="load" {
                 div #settings-download-settings-section {}
             }
@@ -87,6 +91,35 @@ pub fn settings_page_content(
 
             section hx-get="/settings/music-api-settings" hx-trigger="load" {
                 (music_api_settings_section(&music_api_settings, None))
+            }
+        }
+    }
+}
+
+/// DOM element ID for the app settings section.
+pub const APP_SETTINGS_ID: &str = "settings-app-section";
+
+/// Renders the settings for the app itself, which only some hosts have.
+/// `close_to_tray` is `None` where there's no system tray.
+#[must_use]
+pub fn app_settings_content(close_to_tray: Option<bool>) -> Containers {
+    container! {
+        div id=(APP_SETTINGS_ID) gap=10 {
+            @if let Some(close_to_tray) = close_to_tray {
+                h2 { "App" }
+                div direction=row gap=10 align-items=center {
+                    div { "Keep running in the system tray when the window closes" }
+                    button
+                        hx-post={"/settings/app?closeToTray="(!close_to_tray)}
+                        border-radius=5
+                        background=(if close_to_tray { "#2a5" } else { "#111" })
+                        border="2, #222"
+                        padding-x=10
+                        padding-y=5
+                    {
+                        (if close_to_tray { "On" } else { "Off" })
+                    }
+                }
             }
         }
     }

@@ -1,5 +1,6 @@
 //! What the desktop and mobile shell can do for the `HyperChad` app: the
-//! system folder picker and the servers found on the local network.
+//! system folder picker, the servers found on the local network, and the
+//! system tray.
 
 use moosicbox_app_native::host::{DiscoveredServer, Host, HostFuture};
 use tauri::AppHandle;
@@ -53,6 +54,13 @@ impl Host for TauriHost {
                 None
             }
         })
+    }
+
+    fn has_tray(&self) -> bool {
+        #[cfg(desktop)]
+        return crate::tray::available();
+        #[cfg(not(desktop))]
+        false
     }
 
     fn discovered_servers(&self) -> HostFuture<'_, Vec<DiscoveredServer>> {

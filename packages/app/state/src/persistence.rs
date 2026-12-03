@@ -59,6 +59,8 @@ pub enum PersistenceKey {
     PlaybackTarget,
     /// The audio format playback is transcoded to
     PlaybackQuality,
+    /// Whether closing the window keeps the app running in the tray
+    CloseToTray,
 }
 
 impl From<PersistenceKey> for String {
@@ -499,6 +501,33 @@ impl AppState {
 
         *self.current_playback_target.write().await = playback_target;
 
+        Ok(())
+    }
+
+    /// Whether closing the window keeps the app running in the system tray.
+    ///
+    /// # Errors
+    ///
+    /// * If reading the persisted setting fails
+    pub async fn close_to_tray(&self) -> Result<bool, AppStateError> {
+        let persistence = self.persistence().await;
+        Ok(persistence
+            .get(PersistenceKey::CloseToTray)
+            .await?
+            .unwrap_or(false))
+    }
+
+    /// Sets whether closing the window keeps the app running in the system
+    /// tray, and remembers it for future application starts.
+    ///
+    /// # Errors
+    ///
+    /// * If the persistence fails
+    pub async fn set_close_to_tray(&self, close_to_tray: bool) -> Result<(), AppStateError> {
+        let persistence = self.persistence().await;
+        persistence
+            .set(PersistenceKey::CloseToTray, &close_to_tray)
+            .await?;
         Ok(())
     }
 

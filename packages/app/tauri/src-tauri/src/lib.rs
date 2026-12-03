@@ -57,6 +57,8 @@ use thiserror::Error;
 #[cfg(feature = "moosicbox-app-native")]
 mod host;
 mod mdns;
+#[cfg(all(desktop, feature = "moosicbox-app-native"))]
+mod tray;
 
 /// Error type for Tauri player operations.
 ///
@@ -829,6 +831,11 @@ pub fn run() {
         );
     }
 
+    #[cfg(all(desktop, feature = "moosicbox-app-native"))]
+    {
+        app_builder = app_builder.on_window_event(tray::on_window_event);
+    }
+
     app_builder = app_builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -875,6 +882,11 @@ pub fn run() {
 
                 moosicbox_app_native::STATE_LOCK.set(STATE.clone()).unwrap();
                 moosicbox_app_native::host::set_host(host::TauriHost::new(app.handle().clone()));
+                // Some Linux desktops have no tray; the app runs without one
+                #[cfg(desktop)]
+                if let Err(e) = tray::init(app.handle()) {
+                    log::warn!("No system tray: {e:?}");
+                }
 
                 let router = moosicbox_app_native::init();
 

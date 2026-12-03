@@ -1,7 +1,8 @@
 //! Capabilities of the program hosting the app.
 //!
 //! The desktop and mobile shell can do things the app's pages can't, like
-//! showing the system folder picker or finding servers on the local network.
+//! showing the system folder picker, finding servers on the local network, or
+//! keeping the app in the system tray.
 //! The shell registers a [`Host`] at startup with [`set_host`], and the app
 //! offers those features only when one is registered.
 
@@ -30,6 +31,12 @@ pub trait Host: Send + Sync {
 
     /// The `MoosicBox` servers found on the local network so far.
     fn discovered_servers(&self) -> HostFuture<'_, Vec<DiscoveredServer>>;
+
+    /// Whether the app can keep running in the system tray once its window
+    /// closes.
+    fn has_tray(&self) -> bool {
+        false
+    }
 }
 
 static HOST: OnceLock<Box<dyn Host>> = OnceLock::new();
@@ -51,4 +58,10 @@ pub fn host() -> Option<&'static dyn Host> {
 #[must_use]
 pub fn can_pick_folders() -> bool {
     host().is_some_and(Host::can_pick_folders)
+}
+
+/// Whether the host can keep the app running in the system tray.
+#[must_use]
+pub fn has_tray() -> bool {
+    host().is_some_and(Host::has_tray)
 }

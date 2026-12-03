@@ -307,6 +307,9 @@ impl AppRoutes for Router {
         .with_route_result("/settings/music-api-settings", |req| async {
             routes::handle_route_result(routes::settings_music_api_settings_route(req).await)
         })
+        .with_route_result("/settings/app", |req| async {
+            routes::handle_route_result(routes::settings_app_route(req).await)
+        })
         .with_route_result("/settings/download-settings", |req| async {
             routes::handle_route_result(routes::settings_download_settings_route(req).await)
         })
