@@ -992,6 +992,8 @@ async fn download_track_inner(
             }
         }
         TrackSource::RemoteUrl { url, .. } => get_content_length(url, start, None).await?,
+        // Several resources, whose total isn't known until they're read
+        TrackSource::Segmented { .. } => None,
     };
 
     log::debug!("Got track size: {size:?}");

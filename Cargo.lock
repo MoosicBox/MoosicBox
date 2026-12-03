@@ -11485,6 +11485,7 @@ dependencies = [
  "moosicbox_json_utils",
  "moosicbox_music_models",
  "moosicbox_paging",
+ "moosicbox_stream_utils_models",
  "serde",
  "serde_json",
  "strum 0.28.0",
@@ -12001,6 +12002,14 @@ dependencies = [
  "test-log",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "moosicbox_stream_utils_models"
+version = "0.5.0"
+dependencies = [
+ "pretty_assertions",
+ "serde",
 ]
 
 [[package]]

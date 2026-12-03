@@ -18,6 +18,7 @@ tests    = false
 moosicbox_json_utils   = { workspace = true, features = ["serde_json"] }
 moosicbox_music_models = { workspace = true }
 moosicbox_paging       = { workspace = true }
+moosicbox_stream_utils_models = { workspace = true }
 switchy_database       = { workspace = true }
 
 # API Dependencies
@@ -38,6 +39,7 @@ fail-on-warnings = [
     "moosicbox_json_utils/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
     "moosicbox_paging/fail-on-warnings",
+    "moosicbox_stream_utils_models/fail-on-warnings",
     "switchy_database/fail-on-warnings",
 ]
 

@@ -302,7 +302,20 @@ pub async fn serve_track_request(
 }
 
 fn is_passthrough(source: &TrackSource, format: AudioFormat) -> bool {
-    format == AudioFormat::Source || source.format() == format
+    // A segmented source's bytes are several resources, not one to pass on
+    !matches!(source, TrackSource::Segmented { .. })
+        && (format == AudioFormat::Source || source.format() == format)
+}
+
+/// The format to produce `source` in, when it's served in `format`: its own
+/// format, for a segmented source asked for as it is, since its bytes can't be
+/// passed on as they are.
+fn served_format(source: &TrackSource, format: AudioFormat) -> AudioFormat {
+    if format == AudioFormat::Source && matches!(source, TrackSource::Segmented { .. }) {
+        source.format()
+    } else {
+        format
+    }
 }
 
 /// The response for `source` in `format` (D8): the source's bytes with exact ranges when
@@ -320,8 +333,9 @@ pub async fn serve_track(
 ) -> Result<TrackHttp, GetTrackBytesError> {
     let filename = match source {
         TrackSource::LocalFilePath { path, .. } => filename_from_path_str(path),
-        TrackSource::RemoteUrl { .. } => None,
+        TrackSource::RemoteUrl { .. } | TrackSource::Segmented { .. } => None,
     };
+    let format = served_format(source, format);
     let mut response = if seek.is_none() && is_passthrough(source, format) {
         let mut response = passthrough(source, format, range, size).await?;
         if response.status < 300

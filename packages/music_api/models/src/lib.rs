@@ -10,7 +10,8 @@
 //! * Request/response models for album, artist, and track queries
 //! * Filtering and sorting criteria for music metadata
 //! * Audio quality levels and format specifications
-//! * Track and image source location types (local files and remote URLs)
+//! * Track and image source location types (local files, remote URLs and
+//!   segmented streams)
 //! * Search result models with pagination support (behind `search` feature)
 //!
 //! # Examples
@@ -50,6 +51,7 @@ use std::str::FromStr as _;
 
 use moosicbox_json_utils::{MissingValue, ParseError, ToValueType};
 use moosicbox_paging::PagingRequest;
+pub use moosicbox_stream_utils_models::SegmentedStream;
 use serde::{Deserialize, Serialize};
 use strum_macros::{AsRefStr, EnumString};
 use switchy_database::DatabaseValue;
@@ -196,7 +198,8 @@ impl std::fmt::Display for TrackOrderDirection {
 
 /// Source location for an audio track.
 ///
-/// Represents either a local file path or a remote URL where audio data can be accessed.
+/// Represents a local file path, a remote URL, or a stream of remote
+/// segments where audio data can be accessed.
 #[derive(Clone, Debug)]
 pub enum TrackSource {
     /// Track located on the local filesystem
@@ -223,6 +226,20 @@ pub enum TrackSource {
         /// Optional HTTP headers to include in the request
         headers: Option<Vec<(String, String)>>,
     },
+    /// Track split across several remote resources read in order as one
+    /// stream, such as a DASH or HLS stream
+    Segmented {
+        /// The segments, and how they're packaged
+        stream: SegmentedStream,
+        /// Audio format (codec) of the stream
+        format: AudioFormat,
+        /// Optional track identifier
+        track_id: Option<Id>,
+        /// API source that provided this track
+        source: TrackApiSource,
+        /// Optional HTTP headers to include in each segment's request
+        headers: Option<Vec<(String, String)>>,
+    },
 }
 
 impl TrackSource {
@@ -230,7 +247,9 @@ impl TrackSource {
     #[must_use]
     pub const fn format(&self) -> AudioFormat {
         match self {
-            Self::LocalFilePath { format, .. } | Self::RemoteUrl { format, .. } => *format,
+            Self::LocalFilePath { format, .. }
+            | Self::RemoteUrl { format, .. }
+            | Self::Segmented { format, .. } => *format,
         }
     }
 
@@ -238,9 +257,9 @@ impl TrackSource {
     #[allow(clippy::must_use_candidate)]
     pub const fn track_id(&self) -> Option<&Id> {
         match self {
-            Self::LocalFilePath { track_id, .. } | Self::RemoteUrl { track_id, .. } => {
-                track_id.as_ref()
-            }
+            Self::LocalFilePath { track_id, .. }
+            | Self::RemoteUrl { track_id, .. }
+            | Self::Segmented { track_id, .. } => track_id.as_ref(),
         }
     }
 }

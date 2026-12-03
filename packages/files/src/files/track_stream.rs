@@ -94,6 +94,7 @@ fn hint(source: &TrackSource) -> Hint {
             .extension()
             .and_then(|extension| extension.to_str()),
         TrackSource::RemoteUrl { .. } => None,
+        TrackSource::Segmented { stream, .. } => Some(stream.container.extension()),
     };
     if let Some(extension) = from_path.or_else(|| extension(source.format())) {
         hint.with_extension(extension);
@@ -129,6 +130,12 @@ pub fn decode_pipeline(
             });
             builder
         }
+        TrackSource::Segmented { .. } => {
+            return Err(PipelineError::new(
+                moosicbox_audio_pipeline::ErrorKind::Unsupported,
+                "segmented track sources are not supported yet",
+            ));
+        }
     }
     .with_options(pipeline)
     .with_label(format!("track: {}", source_label(source)));
@@ -145,6 +152,18 @@ fn source_label(source: &TrackSource) -> String {
             .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned()),
         TrackSource::RemoteUrl { url, .. } => {
             url.split(['?', '#']).next().unwrap_or_default().to_string()
+        }
+        TrackSource::Segmented { stream, .. } => {
+            let url = stream
+                .init
+                .as_ref()
+                .or_else(|| stream.segments.first())
+                .map_or("", |x| x.url.as_str());
+            format!(
+                "{} ({} segments)",
+                url.split(['?', '#']).next().unwrap_or_default(),
+                stream.segments.len()
+            )
         }
     }
 }
@@ -214,7 +233,7 @@ pub(crate) fn track_bytes(
 ) -> TrackBytes {
     let filename = match source {
         TrackSource::LocalFilePath { path, .. } => filename_from_path_str(path),
-        TrackSource::RemoteUrl { .. } => None,
+        TrackSource::RemoteUrl { .. } | TrackSource::Segmented { .. } => None,
     };
     pipeline_bytes(stream, handle, format, filename)
 }

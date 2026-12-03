@@ -357,6 +357,8 @@ pub async fn passthrough_bytes(
         TrackSource::RemoteUrl { url, headers, .. } => {
             request_track_bytes_from_url(&url, headers.as_deref(), start, end, format, size).await
         }
+        // Its bytes are several resources: it's served through the pipeline
+        TrackSource::Segmented { .. } => Err(GetTrackBytesError::UnsupportedFormat),
     }
 }
 

@@ -127,6 +127,7 @@ default-members = [
     "packages/simvar/ratatui",
     "packages/simvar/utils",
     "packages/stream_utils",
+    "packages/stream_utils/models",
     "packages/switchy",
     "packages/switchy/async",
     "packages/switchy/async/cargo",
@@ -328,6 +329,7 @@ members = [
     "packages/simvar/ratatui",
     "packages/simvar/utils",
     "packages/stream_utils",
+    "packages/stream_utils/models",
     "packages/switchy",
     "packages/switchy/age",
     "packages/switchy/async",
@@ -518,6 +520,7 @@ moosicbox_server                   = { version = "0.5.0", default-features = fal
 moosicbox_session                  = { version = "0.5.0", default-features = false, path = "packages/session" }
 moosicbox_session_models           = { version = "0.5.0", default-features = false, path = "packages/session/models" }
 moosicbox_stream_utils             = { version = "0.5.0", default-features = false, path = "packages/stream_utils" }
+moosicbox_stream_utils_models      = { version = "0.5.0", default-features = false, path = "packages/stream_utils/models" }
 moosicbox_tidal                    = { version = "0.5.0", default-features = false, path = "packages/tidal" }
 moosicbox_tunnel                   = { version = "0.5.0", default-features = false, path = "packages/tunnel" }
 moosicbox_tunnel_sender            = { version = "0.5.0", default-features = false, path = "packages/tunnel_sender" }

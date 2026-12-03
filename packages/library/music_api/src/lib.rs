@@ -713,6 +713,8 @@ impl MusicApi for LibraryMusicApi {
                     return Ok(None);
                 }
             }
+            // Several resources, whose total isn't known until they're read
+            TrackSource::Segmented { .. } => return Ok(None),
         };
 
         db::set_track_size(

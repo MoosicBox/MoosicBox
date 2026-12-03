@@ -1,0 +1,26 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools", "multimedia"]
+description = "MoosicBox stream utils models package"
+edition     = { workspace = true }
+keywords    = ["audio", "dash", "hls", "models", "stream"]
+license     = { workspace = true }
+name        = "moosicbox_stream_utils_models"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.5.0"
+
+[package.metadata]
+examples = false
+tests    = false
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = []

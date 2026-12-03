@@ -605,6 +605,11 @@ pub async fn track_urls_endpoint(
         match source {
             TrackSource::LocalFilePath { .. } => return Err(ErrorBadRequest("Invalid API source")),
             TrackSource::RemoteUrl { url, .. } => urls.push(url),
+            TrackSource::Segmented { .. } => {
+                return Err(ErrorBadRequest(format!(
+                    "Track {id} is a segmented stream, without a single URL"
+                )));
+            }
         }
     }
 
