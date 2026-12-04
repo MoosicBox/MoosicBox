@@ -471,3 +471,56 @@ fn real_views_lay_out_without_diagnostics() {
         );
     }
 }
+
+/// Asserts that every card of the wrapping grid `grid` in `view` is taller
+/// than `minimum` and that each line of the grid starts below the line before.
+fn assert_grid_cards(view: &str, grid: &str, minimum: f32) {
+    let ctx = egui::Context::default();
+    // A frame loads the fonts the calculator measures with.
+    let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+    output.textures_delta.clear();
+    let calc = AppCalc::default().with_context(ctx);
+    let (_, mut root) = views()
+        .into_iter()
+        .find(|(name, _)| *name == view)
+        .unwrap_or_else(|| panic!("missing view {view}"));
+    root.calculated_width = Some(WIDTH);
+    root.calculated_height = Some(HEIGHT);
+    calc.try_calc(&mut root)
+        .unwrap_or_else(|error| panic!("{view}: {error}"));
+
+    let grid = root
+        .find_element_by_str_id(grid)
+        .unwrap_or_else(|| panic!("{view}: missing #{grid}"));
+    // The bottom of every card so far, and of every line before this one.
+    let mut bottom = 0.0_f32;
+    let mut above = 0.0_f32;
+    let mut previous_x = f32::INFINITY;
+    let mut cards = 0;
+    for card in grid.relative_positioned_elements() {
+        let height = card.calculated_height.expect("card height");
+        let (x, y) = (
+            card.calculated_x.expect("card x"),
+            card.calculated_y.expect("card y"),
+        );
+        assert!(height > minimum, "{view}: card laid out as {card}");
+        if x <= previous_x {
+            // A new line.
+            above = bottom;
+        }
+        assert!(y >= above, "{view}: card overlaps the line above: {card}");
+        bottom = bottom.max(y + height);
+        previous_x = x;
+        cards += 1;
+    }
+    assert!(cards > 0, "{view}: no cards");
+}
+
+/// The albums grid's cards hold their cover, a 5px gap and at least two lines
+/// of details; the artists grid's hold their picture and name.
+#[test]
+fn grid_cards_hold_their_cover_and_details() {
+    let size = f32::from(moosicbox_app_native_ui::ALBUM_ART_SIZE);
+    assert_grid_cards("albums", "albums", size + 5.0 + 28.0);
+    assert_grid_cards("artists", "artists", 200.0 + 14.0);
+}
