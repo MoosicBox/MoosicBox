@@ -103,7 +103,13 @@ pub async fn handle_ws(
 
             // client WebSocket stream error
             Either::Left((Either::Left((Some(Err(err)), _)), _)) => {
-                log::error!("{err}");
+                // A client going away without closing, as a startup probe
+                // does, is routine; anything else is a real protocol error
+                if matches!(err, actix_ws::ProtocolError::Io(_)) {
+                    log::debug!("client connection dropped: {err}");
+                } else {
+                    log::error!("{err}");
+                }
                 break None;
             }
 
