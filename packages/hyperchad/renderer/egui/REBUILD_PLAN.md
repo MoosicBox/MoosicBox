@@ -113,6 +113,9 @@ Submissions send the fields of enclosing parent forms, as vanilla-js does.
       measurement and paint), link `target`, `debug` outlines (egui-only).
 - [x] Flex text items shrink to their longest word; `overflow-y: wrap` columns
       share cross space like flex lines; `text-align` no longer moves row items.
+- [ ] In a wrapping row with spare height, a line of fixed-height items doesn't
+      grow by its share of the free space (no effect when the container fits
+      its content, as the app's grids do).
 - [ ] The profile `select` on Settings has no browser field chrome; the
       "Profile:" label sits apart from its field; the logo text nearly touches
       the settings icon.
@@ -141,6 +144,9 @@ Submissions send the fields of enclosing parent forms, as vanilla-js does.
 - [ ] App navigations sent through `render` aren't correlated with internal
       ones, so a late App response can still overwrite a newer internal page.
 - [ ] Wheel frames still rerun `prepare_node` (~15 ms at 2000 cards).
+- [x] The calculator caches text measurements across passes and measures flex
+      min-content only when a line shrinks: a full relayout of 2000 cards takes
+      ~22 ms (was ~43 ms). The second pass for the root's scrollbar gutter stays.
 
 ## Phase 5 — Platforms
 
