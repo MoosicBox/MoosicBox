@@ -2,18 +2,11 @@
   "description": "Seeded server: an album page with its track list",
   "target": "app",
   "server": "seeded",
-  "expect": "fail",
-  "reason": "the page's empty hidden slots (#dialog, #scan-status, #toast) fail egui geometry projection ('invalid calculated geometry or scroll for container 0'), so the whole window is blank; the album page's track table (table > tbody) fails geometry projection the same way",
-  "tolerate_diagnostics": [
-    {
-      "message": "document: MissingTarget",
-      "reason": "fragment responses whose target is not in the current document: egui reports them where the HTML renderer ignores them; the source is not yet identified"
-    }
-  ],
   "plan": {
     "version": 1,
     "phases": [
       {"op": "assert", "expect": {"route": "/"}},
+      {"op": "assert", "expect": {"selector": {"id": "connection-indicator"}, "text_matches": "(?s).*Connected.*"}},
       {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=4&source=Library", "inside": {"id": "recently-added"}, "nth": 0}, "visible": true}},
       {"op": "click", "selector": {"tag": "anchor", "href": "/albums"}},
       {"op": "assert", "expect": {"route": "/albums"}},
@@ -21,6 +14,7 @@
       {"op": "click", "selector": {"tag": "anchor", "href": "/albums?albumId=1&source=Library", "inside": {"id": "albums"}, "nth": 0}},
       {"op": "assert", "expect": {"route": "/albums"}},
       {"op": "assert", "expect": {"selector": {"tag": "button", "text": " Play"}, "visible": true}},
+      {"op": "wheel", "selector": {"tag": "main"}, "ticks": 3, "settle_frames": 2},
       {"op": "assert", "expect": {"selector": {"tag": "text", "text": "Second Harmonic", "nth": 0}, "visible": true}},
       {"op": "capture", "name": "album"}
     ]

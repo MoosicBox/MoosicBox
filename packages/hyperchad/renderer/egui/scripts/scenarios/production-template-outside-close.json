@@ -2,8 +2,6 @@
   "description": "Synthetic production-template fixture: a click outside the open modal closes it",
   "target": "acceptance",
   "fonts": "dejavu",
-  "expect": "fail",
-  "reason": "the modal's fx-click-outside reads element_by_id(\"dialog\").visibility(), the fixture has no #dialog, and egui reports 'action evaluation failed; inspect ActionEffects diagnostics' (adding the app's empty dialog slot to the fixture instead blanks the window, like the app)",
   "plan": {
     "version": 1,
     "phases": [

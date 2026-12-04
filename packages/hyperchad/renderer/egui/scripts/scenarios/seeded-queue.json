@@ -2,18 +2,11 @@
   "description": "Seeded server: the play queue opens and closes from the player bar",
   "target": "app",
   "server": "seeded",
-  "expect": "fail",
-  "reason": "the page's empty hidden slots (#dialog, #scan-status, #toast) fail egui geometry projection ('invalid calculated geometry or scroll for container 0'), so the whole window is blank",
-  "tolerate_diagnostics": [
-    {
-      "message": "document: MissingTarget",
-      "reason": "fragment responses whose target is not in the current document: egui reports them where the HTML renderer ignores them; the source is not yet identified"
-    }
-  ],
   "plan": {
     "version": 1,
     "phases": [
       {"op": "assert", "expect": {"route": "/"}},
+      {"op": "assert", "expect": {"selector": {"id": "connection-indicator"}, "text_matches": "(?s).*Connected.*"}},
       {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=4&source=Library", "inside": {"id": "recently-added"}, "nth": 0}, "visible": true}},
       {"op": "click", "selector": {"tag": "button", "inside": {"tag": "footer"}, "nth": -1}},
       {"op": "assert", "expect": {"selector": {"id": "play-queue"}, "visible": true}},

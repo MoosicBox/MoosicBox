@@ -1,11 +1,6 @@
 {
   "description": "Disconnected app: Home, Settings, type into the name field, Tab away, navigate back; no server",
   "target": "app",
-  "expect": "fail",
-  "reason": "the page's empty hidden slots (#dialog, #scan-status, #toast) fail egui geometry projection ('invalid calculated geometry or scroll for container 0'), so the whole window is blank",
-  "tolerate_diagnostics": [
-    {"message": "document: MissingTarget", "reason": "fragment responses whose target is not in the current document: egui reports them where the HTML renderer ignores them; the source is not yet identified"}
-  ],
   "plan": {
     "version": 1,
     "phases": [

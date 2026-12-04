@@ -2,18 +2,11 @@
   "description": "Seeded server: hovering an album cover in the grid reveals its play button, which starts playback",
   "target": "app",
   "server": "seeded",
-  "expect": "fail",
-  "reason": "the page's empty hidden slots (#dialog, #scan-status, #toast) fail egui geometry projection ('invalid calculated geometry or scroll for container 0'), so the whole window is blank; creating a playback session with New in Playback Sessions reports a 'Cancelled' diagnostic; fx-hover does not reveal the cover's play button",
-  "tolerate_diagnostics": [
-    {
-      "message": "document: MissingTarget",
-      "reason": "fragment responses whose target is not in the current document: egui reports them where the HTML renderer ignores them; the source is not yet identified"
-    }
-  ],
   "plan": {
     "version": 1,
     "phases": [
       {"op": "assert", "expect": {"route": "/"}},
+      {"op": "assert", "expect": {"selector": {"id": "connection-indicator"}, "text_matches": "(?s).*Connected.*"}},
       {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=4&source=Library", "inside": {"id": "recently-added"}, "nth": 0}, "visible": true}},
       {"op": "click", "selector": {"tag": "button", "inside": {"tag": "footer"}, "nth": -2}},
       {"op": "assert", "expect": {"selector": {"id": "playback-sessions"}, "visible": true}},
@@ -25,8 +18,12 @@
       {"op": "assert", "expect": {"route": "/albums"}},
       {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=1&source=Library", "inside": {"id": "albums"}, "nth": 0}, "visible": true}},
       {"op": "hover", "selector": {"tag": "anchor", "href": "/albums?albumId=1&source=Library", "inside": {"id": "albums"}, "nth": 0}},
+      {"op": "assert", "expect": {"selector": {"tag": "button", "inside": {"tag": "anchor", "href": "/albums?albumId=1&source=Library", "inside": {"id": "albums"}, "nth": 0}, "nth": 0}, "visible": true}},
       {"op": "click", "selector": {"tag": "button", "inside": {"tag": "anchor", "href": "/albums?albumId=1&source=Library", "inside": {"id": "albums"}, "nth": 0}, "nth": 0}},
       {"op": "assert", "expect": {"selector": {"tag": "anchor", "text": "Opening Tone", "inside": {"id": "player-current-playing"}}, "visible": true}},
+      {"op": "click", "selector": {"id": "player-play-button"}},
+      {"op": "drag", "selector": {"id": "visualization"}, "from": [0.4, 0.5], "to": [0.5, 0.5], "steps": 4},
+      {"op": "assert", "expect": {"selector": {"id": "player-current-progress"}, "text_matches": "0:15\\s+/\\s+0:30"}},
       {"op": "capture", "name": "playing"}
     ]
   }
