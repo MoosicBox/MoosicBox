@@ -1644,6 +1644,7 @@ pub fn trigger_playback_event(current: &Playback, previous: &Playback) {
         playlist,
         quality,
         repeat: None,
+        shuffle: None,
     };
 
     send_playback_event(&update, current);

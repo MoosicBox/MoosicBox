@@ -19,7 +19,10 @@ use moosicbox_session_models::{PlaybackTarget, UpdateSession, UpdateSessionPlayl
 use moosicbox_ws::models::{InboundPayload, UpdateSessionPayload};
 use switchy::random::seq::SliceRandom as _;
 
-use crate::{RENDERER, STATE};
+use crate::{
+    RENDERER, STATE,
+    queue::{self, QueueEdit},
+};
 
 /// The volume to restore when playback is unmuted.
 static VOLUME_BEFORE_MUTE: std::sync::RwLock<f64> = std::sync::RwLock::new(1.0);
@@ -276,6 +279,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
         | Action::ClearQueue
         | Action::PlayAlbumNext { .. }
         | Action::ShuffleQueue
+        | Action::ToggleShuffle
         | Action::CycleRepeat => {
             let session = current_or_new_session().await?;
             let Some(profile) = STATE.profile.read().await.clone() else {
@@ -308,6 +312,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                 playlist: None,
                 quality: None,
                 repeat: None,
+                shuffle: None,
             };
 
             match &action {
@@ -538,12 +543,20 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                             version.tracks
                         };
 
-                    let mut tracks: Vec<_> = tracks.into_iter().map(Into::into).collect();
-
-                    if !play {
-                        tracks =
-                            queued(session.playlist.tracks, session.position, tracks, play_next);
-                    }
+                    let tracks: Vec<_> = tracks.into_iter().map(Into::into).collect();
+                    let rng = &mut switchy::random::rng();
+                    let edit = if play {
+                        queue::replace(&session.shuffle, tracks, 0, rng)
+                    } else {
+                        queue::add(
+                            &session.shuffle,
+                            session.playlist.tracks,
+                            session.position.unwrap_or(0),
+                            tracks,
+                            play_next,
+                            rng,
+                        )
+                    };
 
                     let position = if play { Some(0) } else { None };
                     let seek = if play { Some(0.0) } else { None };
@@ -552,11 +565,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                         play: Some(play),
                         position,
                         seek,
-                        playlist: Some(UpdateSessionPlaylist {
-                            session_playlist_id: session.playlist.session_playlist_id,
-                            tracks,
-                        }),
-                        ..base
+                        ..with_queue(base, session.playlist.session_playlist_id, edit)
                     })
                     .await
                 }
@@ -566,6 +575,16 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                         ..base
                     })
                     .await
+                }
+                Action::ToggleShuffle => {
+                    let edit = queue::toggle_shuffle(
+                        &session.shuffle,
+                        session.playlist.tracks,
+                        session.position.unwrap_or(0),
+                        &mut switchy::random::rng(),
+                    );
+
+                    send(with_queue(base, session.playlist.session_playlist_id, edit)).await
                 }
                 Action::ShuffleQueue => {
                     let next = usize::from(session.position.unwrap_or(0)) + 1;
@@ -601,51 +620,47 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                         .items()
                         .to_vec();
 
-                    send(UpdateSession {
-                        playlist: Some(UpdateSessionPlaylist {
-                            session_playlist_id: session.playlist.session_playlist_id,
-                            tracks: queued(
-                                session.playlist.tracks,
-                                session.position,
-                                tracks,
-                                *next,
-                            ),
-                        }),
-                        ..base
-                    })
-                    .await
+                    let edit = queue::add(
+                        &session.shuffle,
+                        session.playlist.tracks,
+                        session.position.unwrap_or(0),
+                        tracks,
+                        *next,
+                        &mut switchy::random::rng(),
+                    );
+
+                    send(with_queue(base, session.playlist.session_playlist_id, edit)).await
                 }
                 Action::PlayTrackList { list, position } => {
                     let tracks = track_list(*list).await?;
+                    let edit = queue::replace(
+                        &session.shuffle,
+                        tracks,
+                        *position,
+                        &mut switchy::random::rng(),
+                    );
 
                     send(UpdateSession {
                         play: Some(true),
                         position: Some(*position),
                         seek: Some(0.0),
-                        playlist: Some(UpdateSessionPlaylist {
-                            session_playlist_id: session.playlist.session_playlist_id,
-                            tracks,
-                        }),
-                        ..base
+                        ..with_queue(base, session.playlist.session_playlist_id, edit)
                     })
                     .await
                 }
                 Action::QueueTrackList { list, next } => {
                     let tracks = track_list(*list).await?;
 
-                    send(UpdateSession {
-                        playlist: Some(UpdateSessionPlaylist {
-                            session_playlist_id: session.playlist.session_playlist_id,
-                            tracks: queued(
-                                session.playlist.tracks,
-                                session.position,
-                                tracks,
-                                *next,
-                            ),
-                        }),
-                        ..base
-                    })
-                    .await
+                    let edit = queue::add(
+                        &session.shuffle,
+                        session.playlist.tracks,
+                        session.position.unwrap_or(0),
+                        tracks,
+                        *next,
+                        &mut switchy::random::rng(),
+                    );
+
+                    send(with_queue(base, session.playlist.session_playlist_id, edit)).await
                 }
                 Action::PlayQueuePosition { position } => {
                     send(UpdateSession {
@@ -708,13 +723,16 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                         .into_iter()
                         .nth(usize::from(session.position.unwrap_or(0)));
 
+                    let edit = queue::replace(
+                        &session.shuffle,
+                        current.into_iter().collect(),
+                        0,
+                        &mut switchy::random::rng(),
+                    );
+
                     send(UpdateSession {
                         position: Some(0),
-                        playlist: Some(UpdateSessionPlaylist {
-                            session_playlist_id: session.playlist.session_playlist_id,
-                            tracks: current.into_iter().collect(),
-                        }),
-                        ..base
+                        ..with_queue(base, session.playlist.session_playlist_id, edit)
                     })
                     .await
                 }
@@ -724,19 +742,17 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                     shuffle,
                 } => {
                     let mut tracks = artist_tracks(artist_id, api_source).await?;
+                    let rng = &mut switchy::random::rng();
                     if *shuffle {
-                        tracks.shuffle(&mut switchy::random::rng());
+                        tracks.shuffle(rng);
                     }
+                    let edit = queue::replace(&session.shuffle, tracks, 0, rng);
 
                     send(UpdateSession {
                         play: Some(true),
                         position: Some(0),
                         seek: Some(0.0),
-                        playlist: Some(UpdateSessionPlaylist {
-                            session_playlist_id: session.playlist.session_playlist_id,
-                            tracks,
-                        }),
-                        ..base
+                        ..with_queue(base, session.playlist.session_playlist_id, edit)
                     })
                     .await
                 }
@@ -746,20 +762,16 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                     next,
                 } => {
                     let tracks = artist_tracks(artist_id, api_source).await?;
+                    let edit = queue::add(
+                        &session.shuffle,
+                        session.playlist.tracks,
+                        session.position.unwrap_or(0),
+                        tracks,
+                        *next,
+                        &mut switchy::random::rng(),
+                    );
 
-                    send(UpdateSession {
-                        playlist: Some(UpdateSessionPlaylist {
-                            session_playlist_id: session.playlist.session_playlist_id,
-                            tracks: queued(
-                                session.playlist.tracks,
-                                session.position,
-                                tracks,
-                                *next,
-                            ),
-                        }),
-                        ..base
-                    })
-                    .await
+                    send(with_queue(base, session.playlist.session_playlist_id, edit)).await
                 }
                 Action::PlayTracks {
                     track_ids,
@@ -778,18 +790,14 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                         .items()
                         .to_vec();
 
-                    let position = Some(0);
-                    let seek = Some(0.0);
+                    let edit =
+                        queue::replace(&session.shuffle, tracks, 0, &mut switchy::random::rng());
 
                     send(UpdateSession {
                         play: Some(true),
-                        position,
-                        seek,
-                        playlist: Some(UpdateSessionPlaylist {
-                            session_playlist_id: session.playlist.session_playlist_id,
-                            tracks,
-                        }),
-                        ..base
+                        position: Some(0),
+                        seek: Some(0.0),
+                        ..with_queue(base, session.playlist.session_playlist_id, edit)
                     })
                     .await
                 }
@@ -829,18 +837,6 @@ async fn artist_tracks(
     }
 
     Ok(tracks)
-}
-
-/// `queue` with `tracks` added at its end, or right after the track at
-/// `position` when `next`.
-fn queued<T>(mut queue: Vec<T>, position: Option<u16>, tracks: Vec<T>, next: bool) -> Vec<T> {
-    let at = if next {
-        queue.len().min(usize::from(position.unwrap_or(0)) + 1)
-    } else {
-        queue.len()
-    };
-    queue.splice(at..at, tracks);
-    queue
 }
 
 /// Where the track at `current` ends up when the track at `from` moves to
@@ -1032,6 +1028,19 @@ fn default_playback_target_from_snapshot(
         .find_map(output)
 }
 
+/// `update` with a queue edit: the new queue, and the shuffle mode when it
+/// changed.
+fn with_queue(update: UpdateSession, session_playlist_id: u64, edit: QueueEdit) -> UpdateSession {
+    UpdateSession {
+        playlist: Some(UpdateSessionPlaylist {
+            session_playlist_id,
+            tracks: edit.tracks,
+        }),
+        shuffle: edit.shuffle,
+        ..update
+    }
+}
+
 /// Sends a session update to the server, applying it locally as well.
 async fn send(update: UpdateSession) -> Result<(), AppStateError> {
     STATE
@@ -1097,18 +1106,7 @@ async fn close_dialog() {
 
 #[cfg(test)]
 mod tests {
-    use super::{moved_position, queued};
-
-    #[test]
-    fn test_queued_tracks_go_last_or_right_after_the_current_track() {
-        assert_eq!(queued(vec![1, 2, 3], Some(0), vec![9], false), [1, 2, 3, 9]);
-        assert_eq!(
-            queued(vec![1, 2, 3], Some(0), vec![8, 9], true),
-            [1, 8, 9, 2, 3]
-        );
-        assert_eq!(queued(vec![1, 2, 3], Some(2), vec![9], true), [1, 2, 3, 9]);
-        assert_eq!(queued(Vec::new(), None, vec![9], true), [9]);
-    }
+    use super::moved_position;
 
     #[test]
     fn test_moving_upcoming_tracks_keeps_the_current_track() {

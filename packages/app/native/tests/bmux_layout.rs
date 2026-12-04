@@ -251,6 +251,7 @@ fn actual_populated_albums_scroll_reuses_committed_geometry() {
                 seek: 42.0,
                 volume: 0.7,
                 repeat: moosicbox_session_models::RepeatMode::Off,
+                shuffle: false,
                 tracks: (0_u64..40)
                     .map(|index| moosicbox_music_models::api::ApiTrack {
                         track_id: index.into(),
@@ -857,6 +858,7 @@ fn populated_session_partials_preserve_production_shell() {
                 volume: 0.7,
                 tracks: tracks.clone(),
                 repeat: moosicbox_session_models::RepeatMode::Off,
+                shuffle: false,
             }),
         };
         let session = ApiSession {
@@ -873,6 +875,7 @@ fn populated_session_partials_preserve_production_shell() {
                 tracks: tracks.clone(),
             },
             repeat: moosicbox_session_models::RepeatMode::Off,
+            shuffle: moosicbox_session_models::Shuffle::Off,
         };
         let update = ApiUpdateSession {
             session_id: 1,

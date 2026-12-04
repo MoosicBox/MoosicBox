@@ -286,6 +286,9 @@ pub enum Action {
     ClearQueue,
     /// Shuffles the tracks after the current one.
     ShuffleQueue,
+    /// Turns shuffle on (the tracks after the current one play in random
+    /// order) or off (they go back to their order).
+    ToggleShuffle,
     /// Cycles how the session repeats: off, all, one.
     CycleRepeat,
 }
@@ -522,6 +525,7 @@ pub fn player(state: &State) -> Containers {
                     @let button_size = 40;
                     @let progress_size = 20;
                     div height=(button_size) direction=row justify-content=center {
+                        (shuffle_button(state.player.playback.as_ref().is_some_and(|x| x.shuffle)))
                         button
                             width=(button_size)
                             height=(button_size)
@@ -650,34 +654,55 @@ fn volume(state: &State, size: u16) -> Containers {
     }
 }
 
+/// DOM element ID for the shuffle button.
+pub const SHUFFLE_BUTTON_ID: &str = "shuffle-button";
+
+/// Renders the button that turns shuffle on or off, dimmed while it's off.
+fn shuffle_button(shuffle: bool) -> Containers {
+    mode_button(
+        SHUFFLE_BUTTON_ID,
+        public_img!("shuffle-white.svg"),
+        shuffle,
+        Action::ToggleShuffle,
+    )
+}
+
 /// DOM element ID for the repeat button.
 pub const REPEAT_BUTTON_ID: &str = "repeat-button";
 
 /// Renders the button that cycles how the session repeats, showing the
 /// current mode: dimmed when off, a "1" when repeating one track.
 fn repeat_button(repeat: RepeatMode) -> Containers {
+    mode_button(
+        REPEAT_BUTTON_ID,
+        if repeat == RepeatMode::One {
+            public_img!("repeat-one-white.svg")
+        } else {
+            public_img!("repeat-white.svg")
+        },
+        repeat != RepeatMode::Off,
+        Action::CycleRepeat,
+    )
+}
+
+/// Renders a small player button for a playback mode, dimmed while the mode
+/// is off.
+fn mode_button(id: &str, icon: &str, on: bool, action: Action) -> Containers {
     let icon_size = 18;
 
     container! {
         button
-            id=(REPEAT_BUTTON_ID)
+            id=(id)
             width=(icon_size + 12)
             height=(icon_size + 12)
             margin-x=5
             direction=row
             justify-content=center
             align-items=center
-            opacity=[(repeat == RepeatMode::Off).then_some(0.5)]
-            fx-click=(Action::CycleRepeat)
+            opacity=[(!on).then_some(0.5)]
+            fx-click=(action)
         {
-            image
-                width=(icon_size)
-                height=(icon_size)
-                src=(if repeat == RepeatMode::One {
-                    public_img!("repeat-one-white.svg")
-                } else {
-                    public_img!("repeat-white.svg")
-                });
+            image width=(icon_size) height=(icon_size) src=(icon);
         }
     }
 }
@@ -942,6 +967,9 @@ pub fn session_updated(
     }
     if let Some(repeat) = update.repeat {
         partials.extend(repeat_button(repeat));
+    }
+    if let Some(shuffle) = &update.shuffle {
+        partials.extend(shuffle_button(shuffle.is_on()));
     }
 
     if let Some(volume) = update.volume {
@@ -1819,6 +1847,7 @@ mod tests {
                 Action::RemoveFromQueue { position: 5 },
                 Action::ClearQueue,
                 Action::ShuffleQueue,
+                Action::ToggleShuffle,
                 Action::CycleRepeat,
                 Action::ToggleMute,
                 Action::PlayOnChosenTarget,

@@ -752,6 +752,7 @@ pub async fn playback_target_route(req: RouteRequest) -> Result<Content, RouteEr
                 playlist: None,
                 quality: None,
                 repeat: None,
+                shuffle: None,
             };
             STATE
                 .queue_ws_message(
@@ -776,6 +777,7 @@ pub async fn playback_target_route(req: RouteRequest) -> Result<Content, RouteEr
             playlist: None,
             quality: None,
             repeat: None,
+            shuffle: None,
         };
         STATE.apply_session_update(&update.clone().into()).await;
         STATE
@@ -1519,6 +1521,7 @@ pub async fn playback_sessions_route(req: RouteRequest) -> Result<Option<Content
                     playlist: None,
                     quality: None,
                     repeat: None,
+                    shuffle: None,
                 },
             })
         }

@@ -150,6 +150,7 @@ fn state(playing: bool) -> State {
                 volume: 0.8,
                 tracks: library.versions[0].tracks.clone(),
                 repeat: RepeatMode::default(),
+                shuffle: false,
             }),
         },
     }

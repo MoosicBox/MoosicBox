@@ -3111,6 +3111,7 @@ mod tests {
                 tracks: vec![],
             },
             repeat: moosicbox_session::models::RepeatMode::Off,
+            shuffle: moosicbox_session::models::Shuffle::Off,
         }
     }
 

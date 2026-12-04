@@ -223,6 +223,7 @@ pub async fn set_current_session(session: ApiSession) {
         }),
         quality: None,
         repeat: None,
+        shuffle: None,
     };
 
     let state = convert_state(&STATE).await;
@@ -357,7 +358,7 @@ pub async fn connection_status_updated(status: moosicbox_app_models::ConnectionS
 #[cfg(test)]
 mod tests {
     use moosicbox_music_models::id::Id;
-    use moosicbox_session_models::{ApiSessionPlaylist, PlaybackTarget, RepeatMode};
+    use moosicbox_session_models::{ApiSessionPlaylist, PlaybackTarget, RepeatMode, Shuffle};
 
     use super::*;
 
@@ -407,6 +408,7 @@ mod tests {
                 tracks: vec![test_track(1, "First Song"), test_track(2, "Second Song")],
             },
             repeat: RepeatMode::Off,
+            shuffle: Shuffle::Off,
         }];
 
         let rollover = UpdateSession {
@@ -424,6 +426,7 @@ mod tests {
             playlist: None,
             quality: None,
             repeat: None,
+            shuffle: None,
         };
 
         handle_local_playback_event(&state, rollover, 999).await;

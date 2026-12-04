@@ -29,6 +29,9 @@ pub struct PlaybackState {
     pub tracks: Vec<ApiTrack>,
     /// How the session repeats.
     pub repeat: RepeatMode,
+    /// Whether the session shuffles its upcoming tracks.
+    #[serde(default)]
+    pub shuffle: bool,
 }
 
 /// Represents the state of the music player.

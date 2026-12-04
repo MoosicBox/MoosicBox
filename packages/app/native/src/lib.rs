@@ -39,6 +39,7 @@ mod downloads;
 mod events;
 pub mod host;
 mod playlists;
+mod queue;
 #[cfg(feature = "bmux")]
 pub mod renderer_bmux;
 mod routes;
@@ -158,6 +159,7 @@ pub async fn convert_state(app_state: &moosicbox_app_state::AppState) -> state::
             volume: session.volume.unwrap_or(1.0),
             tracks: session.playlist.tracks.clone(),
             repeat: session.repeat,
+            shuffle: session.shuffle.is_on(),
         });
     }
     drop(session);

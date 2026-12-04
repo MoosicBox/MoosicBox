@@ -5,11 +5,11 @@
 
 //! Data models for session lifecycle, playback control, and client connections.
 
-use std::sync::LazyLock;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 use moosicbox_audio_zone_models::{ApiPlayer, Player};
 use moosicbox_json_utils::{ParseError, ToValueType, database::ToValue as _};
-use moosicbox_music_models::{PlaybackQuality, api::ApiTrack};
+use moosicbox_music_models::{ApiSource, PlaybackQuality, api::ApiTrack, id::Id};
 use serde::{Deserialize, Serialize};
 use strum_macros::{AsRefStr, EnumString};
 use switchy_database::{AsId, DatabaseValue};
@@ -70,6 +70,94 @@ impl RepeatMode {
             Self::All => Self::One,
             Self::One => Self::Off,
         }
+    }
+}
+
+/// A track in a session's queue: the source it plays from and its id there.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct QueuedTrackId {
+    /// The track's id in its source.
+    pub track_id: Id,
+    /// The source the track plays from.
+    pub api_source: ApiSource,
+}
+
+impl From<&ApiTrack> for QueuedTrackId {
+    fn from(track: &ApiTrack) -> Self {
+        Self {
+            track_id: track.track_id.clone(),
+            api_source: track.api_source.clone(),
+        }
+    }
+}
+
+/// Whether a session plays its upcoming tracks in random order.
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub enum Shuffle {
+    /// Upcoming tracks play in queue order.
+    #[default]
+    Off,
+    /// Upcoming tracks are shuffled.
+    #[serde(rename_all = "camelCase")]
+    On {
+        /// The order the upcoming tracks had before they were shuffled (with
+        /// tracks added since at the end), which turning shuffle off restores.
+        unshuffled: Vec<QueuedTrackId>,
+    },
+}
+
+impl Shuffle {
+    /// Whether shuffle is on.
+    #[must_use]
+    pub const fn is_on(&self) -> bool {
+        matches!(self, Self::On { .. })
+    }
+
+    /// Puts `upcoming` back in the order the tracks had before they were
+    /// shuffled. Tracks that order doesn't know keep their current order, after
+    /// the rest. With shuffle off, `upcoming` stays as it is.
+    #[must_use]
+    pub fn unshuffle(&self, upcoming: Vec<ApiTrack>) -> Vec<ApiTrack> {
+        let Self::On { unshuffled } = self else {
+            return upcoming;
+        };
+
+        // Each id's queued copies, so duplicates are put back one each
+        let mut copies: BTreeMap<QueuedTrackId, Vec<usize>> = BTreeMap::new();
+        for (index, track) in upcoming.iter().enumerate().rev() {
+            copies.entry(track.into()).or_default().push(index);
+        }
+
+        let mut slots: Vec<Option<ApiTrack>> = upcoming.into_iter().map(Some).collect();
+        let mut restored: Vec<ApiTrack> = unshuffled
+            .iter()
+            .filter_map(|id| copies.get_mut(id)?.pop())
+            .filter_map(|index| slots[index].take())
+            .collect();
+        restored.extend(slots.into_iter().flatten());
+        restored
+    }
+
+    /// The stored form of this mode: the JSON of the mode when on, `NULL` when off.
+    #[must_use]
+    pub fn to_database_value(&self) -> DatabaseValue {
+        match self {
+            Self::Off => DatabaseValue::Null,
+            Self::On { .. } => DatabaseValue::StringOpt(serde_json::to_string(self).ok()),
+        }
+    }
+
+    /// Reads the mode back from its stored form (see [`Self::to_database_value`]),
+    /// off when it's missing or unreadable.
+    #[must_use]
+    pub fn from_stored(stored: Option<&str>) -> Self {
+        stored
+            .and_then(|stored| serde_json::from_str(stored).ok())
+            .unwrap_or_default()
     }
 }
 
@@ -197,6 +285,9 @@ pub struct UpdateSession {
     /// How the session repeats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<RepeatMode>,
+    /// Whether the session shuffles its upcoming tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shuffle: Option<Shuffle>,
 }
 
 impl UpdateSession {
@@ -236,6 +327,7 @@ impl From<ApiUpdateSession> for UpdateSession {
             playlist: value.playlist.map(Into::into),
             quality: value.quality,
             repeat: value.repeat,
+            shuffle: value.shuffle,
         }
     }
 }
@@ -259,6 +351,7 @@ impl From<UpdateSession> for ApiUpdateSession {
             playlist: value.playlist.map(Into::into),
             quality: value.quality,
             repeat: value.repeat,
+            shuffle: value.shuffle,
         }
     }
 }
@@ -385,6 +478,9 @@ pub struct ApiUpdateSession {
     /// How the session repeats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<RepeatMode>,
+    /// Whether the session shuffles its upcoming tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shuffle: Option<Shuffle>,
 }
 
 /// API representation of updated playlist data for a session.
@@ -428,6 +524,9 @@ pub struct Session {
     /// How the session repeats.
     #[serde(default)]
     pub repeat: RepeatMode,
+    /// Whether the session shuffles its upcoming tracks.
+    #[serde(default)]
+    pub shuffle: Shuffle,
     /// The session's playlist.
     pub playlist: SessionPlaylist,
 }
@@ -459,6 +558,7 @@ impl ToValueType<Session> for &switchy_database::Row {
                 .to_value::<Option<String>>("repeat_mode")?
                 .and_then(|x| x.parse().ok())
                 .unwrap_or_default(),
+            shuffle: Shuffle::from_stored(self.to_value::<Option<String>>("shuffle")?.as_deref()),
             playback_target: match playback_target_type {
                 Some(PlaybackTarget::AudioZone { .. }) => Some(PlaybackTarget::AudioZone {
                     audio_zone_id: self.to_value("audio_zone_id")?,
@@ -509,6 +609,9 @@ pub struct ApiSession {
     /// How the session repeats.
     #[serde(default)]
     pub repeat: RepeatMode,
+    /// Whether the session shuffles its upcoming tracks.
+    #[serde(default)]
+    pub shuffle: Shuffle,
     /// The session's playlist.
     pub playlist: ApiSessionPlaylist,
 }
@@ -527,6 +630,7 @@ impl From<Session> for ApiSession {
             volume: value.volume,
             playback_target: value.playback_target,
             repeat: value.repeat,
+            shuffle: value.shuffle,
             playlist: value.playlist.into(),
         }
     }
@@ -701,4 +805,58 @@ pub struct RegisterPlayer {
     pub audio_output_id: String,
     /// The player name.
     pub name: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: u64) -> ApiTrack {
+        ApiTrack {
+            track_id: Id::Number(id),
+            ..ApiTrack::default()
+        }
+    }
+
+    fn track_ids(tracks: &[ApiTrack]) -> Vec<Id> {
+        tracks.iter().map(|track| track.track_id.clone()).collect()
+    }
+
+    #[test]
+    fn shuffle_survives_being_stored() {
+        let on = Shuffle::On {
+            unshuffled: [track(3), track(1), track(3)]
+                .iter()
+                .map(Into::into)
+                .collect(),
+        };
+
+        let stored = on.to_database_value();
+        assert_eq!(Shuffle::from_stored(stored.as_str()), on);
+
+        assert_eq!(Shuffle::Off.to_database_value(), DatabaseValue::Null);
+        assert_eq!(Shuffle::from_stored(None), Shuffle::Off);
+        assert_eq!(Shuffle::from_stored(Some("not json")), Shuffle::Off);
+    }
+
+    #[test]
+    fn unshuffle_restores_the_order_and_keeps_unknown_tracks_last() {
+        let on = Shuffle::On {
+            unshuffled: [track(1), track(2), track(1), track(3)]
+                .iter()
+                .map(Into::into)
+                .collect(),
+        };
+
+        // Track 2 was removed, track 9 was never shuffled
+        let upcoming = vec![track(9), track(1), track(3), track(1)];
+        assert_eq!(
+            track_ids(&on.unshuffle(upcoming.clone())),
+            track_ids(&[track(1), track(1), track(3), track(9)]),
+        );
+        assert_eq!(
+            track_ids(&Shuffle::Off.unshuffle(upcoming.clone())),
+            track_ids(&upcoming)
+        );
+    }
 }

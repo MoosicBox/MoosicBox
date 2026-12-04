@@ -421,6 +421,7 @@ impl AppState {
                                         playlist: None,
                                         quality: None,
                                         repeat: None,
+                                        shuffle: None,
                                     },
                                     true,
                                 )
@@ -501,6 +502,7 @@ impl AppState {
                                     playlist: None,
                                     quality: None,
                                     repeat: None,
+                                    shuffle: None,
                                 },
                                 true,
                             )
@@ -656,6 +658,9 @@ impl AppState {
             }
             if let Some(repeat) = update.repeat {
                 session.repeat = repeat;
+            }
+            if let Some(shuffle) = update.shuffle.clone() {
+                session.shuffle = shuffle;
             }
             if !matches!(
                 update.playback_target,
@@ -865,6 +870,7 @@ mod tests {
                 tracks: vec![],
             },
             repeat: moosicbox_session::models::RepeatMode::Off,
+            shuffle: moosicbox_session::models::Shuffle::Off,
         }
     }
 
@@ -884,6 +890,7 @@ mod tests {
             playlist: None,
             quality: None,
             repeat: None,
+            shuffle: None,
         }
     }
 
