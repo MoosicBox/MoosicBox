@@ -167,7 +167,9 @@ def loopback_url(url):
 
 
 def persist_connection(config_root, url):
-    """Write the app's persisted connection, as the app itself stores it."""
+    """Write the app's persisted connection, as selecting it in the app does
+    (its name is also this device's connection name, which registering the
+    device's outputs with the server needs)."""
     import sqlite3
 
     database = config_root / "app" / "profiles" / "master" / "persistence.db"
@@ -175,7 +177,11 @@ def persist_connection(config_root, url):
     connection = {"name": "Seeded fixture", "api_url": url.rstrip("/")}
     with sqlite3.connect(database) as db:
         db.execute("CREATE TABLE state (key TEXT NOT NULL UNIQUE, value TEXT NOT NULL)")
-        for key, value in (("CONNECTION", connection), ("CONNECTIONS", [connection])):
+        for key, value in (
+            ("CONNECTION", connection),
+            ("CONNECTIONS", [connection]),
+            ("CONNECTION_NAME", connection["name"]),
+        ):
             db.execute("INSERT INTO state VALUES (?, ?)", (key, json.dumps(value)))
     db.close()
     return database
