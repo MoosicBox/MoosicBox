@@ -643,9 +643,10 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> hyperchad_renderer::RenderRunn
                 if let Some(setup) = &renderer.context_setup {
                     setup(&cc.egui_ctx).map_err(std::io::Error::other)?;
                 }
-                let frame = renderer
+                let mut frame = renderer
                     .take_frame(&cc.egui_ctx)
                     .map_err(std::io::Error::other)?;
+                frame.set_background(config.background);
                 factory(frame, &cc.egui_ctx).map_err(|message| {
                     Box::new(std::io::Error::other(message))
                         as Box<dyn std::error::Error + Send + Sync>
@@ -797,6 +798,8 @@ pub struct BackendFrame<C> {
     /// Response effects are retained for the host; unsupported effects also diagnose.
     response_sender: Option<flume::Sender<hyperchad_renderer::ResponseMetadata>>,
     pub response_effects: Vec<hyperchad_renderer::ResponseMetadata>,
+    /// Window background from `init`, painted beneath the document.
+    background: Option<egui::Color32>,
 }
 
 impl<C: EguiCalc + Clone> BackendFrame<C> {
@@ -840,6 +843,7 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 interactions: Vec::new(),
                 response_sender: None,
                 response_effects: Vec::new(),
+                background: None,
             },
         )
     }
@@ -954,6 +958,19 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
             .saturating_sub(MAX_RETAINED_DIAGNOSTICS);
         self.diagnostics.drain(..excess);
         self.published_diagnostics = self.diagnostics.len();
+    }
+
+    /// Sets the window background (from `Renderer::init`) painted beneath the
+    /// document, like the HTML renderer's body background.
+    pub fn set_background(&mut self, background: Option<hyperchad_renderer::Color>) {
+        self.background = background.map(|color| {
+            egui::Color32::from_rgba_unmultiplied(
+                color.r,
+                color.g,
+                color.b,
+                color.a.unwrap_or(u8::MAX),
+            )
+        });
     }
 
     #[must_use]
@@ -1085,6 +1102,13 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
             }
         }
         self.interactions.clear();
+        if let Some(background) = self.background {
+            ctx.layer_painter(egui::LayerId::background()).rect_filled(
+                ctx.content_rect(),
+                0.0,
+                background,
+            );
+        }
         self.routed_events.clear();
         if !self.initialized {
             // Measurement and paint must use the same faces from the first layout.
@@ -2617,6 +2641,48 @@ mod tests {
                 .iter()
                 .any(|message| message.starts_with("layout failed"))
         );
+    }
+
+    #[test]
+    fn init_background_is_painted_beneath_the_document() {
+        let (handle, mut frame) = BackendFrame::new(Calc);
+        frame.set_background(Some(hyperchad_renderer::Color {
+            r: 10,
+            g: 20,
+            b: 30,
+            a: None,
+        }));
+        let ctx = egui::Context::default();
+        let mut painter = Probe;
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 80.0));
+        let mut run = |frame: &mut BackendFrame<Calc>| {
+            let mut output = ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| frame.frame(ctx, &mut painter),
+            );
+            output.textures_delta.clear();
+            output.shapes
+        };
+        let background = |shapes: &[egui::epaint::ClippedShape]| {
+            shapes.first().and_then(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) => Some((rect.rect, rect.fill)),
+                _ => None,
+            })
+        };
+        let expected = Some((screen, egui::Color32::from_rgb(10, 20, 30)));
+        // Before any document, and under a laid-out document.
+        assert_eq!(background(&run(&mut frame)), expected);
+        handle
+            .submit(DocumentCommand::Apply {
+                view: sized_view(&[2]),
+                origin: ViewOrigin::Navigation,
+            })
+            .unwrap();
+        assert_eq!(background(&run(&mut frame)), expected);
+        assert!(frame.geometry.is_some());
     }
 
     #[test]
