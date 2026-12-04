@@ -15,6 +15,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 
@@ -391,7 +392,15 @@ def selector_valid(selector, depth=0):
         for key, value in selector.items()
         if key not in ("inside", "containing", "nth")
     }
-    return plain.keys() <= {"id", "tag", "name", "href", "text", "parent"} and all(
+    return plain.keys() <= {
+        "id",
+        "tag",
+        "name",
+        "href",
+        "src",
+        "text",
+        "parent",
+    } and all(
         value is None or isinstance(value, str) for value in plain.values()
     )
 
@@ -870,9 +879,16 @@ class NativeXTest:
             self.move(x + w * fx, y + h * fy)
         elif op == "drag":
             _, node = select_node(state, phase["selector"], True)
-            x, y, w, h = node["rect_pixels"]
-            point = lambda f: (x + w * f[0], y + h * f[1])  # noqa: E731
-            start, end = point(phase["from"]), point(phase["to"])
+            # `to` is a point of `onto` when given (drag and drop), else of
+            # the dragged node itself.
+            _, onto = select_node(state, phase.get("onto", phase["selector"]), True)
+
+            def point(rect, fraction):
+                x, y, w, h = rect
+                return (x + w * fraction[0], y + h * fraction[1])
+
+            start = point(node["rect_pixels"], phase["from"])
+            end = point(onto["rect_pixels"], phase["to"])
             steps = phase.get("steps", 8)
             self.move(*start)
             self.flush_pause()
@@ -934,7 +950,10 @@ class NativeXTest:
                 raise ValueError("XTEST motion failed")
             if op == "wheel" and node["scroll_max_pixels"][1] <= 0:
                 raise ValueError("no-overflow: cannot validate scrolling")
-            button = 1 if op == "click" else (5 if phase["ticks"] > 0 else 4)
+            if op == "click":
+                button = CLICK_BUTTONS[phase.get("button", "left")]
+            else:
+                button = 5 if phase["ticks"] > 0 else 4
             for _ in range(1 if op == "click" else abs(phase["ticks"])):
                 for pressed in (1, 0):
                     if not self.t.XTestFakeButtonEvent(
@@ -994,6 +1013,50 @@ class NativeXTest:
         self.x.XFlush(self.display)
         self.checked_sync()
 
+
+# The format ALSA converts playback to before the paced sink drains it.
+PACED_AUDIO_RATE = 48000
+PACED_AUDIO_FRAME_BYTES = 4  # S16_LE stereo
+
+
+def paced_audio_sink(fifo):
+    """ALSA configuration whose default device discards playback at the rate
+    a sound card would play it, and starts the thread that drains it.
+
+    ALSA's null device takes samples as fast as they come, so a 30 s track
+    "plays" in a few seconds and the player races through the queue. Here
+    the default device converts to a fixed format and writes it to `fifo`,
+    which a thread reads in real time: the player blocks like on hardware.
+    """
+    os.mkfifo(fifo, 0o600)
+
+    def drain():
+        rate = PACED_AUDIO_RATE * PACED_AUDIO_FRAME_BYTES
+        while True:
+            # One open per ALSA stream; it reopens after each close.
+            with open(fifo, "rb", buffering=0) as stream:
+                due = time.monotonic()
+                while chunk := stream.read(rate // 50):
+                    # A pause leaves no credit: playback resumes in real time.
+                    due = max(due, time.monotonic()) + len(chunk) / rate
+                    time.sleep(max(0.0, due - time.monotonic()))
+
+    threading.Thread(target=drain, daemon=True).start()
+    return (
+        f'pcm.paced {{ type file; slave.pcm {{ type null }}; file "{fifo}"; '
+        'format "raw" }\n'
+        "pcm.!default { type plug; slave { pcm \"paced\"; format S16_LE; "
+        f"rate {PACED_AUDIO_RATE}; channels 2 }} }}\n"
+        "ctl.!default { type hw card 0 }\n"
+    )
+
+
+# X pointer buttons a click may press.
+CLICK_BUTTONS = {"left": 1, "right": 3}
+# What the `open` crate tries on Linux and the BSDs, in its order.
+OPENERS = ("xdg-open", "gio", "gnome-open", "kde-open", "wslview")
+# Where the opener stubs record URLs, under the launch's state directory.
+OPENED_URLS = "opened-urls.txt"
 
 SAFE_KEYS = ("Tab", "Shift+Tab", "Ctrl+A", "BackSpace", "Escape", "Left", "Right")
 SEEDED_KEYS = SAFE_KEYS + ("Return", "Space", "Slash", "Up", "Down")
@@ -1062,9 +1125,9 @@ def validate_plan(plan, seeded=False):
     optional = {
         "wheel": {"settle_frames"},
         "capture": {"name"},
-        "click": {"at"},
+        "click": {"at", "button"},
         "hover": {"at"},
-        "drag": {"steps"},
+        "drag": {"steps", "onto"},
     }
     names = set()
     for phase_index, phase in enumerate(plan["phases"]):
@@ -1085,6 +1148,10 @@ def validate_plan(plan, seeded=False):
             raise ValueError("wheel requires exactly two settled effect frames")
         if "selector" in phase and not selector_valid(phase["selector"]):
             raise ValueError("invalid semantic selector")
+        if "onto" in phase and not selector_valid(phase["onto"]):
+            raise ValueError("invalid drop target selector")
+        if "button" in phase and phase["button"] not in CLICK_BUTTONS:
+            raise ValueError("click button must be left or right")
         if "name" in phase:
             if (
                 not isinstance(phase["name"], str)
@@ -1158,6 +1225,7 @@ def validate_plan(plan, seeded=False):
                     "scroll_max_y_min",
                     "text_matches",
                     "rect",
+                    "opened",
                 }
             ):
                 raise ValueError("unsupported assertion")
@@ -1165,12 +1233,12 @@ def validate_plan(plan, seeded=False):
                 raise ValueError(
                     "rect assertion maps x/y/width/height to [min, max] pixels"
                 )
-            if set(expect) != {"route"} and "selector" not in expect:
+            if not set(expect) <= {"route", "opened"} and "selector" not in expect:
                 raise ValueError("node assertions require a selector")
             for key in ("visible", "focused"):
                 if key in expect and type(expect[key]) is not bool:
                     raise ValueError("assertion booleans must be explicit")
-            for key in ("route", "value", "text_matches"):
+            for key in ("route", "value", "text_matches", "opened"):
                 if key in expect and not isinstance(expect[key], str):
                     raise ValueError("assertion route/value/text_matches must be text")
             if "text_matches" in expect:
@@ -1190,8 +1258,19 @@ def validate_plan(plan, seeded=False):
 
 
 class InteractionConsumer:
-    def __init__(self, directory, nonce, app, deadline, native, requested_scale=1.0):
+    def __init__(
+        self,
+        directory,
+        nonce,
+        app,
+        deadline,
+        native,
+        requested_scale=1.0,
+        opened=None,
+    ):
         self.captures = {}
+        # The file the opener stubs record followed external links in.
+        self.opened = opened
         self.requested_scale = requested_scale
         self.directory, self.nonce, self.app = directory, nonce, app
         self.deadline, self.native = deadline, native
@@ -1211,6 +1290,12 @@ class InteractionConsumer:
             value["window_id"],
         )
         return value
+
+    def opened_urls(self):
+        """The external links the app asked the system to open, in order."""
+        if self.opened is None or not self.opened.is_file():
+            return []
+        return self.opened.read_text().splitlines()
 
     def wait(self, predicate, settled_only=True):
         until = min(self.deadline, time.monotonic() + 10)
@@ -1395,6 +1480,11 @@ class InteractionConsumer:
                 def matches(value):
                     if "route" in expect and value["route"] != expect["route"]:
                         return False
+                    if (
+                        "opened" in expect
+                        and expect["opened"] not in self.opened_urls()
+                    ):
+                        return False
                     if "selector" not in expect:
                         return True
                     # Content may still be loading: an unresolved selector keeps
@@ -1547,11 +1637,28 @@ def main():
     env["MOOSICBOX_CONFIG_DIR"] = str(config_root)
     if seeded:
         persist_connection(config_root, options.connection)
-        # Seeded scenarios really play. Route ALSA's default device to a null sink
-        # so playback runs in real time without reaching the host's speakers.
+        # Seeded scenarios really play, in real time, without reaching the
+        # host's speakers: see `paced_audio_sink`.
         alsa = state / "alsa.conf"
-        alsa.write_text("pcm.!default { type null }\nctl.!default { type hw card 0 }\n")
+        alsa.write_text(paced_audio_sink(state / "audio.fifo"))
         env["ALSA_CONFIG_PATH"] = str(alsa)
+    # Never open the user's browser: the app opens external links with the
+    # first of these openers on PATH, so stubs that only record the URL come
+    # first. `assert` with `opened` checks what they recorded.
+    openers = state / "openers"
+    openers.mkdir(mode=0o700)
+    for name in OPENERS:
+        stub = openers / name
+        stub.write_text(
+            # The URL is the last argument (`gio open <url>`).
+            "#!/bin/sh\n"
+            "for url; do :; done\n"
+            f"printf '%s\\n' \"$url\" >> '{state / OPENED_URLS}'\n"
+        )
+        stub.chmod(0o700)
+    env["PATH"] = os.pathsep.join(
+        [str(openers)] + ([env["PATH"]] if env.get("PATH") else [])
+    )
     env["MOOSICBOX_STATE_DIR"] = env["XDG_STATE_HOME"]
     log_root = state / "logs"
     log_root.mkdir(mode=0o700)
@@ -1711,7 +1818,13 @@ def main():
             try:
                 metadata.update(
                     InteractionConsumer(
-                        interaction_dir, nonce, app, deadline, native, options.scale
+                        interaction_dir,
+                        nonce,
+                        app,
+                        deadline,
+                        native,
+                        options.scale,
+                        state / OPENED_URLS,
                     ).execute(plan)
                 )
             finally:
