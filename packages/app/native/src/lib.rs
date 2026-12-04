@@ -45,6 +45,8 @@ pub mod renderer_bmux;
 mod routes;
 mod scans;
 #[cfg(feature = "_canvas")]
+pub mod spectrum;
+#[cfg(feature = "_canvas")]
 pub mod visualization;
 
 /// Global router instance for handling application routes.

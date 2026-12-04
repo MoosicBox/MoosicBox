@@ -204,6 +204,21 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
 
             Ok(())
         }
+        Action::ShowSpectrum { dimension } => {
+            #[cfg(feature = "_canvas")]
+            {
+                let pixels = value
+                    .ok_or(AppStateError::ActionMissingParam)?
+                    .as_f32(None::<&Box<dyn Fn(&actions::logic::CalcValue) -> Option<Value>>>)
+                    .ok_or(AppStateError::ActionInvalidParam)?;
+
+                crate::spectrum::shown(*dimension, pixels);
+            }
+            #[cfg(not(feature = "_canvas"))]
+            let _ = dimension;
+
+            Ok(())
+        }
         Action::ShowTrackMenu {
             track_id,
             api_source,
@@ -318,6 +333,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
 
             match &action {
                 Action::RefreshVisualization
+                | Action::ShowSpectrum { .. }
                 | Action::ShowTrackMenu { .. }
                 | Action::ShowAlbumMenu { .. }
                 | Action::ShowArtistMenu { .. }

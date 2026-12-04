@@ -133,6 +133,7 @@ let action = Action::PlayAlbum {
 
 // Other available actions:
 // - Action::RefreshVisualization
+// - Action::ShowSpectrum
 // - Action::TogglePlayback
 // - Action::PreviousTrack
 // - Action::NextTrack

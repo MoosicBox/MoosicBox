@@ -421,6 +421,25 @@
       },
       "scale": 1.0
     },
+    "seeded-now-playing": {
+      "captures": {
+        "now-playing": {
+          "sha256": "af3dbbc7d533f3f25a5ce0d276afa959559af388db8fbe4dc25f3b370de628b8",
+          "size": [
+            1000,
+            600
+          ]
+        },
+        "now-playing-tall": {
+          "sha256": "008af664d49c3891be40f61411d4f31f8bbb45e6af0ffbef02feb27ff5ab0d12",
+          "size": [
+            1000,
+            900
+          ]
+        }
+      },
+      "scale": 1.0
+    },
     "seeded-now-playing-scroll": {
       "captures": {
         "now-playing": {

@@ -10819,6 +10819,7 @@ dependencies = [
  "bmux_tui_runtime",
  "console-subscriber",
  "flume",
+ "futures-util",
  "hyperchad",
  "log 0.4.34",
  "moosicbox_app_models",
@@ -10826,6 +10827,7 @@ dependencies = [
  "moosicbox_app_native_ui",
  "moosicbox_app_state",
  "moosicbox_assert",
+ "moosicbox_audio_pipeline",
  "moosicbox_audio_pipeline_models",
  "moosicbox_audio_zone_models",
  "moosicbox_config",
@@ -10852,6 +10854,7 @@ dependencies = [
  "switchy_async",
  "switchy_env",
  "thiserror 2.0.21",
+ "tokio-tungstenite",
 ]
 
 [[package]]

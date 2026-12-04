@@ -1,0 +1,38 @@
+{
+  "description": "Seeded server: the player bar's artwork opens the now playing page, with its spectrum visualizer resting while paused, growing into a taller window (the bars may still be falling: hence the pixel budget)",
+  "target": "app",
+  "server": "seeded",
+  "tolerance": {"pixels": 1200},
+  "plan": {
+    "version": 1,
+    "phases": [
+      {"op": "assert", "expect": {"route": "/"}},
+      {"op": "assert", "expect": {"selector": {"id": "connection-indicator"}, "text_matches": "(?s).*Connected.*"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=4&source=Library", "inside": {"id": "recently-added"}, "nth": 0}, "visible": true}},
+      {"op": "click", "selector": {"id": "playback-sessions-button"}},
+      {"op": "assert", "expect": {"selector": {"id": "playback-sessions"}, "visible": true}},
+      {"op": "click", "selector": {"tag": "button", "text": "New", "inside": {"id": "playback-sessions"}}},
+      {"op": "assert", "expect": {"selector": {"id": "playback-sessions-content"}, "text_matches": "(?s)(?!.*No playback sessions).+"}},
+      {"op": "click", "selector": {"tag": "button", "inside": {"id": "playback-sessions"}, "nth": 1}},
+      {"op": "assert", "expect": {"selector": {"id": "playback-sessions"}, "visible": false}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/albums"}},
+      {"op": "assert", "expect": {"route": "/albums"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=1&source=Library", "inside": {"id": "albums"}, "nth": 0}, "visible": true}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/albums?albumId=1&source=Library", "inside": {"id": "albums"}, "nth": 0}},
+      {"op": "assert", "expect": {"route": "/albums"}},
+      {"op": "assert", "expect": {"selector": {"tag": "button", "text": " Play"}, "visible": true}},
+      {"op": "click", "selector": {"tag": "button", "text": " Play"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "text": "Opening Tone", "inside": {"id": "player-current-playing"}}, "visible": true}},
+      {"op": "click", "selector": {"id": "player-play-button"}},
+      {"op": "assert", "expect": {"selector": {"tag": "image", "src": "/public/img/play-button-white.svg", "inside": {"id": "player-play-button"}}, "visible": true}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/now-playing"}},
+      {"op": "assert", "expect": {"route": "/now-playing"}},
+      {"op": "assert", "expect": {"selector": {"id": "now-playing-track"}, "text_matches": "(?s).*Opening Tone.*"}},
+      {"op": "assert", "expect": {"selector": {"id": "spectrum"}, "visible": true}},
+      {"op": "capture", "name": "now-playing"},
+      {"op": "resize", "logical_client": [1000, 900]},
+      {"op": "assert", "expect": {"selector": {"id": "spectrum"}, "visible": true}},
+      {"op": "capture", "name": "now-playing-tall"}
+    ]
+  }
+}

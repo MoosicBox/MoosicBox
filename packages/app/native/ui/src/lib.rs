@@ -25,6 +25,7 @@ pub mod server;
 pub mod settings;
 pub mod setup;
 pub mod signal_path;
+pub mod spectrum;
 pub mod state;
 
 use albums::album_cover_img_from_album;
@@ -100,6 +101,13 @@ pub enum TrackList {
 pub enum Action {
     /// Requests the visualization canvas to refresh with current dimensions.
     RefreshVisualization,
+    /// Reports the spectrum visualizer is shown, with its width or height
+    /// in pixels as the value, so the app draws the playing audio's spectrum
+    /// on it.
+    ShowSpectrum {
+        /// Which of the visualizer's sizes the value is.
+        dimension: spectrum::Dimension,
+    },
     /// Toggles between play and pause states.
     TogglePlayback,
     /// Skips to the previous track in the playlist.

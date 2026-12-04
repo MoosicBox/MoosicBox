@@ -1,9 +1,10 @@
 //! The now playing page.
 //!
-//! Shows the current track's artwork and details large, with the player's
-//! controls and the upcoming tracks. The page takes the player bar's place, so
-//! it's built from the player bar's own pieces: the session updates that keep
-//! the player bar current keep this page current too.
+//! Shows the current track's artwork and details large, a live spectrum of
+//! what's playing filling the room left, the player's controls and the
+//! upcoming tracks. The page takes the player bar's place, so it's built from
+//! the player bar's own pieces: the session updates that keep the player bar
+//! current keep this page current too.
 
 #![allow(clippy::module_name_repetitions)]
 
@@ -20,6 +21,7 @@ use crate::{
     play_queue::play_queue_content,
     playback_quality_button, player_current_progress_from_state, player_page, seek_bar,
     signal_path::signal_path_dot_slot,
+    spectrum::spectrum,
     state::State,
     transport_controls, volume,
 };
@@ -38,16 +40,10 @@ pub fn now_playing(state: &State) -> Containers {
         state,
         &container! {
             div direction=row height=100% {
-                div
-                    flex=1
-                    align-items=center
-                    justify-content=center
-                    gap=15
-                    padding=20
-                    overflow-y=auto
-                {
+                div flex=1 align-items=center gap=15 padding=20 overflow-y=auto {
                     (now_playing_track(state))
-                    div width=100% max-width=600 gap=10 {
+                    div width=100% max-width=600 flex=1 gap=10 {
+                        (spectrum())
                         (seek_bar())
                         div direction=row justify-content=center {
                             (player_current_progress_from_state(state))
@@ -213,6 +209,13 @@ mod tests {
             );
         }
         assert!(!page.contains("player-current-playing"));
+    }
+
+    #[test_log::test]
+    fn shows_the_spectrum_of_whats_playing() {
+        let page = html(&now_playing(&state(0, false)));
+        let id = crate::spectrum::SPECTRUM_ID;
+        assert_eq!(page.matches(&format!("\"{id}\"")).count(), 1);
     }
 
     #[test_log::test]

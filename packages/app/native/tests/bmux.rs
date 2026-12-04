@@ -343,3 +343,72 @@ fn footer_player_buttons_stay_rounded_when_main_scrollport_overflows_behind_foot
         "overflowing scrollport content behind footer must not suppress #player-play-button rounded tiles: {play_tiles:?}"
     );
 }
+
+#[test]
+fn now_playing_spectrum_reports_its_size_when_shown_and_asked() {
+    use hyperchad::{
+        actions::logic::Value,
+        renderer::View,
+        renderer_bmux::{
+            actions::{ActionEngine, Effect, EventContext, EventKind, Geometry, Source},
+            layout::{DefaultLeafMeasure, LayoutOptions, layout},
+        },
+    };
+    use moosicbox_app_native_ui::{
+        Action,
+        spectrum::{Dimension, SPECTRUM_ID, SPECTRUM_MIN_HEIGHT, SPECTRUM_PING_EVENT},
+    };
+
+    let view = View::from(moosicbox_app_native_ui::now_playing::now_playing(
+        &moosicbox_app_native_ui::state::State::default(),
+    ));
+    let mut root = view.primary.as_ref().unwrap().clone();
+    let tree = layout(&root, &LayoutOptions::default(), &DefaultLeafMeasure).unwrap();
+    let canvas = tree.get(SPECTRUM_ID).expect("spectrum canvas");
+    // It grows into the room the page leaves it
+    assert!(
+        canvas.content_bounds.height * 16 >= u64::from(SPECTRUM_MIN_HEIGHT),
+        "{:?}",
+        canvas.content_bounds
+    );
+    assert!(canvas.content_bounds.width > 0);
+
+    for kind in [
+        EventKind::Immediate,
+        EventKind::Resize,
+        EventKind::Named(SPECTRUM_PING_EVENT.to_string()),
+    ] {
+        let source = Source::at(&root, canvas.path.clone(), 0).unwrap();
+        let mut event = EventContext::new(source, kind.clone(), 0);
+        event.geometry.insert(
+            SPECTRUM_ID.into(),
+            Geometry {
+                width: 480.0,
+                height: 128.0,
+                ..Geometry::default()
+            },
+        );
+        let effects = ActionEngine::default()
+            .dispatch(&mut root, &event, &Default::default())
+            .unwrap();
+        let reports: Vec<_> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Custom { action, value, .. } => Some((action, value)),
+                _ => None,
+            })
+            .filter_map(|(action, value)| match serde_json::from_str(action) {
+                Ok(Action::ShowSpectrum { dimension }) => Some((dimension, value.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            reports,
+            vec![
+                (Dimension::Width, Some(Value::Real(480.0))),
+                (Dimension::Height, Some(Value::Real(128.0))),
+            ],
+            "{kind:?} reports the visualizer's size once"
+        );
+    }
+}
