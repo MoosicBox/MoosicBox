@@ -331,6 +331,7 @@
             buildInputs = [
               rustToolchain
               pkgs.fish
+              pkgs.git-lfs # egui reference screenshots
             ]
             ++ baseBuildTools
             ++ audioPackages
@@ -477,6 +478,7 @@
               cargo-watch
               cargo-edit
               cargo-audit
+              git-lfs # egui reference screenshots
               postgresql
               vips
               yq-go # For YAML parsing in reproduce scripts
@@ -666,6 +668,9 @@
           };
 
           # Private X11/software-GL capture; deliberately separate from GPU/dev shells.
+          # It carries the Rust toolchain and build libraries so run-visual-suite can
+          # build what it captures, libX11/libXtst for XTEST input (their paths are
+          # exported below) and git-lfs for the stored reference screenshots.
           egui-visual-test = pkgs.mkShell {
             packages = with pkgs; [
               (python3.withPackages (python: [ python.pillow ]))
@@ -675,16 +680,35 @@
               mesa-demos
               fontconfig
               dejavu_fonts
+              git-lfs
             ];
+            buildInputs = [
+              rustToolchain
+              pkgs.libx11
+              pkgs.libxtst
+            ]
+            ++ baseBuildTools
+            ++ audioPackages
+            ++ eguiPackages;
             LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (
               eguiPackages
               ++ [
                 pkgs.mesa
                 pkgs.libGL
+                pkgs.libxtst
               ]
             );
             LIBGL_DRIVERS_PATH = "${pkgs.mesa}/lib/dri";
             VK_ICD_FILENAMES = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json";
+            # libglvnd would otherwise pick the host's EGL vendor (and its Mesa) for
+            # wgpu's GL backend, so captures would depend on the host driver.
+            __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
+            # Defaults for native-screenshot.py --x11-library/--xtst-library.
+            HYPERCHAD_EGUI_X11_LIBRARY = "${pkgs.libx11}/lib/libX11.so.6";
+            HYPERCHAD_EGUI_XTST_LIBRARY = "${pkgs.libxtst}/lib/libXtst.so.6";
+            # Recorded in the reference screenshot environment manifest.
+            HYPERCHAD_EGUI_VISUAL_MESA = "mesa-${pkgs.mesa.version}";
+            HYPERCHAD_EGUI_VISUAL_FONTS = "dejavu-fonts-${pkgs.dejavu_fonts.version}";
             FONTCONFIG_FILE = pkgs.writeText "egui-visual-test-fonts.conf" ''
               <?xml version="1.0"?>
               <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
@@ -695,7 +719,7 @@
               </fontconfig>
             '';
             shellHook = ''
-              echo "Use python3 packages/hyperchad/renderer/egui/scripts/native-screenshot.py --help"
+              echo "Run packages/hyperchad/renderer/egui/scripts/run-visual-suite --help"
               echo "No desktop display is selected; each capture creates a private Xvfb."
             '';
           };
