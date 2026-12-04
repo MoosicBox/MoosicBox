@@ -10,7 +10,7 @@
 use hyperchad::template::{Containers, container};
 use moosicbox_audio_pipeline_models::{SignalPath, SignalQuality, SignalStage, SignalStageKind};
 
-use crate::{FOOTER_HEIGHT, modal};
+use crate::{FOOTER_HEIGHT, modal, public_img};
 
 /// DOM element ID for the live signal-path indicator dot in the footer.
 pub const SIGNAL_PATH_DOT_ID: &str = "signal-path-dot";
@@ -117,14 +117,13 @@ pub fn signal_path_popover_shell() -> Containers {
             div direction=row align-items=center justify-content=space-between {
                 div font-size=15 { "Signal Path" }
                 button
-                    padding-x=6
-                    padding-y=2
+                    padding=4
                     border-radius=5
                     background=#222
                     cursor=pointer
                     fx-click=fx { element_by_id(SIGNAL_PATH_POPOVER_ID).hide() }
                 {
-                    "✕"
+                    image width=12 height=12 src=(public_img!("cross-white.svg"));
                 }
             }
             div id=(SIGNAL_PATH_POPOVER_CONTENT_ID) {

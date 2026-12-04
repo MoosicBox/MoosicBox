@@ -8,6 +8,7 @@
 use hyperchad::{
     actions::{ActionType, Target},
     template::{Containers, container},
+    transformer::models::LayoutOverflow,
 };
 use moosicbox_music_models::api::ApiTrack;
 
@@ -171,9 +172,10 @@ pub fn play_queue_content(state: &State) -> Containers {
     container! {
         div id=(PLAY_QUEUE_CONTENT_ID) overflow-y=auto {
             div padding=20 gap=10 {
-                div direction=row justify-content=space-between align-items=center {
+                // The buttons wrap below the title: the panel is narrow.
+                div gap=10 {
                     h1 { "Play queue" }
-                    div direction=row gap=5 {
+                    div direction=row overflow-x=(LayoutOverflow::Wrap { grid: false }) gap=5 {
                         @if current_track.is_some() {
                             (queue_button("Now playing", ActionType::scroll_into_view_by_id(Target::literal(PLAY_QUEUE_CURRENT_ID))))
                         }
