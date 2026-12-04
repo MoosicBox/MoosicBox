@@ -241,6 +241,10 @@ fn views() -> Vec<(&'static str, Container)> {
     let mut queue = root(moosicbox_app_native_ui::home(&state(true)));
     show(&mut queue, "play-queue");
 
+    let now_playing = root(moosicbox_app_native_ui::now_playing::now_playing(&state(
+        true,
+    )));
+
     let track = &library.versions[0].tracks[0];
     let task = ApiDownloadTask {
         id: 1,
@@ -282,6 +286,7 @@ fn views() -> Vec<(&'static str, Container)> {
         ("search-open", search_open),
         ("settings", settings_page),
         ("play-queue", queue),
+        ("now-playing", now_playing),
         ("downloads", downloads_page),
     ]
 }

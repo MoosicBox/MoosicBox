@@ -1183,3 +1183,112 @@ fn assert_album_shell(width: u16, height: u16, columns: usize) {
         assert!(scrolled.get(key).unwrap().clip.bottom() <= main.bounds.bottom());
     }
 }
+
+#[test]
+fn now_playing_follows_session_updates_and_fits_the_terminal() {
+    use moosicbox_app_native_ui::{
+        now_playing,
+        state::{PlaybackState, PlayerState},
+    };
+    use moosicbox_session_models::{ApiSession, ApiSessionPlaylist, ApiUpdateSession};
+    moosicbox_app_native::register_api_sources();
+    let tracks: Vec<_> = (0_u64..5)
+        .map(|index| moosicbox_music_models::api::ApiTrack {
+            track_id: index.into(),
+            album_id: index.into(),
+            title: format!("Track {index}"),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            duration: 240.0,
+            ..Default::default()
+        })
+        .collect();
+    let mut state = State {
+        connection: Some(moosicbox_app_models::Connection {
+            name: "Fixture".into(),
+            api_url: "http://example.invalid".into(),
+            profile: None,
+            token: None,
+        }),
+        player: PlayerState {
+            playback: Some(PlaybackState {
+                session_id: 1,
+                playing: true,
+                position: 1,
+                seek: 10.0,
+                volume: 0.7,
+                tracks: tracks.clone(),
+                repeat: moosicbox_session_models::RepeatMode::Off,
+                shuffle: false,
+                buffering: false,
+            }),
+        },
+        ..Default::default()
+    };
+    let root: Container = now_playing::now_playing(&state).into();
+    let mut document = ViewState::from_root(root).unwrap();
+
+    // The next track starts loading
+    if let Some(playback) = &mut state.player.playback {
+        playback.position = 2;
+        playback.seek = 0.0;
+        playback.buffering = true;
+    }
+    let session = ApiSession {
+        session_id: 1,
+        name: "Fixture session".into(),
+        active: true,
+        playing: true,
+        position: Some(2),
+        seek: Some(0.0),
+        volume: Some(0.7),
+        playback_target: None,
+        playlist: ApiSessionPlaylist {
+            session_playlist_id: 1,
+            tracks,
+        },
+        repeat: moosicbox_session_models::RepeatMode::Off,
+        shuffle: moosicbox_session_models::Shuffle::Off,
+    };
+    let loading = ApiUpdateSession {
+        session_id: 1,
+        seek: Some(0.0),
+        buffering: Some(true),
+        ..Default::default()
+    };
+    let moved = ApiUpdateSession {
+        session_id: 1,
+        position: Some(2),
+        ..Default::default()
+    };
+    // Applied strictly: every part these updates render is on the page
+    let view = View::builder()
+        .with_fragments(moosicbox_app_native_ui::session_updated(
+            &state, &loading, &session,
+        ))
+        .with_fragments(now_playing::now_playing_updated(&state, &moved))
+        .build();
+    document
+        .apply_response(view, None, SwapStrategy::This)
+        .unwrap();
+
+    let after = document.root();
+    let text = |id: &str| after.find_element_by_str_id(id).unwrap().to_string();
+    assert!(text(now_playing::NOW_PLAYING_TRACK_ID).contains("Track 2"));
+    assert!(text("player-current-progress").contains("Loading…"));
+
+    for (width, height) in [(80, 24), (120, 40), (140, 60)] {
+        let opts = LayoutOptions {
+            viewport: Size::new(width, height),
+            ..Default::default()
+        };
+        let mut controls = Controls::new();
+        controls.reconcile(after);
+        let tree = layout(after, &opts, &controls.measurer(after)).unwrap();
+        let play = tree.get("player-play-button").unwrap();
+        assert!(
+            play.bounds.right() <= i64::from(width),
+            "{width}x{height}: the controls fit"
+        );
+    }
+}

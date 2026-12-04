@@ -831,6 +831,25 @@ pub async fn playback_quality_route(req: RouteRequest) -> Result<Content, RouteE
         .build())
 }
 
+/// Handles the now playing page.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] for anything but `GET`
+pub async fn now_playing_route(req: RouteRequest) -> Result<Content, RouteError> {
+    if !matches!(req.method, Method::Get) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+
+    let state = convert_state(&STATE).await;
+
+    Ok(titled(
+        moosicbox_app_native_ui::now_playing::now_playing(&state),
+        "Now Playing",
+    )
+    .into())
+}
+
 /// Handles choosing the profile the current connection uses on its server.
 ///
 /// * `GET` shows the profile prompt when the server doesn't have the

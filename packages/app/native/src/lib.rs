@@ -317,6 +317,10 @@ impl AppRoutes for Router {
         .with_route_result("/playback-quality", |req| async {
             routes::answer(req, routes::playback_quality_route).await
         })
+        .with_route_result(
+            moosicbox_app_native_ui::now_playing::NOW_PLAYING_URL,
+            |req| async { routes::answer(req, routes::now_playing_route).await },
+        )
         .with_route_result("/signal-path-dot", |req| async {
             routes::answer(req, routes::signal_path_dot_route).await
         })

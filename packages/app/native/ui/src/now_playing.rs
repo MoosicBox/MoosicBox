@@ -1,0 +1,253 @@
+//! The now playing page.
+//!
+//! Shows the current track's artwork and details large, with the player's
+//! controls and the upcoming tracks. The page takes the player bar's place, so
+//! it's built from the player bar's own pieces: the session updates that keep
+//! the player bar current keep this page current too.
+
+#![allow(clippy::module_name_repetitions)]
+
+use hyperchad::template::{Containers, container};
+use moosicbox_music_models::{AlbumVersionQuality, api::ApiTrack};
+use moosicbox_session_models::ApiUpdateSession;
+
+use crate::{
+    FOOTER_ICON_SIZE,
+    albums::{album_cover_img_from_track, album_page_url},
+    artists::artist_source_page_url,
+    formatting::AlbumVersionQualityFormat as _,
+    is_playing,
+    play_queue::play_queue_content,
+    playback_quality_button, player_current_progress_from_state, player_page, seek_bar,
+    signal_path::signal_path_dot_slot,
+    state::State,
+    transport_controls, volume,
+};
+
+/// URL of the now playing page.
+pub const NOW_PLAYING_URL: &str = "/now-playing";
+/// DOM element ID for the now playing page's track artwork and details.
+pub const NOW_PLAYING_TRACK_ID: &str = "now-playing-track";
+/// Size of the now playing page's artwork in pixels.
+pub const NOW_PLAYING_ART_SIZE: u16 = 256;
+
+/// Renders the now playing page.
+#[must_use]
+pub fn now_playing(state: &State) -> Containers {
+    player_page(
+        state,
+        &container! {
+            div direction=row height=100% {
+                div
+                    flex=1
+                    align-items=center
+                    justify-content=center
+                    gap=15
+                    padding=20
+                    overflow-y=auto
+                {
+                    (now_playing_track(state))
+                    div width=100% max-width=600 gap=10 {
+                        (seek_bar())
+                        div direction=row justify-content=center {
+                            (player_current_progress_from_state(state))
+                        }
+                        (transport_controls(state))
+                        div direction=row justify-content=center align-items=center {
+                            (volume(state, FOOTER_ICON_SIZE))
+                            (playback_quality_button())
+                            (signal_path_dot_slot(is_playing(state)))
+                        }
+                    }
+                }
+                div width=calc(min(450, 35%)) height=100% background=#282a2b {
+                    (play_queue_content(state))
+                }
+            }
+        },
+    )
+}
+
+/// Renders the current track's artwork and details: its title, and links to
+/// its artist and album.
+#[must_use]
+pub fn now_playing_track(state: &State) -> Containers {
+    let track = state
+        .player
+        .playback
+        .as_ref()
+        .and_then(|playback| playback.tracks.get(usize::from(playback.position)));
+    let host = state.connection.as_ref().map(|x| x.api_url.as_str());
+
+    if let (Some(host), Some(track)) = (host, track) {
+        track_details(host, track)
+    } else {
+        container! {
+            div id=(NOW_PLAYING_TRACK_ID) color=#aaa { "Nothing is playing" }
+        }
+    }
+}
+
+/// Renders the now playing page's parts that a session update changes, for
+/// when the page is shown.
+#[must_use]
+pub fn now_playing_updated(state: &State, update: &ApiUpdateSession) -> Containers {
+    if update.position.is_some() || update.playlist.is_some() {
+        now_playing_track(state)
+    } else {
+        container! {}
+    }
+}
+
+/// Renders `track`'s artwork and details.
+fn track_details(host: &str, track: &ApiTrack) -> Containers {
+    let album_url = album_page_url(
+        &track.album_id.to_string(),
+        false,
+        Some(&track.api_source),
+        Some(&track.track_source),
+        track.sample_rate,
+        track.bit_depth,
+    );
+    let artist_url = artist_source_page_url(&track.artist_id.to_string(), &track.api_source);
+    let quality = track_quality(track);
+    let size = NOW_PLAYING_ART_SIZE;
+
+    container! {
+        div id=(NOW_PLAYING_TRACK_ID) align-items=center gap=8 text-align=center {
+            anchor href=(album_url) width=(size) height=(size) margin-bottom=10 {
+                (album_cover_img_from_track(host, track, size))
+            }
+            div font-size=24 { (track.title) }
+            anchor href=(artist_url) color=#ccc { (track.artist) }
+            anchor href=(album_url) color=#aaa { (track.album) }
+            @if !quality.is_empty() {
+                div color=#888 font-size=12 { (quality) }
+            }
+        }
+    }
+}
+
+/// Describes `track`'s audio quality, like "FLAC 96 kHz 24-bit".
+fn track_quality(track: &ApiTrack) -> String {
+    AlbumVersionQuality {
+        format: track.format,
+        bit_depth: track.bit_depth,
+        sample_rate: track.sample_rate,
+        channels: track.channels,
+        source: track.track_source.clone(),
+    }
+    .into_formatted()
+}
+
+#[cfg(test)]
+mod tests {
+    use moosicbox_music_models::api::ApiTrack;
+    use moosicbox_session_models::RepeatMode;
+
+    use super::*;
+    use crate::state::{PlaybackState, PlayerState};
+
+    fn state(position: u16, buffering: bool) -> State {
+        let track = |title: &str| ApiTrack {
+            title: title.into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            duration: 200.0,
+            ..ApiTrack::default()
+        };
+        State {
+            connection: Some(moosicbox_app_models::Connection {
+                name: "Test".into(),
+                api_url: "http://host".into(),
+                profile: None,
+                token: None,
+            }),
+            player: PlayerState {
+                playback: Some(PlaybackState {
+                    session_id: 1,
+                    playing: true,
+                    position,
+                    seek: 12.0,
+                    volume: 1.0,
+                    tracks: vec![track("First"), track("Second"), track("Third")],
+                    repeat: RepeatMode::Off,
+                    shuffle: false,
+                    buffering,
+                }),
+            },
+            ..State::default()
+        }
+    }
+
+    fn html(containers: &Containers) -> String {
+        containers.iter().map(ToString::to_string).collect()
+    }
+
+    #[test_log::test]
+    fn shows_the_current_track_and_the_upcoming_ones() {
+        let page = html(&now_playing(&state(1, false)));
+
+        assert!(page.contains(NOW_PLAYING_TRACK_ID));
+        assert!(page.contains("Second"));
+        assert!(page.contains(crate::play_queue::PLAY_QUEUE_CONTENT_ID));
+        assert!(page.contains(&crate::play_queue::queue_item_id(2)));
+        assert!(!page.contains("Loading…"));
+    }
+
+    #[test_log::test]
+    fn takes_the_player_bars_place() {
+        let page = html(&now_playing(&state(0, false)));
+
+        for id in [
+            "player-play-button",
+            "player-current-progress",
+            "visualization",
+            crate::REPEAT_BUTTON_ID,
+            crate::MUTE_BUTTON_ID,
+        ] {
+            assert_eq!(
+                page.matches(&format!("\"{id}\"")).count(),
+                1,
+                "{id} is on the page once"
+            );
+        }
+        assert!(!page.contains("player-current-playing"));
+    }
+
+    #[test_log::test]
+    fn says_when_the_track_is_loading() {
+        assert!(html(&now_playing(&state(0, true))).contains("Loading…"));
+    }
+
+    #[test_log::test]
+    fn a_new_track_updates_the_details() {
+        let update = ApiUpdateSession {
+            position: Some(2),
+            ..ApiUpdateSession::default()
+        };
+        assert!(html(&now_playing_updated(&state(2, false), &update)).contains("Third"));
+
+        let update = ApiUpdateSession {
+            seek: Some(3.0),
+            ..ApiUpdateSession::default()
+        };
+        assert_eq!(now_playing_updated(&state(2, false), &update), vec![]);
+    }
+
+    #[test_log::test]
+    fn links_the_artist_where_the_track_is_from() {
+        let html = html(&now_playing_track(&state(0, false)));
+        let url = artist_source_page_url("0", &ApiTrack::default().api_source);
+        assert!(
+            html.contains(&url) || html.contains(&url.replace('&', "&amp;")),
+            "{url} in {html}"
+        );
+    }
+
+    #[test_log::test]
+    fn says_when_nothing_is_playing() {
+        let html = html(&now_playing_track(&State::default()));
+        assert!(html.contains("Nothing is playing"));
+    }
+}

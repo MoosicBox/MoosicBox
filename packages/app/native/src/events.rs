@@ -241,7 +241,13 @@ async fn handle_session_update(state: &State, update: &ApiUpdateSession, session
     };
 
     let markup = moosicbox_app_native_ui::session_updated(state, update, session);
-    let view = View::builder().with_fragments(markup).build();
+    // The now playing page's own parts, when it's shown; elsewhere they're
+    // aimed at nothing and dropped
+    let now_playing = moosicbox_app_native_ui::now_playing::now_playing_updated(state, update);
+    let view = View::builder()
+        .with_fragments(markup)
+        .with_fragments(now_playing)
+        .build();
     let response = renderer.render(view).await;
     if let Err(e) = response {
         log::error!("Failed to render: {e:?}");

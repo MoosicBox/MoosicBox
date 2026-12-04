@@ -28,6 +28,13 @@ pub fn artist_page_url(artist_id: &str) -> String {
     format!("/artists?artistId={artist_id}")
 }
 
+/// Constructs a URL for an artist's page from `source`, like a track's artist
+/// from a streaming service.
+#[must_use]
+pub fn artist_source_page_url(artist_id: &str, source: &ApiSource) -> String {
+    format!("{}&source={source}", artist_page_url(artist_id))
+}
+
 /// Constructs a URL for an artist cover image from an `ApiArtist`.
 #[must_use]
 pub fn artist_cover_url_from_artist(

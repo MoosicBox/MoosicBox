@@ -14,6 +14,7 @@ pub mod audio_zones;
 pub mod downloads;
 pub mod formatting;
 pub mod menus;
+pub mod now_playing;
 pub mod play_queue;
 pub mod playback_quality;
 pub mod playback_sessions;
@@ -479,90 +480,19 @@ pub fn connection_indicator(status: &moosicbox_app_models::ConnectionStatus) -> 
 /// Renders the player control panel.
 ///
 /// Includes visualization canvas, playback controls, current track information, and volume controls.
-#[allow(clippy::too_many_lines)]
 #[must_use]
 pub fn player(state: &State) -> Containers {
     container! {
-        div
-            height=(FOOTER_HEIGHT)
-            border-top=((FOOTER_BORDER_SIZE, "#222"))
-            fx-global-shortcut=fx {
-                if get_event_value() == Key::Space {
-                    invoke(Action::TogglePlayback, get_event_value());
-                }
-            }
-        {
-            div height=(VIZ_HEIGHT) padding-y=(VIZ_PADDING) direction=row {
-                canvas
-                    #visualization
-                    cursor=pointer
-                    width=100%
-                    height=(VIZ_HEIGHT)
-                    fx-click=fx {
-                        invoke(
-                            Action::SeekCurrentTrackPercent,
-                            (get_mouse_x_self() / get_width_px_self()).clamp(0.0, 1.0)
-                        )
-                    }
-                    fx-mouse-down=fx {
-                        invoke(
-                            Action::SeekCurrentTrackPercent,
-                            (get_mouse_x_self() / get_width_px_self()).clamp(0.0, 1.0)
-                        ).throttle(150)
-                    }
-                    fx-resize=fx { invoke(Action::RefreshVisualization, get_width_px_self()) }
-                    fx-immediate=fx { invoke(Action::RefreshVisualization, get_width_px_self()) }
-                {}
-            }
+        div height=(FOOTER_HEIGHT) border-top=((FOOTER_BORDER_SIZE, "#222")) {
+            (seek_bar())
             div height=100 direction=row {
                 div flex=1 direction=row align-items=center {
                     (player_current_album_from_state(state, CURRENT_ALBUM_SIZE))
-                    (signal_path::signal_path_dot_slot(
-                        state.player.playback.as_ref().is_some_and(|p| p.playing),
-                    ))
+                    (signal_path::signal_path_dot_slot(is_playing(state)))
                 }
                 div flex=2 align-items=center justify-content=center {
-                    @let button_size = 40;
                     @let progress_size = 20;
-                    div height=(button_size) direction=row justify-content=center {
-                        (shuffle_button(state.player.playback.as_ref().is_some_and(|x| x.shuffle)))
-                        button
-                            width=(button_size)
-                            height=(button_size)
-                            margin-x=5
-                            direction=row
-                            justify-content=center
-                            align-items=center
-                            background=(BACKGROUND)
-                            border-radius=100%
-                            fx-click=(Action::PreviousTrack)
-                        {
-                            @let icon_size = 18;
-                            image
-                                width=(icon_size)
-                                height=(icon_size)
-                                src=(public_img!("previous-button-white.svg"));
-                        }
-                        (player_play_button_from_state(state))
-                        button
-                            width=(button_size)
-                            height=(button_size)
-                            margin-x=5
-                            direction=row
-                            justify-content=center
-                            align-items=center
-                            background=(BACKGROUND)
-                            border-radius=100%
-                            fx-click=(Action::NextTrack)
-                        {
-                            @let icon_size = 18;
-                            image
-                                width=(icon_size)
-                                height=(icon_size)
-                                src=(public_img!("next-button-white.svg"));
-                        }
-                        (repeat_button(state.player.playback.as_ref().map_or_default(|x| x.repeat)))
-                    }
+                    (transport_controls(state))
                     div height=(progress_size) margin-top=10 {
                         (player_current_progress_from_state(state))
                     }
@@ -583,18 +513,7 @@ pub fn player(state: &State) -> Containers {
                             src=(public_img!("speaker-white.svg"));
                         div id=(PLAYING_ON_ID) hx-get="/playing-on" hx-trigger="load" {}
                     }
-                    button
-                        width=(FOOTER_ICON_SIZE)
-                        height=(FOOTER_ICON_SIZE)
-                        margin-left=10
-                        hx-get="/playback-quality"
-                        fx-click=fx { element_by_id(PLAYBACK_QUALITY_ID).toggle_visibility() }
-                    {
-                        image
-                            width=(FOOTER_ICON_SIZE)
-                            height=(FOOTER_ICON_SIZE)
-                            src=(public_img!("more-options-white.svg"));
-                    }
+                    (playback_quality_button())
                     button
                         id=(PLAYBACK_SESSIONS_BUTTON_ID)
                         width=(FOOTER_ICON_SIZE)
@@ -626,6 +545,118 @@ pub fn player(state: &State) -> Containers {
     }
 }
 
+/// Whether the current session is playing.
+fn is_playing(state: &State) -> bool {
+    state.player.playback.as_ref().is_some_and(|x| x.playing)
+}
+
+/// Whether the current session is playing but waiting for audio: its track
+/// is loading, or playback ran out of audio.
+fn is_loading(state: &State) -> bool {
+    state
+        .player
+        .playback
+        .as_ref()
+        .is_some_and(|x| x.playing && x.buffering)
+}
+
+/// Renders the visualization of the current track, which seeks where it's
+/// clicked or dragged.
+#[must_use]
+pub fn seek_bar() -> Containers {
+    container! {
+        div height=(VIZ_HEIGHT) padding-y=(VIZ_PADDING) direction=row {
+            canvas
+                #visualization
+                cursor=pointer
+                width=100%
+                height=(VIZ_HEIGHT)
+                fx-click=fx {
+                    invoke(
+                        Action::SeekCurrentTrackPercent,
+                        (get_mouse_x_self() / get_width_px_self()).clamp(0.0, 1.0)
+                    )
+                }
+                fx-mouse-down=fx {
+                    invoke(
+                        Action::SeekCurrentTrackPercent,
+                        (get_mouse_x_self() / get_width_px_self()).clamp(0.0, 1.0)
+                    ).throttle(150)
+                }
+                fx-resize=fx { invoke(Action::RefreshVisualization, get_width_px_self()) }
+                fx-immediate=fx { invoke(Action::RefreshVisualization, get_width_px_self()) }
+            {}
+        }
+    }
+}
+
+/// Size of the transport buttons (previous, play/pause, next) in pixels.
+const TRANSPORT_BUTTON_SIZE: u16 = 40;
+
+/// Renders the shuffle, previous, play/pause, next and repeat buttons. The
+/// space bar plays and pauses wherever they're shown.
+#[must_use]
+pub fn transport_controls(state: &State) -> Containers {
+    container! {
+        div
+            height=(TRANSPORT_BUTTON_SIZE)
+            direction=row
+            justify-content=center
+            fx-global-shortcut=fx {
+                if get_event_value() == Key::Space {
+                    invoke(Action::TogglePlayback, get_event_value());
+                }
+            }
+        {
+            (shuffle_button(state.player.playback.as_ref().is_some_and(|x| x.shuffle)))
+            (transport_button(public_img!("previous-button-white.svg"), Action::PreviousTrack))
+            (player_play_button_from_state(state))
+            (transport_button(public_img!("next-button-white.svg"), Action::NextTrack))
+            (repeat_button(state.player.playback.as_ref().map_or_default(|x| x.repeat)))
+        }
+    }
+}
+
+/// Renders a round transport button showing `icon`.
+fn transport_button(icon: &str, action: Action) -> Containers {
+    let icon_size = 18;
+
+    container! {
+        button
+            width=(TRANSPORT_BUTTON_SIZE)
+            height=(TRANSPORT_BUTTON_SIZE)
+            margin-x=5
+            direction=row
+            justify-content=center
+            align-items=center
+            background=(BACKGROUND)
+            border-radius=100%
+            fx-click=(action)
+        {
+            image width=(icon_size) height=(icon_size) src=(icon);
+        }
+    }
+}
+
+/// Renders the button that opens the playback quality choices.
+#[must_use]
+pub fn playback_quality_button() -> Containers {
+    container! {
+        button
+            width=(FOOTER_ICON_SIZE)
+            height=(FOOTER_ICON_SIZE)
+            margin-left=10
+            hx-get="/playback-quality"
+            fx-click=fx { element_by_id(PLAYBACK_QUALITY_ID).toggle_visibility() }
+        {
+            image
+                width=(FOOTER_ICON_SIZE)
+                height=(FOOTER_ICON_SIZE)
+                src=(public_img!("more-options-white.svg"));
+        }
+    }
+}
+
 /// DOM element ID for the volume slider container.
 pub const VOLUME_SLIDER_CONTAINER_ID: &str = "volume-slider-container";
 /// DOM element ID for the volume slider.
@@ -638,7 +669,8 @@ pub const VOLUME_SLIDER_VALUE_ID: &str = "volume-slider-value";
 /// Renders the volume control button with hover-activated slider.
 ///
 /// Returns a container with a speaker icon button that reveals a vertical volume slider on hover.
-fn volume(state: &State, size: u16) -> Containers {
+#[must_use]
+pub fn volume(state: &State, size: u16) -> Containers {
     let volume_percent = state.player.playback.as_ref().map_or(1.0, |x| x.volume);
     container! {
         div
@@ -807,11 +839,10 @@ fn volume_slider_value(size: u16, volume_percent: f64) -> Containers {
 /// Displays a pause icon when playing, or a play icon when paused.
 fn player_play_button(playing: bool) -> Containers {
     container! {
-        @let button_size = 40;
         button
             #player-play-button
-            width=(button_size)
-            height=(button_size)
+            width=(TRANSPORT_BUTTON_SIZE)
+            height=(TRANSPORT_BUTTON_SIZE)
             margin-x=5
             direction=row
             justify-content=center
@@ -852,7 +883,7 @@ fn player_current_album(host: &str, track: &ApiTrack, size: u16) -> Containers {
     container! {
         div #player-current-playing flex=1 direction=row align-items=center overflow-x=hidden overflow-y=hidden {
             div width=(size) padding-x=20 align-items=center justify-content=center {
-                anchor href=(format!("/albums?albumId={}&source={}", track.album_id, track.api_source)) width=(size) height=(size) {
+                anchor href=(now_playing::NOW_PLAYING_URL) width=(size) height=(size) {
                     (album_cover_img_from_album(host, &track.into(), size))
                 }
             }
@@ -890,16 +921,6 @@ fn player_current_album_from_state(state: &State, size: u16) -> Containers {
     }
 }
 
-/// Whether the current session is playing but waiting for audio: its track
-/// is loading, or playback ran out of audio.
-fn is_loading(state: &State) -> bool {
-    state
-        .player
-        .playback
-        .as_ref()
-        .is_some_and(|x| x.playing && x.buffering)
-}
-
 /// Renders the current playback progress indicator.
 ///
 /// Displays the current seek position and total duration in a formatted time
@@ -918,7 +939,8 @@ fn player_current_progress(progress: f64, duration: f64, loading: bool) -> Conta
 /// Renders the current playback progress from application state.
 ///
 /// Extracts the current seek position and track duration from state and displays them.
-fn player_current_progress_from_state(state: &State) -> Containers {
+#[must_use]
+pub fn player_current_progress_from_state(state: &State) -> Containers {
     if let Some(playback) = &state.player.playback {
         let track: Option<&ApiTrack> = playback.tracks.get(playback.position as usize);
 
@@ -1185,6 +1207,49 @@ pub fn downloads(state: &State) -> Containers {
 /// * If the `API_SOURCES` `RwLock` is poisoned
 #[must_use]
 pub fn page(state: &State, slot: &Containers) -> Containers {
+    app_layout(
+        state,
+        &container! {
+            section
+                .navigation-bar-and-main-content
+                direction=row
+                height=calc(100% - FOOTER_HEIGHT)
+            {
+                (sidebar_navigation(state))
+                (main(&slot))
+            }
+            (footer(state))
+            (play_queue(state))
+        },
+    )
+}
+
+/// Renders a page that shows the player itself, like the now playing
+/// page: the navigation and the content, without the player bar.
+///
+/// # Panics
+///
+/// * If the `API_SOURCES` `RwLock` is poisoned
+#[must_use]
+pub fn player_page(state: &State, slot: &Containers) -> Containers {
+    app_layout(
+        state,
+        &container! {
+            section .navigation-bar-and-main-content direction=row height=100% {
+                (sidebar_navigation(state))
+                (main(&slot))
+            }
+        },
+    )
+}
+
+/// Renders the application's root around `content`, with the dialogs and
+/// panels every page can open.
+///
+/// # Panics
+///
+/// * If the `API_SOURCES` `RwLock` is poisoned
+fn app_layout(state: &State, content: &Containers) -> Containers {
     let api_sources = API_SOURCES
         .read()
         .unwrap()
@@ -1201,16 +1266,7 @@ pub fn page(state: &State, slot: &Containers) -> Containers {
             position=relative
             color=#fff
         {
-            section
-                .navigation-bar-and-main-content
-                direction=row
-                height=calc(100% - FOOTER_HEIGHT)
-            {
-                (sidebar_navigation(state))
-                (main(&slot))
-            }
-            (footer(state))
-            (play_queue(state))
+            (content)
             (audio_zones())
             (playback_sessions())
             (playback_quality::playback_quality_modal())
