@@ -434,6 +434,9 @@ pub struct ActionEngine {
     sequence: u64,
     timing: BTreeMap<Owner, Timing>,
     loaded_routes: BTreeMap<String, Route>,
+    /// Loaded routes with a `delay:` that haven't fired yet, by source key, with
+    /// the clock time they fire at.
+    delayed_loads: BTreeMap<String, u64>,
     styles: BTreeMap<String, StyledNode>,
     variables: BTreeMap<(String, String), eval::Datum>,
     registrations: BTreeMap<Owner, Registration>,
@@ -488,6 +491,7 @@ impl ActionEngine {
             sequence: 0,
             timing: BTreeMap::new(),
             loaded_routes: BTreeMap::new(),
+            delayed_loads: BTreeMap::new(),
             styles: BTreeMap::new(),
             variables: BTreeMap::new(),
             registrations: BTreeMap::new(),
@@ -641,19 +645,21 @@ impl ActionEngine {
         let values = FormValues::new();
         let mut work = Work::new(root, &event, &values, &mut next)?;
         work.expire();
+        work.release_delayed_loads()?;
         let effects = work.finish()?;
         next.finish_evaluation(&effects);
         *self = next;
         Ok(effects)
     }
 
-    /// Earliest released-effect deadline in the caller's clock units.
+    /// Earliest released-effect or delayed-load deadline in the caller's clock units.
     #[must_use]
     pub fn next_deadline(&self) -> Option<u64> {
         self.styles
             .values()
             .flat_map(|s| &s.layers)
             .filter_map(|l| l.expires)
+            .chain(self.delayed_loads.values().copied())
             .min()
     }
 
@@ -689,6 +695,9 @@ impl ActionEngine {
                     .and_then(|path| selectors::at(root, path))
                     .is_some_and(|node| node.route.as_ref() == Some(route))
         });
+        let loaded_routes = &self.loaded_routes;
+        self.delayed_loads
+            .retain(|key, _| loaded_routes.contains_key(key));
         let rebind = |source: &mut Source| {
             if removed.contains(&source.key) {
                 return false;
@@ -900,6 +909,33 @@ impl<'a> Work<'a> {
                 .layers
                 .retain(|l| l.expires.is_none_or(|at| at > self.event.now_ms));
         }
+    }
+    /// Sends the delayed loads that are due, from sources that still have them.
+    fn release_delayed_loads(&mut self) -> Result<(), ActionError> {
+        let now = self.event.now_ms;
+        let due = self
+            .engine
+            .delayed_loads
+            .iter()
+            .filter(|(_, at)| **at <= now)
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+        for key in due {
+            self.engine.delayed_loads.remove(&key);
+            let Some(path) = self.index.get(&key).cloned() else {
+                continue;
+            };
+            let Some(route) = selectors::at(self.root, &path)
+                .and_then(|node| node.route.as_ref())
+                .filter(|route| self.engine.loaded_routes.get(&key) == Some(*route))
+                .cloned()
+            else {
+                continue;
+            };
+            let source = self.source(&path)?;
+            self.route(&route, Vec::new(), source)?;
+        }
+        Ok(())
     }
     fn finish(self) -> Result<Vec<Effect>, ActionError> {
         let mut changes = Vec::new();

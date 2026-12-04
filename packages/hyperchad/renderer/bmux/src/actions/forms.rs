@@ -1,7 +1,7 @@
 //! Semantic form serialization. File capabilities are supplied by the host, never opened here.
 use super::{ActionError, ActionLimits, Effect, EventKind, RequestEffect, Source, Work, selectors};
 use hyperchad_transformer::{Container, Element, Input};
-use hyperchad_transformer_models::{Route, Selector, SwapStrategy};
+use hyperchad_transformer_models::{Route, RouteTrigger, Selector, SwapStrategy};
 use std::collections::BTreeMap;
 
 /// Opaque authorization to read a selected file. Only the host may mint/resolve `token`.
@@ -314,7 +314,21 @@ impl Work<'_> {
                 } else {
                     Vec::new()
                 };
-                self.route(route, parts, self.event.source.clone())?;
+                let delay = automatic
+                    .then(|| route.trigger())
+                    .flatten()
+                    .and_then(|trigger| RouteTrigger::parse(trigger).delay)
+                    .filter(|delay| !delay.is_zero());
+                if let Some(delay) = delay {
+                    // `load delay:` waits, then loads once, like htmx
+                    let delay = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
+                    self.engine.delayed_loads.insert(
+                        self.event.source.key.clone(),
+                        self.event.now_ms.saturating_add(delay),
+                    );
+                } else {
+                    self.route(route, parts, self.event.source.clone())?;
+                }
                 if automatic {
                     self.engine
                         .loaded_routes
@@ -586,7 +600,7 @@ impl Work<'_> {
         }
         Ok(())
     }
-    fn route(
+    pub(super) fn route(
         &mut self,
         route: &Route,
         parts: Vec<FormPart>,

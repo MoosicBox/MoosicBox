@@ -382,3 +382,50 @@ fn resource_limits_and_capability_validation_fail_closed() {
     assert!(header.contains("field%0D%0Aname"));
     assert!(header.contains("a%22b"));
 }
+
+fn delayed_load_node(key: &str) -> Container {
+    let mut node = load_node(key, "/home/recently-added");
+    if let Some(Route::Get { trigger, .. }) = &mut node.route {
+        *trigger = Some("load delay:2s".into());
+    }
+    node
+}
+
+#[test]
+fn delayed_load_routes_wait_for_their_delay() {
+    let mut root = Container {
+        children: vec![delayed_load_node("retry")],
+        ..Container::default()
+    };
+    let mut engine = ActionEngine::default();
+
+    assert!(
+        load_at(&mut engine, &mut root, vec![0], 0, EventKind::Immediate)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(engine.next_deadline(), Some(2000));
+    assert!(engine.advance_readonly(&root, 1999).unwrap().is_empty());
+    assert!(matches!(
+        engine.advance_readonly(&root, 2000).unwrap().as_slice(),
+        [Effect::Request(_)]
+    ));
+    assert_eq!(engine.next_deadline(), None);
+    assert!(engine.advance_readonly(&root, 5000).unwrap().is_empty());
+}
+
+#[test]
+fn removed_sources_drop_their_delayed_loads() {
+    let mut root = Container {
+        children: vec![delayed_load_node("retry")],
+        ..Container::default()
+    };
+    let mut engine = ActionEngine::default();
+    load_at(&mut engine, &mut root, vec![0], 0, EventKind::Immediate).unwrap();
+
+    root.children.clear();
+    engine.reconcile(&root, 1).unwrap();
+
+    assert_eq!(engine.next_deadline(), None);
+    assert!(engine.advance_readonly(&root, 2000).unwrap().is_empty());
+}
