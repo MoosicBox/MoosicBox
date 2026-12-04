@@ -34,6 +34,11 @@ pub(super) struct TextStyle {
 }
 
 impl TextStyle {
+    /// The inherited text color (`currentColor`), black by default.
+    pub(super) fn foreground(&self) -> Color32 {
+        self.color.map_or(Color32::BLACK, color)
+    }
+
     pub(super) fn resolve(node: &Container, parent: Option<&Self>) -> Self {
         let inherited = parent.cloned().unwrap_or_default();
         Self {
@@ -177,7 +182,7 @@ pub(super) fn text_run(
     rect: egui::Rect,
     scale: f32,
 ) -> Result<TextRun, String> {
-    let foreground = style.color.map_or(Color32::BLACK, color);
+    let foreground = style.foreground();
     let size = style.size.unwrap_or(14.0) * scale;
     if !size.is_finite() || size <= 0.0 {
         return Err("native text requires a finite positive calculated font size".to_owned());

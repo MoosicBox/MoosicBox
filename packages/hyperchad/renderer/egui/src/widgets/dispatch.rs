@@ -602,7 +602,8 @@ impl<F, R, C> WidgetPainter<F, R, C> {
                         egui::Align2::RIGHT_TOP,
                         marker,
                         egui::FontId::proportional(size),
-                        calculated.color.map_or(egui::Color32::BLACK, paint::color),
+                        // The marker takes the item's (inherited) color.
+                        text_style.foreground(),
                     );
                 }
                 (Role::ListItem, false)
