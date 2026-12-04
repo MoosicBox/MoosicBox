@@ -536,6 +536,24 @@ class InteractionContracts(unittest.TestCase):
             CAPTURE.atomic_json(path, dict(version=1))
             self.assertEqual(CAPTURE.bounded_json(path), dict(version=1))
 
+    def test_capture_waits_for_a_quiet_revision(self):
+        # An app pushing updates changes the revision; a capture waits until
+        # it held for the quiet period.
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            app = SimpleNamespace(pid=123, returncode=None, poll=lambda: None)
+            consumer = CAPTURE.InteractionConsumer(
+                directory, "nonce", app, time.monotonic() + 5, None
+            )
+            states = []
+            for frame, revision in [(1, 1), (2, 2), (3, 3), (4, 3), (5, 3), (6, 3)]:
+                state = self.state()
+                state["frame"], state["revision"] = frame, revision
+                states.append(state)
+            consumer.state = lambda: states.pop(0) if len(states) > 1 else states[0]
+            quiet = consumer.wait_quiet(quiet=0.05)
+            self.assertEqual(quiet["revision"], 3)
+
     def test_real_file_exchange_capture_then_finish(self):
         # Mock producer/native adapter validates wire contract only, not native product proof.
         from PIL import Image

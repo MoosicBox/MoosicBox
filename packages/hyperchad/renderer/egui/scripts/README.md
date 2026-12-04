@@ -294,6 +294,8 @@ strictly increases. `capture` requires a later settled frame in the same revisio
 producer publishes `capture-0001.png` **before** `reply-0001.json` containing
 `{version,nonce,seq,status,error,state}`. State is from the exact captured frame.
 Errors/stale revisions are explicit; no silent rebase or arbitrary output path.
+Before requesting a capture the consumer waits until the revision has held for
+0.3 s, so an app that pushes updates is captured at rest.
 `finish` uses the same envelope/reply and acknowledges before orderly exit.
 Producer must ignore already-consumed requests and repaint/poll while waiting.
 Limits: 1 MiB regular non-symlink JSON, 4096 nodes, 64 MiB PNG, ten seconds per

@@ -988,6 +988,8 @@ class NativeXTest:
 SAFE_KEYS = ("Tab", "Shift+Tab", "Ctrl+A", "BackSpace", "Escape", "Left", "Right")
 SEEDED_KEYS = SAFE_KEYS + ("Return", "Space", "Slash", "Up", "Down")
 CAPTURE_NAME = __import__("re").compile(r"[a-z0-9][a-z0-9-]{0,63}")
+# How long the UI must stay unchanged (same revision) before a capture.
+CAPTURE_QUIET_SECONDS = 0.3
 
 
 def fraction_point(value):
@@ -1170,6 +1172,23 @@ class InteractionConsumer:
             time.sleep(0.02)
         raise TimeoutError("interaction phase deadline exceeded")
 
+    def wait_quiet(self, quiet=CAPTURE_QUIET_SECONDS):
+        """A settled state whose revision held for `quiet` seconds, so a
+        capture shows the UI at rest. An app that pushes updates (playback
+        progress) can otherwise change the revision between reading the state
+        and the host taking the capture. (An idle app paints no new frames.)"""
+        since = None
+
+        def quiet_enough(value):
+            nonlocal since
+            now = time.monotonic()
+            if since is None or since[0] != value["revision"]:
+                since = (value["revision"], now)
+                return False
+            return now - since[1] >= quiet
+
+        return self.wait(quiet_enough)
+
     def wait_wheel(self, before, phase):
         """Require the native effect and two distinct settled, stable frames."""
         previous = None
@@ -1291,6 +1310,7 @@ class InteractionConsumer:
                     state, phase["logical_client"], self.requested_scale
                 )
             elif phase["op"] == "capture":
+                state = self.wait_quiet()
                 result = self.request(state, "capture")
                 state = result["state"]
                 self.captures[self.seq] = state
