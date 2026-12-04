@@ -558,6 +558,7 @@ pub fn player(state: &State) -> Containers {
                             src=(public_img!("more-options-white.svg"));
                     }
                     button
+                        id=(PLAYBACK_SESSIONS_BUTTON_ID)
                         width=(FOOTER_ICON_SIZE)
                         height=(FOOTER_ICON_SIZE)
                         margin-left=10
@@ -570,6 +571,7 @@ pub fn player(state: &State) -> Containers {
                             src=(public_img!("sessions-white.svg"));
                     }
                     button
+                        id=(PLAY_QUEUE_BUTTON_ID)
                         fx-click=fx { element_by_id(PLAY_QUEUE_ID).toggle_visibility() }
                         width=(FOOTER_ICON_SIZE)
                         height=(FOOTER_ICON_SIZE)
@@ -1188,6 +1190,10 @@ pub static PLAYBACK_SESSIONS_ID: &str = "playback-sessions";
 pub static PLAYBACK_SESSIONS_CONTENT_ID: &str = "playback-sessions-content";
 /// DOM element ID for the play queue panel.
 pub static PLAY_QUEUE_ID: &str = "play-queue";
+/// DOM element ID for the player bar button that opens the playback sessions.
+pub static PLAYBACK_SESSIONS_BUTTON_ID: &str = "playback-sessions-button";
+/// DOM element ID for the player bar button that opens the play queue.
+pub static PLAY_QUEUE_BUTTON_ID: &str = "play-queue-button";
 
 /// Renders the playback sessions modal dialog.
 ///

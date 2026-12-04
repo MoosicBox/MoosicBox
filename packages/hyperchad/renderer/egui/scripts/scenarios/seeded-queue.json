@@ -8,10 +8,10 @@
       {"op": "assert", "expect": {"route": "/"}},
       {"op": "assert", "expect": {"selector": {"id": "connection-indicator"}, "text_matches": "(?s).*Connected.*"}},
       {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=4&source=Library", "inside": {"id": "recently-added"}, "nth": 0}, "visible": true}},
-      {"op": "click", "selector": {"tag": "button", "inside": {"tag": "footer"}, "nth": -1}},
+      {"op": "click", "selector": {"id": "play-queue-button"}},
       {"op": "assert", "expect": {"selector": {"id": "play-queue"}, "visible": true}},
       {"op": "capture", "name": "queue-open"},
-      {"op": "click", "selector": {"tag": "button", "inside": {"tag": "footer"}, "nth": -1}},
+      {"op": "click", "selector": {"id": "play-queue-button"}},
       {"op": "assert", "expect": {"selector": {"id": "play-queue"}, "visible": false}},
       {"op": "capture", "name": "queue-closed"}
     ]
