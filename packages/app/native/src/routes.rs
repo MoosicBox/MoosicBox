@@ -9,7 +9,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     num::ParseIntError,
     str::FromStr,
-    sync::LazyLock,
+    sync::{
+        LazyLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use hyperchad::{
@@ -2630,6 +2633,19 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn a_newer_search_supersedes_the_results_of_an_older_one() {
+        let older = begin_search();
+        assert!(is_latest_search(older));
+
+        let newer = begin_search();
+        assert!(
+            !is_latest_search(older),
+            "late results for the old query are dropped"
+        );
+        assert!(is_latest_search(newer));
+    }
+
     #[switchy::unsync::test]
     async fn unavailable_content_asks_again_until_the_server_is_back() {
         let req = RouteRequest::from_path(
@@ -3046,10 +3062,28 @@ pub enum SearchError {
     Render(Box<dyn std::error::Error + Send>),
 }
 
+/// The number of the latest search the user asked for.
+///
+/// Results arrive after the route has already answered, so a newer query
+/// cannot cancel them through its request. Each source's results only render
+/// while their search is still the latest one.
+static LATEST_SEARCH: AtomicU64 = AtomicU64::new(0);
+
+/// Starts a new search, superseding any whose results are still on the way.
+fn begin_search() -> u64 {
+    LATEST_SEARCH.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+/// Whether `search` is still the latest search, so its results may render.
+fn is_latest_search(search: u64) -> bool {
+    LATEST_SEARCH.load(Ordering::SeqCst) == search
+}
+
 /// Handles music search across all registered API sources.
 ///
 /// Spawns concurrent search tasks for each music API source and updates the UI
-/// as results arrive.
+/// as results arrive. A newer search supersedes this one: results for an older
+/// query that arrive late are dropped instead of covering the newer ones.
 ///
 /// # Errors
 ///
@@ -3067,6 +3101,7 @@ pub async fn search_route(req: RouteRequest) -> Result<(), RouteError> {
 
     let request = req.parse_form::<SearchRequest>()?;
     let query = request.query.trim();
+    let search = begin_search();
 
     let api_sources = API_SOURCES
         .read()
@@ -3097,7 +3132,7 @@ pub async fn search_route(req: RouteRequest) -> Result<(), RouteError> {
         let query = query.to_owned();
 
         switchy::unsync::task::spawn(async move {
-            if let Err(e) = search_api_source(&host, &query, &api_source).await {
+            if let Err(e) = search_api_source(search, &host, &query, &api_source).await {
                 log::error!("search_route: failed to search {api_source}: {e:?}");
             }
         });
@@ -3106,7 +3141,8 @@ pub async fn search_route(req: RouteRequest) -> Result<(), RouteError> {
     Ok(())
 }
 
-/// Searches one API source and renders its results into the search panel.
+/// Searches one API source and renders its results into the search panel,
+/// unless a newer search has started by the time they arrive.
 ///
 /// # Errors
 ///
@@ -3115,6 +3151,7 @@ pub async fn search_route(req: RouteRequest) -> Result<(), RouteError> {
 /// * [`SearchError::Http`] if the HTTP request or response parsing fails
 /// * [`SearchError::Render`] if rendering the results fails
 async fn search_api_source(
+    search: u64,
     host: &str,
     query: &str,
     api_source: &ApiSource,
@@ -3137,6 +3174,10 @@ async fn search_api_source(
     let results = results
         .remove(api_source)
         .ok_or_else(|| SearchError::InvalidApiSource(api_source.clone()))?;
+    if !is_latest_search(search) {
+        log::debug!("search_api_source: dropping {api_source} results for a superseded query");
+        return Ok(());
+    }
     let markup = results_content(host, api_source, &results.results);
 
     let Some(renderer) = RENDERER.get() else {
