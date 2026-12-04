@@ -211,6 +211,9 @@ impl std::fmt::Display for EventError {
 }
 impl std::error::Error for EventError {}
 
+/// How often a held primary button repeats `MouseDown`, like vanilla-js's interval.
+pub const MOUSE_DOWN_REPEAT_MS: u64 = 16;
+
 /// Abandoned presses remembered until their release.
 const MAX_ABANDONED_GESTURES: usize = 16;
 
@@ -226,6 +229,8 @@ struct Gesture {
     path: Vec<ElementKey>,
     outside: Vec<(ElementKey, usize, Action)>,
     released: bool,
+    /// When `MouseDown` last fired while held, and where the pointer was.
+    held: Option<(u64, Pos2)>,
 }
 
 /// UI-thread-owned persistent routing state. Never recreated per frame.
@@ -704,6 +709,7 @@ impl EventRouter {
                     path: path.clone(),
                     outside,
                     released: false,
+                    held: None,
                 },
             );
             self.last_gesture = Some(pointer.gesture);
@@ -780,6 +786,73 @@ impl EventRouter {
             event.pointer = Some(pointer);
         }
         Ok(out)
+    }
+
+    /// Repeat `MouseDown` while the primary button stays down, with the live pointer
+    /// position, every [`MOUSE_DOWN_REPEAT_MS`] or whenever the pointer moves, so
+    /// dragging a seek bar or volume slider follows the pointer, as vanilla-js's
+    /// held-button interval does. Call once per frame after routing that frame's
+    /// inputs, with monotonic host time. Returns the repeated events and when the
+    /// next repeat is due, for the host to wake then.
+    ///
+    /// # Errors
+    /// * Rejects unsynchronized document membership/bindings or stale geometry.
+    /// * Rejects exhausted operation ordering.
+    pub fn held_mouse_down(
+        &mut self,
+        document: &Document,
+        geometry: &GeometrySnapshot<ElementKey>,
+        now_ms: u64,
+    ) -> Result<(Vec<UiEvent>, Option<u64>), EventError> {
+        self.validate(document, geometry)?;
+        let position = self.position;
+        let mut repeats = Vec::new();
+        let mut next = None::<u64>;
+        for gesture in self.gestures.values_mut() {
+            if gesture.released || gesture.pointer.button != PointerButton::Primary {
+                continue;
+            }
+            let current = position.unwrap_or(gesture.pointer.position);
+            match gesture.held {
+                // The press itself fired this frame; repeats start from here.
+                None => gesture.held = Some((now_ms, current)),
+                Some((last, at))
+                    if at != current || now_ms >= last.saturating_add(MOUSE_DOWN_REPEAT_MS) =>
+                {
+                    gesture.held = Some((now_ms, current));
+                    repeats.push((
+                        gesture.path.clone(),
+                        PointerEvent {
+                            position: current,
+                            ..gesture.pointer
+                        },
+                    ));
+                }
+                Some(_) => {}
+            }
+            if let Some((last, _)) = gesture.held {
+                let due = last.saturating_add(MOUSE_DOWN_REPEAT_MS);
+                next = Some(next.map_or(due, |next| next.min(due)));
+            }
+        }
+        if repeats.is_empty() {
+            return Ok((Vec::new(), next));
+        }
+        self.tick()?;
+        let mut out = Vec::new();
+        for (path, pointer) in repeats {
+            let mut events = self.nearest(
+                geometry,
+                &path,
+                &ActionTrigger::MouseDown,
+                &EventValue::Null,
+            );
+            for event in &mut events {
+                event.pointer = Some(pointer);
+            }
+            out.extend(events);
+        }
+        Ok((out, next))
     }
 
     /// Drop gestures whose targets no longer exist. An unreleased press is
@@ -2238,6 +2311,71 @@ mod tests {
             router.focus(&document, &next_frame, Some(parent), false),
             Err(EventError::IneligibleTarget)
         );
+    }
+
+    #[test]
+    fn held_mouse_down_repeats_with_live_position_until_release() {
+        let document = document(node(
+            "root",
+            0.0,
+            0.0,
+            100.0,
+            100.0,
+            vec![],
+            vec![node(
+                "slider",
+                0.0,
+                0.0,
+                80.0,
+                20.0,
+                vec![ActionTrigger::MouseDown],
+                vec![],
+            )],
+        ));
+        let (mut router, geometry) = setup(&document);
+        let slider = key(&document, "slider");
+        let held = |router: &mut EventRouter, now| {
+            let (events, next) = router.held_mouse_down(&document, &geometry, now).unwrap();
+            let positions = events
+                .iter()
+                .map(|event| {
+                    assert_eq!(event.source.key, slider);
+                    assert_eq!(event.trigger, ActionTrigger::MouseDown);
+                    event.pointer.unwrap().position.x
+                })
+                .collect::<Vec<_>>();
+            (positions, next)
+        };
+        let pressed = router
+            .route(&document, &geometry, pointer(1, true, 10.0, 10.0, None))
+            .unwrap();
+        assert_eq!(pressed.len(), 1);
+        // The press fired this frame: repeats start from it.
+        assert_eq!(held(&mut router, 100), (vec![], Some(116)));
+        assert_eq!(held(&mut router, 110), (vec![], Some(116)));
+        router
+            .route(
+                &document,
+                &geometry,
+                InputEvent::PointerMoved(pos2(30.0, 10.0)),
+            )
+            .unwrap();
+        assert_eq!(held(&mut router, 111), (vec![30.0], Some(127)));
+        assert_eq!(held(&mut router, 127), (vec![30.0], Some(143)));
+        // Dragging outside the element still follows the pointer.
+        router
+            .route(
+                &document,
+                &geometry,
+                InputEvent::PointerMoved(pos2(95.0, 50.0)),
+            )
+            .unwrap();
+        assert_eq!(held(&mut router, 130), (vec![95.0], Some(146)));
+        router
+            .route(&document, &geometry, pointer(1, false, 95.0, 50.0, None))
+            .unwrap();
+        router.end_input_batch();
+        assert_eq!(held(&mut router, 200), (vec![], None));
     }
 
     #[test]

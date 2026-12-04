@@ -269,6 +269,72 @@ fn delayed_load_waits_and_a_reinserted_loader_keeps_polling() {
     assert!(driver.app.take_diagnostics().is_empty());
 }
 
+#[test]
+fn held_mouse_down_follows_the_pointer_until_release() {
+    let mut root = fixture::parse(
+        r#"
+        <div id="root" sx-width="640" sx-height="480" sx-padding="20">
+            <div id="seek" sx-width="400" sx-height="20"></div>
+        </div>
+        "#,
+    );
+    fixture::find_mut(&mut root, "seek")
+        .expect("seek bar")
+        .actions
+        .push(Action {
+            trigger: ActionTrigger::MouseDown,
+            effect: ActionType::Parameterized {
+                action: Box::new(ActionType::Custom {
+                    action: "seek".to_owned(),
+                }),
+                value: hyperchad_actions::logic::CalcValue::MouseX { target: None }.into(),
+            }
+            .into(),
+        });
+    let mut driver = Driver::new(root);
+    driver.settle_on(&["seek"]);
+    let seek = driver.app.geometry()["seek"];
+    let at = |x: f32| egui::pos2(x, seek.center().y);
+    let button = |x: f32, pressed| egui::Event::PointerButton {
+        pos: at(x),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let xs = |driver: &mut Driver| {
+        driver
+            .app
+            .drain_actions()
+            .into_iter()
+            .map(|(name, value)| {
+                assert_eq!(name, "seek");
+                match value {
+                    Some(Value::Real(x)) => x,
+                    other => panic!("seek reported {other:?}"),
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    driver.step(vec![
+        egui::Event::PointerMoved(at(100.0)),
+        button(100.0, true),
+    ]);
+    assert_eq!(xs(&mut driver), [100.0]);
+    // Held still, it repeats on every frame (16.7ms of driver time).
+    driver.step(vec![]);
+    driver.step(vec![]);
+    assert_eq!(xs(&mut driver), [100.0, 100.0]);
+    // Dragging reports where the pointer is now.
+    driver.step(vec![egui::Event::PointerMoved(at(250.0))]);
+    assert_eq!(xs(&mut driver), [250.0]);
+    driver.step(vec![button(250.0, false)]);
+    let _ = xs(&mut driver);
+    for _ in 0..4 {
+        driver.step(vec![]);
+    }
+    assert!(xs(&mut driver).is_empty(), "repeated after release");
+}
+
 fn reported(driver: &mut Driver, name: &str) -> Vec<String> {
     driver
         .app

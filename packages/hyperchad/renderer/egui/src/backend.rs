@@ -1399,6 +1399,20 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
         self.events.end_input_batch();
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let now_ms = ctx.input(|input| (input.time.max(0.0) * 1000.0) as u64);
+        match self
+            .events
+            .held_mouse_down(&self.document, snapshot, now_ms)
+        {
+            Ok((events, next)) => {
+                self.routed_events.extend(events);
+                if let Some(next) = next {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(
+                        next.saturating_sub(now_ms),
+                    ));
+                }
+            }
+            Err(error) => self.diagnostics.push(error.to_string()),
+        }
         self.actions.sync_focus(
             self.interactions
                 .iter()
