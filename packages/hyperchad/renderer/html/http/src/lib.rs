@@ -389,6 +389,10 @@ impl<R: HtmlTagRenderer + Sync> HttpApp<R> {
         };
 
         let has_fragments = matches!(&content, Content::View(v) if !v.fragments.is_empty());
+        let title = match &content {
+            Content::View(view) => view.title.clone(),
+            _ => None,
+        };
         let delete_selectors = if let Content::View(v) = &content {
             if v.delete_selectors.is_empty() {
                 None
@@ -428,7 +432,7 @@ impl<R: HtmlTagRenderer + Sync> HttpApp<R> {
                             content,
                             self.viewport.as_deref(),
                             self.background,
-                            self.title.as_deref(),
+                            boxed_view.title.as_deref().or(self.title.as_deref()),
                             self.description.as_deref(),
                             &self.css_urls,
                             &self.css_paths,
@@ -487,6 +491,13 @@ impl<R: HtmlTagRenderer + Sync> HttpApp<R> {
 
         if has_fragments {
             response = response.header("X-HyperChad-Fragments", "true");
+        }
+
+        if let Some(title) = title {
+            response = response.header(
+                hyperchad_renderer_html::TITLE_HEADER,
+                hyperchad_renderer_html::encode_title_header(&title),
+            );
         }
 
         if let Some(selectors) = delete_selectors {
@@ -985,6 +996,33 @@ mod tests {
             let body_str = std::str::from_utf8(response.body()).unwrap();
             // Partial responses don't include full HTML document structure
             assert!(!body_str.contains("<!DOCTYPE html>"));
+        }
+
+        #[test_log::test(switchy_async::test)]
+        async fn view_titles_name_full_pages_and_travel_with_partial_responses() {
+            let renderer = DefaultHtmlTagRenderer::default();
+            let router = Router::new().with_route("/albums", |_req| async {
+                View::from(Container::default()).with_title("Albums – MoosicBox")
+            });
+            let app = HttpApp::new(renderer, router).with_title("App");
+
+            let full = app.process(&create_route_request("/albums")).await.unwrap();
+            let body = std::str::from_utf8(full.body()).unwrap();
+            assert!(body.contains("<title>Albums – MoosicBox</title>"));
+
+            let mut headers = BTreeMap::new();
+            headers.insert("hx-request".to_string(), "true".to_string());
+            let partial = app
+                .process(&create_route_request_with_headers("/albums", headers))
+                .await
+                .unwrap();
+            assert_eq!(
+                partial
+                    .headers()
+                    .get(hyperchad_renderer_html::TITLE_HEADER)
+                    .unwrap(),
+                "Albums%20%E2%80%93%20MoosicBox"
+            );
         }
 
         #[test_log::test(switchy_async::test)]
