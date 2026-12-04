@@ -194,6 +194,8 @@ pub struct WidgetPainter<F, R, C> {
     opacity: std::collections::BTreeMap<ElementKey, f32>,
     /// Rounded overflow clips that apply to each node's descendants.
     rounded_clips: std::collections::BTreeMap<ElementKey, Vec<paint::RoundedClip>>,
+    /// Computed (inherited) `cursor` of each node that has one.
+    cursors: std::collections::BTreeMap<ElementKey, hyperchad_transformer::models::Cursor>,
 }
 
 impl<F: WidgetAdapter, R, C> WidgetPainter<F, R, C> {
@@ -257,6 +259,7 @@ impl<F, R, C> WidgetPainter<F, R, C> {
             text_styles: std::collections::BTreeMap::new(),
             opacity: std::collections::BTreeMap::new(),
             rounded_clips: std::collections::BTreeMap::new(),
+            cursors: std::collections::BTreeMap::new(),
         }
     }
 }

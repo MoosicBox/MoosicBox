@@ -309,3 +309,55 @@ fn rounded_overflow_hidden_clips_descendant_images_and_backgrounds() {
     assert!(green.points.iter().all(|point| inside(*point)));
     assert!(green.points.len() > 4, "the background follows the curve");
 }
+
+/// The cursor egui is asked to show with the pointer at `point`.
+fn cursor_at(driver: &mut Driver, point: egui::Pos2) -> egui::CursorIcon {
+    driver.step(vec![egui::Event::PointerMoved(point)]);
+    driver.step(vec![]).platform_output.cursor_icon
+}
+
+#[test]
+fn authored_cursor_is_inherited_and_the_topmost_node_wins() {
+    let mut driver = Driver::new(view(
+        r##"
+        <div sx-dir="col" sx-width="600" sx-height="400" sx-color="#000000">
+            <div id="grab" sx-cursor="grab" sx-height="40"><span id="grab-child">Drag me</span></div>
+            <div id="resize" sx-cursor="col-resize" sx-height="40">
+                <div id="auto" sx-cursor="auto" sx-height="20">Auto</div>
+            </div>
+            <button id="button" sx-width="120" sx-height="30">Play</button>
+            <button id="busy" sx-cursor="not-allowed" sx-width="120" sx-height="30">Busy</button>
+            <a id="link" href="/albums" sx-height="20">Albums</a>
+            <canvas id="canvas" sx-cursor="crosshair" sx-width="100" sx-height="40"></canvas>
+            <div id="plain" sx-height="20">Plain</div>
+        </div>
+        "##,
+    ));
+    for _ in 0..4 {
+        driver.step(vec![]);
+    }
+    let geometry = driver.app.geometry();
+    for (id, expected) in [
+        ("grab", egui::CursorIcon::Grab),
+        ("grab-child", egui::CursorIcon::Grab),
+        ("auto", egui::CursorIcon::Default),
+        ("button", egui::CursorIcon::PointingHand),
+        ("busy", egui::CursorIcon::NotAllowed),
+        ("link", egui::CursorIcon::PointingHand),
+        ("canvas", egui::CursorIcon::Crosshair),
+        ("plain", egui::CursorIcon::Default),
+    ] {
+        let rect = geometry
+            .get(id)
+            .unwrap_or_else(|| panic!("missing {id}: {geometry:?}"));
+        assert_eq!(cursor_at(&mut driver, rect.center()), expected, "{id}");
+    }
+    let resize = geometry["resize"];
+    assert_eq!(
+        cursor_at(
+            &mut driver,
+            egui::pos2(resize.center().x, resize.bottom() - 5.0)
+        ),
+        egui::CursorIcon::ResizeColumn
+    );
+}

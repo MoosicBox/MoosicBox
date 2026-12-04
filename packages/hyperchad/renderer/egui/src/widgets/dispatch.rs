@@ -4,6 +4,7 @@ use super::{
     NodeGeometry, NodeOutput, WidgetAdapter, WidgetPainter, egui, paint, text,
 };
 use egui::accesskit::Role;
+use hyperchad_transformer::models::Cursor;
 
 impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for WidgetPainter<F, R, C> {
     fn reconcile(
@@ -22,6 +23,7 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
         self.opacity.retain(|key, _| document.get(*key).is_some());
         self.rounded_clips
             .retain(|key, _| document.get(*key).is_some());
+        self.cursors.retain(|key, _| document.get(*key).is_some());
         for key in document.keys() {
             let mut ancestor = document.parent(key);
             while let Some(parent) = ancestor {
@@ -163,6 +165,7 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
         style.establish_ellipsis(calculated, geometry.content_box);
         self.text_styles.insert(stamp.key, style);
         self.rounded_clips(calculated, geometry);
+        self.inherit_cursor(calculated, geometry);
         Ok(())
     }
 
@@ -198,6 +201,7 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
         text_style.establish_ellipsis(calculated, geometry.content_box);
         self.text_styles.insert(stamp.key, text_style.clone());
         let clips = self.rounded_clips(calculated, geometry);
+        let cursor = self.inherit_cursor(calculated, geometry);
         // Even fully clipped ancestors prepare inherited state for escaping children.
         if geometry.visible_bounds().is_none() {
             return Ok(None);
@@ -213,47 +217,143 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
             geometry.transform.scale,
             &clips,
         );
-        let (role, interactive) = match &authored.element {
+        let (output, structural) = match &authored.element {
             Element::Input { .. }
             | Element::Textarea { .. }
             | Element::Select { .. }
             | Element::Option { .. } => {
                 self.forms.set_rounded_clips(stamp, &clips);
-                return self
+                let output = self
                     .forms
-                    .paint_node(ui, stamp, authored, calculated, geometry)
-                    .map(Some);
+                    .paint_node(ui, stamp, authored, calculated, geometry)?;
+                (output, false)
             }
             Element::Image { .. } => {
                 self.resources.set_rounded_clips(stamp, &clips);
-                return self
+                let output = self
                     .resources
-                    .paint_node(ui, stamp, authored, calculated, geometry)
-                    .map(Some);
+                    .paint_node(ui, stamp, authored, calculated, geometry)?;
+                (output, false)
             }
             Element::Canvas => {
                 self.canvas.set_rounded_clips(stamp, &clips);
-                return self
+                let output = self
                     .canvas
-                    .paint_node(ui, stamp, authored, calculated, geometry)
-                    .map(Some);
+                    .paint_node(ui, stamp, authored, calculated, geometry)?;
+                (output, false)
             }
             _ => {
-                self.paint_structure(&painter, stamp, authored, calculated, geometry, &text_style)?
+                let semantics = self.paint_structure(
+                    &painter,
+                    stamp,
+                    authored,
+                    calculated,
+                    geometry,
+                    &text_style,
+                )?;
+                let output =
+                    self.structural_response(ui, &painter, stamp, authored, geometry, semantics);
+                (output, true)
             }
         };
-        Ok(Some(self.structural_response(
-            ui,
-            &painter,
-            stamp,
-            authored,
-            geometry,
-            (role, interactive),
-        )))
+        apply_cursor(ui, geometry, cursor, structural.then_some(&output.response));
+        Ok(Some(output))
     }
 }
 
+/// Sets the pointer cursor when the pointer is over this node. Nodes paint
+/// back to front, so the topmost node under the pointer sets it last.
+///
+/// An authored (inherited) `cursor` wins. Without one, a structural node shows
+/// the hand when it is an enabled click target and the arrow otherwise, while
+/// native controls keep the cursor egui gives them.
+fn apply_cursor(
+    ui: &egui::Ui,
+    geometry: &NodeGeometry<ElementKey>,
+    cursor: Option<Cursor>,
+    structural: Option<&egui::Response>,
+) {
+    let Some(bounds) = geometry.visible_bounds() else {
+        return;
+    };
+    if !ui
+        .ctx()
+        .pointer_hover_pos()
+        .is_some_and(|pointer| bounds.contains(pointer))
+    {
+        return;
+    }
+    let icon = match (cursor.and_then(cursor_icon), structural) {
+        (Some(icon), _) => icon,
+        (None, Some(response)) if response.sense.senses_click() && response.enabled() => {
+            egui::CursorIcon::PointingHand
+        }
+        (None, Some(_)) => egui::CursorIcon::Default,
+        (None, None) => return,
+    };
+    ui.ctx().set_cursor_icon(icon);
+}
+
+/// The egui cursor for a CSS `cursor` value; `auto` has none.
+const fn cursor_icon(cursor: Cursor) -> Option<egui::CursorIcon> {
+    use egui::CursorIcon as Icon;
+    Some(match cursor {
+        Cursor::Auto => return None,
+        Cursor::Pointer => Icon::PointingHand,
+        Cursor::Text => Icon::Text,
+        Cursor::Crosshair => Icon::Crosshair,
+        Cursor::Move => Icon::Move,
+        Cursor::NotAllowed => Icon::NotAllowed,
+        Cursor::NoDrop => Icon::NoDrop,
+        Cursor::Grab => Icon::Grab,
+        Cursor::Grabbing => Icon::Grabbing,
+        Cursor::AllScroll => Icon::AllScroll,
+        Cursor::ColResize => Icon::ResizeColumn,
+        Cursor::RowResize => Icon::ResizeRow,
+        Cursor::NResize => Icon::ResizeNorth,
+        Cursor::EResize => Icon::ResizeEast,
+        Cursor::SResize => Icon::ResizeSouth,
+        Cursor::WResize => Icon::ResizeWest,
+        Cursor::NeResize => Icon::ResizeNorthEast,
+        Cursor::NwResize => Icon::ResizeNorthWest,
+        Cursor::SeResize => Icon::ResizeSouthEast,
+        Cursor::SwResize => Icon::ResizeSouthWest,
+        Cursor::EwResize => Icon::ResizeHorizontal,
+        Cursor::NsResize => Icon::ResizeVertical,
+        Cursor::NeswResize => Icon::ResizeNeSw,
+        Cursor::ZoomIn => Icon::ZoomIn,
+        Cursor::ZoomOut => Icon::ZoomOut,
+    })
+}
+
 impl<F, R, C> WidgetPainter<F, R, C> {
+    /// The node's computed `cursor` (inherited through the DOM, as in CSS).
+    fn inherit_cursor(
+        &mut self,
+        calculated: &Container,
+        geometry: &NodeGeometry<ElementKey>,
+    ) -> Option<Cursor> {
+        // User-agent styles: links, and buttons through the HTML renderer's
+        // `remove-button-styles` class, show the pointer.
+        let user_agent = matches!(
+            calculated.element,
+            Element::Button { .. } | Element::Anchor { href: Some(_), .. }
+        )
+        .then_some(Cursor::Pointer);
+        let cursor = calculated.cursor.or(user_agent).or_else(|| {
+            geometry
+                .parent
+                .and_then(|key| self.cursors.get(&key))
+                .copied()
+        });
+        if let Some(cursor) = cursor {
+            self.cursors.insert(geometry.key, cursor);
+        } else {
+            self.cursors.remove(&geometry.key);
+        }
+        cursor
+    }
+
     /// Returns the rounded clips that apply to this node and records the clips
     /// for its descendants. Clips follow the containing-block chain, like the
     /// rectangular clip: a fixed node escapes them.
@@ -485,18 +585,13 @@ impl<F, R, C> WidgetPainter<F, R, C> {
             &name,
             disclosure_owner,
         );
-        if interactive {
-            if response.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if response.has_focus() {
-                painter.rect_stroke(
-                    bounds.shrink(1.0),
-                    0.0,
-                    ui.visuals().selection.stroke,
-                    egui::StrokeKind::Inside,
-                );
-            }
+        if interactive && response.has_focus() {
+            painter.rect_stroke(
+                bounds.shrink(1.0),
+                0.0,
+                ui.visuals().selection.stroke,
+                egui::StrokeKind::Inside,
+            );
         }
         NodeOutput {
             response,
