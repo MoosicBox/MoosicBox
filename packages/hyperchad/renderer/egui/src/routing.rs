@@ -369,6 +369,8 @@ pub enum RoutingError {
     UnsafeHeader,
     TooLarge,
     Cancelled,
+    /// No response within [`Routing::request_timeout_ms`].
+    Timeout,
     Stale,
     CookieStoreRequired,
     UnsupportedContent,
@@ -413,6 +415,9 @@ struct Pending {
     cancellation: Arc<Cancellation>,
     taken: bool,
     start: flume::Sender<()>,
+    /// Host time after which the request times out, from its first `expire`.
+    deadline: Option<u64>,
+    timed_out: bool,
 }
 
 /// A queued result held by B while it dispatches lifecycle events before swapping.
@@ -480,6 +485,9 @@ struct AutomaticRoute {
     armed: Option<u64>,
 }
 
+/// Default [`Routing::request_timeout_ms`]: vanilla-js's 30 second fetch timeout.
+pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 30_000;
+
 /// Automatic routes one chain may admit without new scrolling or resizing, so a
 /// response that keeps re-inserting an immediate loader cannot loop forever.
 const MAX_CHAINED_ADMISSIONS: u8 = 4;
@@ -513,6 +521,9 @@ pub struct Routing {
     max_bytes: usize,
     /// Earliest host time a delayed `load` becomes due, for the host to wake.
     automatic_wake: Option<u64>,
+    /// Milliseconds a request may take before it is cancelled with
+    /// `HttpRequestTimeout`, like vanilla-js's fetch timeout. Zero disables it.
+    pub request_timeout_ms: u64,
     pub cookie_policy: CookiePolicy,
     pub external_policy: ExternalPolicy,
 }
@@ -738,6 +749,7 @@ impl Routing {
                 capacity,
                 max_bytes,
                 automatic_wake: None,
+                request_timeout_ms: DEFAULT_REQUEST_TIMEOUT_MS,
                 cookie_policy: CookiePolicy::Reject,
                 external_policy: ExternalPolicy::Reject,
             },
@@ -953,6 +965,8 @@ impl Routing {
                 cancellation,
                 taken: false,
                 start: start_sender,
+                deadline: None,
+                timed_out: false,
             },
         );
         Ok(id)
@@ -1015,6 +1029,34 @@ impl Routing {
                 generation: *generation,
             })
         });
+    }
+
+    /// Time out requests older than [`Self::request_timeout_ms`] at host time
+    /// `now_ms`: each is cancelled, and its completion then reports `Timeout`
+    /// (and `HttpRequestTimeout`) instead of a response. A request's clock
+    /// starts at the first call after its admission. Returns the next deadline,
+    /// for the host to wake.
+    pub fn expire(&mut self, document: &mut Document, now_ms: u64) -> Option<u64> {
+        if self.request_timeout_ms == 0 {
+            return None;
+        }
+        let mut next = None::<u64>;
+        for pending in self.pending.values_mut() {
+            if pending.timed_out || pending.cancellation.cancelled.load(Ordering::Acquire) {
+                continue;
+            }
+            let deadline = *pending
+                .deadline
+                .get_or_insert_with(|| now_ms.saturating_add(self.request_timeout_ms));
+            if now_ms >= deadline {
+                pending.timed_out = true;
+                pending.cancellation.cancel();
+                document.cancel_request(&pending.ticket);
+            } else {
+                next = Some(next.map_or(deadline, |next| next.min(deadline)));
+            }
+        }
+        next
     }
 
     /// Release document authority at facade teardown before dropping this owner.
@@ -1091,7 +1133,9 @@ impl Routing {
         if !document.is_current(pending.context.source) {
             return Vec::new();
         }
-        let phase = if pending.cancellation.cancelled.load(Ordering::Acquire)
+        let phase = if pending.timed_out {
+            RequestPhase::Timeout
+        } else if pending.cancellation.cancelled.load(Ordering::Acquire)
             || !document.request_is_current(&pending.ticket)
         {
             RequestPhase::Abort
@@ -1126,7 +1170,9 @@ impl Routing {
         }
         let message = prepared.message;
         let pending = self.pending.remove(&message.id)?;
-        let outcome = if pending.cancellation.cancelled.load(Ordering::Acquire) {
+        let outcome = if pending.timed_out {
+            Err(RoutingError::Timeout)
+        } else if pending.cancellation.cancelled.load(Ordering::Acquire) {
             Err(RoutingError::Cancelled)
         } else if !document.request_is_current(&pending.ticket) {
             Err(RoutingError::Stale)
@@ -1857,6 +1903,40 @@ mod tests {
             routing.try_complete(&mut document).unwrap().outcome,
             Ok(NativeOutcome::Applied(_))
         ));
+    }
+
+    #[test]
+    fn slow_requests_time_out_with_timeout_lifecycle_and_no_response() {
+        use crate::events::{InputEvent, RequestPhase};
+        let (mut document, source) = fixture();
+        let (mut routing, worker) = coordinator();
+        routing.request_timeout_ms = 1_000;
+        let id = routing.submit(&mut document, request(source)).unwrap();
+        let router = Router::new().with_route("/local", |_| std::future::pending::<View>());
+        let mut work = Box::pin(worker.run(router));
+        pump(work.as_mut());
+
+        // The clock starts at the first check; nothing expires before the deadline.
+        assert_eq!(routing.expire(&mut document, 5_000), Some(6_000));
+        assert_eq!(routing.expire(&mut document, 5_999), Some(6_000));
+        assert!(routing.try_take().is_none());
+
+        assert_eq!(routing.expire(&mut document, 6_000), None);
+        pump(work.as_mut());
+        let prepared = routing.try_take().expect("timed-out request completes");
+        let phases = routing
+            .terminal_events(&document, &prepared)
+            .into_iter()
+            .map(|event| match event {
+                InputEvent::Request { phase, .. } => phase,
+                _ => panic!("unexpected event"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(phases, [RequestPhase::After, RequestPhase::Timeout]);
+        let completion = routing.complete(&mut document, prepared).unwrap();
+        assert_eq!(completion.id, id);
+        assert!(matches!(completion.outcome, Err(RoutingError::Timeout)));
+        assert_eq!(document.pending_requests(), 0);
     }
 
     #[test]

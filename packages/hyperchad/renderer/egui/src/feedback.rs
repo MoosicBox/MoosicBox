@@ -723,7 +723,8 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
         let requests = self.app.geometry().map_or_else(Vec::new, |geometry| {
             routing.automatic_requests(self.app.document(), geometry, ctx.content_rect(), now)
         });
-        if let Some(wake) = routing.automatic_wake() {
+        let timeout = routing.expire(self.app.document_mut(), now);
+        for wake in [routing.automatic_wake(), timeout].into_iter().flatten() {
             ctx.request_repaint_after(std::time::Duration::from_millis(wake.saturating_sub(now)));
         }
         self.routing = Some(routing);
