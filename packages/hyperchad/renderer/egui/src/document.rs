@@ -86,7 +86,17 @@ pub enum DocumentError {
     StaleSource,
     StaleRequest,
     IdentityExhausted,
+    /// The view's payload exceeds [`MAX_VIEW_BYTES`] or nests deeper than
+    /// [`MAX_DOCUMENT_DEPTH`] (alone or where it lands); nothing is applied.
+    TooLarge,
 }
+
+/// Most bytes (estimated: nodes plus their owned strings) one view may carry.
+pub const MAX_VIEW_BYTES: usize = 64 * 1024 * 1024;
+
+/// Deepest element nesting a document may reach, so layout and painting,
+/// which recurse through the tree, stay within bounded stack.
+pub const MAX_DOCUMENT_DEPTH: usize = 128;
 
 impl fmt::Display for DocumentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -94,6 +104,7 @@ impl fmt::Display for DocumentError {
             Self::StaleSource => "view source no longer exists",
             Self::StaleRequest => "request was superseded or its source/targets changed",
             Self::IdentityExhausted => "document identity or generation counter exhausted",
+            Self::TooLarge => "view exceeds the document size or depth budget",
         })
     }
 }
@@ -319,6 +330,7 @@ impl Document {
     /// # Errors
     /// * `StaleSource` when an element-origin source is no longer live.
     /// * `IdentityExhausted` when a monotonic counter cannot advance.
+    /// * `TooLarge` when the payload exceeds the byte or depth budget.
     ///
     /// # Panics
     /// * If the private tree and identity indexes disagree (an internal invariant bug).
@@ -337,6 +349,7 @@ impl Document {
                 Some(*source)
             }
         };
+        admit(&view)?;
         let before = self.stamps();
         // Staging copies the tree for rollback, unless the view replaces it.
         let replaces_tree = matches!(origin, ViewOrigin::Navigation)
@@ -386,6 +399,7 @@ impl Document {
                 }
             }
         }
+        staged.check_depth()?;
         // A retained key's generation describes its entire content subtree. Normalize
         // once per transaction, including ancestors changed by descendant operations.
         let Self {
@@ -431,6 +445,18 @@ impl Document {
         staged.revision = next_revision();
         *self = staged;
         Ok(summary)
+    }
+
+    /// Rejects a tree nested deeper than [`MAX_DOCUMENT_DEPTH`].
+    fn check_depth(&self) -> Result<(), DocumentError> {
+        if self
+            .paths
+            .values()
+            .any(|path| path.len() > MAX_DOCUMENT_DEPTH)
+        {
+            return Err(DocumentError::TooLarge);
+        }
+        Ok(())
     }
 
     /// Latest-wins is scoped by `(source identity, scope)`, not by global document
@@ -792,6 +818,48 @@ impl Document {
             )
             .collect()
     }
+}
+
+/// Rejects a view whose payload alone exceeds the byte or depth budget,
+/// before anything is staged. Walks without recursion, stopping at the first
+/// excess, so a hostile payload cannot exhaust the stack here either.
+fn admit(view: &View) -> Result<(), DocumentError> {
+    let mut bytes = 0usize;
+    let mut stack: Vec<(&Container, usize)> = view
+        .primary
+        .iter()
+        .chain(view.fragments.iter().map(|fragment| &fragment.container))
+        .map(|node| (node, 1))
+        .collect();
+    while let Some((node, depth)) = stack.pop() {
+        bytes = bytes
+            .saturating_add(std::mem::size_of::<Container>())
+            .saturating_add(owned_bytes(node));
+        if bytes > MAX_VIEW_BYTES || depth > MAX_DOCUMENT_DEPTH {
+            return Err(DocumentError::TooLarge);
+        }
+        stack.extend(node.children.iter().map(|child| (child, depth + 1)));
+    }
+    Ok(())
+}
+
+/// Heap bytes a node owns outside its children: identifiers, classes, data
+/// and text. An estimate for the budget, not an allocator measurement.
+fn owned_bytes(node: &Container) -> usize {
+    let text = match &node.element {
+        hyperchad_transformer::Element::Raw { value }
+        | hyperchad_transformer::Element::Text { value } => value.len(),
+        _ => 0,
+    };
+    node.str_id.as_ref().map_or(0, String::len)
+        + node.classes.iter().map(String::len).sum::<usize>()
+        + node
+            .data
+            .iter()
+            .map(|(name, value)| name.len() + value.len())
+            .sum::<usize>()
+        + node.children.capacity() * std::mem::size_of::<Container>()
+        + text
 }
 
 /// Gives each retained node of the staged tree its old generation if its
@@ -1431,6 +1499,66 @@ mod tests {
         assert_eq!(result.unwrap_err(), DocumentError::IdentityExhausted);
         assert_eq!(document.roots(), before);
         assert!(document.get(key(&document, "b")).is_some());
+    }
+
+    #[test]
+    fn oversized_or_too_deep_views_are_rejected_without_changes() {
+        fn chain(depth: usize) -> Container {
+            (1..depth).fold(node(1, Some("leaf"), vec![]), |child, _| {
+                node(1, None, vec![child])
+            })
+        }
+        let mut document = fixture();
+        let before = document.roots().to_vec();
+        let revision = document.revision();
+        let source = key(&document, "a");
+
+        let deep = View::from(chain(MAX_DOCUMENT_DEPTH + 1));
+        assert_eq!(
+            document
+                .apply_view(deep, ViewOrigin::Navigation)
+                .unwrap_err(),
+            DocumentError::TooLarge
+        );
+
+        let huge = View::from(Container {
+            element: hyperchad_transformer::Element::Raw {
+                value: "x".repeat(MAX_VIEW_BYTES + 1),
+            },
+            ..Container::default()
+        });
+        assert_eq!(
+            document
+                .apply_view(huge, ViewOrigin::Navigation)
+                .unwrap_err(),
+            DocumentError::TooLarge
+        );
+
+        // A payload within budget alone may not land deeper than the budget:
+        // `a` is at depth 2, and the chain under the envelope fits the budget.
+        let nested = View {
+            primary: Some(Container::from(vec![chain(MAX_DOCUMENT_DEPTH - 1)])),
+            ..View::default()
+        };
+        assert_eq!(
+            document
+                .apply_view(
+                    nested,
+                    ViewOrigin::Element {
+                        source,
+                        target: Selector::SelfTarget,
+                        strategy: SwapStrategy::BeforeEnd,
+                    },
+                )
+                .unwrap_err(),
+            DocumentError::TooLarge
+        );
+        assert_eq!(document.roots(), before);
+        assert_eq!(document.revision(), revision);
+
+        let fits = View::from(chain(MAX_DOCUMENT_DEPTH));
+        assert!(document.apply_view(fits, ViewOrigin::Navigation).is_ok());
+        assert_ne!(document.revision(), revision);
     }
 
     #[test]
