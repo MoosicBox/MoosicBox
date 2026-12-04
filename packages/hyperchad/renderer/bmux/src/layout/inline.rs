@@ -186,6 +186,47 @@ fn resolve_fixed_px(number: Option<&Number>) -> Option<u16> {
     Some(value.round().clamp(1.0, f32::from(u16::MAX)) as u16)
 }
 
+fn resolve_nonneg_px(number: Option<&Number>) -> u16 {
+    resolve_fixed_px(number).unwrap_or(0)
+}
+
+fn resolve_intended_aspect_ratio(node: &Container, border: BorderEdges) -> Option<(u16, u16)> {
+    if let (Some(w), Some(h)) = (
+        resolve_fixed_px(node.width.as_ref()),
+        resolve_fixed_px(node.height.as_ref()),
+    ) {
+        return Some((w, h));
+    }
+    if node.children.len() == 1 {
+        let child = &node.children[0];
+        if let (Some(cw), Some(ch)) = (
+            resolve_fixed_px(child.width.as_ref()),
+            resolve_fixed_px(child.height.as_ref()),
+        ) {
+            let pad_h = resolve_nonneg_px(node.padding_left.as_ref())
+                .saturating_add(resolve_nonneg_px(node.padding_right.as_ref()));
+            let pad_v = resolve_nonneg_px(node.padding_top.as_ref())
+                .saturating_add(resolve_nonneg_px(node.padding_bottom.as_ref()));
+            let border_h = border
+                .left
+                .map_or(0, |b| b.width_px)
+                .saturating_add(border.right.map_or(0, |b| b.width_px));
+            let border_v = border
+                .top
+                .map_or(0, |b| b.width_px)
+                .saturating_add(border.bottom.map_or(0, |b| b.width_px));
+            let w = resolve_fixed_px(node.width.as_ref())
+                .unwrap_or_else(|| cw.saturating_add(pad_h).saturating_add(border_h));
+            let h = resolve_fixed_px(node.height.as_ref())
+                .unwrap_or_else(|| ch.saturating_add(pad_v).saturating_add(border_v));
+            if w > 0 && h > 0 {
+                return Some((w, h));
+            }
+        }
+    }
+    None
+}
+
 impl BoxDecoration {
     #[must_use]
     #[allow(clippy::cast_precision_loss)]
@@ -210,13 +251,7 @@ impl BoxDecoration {
             bottom_right: resolve_radius_px(node.border_bottom_right_radius.as_ref(), min_px),
             bottom_left: resolve_radius_px(node.border_bottom_left_radius.as_ref(), min_px),
         };
-        let aspect_ratio = match (
-            resolve_fixed_px(node.width.as_ref()),
-            resolve_fixed_px(node.height.as_ref()),
-        ) {
-            (Some(w), Some(h)) => Some((w, h)),
-            _ => None,
-        };
+        let aspect_ratio = resolve_intended_aspect_ratio(node, border);
         let has_own_background = node.background.is_some();
         Self {
             border,

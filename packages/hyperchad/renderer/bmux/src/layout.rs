@@ -2383,6 +2383,7 @@ impl<M: LeafMeasure> Engine<'_, M> {
             if !reuse {
                 #[cfg(test)]
                 positioned_work::rebuild();
+                let original_parent_bg = draft.style.parent_bg;
                 draft = self
                     .node(
                         draft.source,
@@ -2394,6 +2395,9 @@ impl<M: LeafMeasure> Engine<'_, M> {
                         draft.path.len(),
                     )?
                     .expect("visible positioned node");
+                // Rebuilding from `draft.style` calls `inherit` a second time,
+                // which would otherwise overwrite `parent_bg` with the node's own `bg`.
+                draft.style.parent_bg = original_parent_bg;
             }
         }
         let mut bounds = draft.rect.translated(origin.0, origin.1);

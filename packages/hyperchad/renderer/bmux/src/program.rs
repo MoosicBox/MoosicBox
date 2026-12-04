@@ -906,13 +906,14 @@ impl BmuxProgram {
             let source = at_path(root_ref, &node.path);
             let is_media = source
                 .is_some_and(|s| matches!(s.element, Element::Image { .. } | Element::Canvas));
-            let kitty_rounded = self.shared.config.graphics_enabled
+            let kitty_covered_tiles = if self.shared.config.graphics_enabled
                 && self.kitty_graphics_available
                 && !is_media
                 && node.decoration.has_own_background
                 && node.style.background_fill == crate::layout::BackgroundFill::Opaque
                 && node.decoration.radius.any()
-                && collect_rounded_corner_tiles(
+            {
+                collect_rounded_corner_tiles(
                     &mut self.graphics,
                     &self.namespace,
                     default_bg,
@@ -921,7 +922,10 @@ impl BmuxProgram {
                     &occluders,
                     &occupied,
                     &mut deferred_corner_tiles,
-                );
+                )
+            } else {
+                Vec::new()
+            };
             // Paint each node completely before advancing to the next layer.
             // A later overlay must cover earlier controls and image fallbacks,
             // not just the text/background pass.
@@ -929,7 +933,7 @@ impl BmuxProgram {
                 node,
                 &self.controls,
                 cx,
-                kitty_rounded,
+                &kitty_covered_tiles,
             );
             cx.with_style(node.style.style, |cx| {
                 self.controls.paint(&node.key, cx);
@@ -3933,12 +3937,12 @@ fn collect_rounded_corner_tiles(
     occluders: &[(usize, &[usize], layout::CellRect)],
     occupied: &[(usize, layout::CellRect)],
     out: &mut Vec<bmux_tui::image::ImagePlacement>,
-) -> bool {
+) -> Vec<layout::CellRect> {
     if node.bounds.width < 2 || node.bounds.height == 0 {
-        return false;
+        return Vec::new();
     }
     let Some(fill) = node.style.style.bg.and_then(color_to_rgba) else {
-        return false;
+        return Vec::new();
     };
     let parent = node
         .decoration
@@ -3952,7 +3956,7 @@ fn collect_rounded_corner_tiles(
         .and_then(color_to_rgba)
         .map(|color| (color, node.decoration.border.max_width_px()));
     if fill == parent && border.is_none() {
-        return false;
+        return Vec::new();
     }
     let radii = node.decoration.radius.as_array();
     let tiles = rounded_perimeter_tile_rects(
@@ -3963,23 +3967,24 @@ fn collect_rounded_corner_tiles(
         occupied,
     );
     if tiles.is_empty() {
-        return false;
+        return Vec::new();
     }
-    let (allow_h_inset, allow_v_inset) = perimeter_edges_covered(node.bounds, &tiles);
+    let (max_cols, max_rows) = perimeter_inset_limits(node.bounds, &tiles);
     let inscribed_aspect = node
         .decoration
         .aspect_ratio
-        .map(|(w, h)| (f64::from(w) / f64::from(h), allow_h_inset, allow_v_inset));
+        .map(|(w, h)| (f64::from(w) / f64::from(h), max_cols, max_rows));
     let placement_key = format!("{namespace}:z-rounded:{}", node.key);
     let box_rect = node.bounds.terminal();
     let clip_rect = node.clip.terminal();
-    let mut fragment_index = 0usize;
+    let mut covered = Vec::new();
     for tile in tiles {
         let visible_regions =
             subtract_non_descendant_occluders(tile.intersection(node.clip), node, occluders);
         for region in visible_regions {
             let tile_rect = tile.terminal();
             let region_rect = region.terminal();
+            let fragment_index = covered.len();
             let key = if fragment_index == 0 {
                 placement_key.clone()
             } else {
@@ -3992,7 +3997,7 @@ fn collect_rounded_corner_tiles(
                 clip_rect,
                 cell_pixels,
                 fill,
-                parent,
+                None,
                 border,
                 radii,
                 inscribed_aspect,
@@ -4000,11 +4005,11 @@ fn collect_rounded_corner_tiles(
                 placement.destination = region_rect;
                 placement.clip = region_rect;
                 out.push(placement);
-                fragment_index += 1;
+                covered.push(region);
             }
         }
     }
-    fragment_index > 0
+    covered
 }
 
 fn cell_covered_by_any(x: i64, y: i64, tiles: &[layout::CellRect]) -> bool {
@@ -4013,24 +4018,47 @@ fn cell_covered_by_any(x: i64, y: i64, tiles: &[layout::CellRect]) -> bool {
         .any(|tile| x >= tile.x && x < tile.right() && y >= tile.y && y < tile.bottom())
 }
 
-/// Returns `(left_and_right_edges_covered, top_and_bottom_edges_covered)`.
+/// Returns `(max_h_inset_cells, max_v_inset_cells)` — how many full columns on
+/// BOTH left and right edges, and how many full rows on BOTH top and bottom
+/// edges, are completely covered by emitted Kitty tiles.
 ///
-/// Insetting a rounded shape along an axis is only seamless when the entire
-/// opposite perimeter edges are covered by emitted Kitty tiles (never leaving
-/// uncovered edge cells filled to the outer boundary).
-fn perimeter_edges_covered(bounds: layout::CellRect, tiles: &[layout::CellRect]) -> (bool, bool) {
+/// Insetting a rounded shape along an axis is seamless up to this thickness
+/// without ever exposing uncovered interior cells filled to the outer boundary.
+fn perimeter_inset_limits(bounds: layout::CellRect, tiles: &[layout::CellRect]) -> (u16, u16) {
     if bounds.width == 0 || bounds.height == 0 {
-        return (false, false);
+        return (0, 0);
     }
-    let left_x = bounds.x;
-    let right_x = bounds.right() - 1;
-    let top_y = bounds.y;
-    let bottom_y = bounds.bottom() - 1;
-    let left_right = (bounds.y..bounds.bottom())
-        .all(|y| cell_covered_by_any(left_x, y, tiles) && cell_covered_by_any(right_x, y, tiles));
-    let top_bottom = (bounds.x..bounds.right())
-        .all(|x| cell_covered_by_any(x, top_y, tiles) && cell_covered_by_any(x, bottom_y, tiles));
-    (left_right, top_bottom)
+    let max_cols = usize::try_from(bounds.width.div_ceil(2)).unwrap_or(0);
+    let mut h_cells = 0u16;
+    for offset in 0..max_cols {
+        let dx = i64::try_from(offset).unwrap_or(0);
+        let left_x = bounds.x + dx;
+        let right_x = bounds.right() - 1 - dx;
+        let ok = (bounds.y..bounds.bottom()).all(|y| {
+            cell_covered_by_any(left_x, y, tiles) && cell_covered_by_any(right_x, y, tiles)
+        });
+        if ok {
+            h_cells = h_cells.saturating_add(1);
+        } else {
+            break;
+        }
+    }
+    let max_rows = usize::try_from(bounds.height.div_ceil(2)).unwrap_or(0);
+    let mut v_cells = 0u16;
+    for offset in 0..max_rows {
+        let dy = i64::try_from(offset).unwrap_or(0);
+        let top_y = bounds.y + dy;
+        let bottom_y = bounds.bottom() - 1 - dy;
+        let ok = (bounds.x..bounds.right()).all(|x| {
+            cell_covered_by_any(x, top_y, tiles) && cell_covered_by_any(x, bottom_y, tiles)
+        });
+        if ok {
+            v_cells = v_cells.saturating_add(1);
+        } else {
+            break;
+        }
+    }
+    (h_cells, v_cells)
 }
 
 const fn color_to_rgba(color: bmux_tui::style::Color) -> Option<[u8; 4]> {
@@ -4129,6 +4157,101 @@ fn rect_overlaps_any(
     })
 }
 
+fn expand_perimeter_strips(
+    bounds: layout::CellRect,
+    node_paint_order: usize,
+    occupied: &[(usize, layout::CellRect)],
+    tiles: &mut Vec<layout::CellRect>,
+) {
+    let expand = bounds.width <= 32 && bounds.height <= 16;
+    let max_rows = if expand { bounds.height } else { 1 };
+    let max_cols = if expand { bounds.width } else { 1 };
+    let mut top_h = 0u64;
+    while top_h < max_rows {
+        let row = layout::CellRect::new(
+            bounds.x,
+            bounds.y + i64::try_from(top_h).unwrap_or(0),
+            bounds.width,
+            1,
+        );
+        if rect_overlaps_any(row, node_paint_order, occupied) {
+            break;
+        }
+        top_h += 1;
+    }
+    let mut bot_h = 0u64;
+    while bot_h < max_rows && top_h + bot_h < bounds.height {
+        let row = layout::CellRect::new(
+            bounds.x,
+            bounds.bottom() - 1 - i64::try_from(bot_h).unwrap_or(0),
+            bounds.width,
+            1,
+        );
+        if rect_overlaps_any(row, node_paint_order, occupied) {
+            break;
+        }
+        bot_h += 1;
+    }
+    if top_h > 0 {
+        tiles.push(layout::CellRect::new(
+            bounds.x,
+            bounds.y,
+            bounds.width,
+            top_h,
+        ));
+    }
+    if bot_h > 0 {
+        tiles.push(layout::CellRect::new(
+            bounds.x,
+            bounds.bottom() - i64::try_from(bot_h).unwrap_or(0),
+            bounds.width,
+            bot_h,
+        ));
+    }
+    let mid_h = bounds.height.saturating_sub(top_h + bot_h);
+    if mid_h == 0 {
+        return;
+    }
+    let mid_y = bounds.y + i64::try_from(top_h).unwrap_or(0);
+    let mut left_w = 0u64;
+    while left_w < max_cols {
+        let col = layout::CellRect::new(
+            bounds.x + i64::try_from(left_w).unwrap_or(0),
+            mid_y,
+            1,
+            mid_h,
+        );
+        if rect_overlaps_any(col, node_paint_order, occupied) {
+            break;
+        }
+        left_w += 1;
+    }
+    let mut right_w = 0u64;
+    while right_w < max_cols && left_w + right_w < bounds.width {
+        let col = layout::CellRect::new(
+            bounds.right() - 1 - i64::try_from(right_w).unwrap_or(0),
+            mid_y,
+            1,
+            mid_h,
+        );
+        if rect_overlaps_any(col, node_paint_order, occupied) {
+            break;
+        }
+        right_w += 1;
+    }
+    if left_w > 0 {
+        tiles.push(layout::CellRect::new(bounds.x, mid_y, left_w, mid_h));
+    }
+    if right_w > 0 {
+        tiles.push(layout::CellRect::new(
+            bounds.right() - i64::try_from(right_w).unwrap_or(0),
+            mid_y,
+            right_w,
+            mid_h,
+        ));
+    }
+}
+
 fn rounded_perimeter_tile_rects(
     bounds: layout::CellRect,
     radii: [u16; 4],
@@ -4160,25 +4283,7 @@ fn rounded_perimeter_tile_rects(
     // need full perimeter strips (top, bottom, left, right) so the curve and
     // stroke stay continuous around the entire box without covering interior text.
     if has_border || max_radius > 16 {
-        let top = layout::CellRect::new(bounds.x, bounds.y, bounds.width, 1);
-        let bottom = layout::CellRect::new(bounds.x, bounds.bottom() - 1, bounds.width, 1);
-        if !rect_overlaps_any(top, node_paint_order, occupied) {
-            tiles.push(top);
-        }
-        if !rect_overlaps_any(bottom, node_paint_order, occupied) {
-            tiles.push(bottom);
-        }
-        if bounds.height > 2 {
-            let mid_h = bounds.height - 2;
-            let left = layout::CellRect::new(bounds.x, bounds.y + 1, 1, mid_h);
-            let right = layout::CellRect::new(bounds.right() - 1, bounds.y + 1, 1, mid_h);
-            if !rect_overlaps_any(left, node_paint_order, occupied) {
-                tiles.push(left);
-            }
-            if !rect_overlaps_any(right, node_paint_order, occupied) {
-                tiles.push(right);
-            }
-        }
+        expand_perimeter_strips(bounds, node_paint_order, occupied, &mut tiles);
         if !tiles.is_empty() {
             return tiles;
         }

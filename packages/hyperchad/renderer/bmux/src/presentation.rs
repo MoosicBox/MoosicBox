@@ -531,19 +531,83 @@ pub(crate) fn paint_text(
     cx: &mut PaintCx<'_, '_>,
 ) {
     for node in &tree.nodes {
-        paint_node_text_with_options(node, controls, cx, false);
+        paint_node_text_with_options(node, controls, cx, &[]);
     }
+}
+
+fn subtract_cell_rects(
+    base: crate::layout::CellRect,
+    cutouts: &[crate::layout::CellRect],
+) -> Vec<crate::layout::CellRect> {
+    let mut regions = vec![base];
+    for &cut in cutouts {
+        let mut next = Vec::with_capacity(regions.len());
+        for region in regions {
+            let overlap = region.intersection(cut);
+            if overlap.width == 0 || overlap.height == 0 {
+                next.push(region);
+                continue;
+            }
+            if overlap.y > region.y {
+                next.push(crate::layout::CellRect::new(
+                    region.x,
+                    region.y,
+                    region.width,
+                    u64::try_from(overlap.y - region.y).unwrap_or(0),
+                ));
+            }
+            if overlap.bottom() < region.bottom() {
+                next.push(crate::layout::CellRect::new(
+                    region.x,
+                    overlap.bottom(),
+                    region.width,
+                    u64::try_from(region.bottom() - overlap.bottom()).unwrap_or(0),
+                ));
+            }
+            if overlap.x > region.x {
+                next.push(crate::layout::CellRect::new(
+                    region.x,
+                    overlap.y,
+                    u64::try_from(overlap.x - region.x).unwrap_or(0),
+                    overlap.height,
+                ));
+            }
+            if overlap.right() < region.right() {
+                next.push(crate::layout::CellRect::new(
+                    overlap.right(),
+                    overlap.y,
+                    u64::try_from(region.right() - overlap.right()).unwrap_or(0),
+                    overlap.height,
+                ));
+            }
+        }
+        regions = next;
+        if regions.is_empty() {
+            break;
+        }
+    }
+    regions
+}
+
+fn cell_rect_to_local(bounds: crate::layout::CellRect) -> LocalRect {
+    LocalRect::new(
+        i32::try_from(bounds.x).unwrap_or(if bounds.x < 0 { i32::MIN } else { i32::MAX }),
+        bounds.y,
+        u16::try_from(bounds.width).unwrap_or(u16::MAX),
+        u16::try_from(bounds.height).unwrap_or(u16::MAX),
+    )
 }
 
 pub(crate) fn paint_node_text_with_options(
     node: &crate::layout::ResolvedNode,
     controls: &crate::controls::Controls,
     cx: &mut PaintCx<'_, '_>,
-    skip_unicode_border: bool,
+    kitty_covered_tiles: &[crate::layout::CellRect],
 ) {
     if !node.visible {
         return;
     }
+    let skip_unicode_border = !kitty_covered_tiles.is_empty();
     let has_border = node.decoration.border.any();
     let paint_bg = node.style.style.bg.is_some()
         && node.style.background_fill != crate::layout::BackgroundFill::Transparent;
@@ -562,20 +626,19 @@ pub(crate) fn paint_node_text_with_options(
             ),
             |cx| {
                 let bounds = node.bounds;
-                let rect = LocalRect::new(
-                    i32::try_from(bounds.x).unwrap_or(if bounds.x < 0 {
-                        i32::MIN
-                    } else {
-                        i32::MAX
-                    }),
-                    bounds.y,
-                    u16::try_from(bounds.width).unwrap_or(u16::MAX),
-                    u16::try_from(bounds.height).unwrap_or(u16::MAX),
-                );
+                let rect = cell_rect_to_local(bounds);
                 if let Some(bg) = node.style.style.bg {
                     match node.style.background_fill {
                         crate::layout::BackgroundFill::Opaque => {
-                            cx.fill(rect, " ", node.style.style);
+                            if kitty_covered_tiles.is_empty() {
+                                cx.fill(rect, " ", node.style.style);
+                            } else {
+                                // Leave Kitty-covered perimeter cells untouched so transparent
+                                // pixels outside the rounded curve reveal whatever is behind.
+                                for uncovered in subtract_cell_rects(bounds, kitty_covered_tiles) {
+                                    cx.fill(cell_rect_to_local(uncovered), " ", node.style.style);
+                                }
+                            }
                         }
                         crate::layout::BackgroundFill::Translucent => {
                             cx.restyle(
@@ -1310,8 +1373,26 @@ mod box_decoration_tests {
             let ImagePayload::Pixels { bytes, .. } = &placement.payload else {
                 panic!("expected RGBA pixel payload");
             };
-            // Pre-composited over parent_bg so every pixel is opaque.
-            assert_eq!(bytes[3], 255);
+            // Kitty corner tiles use true RGBA alpha so pixels outside the rounded
+            // curve stay transparent over whatever cell/image lies behind.
+            assert!(
+                bytes.as_chunks::<4>().0.iter().any(|px| px[3] == 0)
+                    && bytes.as_chunks::<4>().0.iter().any(|px| px[3] == 255),
+                "corner tile should contain both transparent exterior and opaque interior pixels"
+            );
+            // Underlying corner cells must not be overwritten with the pill's fill color.
+            assert_eq!(
+                buffer
+                    .get(Point::new(placement.destination.x, placement.destination.y))
+                    .unwrap()
+                    .style
+                    .bg,
+                Some(bmux_tui::style::Color::Rgb(
+                    parent_bg.r,
+                    parent_bg.g,
+                    parent_bg.b
+                ))
+            );
         }
     }
 
