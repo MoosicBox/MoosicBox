@@ -462,6 +462,21 @@ struct AutomaticRoute {
     near: bool,
     phase: AutomaticPhase,
     chain: u64,
+    /// When this source was first seen, in host milliseconds; `load delay:`
+    /// counts from here, so a re-inserted loader waits its delay again.
+    armed: Option<u64>,
+}
+
+/// Automatic routes one chain may admit without new scrolling or resizing, so a
+/// response that keeps re-inserting an immediate loader cannot loop forever.
+const MAX_CHAINED_ADMISSIONS: u8 = 4;
+
+/// The `delay:` of an `hx-trigger="load delay:2s"` route, in milliseconds.
+fn load_delay(route: &hyperchad_transformer::models::Route) -> Option<u64> {
+    let trigger = hyperchad_transformer::models::RouteTrigger::parse(route.trigger()?);
+    (trigger.event == "load")
+        .then_some(trigger.delay?)
+        .map(|delay| u64::try_from(delay.as_millis()).unwrap_or(u64::MAX))
 }
 
 #[derive(Default)]
@@ -483,6 +498,8 @@ pub struct Routing {
     next: u64,
     capacity: usize,
     max_bytes: usize,
+    /// Earliest host time a delayed `load` becomes due, for the host to wake.
+    automatic_wake: Option<u64>,
     pub cookie_policy: CookiePolicy,
     pub external_policy: ExternalPolicy,
 }
@@ -490,12 +507,16 @@ pub struct Routing {
 impl Routing {
     /// Collect automatic routes after layout, never during widget traversal.
     /// Hidden load nodes remain eligible; revealed nodes require resolved geometry.
+    /// `load delay:` routes wait their delay from when the source first appears
+    /// (`now_ms` is host time); see [`Self::automatic_wake`] for when to wake.
     pub(crate) fn automatic_requests(
         &mut self,
         document: &Document,
         geometry: &crate::geometry::GeometrySnapshot<ElementKey>,
         viewport: eframe::egui::Rect,
+        now_ms: u64,
     ) -> Vec<RequestContext> {
+        self.automatic_wake = None;
         self.automatic.retain(|_, entry| {
             document.is_current(entry.source)
                 && document
@@ -529,10 +550,22 @@ impl Routing {
                         near: false,
                         phase: AutomaticPhase::Ready,
                         chain,
+                        armed: None,
                     },
                 );
             }
             let entry = self.automatic.get_mut(&key).unwrap();
+            let armed = *entry.armed.get_or_insert(now_ms);
+            let delay = load_delay(route);
+            if let Some(due) = delay.map(|delay| armed.saturating_add(delay))
+                && due > now_ms
+            {
+                if entry.phase == AutomaticPhase::Ready {
+                    self.automatic_wake =
+                        Some(self.automatic_wake.map_or(due, |wake| wake.min(due)));
+                }
+                continue;
+            }
             let chain = self.chains.entry(entry.chain).or_default();
             let near = if event == "load" {
                 true
@@ -565,8 +598,10 @@ impl Routing {
             };
             let entered = near && !entry.near;
             entry.near = near;
+            // A delayed load polls at its own pace, so the loop budget that stops
+            // runaway immediate loads and reveals does not apply to it.
             if near
-                && chain.admissions < 4
+                && (delay.is_some() || chain.admissions < MAX_CHAINED_ADMISSIONS)
                 && (entry.phase == AutomaticPhase::Ready
                     || (event == "revealed" && entered && entry.phase == AutomaticPhase::Failed))
                 && let Ok(Some(request)) = RequestContext::route(source, route, event)
@@ -575,6 +610,12 @@ impl Routing {
             }
         }
         requests
+    }
+
+    /// Earliest host time, in milliseconds, a waiting `load delay:` route is due.
+    #[allow(clippy::must_use_candidate)] // Option is already must_use.
+    pub(crate) const fn automatic_wake(&self) -> Option<u64> {
+        self.automatic_wake
     }
 
     pub(crate) fn automatic_admission_failed(&mut self, source: ElementStamp) {
@@ -649,6 +690,7 @@ impl Routing {
                             near: false,
                             phase: AutomaticPhase::Ready,
                             chain,
+                            armed: None,
                         },
                     );
                 }
@@ -682,6 +724,7 @@ impl Routing {
                 next: 0,
                 capacity,
                 max_bytes,
+                automatic_wake: None,
                 cookie_policy: CookiePolicy::Reject,
                 external_policy: ExternalPolicy::Reject,
             },
@@ -733,10 +776,10 @@ impl Routing {
                 .is_some_and(|entry| {
                     entry.source == context.source
                         && (matches!(entry.phase, AutomaticPhase::Pending | AutomaticPhase::Done)
-                            || self
-                                .chains
-                                .get(&entry.chain)
-                                .is_some_and(|chain| chain.admissions >= 4))
+                            || (load_delay(&entry.route).is_none()
+                                && self.chains.get(&entry.chain).is_some_and(|chain| {
+                                    chain.admissions >= MAX_CHAINED_ADMISSIONS
+                                })))
                 })
             || (context.trigger == Trigger::Revealed
                 && self.pending.values().any(|pending| {
@@ -1936,6 +1979,7 @@ mod tests {
                 eframe::egui::Pos2::ZERO,
                 eframe::egui::vec2(400.0, 300.0),
             ),
+            0,
         )
     }
 
@@ -2012,7 +2056,7 @@ mod tests {
         .unwrap();
         assert!(
             routing
-                .automatic_requests(&document, &geometry, viewport)
+                .automatic_requests(&document, &geometry, viewport, 0)
                 .is_empty()
         );
         // Re-enter with the same source lifetime; only geometry has changed.
@@ -2110,6 +2154,7 @@ mod tests {
                 near: true,
                 phase: super::AutomaticPhase::Ready,
                 chain: 1,
+                armed: None,
             },
         );
         routing.submit(&mut document, request.clone()).unwrap();

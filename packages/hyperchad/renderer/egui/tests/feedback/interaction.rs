@@ -242,6 +242,33 @@ fn releasing_a_control_a_response_replaced_mid_click_is_not_a_failure() {
     assert_eq!(driver.app.take_diagnostics(), Vec::<String>::new());
 }
 
+#[test]
+fn delayed_load_waits_and_a_reinserted_loader_keeps_polling() {
+    const LOADER: &str = r#"<div id="status" hx-get="/status" hx-trigger="load delay:200ms" sx-width="100" sx-height="20"></div>"#;
+    let (router, log) = recording_router(&["/status"], LOADER);
+    let root = fixture::parse(&format!(
+        r#"<div id="root" sx-width="640" sx-height="480">{LOADER}</div>"#
+    ));
+    let mut driver = Driver::with_router(root, router);
+    driver.settle_on(&["status"]);
+    // 200ms is 12 frames of driver time; real time passes as well.
+    for _ in 0..6 {
+        driver.step(vec![]);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    driver.step(vec![]);
+    assert!(take(&log).is_empty(), "load fired before its delay");
+
+    // Each response re-inserts the loader, which checks back again, past the
+    // budget that stops immediate loops.
+    let mut seen = 0;
+    driver.step_until("repeated polling", |_| {
+        seen += take(&log).len();
+        seen >= 6
+    });
+    assert!(driver.app.take_diagnostics().is_empty());
+}
+
 fn reported(driver: &mut Driver, name: &str) -> Vec<String> {
     driver
         .app

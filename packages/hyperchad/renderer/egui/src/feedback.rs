@@ -615,9 +615,14 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
             return;
         };
         routing.reconcile(self.app.document_mut());
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let now = ctx.input(|input| (input.time.max(0.0) * 1000.0) as u64);
         let requests = self.app.geometry().map_or_else(Vec::new, |geometry| {
-            routing.automatic_requests(self.app.document(), geometry, ctx.content_rect())
+            routing.automatic_requests(self.app.document(), geometry, ctx.content_rect(), now)
         });
+        if let Some(wake) = routing.automatic_wake() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(wake.saturating_sub(now)));
+        }
         self.routing = Some(routing);
         for request in requests {
             self.admit_route(ctx, request);
