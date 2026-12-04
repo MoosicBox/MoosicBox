@@ -482,6 +482,11 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
                     } else {
                         None
                     },
+                    src: if let Element::Image { source, .. } = &container.element {
+                        source.clone()
+                    } else {
+                        None
+                    },
                     text: observation_text(container),
                     visible: rect.is_some(),
                     enabled: !disabled,

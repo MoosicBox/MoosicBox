@@ -51,6 +51,8 @@ pub struct Node {
     pub tag: String,
     pub name: Option<String>,
     pub href: Option<String>,
+    /// An image's source.
+    pub src: Option<String>,
     pub text: String,
     pub visible: bool,
     pub enabled: bool,
@@ -941,6 +943,7 @@ mod tests {
                     tag: "div".into(),
                     name: None,
                     href: None,
+                    src: None,
                     text: "safe text".into(),
                     visible: true,
                     enabled: true,
