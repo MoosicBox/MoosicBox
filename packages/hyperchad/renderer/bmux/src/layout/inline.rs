@@ -110,6 +110,10 @@ pub struct BoxDecoration {
     pub has_own_background: bool,
     pub parent_bg: Option<Color>,
     pub styled_box: bool,
+    /// Explicit `(width, height)` in logical pixels when both dimensions are
+    /// fixed on the source container, used to preserve intended aspect ratio
+    /// (e.g. 1:1 circles) inside quantized terminal cell bounds.
+    pub aspect_ratio: Option<(u16, u16)>,
 }
 
 #[allow(
@@ -165,6 +169,23 @@ fn resolve_border_side(spec: Option<&(hyperchad_color::Color, Number)>) -> Optio
     })
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn resolve_fixed_px(number: Option<&Number>) -> Option<u16> {
+    let value = match number? {
+        Number::Real(v) => *v,
+        Number::Integer(v) => *v as f32,
+        _ => return None,
+    };
+    if !value.is_finite() || value <= 0.0 {
+        return None;
+    }
+    Some(value.round().clamp(1.0, f32::from(u16::MAX)) as u16)
+}
+
 impl BoxDecoration {
     #[must_use]
     #[allow(clippy::cast_precision_loss)]
@@ -189,6 +210,13 @@ impl BoxDecoration {
             bottom_right: resolve_radius_px(node.border_bottom_right_radius.as_ref(), min_px),
             bottom_left: resolve_radius_px(node.border_bottom_left_radius.as_ref(), min_px),
         };
+        let aspect_ratio = match (
+            resolve_fixed_px(node.width.as_ref()),
+            resolve_fixed_px(node.height.as_ref()),
+        ) {
+            (Some(w), Some(h)) => Some((w, h)),
+            _ => None,
+        };
         let has_own_background = node.background.is_some();
         Self {
             border,
@@ -196,6 +224,7 @@ impl BoxDecoration {
             has_own_background,
             parent_bg: style.parent_bg,
             styled_box: has_own_background || border.any() || radius.any(),
+            aspect_ratio,
         }
     }
 }

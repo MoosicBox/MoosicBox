@@ -416,6 +416,7 @@ pub struct BmuxProgram {
     namespace: String,
     graphics_available: bool,
     kitty_graphics_available: bool,
+    cell_pixels: (f64, f64),
 }
 
 impl BmuxProgram {
@@ -516,6 +517,7 @@ impl BmuxProgram {
             pressed: None,
             graphics_available: cfg!(feature = "images"),
             kitty_graphics_available: false,
+            cell_pixels: (8.0, 16.0),
             namespace: format!(
                 "hyperchad-{}",
                 NEXT_SURFACE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -543,6 +545,19 @@ impl BmuxProgram {
     /// anti-aliased rounded box surfaces behind terminal text).
     pub const fn set_kitty_graphics_available(&mut self, available: bool) {
         self.kitty_graphics_available = available;
+    }
+
+    /// Host/presenter-measured terminal cell pixel size `(width, height)`.
+    ///
+    /// Normalized to 8 logical pixels per column so corner radii and tile sizes
+    /// stay in logical CSS pixel space while preserving the terminal's true
+    /// physical cell aspect ratio (`height / width`) on both 1x and `HiDPI` displays.
+    pub fn set_cell_pixels(&mut self, cell_pixels: (u16, u16)) {
+        if cell_pixels.0 > 0 && cell_pixels.1 > 0 {
+            let aspect = f64::from(cell_pixels.1) / f64::from(cell_pixels.0);
+            let logical_h = (8.0 * aspect).clamp(8.0, 32.0);
+            self.cell_pixels = (8.0, logical_h);
+        }
     }
 
     fn prepared_source_is_current(&self) -> bool {
@@ -901,6 +916,7 @@ impl BmuxProgram {
                     &mut self.graphics,
                     &self.namespace,
                     default_bg,
+                    self.cell_pixels,
                     node,
                     &occluders,
                     &occupied,
@@ -933,7 +949,7 @@ impl BmuxProgram {
                 node.content_bounds.terminal(),
                 node.clip.terminal(),
                 GraphicsFit::Contain,
-                (8.0, 16.0),
+                self.cell_pixels,
                 self.shared.config.graphics_enabled && self.graphics_available,
                 alt,
                 node.decoration.radius.as_array(),
@@ -3907,10 +3923,12 @@ impl BmuxProgram {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_rounded_corner_tiles(
     graphics: &mut GraphicsStore,
     namespace: &str,
     default_bg: [u8; 4],
+    cell_pixels: (f64, f64),
     node: &layout::ResolvedNode,
     occluders: &[(usize, &[usize], layout::CellRect)],
     occupied: &[(usize, layout::CellRect)],
@@ -3947,6 +3965,11 @@ fn collect_rounded_corner_tiles(
     if tiles.is_empty() {
         return false;
     }
+    let (allow_h_inset, allow_v_inset) = perimeter_edges_covered(node.bounds, &tiles);
+    let inscribed_aspect = node
+        .decoration
+        .aspect_ratio
+        .map(|(w, h)| (f64::from(w) / f64::from(h), allow_h_inset, allow_v_inset));
     let placement_key = format!("{namespace}:z-rounded:{}", node.key);
     let box_rect = node.bounds.terminal();
     let clip_rect = node.clip.terminal();
@@ -3967,11 +3990,12 @@ fn collect_rounded_corner_tiles(
                 box_rect,
                 tile_rect,
                 clip_rect,
-                (8.0, 16.0),
+                cell_pixels,
                 fill,
                 parent,
                 border,
                 radii,
+                inscribed_aspect,
             ) {
                 placement.destination = region_rect;
                 placement.clip = region_rect;
@@ -3981,6 +4005,32 @@ fn collect_rounded_corner_tiles(
         }
     }
     fragment_index > 0
+}
+
+fn cell_covered_by_any(x: i64, y: i64, tiles: &[layout::CellRect]) -> bool {
+    tiles
+        .iter()
+        .any(|tile| x >= tile.x && x < tile.right() && y >= tile.y && y < tile.bottom())
+}
+
+/// Returns `(left_and_right_edges_covered, top_and_bottom_edges_covered)`.
+///
+/// Insetting a rounded shape along an axis is only seamless when the entire
+/// opposite perimeter edges are covered by emitted Kitty tiles (never leaving
+/// uncovered edge cells filled to the outer boundary).
+fn perimeter_edges_covered(bounds: layout::CellRect, tiles: &[layout::CellRect]) -> (bool, bool) {
+    if bounds.width == 0 || bounds.height == 0 {
+        return (false, false);
+    }
+    let left_x = bounds.x;
+    let right_x = bounds.right() - 1;
+    let top_y = bounds.y;
+    let bottom_y = bounds.bottom() - 1;
+    let left_right = (bounds.y..bounds.bottom())
+        .all(|y| cell_covered_by_any(left_x, y, tiles) && cell_covered_by_any(right_x, y, tiles));
+    let top_bottom = (bounds.x..bounds.right())
+        .all(|x| cell_covered_by_any(x, top_y, tiles) && cell_covered_by_any(x, bottom_y, tiles));
+    (left_right, top_bottom)
 }
 
 const fn color_to_rgba(color: bmux_tui::style::Color) -> Option<[u8; 4]> {

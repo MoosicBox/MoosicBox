@@ -96,6 +96,8 @@ pub struct BmuxPresenter<W: Write> {
     #[cfg(feature = "images")]
     kitty_graphics_available: bool,
     #[cfg(feature = "images")]
+    cell_pixels: (u16, u16),
+    #[cfg(feature = "images")]
     inner: bmux_tui_runtime::ImageTerminalPresenter<W, fn(&mut BmuxProgram, &mut PaintCx<'_, '_>)>,
     #[cfg(not(feature = "images"))]
     inner: bmux_tui_runtime::TerminalPresenter<W, fn(&mut BmuxProgram, &mut PaintCx<'_, '_>)>,
@@ -132,6 +134,7 @@ impl<W: Write> BmuxPresenter<W> {
                 timing: None,
                 graphics_available: config.enabled && capabilities.any_supported(),
                 kitty_graphics_available: config.enabled && capabilities.kitty_graphics,
+                cell_pixels: capabilities.fitting_cell_size(),
                 inner: bmux_tui_runtime::ImageTerminalPresenter::new(
                     terminal,
                     paint_program as fn(&mut BmuxProgram, &mut PaintCx<'_, '_>),
@@ -184,6 +187,7 @@ impl<W: Write> Presenter<BmuxProgram> for BmuxPresenter<W> {
         {
             program.set_graphics_available(self.graphics_available);
             program.set_kitty_graphics_available(self.kitty_graphics_available);
+            program.set_cell_pixels(self.cell_pixels);
         }
         #[cfg(not(feature = "images"))]
         {
@@ -272,6 +276,7 @@ type AsyncInner<O> = bmux_tui_runtime::AsyncImageTerminalPresenter<
 pub(crate) struct AsyncBmuxPresenter<O: bmux_tui_runtime::CancellableOutput> {
     graphics_available: bool,
     kitty_graphics_available: bool,
+    cell_pixels: (u16, u16),
     inner: AsyncInner<O>,
     replies: Option<bmux_tui_runtime::input::OpaqueInputQueue>,
     unmatched: bmux_tui_runtime::input::OpaqueInputQueue,
@@ -290,6 +295,7 @@ impl<O: bmux_tui_runtime::CancellableOutput> AsyncBmuxPresenter<O> {
             unmatched: bmux_tui_runtime::input::OpaqueInputQueue::default(),
             graphics_available: sync.graphics_available,
             kitty_graphics_available: sync.kitty_graphics_available,
+            cell_pixels: sync.cell_pixels,
             inner: bmux_tui_runtime::AsyncImageTerminalPresenter::new(
                 sync.inner,
                 output,
@@ -379,6 +385,7 @@ impl<O: bmux_tui_runtime::CancellableOutput> Presenter<BmuxProgram> for AsyncBmu
         self.process_replies()?;
         program.set_graphics_available(self.graphics_available);
         program.set_kitty_graphics_available(self.kitty_graphics_available);
+        program.set_cell_pixels(self.cell_pixels);
         program.prepare()?;
         match self.inner.start_present(program) {
             Ok(report) => Ok(report),

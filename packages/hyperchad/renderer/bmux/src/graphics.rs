@@ -257,18 +257,22 @@ impl ImagePreparation {
 /// # Ok::<(), hyperchad_renderer_bmux::graphics::GraphicsError>(())
 /// ```
 type RoundedBoxKey = (u32, u32, [u8; 4], Option<([u8; 4], u16)>, [u16; 4]);
-type RoundedCornerTileKey = (
-    u32,
-    u32,
-    u32,
-    u32,
-    u32,
-    u32,
-    [u8; 4],
-    [u8; 4],
-    Option<([u8; 4], u16)>,
-    [u16; 4],
-);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct RoundedCornerTileKey {
+    box_width: u32,
+    box_height: u32,
+    shape_width: u32,
+    shape_height: u32,
+    offset_x: u32,
+    offset_y: u32,
+    tile_width: u32,
+    tile_height: u32,
+    fill: [u8; 4],
+    parent: [u8; 4],
+    border: Option<([u8; 4], u16)>,
+    radii_px: [u16; 4],
+}
 
 const MAX_ROUNDED_BOX_CACHE: usize = 128;
 /// Supersampling scale for synthetic Kitty rounded-corner/border tiles so
@@ -971,6 +975,11 @@ impl GraphicsStore {
     /// Build a Kitty placement for a single anti-aliased rounded corner/edge tile
     /// pre-composited over `parent`, covering only non-text perimeter cells.
     ///
+    /// When `inscribed_aspect` is `Some((target_aspect, allow_h_inset, allow_v_inset))`,
+    /// the rounded shape is inscribed at `target_aspect` (`width / height`) centered
+    /// inside `box_rect` along whichever axis is allowed to inset without exposing
+    /// uncovered interior cells.
+    ///
     /// # Errors
     /// Returns `InvalidKey` for an invalid placement identity.
     #[allow(
@@ -989,6 +998,7 @@ impl GraphicsStore {
         parent: [u8; 4],
         border: Option<([u8; 4], u16)>,
         radii_px: [u16; 4],
+        inscribed_aspect: Option<(f64, bool, bool)>,
     ) -> Result<Option<ImagePlacement>, GraphicsError> {
         self.key(placement_key)?;
         let visible = intersect(tile_rect, clip);
@@ -1002,6 +1012,14 @@ impl GraphicsStore {
         let box_height = (f64::from(box_rect.height) * cell_pixels.1 * scale)
             .round()
             .max(1.0) as u32;
+        let (shape_width, shape_height) = inscribed_shape_size(
+            box_rect,
+            box_width,
+            box_height,
+            cell_pixels,
+            scale,
+            inscribed_aspect,
+        );
         let offset_x = (f64::from(tile_rect.x.saturating_sub(box_rect.x)) * cell_pixels.0 * scale)
             .round()
             .max(0.0) as u32;
@@ -1017,9 +1035,11 @@ impl GraphicsStore {
         if tile_width > 1024 || tile_height > 1024 {
             return Ok(None);
         }
-        let cache_key: RoundedCornerTileKey = (
+        let cache_key = RoundedCornerTileKey {
             box_width,
             box_height,
+            shape_width,
+            shape_height,
             offset_x,
             offset_y,
             tile_width,
@@ -1028,16 +1048,18 @@ impl GraphicsStore {
             parent,
             border,
             radii_px,
-        );
+        };
         let bytes = if let Some(cached) = self.rounded_corner_tiles.get(&cache_key) {
             Arc::clone(cached)
         } else {
             let scale_f = f32::from(ROUNDED_TILE_SCALE);
             let radii_f = radii_px.map(|r| f32::from(r) * scale_f);
             let border_f = border.map(|(color, w)| (color, f32::from(w) * scale_f));
-            let rasterized: Arc<[u8]> = rasterize_rounded_corner_tile(
+            let rasterized: Arc<[u8]> = rasterize_rounded_corner_tile_inscribed(
                 box_width,
                 box_height,
+                shape_width,
+                shape_height,
                 offset_x,
                 offset_y,
                 tile_width,
@@ -1072,6 +1094,55 @@ impl GraphicsStore {
             lifecycle: ImageLifecycle::Frame,
             z: 0,
         }))
+    }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn inscribed_shape_size(
+    box_rect: Rect,
+    box_width: u32,
+    box_height: u32,
+    cell_pixels: (f64, f64),
+    scale: f64,
+    inscribed_aspect: Option<(f64, bool, bool)>,
+) -> (u32, u32) {
+    let Some((target_aspect, allow_h_inset, allow_v_inset)) = inscribed_aspect else {
+        return (box_width, box_height);
+    };
+    if !target_aspect.is_finite() || target_aspect <= 0.0 || box_width == 0 || box_height == 0 {
+        return (box_width, box_height);
+    }
+    let bw = f64::from(box_width);
+    let bh = f64::from(box_height);
+    let current_aspect = bw / bh;
+    if current_aspect > target_aspect {
+        if !allow_h_inset {
+            return (box_width, box_height);
+        }
+        let desired_w = bh * target_aspect;
+        let max_inset_x = if box_rect.width > 2 {
+            cell_pixels.0 * scale
+        } else {
+            bw * 0.5
+        };
+        let inset_x = ((bw - desired_w) * 0.5).clamp(0.0, max_inset_x);
+        let shape_w = 2.0_f64.mul_add(-inset_x, bw).round().max(1.0) as u32;
+        (shape_w.min(box_width), box_height)
+    } else if current_aspect < target_aspect {
+        if !allow_v_inset {
+            return (box_width, box_height);
+        }
+        let desired_h = bw / target_aspect;
+        let max_inset_y = if box_rect.height > 2 {
+            cell_pixels.1 * scale
+        } else {
+            bh * 0.5
+        };
+        let inset_y = ((bh - desired_h) * 0.5).clamp(0.0, max_inset_y);
+        let shape_h = 2.0_f64.mul_add(-inset_y, bh).round().max(1.0) as u32;
+        (box_width, shape_h.min(box_height))
+    } else {
+        (box_width, box_height)
     }
 }
 
@@ -1239,12 +1310,7 @@ pub fn rasterize_rounded_box(
 /// Supports an optional rounded border stroke and pre-composites over `parent`
 /// so it needs no terminal alpha or `z < 0` behind-text compositing.
 #[must_use]
-#[allow(
-    clippy::too_many_arguments,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
+#[allow(clippy::too_many_arguments)]
 pub fn rasterize_rounded_corner_tile(
     box_width: u32,
     box_height: u32,
@@ -1257,25 +1323,72 @@ pub fn rasterize_rounded_corner_tile(
     border: Option<([u8; 4], f32)>,
     radii_px: [f32; 4],
 ) -> Vec<u8> {
+    rasterize_rounded_corner_tile_inscribed(
+        box_width,
+        box_height,
+        box_width,
+        box_height,
+        tile_x,
+        tile_y,
+        tile_width,
+        tile_height,
+        fill,
+        parent,
+        border,
+        radii_px,
+    )
+}
+
+/// Rasterize a single corner/perimeter sub-tile of an anti-aliased rounded rectangle
+/// whose shape (`shape_width × shape_height`) is centered inside `box_width × box_height`.
+#[must_use]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+pub fn rasterize_rounded_corner_tile_inscribed(
+    box_width: u32,
+    box_height: u32,
+    shape_width: u32,
+    shape_height: u32,
+    tile_x: u32,
+    tile_y: u32,
+    tile_width: u32,
+    tile_height: u32,
+    fill: [u8; 4],
+    parent: [u8; 4],
+    border: Option<([u8; 4], f32)>,
+    radii_px: [f32; 4],
+) -> Vec<u8> {
     let mut out = vec![0u8; tile_width as usize * tile_height as usize * 4];
-    if box_width == 0 || box_height == 0 || tile_width == 0 || tile_height == 0 {
+    if box_width == 0
+        || box_height == 0
+        || shape_width == 0
+        || shape_height == 0
+        || tile_width == 0
+        || tile_height == 0
+    {
         return out;
     }
-    let width_f = box_width as f32;
-    let height_f = box_height as f32;
-    let max_r = (width_f.min(height_f) * 0.5).max(0.0);
+    let box_half_w = box_width as f32 * 0.5;
+    let box_half_h = box_height as f32 * 0.5;
+    let shape_w = shape_width.min(box_width) as f32;
+    let shape_h = shape_height.min(box_height) as f32;
+    let max_r = (shape_w.min(shape_h) * 0.5).max(0.0);
     let radii = radii_px.map(|radius| radius.clamp(0.0, max_r));
-    let half_w = width_f * 0.5;
-    let half_h = height_f * 0.5;
+    let shape_half_w = shape_w * 0.5;
+    let shape_half_h = shape_h * 0.5;
     let border_w = border.map_or(0.0, |(_, bw)| bw.max(0.0));
     let border_color = border.map_or(fill, |(color, _)| color);
 
     for y in 0..tile_height {
-        let py = ((tile_y + y) as f32 + 0.5) - half_h;
+        let py = ((tile_y + y) as f32 + 0.5) - box_half_h;
         let row = y as usize * tile_width as usize;
         for x in 0..tile_width {
-            let px = ((tile_x + x) as f32 + 0.5) - half_w;
-            let dist = sd_rounded_box(px, py, half_w, half_h, radii);
+            let px = ((tile_x + x) as f32 + 0.5) - box_half_w;
+            let dist = sd_rounded_box(px, py, shape_half_w, shape_half_h, radii);
             let outer_cov = (0.5 - dist).clamp(0.0, 1.0);
             let surface = if border_w > 0.0 && outer_cov > 0.0 {
                 let inner_cov = (0.5 - (dist + border_w)).clamp(0.0, 1.0);
@@ -2625,5 +2738,76 @@ mod tests {
         s.register_rgba("c", 1, 1, vec![0; 4]).unwrap();
         assert!(s.rgba("a").is_some());
         assert!(s.rgba("b").is_none());
+    }
+
+    #[test]
+    fn inscribed_circle_preserves_square_aspect_in_tall_cells() {
+        let mut s = GraphicsStore::new(GraphicsLimits::default());
+        // 5x3 cell box on a 1:2.25 terminal (8.0 x 18.0 logical cell pixels):
+        // box is 40x54 logical px -> at ROUNDED_TILE_SCALE=2, 80x108 raster px.
+        // An inscribed 1:1 circle should be 80x80 centered vertically (14px top/bottom margin).
+        let box_rect = Rect {
+            x: 0,
+            y: 0,
+            width: 5,
+            height: 3,
+        };
+        let fill = [255, 255, 255, 255];
+        let parent = [0, 0, 0, 255];
+        let placement = s
+            .rounded_corner_tile_placement(
+                "circle-full",
+                box_rect,
+                box_rect,
+                box_rect,
+                (8.0, 18.0),
+                fill,
+                parent,
+                None,
+                [100, 100, 100, 100],
+                Some((1.0, true, true)),
+            )
+            .unwrap()
+            .expect("circle tile");
+        let ImagePayload::Pixels {
+            bytes,
+            width,
+            height,
+            ..
+        } = placement.payload
+        else {
+            panic!("expected pixel payload");
+        };
+        assert_eq!((width, height), (80, 108));
+        let alpha_at = |x: u32, y: u32| bytes[((y * width + x) * 4) as usize];
+        // Center column (x = 40): top margin (y = 0..13) must be parent color (0),
+        // and the filled vertical span must equal the filled horizontal span (~80px).
+        assert_eq!(alpha_at(40, 0), 0);
+        assert_eq!(alpha_at(40, 10), 0);
+        assert_eq!(alpha_at(40, 54), 255);
+        let filled_h = (0..height).filter(|&y| alpha_at(40, y) > 127).count();
+        let filled_w = (0..width).filter(|&x| alpha_at(x, 54) > 127).count();
+        assert_eq!(filled_h, filled_w);
+
+        // When vertical inset is disallowed, the shape fills the full vertical height.
+        let uninset = s
+            .rounded_corner_tile_placement(
+                "circle-no-v-inset",
+                box_rect,
+                box_rect,
+                box_rect,
+                (8.0, 18.0),
+                fill,
+                parent,
+                None,
+                [100, 100, 100, 100],
+                Some((1.0, true, false)),
+            )
+            .unwrap()
+            .expect("uninset tile");
+        let ImagePayload::Pixels { bytes, .. } = uninset.payload else {
+            panic!("expected pixel payload");
+        };
+        assert!(bytes[40 * 4] > 127);
     }
 }
