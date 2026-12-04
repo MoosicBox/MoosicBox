@@ -1263,7 +1263,7 @@ mod column_wrap {
 }
 
 mod scrollbar_gutter {
-    use hyperchad_transformer_models::{LayoutOverflow, Visibility};
+    use hyperchad_transformer_models::LayoutOverflow;
 
     use crate::Container;
 
@@ -1284,10 +1284,7 @@ mod scrollbar_gutter {
     fn overflows(node: &Container) -> (bool, bool) {
         let mut right = 0.0_f32;
         let mut bottom = 0.0_f32;
-        for child in node
-            .relative_positioned_elements()
-            .filter(|child| child.visibility != Some(Visibility::Hidden))
-        {
+        for child in node.relative_positioned_elements() {
             right = right.max(
                 child.calculated_x.unwrap_or_default()
                     + child.bounding_calculated_width().unwrap_or_default(),
@@ -2891,7 +2888,7 @@ mod pass_positioning {
     use bumpalo::Bump;
     use hyperchad_transformer_models::{
         AlignItems, JustifyContent, LayoutDirection, LayoutOverflow, LayoutPosition, Position,
-        TextAlign, Visibility,
+        TextAlign,
     };
 
     use crate::{
@@ -3016,7 +3013,7 @@ mod pass_positioning {
                             gap
                         };
 
-                        for child in parent.relative_positioned_elements_mut().filter(|x| x.visibility != Some(Visibility::Hidden)) {
+                        for child in parent.relative_positioned_elements_mut() {
                             let Some(LayoutPosition::Wrap { row, col }) = child.calculated_position
                             else {
                                 continue;
@@ -3069,7 +3066,7 @@ mod pass_positioning {
                         let mut max_height = 0.0;
                         last_row = 0;
 
-                        for child in parent.relative_positioned_elements_mut().filter(|x| x.visibility != Some(Visibility::Hidden)) {
+                        for child in parent.relative_positioned_elements_mut() {
                             let Some(LayoutPosition::Wrap { row, col }) = child.calculated_position
                             else {
                                 continue;
@@ -3134,7 +3131,7 @@ mod pass_positioning {
                         let mut row = 0_u32;
                         let mut first_in_column = true;
 
-                        for child in parent.relative_positioned_elements_mut().filter(|x| x.visibility != Some(Visibility::Hidden)) {
+                        for child in parent.relative_positioned_elements_mut() {
                             let child_height = child.bounding_calculated_height().unwrap_or_default();
 
                             if !first_in_column && crate::float_gt!(y + row_gap + child_height, container_height) {
@@ -3184,7 +3181,7 @@ mod pass_positioning {
                             AlignItems::Center => 0.5,
                             AlignItems::End => 1.0,
                         };
-                        for child in parent.relative_positioned_elements_mut().filter(|x| x.visibility != Some(Visibility::Hidden)) {
+                        for child in parent.relative_positioned_elements_mut() {
                             let Some(LayoutPosition::Wrap { col, .. }) = child.calculated_position else {
                                 continue;
                             };
@@ -3208,17 +3205,13 @@ mod pass_positioning {
 
                         macro_rules! visible_elements {
                             () => {{
-                                parent
-                                    .relative_positioned_elements()
-                                    .filter(|x| x.visibility != Some(Visibility::Hidden))
+                                parent.relative_positioned_elements()
                             }};
                         }
 
                         macro_rules! visible_elements_mut {
                             () => {{
-                                parent
-                                    .relative_positioned_elements_mut()
-                                    .filter(|x| x.visibility != Some(Visibility::Hidden))
+                                parent.relative_positioned_elements_mut()
                             }};
                         }
 
@@ -14495,7 +14488,9 @@ mod test {
         }
 
         #[test_log::test]
-        fn does_not_include_invisible_children_in_position() {
+        fn positions_visibility_hidden_children_like_visible_ones() {
+            // `visibility: hidden` hides paint only; the box keeps its place in
+            // the flow, as in CSS (and the HTML renderer).
             let mut container: Container = html! {
                 div sx-width=(100) sx-height=(50) {
                     div sx-visibility=(Visibility::Hidden) sx-height=(20) {}
@@ -14519,11 +14514,11 @@ mod test {
                 &Container {
                     children: vec![
                         Container {
-                            calculated_y: None,
+                            calculated_y: Some(0.0),
                             ..container.children[0].clone()
                         },
                         Container {
-                            calculated_y: Some(0.0),
+                            calculated_y: Some(20.0),
                             ..container.children[1].clone()
                         },
                     ],
