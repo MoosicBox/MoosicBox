@@ -40,6 +40,13 @@ struct TextMeasurements<'a, F: FontMetrics> {
     failure: std::cell::RefCell<Option<LayoutError>>,
 }
 
+/// A browser text field's default horizontal padding (`padding: 1px 2px`).
+const TEXT_FIELD_PADDING_X: f32 = 2.0;
+/// A browser text field's default vertical padding.
+const TEXT_FIELD_PADDING_Y: f32 = 1.0;
+/// A browser text field's default border width.
+const TEXT_FIELD_BORDER: f32 = 2.0;
+
 impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
     fn new(
         metrics: &'a F,
@@ -152,8 +159,9 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
         Ok(bounds)
     }
 
-    // Shared content-only control policy. Native chrome must fit the allocated
-    // box; these are logical font units, not backend widget minimum sizes.
+    // Shared control policy: text rows/columns in logical font units plus
+    // the browser's default text-field chrome, not backend widget minimums.
+    // Native chrome must fit the allocated box.
     fn control_size(&self, node: &Container) -> Result<Option<(f32, f32)>, LayoutError> {
         use crate::{Element, Input, Number};
         let style = &self.styles[&std::ptr::from_ref(node).addr()];
@@ -207,8 +215,35 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
             return Ok(None);
         }
         let bounds = self.measure(node, "0", f32::INFINITY)?;
-        let width = bounds.width() * columns;
-        let height = bounds.height() * rows;
+        // A browser's text field keeps its default chrome (`padding: 1px 2px`
+        // and a 2px border) unless the author styles the box; it is part of
+        // the control's intrinsic size here, inside the native editor.
+        let authored_box = [
+            &node.padding_left,
+            &node.padding_right,
+            &node.padding_top,
+            &node.padding_bottom,
+        ]
+        .iter()
+        .any(|x| x.is_some())
+            || [
+                &node.border_left,
+                &node.border_right,
+                &node.border_top,
+                &node.border_bottom,
+            ]
+            .iter()
+            .any(|x| x.is_some());
+        let (chrome_x, chrome_y) = if authored_box {
+            (0.0, 0.0)
+        } else {
+            (
+                2.0f32.mul_add(TEXT_FIELD_PADDING_X, 2.0 * TEXT_FIELD_BORDER),
+                2.0f32.mul_add(TEXT_FIELD_PADDING_Y, 2.0 * TEXT_FIELD_BORDER),
+            )
+        };
+        let width = bounds.width().mul_add(columns, chrome_x);
+        let height = bounds.height().mul_add(rows, chrome_y);
         if !width.is_finite() || !height.is_finite() {
             return Err(LayoutError {
                 path: style.path.clone(),
@@ -4119,7 +4154,8 @@ mod test {
         let mut root = control_fixture();
         crate::layout::Calc::try_calc(&CALCULATOR, &mut root).unwrap();
         let input = &root.children[0].children[0];
-        pretty_assertions::assert_eq!(input.calculated_height, Some(14.0));
+        // One row plus the browser's default text-field padding and border
+        pretty_assertions::assert_eq!(input.calculated_height, Some(14.0 + 2.0 + 4.0));
         assert!(
             input
                 .calculated_width
