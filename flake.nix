@@ -687,7 +687,8 @@
           # Private X11/software-GL capture; deliberately separate from GPU/dev shells.
           # It carries the Rust toolchain and build libraries so run-visual-suite can
           # build what it captures, libX11/libXtst for XTEST input (their paths are
-          # exported below) and git-lfs for the stored reference screenshots.
+          # exported below), headless Weston for the Wayland smoke and git-lfs for
+          # the stored reference screenshots.
           egui-visual-test = pkgs.mkShell {
             env = gitLfsEnv;
             packages = with pkgs; [
@@ -699,6 +700,8 @@
               fontconfig
               dejavu_fonts
               git-lfs
+              # Headless Wayland compositor for the Wayland smoke scenarios.
+              weston
             ];
             buildInputs = [
               rustToolchain

@@ -1,0 +1,5 @@
+{
+  "description": "Wayland smoke: seeded-home's plan on a private headless Weston; the app must report a Wayland window and match seeded-home's X11 baseline",
+  "display": "wayland",
+  "same_as": "seeded-home"
+}

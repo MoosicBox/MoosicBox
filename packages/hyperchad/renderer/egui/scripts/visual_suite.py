@@ -6,6 +6,8 @@ Normally started through `run-visual-suite`, which enters
 runs through `native-screenshot.py` on its own private Xvfb. Every `capture`
 is compared against `baselines/<scenario>/<capture>.png` (Git LFS) and
 `--bless` writes or replaces those baselines and the environment manifest.
+Scenarios with `"display": "wayland"` run through `native-wayland.py` on a
+private headless Weston instead, and are skipped when `weston` is missing.
 
 Artifacts go to `target/egui-visual/<run>/`; `summary.json` and `summary.md`
 list each scenario's outcome. The exit status is nonzero when a scenario that
@@ -30,6 +32,10 @@ SCENARIOS = SCRIPTS / "scenarios"
 BASELINES = SCRIPTS / "baselines"
 MANIFEST = BASELINES / "manifest.json"
 LAUNCHER = SCRIPTS / "native-screenshot.py"
+WAYLAND_LAUNCHER = SCRIPTS / "native-wayland.py"
+# What a Wayland plan may do: Weston offers no input injection (see
+# native-wayland.py), so these scenarios only observe and capture.
+WAYLAND_OPS = {"capture", "assert", "scale", "pixels", "sticky"}
 
 sys.path.insert(0, str(SCRIPTS))
 import seeded_server  # noqa: E402
@@ -48,7 +54,8 @@ TARGETS = {
             "-p", "hyperchad_renderer_egui", "--no-default-features",
             "--features",
             "moosicbox_app_native/dev,moosicbox_app_native/egui-wgpu,"
-            "moosicbox_app_native/x11,moosicbox_app_native/all-decoders,"
+            "moosicbox_app_native/x11,moosicbox_app_native/wayland,"
+            "moosicbox_app_native/all-decoders,"
             "moosicbox_app_native/cpal,hyperchad_renderer_egui/feedback",
             "--bin", "moosicbox_app_native",
         ],
@@ -104,16 +111,44 @@ SCENARIO_FIELDS = {
     "variant",
     "expect_mismatch",
     "baseline_from",
+    "display",
+    "same_as",
 }
+# What a `same_as` scenario takes from the scenario it repeats.
+INHERITED_FIELDS = (
+    "target",
+    "mode",
+    "server",
+    "scale",
+    "fonts",
+    "args",
+    "timeout",
+    "tolerate_diagnostics",
+    "tolerance",
+    "plan",
+)
 
 
 def load_scenarios():
+    raw = {path.stem: json.loads(path.read_text()) for path in SCENARIOS.glob("*.json")}
     scenarios = {}
-    for path in sorted(SCENARIOS.glob("*.json")):
-        scenario = json.loads(path.read_text())
+    for name in sorted(raw):
+        path = SCENARIOS / f"{name}.json"
+        scenario = raw[name]
         unknown = set(scenario) - SCENARIO_FIELDS
         if unknown:
             raise ValueError(f"{path.name}: unknown fields {sorted(unknown)}")
+        if "same_as" in scenario:
+            # The same plan, server and target as another scenario, compared
+            # with that scenario's baselines (on another display server).
+            source = raw.get(scenario["same_as"])
+            if source is None or "same_as" in source:
+                raise ValueError(f"{path.name}: same_as must name a plain scenario")
+            scenario = {
+                **{k: source[k] for k in INHERITED_FIELDS if k in source},
+                **scenario,
+            }
+        scenario.setdefault("display", "x11")
         scenario.setdefault("mode", "interaction")
         scenario.setdefault("expect", "pass")
         scenario.setdefault("scale", 1.0)
@@ -125,6 +160,17 @@ def load_scenarios():
             raise ValueError(f"{path.name}: expected failures need a reason")
         if scenario["mode"] == "interaction" and "plan" not in scenario:
             raise ValueError(f"{path.name}: interaction scenarios need a plan")
+        if scenario["display"] not in ("x11", "wayland"):
+            raise ValueError(f"{path.name}: display must be x11 or wayland")
+        if scenario["display"] == "wayland" and (
+            scenario["mode"] != "interaction"
+            or scenario["scale"] != 1.0
+            or any(p["op"] not in WAYLAND_OPS for p in scenario["plan"]["phases"])
+        ):
+            raise ValueError(
+                f"{path.name}: Wayland scenarios observe only, at scale 1 "
+                f"({', '.join(sorted(WAYLAND_OPS))})"
+            )
         for entry in scenario.get("tolerate_diagnostics", []):
             if set(entry) != {"message", "reason"}:
                 raise ValueError(f"{path.name}: diagnostics need message and reason")
@@ -169,6 +215,40 @@ def dejavu_fonts():
         path = next(directory.rglob(file))
         fonts[weight] = (path, visual_compare.sha256(path))
     return fonts
+
+
+def baseline_name(name, scenario):
+    """Whose reference screenshots a scenario is compared with."""
+    return scenario.get("same_as", name)
+
+
+def wayland_launcher_command(scenario, directory, connection):
+    target = TARGETS[scenario["target"]]
+    plan = directory / "plan.json"
+    plan.write_text(json.dumps(scenario["plan"], indent=1) + "\n")
+    command = [
+        sys.executable,
+        "-B",
+        str(WAYLAND_LAUNCHER),
+        "--kind",
+        target["kind"],
+        "--executable",
+        str(REPOSITORY / target["path"]),
+        "--artifacts",
+        str(directory / "native"),
+        "--timeout",
+        str(scenario.get("timeout", 120)),
+        "--interaction-plan",
+        str(plan),
+    ]
+    for entry in scenario.get("tolerate_diagnostics", []):
+        command += ["--tolerate-diagnostic", entry["message"]]
+    if connection:
+        command += ["--connection", connection]
+    args = scenario.get("args", target["args"])
+    if args:
+        command += ["--", *args]
+    return command
 
 
 def launcher_command(scenario, directory, connection, baseline):
@@ -248,6 +328,9 @@ def run_scenario(name, scenario, run_directory, template, options):
     }
     server = None
     baseline = None
+    if scenario["display"] == "wayland" and not shutil.which("weston"):
+        result.update(status="skipped", error="weston is not available")
+        return result
     if scenario.get("baseline_from"):
         source, capture = scenario["baseline_from"].split("/")
         baseline = BASELINES / source / f"{capture}.png"
@@ -262,7 +345,10 @@ def run_scenario(name, scenario, run_directory, template, options):
                 REPOSITORY / TARGETS["server"]["path"], root
             ).start()
             connection = server.url
-        command = launcher_command(scenario, directory, connection, baseline)
+        if scenario["display"] == "wayland":
+            command = wayland_launcher_command(scenario, directory, connection)
+        else:
+            command = launcher_command(scenario, directory, connection, baseline)
         (directory / "command.json").write_text(json.dumps(command, indent=1) + "\n")
         started = time.monotonic()
         process = subprocess.run(
@@ -293,7 +379,7 @@ def run_scenario(name, scenario, run_directory, template, options):
             entry.update(
                 visual_compare.compare(
                     path,
-                    BASELINES / name / f"{capture}.png",
+                    BASELINES / baseline_name(name, scenario) / f"{capture}.png",
                     directory / "compare" / capture,
                     tolerance.get("channel", visual_compare.DEFAULT_CHANNEL_TOLERANCE),
                     tolerance.get("pixels", visual_compare.DEFAULT_PIXEL_BUDGET),
@@ -318,7 +404,8 @@ def run_scenario(name, scenario, run_directory, template, options):
 
 def bless(name, scenario, result, environment):
     """Replace this scenario's baselines with the run's captures."""
-    if result.get("launcher_exit") != 0:
+    if result.get("launcher_exit") != 0 or "same_as" in scenario:
+        # A `same_as` scenario is checked against another's baselines.
         return False
     target = BASELINES / name
     if target.exists():
@@ -404,6 +491,8 @@ def main():
                 if scenario["expect"] == "pass"
                 else f"  [expected fail: {scenario['reason']}]"
             )
+            if scenario["display"] == "wayland":
+                marker += "  [wayland]"
             print(f"{name}: {scenario.get('description', '')}{marker}")
         return 0
     unknown = [

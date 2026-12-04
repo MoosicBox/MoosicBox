@@ -7,11 +7,12 @@ packages/hyperchad/renderer/egui/scripts/run-visual-suite
 ```
 
 It enters `nix develop .#egui-visual-test` when it is not already inside it,
-builds what the scenarios need (the app with `dev,egui-wgpu,x11`, the
+builds what the scenarios need (the app with `dev,egui-wgpu,x11,wayland`, the
 `egui_acceptance` and `feedback` examples, and `moosicbox_server`, each with the
 renderer's `feedback` feature), runs every scenario in `scenarios/` on its own
-private Xvfb, compares every capture with its reference screenshot and writes
-everything to `target/egui-visual/<run>/`:
+private Xvfb (Wayland scenarios: a private headless Weston), compares every
+capture with its reference screenshot and writes everything to
+`target/egui-visual/<run>/`:
 
 * `summary.md` / `summary.json`: one row per scenario with its status, the
   comparison of every capture and any tolerated diagnostics;
@@ -34,7 +35,8 @@ run-visual-suite --skip-expected-failures
 
 Statuses: `pass`, `fail`, `xfail` (marked expected to fail, and did), `xpass`
 (marked expected to fail but ran to completion: remove the marker and bless),
-`skipped` (needs another scenario's baseline first).
+`skipped` (needs another scenario's baseline first, or a Wayland scenario
+without `weston`).
 
 ## Scenarios
 
@@ -68,6 +70,35 @@ declared with a reason. The host reports them as `tolerated_diagnostics`
 instead of `diagnostics` (via `HYPERCHAD_EGUI_INTERACTION_TOLERATE`), so they
 don't block settling; every one that occurs is listed in the summary. Any other
 diagnostic still fails the scenario.
+
+`"display": "wayland"` runs a scenario through `native-wayland.py` on a private
+headless Weston instead of Xvfb (see "Wayland smoke" below). `"same_as":
+"<scenario>"` repeats another scenario: it takes that scenario's target, server,
+scale, fonts, tolerances and plan, and is compared with *its* baselines, so
+`wayland-seeded-home` proves the Wayland frame is identical to the X11 one.
+`--bless` never writes baselines for a `same_as` scenario.
+
+## Wayland smoke (headless Weston)
+
+`wayland-seeded-home` runs `seeded-home`'s plan on Wayland and compares its
+capture with `seeded-home`'s X11 baseline. `native-wayland.py` starts
+`weston --backend=headless --renderer=pixman --shell=kiosk` (the window gets the
+whole 1000x600 output) on a socket in a short private runtime directory (a Unix
+socket path is limited to 108 bytes, which the artifact directory can exceed),
+launches the app with `WAYLAND_DISPLAY` set and no `DISPLAY`, and drives the
+same interaction protocol for captures and assertions. The run fails unless
+`app.log` shows `HyperChad native platform window=Ok("Wayland")` and an
+llvmpipe adapter (the renderer's `feedback` feature logs both at startup);
+`metadata.json` records them under `platform`. Artifacts add `weston.log` and,
+when `eglinfo` is available, `graphics.txt`.
+
+Wayland plans may only observe: `capture`, `assert`, `scale`, `pixels` and
+`sticky`. The X11 launcher's input is XTEST, which Wayland has no equivalent
+of; Weston ships no input-injection protocol (its test plugin is not
+installed), and the app's interaction protocol deliberately exposes no input.
+Clicking and typing on Wayland needs a different input path: a wlroots
+compositor (`sway`/`cage` headless) with the virtual-pointer and
+virtual-keyboard protocols, or Weston built with its test plugin.
 
 ## Reference screenshots (Git LFS)
 
@@ -427,5 +458,6 @@ is 45 seconds by default (`--timeout 1..300`); setup subprocesses have individua
 5-second limits and process termination has bounded grace periods. Exit code is
 nonzero on failed capture. A generated PNG alone is not product acceptance.
 
-Wayland/Weston coverage is intentionally separate and not yet provided. Never
-point this X11 launcher at the user's compositor to simulate Wayland coverage.
+Wayland coverage is the separate `native-wayland.py` (see "Wayland smoke"),
+which runs its own private headless Weston. Never point either launcher at the
+user's compositor or X server.
