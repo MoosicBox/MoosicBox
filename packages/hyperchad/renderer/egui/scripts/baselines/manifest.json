@@ -405,14 +405,14 @@
     "seeded-ime-search": {
       "captures": {
         "preedit": {
-          "sha256": "890050ab8fced711bffd337b972a6baf0921571b0aaf312d90d15899d13c3940",
+          "sha256": "9ebb90359ac8cee0837d2c8d2f38adea2d02a8c3a0fc1d61c1fcf54211dfcf28",
           "size": [
             1000,
             600
           ]
         },
         "results": {
-          "sha256": "24ea7567f6a72ea0afe4ebae94ab0f943721585860740970e5698d9e321837ee",
+          "sha256": "a57875dd880e402ccc3bcb961dc247b4f1aabe874d0b3a09c25916197e91af7a",
           "size": [
             1000,
             600
