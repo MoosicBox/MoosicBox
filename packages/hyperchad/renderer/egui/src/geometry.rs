@@ -89,6 +89,9 @@ pub struct NodeGeometry<K> {
     /// Screen-space border box: borders, reserved scrollbars, padding and
     /// content, excluding margins. Backgrounds and borders paint here.
     pub border_box: Rect,
+    /// Screen-space scrollbar gutter the calculator reserved: its width at the
+    /// padding box's right edge (`x`) and height at its bottom edge (`y`).
+    pub scrollbar_gutter: Vec2,
     /// Ancestor clip used for this node's own paint and hit testing.
     pub paint_clip: Rect,
     /// Clip inherited by ordinary descendants: the padding box on clipping axes.
@@ -359,6 +362,7 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
             n.padding_box = project(n.padding_box);
             n.border_box = project(n.border_box);
             n.content_box = project(n.content_box);
+            n.scrollbar_gutter *= viewport.zoom;
             n.margin_box = n.margin_box.translate(displacement);
             n.padding_box = n.padding_box.translate(displacement);
             n.border_box = n.border_box.translate(displacement);
@@ -610,6 +614,7 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
             padding_box,
             content_box,
             border_box,
+            scrollbar_gutter: vec2(sx, sy),
             paint_clip: Rect::NOTHING,
             descendant_clip: Rect::NOTHING,
             transform: GeometryTransform {
@@ -837,6 +842,97 @@ mod tests {
             |c| Some(c.id),
         )
         .unwrap()
+    }
+
+    /// Runs the shared calculator as egui configures it, without text.
+    fn calculate(tree: &mut Container) {
+        use hyperchad_transformer::layout::{
+            Calc as _,
+            calc::{Calculator, CalculatorDefaults},
+            font::{FontMetrics, FontMetricsBounds},
+        };
+
+        struct NoText;
+        impl FontMetrics for NoText {
+            fn measure_text(
+                &self,
+                _: &hyperchad_transformer::layout::font::TextMeasureRequest<'_>,
+            ) -> Result<FontMetricsBounds, hyperchad_transformer::layout::font::TextMeasureError>
+            {
+                Ok(FontMetricsBounds { rows: Vec::new() })
+            }
+        }
+        let defaults = CalculatorDefaults {
+            font_size: 14.0,
+            font_margin_top: 0.0,
+            font_margin_bottom: 0.0,
+            h1_font_size: 28.0,
+            h1_font_margin_top: 0.0,
+            h1_font_margin_bottom: 0.0,
+            h2_font_size: 21.0,
+            h2_font_margin_top: 0.0,
+            h2_font_margin_bottom: 0.0,
+            h3_font_size: 18.0,
+            h3_font_margin_top: 0.0,
+            h3_font_margin_bottom: 0.0,
+            h4_font_size: 14.0,
+            h4_font_margin_top: 0.0,
+            h4_font_margin_bottom: 0.0,
+            h5_font_size: 12.0,
+            h5_font_margin_top: 0.0,
+            h5_font_margin_bottom: 0.0,
+            h6_font_size: 10.0,
+            h6_font_margin_top: 0.0,
+            h6_font_margin_bottom: 0.0,
+        };
+        Calculator::new(NoText, defaults)
+            .with_scrollbar_size(crate::scrollbar::SCROLLBAR_GUTTER_WIDTH)
+            .calc(tree);
+    }
+
+    #[test]
+    fn calculated_scroll_gutter_narrows_content_and_holds_the_bar() {
+        use crate::scrollbar::{SCROLLBAR_GUTTER_WIDTH, Scrollbar};
+
+        let mut tree: Container = "<div sx-width=\"300\" sx-height=\"200\"><div sx-width=\"200\" sx-height=\"100\" sx-padding=\"4\" sx-border=\"2, #000000\" sx-overflow-y=\"scroll\"><div sx-height=\"300\"></div></div></div>".parse().unwrap();
+        tree.calculated_width = Some(300.0);
+        tree.calculated_height = Some(200.0);
+        calculate(&mut tree);
+        // The parser wraps the markup in a root container.
+        let pane = &tree.children[0].children[0];
+        assert_eq!(pane.scrollbar_right, Some(SCROLLBAR_GUTTER_WIDTH));
+        let snapshot = GeometrySnapshot::build_roots(
+            std::slice::from_ref(&tree),
+            GeometryViewport {
+                rect: Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0)),
+                zoom: 1.0,
+            },
+            1,
+            &BTreeMap::new(),
+            |path, _| Some(path.len() * 10 + path.last().copied().unwrap_or(0)),
+        )
+        .unwrap();
+        let pane = snapshot.node(30).unwrap();
+        // border-box sizing: 200 wide, of which 2 + 2 border, 4 + 4 padding
+        // and the 10 gutter leave 178 of content.
+        assert_eq!(
+            pane.border_box,
+            Rect::from_min_size(Pos2::ZERO, vec2(200.0, 100.0))
+        );
+        assert_eq!(pane.content_box.width(), 178.0);
+        assert_eq!(
+            pane.padding_box,
+            Rect::from_min_max(pos2(2.0, 2.0), pos2(188.0, 98.0))
+        );
+        assert_eq!(pane.scrollbar_gutter, vec2(SCROLLBAR_GUTTER_WIDTH, 0.0));
+        assert_eq!(snapshot.node(40).unwrap().border_box.width(), 178.0);
+        // The bar fills the gutter, between the padding box and the border.
+        let bars = Scrollbar::of(pane);
+        assert_eq!(bars.len(), 1);
+        assert_eq!(
+            bars[0].track,
+            Rect::from_min_max(pos2(188.0, 2.0), pos2(198.0, 98.0))
+        );
     }
 
     #[test]
@@ -1249,51 +1345,12 @@ mod tests {
 
     #[test]
     fn parsed_modal_header_uses_shared_calculator_flow_then_sticky_projection() {
-        use hyperchad_transformer::layout::{
-            Calc as _,
-            calc::{Calculator, CalculatorDefaults},
-            font::{FontMetrics, FontMetricsBounds},
-        };
-
-        struct NoText;
-        impl FontMetrics for NoText {
-            fn measure_text(
-                &self,
-                _: &hyperchad_transformer::layout::font::TextMeasureRequest<'_>,
-            ) -> Result<FontMetricsBounds, hyperchad_transformer::layout::font::TextMeasureError>
-            {
-                Ok(FontMetricsBounds { rows: Vec::new() })
-            }
-        }
-        let defaults = CalculatorDefaults {
-            font_size: 14.0,
-            font_margin_top: 0.0,
-            font_margin_bottom: 0.0,
-            h1_font_size: 28.0,
-            h1_font_margin_top: 0.0,
-            h1_font_margin_bottom: 0.0,
-            h2_font_size: 21.0,
-            h2_font_margin_top: 0.0,
-            h2_font_margin_bottom: 0.0,
-            h3_font_size: 18.0,
-            h3_font_margin_top: 0.0,
-            h3_font_margin_bottom: 0.0,
-            h4_font_size: 14.0,
-            h4_font_margin_top: 0.0,
-            h4_font_margin_bottom: 0.0,
-            h5_font_size: 12.0,
-            h5_font_margin_top: 0.0,
-            h5_font_margin_bottom: 0.0,
-            h6_font_size: 10.0,
-            h6_font_margin_top: 0.0,
-            h6_font_margin_bottom: 0.0,
-        };
         // Modal's authored position/overflow/top contract, with explicit sizes
         // to isolate sticky behavior from unrelated intrinsic-control gaps.
         let mut tree: Container = "<div sx-position=\"fixed\" sx-width=\"100\" sx-height=\"100\"><div sx-width=\"80\" sx-height=\"80\" sx-overflow-y=\"auto\"><div sx-position=\"sticky\" sx-top=\"0\" sx-width=\"80\" sx-height=\"20\"></div><div sx-width=\"80\" sx-height=\"180\"></div></div></div>".parse().unwrap();
         tree.calculated_width = Some(100.0);
         tree.calculated_height = Some(100.0);
-        Calculator::new(NoText, defaults).calc(&mut tree);
+        calculate(&mut tree);
         let viewport = GeometryViewport {
             rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)),
             zoom: 1.0,

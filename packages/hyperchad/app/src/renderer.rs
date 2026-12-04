@@ -1024,7 +1024,7 @@ mod egui {
         /// (h1-h6, paragraphs) scaled by a factor of 14/16 relative to standard sizes.
         fn with_context(mut self, context: egui::Context) -> Self {
             const DELTA: f32 = 14.0f32 / 16.0;
-            self.0 = Some(Arc::new(Calculator::new(
+            let calculator = Calculator::new(
                 EguiFontMetrics::new(context),
                 CalculatorDefaults {
                     font_size: 16.0 * DELTA,
@@ -1049,6 +1049,9 @@ mod egui {
                     h6_font_margin_top: 24.9776 * DELTA,
                     h6_font_margin_bottom: 24.9776 * DELTA,
                 },
+            );
+            self.0 = Some(Arc::new(calculator.with_scrollbar_size(
+                hyperchad_renderer_egui::scrollbar::SCROLLBAR_GUTTER_WIDTH,
             )));
             self
         }

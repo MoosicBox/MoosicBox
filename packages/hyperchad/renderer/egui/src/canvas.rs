@@ -808,6 +808,7 @@ mod tests {
             padding_box: rect,
             content_box: rect,
             border_box: rect,
+            scrollbar_gutter: eframe::egui::Vec2::ZERO,
             paint_clip: clip,
             descendant_clip: clip,
             transform: GeometryTransform {

@@ -12,7 +12,7 @@ use hyperchad::{
     },
     renderer_egui::{
         EguiRenderer, eframe::egui, font_metrics::EguiFontMetrics, layout::EguiCalc,
-        text_layout::FontRegistry,
+        scrollbar::SCROLLBAR_GUTTER_WIDTH, text_layout::FontRegistry,
     },
     router::{ClientInfo, Router},
     template::{Containers, container},
@@ -65,6 +65,7 @@ impl Calc for AcceptanceCalc {
             EguiFontMetrics::new(self.0.clone().expect("initialized context")),
             defaults,
         )
+        .with_scrollbar_size(SCROLLBAR_GUTTER_WIDTH)
         .try_calc(container)
     }
 }

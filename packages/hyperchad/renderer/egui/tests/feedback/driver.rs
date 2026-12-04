@@ -63,6 +63,7 @@ impl Calc for FixtureCalc {
                 h6_font_margin_bottom: 0.0,
             },
         )
+        .with_scrollbar_size(hyperchad_renderer_egui::scrollbar::SCROLLBAR_GUTTER_WIDTH)
         .try_calc(container)
     }
 }

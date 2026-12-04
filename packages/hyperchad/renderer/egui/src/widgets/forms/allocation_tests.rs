@@ -35,6 +35,7 @@ fn geometry(source: ElementStamp, size: egui::Vec2) -> NodeGeometry<ElementKey> 
         padding_box: rect,
         content_box: rect,
         border_box: rect,
+        scrollbar_gutter: eframe::egui::Vec2::ZERO,
         paint_clip: rect.shrink2(size * 0.1),
         descendant_clip: rect,
         transform: crate::geometry::GeometryTransform {

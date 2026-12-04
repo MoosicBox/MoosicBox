@@ -363,6 +363,7 @@ fn geometry(key: ElementKey) -> NodeGeometry<ElementKey> {
         padding_box: rect,
         content_box: rect,
         border_box: rect,
+        scrollbar_gutter: eframe::egui::Vec2::ZERO,
         paint_clip: rect,
         descendant_clip: rect,
         transform: crate::geometry::GeometryTransform {

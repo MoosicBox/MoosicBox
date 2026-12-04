@@ -10,9 +10,10 @@ use crate::geometry::{GeometrySnapshot, NodeGeometry};
 
 /// Scrollbar thickness in document units (scaled by zoom).
 ///
-/// The shared calculator is gaining a reserved scrollbar gutter; wire this to
-/// its width at integration so the bar sits exactly in the reserved gutter.
-/// Until then a bar overlays the inner edge of the box's padding.
+/// egui's layout calculator reserves exactly this gutter
+/// (`Calculator::with_scrollbar_size`), so a bar paints inside the gutter
+/// between the padding box and the border. A bar without a reserved gutter
+/// overlays the inner edge of the padding box instead.
 pub const SCROLLBAR_GUTTER_WIDTH: f32 = 10.0;
 
 /// Shortest thumb, in document units, so it stays grabbable.
@@ -42,9 +43,17 @@ impl Scrollbar {
         let scale = node.transform.scale;
         let width = SCROLLBAR_GUTTER_WIDTH * scale;
         let scrolls = [node.scroll_max.x > 0.0, node.scroll_max.y > 0.0];
-        // The border box includes any scrollbar space the calculator reserved;
-        // without a reserved gutter the bar overlays the padding's inner edge.
-        let outer = node.border_box;
+        // Bars sit in the gutter the calculator reserved past the padding box;
+        // without one (or one too thin) they overlay the padding's inner edge.
+        let reserved = |gutter: f32| if gutter + 0.01 >= width { gutter } else { 0.0 };
+        let outer = Rect::from_min_max(
+            node.padding_box.min,
+            node.padding_box.max
+                + egui::vec2(
+                    reserved(node.scrollbar_gutter.x),
+                    reserved(node.scrollbar_gutter.y),
+                ),
+        );
         let mut bars = Vec::new();
         for axis in [1, 0] {
             if !scrolls[axis] {
