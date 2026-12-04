@@ -113,36 +113,31 @@ pub trait AlbumVersionQualityFormat {
 
 impl AlbumVersionQualityFormat for AlbumVersionQuality {
     fn into_formatted(self) -> String {
-        match self.source {
-            TrackApiSource::Local => {
-                // A version whose format isn't known shows just its quality
-                let mut formatted = self
-                    .format
-                    .map(AudioFormatFormat::into_formatted)
-                    .unwrap_or_default();
+        // Local versions lead with their file format (a version whose format
+        // isn't known shows just its quality); streaming versions lead with
+        // the service they come from.
+        let label = match &self.source {
+            TrackApiSource::Local => self
+                .format
+                .map(AudioFormatFormat::into_formatted)
+                .unwrap_or_default(),
+            TrackApiSource::Api(source) => source.as_display().to_string(),
+        };
 
-                if let Some(sample_rate) = self.sample_rate {
-                    if !formatted.is_empty() {
-                        formatted.push(' ');
-                    }
-                    let sample_rate = Decimal::from(sample_rate) / dec!(1000);
-                    let sample_rate = sample_rate
-                        .round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
-                    formatted.push_str(&sample_rate.normalize().to_string());
-                    formatted.push_str(" kHz");
-                }
-                if let Some(bit_depth) = self.bit_depth {
-                    if !formatted.is_empty() {
-                        formatted.push(' ');
-                    }
-                    formatted.push_str(&bit_depth.to_string());
-                    formatted.push_str("-bit");
-                }
+        let sample_rate = self.sample_rate.map(|sample_rate| {
+            let sample_rate = Decimal::from(sample_rate) / dec!(1000);
+            let sample_rate =
+                sample_rate.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
+            format!("{} kHz", sample_rate.normalize())
+        });
+        let bit_depth = self.bit_depth.map(|bit_depth| format!("{bit_depth}-bit"));
 
-                formatted
-            }
-            TrackApiSource::Api(..) => self.source.into_formatted(),
-        }
+        [Some(label), sample_rate, bit_depth]
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -559,8 +554,8 @@ mod tests {
                 },
             ];
             let result = display_album_version_qualities(qualities.into_iter(), None);
-            // API sources format as "API:Library"
-            assert_eq!(result, "API:Library / API:Library");
+            // API sources format as their display name
+            assert_eq!(result, "Library / Library");
         }
 
         #[test_log::test]
@@ -694,8 +689,32 @@ mod tests {
                 channels: None,
             };
             let result = quality.into_formatted();
-            // API sources delegate to the source's format, not the audio format
-            assert_eq!(result, "API:Library");
+            // API sources lead with the source's name, not the audio format
+            assert_eq!(result, "Library");
+        }
+
+        #[test_log::test]
+        fn test_api_source_with_sample_rate_and_bit_depth() {
+            let quality = AlbumVersionQuality {
+                source: TrackApiSource::Api(ApiSource::register("Qobuz", "Qobuz")),
+                format: None,
+                sample_rate: Some(96_000),
+                bit_depth: Some(24),
+                channels: None,
+            };
+            assert_eq!(quality.into_formatted(), "Qobuz 96 kHz 24-bit");
+        }
+
+        #[test_log::test]
+        fn test_api_source_with_bit_depth_only() {
+            let quality = AlbumVersionQuality {
+                source: TrackApiSource::Api(ApiSource::register("Tidal", "Tidal")),
+                format: None,
+                sample_rate: None,
+                bit_depth: Some(24),
+                channels: None,
+            };
+            assert_eq!(quality.into_formatted(), "Tidal 24-bit");
         }
     }
 

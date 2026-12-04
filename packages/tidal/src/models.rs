@@ -20,14 +20,14 @@ use moosicbox_music_api::models::{
     },
 };
 use moosicbox_music_models::{
-    Album, ApiSources, Artist, Track,
+    Album, AlbumVersionQuality, ApiSources, Artist, Track,
     api::{ApiAlbum, ApiArtist},
     id::TryFromIdError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{API_SOURCE, TidalAlbumType};
+use crate::{API_SOURCE, TidalAlbumType, TidalAudioQuality};
 
 /// Tidal artist metadata.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
@@ -266,11 +266,30 @@ pub struct TidalAlbum {
     pub media_metadata_tags: Vec<String>,
 }
 
+impl TidalAlbum {
+    /// Returns the quality Tidal offers this album in, as a single album
+    /// version.
+    #[must_use]
+    pub fn version_quality(&self) -> AlbumVersionQuality {
+        let quality =
+            TidalAudioQuality::from_media_metadata(&self.audio_quality, &self.media_metadata_tags);
+
+        AlbumVersionQuality {
+            format: None,
+            bit_depth: quality.and_then(TidalAudioQuality::bit_depth),
+            sample_rate: quality.and_then(TidalAudioQuality::sample_rate),
+            channels: None,
+            source: API_SOURCE.clone().into(),
+        }
+    }
+}
+
 impl TryFrom<TidalAlbum> for Album {
     type Error = chrono::ParseError;
 
     fn try_from(value: TidalAlbum) -> Result<Self, Self::Error> {
         let artwork = value.cover_url(TidalAlbumImageSize::Max);
+        let versions = vec![value.version_quality()];
 
         Ok(Self {
             id: value.id.into(),
@@ -288,7 +307,7 @@ impl TryFrom<TidalAlbum> for Album {
             directory: None,
             blur: false,
             explicit: value.explicit,
-            versions: vec![],
+            versions,
             album_source: API_SOURCE.clone().into(),
             api_source: API_SOURCE.clone(),
             artist_sources: ApiSources::default()
@@ -822,6 +841,56 @@ mod tests {
     use moosicbox_music_api::models::search::api::ApiGlobalSearchResult;
     use moosicbox_music_models::id::Id;
     use pretty_assertions::assert_eq;
+
+    fn tidal_album_quality(audio_quality: &str, tags: &[&str]) -> AlbumVersionQuality {
+        TidalAlbum {
+            audio_quality: audio_quality.to_string(),
+            media_metadata_tags: tags.iter().map(ToString::to_string).collect(),
+            ..Default::default()
+        }
+        .version_quality()
+    }
+
+    #[test_log::test]
+    fn test_tidal_album_version_quality_for_hi_res() {
+        let quality = tidal_album_quality("HI_RES_LOSSLESS", &[]);
+        assert_eq!(quality.bit_depth, Some(24));
+        assert_eq!(quality.sample_rate, None);
+        assert_eq!(quality.source, API_SOURCE.clone().into());
+
+        // The album-level audioQuality often says LOSSLESS while the tags
+        // list the hi-res masters too
+        let quality = tidal_album_quality("LOSSLESS", &["LOSSLESS", "HIRES_LOSSLESS"]);
+        assert_eq!(quality.bit_depth, Some(24));
+    }
+
+    #[test_log::test]
+    fn test_tidal_album_version_quality_for_lossless() {
+        let quality = tidal_album_quality("LOSSLESS", &["LOSSLESS"]);
+        assert_eq!(quality.bit_depth, Some(16));
+        assert_eq!(quality.sample_rate, Some(44_100));
+    }
+
+    #[test_log::test]
+    fn test_tidal_album_version_quality_for_lossy_or_unknown() {
+        for audio_quality in ["HIGH", "LOW", "N/A", ""] {
+            let quality = tidal_album_quality(audio_quality, &[]);
+            assert_eq!(quality.bit_depth, None, "{audio_quality}");
+            assert_eq!(quality.sample_rate, None, "{audio_quality}");
+        }
+    }
+
+    #[test_log::test]
+    fn test_tidal_album_converts_with_its_quality_version() {
+        let album: Album = TidalAlbum {
+            audio_quality: "LOSSLESS".to_string(),
+            ..Default::default()
+        }
+        .try_into()
+        .unwrap();
+        assert_eq!(album.versions.len(), 1);
+        assert_eq!(album.versions[0].bit_depth, Some(16));
+    }
 
     // TidalArtistImageSize tests
     #[test_log::test]

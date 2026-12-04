@@ -2209,7 +2209,9 @@ pub async fn search(
 }
 
 /// Audio quality levels supported by Tidal.
-#[derive(Debug, Serialize, Deserialize, EnumString, AsRefStr, PartialEq, Eq, Clone, Copy)]
+#[derive(
+    Debug, Serialize, Deserialize, EnumString, AsRefStr, PartialEq, Eq, PartialOrd, Ord, Clone, Copy,
+)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -2220,6 +2222,55 @@ pub enum TidalAudioQuality {
     Lossless,
     /// Hi-Res lossless audio (FLAC up to 24-bit/192kHz or MQA).
     HiResLossless,
+}
+
+impl TidalAudioQuality {
+    /// Returns the best quality named by a Tidal `audioQuality` value or any
+    /// of its `mediaMetadata` tags.
+    ///
+    /// Returns `None` when none of them name a quality of at least
+    /// [`Self::High`].
+    pub fn from_media_metadata(
+        audio_quality: &str,
+        media_metadata_tags: &[String],
+    ) -> Option<Self> {
+        std::iter::once(audio_quality)
+            .chain(media_metadata_tags.iter().map(String::as_str))
+            .filter_map(|value| match value {
+                "HI_RES_LOSSLESS" | "HIRES_LOSSLESS" | "HI_RES" | "MQA" => {
+                    Some(Self::HiResLossless)
+                }
+                "LOSSLESS" => Some(Self::Lossless),
+                "HIGH" => Some(Self::High),
+                _ => None,
+            })
+            .max()
+    }
+
+    /// Returns the bit depth Tidal delivers this quality at, or its maximum
+    /// for hi-res.
+    ///
+    /// Returns `None` for lossy quality.
+    #[must_use]
+    pub const fn bit_depth(self) -> Option<u8> {
+        match self {
+            Self::High => None,
+            Self::Lossless => Some(16),
+            Self::HiResLossless => Some(24),
+        }
+    }
+
+    /// Returns the sample rate Tidal delivers this quality at, when it is fixed.
+    ///
+    /// Hi-res albums range up to 192 kHz without saying which, and lossy
+    /// quality has no meaningful sample rate, so both return `None`.
+    #[must_use]
+    pub const fn sample_rate(self) -> Option<u32> {
+        match self {
+            Self::Lossless => Some(44_100),
+            Self::High | Self::HiResLossless => None,
+        }
+    }
 }
 
 impl From<TrackAudioQuality> for TidalAudioQuality {
@@ -2989,16 +3040,23 @@ impl MusicApi for TidalMusicApi {
         )
         .await?
         .with_rest_of_items_in_batches()
-        .await?
-        .into_iter()
-        .map(Into::into)
-        .collect();
+        .await?;
+
+        let quality = tracks
+            .iter()
+            .filter_map(|track| {
+                TidalAudioQuality::from_media_metadata(
+                    &track.audio_quality,
+                    &track.media_metadata_tags,
+                )
+            })
+            .max();
 
         let items = vec![AlbumVersion {
-            tracks,
+            tracks: tracks.into_iter().map(Into::into).collect(),
             format: Some(AudioFormat::Flac),
-            bit_depth: None,
-            sample_rate: None,
+            bit_depth: quality.and_then(TidalAudioQuality::bit_depth),
+            sample_rate: quality.and_then(TidalAudioQuality::sample_rate),
             channels: Some(2),
             source: API_SOURCE.clone().into(),
         }];

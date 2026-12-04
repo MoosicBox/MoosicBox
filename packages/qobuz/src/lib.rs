@@ -2568,6 +2568,16 @@ impl MusicApi for QobuzMusicApi {
             return Ok(PagingResponse::empty());
         }
 
+        let quality = album(
+            #[cfg(feature = "db")]
+            &self.db,
+            album_id,
+            None,
+            None,
+        )
+        .await?
+        .version_quality();
+
         let tracks = album_tracks(
             #[cfg(feature = "db")]
             &self.db,
@@ -2587,8 +2597,8 @@ impl MusicApi for QobuzMusicApi {
         let items = vec![AlbumVersion {
             tracks,
             format: Some(AudioFormat::Flac),
-            bit_depth: None,
-            sample_rate: None,
+            bit_depth: quality.bit_depth,
+            sample_rate: quality.sample_rate,
             channels: Some(2),
             source: API_SOURCE.clone().into(),
         }];

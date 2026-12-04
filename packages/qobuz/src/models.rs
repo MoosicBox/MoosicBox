@@ -20,7 +20,7 @@ use moosicbox_music_api::models::{
     },
 };
 use moosicbox_music_models::{
-    Album, ApiSources, Artist, Track,
+    Album, AlbumVersionQuality, ApiSources, Artist, Track,
     api::{ApiAlbum, ApiArtist},
     id::TryFromIdError,
 };
@@ -269,11 +269,34 @@ pub struct QobuzAlbum {
     pub maximum_sampling_rate: f32,
 }
 
+impl QobuzAlbum {
+    /// Returns the best quality Qobuz offers this album in, as a single album
+    /// version.
+    #[must_use]
+    pub fn version_quality(&self) -> AlbumVersionQuality {
+        // Qobuz reports the sampling rate in kHz (e.g. 44.1 or 96)
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let sample_rate = (self.maximum_sampling_rate > 0.0)
+            .then(|| (f64::from(self.maximum_sampling_rate) * 1000.0).round() as u32);
+
+        AlbumVersionQuality {
+            format: None,
+            bit_depth: u8::try_from(self.maximum_bit_depth)
+                .ok()
+                .filter(|bit_depth| *bit_depth > 0),
+            sample_rate,
+            channels: None,
+            source: API_SOURCE.clone().into(),
+        }
+    }
+}
+
 impl TryFrom<QobuzAlbum> for Album {
     type Error = chrono::ParseError;
 
     fn try_from(value: QobuzAlbum) -> Result<Self, Self::Error> {
         let artwork = value.cover_url();
+        let versions = vec![value.version_quality()];
         Ok(Self {
             id: value.id.as_str().into(),
             title: format_title(value.title.as_str(), value.version.as_deref()),
@@ -286,7 +309,7 @@ impl TryFrom<QobuzAlbum> for Album {
             directory: None,
             blur: false,
             explicit: value.parental_warning,
-            versions: vec![],
+            versions,
             album_source: API_SOURCE.clone().into(),
             api_source: API_SOURCE.clone(),
             artist_sources: ApiSources::default()
@@ -912,6 +935,35 @@ impl AsModelResult<QobuzSearchResults, ParseError> for Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_log::test]
+    fn test_qobuz_album_version_quality_uses_maximum_bit_depth_and_sampling_rate() {
+        let album = QobuzAlbum {
+            maximum_bit_depth: 24,
+            maximum_sampling_rate: 96.0,
+            ..Default::default()
+        };
+        let quality = album.version_quality();
+        assert_eq!(quality.bit_depth, Some(24));
+        assert_eq!(quality.sample_rate, Some(96_000));
+        assert_eq!(quality.source, API_SOURCE.clone().into());
+
+        let album = QobuzAlbum {
+            maximum_bit_depth: 16,
+            maximum_sampling_rate: 44.1,
+            ..Default::default()
+        };
+        let quality = album.version_quality();
+        assert_eq!(quality.bit_depth, Some(16));
+        assert_eq!(quality.sample_rate, Some(44_100));
+    }
+
+    #[test_log::test]
+    fn test_qobuz_album_version_quality_without_quality_data() {
+        let quality = QobuzAlbum::default().version_quality();
+        assert_eq!(quality.bit_depth, None);
+        assert_eq!(quality.sample_rate, None);
+    }
 
     #[test_log::test]
     fn test_magic_qobuz_album_release_type_determinizer_single_track() {
