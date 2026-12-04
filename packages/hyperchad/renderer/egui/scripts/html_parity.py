@@ -144,8 +144,8 @@ def report(results, tolerance, output):
     lines = [
         "# egui vs HTML element rectangles",
         "",
-        f"Report only. Rectangles are viewport-clipped CSS pixels; a pair matches when "
-        f"every edge is within {tolerance}px. Keys are element ids, and anchor hrefs "
+        "Report only. Rectangles are CSS pixels clipped by the viewport and by "
+        f"clipping ancestors; a pair matches when every edge is within {tolerance}px. Keys are element ids, and anchor hrefs "
         "that are unique on the page in both renderers.",
         "",
         "| Page | Matched | Mismatched | HTML only | egui only | Note |",

@@ -5,7 +5,7 @@
 // "faces": [{"weight", "path"}]} and "scrollbar": width (optional), "pages": [{"name", "url",
 // "reveal": [ids]}]}. For each page this writes <name>.png and returns, in
 // <output-directory>/html.json, every element with an id and every anchor:
-// its viewport-clipped rectangle and whether it is visible.
+// its rectangle clipped like egui's (viewport and overflow-clipping ancestors) and whether it is visible.
 //
 // Playwright comes from the vanilla-js web package (pnpm install there); the
 // browser is the Nix shell's Chromium unless PARITY_CHROMIUM names another.
@@ -99,11 +99,38 @@ try {
         });
         results[page.name] = await tab.evaluate(
             ([w, h]) => {
-                const clip = (rect) => {
-                    const x0 = Math.max(0, rect.left);
-                    const y0 = Math.max(0, rect.top);
-                    const x1 = Math.min(w, rect.right);
-                    const y1 = Math.min(h, rect.bottom);
+                // Like egui's, a rectangle is clipped by the viewport and by
+                // every ancestor that clips its overflow (to that ancestor's
+                // padding box, inside its scrollbar), up to a fixed element.
+                const clip = (element) => {
+                    const rect = element.getBoundingClientRect();
+                    let [x0, y0, x1, y1] = [0, 0, w, h];
+                    const fixed = (e) =>
+                        getComputedStyle(e).position === 'fixed';
+                    for (
+                        let e = fixed(element) ? null : element.parentElement;
+                        e && e !== document.documentElement;
+                        e = fixed(e) ? null : e.parentElement
+                    ) {
+                        const style = getComputedStyle(e);
+                        if (
+                            style.overflowX === 'visible' &&
+                            style.overflowY === 'visible'
+                        ) {
+                            continue;
+                        }
+                        const box = e.getBoundingClientRect();
+                        const left = box.left + e.clientLeft;
+                        const top = box.top + e.clientTop;
+                        x0 = Math.max(x0, left);
+                        y0 = Math.max(y0, top);
+                        x1 = Math.min(x1, left + e.clientWidth);
+                        y1 = Math.min(y1, top + e.clientHeight);
+                    }
+                    x0 = Math.max(x0, rect.left);
+                    y0 = Math.max(y0, rect.top);
+                    x1 = Math.min(x1, rect.right);
+                    y1 = Math.min(y1, rect.bottom);
                     return x1 > x0 && y1 > y0
                         ? [x0, y0, x1 - x0, y1 - y0]
                         : null;
@@ -116,7 +143,7 @@ try {
                     return getComputedStyle(element).visibility !== 'hidden';
                 };
                 const describe = (element) => {
-                    const rect = clip(element.getBoundingClientRect());
+                    const rect = clip(element);
                     return {
                         id: element.id || null,
                         tag: element.tagName.toLowerCase(),
