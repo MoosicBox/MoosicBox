@@ -374,7 +374,7 @@
     "seeded-now-playing-scroll": {
       "captures": {
         "now-playing": {
-          "sha256": "2bcf8aea9672c1782bfd892b18d52fd75fa60cf42129566a8b9a4cab7942d2af",
+          "sha256": "dbc7a8a9e909ad694437691c2fe18a3b4f6a672b739d3fd9d976a91de4ffa469",
           "size": [
             1000,
             600
@@ -441,7 +441,7 @@
     "seeded-queue-reorder": {
       "captures": {
         "reordered": {
-          "sha256": "5a7e694f0df7d855e610fc8df9eb0ac3b6460d663b14de9a4d9715565b362e7e",
+          "sha256": "3063bfc2ec05163f97bd93254e76a962a3099666241734fd2a0f8c2c780615eb",
           "size": [
             1000,
             600
