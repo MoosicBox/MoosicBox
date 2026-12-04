@@ -14658,6 +14658,91 @@ mod test {
                 .collect()
         }
 
+        /// An album page: a scrolling column holding a wrapping row of
+        /// cards, each a 160px cover over two text lines.
+        fn album_grid(cards: usize) -> Container {
+            let mut container: Container = html! {
+                div sx-dir="col" sx-width=(1280) sx-height=(800) sx-overflow-y="auto" {
+                    div sx-dir="row" sx-overflow-x="wrap" sx-gap=(16) sx-padding=(16) {
+                        @for index in 0..cards {
+                            div sx-dir="col" sx-width=(160) sx-gap=(4) {
+                                div sx-width=(160) sx-height=(160) {}
+                                div { "Album " (index) }
+                                div { "Artist " (index) }
+                            }
+                        }
+                    }
+                }
+            }
+            .into_string()
+            .try_into()
+            .unwrap();
+            container.calculated_width = Some(1280.0);
+            container.calculated_height = Some(800.0);
+            CALCULATOR.calc(&mut container);
+            container
+        }
+
+        #[test_log::test]
+        fn wrapped_column_items_keep_their_content_height() {
+            let container = album_grid(40);
+            let grid = &container.children[0].children[0];
+            // 160 + 4 + 14 + 4 + 14.
+            let card = 196.0;
+            // Seven 160px cards and six 16px gaps fit in 1280 - 32 - 16.
+            for (index, child) in grid.children.iter().enumerate() {
+                #[allow(clippy::cast_precision_loss)]
+                let (row, col) = ((index / 7) as f32, (index % 7) as f32);
+                pretty_assertions::assert_eq!(
+                    (
+                        child.calculated_x,
+                        child.calculated_y,
+                        child.calculated_height,
+                    ),
+                    (Some(col * 176.0), Some(row * (card + 16.0)), Some(card),),
+                    "card {index}"
+                );
+                let heights: Vec<_> = child
+                    .children
+                    .iter()
+                    .map(|x| (x.calculated_y, x.calculated_height))
+                    .collect();
+                pretty_assertions::assert_eq!(
+                    heights,
+                    vec![
+                        (Some(0.0), Some(160.0)),
+                        (Some(164.0), Some(14.0)),
+                        (Some(182.0), Some(14.0)),
+                    ],
+                    "card {index}"
+                );
+            }
+            // Six lines and five row gaps; the grid does not shrink to the
+            // scrolling column it overflows.
+            pretty_assertions::assert_eq!(
+                grid.calculated_height,
+                Some(5.0f32.mul_add(16.0, 6.0 * card))
+            );
+        }
+
+        #[test_log::test]
+        fn text_items_do_not_shrink_below_their_lines() {
+            let mut container: Container = html! {
+                div sx-dir="col" sx-height=(100) {
+                    div sx-height=(160) {}
+                    div { "Title" }
+                }
+            }
+            .into_string()
+            .try_into()
+            .unwrap();
+            container.calculated_width = Some(200.0);
+            container.calculated_height = Some(400.0);
+            CALCULATOR.calc(&mut container);
+            let text = &container.children[0].children[1];
+            pretty_assertions::assert_eq!(text.calculated_height, Some(14.0));
+        }
+
         #[test_log::test]
         fn grow_factors_split_free_space_by_ratio() {
             let widths = widths(
