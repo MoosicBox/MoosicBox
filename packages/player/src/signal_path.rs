@@ -25,6 +25,7 @@ pub fn build_signal_path(
             quality: SignalQuality::Idle,
             playback_target,
             track_summary: None,
+            format_summary: None,
             stages: Vec::new(),
         };
     };
@@ -35,14 +36,17 @@ pub fn build_signal_path(
 
     let outer = session.map(|s| (s.handle().describe(), s.handle().snapshot()));
     let inner = session.and_then(|s| s.sequencer().active_feed_detail());
+    let probed = inner.as_ref().map(|(desc, _)| probed_source_info(desc));
+    let output_spec = outer.as_ref().and_then(|(desc, _)| output_sink_spec(desc));
 
     let mut stages = Vec::new();
     let mut is_lossy = false;
     let mut is_enhanced = false;
 
-    // 1. Origin stage (from track metadata + server provenance headers if present).
+    // 1. Origin stage (from track metadata + server provenance + live probed stream format).
     if let Some(track) = current_track {
-        let (origin_stage, origin_lossy) = build_origin_stage(track, http_telemetry);
+        let (origin_stage, origin_lossy) =
+            build_origin_stage(track, http_telemetry, probed.as_ref());
         is_lossy |= origin_lossy;
         stages.push(origin_stage);
     }
@@ -101,12 +105,161 @@ pub fn build_signal_path(
         SignalQuality::Lossless
     };
 
+    let format_summary = build_format_summary(
+        current_track,
+        http_telemetry,
+        probed.as_ref(),
+        output_spec.as_ref(),
+    );
+
     SignalPath {
         live,
         quality,
         playback_target,
         track_summary,
+        format_summary,
         stages,
+    }
+}
+
+struct ProbedSource {
+    codec: Option<Codec>,
+    spec: Option<StreamSpec>,
+}
+
+struct OutputSinkInfo {
+    sample_rate: u32,
+    channels: u16,
+    device_format: Option<String>,
+}
+
+fn probed_source_info(desc: &PipelineDescription) -> ProbedSource {
+    let mut codec = None;
+    let mut spec = None;
+    for edge in &desc.edges {
+        match &edge.format {
+            Some(Format::Packets(pkt)) => {
+                codec.get_or_insert(pkt.codec);
+                spec.get_or_insert(pkt.spec);
+            }
+            Some(Format::Pcm(pcm)) => {
+                spec.get_or_insert(*pcm);
+            }
+            _ => {}
+        }
+    }
+    ProbedSource { codec, spec }
+}
+
+fn output_sink_spec(desc: &PipelineDescription) -> Option<OutputSinkInfo> {
+    let (sink_id, node) = desc.nodes.iter().find(|(_, n)| n.kind == NodeKind::Sink)?;
+    let in_pcm = desc
+        .edges
+        .iter()
+        .find(|e| e.to == *sink_id)
+        .and_then(|e| e.format.as_ref())
+        .and_then(pcm_spec);
+    let sample_rate = in_pcm
+        .map(|s| s.sample_rate)
+        .or_else(|| node.config.get("rate").and_then(|r| r.parse::<u32>().ok()))?;
+    let channels = in_pcm
+        .map(|s| s.channels.count())
+        .or_else(|| {
+            node.config
+                .get("channels")
+                .and_then(|c| c.parse::<u16>().ok())
+        })
+        .unwrap_or(2);
+    let device_format = node.config.get("device_format").cloned();
+    Some(OutputSinkInfo {
+        sample_rate,
+        channels,
+        device_format,
+    })
+}
+
+fn build_format_summary(
+    track: Option<&Track>,
+    http_telemetry: Option<&HttpSourceTelemetry>,
+    probed: Option<&ProbedSource>,
+    output: Option<&OutputSinkInfo>,
+) -> Option<String> {
+    let codec_label = resolve_codec_label(track, http_telemetry, probed);
+    let src_rate = track
+        .and_then(|t| t.sample_rate)
+        .or_else(|| probed.and_then(|p| p.spec.map(|s| s.sample_rate)));
+    let src_depth = track
+        .and_then(|t| t.bit_depth.map(|d| format!("{d}-bit")))
+        .or_else(|| {
+            probed.and_then(|p| {
+                p.spec
+                    .map(|s| format_sample_format(s.source_format).to_string())
+            })
+        });
+    let src_ch = track
+        .and_then(|t| t.channels.map(u16::from))
+        .or_else(|| probed.and_then(|p| p.spec.map(|s| s.channels.count())));
+
+    let mut left = Vec::new();
+    if let Some(c) = codec_label {
+        left.push(c);
+    }
+    if let Some(r) = src_rate {
+        left.push(format_sample_rate(r));
+    }
+    if let Some(d) = src_depth {
+        left.push(d);
+    }
+    if let Some(ch) = src_ch {
+        left.push(format_channels(ch));
+    }
+    if left.is_empty() {
+        return None;
+    }
+    let left_str = left.join(" · ");
+    if let Some(out) = output
+        && (src_rate.is_some_and(|r| r != out.sample_rate)
+            || src_ch.is_some_and(|c| c != out.channels))
+    {
+        let mut right = vec![format_sample_rate(out.sample_rate)];
+        if let Some(fmt) = &out.device_format {
+            right.push(fmt.clone());
+        }
+        return Some(format!("{left_str} → {}", right.join(" · ")));
+    }
+    Some(left_str)
+}
+
+fn resolve_codec_label(
+    track: Option<&Track>,
+    http_telemetry: Option<&HttpSourceTelemetry>,
+    probed: Option<&ProbedSource>,
+) -> Option<String> {
+    if let Some(codec) = probed.and_then(|p| p.codec) {
+        return Some(format_codec(codec).to_string());
+    }
+    if let Some(fmt) = http_telemetry
+        .and_then(|t| t.headers.get("x-moosicbox-source-format"))
+        .filter(|s| !s.eq_ignore_ascii_case("SOURCE"))
+    {
+        return Some(fmt.clone());
+    }
+    track
+        .and_then(|t| t.format)
+        .filter(|f| *f != AudioFormat::Source)
+        .map(|f| f.to_string())
+}
+
+const fn format_codec(codec: Codec) -> &'static str {
+    match codec {
+        Codec::Flac => "FLAC",
+        Codec::Alac => "ALAC",
+        Codec::Mp3 => "MP3",
+        Codec::Aac => "AAC",
+        Codec::Opus => "Opus",
+        Codec::Vorbis => "Vorbis",
+        Codec::Pcm(_) => "PCM",
+        Codec::Other => "Audio",
     }
 }
 
@@ -136,33 +289,61 @@ fn build_volume_stage(volume: f64) -> (SignalStage, bool) {
     (stage, !unity)
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
 fn build_origin_stage(
     track: &Track,
     http_telemetry: Option<&HttpSourceTelemetry>,
+    probed: Option<&ProbedSource>,
 ) -> (SignalStage, bool) {
     let origin_name = http_telemetry
         .and_then(|t| t.headers.get("x-moosicbox-source-origin"))
         .cloned()
         .unwrap_or_else(|| track.api_source.to_string());
 
-    let fmt_str = http_telemetry
-        .and_then(|t| t.headers.get("x-moosicbox-source-format"))
-        .cloned()
-        .or_else(|| track.format.map(|f| f.to_string()))
+    let fmt_str = resolve_codec_label(Some(track), http_telemetry, probed)
         .unwrap_or_else(|| "Source".to_string());
 
+    let sample_rate = track
+        .sample_rate
+        .or_else(|| probed.and_then(|p| p.spec.map(|s| s.sample_rate)));
+    let bit_depth = track.bit_depth.map(|d| format!("{d}-bit")).or_else(|| {
+        probed.and_then(|p| {
+            p.spec
+                .map(|s| format_sample_format(s.source_format).to_string())
+        })
+    });
+    let channels = track
+        .channels
+        .map(u16::from)
+        .or_else(|| probed.and_then(|p| p.spec.map(|s| s.channels.count())));
+
     let mut parts = vec![fmt_str.clone()];
-    if let Some(rate) = track.sample_rate {
+    if let Some(rate) = sample_rate {
         parts.push(format_sample_rate(rate));
     }
-    if let Some(depth) = track.bit_depth {
-        parts.push(format!("{depth}-bit"));
+    if let Some(depth) = &bit_depth {
+        parts.push(depth.clone());
     }
-    if let Some(ch) = track.channels {
-        parts.push(format_channels(u16::from(ch)));
+    if let Some(ch) = channels {
+        parts.push(format_channels(ch));
+    }
+    let bitrate_kbps = http_telemetry
+        .and_then(|t| t.total_bytes)
+        .filter(|&bytes| bytes > 0 && track.duration > 1.0)
+        .map(|bytes| ((bytes as f64 * 8.0) / (track.duration * 1000.0)).round() as u64);
+    if let Some(kbps) = bitrate_kbps
+        && kbps > 0
+    {
+        parts.push(format!("~{kbps} kbps"));
     }
 
-    let lossy = format_str_is_lossy(&fmt_str) || track.format.is_some_and(audio_format_is_lossy);
+    let lossy = probed.and_then(|p| p.codec).is_some_and(codec_is_lossy)
+        || format_str_is_lossy(&fmt_str)
+        || track.format.is_some_and(audio_format_is_lossy);
     let badge = if lossy { "LOSSY" } else { "LOSSLESS" };
 
     let mut stage = SignalStage::new(
@@ -174,6 +355,15 @@ fn build_origin_stage(
     .with_detail("Track", track.title.clone())
     .with_detail("Artist", track.artist.clone())
     .with_detail("Album", track.album.clone());
+    if let Some(rate) = sample_rate {
+        stage = stage.with_detail("Sample Rate", format!("{rate} Hz"));
+    }
+    if let Some(depth) = bit_depth {
+        stage = stage.with_detail("Bit Depth", depth);
+    }
+    if let Some(kbps) = bitrate_kbps {
+        stage = stage.with_detail("Avg Bitrate", format!("~{kbps} kbps"));
+    }
     if let Some(file) = &track.file {
         stage = stage.with_detail("File", file.clone());
     }
@@ -269,21 +459,7 @@ fn stage_from_node(
     let mut stage = match node.name.as_str() {
         "http_range_source" => build_http_transport_stage(node, http_telemetry),
         "symphonia_demuxer" | "start_at" => build_demux_stage(node, out_format),
-        "symphonia_decoder" => {
-            if let Some(Format::Packets(pkt)) = in_format
-                && codec_is_lossy(pkt.codec)
-            {
-                *is_lossy = true;
-            }
-            let subtitle = out_format
-                .and_then(pcm_spec)
-                .map_or_else(|| "PCM decode".to_string(), format_stream_spec);
-            let mut s = SignalStage::new(SignalStageKind::Decode, "Symphonia Decoder", subtitle);
-            if let Some(Format::Packets(pkt)) = in_format {
-                s = s.with_detail("Codec", format!("{:?}", pkt.codec));
-            }
-            s
-        }
+        "symphonia_decoder" => build_decoder_stage(in_format, out_format, is_lossy),
         "sequencer" => SignalStage::new(
             SignalStageKind::Dsp,
             "Track Sequencer",
@@ -292,6 +468,7 @@ fn stage_from_node(
                 .map_or_else(|| "Gapless handoff".to_string(), format_stream_spec),
         )
         .with_summary(false),
+        "auto_convert" => build_auto_convert_stage(node, in_format, out_format, is_enhanced)?,
         "resample" => {
             *is_enhanced = true;
             let from = in_format
@@ -362,6 +539,79 @@ fn stage_from_node(
         }
     }
     Some(stage)
+}
+
+fn build_decoder_stage(
+    in_format: Option<&Format>,
+    out_format: Option<&Format>,
+    is_lossy: &mut bool,
+) -> SignalStage {
+    let codec_prefix = match in_format {
+        Some(Format::Packets(pkt)) => {
+            if codec_is_lossy(pkt.codec) {
+                *is_lossy = true;
+            }
+            Some(format_codec(pkt.codec))
+        }
+        _ => None,
+    };
+    let pcm_desc = out_format
+        .and_then(pcm_spec)
+        .map_or_else(|| "PCM".to_string(), format_stream_spec);
+    let subtitle = codec_prefix.map_or_else(
+        || pcm_desc.clone(),
+        |codec| format!("{codec} → PCM {pcm_desc}"),
+    );
+    let mut stage = SignalStage::new(SignalStageKind::Decode, "Symphonia Decoder", subtitle);
+    if let Some(Format::Packets(pkt)) = in_format {
+        stage = stage.with_detail("Codec", format_codec(pkt.codec).to_string());
+        stage = stage.with_detail("Source Rate", format!("{} Hz", pkt.spec.sample_rate));
+        stage = stage.with_detail(
+            "Source Bit Depth",
+            format_sample_format(pkt.spec.source_format).to_string(),
+        );
+    }
+    stage
+}
+
+fn build_auto_convert_stage(
+    node: &NodeDescriptor,
+    in_format: Option<&Format>,
+    out_format: Option<&Format>,
+    is_enhanced: &mut bool,
+) -> Option<SignalStage> {
+    let in_spec = in_format.and_then(pcm_spec);
+    let out_spec = out_format.and_then(pcm_spec);
+    let steps = node.config.get("steps").map_or("", String::as_str);
+    let resampled = steps.contains("resample")
+        || in_spec
+            .zip(out_spec)
+            .is_some_and(|(a, b)| a.sample_rate != b.sample_rate);
+    let remixed = steps.contains("channel_map")
+        || in_spec
+            .zip(out_spec)
+            .is_some_and(|(a, b)| a.channels != b.channels);
+    if !resampled && !remixed {
+        return None;
+    }
+    *is_enhanced = true;
+    let mut parts = Vec::new();
+    if resampled {
+        let from = in_spec.map_or_else(|| "?".to_string(), |s| format_sample_rate(s.sample_rate));
+        let to = out_spec.map_or_else(|| "?".to_string(), |s| format_sample_rate(s.sample_rate));
+        parts.push(format!("{from} → {to}"));
+    }
+    if remixed {
+        let from = in_spec.map_or_else(|| "?".to_string(), |s| format_channels(s.channels.count()));
+        let to = out_spec.map_or_else(|| "?".to_string(), |s| format_channels(s.channels.count()));
+        parts.push(format!("{from} → {to}"));
+    }
+    let (title, badge) = match (resampled, remixed) {
+        (true, false) => ("Sample Rate Converter", "RESAMPLED"),
+        (false, true) => ("Channel Mapper", "REMIXED"),
+        _ => ("Format Converter", "CONVERTED"),
+    };
+    Some(SignalStage::new(SignalStageKind::Convert, title, parts.join(" · ")).with_badge(badge))
 }
 
 fn build_http_transport_stage(

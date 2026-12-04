@@ -190,8 +190,13 @@ pub fn signal_path_popover_content(path: &SignalPath) -> Containers {
                     (path.playback_target)
                 }
             }
+            @if let Some(fmt) = &path.format_summary {
+                div color=#e5e5e5 font-size=12 {
+                    (fmt)
+                }
+            }
             @if let Some(track) = &path.track_summary {
-                div color=#ccc font-size=12 white-space=preserve text-overflow=ellipsis {
+                div color=#aaa font-size=11 white-space=preserve text-overflow=ellipsis {
                     (track)
                 }
             }
@@ -255,8 +260,13 @@ pub fn signal_path_modal_content(path: &SignalPath) -> Containers {
                     (path.playback_target)
                 }
             }
+            @if let Some(fmt) = &path.format_summary {
+                div color=#e5e5e5 font-size=13 {
+                    (fmt)
+                }
+            }
             @if let Some(track) = &path.track_summary {
-                div color=#eee font-size=14 {
+                div color=#ccc font-size=13 {
                     (track)
                 }
             }

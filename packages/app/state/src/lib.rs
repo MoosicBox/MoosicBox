@@ -2841,6 +2841,7 @@ impl AppState {
             },
             playback_target: target_label.to_string(),
             track_summary,
+            format_summary: None,
             stages: Vec::new(),
         }
     }

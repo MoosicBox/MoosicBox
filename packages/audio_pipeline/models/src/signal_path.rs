@@ -144,6 +144,12 @@ pub struct SignalPath {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub track_summary: Option<String>,
+    /// Compact technical format summary (e.g. `"FLAC 44.1 kHz / 16-bit → 48 kHz / F32"`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub format_summary: Option<String>,
     /// Ordered tip-to-tail stages from raw origin bytes to output device(s).
     pub stages: Vec<SignalStage>,
 }
