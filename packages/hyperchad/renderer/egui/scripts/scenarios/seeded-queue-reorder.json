@@ -1,7 +1,8 @@
 {
-  "description": "Seeded server: dragging an upcoming track onto another in the play queue moves it there",
+  "description": "Seeded server: dragging an upcoming track onto another in the play queue moves it there (its visualization cursor may trail the pause: hence the pixel budget)",
   "target": "app",
   "server": "seeded",
+  "tolerance": {"pixels": 1200},
   "plan": {
     "version": 1,
     "phases": [
@@ -24,6 +25,8 @@
       {"op": "assert", "expect": {"selector": {"tag": "anchor", "text": "Opening Tone", "inside": {"id": "player-current-playing"}}, "visible": true}},
       {"op": "click", "selector": {"id": "player-play-button"}},
       {"op": "assert", "expect": {"selector": {"tag": "image", "src": "/public/img/play-button-white.svg", "inside": {"id": "player-play-button"}}, "visible": true}},
+      {"op": "click", "selector": {"id": "visualization"}, "at": [0.0, 0.5]},
+      {"op": "assert", "expect": {"selector": {"id": "player-current-progress"}, "text_matches": "\\s*0:00\\s+/\\s+0:30\\s*"}},
       {"op": "click", "selector": {"id": "play-queue-button"}},
       {"op": "assert", "expect": {"selector": {"id": "play-queue"}, "visible": true}},
       {"op": "assert", "expect": {"selector": {"id": "queue-item-1"}, "text_matches": "(?s).*Second Harmonic.*"}},

@@ -1,7 +1,8 @@
 {
-  "description": "Seeded server: Space toggles playback and / opens search",
+  "description": "Seeded server: Space toggles playback and / opens search (its visualization cursor may trail the pause: hence the pixel budget)",
   "target": "app",
   "server": "seeded",
+  "tolerance": {"pixels": 1200},
   "plan": {
     "version": 1,
     "phases": [
@@ -29,6 +30,8 @@
       {"op": "assert", "expect": {"selector": {"tag": "image", "src": "/public/img/pause-button-white.svg", "inside": {"id": "player-play-button"}}, "visible": true}},
       {"op": "key", "key": "Space"},
       {"op": "assert", "expect": {"selector": {"tag": "image", "src": "/public/img/play-button-white.svg", "inside": {"id": "player-play-button"}}, "visible": true}},
+      {"op": "click", "selector": {"id": "visualization"}, "at": [0.0, 0.5]},
+      {"op": "assert", "expect": {"selector": {"id": "player-current-progress"}, "text_matches": "\\s*0:00\\s+/\\s+0:30\\s*"}},
       {"op": "key", "key": "Slash"},
       {"op": "assert", "expect": {"selector": {"id": "search"}, "visible": true}},
       {"op": "assert", "expect": {"selector": {"id": "search-input"}, "focused": true}},

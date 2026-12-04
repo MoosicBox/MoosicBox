@@ -1,7 +1,8 @@
 {
-  "description": "Seeded server: the play queue's Now playing scrolls to the playing track",
+  "description": "Seeded server: the play queue's Now playing scrolls to the playing track (its visualization cursor may trail the pause: hence the pixel budget)",
   "target": "app",
   "server": "seeded",
+  "tolerance": {"pixels": 1200},
   "plan": {
     "version": 1,
     "phases": [
