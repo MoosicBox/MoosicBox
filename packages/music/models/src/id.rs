@@ -226,21 +226,21 @@ impl Serialize for Id {
 impl<'de> Deserialize<'de> for Id {
     /// Deserializes an `Id` from either a string or number.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// * If the value is neither a string nor a number
+    /// * If the value is neither a string nor a non-negative integer
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
         let value: Value = Value::deserialize(deserializer)?;
 
-        if value.is_number() {
-            Ok(Self::Number(value.as_u64().unwrap()))
-        } else if value.is_string() {
-            Ok(Self::String(value.as_str().unwrap().to_string()))
-        } else {
-            panic!("invalid type")
+        match &value {
+            Value::Number(number) if number.is_u64() => Ok(Self::Number(number.as_u64().unwrap())),
+            Value::String(string) => Ok(Self::String(string.clone())),
+            _ => Err(serde::de::Error::custom(format!(
+                "invalid id: expected a string or a non-negative integer, got {value}"
+            ))),
         }
     }
 }
@@ -749,6 +749,19 @@ mod test {
         ApiSource,
         id::{Id, parse_id_ranges},
     };
+
+    #[test_log::test]
+    fn invalid_ids_are_errors_not_panics() {
+        assert_eq!(serde_json::from_str::<Id>("7").unwrap(), Id::Number(7));
+        assert_eq!(
+            serde_json::from_str::<Id>(r#""abc""#).unwrap(),
+            Id::String("abc".into())
+        );
+        for invalid in ["-1", "1.5", "null", "[1]"] {
+            let error = serde_json::from_str::<Id>(invalid).unwrap_err().to_string();
+            assert!(error.contains(invalid), "{invalid}: {error}");
+        }
+    }
 
     #[test_log::test]
     fn can_parse_number_track_id_ranges() {

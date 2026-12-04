@@ -371,20 +371,21 @@ impl Serialize for TrackApiSource {
 impl<'de> Deserialize<'de> for TrackApiSource {
     /// Deserializes a `TrackApiSource` from a string value.
     ///
-    /// # Panics
+    /// # Errors
     ///
     /// * If the value is not a string
-    /// * If the string doesn't match the expected format
+    /// * If the string is neither `LOCAL` nor `API:<id>` of a registered source
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
         let value: Value = Value::deserialize(deserializer)?;
-
-        Ok(value.as_str().map_or_else(
-            || panic!("invalid type"),
-            |value| value.try_into().unwrap_or_else(|_| panic!("invalid type")),
-        ))
+        let Some(source) = value.as_str() else {
+            return Err(serde::de::Error::custom(format!(
+                "invalid track api source: expected a string, got {value}"
+            )));
+        };
+        source.try_into().map_err(serde::de::Error::custom)
     }
 }
 
@@ -1111,5 +1112,34 @@ mod register_tests {
                 .count(),
             1
         );
+    }
+}
+
+#[cfg(test)]
+mod track_api_source_tests {
+    use super::{ApiSource, TrackApiSource};
+
+    #[test]
+    fn deserializes_local_and_registered_api_sources() {
+        let source = ApiSource::register("DeserializeTest", "Deserialize Test");
+
+        let local: TrackApiSource = serde_json::from_str(r#""LOCAL""#).unwrap();
+        let api: TrackApiSource = serde_json::from_str(r#""API:DeserializeTest""#).unwrap();
+
+        assert_eq!(local, TrackApiSource::Local);
+        assert_eq!(api, TrackApiSource::Api(source));
+    }
+
+    #[test]
+    fn invalid_values_are_errors_that_name_the_value() {
+        let unregistered = serde_json::from_str::<TrackApiSource>(r#""API:NeverRegistered""#)
+            .unwrap_err()
+            .to_string();
+        let not_a_string = serde_json::from_str::<TrackApiSource>("{\"Api\":1}")
+            .unwrap_err()
+            .to_string();
+
+        assert!(unregistered.contains("NeverRegistered"), "{unregistered}");
+        assert!(not_a_string.contains("{\"Api\":1}"), "{not_a_string}");
     }
 }
