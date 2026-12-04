@@ -225,16 +225,8 @@ pub async fn init(
         .await
         .map_err(|e| vec![Box::new(e) as BoxErrorSend])?;
 
-    #[cfg(all(not(feature = "postgres"), feature = "sqlite"))]
-    for profile in &profiles {
-        if crate::db::get_profile_library_db_path(app_type, &profile.name)
-            .is_none_or(|x| !x.is_file())
-        {
-            moosicbox_config::delete_profile(&config_db, &profile.name)
-                .await
-                .map_err(|e| vec![Box::new(e) as BoxErrorSend])?;
-        }
-    }
+    // A profile whose library database doesn't exist yet, as on a first
+    // start, gets one when it's added below; it stays a profile meanwhile
 
     trigger_profiles_updated_event(
         profiles.iter().map(|x| x.name.clone()).collect::<Vec<_>>(),
