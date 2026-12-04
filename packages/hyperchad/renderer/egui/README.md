@@ -377,6 +377,8 @@ renderer.render_canvas(canvas_update).await?;
 
 ## Feature Flags
 
+- **`bundled-fonts`**: Bundle Inter (weights 300-700) as the default family
+  (enabled by default); without it, egui's built-in Ubuntu Light is used
 - **`wgpu`**: Render with Wgpu (enabled by default)
 - **`wayland`**: Enable Wayland support on Linux (enabled by default)
 - **`x11`**: Enable X11 support on Linux (enabled by default)
