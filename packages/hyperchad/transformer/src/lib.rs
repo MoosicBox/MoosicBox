@@ -2099,6 +2099,18 @@ pub enum ResponsiveTrigger {
     MaxHeight(Number),
 }
 
+impl ResponsiveTrigger {
+    /// Whether a viewport of `width`×`height` CSS pixels matches this trigger,
+    /// like the `max-width`/`max-height` media query it becomes in HTML.
+    #[must_use]
+    pub fn matches(&self, width: f32, height: f32) -> bool {
+        match self {
+            Self::MaxWidth(number) => width <= number.calc(width, width, height),
+            Self::MaxHeight(number) => height <= number.calc(height, width, height),
+        }
+    }
+}
+
 /// Configuration override applied when a condition is met.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConfigOverride {
@@ -3074,6 +3086,93 @@ impl AsRef<Self> for Container {
 }
 
 impl Container {
+    /// Sets the style property one override item carries.
+    ///
+    /// Identity items (`StrId`, `Classes`) are ignored: presentation may not
+    /// rewrite the identities that documents and selectors key on.
+    pub fn apply_override(&mut self, item: OverrideItem) {
+        macro_rules! set {
+            ($($variant:ident => $field:ident),* $(,)?) => {
+                match item {
+                    OverrideItem::StrId(_) | OverrideItem::Classes(_) => {}
+                    OverrideItem::Direction(value) => self.direction = value,
+                    OverrideItem::OverflowX(value) => self.overflow_x = value,
+                    OverrideItem::OverflowY(value) => self.overflow_y = value,
+                    $(OverrideItem::$variant(value) => self.$field = Some(value),)*
+                }
+            };
+        }
+        set! {
+            GridCellSize => grid_cell_size, JustifyContent => justify_content,
+            AlignItems => align_items, TextAlign => text_align, WhiteSpace => white_space,
+            TextDecoration => text_decoration, FontFamily => font_family,
+            FontWeight => font_weight, Width => width, MinWidth => min_width,
+            MaxWidth => max_width, Height => height, MinHeight => min_height,
+            MaxHeight => max_height, Flex => flex, ColumnGap => column_gap, RowGap => row_gap,
+            Opacity => opacity, Left => left, Right => right, Top => top, Bottom => bottom,
+            TranslateX => translate_x, TranslateY => translate_y, Cursor => cursor,
+            UserSelect => user_select, OverflowWrap => overflow_wrap,
+            TextOverflow => text_overflow, Position => position, Background => background,
+            BorderTop => border_top, BorderRight => border_right,
+            BorderBottom => border_bottom, BorderLeft => border_left,
+            BorderTopLeftRadius => border_top_left_radius,
+            BorderTopRightRadius => border_top_right_radius,
+            BorderBottomLeftRadius => border_bottom_left_radius,
+            BorderBottomRightRadius => border_bottom_right_radius,
+            MarginLeft => margin_left, MarginRight => margin_right, MarginTop => margin_top,
+            MarginBottom => margin_bottom, PaddingLeft => padding_left,
+            PaddingRight => padding_right, PaddingTop => padding_top,
+            PaddingBottom => padding_bottom, FontSize => font_size, Color => color,
+            Hidden => hidden, Visibility => visibility,
+        }
+    }
+
+    /// Applies this container's responsive overrides (not its children's) for a
+    /// viewport of `width`×`height` CSS pixels: a matching trigger applies its
+    /// overrides, otherwise its default, like the HTML renderer's media queries.
+    /// A trigger name that is not registered never matches.
+    pub fn apply_responsive(
+        &mut self,
+        triggers: &BTreeMap<String, ResponsiveTrigger>,
+        width: f32,
+        height: f32,
+    ) {
+        if self.overrides.is_empty() {
+            return;
+        }
+        let items = self
+            .overrides
+            .iter()
+            .flat_map(|config| {
+                let OverrideCondition::ResponsiveTarget { name } = &config.condition;
+                if triggers
+                    .get(name)
+                    .is_some_and(|trigger| trigger.matches(width, height))
+                {
+                    config.overrides.clone()
+                } else {
+                    config.default.iter().cloned().collect()
+                }
+            })
+            .collect::<Vec<_>>();
+        for item in items {
+            self.apply_override(item);
+        }
+    }
+
+    /// [`Self::apply_responsive`] for this container and all its descendants.
+    pub fn resolve_responsive(
+        &mut self,
+        triggers: &BTreeMap<String, ResponsiveTrigger>,
+        width: f32,
+        height: f32,
+    ) {
+        self.apply_responsive(triggers, width, height);
+        for child in &mut self.children {
+            child.resolve_responsive(triggers, width, height);
+        }
+    }
+
     /// Returns an iterator over config overrides for this container and optionally its children.
     ///
     /// # Parameters

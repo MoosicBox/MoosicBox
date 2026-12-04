@@ -548,12 +548,26 @@ impl ActionRuntime {
     /// key/child order, never numeric IDs (which are allowed to repeat).
     #[must_use]
     pub fn projected_roots(&self, document: &Document) -> Vec<Container> {
+        self.projected_roots_with(document, |_| {})
+    }
+
+    /// [`Self::projected_roots`], first passing each node to `prepare` (for
+    /// example to resolve responsive styles), so action overrides still win
+    /// like inline styles over stylesheet rules.
+    #[must_use]
+    pub fn projected_roots_with(
+        &self,
+        document: &Document,
+        mut prepare: impl FnMut(&mut Container),
+    ) -> Vec<Container> {
         fn project(
             runtime: &ActionRuntime,
             document: &Document,
             key: ElementKey,
+            prepare: &mut impl FnMut(&mut Container),
         ) -> Option<Container> {
             let mut node = document.get(key)?.clone();
+            prepare(&mut node);
             if let Some(id) = runtime.handles.get(&key) {
                 if let Some(value) = runtime.handler.get_visibility_override(*id) {
                     node.visibility = *value;
@@ -568,14 +582,14 @@ impl ActionRuntime {
             node.children = document
                 .children(key)
                 .into_iter()
-                .filter_map(|key| project(runtime, document, key))
+                .filter_map(|key| project(runtime, document, key, prepare))
                 .collect();
             Some(node)
         }
         document
             .root_keys()
             .into_iter()
-            .filter_map(|key| project(self, document, key))
+            .filter_map(|key| project(self, document, key, &mut prepare))
             .collect()
     }
 }

@@ -5129,55 +5129,9 @@ fn resolve_responsive(
     triggers: &BTreeMap<String, ResponsiveTrigger>,
     viewport: Size,
 ) {
-    use hyperchad_transformer::{OverrideCondition, OverrideItem};
     let width = f32::from(viewport.width) * 8.0;
     let height = f32::from(viewport.height) * 16.0;
-    let overrides = root.overrides.clone();
-    for config in overrides {
-        let OverrideCondition::ResponsiveTarget { name } = &config.condition;
-        let enabled = match triggers.get(name) {
-            Some(ResponsiveTrigger::MaxWidth(number)) => width <= number.calc(width, width, height),
-            Some(ResponsiveTrigger::MaxHeight(number)) => {
-                height <= number.calc(height, width, height)
-            }
-            None => false,
-        };
-        for item in if enabled {
-            config.overrides
-        } else {
-            config.default.into_iter().collect()
-        } {
-            macro_rules! set { ($($variant:ident => $field:ident),* $(,)?) => {
-                match item {
-                    OverrideItem::StrId(_) | OverrideItem::Classes(_) => {}, // Presentation cannot rewrite canonical identities.
-                    OverrideItem::Direction(value) => root.direction = value,
-                    OverrideItem::OverflowX(value) => root.overflow_x = value,
-                    OverrideItem::OverflowY(value) => root.overflow_y = value,
-                    $(OverrideItem::$variant(value) => root.$field = Some(value),)*
-                }
-            }; }
-            set! {
-                GridCellSize => grid_cell_size, JustifyContent => justify_content, AlignItems => align_items,
-                TextAlign => text_align, WhiteSpace => white_space, TextDecoration => text_decoration,
-                FontFamily => font_family, FontWeight => font_weight, Width => width, MinWidth => min_width,
-                MaxWidth => max_width, Height => height, MinHeight => min_height, MaxHeight => max_height,
-                Flex => flex, ColumnGap => column_gap, RowGap => row_gap, Opacity => opacity,
-                Left => left, Right => right, Top => top, Bottom => bottom, TranslateX => translate_x,
-                TranslateY => translate_y, Cursor => cursor, UserSelect => user_select,
-                OverflowWrap => overflow_wrap, TextOverflow => text_overflow, Position => position,
-                Background => background, BorderTop => border_top, BorderRight => border_right,
-                BorderBottom => border_bottom, BorderLeft => border_left,
-                BorderTopLeftRadius => border_top_left_radius, BorderTopRightRadius => border_top_right_radius,
-                BorderBottomLeftRadius => border_bottom_left_radius, BorderBottomRightRadius => border_bottom_right_radius,
-                MarginLeft => margin_left, MarginRight => margin_right, MarginTop => margin_top, MarginBottom => margin_bottom,
-                PaddingLeft => padding_left, PaddingRight => padding_right, PaddingTop => padding_top, PaddingBottom => padding_bottom,
-                FontSize => font_size, Color => color, Hidden => hidden, Visibility => visibility,
-            }
-        }
-    }
-    for child in &mut root.children {
-        resolve_responsive(child, triggers, viewport);
-    }
+    root.resolve_responsive(triggers, width, height);
 }
 
 static NEXT_SURFACE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);

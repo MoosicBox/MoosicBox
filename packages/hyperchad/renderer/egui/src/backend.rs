@@ -347,9 +347,7 @@ pub struct EguiRenderer<C> {
     host_factory: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<HostFactory<C>>>>>,
     window: std::sync::Arc<std::sync::Mutex<WindowConfiguration>>,
     input_sender: flume::Sender<crate::events::InputEvent>,
-    responsive: std::sync::Arc<
-        std::sync::Mutex<BTreeMap<String, hyperchad_transformer::ResponsiveTrigger>>,
-    >,
+    responsive: ResponsiveTriggers,
     context: std::sync::Arc<std::sync::Mutex<Option<egui::Context>>>,
     handle: DocumentHandle,
     bootstrap: std::sync::Arc<std::sync::Mutex<Option<BackendFrame<C>>>>,
@@ -402,6 +400,7 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> EguiRenderer<C> {
         calculator: C,
     ) -> Self {
         let (handle, mut frame) = BackendFrame::new(calculator);
+        let responsive = frame.responsive.clone();
         let terminal_error = std::sync::Arc::new(std::sync::Mutex::new(None));
         frame.terminal_error = terminal_error.clone();
         let (shutdown_sender, shutdown) = flume::bounded(1);
@@ -432,7 +431,7 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> EguiRenderer<C> {
             host_factory: std::sync::Arc::new(std::sync::Mutex::new(Some(factory))),
             window: std::sync::Arc::default(),
             input_sender,
-            responsive: std::sync::Arc::default(),
+            responsive,
             context: std::sync::Arc::default(),
             handle,
             bootstrap: std::sync::Arc::new(std::sync::Mutex::new(Some(frame))),
@@ -702,7 +701,7 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> hyperchad_renderer::Renderer f
         name: String,
         trigger: hyperchad_transformer::ResponsiveTrigger,
     ) {
-        self.responsive.lock().unwrap().insert(name, trigger);
+        self.responsive.insert(name, trigger);
     }
     async fn emit_event(
         &self,
@@ -759,6 +758,34 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> hyperchad_renderer::Renderer f
     }
 }
 
+/// Responsive triggers registered through `Renderer::add_responsive_trigger`,
+/// shared by every renderer clone and read by the UI-owned frame before layout.
+#[derive(Clone, Default)]
+pub struct ResponsiveTriggers(std::sync::Arc<std::sync::Mutex<(u64, TriggerMap)>>);
+
+type TriggerMap = BTreeMap<String, hyperchad_transformer::ResponsiveTrigger>;
+
+impl ResponsiveTriggers {
+    /// Register or replace a trigger; the next frame lays the document out again.
+    pub fn insert(&self, name: String, trigger: hyperchad_transformer::ResponsiveTrigger) {
+        let mut triggers = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        triggers.0 = triggers.0.wrapping_add(1);
+        triggers.1.insert(name, trigger);
+    }
+
+    /// The triggers and their revision, unless `seen` is already current.
+    fn changed_since(&self, seen: u64) -> Option<(u64, TriggerMap)> {
+        let triggers = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (triggers.0 != seen).then(|| triggers.clone())
+    }
+}
+
 /// Most recent diagnostics kept for readiness checks and observation once logged.
 pub const MAX_RETAINED_DIAGNOSTICS: usize = 128;
 
@@ -811,6 +838,10 @@ pub struct BackendFrame<C> {
     pending_scroll: Vec<(ElementKey, usize, f32)>,
     /// Touch panning (drag-to-scroll).
     touch_scroll: crate::scrollbar::TouchScroll,
+    /// Registered responsive triggers, and the copy (with its revision) that
+    /// the current projection resolved.
+    responsive: ResponsiveTriggers,
+    triggers: (u64, TriggerMap),
 }
 
 impl<C: EguiCalc + Clone> BackendFrame<C> {
@@ -858,6 +889,8 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 scroll_grab: None,
                 pending_scroll: Vec::new(),
                 touch_scroll: crate::scrollbar::TouchScroll::default(),
+                responsive: ResponsiveTriggers::default(),
+                triggers: (0, BTreeMap::new()),
             },
         )
     }
@@ -1023,6 +1056,12 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
         self.geometry.as_ref()
     }
 
+    /// The responsive triggers this frame resolves, shared with the renderer.
+    #[must_use]
+    pub fn responsive_triggers(&self) -> ResponsiveTriggers {
+        self.responsive.clone()
+    }
+
     /// Calculates and projects the current document.
     ///
     /// A layout or projection error never blanks the window: it is logged and
@@ -1030,7 +1069,11 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
     /// document has since removed are dropped from that geometry so routing never
     /// targets them. The next document, action or viewport change retries.
     fn project(&mut self, painter: &mut impl FramePainter, viewport: GeometryViewport) {
-        let mut roots = self.actions.projected_roots(&self.document);
+        let triggers = &self.triggers.1;
+        let size = viewport.logical_size().unwrap_or_default();
+        let mut roots = self.actions.projected_roots_with(&self.document, |node| {
+            node.apply_responsive(triggers, size.x, size.y);
+        });
         self.action_dirty = false;
         if let Err(error) = painter.prepare_layout(&self.document, &mut roots) {
             self.diagnostics.push(error);
@@ -1186,9 +1229,16 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
             zoom: 1.0,
         };
         let layout_input_changed = painter.take_layout_invalidation();
-        let projection_dirty = self.viewport.as_ref().is_none_or(|old| {
-            old.rect != viewport.rect || old.zoom.to_bits() != viewport.zoom.to_bits()
-        }) || self.action_dirty
+        let triggers_changed = self
+            .responsive
+            .changed_since(self.triggers.0)
+            .map(|triggers| self.triggers = triggers)
+            .is_some();
+        let projection_dirty = triggers_changed
+            || self.viewport.as_ref().is_none_or(|old| {
+                old.rect != viewport.rect || old.zoom.to_bits() != viewport.zoom.to_bits()
+            })
+            || self.action_dirty
             || layout_input_changed
             || mutations.iter().any(|mutation| mutation.layout_dirty);
         let mut wheel_changed = false;
@@ -2846,6 +2896,91 @@ mod tests {
             .unwrap();
         assert_eq!(background(&run(&mut frame)), expected);
         assert!(frame.geometry.is_some());
+    }
+
+    /// Records the first child's `hidden` as each layout pass sees it.
+    #[derive(Clone, Default)]
+    struct HiddenProbeCalc(std::sync::Arc<std::sync::Mutex<Vec<Option<bool>>>>);
+    impl hyperchad_transformer::layout::Calc for HiddenProbeCalc {
+        fn try_calc(
+            &self,
+            tree: &mut Container,
+        ) -> Result<bool, hyperchad_transformer::layout::LayoutError> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(tree.children.first().and_then(|child| child.hidden));
+            Ok(false)
+        }
+        fn calc(&self, _: &mut Container) -> bool {
+            false
+        }
+    }
+    impl EguiCalc for HiddenProbeCalc {
+        fn with_context(self, _: egui::Context) -> Self {
+            self
+        }
+    }
+
+    #[test]
+    fn responsive_overrides_follow_the_viewport_before_layout() {
+        use hyperchad_transformer::{
+            ConfigOverride, Number, OverrideCondition, OverrideItem, ResponsiveTrigger,
+        };
+        let calc = HiddenProbeCalc::default();
+        let (handle, mut frame) = BackendFrame::new(calc.clone());
+        let mut view = sized_view(&[2]);
+        view.primary.as_mut().unwrap().children[0].overrides = vec![ConfigOverride {
+            condition: OverrideCondition::ResponsiveTarget {
+                name: "narrow".into(),
+            },
+            overrides: vec![OverrideItem::Hidden(true)],
+            default: Some(OverrideItem::Hidden(false)),
+        }];
+        handle
+            .submit(DocumentCommand::Apply {
+                view,
+                origin: ViewOrigin::Navigation,
+            })
+            .unwrap();
+        let ctx = egui::Context::default();
+        let mut painter = Probe;
+        let mut run = |frame: &mut BackendFrame<HiddenProbeCalc>, width: f32| {
+            let mut output = ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 100.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| frame.frame(ctx, &mut painter),
+            );
+            output.textures_delta.clear();
+        };
+        let seen = |calc: &HiddenProbeCalc| calc.0.lock().unwrap().last().copied().flatten();
+
+        // An unregistered trigger never matches: its default applies.
+        run(&mut frame, 100.0);
+        assert_eq!(seen(&calc), Some(false));
+
+        // Registering a trigger lays the document out again.
+        frame.responsive_triggers().insert(
+            "narrow".into(),
+            ResponsiveTrigger::MaxWidth(Number::Integer(150)),
+        );
+        run(&mut frame, 100.0);
+        assert_eq!(seen(&calc), Some(true));
+
+        // Resizing past the breakpoint re-resolves before the next layout.
+        run(&mut frame, 200.0);
+        assert_eq!(seen(&calc), Some(false));
+        run(&mut frame, 120.0);
+        assert_eq!(seen(&calc), Some(true));
+
+        // The authored document keeps its own value.
+        let key = frame.document.keys()[1];
+        assert_eq!(frame.document.get(key).unwrap().hidden, None);
     }
 
     #[test]
