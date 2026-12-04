@@ -230,11 +230,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
         | Action::PlayAlbumNext { .. }
         | Action::ShuffleQueue
         | Action::CycleRepeat => {
-            let Some(session) = STATE.get_current_session().await else {
-                return Err(AppStateError::unknown(
-                    "there's no playback session; create one under Playback Sessions",
-                ));
-            };
+            let session = current_or_new_session().await?;
             let Some(profile) = STATE.profile.read().await.clone() else {
                 return Err(AppStateError::unknown("there's no server connection"));
             };
@@ -991,6 +987,42 @@ async fn show(markup: Containers) {
     if let Err(e) = renderer.render(view).await {
         log::error!("Failed to show {e:?}");
     }
+}
+
+/// The current playback session, creating one when the server has none, so
+/// playing works on a fresh server.
+async fn current_or_new_session() -> Result<moosicbox_session_models::ApiSession, AppStateError> {
+    if let Some(session) = STATE.get_current_session().await {
+        return Ok(session);
+    }
+    if STATE.current_sessions.read().await.is_empty() {
+        let audio_zone_id = match *STATE.current_playback_target.read().await {
+            Some(PlaybackTarget::AudioZone { audio_zone_id }) => Some(audio_zone_id),
+            _ => None,
+        };
+        STATE
+            .queue_ws_message(
+                InboundPayload::CreateSession(moosicbox_ws::models::CreateSessionPayload {
+                    payload: moosicbox_session_models::CreateSession {
+                        name: "New Session".to_string(),
+                        audio_zone_id,
+                        playlist: moosicbox_session_models::CreateSessionPlaylist::default(),
+                    },
+                }),
+                false,
+            )
+            .await?;
+    }
+    // The server answers with its sessions, and the first becomes current
+    for _ in 0..50 {
+        if let Some(session) = STATE.get_current_session().await {
+            return Ok(session);
+        }
+        switchy_async::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    Err(AppStateError::unknown(
+        "there's no playback session; create one under Playback Sessions",
+    ))
 }
 
 /// Closes the dialog in the page's dialog slot.
