@@ -333,27 +333,27 @@ pub fn sidebar_navigation(state: &State) -> Containers {
         aside width=calc(max(240, min(280, 15%))) height=100% background=(DARK_BACKGROUND) {
             div .navigation-bar padding=20 gap=10 {
                 @let size = 36;
-                div .navigation-bar-header direction=row align-items=center height=(size) {
+                div .navigation-bar-header direction=row align-items=center gap=8 height=(size) {
                     @let icon_size = 36;
-                    anchor href="/" direction=row height=(icon_size) {
+                    anchor href="/" direction=row align-items=center gap=6 height=(icon_size) {
                         image
                             width=(icon_size)
                             height=(icon_size)
                             src=(public_img!("icon128.png"));
 
-                        h1 .navigation-bar-header-home-link-text font-size=20 {
+                        h1 .navigation-bar-header-home-link-text font-size=18 {
                             "MoosicBox"
                         }
                     }
                     @let size = 22;
-                    div direction=row justify-content=end align-items=center height=(size) {
-                        anchor href="/settings" direction=row width=(size + 10) {
+                    div flex=1 direction=row justify-content=end align-items=center gap=10 height=(size) {
+                        anchor href="/settings" direction=row width=(size) {
                             image
                                 width=(size)
                                 height=(size)
                                 src=(public_img!("settings-gear-white.svg"));
                         }
-                        div width=(size + 10) {
+                        div width=(size) {
                             image
                                 width=(size)
                                 height=(size)

@@ -96,6 +96,31 @@ pub fn settings_page_content(
             section hx-get="/settings/music-api-settings" hx-trigger="load" {
                 (music_api_settings_section(&music_api_settings, None))
             }
+
+            (about())
+        }
+    }
+}
+
+/// `MoosicBox`'s website.
+pub const WEBSITE_URL: &str = "https://moosicbox.com";
+/// Where to report a problem with `MoosicBox`.
+pub const ISSUES_URL: &str = "https://github.com/MoosicBox/MoosicBox/issues";
+
+/// Renders where to learn more about `MoosicBox` or report a problem. The
+/// links open in the browser.
+fn about() -> Containers {
+    container! {
+        section #settings-about gap=10 {
+            h2 { "About" }
+            div direction=row gap=5 {
+                "Website:"
+                anchor href=(WEBSITE_URL) target="_blank" color=#8af { (WEBSITE_URL) }
+            }
+            div direction=row gap=5 {
+                "Found a problem?"
+                anchor href=(ISSUES_URL) target="_blank" color=#8af { "Report it" }
+            }
         }
     }
 }
@@ -671,7 +696,10 @@ pub fn connections_content(
                     div text-align=end {
                         div { "Name: " (connection_input(ConnectionInput::Name, Some("New connection"))) }
                         div { "API URL: " (connection_input(ConnectionInput::ApiUrl, None)) }
-                        div { "Profile: " (connection_profile_field(connection, ServerProfiles::Unknown)) }
+                        div direction=row justify-content=end align-items=center gap=5 {
+                            "Profile:"
+                            (connection_profile_field(connection, ServerProfiles::Unknown))
+                        }
                         (connection_sign_in(connection, None))
                     }
                     div
