@@ -889,7 +889,7 @@ pub fn session_updated(
             ));
         }
 
-        partials.extend(play_queue(state));
+        partials.extend(play_queue::play_queue_content(state));
     }
     if let Some(playing) = update.playing {
         log::debug!("session_updated: rendering play button");

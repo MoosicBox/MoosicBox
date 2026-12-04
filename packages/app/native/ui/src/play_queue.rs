@@ -121,13 +121,39 @@ fn move_button(icon: &str, from: u16, to: u16) -> Containers {
 
 /// DOM element ID for where the play queue's current track starts.
 pub const PLAY_QUEUE_CURRENT_ID: &str = "play-queue-current";
+/// DOM element ID for the play queue panel's tracks, which a change to the
+/// queue replaces while the panel stays open.
+pub const PLAY_QUEUE_CONTENT_ID: &str = "play-queue-content";
 
-/// Renders the play queue panel.
+/// Renders the play queue panel, hidden until it's opened.
 ///
 /// Displays the current playback queue including played history, current track,
 /// and upcoming tracks with interactive controls.
 #[must_use]
 pub fn play_queue(state: &State) -> Containers {
+    container! {
+        div
+            #play-queue
+            width=calc(min(500, 30%))
+            height=calc(100% - 200)
+            visibility=hidden
+            background=#282a2b
+            border-top-left-radius=10
+            border-bottom-left-radius=10
+            position=absolute
+            bottom=170
+            right=0
+            fx-click-outside=fx { hide_self() }
+        {
+            (play_queue_content(state))
+        }
+    }
+}
+
+/// Renders the play queue panel's tracks: played history, the current
+/// track and the upcoming ones.
+#[must_use]
+pub fn play_queue_content(state: &State) -> Containers {
     let (queue, current) = state
         .player
         .playback
@@ -143,63 +169,49 @@ pub fn play_queue(state: &State) -> Containers {
     let last = u16::try_from(queue.len().saturating_sub(1)).unwrap_or(u16::MAX);
 
     container! {
-        div
-            #play-queue
-            width=calc(min(500, 30%))
-            height=calc(100% - 200)
-            visibility=hidden
-            background=#282a2b
-            border-top-left-radius=10
-            border-bottom-left-radius=10
-            position=absolute
-            bottom=170
-            right=0
-            fx-click-outside=fx { hide_self() }
-        {
-            div overflow-y=auto {
-                div padding=20 gap=10 {
-                    div direction=row justify-content=space-between align-items=center {
-                        h1 { "Play queue" }
-                        div direction=row gap=5 {
-                            @if current_track.is_some() {
-                                (queue_button("Now playing", ActionType::scroll_into_view_by_id(Target::literal(PLAY_QUEUE_CURRENT_ID))))
-                            }
-                            @if !queue.is_empty() {
-                                (queue_button("Save as playlist", OnClick::Get("/playlists/add?queue=true".into())))
-                            }
-                            @if queue.len() > 1 {
-                                (queue_button("Shuffle", Action::ShuffleQueue))
-                                (queue_button("Clear", Action::ClearQueue))
-                            }
+        div id=(PLAY_QUEUE_CONTENT_ID) overflow-y=auto {
+            div padding=20 gap=10 {
+                div direction=row justify-content=space-between align-items=center {
+                    h1 { "Play queue" }
+                    div direction=row gap=5 {
+                        @if current_track.is_some() {
+                            (queue_button("Now playing", ActionType::scroll_into_view_by_id(Target::literal(PLAY_QUEUE_CURRENT_ID))))
+                        }
+                        @if !queue.is_empty() {
+                            (queue_button("Save as playlist", OnClick::Get("/playlists/add?queue=true".into())))
+                        }
+                        @if queue.len() > 1 {
+                            (queue_button("Shuffle", Action::ShuffleQueue))
+                            (queue_button("Clear", Action::ClearQueue))
                         }
                     }
-                    @for (position, track) in history {
-                        (render_play_queue_item(state, track, position, current, last))
-                    }
-                    @if let Some(track) = current_track {
-                        div id=(PLAY_QUEUE_CURRENT_ID) direction=row {
-                            "Playing from: "
-                            anchor href=(
-                                crate::albums::album_page_url(
-                                    &track.album_id.to_string(),
-                                    false,
-                                    Some(&track.api_source),
-                                    Some(&track.track_source),
-                                    track.sample_rate,
-                                    track.bit_depth
-                                )
-                            ) {
-                                (track.album)
-                            }
+                }
+                @for (position, track) in history {
+                    (render_play_queue_item(state, track, position, current, last))
+                }
+                @if let Some(track) = current_track {
+                    div id=(PLAY_QUEUE_CURRENT_ID) direction=row {
+                        "Playing from: "
+                        anchor href=(
+                            crate::albums::album_page_url(
+                                &track.album_id.to_string(),
+                                false,
+                                Some(&track.api_source),
+                                Some(&track.track_source),
+                                track.sample_rate,
+                                track.bit_depth
+                            )
+                        ) {
+                            (track.album)
                         }
-                        (render_play_queue_item(state, track, current, current, last))
                     }
-                    @if upcoming.peek().is_some() {
-                        div { "Next up:" }
-                    }
-                    @for (position, track) in upcoming {
-                        (draggable_queue_item(position, &render_play_queue_item(state, track, position, current, last)))
-                    }
+                    (render_play_queue_item(state, track, current, current, last))
+                }
+                @if upcoming.peek().is_some() {
+                    div { "Next up:" }
+                }
+                @for (position, track) in upcoming {
+                    (draggable_queue_item(position, &render_play_queue_item(state, track, position, current, last)))
                 }
             }
         }
