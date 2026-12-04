@@ -210,6 +210,8 @@ fn elapsed_us(started: Instant) -> u64 {
 pub struct PerformanceSnapshot {
     /// Full layout attempts during this preparation, including failed attempts.
     pub full_layouts: usize,
+    /// Layouts that laid out again only what changed; see [`layout::relayout`].
+    pub incremental_layouts: usize,
     /// Whether this candidate uses retained viewport projection.
     pub projection_used: bool,
     /// Observed sequence for this attempt.
@@ -424,6 +426,24 @@ pub struct BmuxProgram {
     cell_pixels: (f64, f64),
     /// The terminal's actual cell size in pixels, which canvases are drawn at.
     device_cell_pixels: (u16, u16),
+    /// The last layout, of `effective`, which the next can lay out again only
+    /// what changed from.
+    layout_base: Option<Arc<layout::LayoutTree>>,
+    /// What `layout_base` was laid out with besides the document. `None` once
+    /// something else that measurements depend on changed.
+    layout_base_inputs: Option<LayoutInputs>,
+    /// The pixel sizes, by key, of the images and canvases `layout_base`
+    /// sized by their pixels.
+    layout_base_pixels: Vec<(String, Option<(u32, u32)>)>,
+}
+
+/// What a layout depends on besides the document and the state of its
+/// controls and images.
+#[derive(Clone, PartialEq)]
+struct LayoutInputs {
+    options: layout::LayoutOptions,
+    graphics: (bool, bool, bool),
+    device_cell_pixels: (u16, u16),
 }
 
 impl BmuxProgram {
@@ -527,6 +547,9 @@ impl BmuxProgram {
             kitty_graphics_available: false,
             cell_pixels: (8.0, 16.0),
             device_cell_pixels: (8, 16),
+            layout_base: None,
+            layout_base_inputs: None,
+            layout_base_pixels: Vec::new(),
             namespace: format!(
                 "hyperchad-{}",
                 NEXT_SURFACE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -661,6 +684,19 @@ impl BmuxProgram {
         Ok(())
     }
 
+    /// What a layout now would depend on besides the document.
+    fn layout_inputs(&self) -> LayoutInputs {
+        LayoutInputs {
+            options: self.options.clone(),
+            graphics: (
+                self.graphics_available,
+                self.kitty_graphics_available,
+                self.shared.config.graphics_enabled,
+            ),
+            device_cell_pixels: self.device_cell_pixels,
+        }
+    }
+
     /// Whether something changed that the terminal should show.
     const fn needs_presentation(&self) -> bool {
         self.geometry_dirty || self.paint_dirty
@@ -793,28 +829,74 @@ impl BmuxProgram {
         self.options.open_details = self.controls.details_open();
         let mut effective = self.state.root().clone();
         resolve_responsive(&mut effective, &self.responsive, self.options.viewport);
+        let inputs = self.layout_inputs();
+        let changes = match (&self.layout_base_inputs, self.effective.as_mut()) {
+            (Some(base), Some(old)) if *base == inputs => {
+                Some(layout::changes(old, &mut effective))
+            }
+            _ => None,
+        };
         let root = &effective;
         let controls = self.controls.measurer(root);
+        // Only images and canvases are measured by their pixels
         let mut keys = BTreeMap::new();
         let mut fixed_image_geometry = true;
+        let mut sized_by_pixels = Vec::new();
         visit(root, &mut Vec::new(), &mut |node, path| {
-            if matches!(node.element, Element::Image { .. }) {
-                fixed_image_geometry &=
-                    matches!(node.width, Some(hyperchad_transformer::Number::Integer(_)))
-                        && matches!(node.height, Some(hyperchad_transformer::Number::Integer(_)));
+            if !matches!(node.element, Element::Image { .. } | Element::Canvas) {
+                return;
             }
-            keys.insert(
-                std::ptr::from_ref(node) as usize,
-                layout::node_key(node, path),
-            );
+            let key = layout::node_key(node, path);
+            let fixed = matches!(node.width, Some(hyperchad_transformer::Number::Integer(_)))
+                && matches!(node.height, Some(hyperchad_transformer::Number::Integer(_)));
+            if !fixed {
+                sized_by_pixels.push(key.clone());
+            }
+            if matches!(node.element, Element::Image { .. }) {
+                fixed_image_geometry &= fixed;
+            }
+            keys.insert(std::ptr::from_ref(node) as usize, key);
         });
+        // What images sized by their pixels measure; layouts with different
+        // ones can't be reused
+        let pixel_sizes: Vec<_> = sized_by_pixels
+            .into_iter()
+            .map(|key| {
+                let size = self
+                    .graphics
+                    .rgba(&key)
+                    .map(|(width, height, _)| (width, height));
+                (key, size)
+            })
+            .collect();
         let measure = |node: &Container, constraints: Constraints| {
             self.measure_image(keys.get(&(std::ptr::from_ref(node) as usize)))
                 .unwrap_or_else(|| controls.measure(node, constraints))
         };
         let layout_started = Instant::now();
-        let result = layout::layout(root, &self.options, &measure);
-        self.performance.full_layouts += 1;
+        // Lay out only what changed when the images sized by their pixels
+        // measure the same too
+        let incremental = match (&changes, &self.layout_base, &self.effective) {
+            (Some(changes), Some(base), Some(old)) if pixel_sizes == self.layout_base_pixels => {
+                layout::relayout(base, old, root, changes, &self.options, &measure)?
+            }
+            _ => None,
+        };
+        let full = incremental.is_none();
+        if full {
+            log::debug!(
+                "bmux layout in full: base={} same_inputs={} same_pixels={}",
+                self.layout_base.is_some(),
+                changes.is_some(),
+                pixel_sizes == self.layout_base_pixels,
+            );
+        }
+        let result = incremental.map_or_else(|| layout::layout(root, &self.options, &measure), Ok);
+        if full {
+            self.performance.full_layouts += 1;
+        } else {
+            self.performance.incremental_layouts += 1;
+        }
         let tree = result?;
         let layout_us = layout_started.elapsed().as_micros();
         drop(controls);
@@ -860,6 +942,9 @@ impl BmuxProgram {
         self.revealed_routes.refresh_candidates(&effective);
         self.effective = Some(effective);
         let tree = Arc::new(tree);
+        self.layout_base = Some(Arc::clone(&tree));
+        self.layout_base_inputs = Some(inputs);
+        self.layout_base_pixels = pixel_sizes;
         let artwork_keys: Vec<_> = self
             .image_sources()
             .nodes
@@ -876,9 +961,10 @@ impl BmuxProgram {
         self.schedule_revealed();
         self.schedule_resources()?;
         log::debug!(
-            "bmux prepare elapsed_us={} layout_us={layout_us} resources_us={}",
+            "bmux prepare elapsed_us={} layout_us={layout_us} resources_us={} incremental={}",
             started.elapsed().as_micros(),
-            resources_started.elapsed().as_micros()
+            resources_started.elapsed().as_micros(),
+            !full,
         );
         self.performance.prepare_us = elapsed_us(started);
         Ok(())
@@ -2362,10 +2448,17 @@ impl BmuxProgram {
         if !self.graphics_available || !self.shared.config.graphics_enabled {
             return None;
         }
-        let (width, height, _) = key.and_then(|key| self.graphics.rgba(key))?;
+        let key = key?;
+        let (width, height, _) = self.graphics.rgba(key)?;
+        // Canvases have the terminal's own cell pixels; see `canvas_surface`
+        let (cell_width, cell_height) = if self.graphics.is_canvas(key) {
+            self.device_cell_pixels
+        } else {
+            (8, 16)
+        };
         Some(LogicalSize::new(
-            u64::from(width.div_ceil(8)),
-            u64::from(height.div_ceil(16)),
+            u64::from(width.div_ceil(u32::from(cell_width))),
+            u64::from(height.div_ceil(u32::from(cell_height))),
         ))
     }
 
@@ -2723,13 +2816,16 @@ impl BmuxProgram {
                 }
                 Effect::Log { level, message } => log::info!("HyperChad {level:?}: {message}"),
                 Effect::Focus { source, focused } => {
+                    self.layout_base_inputs = None;
                     self.controls
                         .focus(if focused { Some(&source.key) } else { None });
                 }
                 Effect::Select { source } => {
+                    self.layout_base_inputs = None;
                     self.controls.select_all(&source.key);
                 }
                 Effect::Reset { source, .. } => {
+                    self.layout_base_inputs = None;
                     self.controls.reset(&source.key);
                 }
                 Effect::StylesChanged { .. } => {
@@ -4588,6 +4684,70 @@ const fn has_no_lifecycle(node: &Container) -> bool {
         )
 }
 
+impl BmuxProgram {
+    /// Notes what `event` means for reusing earlier work: whether the
+    /// committed geometry can scroll, and whether the last layout's
+    /// measurements still hold. Returns whether a scroll's resource is pending.
+    fn observe_event(&mut self, event: &RuntimeEvent<Message>) -> bool {
+        if !keeps_measurements(event) {
+            self.layout_base_inputs = None;
+        }
+        let pending_scroll_resource = self.scroll_reuse && self.pending_scroll_resource(event);
+        let scroll = matches!(
+            event,
+            RuntimeEvent::Terminal(Event::Mouse(mouse)) if matches!(
+                mouse.kind,
+                MouseEventKind::ScrollUp
+                    | MouseEventKind::ScrollDown
+                    | MouseEventKind::ScrollLeft
+                    | MouseEventKind::ScrollRight
+            )
+        );
+        self.scroll_reuse = !self.geometry_dirty && scroll;
+        if scroll {
+            log::debug!(
+                "bmux scroll intent reuse={} geometry_dirty={}",
+                self.scroll_reuse,
+                self.geometry_dirty
+            );
+        }
+        pending_scroll_resource
+    }
+}
+
+/// Whether `event` leaves everything layout measures, apart from the
+/// document, as it was: control values and focus, and images. Changes to the
+/// document are found by comparing it with the last one laid out.
+const fn keeps_measurements(event: &RuntimeEvent<Message>) -> bool {
+    match event {
+        RuntimeEvent::Terminal(Event::Mouse(mouse)) => matches!(
+            mouse.kind,
+            MouseEventKind::Move
+                | MouseEventKind::ScrollUp
+                | MouseEventKind::ScrollDown
+                | MouseEventKind::ScrollLeft
+                | MouseEventKind::ScrollRight
+        ),
+        RuntimeEvent::Terminal(_) => false,
+        RuntimeEvent::Timer(_) => true,
+        RuntimeEvent::Message(message) => matches!(
+            message,
+            Message::View(..)
+                | Message::NavigationComplete { .. }
+                | Message::Canvas(_)
+                | Message::Emit(..)
+                | Message::Responsive(..)
+                | Message::Background(_)
+                | Message::Advance
+                | Message::AbortRequest(_)
+                | Message::Completed {
+                    work: Completion::Request(_) | Completion::Read(_) | Completion::Other,
+                    ..
+                }
+        ),
+    }
+}
+
 /// Whether `event` can change the page's geometry. Merely crossing a hit
 /// region is not a document mutation: hover actions and native controls mark
 /// geometry dirty when they actually change it. New canvas pixels only need
@@ -4604,28 +4764,7 @@ impl Program for BmuxProgram {
     type Error = Error;
 
     fn update(&mut self, event: RuntimeEvent<Message>) -> Result<Update<Message>, Error> {
-        let pending_scroll_resource = self.scroll_reuse && self.pending_scroll_resource(&event);
-        self.scroll_reuse = !self.geometry_dirty
-            && matches!(
-                &event,
-                RuntimeEvent::Terminal(Event::Mouse(mouse)) if matches!(mouse.kind,
-                    MouseEventKind::ScrollUp | MouseEventKind::ScrollDown | MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight)
-            );
-        if let RuntimeEvent::Terminal(Event::Mouse(mouse)) = &event
-            && matches!(
-                mouse.kind,
-                MouseEventKind::ScrollUp
-                    | MouseEventKind::ScrollDown
-                    | MouseEventKind::ScrollLeft
-                    | MouseEventKind::ScrollRight
-            )
-        {
-            log::debug!(
-                "bmux scroll intent reuse={} geometry_dirty={}",
-                self.scroll_reuse,
-                self.geometry_dirty
-            );
-        }
+        let pending_scroll_resource = self.observe_event(&event);
         self.resource_paint_only = false;
         let context_wake = matches!(
             &event,
@@ -7031,6 +7170,70 @@ mod runtime_regressions {
             program.state.root().children[0].str_id.as_deref(),
             Some("replacement")
         );
+    }
+
+    #[test]
+    fn fragment_updates_lay_out_only_what_changed() {
+        let text = |value: &str| Container {
+            element: Element::Raw {
+                value: value.into(),
+            },
+            ..Default::default()
+        };
+        let progress = |value: &str| Container {
+            str_id: Some("progress".into()),
+            children: vec![text(value)],
+            ..Default::default()
+        };
+        let document = |value: &str| Container {
+            children: vec![
+                Container {
+                    str_id: Some("title".into()),
+                    children: vec![text("Albums")],
+                    ..Default::default()
+                },
+                progress(value),
+            ],
+            ..Default::default()
+        };
+        let fragment = |value: &str| {
+            View::builder()
+                .with_fragments(vec![progress(value)])
+                .build()
+        };
+        let mut fresh = program();
+        let mut program = program();
+        program
+            .apply_view(View::from(document("0:01")), None)
+            .unwrap();
+        program.prepare().unwrap();
+        program.commit_prepared();
+
+        program.apply_view(fragment("0:02"), None).unwrap();
+        program.prepare().unwrap();
+        assert_eq!(program.performance.incremental_layouts, 1);
+        assert_eq!(program.performance.full_layouts, 0);
+        program.commit_prepared();
+        fresh
+            .apply_view(View::from(document("0:02")), None)
+            .unwrap();
+        fresh.prepare().unwrap();
+        assert_eq!(
+            format!("{:?}", program.committed.as_ref().unwrap().1),
+            format!("{:?}", fresh.candidate.as_ref().unwrap()),
+        );
+
+        // Typing can change what controls measure
+        program
+            .update(RuntimeEvent::Terminal(Event::Key(
+                bmux_keyboard::KeyStroke::simple(bmux_keyboard::KeyCode::Char('a')),
+            )))
+            .unwrap();
+        program.prepare().unwrap();
+        program.commit_prepared();
+        program.apply_view(fragment("0:03"), None).unwrap();
+        program.prepare().unwrap();
+        assert_eq!(program.performance.incremental_layouts, 1);
     }
 
     #[test]

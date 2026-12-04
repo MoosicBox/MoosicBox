@@ -868,6 +868,7 @@ impl<M: LeafMeasure> Engine<'_, M> {
                     .collect(),
                 style,
                 build_context: None,
+                inputs: None,
             }
         }
         let nodes = sources

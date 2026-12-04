@@ -712,6 +712,12 @@ impl GraphicsStore {
         );
         Ok(())
     }
+    /// Whether `key` is a canvas.
+    pub(crate) fn is_canvas(&self, key: &str) -> bool {
+        self.resources
+            .get(key)
+            .is_some_and(|resource| resource.canvas.is_some())
+    }
     /// Draw `key`'s later actions at `scale` canvas pixels per unit of their
     /// coordinates, so a canvas can have more pixels than the units it's drawn
     /// in. Does nothing to a resource that isn't a canvas.

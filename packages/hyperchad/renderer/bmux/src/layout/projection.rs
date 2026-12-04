@@ -1169,6 +1169,7 @@ mod artwork_tests {
                 nodes: flags,
                 scrollports: vec![0],
             }),
+            records: Arc::default(),
         });
         let retained = RetainedLayout::with_artwork(tree, &keys);
         let projection = retained.project(&BTreeMap::new()).unwrap();

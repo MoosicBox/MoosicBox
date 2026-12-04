@@ -124,6 +124,7 @@ fn assemble<'a>(
         regions: Vec::new(),
         style,
         build_context: None,
+        inputs: None,
     })
 }
 
@@ -308,6 +309,7 @@ impl<M: LeafMeasure> Engine<'_, M> {
                     regions: Vec::new(),
                     style: row.style,
                     build_context: None,
+                    inputs: None,
                 },
             );
         }

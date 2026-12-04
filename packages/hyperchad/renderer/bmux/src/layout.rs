@@ -18,10 +18,12 @@ use hyperchad_transformer::models::{
 };
 use hyperchad_transformer::{Container, Element, Input, Number};
 
+mod incremental;
 mod inline;
 mod projection;
 mod table;
 
+pub use incremental::{Changes, changes, relayout};
 pub use projection::{ProjectionWork, RetainedLayout, ViewportProjection};
 
 pub use inline::{
@@ -56,7 +58,7 @@ pub struct ScrollOffset {
 }
 
 /// Inputs affecting geometry. An embedded renderer supplies its allocated viewport.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LayoutOptions {
     pub viewport: Size,
     pub metrics: TerminalMetrics,
@@ -209,6 +211,9 @@ pub struct LayoutTree {
     pub nodes: Vec<ResolvedNode>,
     indices: BTreeMap<String, usize>,
     scroll_index: Arc<ScrollIndex>,
+    /// How each node with an ID was laid out, so a change inside it can be
+    /// laid out alone; see [`relayout`].
+    records: Arc<BTreeMap<String, incremental::Record>>,
 }
 
 // Keep the public geometry/debug representation independent of acceleration data.
@@ -629,6 +634,7 @@ fn layout_passes(
         measurer,
         extents: BTreeMap::new(),
         unscrolled: true,
+        recorder: std::cell::RefCell::default(),
     };
     let viewport = LogicalSize::new(
         u64::from(options.viewport.width),
@@ -650,6 +656,7 @@ fn layout_passes(
         nodes: Vec::new(),
         indices: BTreeMap::new(),
         scroll_index: Arc::default(),
+        records: Arc::default(),
     };
     if let Some(draft) = draft {
         let rect = CellRect::new(0, 0, viewport.width, viewport.height);
@@ -680,6 +687,7 @@ fn layout_passes(
         }
     }
     tree.scroll_index = Arc::new(ScrollIndex::build(root, &tree));
+    tree.records = Arc::new(engine.recorder.into_inner().finish());
     Ok(tree)
 }
 
@@ -1198,7 +1206,7 @@ fn validate(
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Edges {
     top: i64,
     right: i64,
@@ -1299,6 +1307,8 @@ struct Draft<'a> {
     // Only positioned nodes may reuse a build during resolution. The actual
     // containing block can differ from the normal-flow parent's allocation.
     build_context: Option<Box<BuildContext>>,
+    /// What a node with an ID was built from, for [`relayout`].
+    inputs: Option<Box<incremental::BuildInputs>>,
 }
 impl Draft<'_> {
     fn outer_width(&self) -> u64 {
@@ -1314,6 +1324,7 @@ struct Engine<'a, M> {
     measurer: &'a M,
     extents: BTreeMap<String, LogicalSize>,
     unscrolled: bool,
+    recorder: std::cell::RefCell<incremental::Recorder>,
 }
 
 impl<M: LeafMeasure> Engine<'_, M> {
@@ -1442,9 +1453,51 @@ impl<M: LeafMeasure> Engine<'_, M> {
         Ok((min, max))
     }
 
+    /// Builds `node`, recording what nodes with an ID were built from for
+    /// [`relayout`].
+    #[allow(clippy::too_many_arguments)]
+    fn node<'a>(
+        &self,
+        node: &'a Container,
+        path: &[usize],
+        available: LogicalSize,
+        forced_width: Option<u64>,
+        forced_height: Option<u64>,
+        inherited: &TextStyle,
+        depth: usize,
+    ) -> Result<Option<Draft<'a>>, LayoutError> {
+        let mut draft = self.node_inner(
+            node,
+            path,
+            available,
+            forced_width,
+            forced_height,
+            inherited,
+            depth,
+        )?;
+        if node.str_id.is_some() {
+            let inputs = incremental::BuildInputs {
+                available,
+                forced_width,
+                forced_height,
+                inherited: inherited.clone(),
+                depth,
+            };
+            self.recorder.borrow_mut().build(
+                node_key(node, path),
+                &inputs,
+                draft.as_ref().map(incremental::Geometry::of),
+            );
+            if let Some(draft) = &mut draft {
+                draft.inputs = Some(Box::new(inputs));
+            }
+        }
+        Ok(draft)
+    }
+
     // Keep box resolution and its mutually exclusive content algorithms in one pass.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-    fn node<'a>(
+    fn node_inner<'a>(
         &self,
         node: &'a Container,
         path: &[usize],
@@ -1517,6 +1570,7 @@ impl<M: LeafMeasure> Engine<'_, M> {
             children: Vec::new(),
             text: Vec::new(),
             regions: Vec::new(),
+            inputs: None,
             build_context: matches!(node.position, Some(Position::Absolute | Position::Fixed))
                 .then(|| {
                     Box::new(BuildContext {
@@ -1612,6 +1666,29 @@ impl<M: LeafMeasure> Engine<'_, M> {
     }
 
     fn intrinsic(
+        &self,
+        node: &Container,
+        path: &[usize],
+        available: LogicalSize,
+        style: &TextStyle,
+        depth: usize,
+    ) -> Result<u64, LayoutError> {
+        let width = self.intrinsic_inner(node, path, available, style, depth)?;
+        if node.str_id.is_some() {
+            self.recorder.borrow_mut().intrinsic(
+                node_key(node, path),
+                incremental::IntrinsicQuery {
+                    available,
+                    style: style.clone(),
+                    depth,
+                    width,
+                },
+            );
+        }
+        Ok(width)
+    }
+
+    fn intrinsic_inner(
         &self,
         node: &Container,
         path: &[usize],
@@ -2312,6 +2389,21 @@ impl<M: LeafMeasure> Engine<'_, M> {
     ) -> Result<(), LayoutError> {
         #[cfg(test)]
         positioned_work::resolve();
+        if draft.source.str_id.is_some() {
+            self.recorder.borrow_mut().placed(
+                &draft.key,
+                incremental::Placement {
+                    inputs: draft.inputs.as_deref().cloned(),
+                    geometry: incremental::Geometry::of(&draft),
+                    position: (draft.rect.x, draft.rect.y),
+                    origin,
+                    clip: inherited_clip,
+                    containing,
+                    scrollport,
+                    parent_key: parent_key.clone(),
+                },
+            );
+        }
         let position = draft.source.position.unwrap_or_default();
         let viewport = CellRect::new(
             0,
