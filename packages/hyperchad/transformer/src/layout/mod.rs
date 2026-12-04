@@ -268,6 +268,9 @@ pub enum LayoutErrorKind {
     /// The implementation has not opted into checked layout.
     CheckedLayoutUnsupported,
     /// A span is not a positive, finite, integral unitless value.
+    ///
+    /// The shared [`calc::Calculator`] does not report this: like a browser,
+    /// it treats a malformed span as 1 and logs a warning.
     InvalidTableSpan {
         /// Attribute axis.
         axis: TableSpanAxis,
@@ -275,6 +278,10 @@ pub enum LayoutErrorKind {
     /// A table exceeds bounded grid or span allocation limits.
     TableBudgetExceeded,
     /// A table contains an invalid section, row, or cell.
+    ///
+    /// The shared [`calc::Calculator`] does not report this: like the CSS
+    /// table model, it lays misplaced children out as anonymous cells and
+    /// logs a warning.
     InvalidTableStructure,
     /// Styled text measurement failed at this structural path.
     TextMeasurement(font::TextMeasureError),

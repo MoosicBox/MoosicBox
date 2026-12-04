@@ -264,17 +264,32 @@ mod table_layout {
         }
     }
 
+    /// Whether a span attribute is something other than a positive, finite,
+    /// integral unitless count.
+    fn invalid_span(value: Option<&Number>) -> bool {
+        match value {
+            None => false,
+            Some(Number::Integer(value)) => *value <= 0,
+            Some(Number::Real(value)) => {
+                !(value.is_finite() && *value > 0.0 && value.fract() == 0.0)
+            }
+            Some(_) => true,
+        }
+    }
+
+    // Browsers parse a malformed `rowspan`/`colspan` as 1 instead of dropping
+    // the table, so an invalid span degrades to a single track. Spans beyond
+    // the allocation budget are still rejected.
     fn span(
         value: Option<&Number>,
-        axis: TableSpanAxis,
+        _axis: TableSpanAxis,
         path: &[usize],
     ) -> Result<usize, LayoutError> {
-        let invalid = || error(path, LayoutErrorKind::InvalidTableSpan { axis });
+        if invalid_span(value) {
+            return Ok(1);
+        }
         let value = match value {
             None => return Ok(1),
-            Some(Number::Integer(value)) if *value > 0 => {
-                usize::try_from(*value).map_err(|_| invalid())?
-            }
             Some(Number::Real(value))
                 if value.is_finite() && *value > 0.0 && value.fract() == 0.0 =>
             {
@@ -288,7 +303,9 @@ mod table_layout {
                     *value as usize
                 }
             }
-            _ => return Err(invalid()),
+            Some(Number::Integer(value)) => usize::try_from(*value)
+                .map_err(|_| error(path, LayoutErrorKind::TableBudgetExceeded))?,
+            _ => 1,
         };
         if value > MAX_TRACKS {
             return Err(error(path, LayoutErrorKind::TableBudgetExceeded));
@@ -310,37 +327,35 @@ mod table_layout {
         root
     }
 
+    // Anything that is not a TH/TD where a cell belongs is laid out as an
+    // anonymous single-track cell, like the CSS table model wraps it.
     fn cell_spans(cell: &Container, path: &[usize]) -> Result<(usize, usize), LayoutError> {
         match &cell.element {
             Element::TH { rows, columns } | Element::TD { rows, columns } => Ok((
                 span(rows.as_ref(), TableSpanAxis::Row, path)?,
                 span(columns.as_ref(), TableSpanAxis::Column, path)?,
             )),
-            _ => Err(error(path, LayoutErrorKind::InvalidTableStructure)),
+            _ => Ok((1, 1)),
         }
     }
 
-    fn grid(table: &Container) -> Result<Grid, LayoutError> {
+    /// A row-level child that is not a TR acts as an anonymous row holding a
+    /// single anonymous cell: the child itself.
+    fn anonymous_row(row: &Container) -> bool {
+        row.element != Element::TR
+    }
+
+    /// Visible row paths (TRs and anonymous rows) and the row-group ends.
+    fn row_paths(table: &Container) -> Result<(Vec<Vec<usize>>, Vec<usize>), LayoutError> {
         let mut rows = Vec::new();
         let mut group_ends = Vec::new();
         for (index, child) in table.children.iter().enumerate() {
             match child.element {
-                Element::TR => {
-                    if !child.is_hidden() {
-                        rows.push(vec![index]);
-                    }
-                }
                 Element::THead | Element::TBody => {
                     if group_ends.last().copied().unwrap_or_default() < rows.len() {
                         group_ends.push(rows.len());
                     }
                     for (row_index, row) in child.children.iter().enumerate() {
-                        if row.element != Element::TR {
-                            return Err(error(
-                                &[index, row_index],
-                                LayoutErrorKind::InvalidTableStructure,
-                            ));
-                        }
                         if !child.is_hidden() && !row.is_hidden() {
                             rows.push(vec![index, row_index]);
                         }
@@ -353,7 +368,12 @@ mod table_layout {
                     }
                     group_ends.push(rows.len());
                 }
-                _ => return Err(error(&[index], LayoutErrorKind::InvalidTableStructure)),
+                // TRs and anonymous rows directly inside the table.
+                _ => {
+                    if !child.is_hidden() {
+                        rows.push(vec![index]);
+                    }
+                }
             }
             if rows.len() > MAX_TRACKS {
                 return Err(error(&[index], LayoutErrorKind::TableBudgetExceeded));
@@ -363,6 +383,11 @@ mod table_layout {
         if rows.len() > MAX_TRACKS {
             return Err(error(&[], LayoutErrorKind::TableBudgetExceeded));
         }
+        Ok((rows, group_ends))
+    }
+
+    fn grid(table: &Container) -> Result<Grid, LayoutError> {
+        let (rows, group_ends) = row_paths(table)?;
         let mut cells = Vec::new();
         let mut occupied = BTreeSet::new();
         let mut columns = 0;
@@ -373,16 +398,31 @@ mod table_layout {
                 .find(|end| **end > row_index)
                 .unwrap_or(&rows.len());
             let mut column = 0;
-            for (index, cell) in row.children.iter().enumerate() {
-                let mut path = path.clone();
-                path.push(index);
-                let (row_span, column_span) = cell_spans(cell, &path)?;
+            let anonymous = anonymous_row(row);
+            let row_cells: Vec<(Vec<usize>, &Container)> = if anonymous {
+                vec![(path.clone(), row)]
+            } else {
+                row.children
+                    .iter()
+                    .enumerate()
+                    .map(|(index, cell)| {
+                        let mut path = path.clone();
+                        path.push(index);
+                        (path, cell)
+                    })
+                    .collect()
+            };
+            for (path, cell) in row_cells {
+                let (row_span, column_span) = if anonymous {
+                    (1, 1)
+                } else {
+                    cell_spans(cell, &path)?
+                };
                 if cell.is_hidden() {
                     continue;
                 }
-                if row_index + row_span > end {
-                    return Err(error(&path, LayoutErrorKind::InvalidTableStructure));
-                }
+                // A row span never reaches past its row group.
+                let row_span = row_span.min(end - row_index);
                 while column < MAX_TRACKS
                     && (column..column + column_span).any(|x| occupied.contains(&(row_index, x)))
                 {
@@ -426,8 +466,15 @@ mod table_layout {
         let mut slots = 0usize;
         while let Some((node, path)) = stack.pop() {
             if let Element::TH { rows, columns } | Element::TD { rows, columns } = &node.element {
-                span(rows.as_ref(), TableSpanAxis::Row, &path)?;
-                span(columns.as_ref(), TableSpanAxis::Column, &path)?;
+                for (value, axis) in [(rows, TableSpanAxis::Row), (columns, TableSpanAxis::Column)]
+                {
+                    if invalid_span(value.as_ref()) {
+                        log::warn!(
+                            "table layout: invalid {axis:?} span {value:?} at {path:?}; using 1"
+                        );
+                    }
+                    span(value.as_ref(), axis, &path)?;
+                }
             }
             if node.element == Element::Table {
                 let grid = grid(node).map_err(|mut diagnostic| {
@@ -442,13 +489,22 @@ mod table_layout {
                 }
             }
             for (index, child) in node.children.iter().enumerate().rev() {
-                // Validate structure even in hidden rows/sections.
-                if node.element == Element::TR
-                    && !matches!(child.element, Element::TH { .. } | Element::TD { .. })
-                {
-                    let mut path = path;
-                    path.push(index);
-                    return Err(error(&path, LayoutErrorKind::InvalidTableStructure));
+                let misplaced = match node.element {
+                    Element::TR => {
+                        !matches!(child.element, Element::TH { .. } | Element::TD { .. })
+                    }
+                    Element::Table => {
+                        !matches!(child.element, Element::TR | Element::THead | Element::TBody)
+                    }
+                    Element::THead | Element::TBody => child.element != Element::TR,
+                    _ => false,
+                };
+                if misplaced {
+                    log::warn!(
+                        "table layout: unexpected {} inside {} at {path:?}/{index}; laying it out as an anonymous cell",
+                        child.element.tag_display_str(),
+                        node.element.tag_display_str(),
+                    );
                 }
                 let mut path = path.clone();
                 path.push(index);
@@ -845,9 +901,12 @@ mod table_layout {
         }
         for cell in &grid.cells {
             let height = tracks[cell.row..cell.row + cell.rows].iter().sum::<f32>();
+            let anonymous_row = grid.rows[cell.row] == cell.path;
             let node = at_mut(table, &cell.path);
             node.calculated_height = Some((height - vertical_box(node)).max(0.0));
-            node.calculated_y = Some(0.0);
+            if !anonymous_row {
+                node.calculated_y = Some(0.0);
+            }
         }
         table.calculated_preferred_height = Some(tracks.iter().sum());
         table.calculated_child_min_height = table.calculated_preferred_height;
@@ -3444,7 +3503,7 @@ mod test {
         }
 
         #[test_log::test]
-        fn row_span_cannot_cross_body_boundary() {
+        fn row_span_is_clamped_to_its_body() {
             let mut root = fixture(
                 html! { table {
                     tbody { tr { td {} } }
@@ -3457,11 +3516,13 @@ mod test {
                 rows: Some(Number::Integer(2)),
                 columns: None,
             };
-            let error = CALCULATOR.try_calc(&mut root).unwrap_err();
-            pretty_assertions::assert_eq!(error.path, vec![0, 0, 0, 0]);
+            CALCULATOR.try_calc(&mut root).unwrap();
+            let table = &root.children[0];
+            pretty_assertions::assert_eq!(table.children[0].calculated_height, Some(0.0));
+            pretty_assertions::assert_eq!(table.children[1].calculated_y, Some(0.0));
             pretty_assertions::assert_eq!(
-                error.kind,
-                crate::layout::LayoutErrorKind::InvalidTableStructure
+                table.children[1].children[0].children[0].calculated_x,
+                Some(0.0)
             );
         }
 
@@ -3529,7 +3590,7 @@ mod test {
         }
 
         #[test_log::test]
-        fn checked_invalid_spans_fail_before_mutation() {
+        fn invalid_spans_degrade_to_a_single_track() {
             for value in [
                 Number::Integer(0),
                 Number::Integer(-1),
@@ -3543,46 +3604,73 @@ mod test {
                     rows: None,
                     columns: Some(value),
                 };
-                let before = crate::layout::calc::table_layout::geometry(&root);
-                let error = CALCULATOR.try_calc(&mut root).unwrap_err();
-                pretty_assertions::assert_eq!(error.path, vec![0, 0, 0]);
-                pretty_assertions::assert_eq!(
-                    error.kind,
-                    crate::layout::LayoutErrorKind::InvalidTableSpan {
-                        axis: crate::layout::TableSpanAxis::Column
-                    }
-                );
-                pretty_assertions::assert_eq!(
-                    before,
-                    crate::layout::calc::table_layout::geometry(&root)
-                );
+                CALCULATOR.try_calc(&mut root).unwrap();
+                let cell = &root.children[0].children[0].children[0];
+                pretty_assertions::assert_eq!(cell.calculated_width, Some(100.0));
+                pretty_assertions::assert_eq!(cell.calculated_x, Some(0.0));
             }
         }
 
         #[test_log::test]
-        #[should_panic(expected = "InvalidTableSpan")]
+        #[should_panic(expected = "TableBudgetExceeded")]
         fn legacy_calc_panics_with_checked_diagnostic() {
             let mut root = fixture(html! { table { tr { td {} } } }.into_string(), 100.0);
             root.children[0].children[0].children[0].element = Element::TD {
-                rows: Some(Number::Integer(0)),
+                rows: Some(Number::Integer(1025)),
                 columns: None,
             };
             CALCULATOR.calc(&mut root);
         }
 
         #[test_log::test]
-        fn checked_invalid_table_structure_has_root_relative_path() {
+        fn misplaced_table_children_are_laid_out_as_anonymous_cells() {
             let mut root = fixture(
-                html! { div { table { tr { td {} } } } }.into_string(),
+                html! { div { table {
+                    tr { td { "a" } td { "b" } }
+                    tr { td sx-height=(20) {} }
+                    tbody { tr { td { "c" } } }
+                } } }
+                .into_string(),
                 100.0,
             );
-            root.children[0].children[0].children[0].children[0].element = Element::Div;
-            let error = CALCULATOR.try_calc(&mut root).unwrap_err();
-            pretty_assertions::assert_eq!(error.path, vec![0, 0, 0, 0]);
-            pretty_assertions::assert_eq!(
-                error.kind,
-                crate::layout::LayoutErrorKind::InvalidTableStructure
+            let table = &mut root.children[0].children[0];
+            // A non-cell inside a row, and a non-row inside the table.
+            table.children[0].children[1].element = Element::Div;
+            table.children[1] = Container {
+                element: Element::Div,
+                height: Some(Number::Integer(20)),
+                ..Default::default()
+            };
+            CALCULATOR.try_calc(&mut root).unwrap();
+            let table = &root.children[0].children[0];
+            let stray_cell = &table.children[0].children[1];
+            pretty_assertions::assert_eq!(stray_cell.calculated_x, Some(50.0));
+            pretty_assertions::assert_eq!(stray_cell.calculated_y, Some(0.0));
+            pretty_assertions::assert_eq!(stray_cell.calculated_width, Some(50.0));
+            pretty_assertions::assert_eq!(stray_cell.calculated_height, Some(14.0));
+            let stray_row = &table.children[1];
+            pretty_assertions::assert_eq!(stray_row.calculated_x, Some(0.0));
+            pretty_assertions::assert_eq!(stray_row.calculated_y, Some(14.0));
+            pretty_assertions::assert_eq!(stray_row.calculated_width, Some(50.0));
+            pretty_assertions::assert_eq!(stray_row.calculated_height, Some(20.0));
+            pretty_assertions::assert_eq!(table.children[2].calculated_y, Some(34.0));
+            pretty_assertions::assert_eq!(table.calculated_height, Some(48.0));
+        }
+
+        #[test_log::test]
+        fn hidden_misplaced_table_children_take_no_space() {
+            let mut root = fixture(
+                html! { table { tr { td { "a" } } tr { td { "b" } } } }.into_string(),
+                100.0,
             );
+            root.children[0].children[0] = Container {
+                element: Element::Div,
+                hidden: Some(true),
+                height: Some(Number::Integer(20)),
+                ..Default::default()
+            };
+            CALCULATOR.try_calc(&mut root).unwrap();
+            pretty_assertions::assert_eq!(root.children[0].children[1].calculated_y, Some(0.0));
         }
 
         #[test_log::test]

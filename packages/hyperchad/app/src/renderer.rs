@@ -1202,16 +1202,23 @@ mod egui {
                 EguiCalculator(None),
                 egui::Context::default(),
             );
-            let mut container = hyperchad_router::Container {
+            // A root without a seeded viewport size is a checked layout error.
+            let mut unsized_root = hyperchad_router::Container::default();
+            let error = calculator.try_calc(&mut unsized_root).unwrap_err();
+            assert_eq!(error.kind, LayoutErrorKind::InvalidGeometry);
+
+            // A malformed table degrades like the CSS table model instead.
+            let mut table = hyperchad_router::Container {
                 element: hyperchad_renderer::transformer::Element::Table,
                 children: vec![hyperchad_router::Container {
                     element: hyperchad_renderer::transformer::Element::Div,
                     ..hyperchad_router::Container::default()
                 }],
+                calculated_width: Some(100.0),
+                calculated_height: Some(100.0),
                 ..hyperchad_router::Container::default()
             };
-            let error = calculator.try_calc(&mut container).unwrap_err();
-            assert_eq!(error.kind, LayoutErrorKind::InvalidTableStructure);
+            assert!(calculator.try_calc(&mut table).is_ok());
         }
     }
 }
