@@ -2323,7 +2323,7 @@ mod pass_positioning {
     };
 
     use crate::{
-        BfsPaths, Container, Element, float_lte,
+        BfsPaths, Container, float_lte,
         layout::{calc::Calculator, font::FontMetrics, set_float},
     };
 
@@ -2637,33 +2637,40 @@ mod pass_positioning {
                             }
                         }
 
-                        if let Some(text_align) = relative_container.text_align
-                            && visible_elements!().all(|x| matches!(x.element, Element::Raw { .. } | Element::Text { .. }))
-                            {
-                                match text_align {
-                                    // Justification stretches the inter-word
-                                    // spacing of wrapped lines inside each text
-                                    // box, which is a paint concern. A browser
-                                    // never justifies the last (or only) line of
-                                    // inline boxes, so their positions are the
-                                    // same as start alignment.
-                                    TextAlign::Start | TextAlign::Justify => {}
-                                    TextAlign::Center => {
-                                        let size: f32 = sizes_on_axis!(LayoutDirection::Row).sum();
+                        // `text-align` positions inline-level boxes (text,
+                        // spans, anchors, buttons, images, inputs) inside their
+                        // line. A row of inline boxes is one line; in a column
+                        // every inline child sits on its own line while block
+                        // children keep their position. Justification stretches word spacing
+                        // inside wrapped text, which is a paint concern, and a
+                        // browser never justifies the last (or only) line, so
+                        // it positions boxes like start alignment.
+                        let text_align_factor = relative_container
+                            .text_align
+                            .and_then(|text_align| match text_align {
+                                TextAlign::Start | TextAlign::Justify => None,
+                                TextAlign::Center => Some(0.5),
+                                TextAlign::End => Some(1.0),
+                            });
+                        // Explicit main-axis justification or cross-axis
+                        // alignment already decides where the boxes go.
+                        let row_text_align_factor = text_align_factor.filter(|_| {
+                            direction == LayoutDirection::Row
+                                && justify_content == JustifyContent::Start
+                                && visible_elements!().all(Container::is_span)
+                        });
+                        let column_text_align_factor = text_align_factor.filter(|_| {
+                            direction == LayoutDirection::Column && parent.align_items.is_none()
+                        });
 
-                                        log::trace!("position_elements: TextAlign::{text_align:?} container_width={container_width} container_height={container_height} size={size}");
-
-                                        x += (container_width - size) / 2.0;
-                                    }
-                                    TextAlign::End => {
-                                        let size: f32 = sizes_on_axis!(LayoutDirection::Row).sum();
-
-                                        log::trace!("position_elements: TextAlign::{text_align:?} container_width={container_width} container_height={container_height} size={size}");
-
-                                        x += container_width - size;
-                                    }
-                                }
-                            }
+                        if let Some(factor) = row_text_align_factor {
+                            let count = visible_elements!().count();
+                            let size: f32 = sizes_on_axis!(LayoutDirection::Row).sum();
+                            #[allow(clippy::cast_precision_loss)]
+                            let gaps = count.saturating_sub(1) as f32 * col_gap;
+                            log::trace!("position_elements: text-align factor={factor} container_width={container_width} size={size} gaps={gaps}");
+                            x = (container_width - size - gaps).mul_add(factor, x);
+                        }
 
                         for (i, child) in visible_elements_mut!().enumerate()
                         {
@@ -2692,6 +2699,11 @@ mod pass_positioning {
                                         },
                                     }
                                 }
+                            }
+
+                            if let Some(factor) = column_text_align_factor.filter(|_| child.is_span()) {
+                                let size = child.bounding_calculated_width().unwrap_or_default();
+                                x = (container_width - size).mul_add(factor, x);
                             }
 
                             log::trace!("position_elements: setting position ({x}, {y}) i={i}:\n{child}");
@@ -13285,6 +13297,107 @@ mod test {
             pretty_assertions::assert_eq!(text.calculated_x, Some(0.0));
             pretty_assertions::assert_eq!(text.calculated_width, Some(100.0));
             pretty_assertions::assert_eq!(text.calculated_text_wrap_width, Some(100.0));
+        }
+
+        #[test_log::test]
+        fn text_align_center_centers_mixed_inline_row_content_as_one_line() {
+            let mut container: Container = html! {
+                div
+                    sx-dir=(LayoutDirection::Row)
+                    sx-width=(100)
+                    sx-height=(50)
+                    sx-text-align=(TextAlign::Center)
+                {
+                    "ab"
+                    a href="/" { "cd" }
+                }
+            }
+            .into_string()
+            .try_into()
+            .unwrap();
+
+            container.calculated_width = Some(400.0);
+            container.calculated_height = Some(100.0);
+
+            CALCULATOR.calc(&mut container);
+            let parent = &container.children[0];
+
+            pretty_assertions::assert_eq!(parent.children[0].calculated_x, Some(22.0));
+            pretty_assertions::assert_eq!(parent.children[1].calculated_x, Some(50.0));
+        }
+
+        #[test_log::test]
+        fn text_align_end_includes_gaps_in_mixed_inline_row_content() {
+            let mut container: Container = html! {
+                div
+                    sx-dir=(LayoutDirection::Row)
+                    sx-width=(100)
+                    sx-height=(50)
+                    sx-gap=(10)
+                    sx-text-align=(TextAlign::End)
+                {
+                    span { "ab" }
+                    a href="/" { "cd" }
+                }
+            }
+            .into_string()
+            .try_into()
+            .unwrap();
+
+            container.calculated_width = Some(400.0);
+            container.calculated_height = Some(100.0);
+
+            CALCULATOR.calc(&mut container);
+            let parent = &container.children[0];
+
+            pretty_assertions::assert_eq!(parent.children[0].calculated_x, Some(34.0));
+            pretty_assertions::assert_eq!(parent.children[1].calculated_x, Some(72.0));
+        }
+
+        #[test_log::test]
+        fn text_align_center_centers_each_line_of_mixed_inline_column_content() {
+            let mut container: Container = html! {
+                div sx-width=(100) sx-height=(50) sx-text-align=(TextAlign::Center) {
+                    "ab"
+                    span sx-width=(40) { "gh" }
+                    "cdef"
+                }
+            }
+            .into_string()
+            .try_into()
+            .unwrap();
+
+            container.calculated_width = Some(400.0);
+            container.calculated_height = Some(100.0);
+
+            CALCULATOR.calc(&mut container);
+            let parent = &container.children[0];
+
+            pretty_assertions::assert_eq!(parent.children[0].calculated_x, Some(36.0));
+            pretty_assertions::assert_eq!(parent.children[1].calculated_x, Some(30.0));
+            pretty_assertions::assert_eq!(parent.children[2].calculated_x, Some(22.0));
+        }
+
+        #[test_log::test]
+        fn text_align_moves_inline_lines_but_not_block_children() {
+            let mut container: Container = html! {
+                div sx-width=(100) sx-height=(50) sx-text-align=(TextAlign::Center) {
+                    "ab"
+                    div sx-width=(40) {}
+                }
+            }
+            .into_string()
+            .try_into()
+            .unwrap();
+
+            container.calculated_width = Some(400.0);
+            container.calculated_height = Some(100.0);
+
+            CALCULATOR.calc(&mut container);
+            let parent = &container.children[0];
+
+            pretty_assertions::assert_eq!(parent.children[0].calculated_x, Some(36.0));
+            pretty_assertions::assert_eq!(parent.children[1].calculated_x, Some(0.0));
         }
 
         #[test_log::test]
