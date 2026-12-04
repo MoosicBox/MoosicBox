@@ -2641,7 +2641,13 @@ mod pass_positioning {
                             && visible_elements!().all(|x| matches!(x.element, Element::Raw { .. } | Element::Text { .. }))
                             {
                                 match text_align {
-                                    TextAlign::Start => {}
+                                    // Justification stretches the inter-word
+                                    // spacing of wrapped lines inside each text
+                                    // box, which is a paint concern. A browser
+                                    // never justifies the last (or only) line of
+                                    // inline boxes, so their positions are the
+                                    // same as start alignment.
+                                    TextAlign::Start | TextAlign::Justify => {}
                                     TextAlign::Center => {
                                         let size: f32 = sizes_on_axis!(LayoutDirection::Row).sum();
 
@@ -2655,12 +2661,6 @@ mod pass_positioning {
                                         log::trace!("position_elements: TextAlign::{text_align:?} container_width={container_width} container_height={container_height} size={size}");
 
                                         x += container_width - size;
-                                    }
-                                    TextAlign::Justify => {
-                                        // TODO:
-                                        // https://github.com/emilk/egui/issues/1724
-                                        // https://docs.rs/egui/latest/egui/text/struct.LayoutJob.html
-                                        todo!();
                                     }
                                 }
                             }
@@ -13259,6 +13259,32 @@ mod test {
                     ..container.clone()
                 },
             );
+        }
+
+        #[test_log::test]
+        fn text_align_justify_lays_out_text_at_the_start_without_panicking() {
+            let mut container: Container = html! {
+                div
+                    sx-width=(100)
+                    sx-height=(50)
+                    sx-text-align=(TextAlign::Justify)
+                {
+                    "test test test"
+                }
+            }
+            .into_string()
+            .try_into()
+            .unwrap();
+
+            container.calculated_width = Some(400.0);
+            container.calculated_height = Some(100.0);
+
+            CALCULATOR.calc(&mut container);
+            let text = &container.children[0].children[0];
+
+            pretty_assertions::assert_eq!(text.calculated_x, Some(0.0));
+            pretty_assertions::assert_eq!(text.calculated_width, Some(100.0));
+            pretty_assertions::assert_eq!(text.calculated_text_wrap_width, Some(100.0));
         }
 
         #[test_log::test]
