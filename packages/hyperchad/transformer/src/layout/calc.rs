@@ -1843,9 +1843,13 @@ macro_rules! calc_size_on_axis {
                     macro_rules! handle_auto_sizing {
                         ($value:ident, $output:ident) => {{
                             match child.position.unwrap_or_default() {
+                                // Clipped (`hidden`) content still sizes its
+                                // box like scrollable content: only a flex
+                                // item's automatic minimum ignores it.
                                 Position::Static | Position::Relative | Position::Sticky => match overflow {
                                     LayoutOverflow::Auto
                                     | LayoutOverflow::Scroll
+                                    | LayoutOverflow::Hidden
                                     | LayoutOverflow::Expand
                                     | LayoutOverflow::Squash => {
                                         match direction {
@@ -1860,7 +1864,6 @@ macro_rules! calc_size_on_axis {
                                             $output = $value;
                                         }
                                     }
-                                    LayoutOverflow::Hidden => {}
                                 },
                                 Position::Absolute | Position::Fixed => {}
                             }
@@ -1888,6 +1891,7 @@ macro_rules! calc_size_on_axis {
                     match overflow {
                         LayoutOverflow::Auto
                         | LayoutOverflow::Scroll
+                        | LayoutOverflow::Hidden
                         | LayoutOverflow::Expand
                         | LayoutOverflow::Squash => {
                             preferred_size += gaps;
@@ -1903,7 +1907,6 @@ macro_rules! calc_size_on_axis {
                                 .sum::<f32>()
                                 + gaps;
                         }
-                        LayoutOverflow::Hidden => {}
                     }
                 }
 
@@ -6717,6 +6720,29 @@ mod test {
                 ..container
             },
         );
+    }
+
+    #[test_log::test]
+    fn clipped_content_still_sizes_its_box() {
+        // Like the player bar's `#playing-on` label beside its icon
+        let mut container: Container = html! {
+            div sx-dir="row" sx-justify-content="end" {
+                div sx-width=(20) sx-height=(20) {}
+                div sx-overflow-x="hidden" sx-max-width=(200) { "abc" }
+            }
+        }
+        .into_string()
+        .try_into()
+        .unwrap();
+        container.calculated_width = Some(400.0);
+        container.calculated_height = Some(100.0);
+
+        CALCULATOR.calc(&mut container);
+
+        let label = &container.children[0].children[1];
+        pretty_assertions::assert_eq!(label.calculated_width, Some(42.0));
+        // Stretched to the row, like its 20px sibling
+        pretty_assertions::assert_eq!(label.calculated_height, Some(20.0));
     }
 
     #[test_log::test]
