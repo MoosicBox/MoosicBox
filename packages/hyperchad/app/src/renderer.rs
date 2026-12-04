@@ -383,16 +383,21 @@ pub mod bmux {
     }
 }
 
+/// Native egui renderer integration and builder helpers.
+///
+/// [`AppBuilder::build_default_egui`] covers most applications. To configure the
+/// renderer yourself, create it with [`AppBuilder::egui_renderer`] (or
+/// [`hyperchad_renderer_egui::EguiRenderer::new`] with
+/// [`EguiCalculator`](egui::EguiCalculator)) and
+/// pass it to [`AppBuilder::build_egui`].
 #[cfg(feature = "egui")]
-mod egui {
-    //! Egui renderer integration and builder helpers.
-
+pub mod egui {
     use std::sync::Arc;
 
     use async_trait::async_trait;
     use hyperchad_renderer::transformer::layout::calc::{Calculator, CalculatorDefaults};
     use hyperchad_renderer_egui::{eframe::egui, font_metrics::EguiFontMetrics};
-    use hyperchad_router::{DEFAULT_CLIENT_INFO, Router};
+    use hyperchad_router::{ClientInfo, DEFAULT_CLIENT_INFO, Router};
 
     use crate::{App, AppBuilder, BuilderError, Cleaner, Error, Generator};
 
@@ -976,7 +981,11 @@ mod egui {
         }
     }
 
-    /// Calculator for egui font metrics and layout calculations.
+    /// The shared `HyperChad` layout calculator with egui font metrics.
+    ///
+    /// Create it as `EguiCalculator(None)`: the renderer initializes it with its
+    /// egui context through
+    /// [`EguiCalc::with_context`](hyperchad_renderer_egui::layout::EguiCalc::with_context).
     #[derive(Clone)]
     pub struct EguiCalculator(pub Option<Arc<Calculator<EguiFontMetrics>>>);
 
@@ -1082,11 +1091,44 @@ mod egui {
     }
 
     impl AppBuilder {
-        /// Builds an `App` with an egui renderer.
+        /// Creates an egui renderer wired to this builder: its actions reach the
+        /// builder's action handlers and its resizes the resize listeners.
+        ///
+        /// Pass it to [`Self::build_egui`]. [`Self::build_default_egui`] is this
+        /// with `EguiCalculator(None)` and the default client info.
         ///
         /// # Errors
         ///
         /// * [`BuilderError::MissingRouter`] if the `AppBuilder` is missing a router
+        pub fn egui_renderer(
+            &self,
+            calculator: EguiCalculator,
+            client_info: Arc<ClientInfo>,
+        ) -> Result<EguiRenderer, BuilderError> {
+            let router = self.router.clone().ok_or(BuilderError::MissingRouter)?;
+            let action_tx = self.listen_actions(self.action_handlers.clone());
+            let resize_tx = self.listen_resize(self.resize_listeners.clone());
+            Ok(hyperchad_renderer_egui::EguiRenderer::new(
+                router,
+                action_tx,
+                resize_tx,
+                client_info,
+                calculator,
+            ))
+        }
+
+        /// Builds an `App` with an egui renderer.
+        ///
+        /// Registers the builder's static asset routes on the router and forwards
+        /// the renderer's navigations and response metadata to the App. Actions
+        /// and resizes go wherever the renderer's channels lead: create it with
+        /// [`Self::egui_renderer`] for them to reach this builder's handlers.
+        ///
+        /// # Errors
+        ///
+        /// * [`BuilderError::MissingRouter`] if the `AppBuilder` is missing a router
+        /// * [`BuilderError::NativeResponseConsumer`] if the renderer's response
+        ///   receiver was already taken
         pub fn build_egui(self, renderer: EguiRenderer) -> Result<App<EguiRenderer>, BuilderError> {
             log::debug!("build_egui");
 
@@ -1094,6 +1136,13 @@ mod egui {
             let responses = renderer
                 .take_response_receiver()
                 .map_err(BuilderError::NativeResponseConsumer)?;
+            #[cfg(feature = "assets")]
+            native_assets::register(
+                &router,
+                self.static_asset_routes.clone(),
+                self.asset_not_found_behavior,
+                self.runtime_handle(),
+            );
             self.runtime_handle().spawn({
                 let router = router.clone();
                 async move {
@@ -1143,26 +1192,7 @@ mod egui {
         pub fn build_default_egui(self) -> Result<App<EguiRenderer>, BuilderError> {
             log::debug!("build_default_egui");
 
-            let action_tx = self.listen_actions(self.action_handlers.clone());
-            let resize_tx = self.listen_resize(self.resize_listeners.clone());
-            let router = self.router.clone().ok_or(BuilderError::MissingRouter)?;
-            #[cfg(feature = "assets")]
-            native_assets::register(
-                &router,
-                self.static_asset_routes.clone(),
-                self.asset_not_found_behavior,
-                self.runtime_handle(),
-            );
-            let calculator = EguiCalculator(None);
-            let renderer = hyperchad_renderer_egui::EguiRenderer::new(
-                router,
-                #[cfg(feature = "logic")]
-                action_tx,
-                resize_tx,
-                DEFAULT_CLIENT_INFO.clone(),
-                calculator,
-            );
-
+            let renderer = self.egui_renderer(EguiCalculator(None), DEFAULT_CLIENT_INFO.clone())?;
             self.build_egui(renderer)
         }
     }
@@ -1189,6 +1219,48 @@ mod egui {
             assert!(!is_web_link("mailto:someone@example.com"));
             assert!(!is_web_link("file:///etc/passwd"));
             assert!(!is_web_link("http:/"));
+        }
+
+        #[test]
+        #[cfg(feature = "assets")]
+        fn a_custom_renderer_gets_the_builders_assets() {
+            use hyperchad_renderer::{
+                Content,
+                assets::{AssetPathTarget, StaticAssetRoute},
+            };
+
+            let runtime = switchy::unsync::runtime::Runtime::new();
+            let router = Router::new();
+            let mut builder = AppBuilder::new()
+                .with_router(router.clone())
+                .with_runtime_handle(runtime.handle());
+            builder
+                .static_asset_route_result(StaticAssetRoute {
+                    route: "/custom.svg".into(),
+                    target: AssetPathTarget::FileContents(b"<svg/>".to_vec().into()),
+                    not_found_behavior: None,
+                })
+                .unwrap();
+            // Not created through the builder, so its channels are its own.
+            let (action_tx, _action_rx) = flume::unbounded();
+            let (resize_tx, _resize_rx) = flume::unbounded();
+            let renderer = hyperchad_renderer_egui::EguiRenderer::new(
+                router.clone(),
+                action_tx,
+                resize_tx,
+                DEFAULT_CLIENT_INFO.clone(),
+                EguiCalculator(None),
+            );
+
+            let _app = builder.build_egui(renderer).unwrap();
+
+            runtime.handle().block_on(async {
+                let Some(Content::Raw { data, .. }) = router.navigate("/custom.svg").await.unwrap()
+                else {
+                    panic!("expected the registered asset");
+                };
+                assert_eq!(data.as_ref(), b"<svg/>");
+            });
         }
 
         #[test]
