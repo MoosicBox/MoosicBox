@@ -77,6 +77,80 @@ pub enum TrackSourceError {
     MusicApi(#[from] moosicbox_music_api::Error),
 }
 
+const TRACK_SOURCE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+const TRACK_SOURCE_CACHE_MAX_ENTRIES: usize = 256;
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct TrackSourceCacheKey {
+    source: String,
+    track_id: String,
+    quality: Option<String>,
+}
+
+struct CachedTrackSource {
+    source: TrackSource,
+    expires_at: std::time::Instant,
+}
+
+static TRACK_SOURCE_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::BTreeMap<TrackSourceCacheKey, CachedTrackSource>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+
+fn track_source_cache_key(
+    source: &ApiSource,
+    track_id: &Id,
+    quality: Option<TrackAudioQuality>,
+) -> TrackSourceCacheKey {
+    TrackSourceCacheKey {
+        source: source.to_string(),
+        track_id: track_id.to_string(),
+        quality: quality.map(|q| format!("{q:?}")),
+    }
+}
+
+fn cached_track_source(key: &TrackSourceCacheKey) -> Option<TrackSource> {
+    let now = std::time::Instant::now();
+    let mut cache = TRACK_SOURCE_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(entry) = cache.get(key) {
+        if entry.expires_at > now {
+            return Some(entry.source.clone());
+        }
+        cache.remove(key);
+    }
+    None
+}
+
+fn store_cached_track_source(key: TrackSourceCacheKey, source: &TrackSource) {
+    if !matches!(
+        source,
+        TrackSource::RemoteUrl { .. } | TrackSource::Segmented { .. }
+    ) {
+        return;
+    }
+    let now = std::time::Instant::now();
+    let mut cache = TRACK_SOURCE_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.retain(|_, entry| entry.expires_at > now);
+    if cache.len() >= TRACK_SOURCE_CACHE_MAX_ENTRIES
+        && let Some(oldest_key) = cache
+            .iter()
+            .min_by_key(|(_, entry)| entry.expires_at)
+            .map(|(k, _)| k.clone())
+    {
+        cache.remove(&oldest_key);
+    }
+    cache.insert(
+        key,
+        CachedTrackSource {
+            source: source.clone(),
+            expires_at: now + TRACK_SOURCE_CACHE_TTL,
+        },
+    );
+}
+
 /// Retrieves the track source information for a given track ID.
 ///
 /// Resolves the track through the music API and returns the appropriate source (local file or
@@ -93,6 +167,14 @@ pub async fn get_track_id_source(
     source: ApiSource,
     quality: Option<TrackAudioQuality>,
 ) -> Result<TrackSource, TrackSourceError> {
+    let cache_key = track_source_cache_key(&source, track_id, quality);
+    if let Some(cached) = cached_track_source(&cache_key) {
+        log::debug!(
+            "get_track_id_source: cache hit track_id={track_id} quality={quality:?} source={source:?}"
+        );
+        return Ok(cached);
+    }
+
     let track_api = apis
         .get(&source)
         .ok_or_else(|| TrackSourceError::NotFound(track_id.to_owned()))?;
@@ -131,7 +213,9 @@ pub async fn get_track_id_source(
         )
     };
 
-    get_track_source(&**api, &track, quality).await
+    let resolved = get_track_source(&**api, &track, quality).await?;
+    store_cached_track_source(cache_key, &resolved);
+    Ok(resolved)
 }
 
 /// Retrieves the track source from a track object.

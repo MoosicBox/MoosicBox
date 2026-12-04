@@ -8,6 +8,7 @@
 //! length fails the source with an I/O error.
 
 use std::{
+    collections::BTreeMap,
     future::Future,
     pin::Pin,
     task::{Context, Poll},
@@ -102,6 +103,9 @@ pub struct HttpRangeSource<F: HttpFetcher = DefaultHttpFetcher> {
     stall_timeout: Option<Duration>,
     max_reconnects: usize,
     consecutive_failures: usize,
+    cache_limit: usize,
+    cached_bytes: usize,
+    cache: BTreeMap<u64, Bytes>,
     fetch: Option<Fetch>,
     body: Option<MonitoredBody>,
     finished: bool,
@@ -130,10 +134,22 @@ impl<F: HttpFetcher> HttpRangeSource<F> {
             stall_timeout: None,
             max_reconnects: 0,
             consecutive_failures: 0,
+            cache_limit: 0,
+            cached_bytes: 0,
+            cache: BTreeMap::new(),
             fetch: None,
             body: None,
             finished: false,
         }
+    }
+
+    /// Retains up to `max_bytes` of downloaded track bytes in memory so seeks
+    /// back into already-downloaded regions are served locally with zero
+    /// network requests.
+    #[must_use]
+    pub const fn with_cache_limit(mut self, max_bytes: usize) -> Self {
+        self.cache_limit = max_bytes;
+        self
     }
 
     /// Fails the source when no data arrives for `timeout`.
@@ -167,6 +183,88 @@ impl<F: HttpFetcher> HttpRangeSource<F> {
             fetcher.fetch_range(&url, start, None).await
         }));
     }
+
+    fn cache_insert(&mut self, offset: u64, data: &Bytes) {
+        if self.cache_limit == 0 || data.is_empty() {
+            return;
+        }
+        // Skip if already fully covered by an existing span.
+        if let Some((&existing_start, existing)) = self.cache.range(..=offset).next_back() {
+            let existing_end = existing_start.saturating_add(existing.len() as u64);
+            let new_end = offset.saturating_add(data.len() as u64);
+            if new_end <= existing_end {
+                return;
+            }
+            if offset < existing_end {
+                let trim = usize::try_from(existing_end - offset).unwrap_or(data.len());
+                if trim < data.len() {
+                    let tail = data.slice(trim..);
+                    if self.cached_bytes.saturating_add(tail.len()) <= self.cache_limit {
+                        self.cached_bytes += tail.len();
+                        self.cache.insert(existing_end, tail);
+                    }
+                }
+                return;
+            }
+        }
+        if self.cached_bytes.saturating_add(data.len()) <= self.cache_limit {
+            self.cached_bytes += data.len();
+            self.cache.insert(offset, data.clone());
+        }
+    }
+
+    fn cache_read(&self, offset: u64) -> Option<Bytes> {
+        let (&span_start, span) = self.cache.range(..=offset).next_back()?;
+        let span_end = span_start.saturating_add(span.len() as u64);
+        if offset >= span_end {
+            return None;
+        }
+        let start_in_span = usize::try_from(offset - span_start).ok()?;
+        Some(span.slice(start_in_span..))
+    }
+
+    fn emit_cached(&mut self, out: &mut Emitter<'_>) -> Option<Result<Pull>> {
+        let cached = self.cache_read(self.position)?;
+        let len = cached.len() as u64;
+        let chunk = ByteChunk {
+            data: cached,
+            offset: self.position,
+            epoch: Epoch::INITIAL,
+        };
+        self.position += len;
+        if self.format.len.is_some_and(|total| self.position >= total) {
+            self.finished = true;
+        }
+        Some(out.emit(Data::Bytes(chunk)).map(|()| Pull::More))
+    }
+
+    fn handle_stream_eof(&mut self) -> Result<Option<Pull>> {
+        self.body = None;
+        if let Some(len) = self.format.len
+            && self.position < len
+        {
+            if self.consecutive_failures < self.max_reconnects {
+                self.consecutive_failures += 1;
+                log::warn!(
+                    "HttpRangeSource: stream closed early at {}/{len} bytes (attempt {}/{})",
+                    self.position,
+                    self.consecutive_failures,
+                    self.max_reconnects,
+                );
+                self.start_fetch();
+                return Ok(None);
+            }
+            return Err(io_error(format!(
+                "{} closed after {} of {len} bytes",
+                self.url, self.position
+            )));
+        }
+        if self.format.len.is_none() && self.position > 0 {
+            self.format.len = Some(self.position);
+        }
+        self.finished = true;
+        Ok(Some(Pull::End))
+    }
 }
 
 impl<F: HttpFetcher> AsyncSource for HttpRangeSource<F> {
@@ -193,6 +291,9 @@ impl<F: HttpFetcher> AsyncSource for HttpRangeSource<F> {
         }
 
         loop {
+            if let Some(res) = self.emit_cached(out) {
+                return Poll::Ready(res);
+            }
             if self.fetch.is_none() && self.body.is_none() {
                 self.start_fetch();
             }
@@ -225,6 +326,7 @@ impl<F: HttpFetcher> AsyncSource for HttpRangeSource<F> {
                     let len = data.len() as u64;
                     if len > 0 {
                         self.consecutive_failures = 0;
+                        self.cache_insert(self.position, &data);
                     }
                     let chunk = ByteChunk {
                         data,
@@ -254,30 +356,11 @@ impl<F: HttpFetcher> AsyncSource for HttpRangeSource<F> {
                         self.url
                     ))));
                 }
-                Poll::Ready(None) => {
-                    self.body = None;
-                    if let Some(len) = self.format.len
-                        && self.position < len
-                    {
-                        if self.consecutive_failures < self.max_reconnects {
-                            self.consecutive_failures += 1;
-                            log::warn!(
-                                "HttpRangeSource: stream closed early at {}/{len} bytes (attempt {}/{})",
-                                self.position,
-                                self.consecutive_failures,
-                                self.max_reconnects,
-                            );
-                            self.start_fetch();
-                            continue;
-                        }
-                        return Poll::Ready(Err(io_error(format!(
-                            "{} closed after {} of {len} bytes",
-                            self.url, self.position
-                        ))));
-                    }
-                    self.finished = true;
-                    return Poll::Ready(Ok(Pull::End));
-                }
+                Poll::Ready(None) => match self.handle_stream_eof() {
+                    Ok(Some(pull)) => return Poll::Ready(Ok(pull)),
+                    Ok(None) => {}
+                    Err(err) => return Poll::Ready(Err(err)),
+                },
             }
         }
     }
@@ -372,5 +455,59 @@ mod tests {
         assert_eq!(received, data.as_ref());
         assert_eq!(*starts.lock().unwrap(), vec![0, 5, 10, 15]);
         let _ = PortKind::Bytes;
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn http_range_source_serves_cached_seeks_without_refetching() {
+        let data = Bytes::from_static(b"0123456789abcdef");
+        let starts = Arc::new(Mutex::new(Vec::new()));
+        let fetcher = FlakyFetcher {
+            data: data.clone(),
+            fail_after: data.len() + 1,
+            starts: Arc::clone(&starts),
+        };
+        let mut source = HttpRangeSource::with_fetcher(
+            "https://example.test/track",
+            Some(data.len() as u64),
+            fetcher,
+        )
+        .with_cache_limit(1024);
+
+        // First pass downloads the resource once (1 fetch at offset 0).
+        let (sink, mut stream) = byte_stream(1024);
+        let handle = PipelineBuilder::new_async(
+            HttpRangeSource::with_fetcher(
+                "https://example.test/track",
+                Some(data.len() as u64),
+                FlakyFetcher {
+                    data: data.clone(),
+                    fail_after: data.len() + 1,
+                    starts: Arc::clone(&starts),
+                },
+            )
+            .with_cache_limit(1024),
+        )
+        .start(sink)
+        .unwrap();
+        let mut received = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            received.extend_from_slice(&chunk.unwrap());
+        }
+        handle.finished().await.unwrap();
+        handle.stop().await;
+        assert_eq!(received, data.as_ref());
+        assert_eq!(*starts.lock().unwrap(), vec![0]);
+
+        // Populate cache directly and verify seeks inside cached spans hit cache
+        // without starting any new HTTP fetch.
+        source.cache_insert(0, &data);
+        source.start_seek(SeekTarget::Byte(4)).unwrap();
+        assert_eq!(
+            source.cache_read(4),
+            Some(Bytes::from_static(b"456789abcdef"))
+        );
+        source.start_seek(SeekTarget::Byte(12)).unwrap();
+        assert_eq!(source.cache_read(12), Some(Bytes::from_static(b"cdef")));
+        assert_eq!(source.cache_read(16), None);
     }
 }

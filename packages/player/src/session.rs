@@ -385,7 +385,8 @@ pub fn open_track(
             };
             let mut builder = PipelineBuilder::new_async(
                 HttpRangeSource::with_fetcher(url, None, HeaderHttpFetcher::new(headers.clone()))
-                    .with_max_reconnects(3),
+                    .with_max_reconnects(3)
+                    .with_cache_limit(64 * 1024 * 1024),
             );
             let format = if quality.format == AudioFormat::Source {
                 source_format
