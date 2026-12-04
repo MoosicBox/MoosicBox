@@ -51,10 +51,18 @@ env_logger = { workspace = true }
 log        = { workspace = true }
 
 [features]
-actix = ["hyperchad/renderer-html-actix"]
-assets = ["hyperchad/renderer-assets"]
+actix   = ["hyperchad/renderer-html-actix"]
+assets  = ["hyperchad/renderer-assets"]
 default = ["actix", "dev", "vanilla-js"]
-dev = ["assets"]
+dev     = ["assets"]
+# Run natively on egui (Wgpu, X11 and Wayland) instead of serving HTML.
+egui = [
+    "hyperchad/renderer-egui",
+    "hyperchad/renderer-egui-wayland",
+    "hyperchad/renderer-egui-wgpu",
+    "hyperchad/renderer-egui-x11",
+]
+
 fail-on-warnings = [
     "hyperchad/fail-on-warnings",
     "hyperchad_markdown/fail-on-warnings",

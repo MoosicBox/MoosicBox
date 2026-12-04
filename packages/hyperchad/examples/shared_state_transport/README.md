@@ -22,6 +22,12 @@ PORT=8343 cargo run -- serve
 
 Then open <http://localhost:8343> in two browser tabs and click `+1` / `-1`.
 
+To open it in a native egui window instead, add the `egui` feature:
+
+```bash
+cargo run -p hyperchad_shared_state_transport_example --features egui -- serve
+```
+
 ## What to Look For
 
 * Clicking `+1` or `-1` sends a custom action through `/$action`

@@ -25,11 +25,18 @@ cargo run -p hyperchad_markdown_example
 
 Then open your browser to: **http://localhost:8080**
 
+To open it in a native egui window instead, add the `egui` feature:
+
+```bash
+cargo run -p hyperchad_markdown_example --features egui -- serve
+```
+
 ## Cargo Features
 
 - `actix` - Enables Actix web server backend
 - `assets` - Enables static asset serving
 - `dev` - Enables embedded assets for local development (enables `assets`)
+- `egui` - Runs in a native egui window (Wgpu, X11 and Wayland) instead of serving HTML
 - `vanilla-js` - Enables vanilla JavaScript renderer with client-side interactivity plugins
 
 Default features: `actix`, `dev`, `vanilla-js`

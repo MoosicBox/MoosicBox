@@ -24,6 +24,12 @@ Then open your browser to: http://localhost:3132
 
 The server defaults to port 8080 if `PORT` is not set.
 
+To open it in a native egui window instead, add the `egui` feature:
+
+```bash
+cargo run -p hyperchad_details_summary_example --features egui -- serve
+```
+
 ## Example Usage
 
 Basic collapsible section:

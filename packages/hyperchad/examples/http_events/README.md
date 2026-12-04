@@ -35,6 +35,12 @@ Then open your browser to: **http://localhost:3131**
 
 > **Note**: The default port is 8080. Set the `PORT` environment variable to use a different port.
 
+To open it in a native egui window instead, add the `egui` feature:
+
+```bash
+cargo run -p hyperchad_http_events_example --features egui -- serve
+```
+
 ### Production (expects external JS hosting):
 
 ```bash
