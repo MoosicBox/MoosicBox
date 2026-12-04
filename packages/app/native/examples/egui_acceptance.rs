@@ -109,6 +109,8 @@ fn page() -> Container {
             }
             canvas id="acceptance-canvas" width=400 height=120 {}
             (modal)
+            // The app page's dialog slot, which the modal's click-outside reads
+            (moosicbox_app_native_ui::dialog_slot())
         }
     });
     for (id, action) in [
