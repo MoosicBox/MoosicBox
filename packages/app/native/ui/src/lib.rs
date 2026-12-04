@@ -939,6 +939,16 @@ pub fn main(slot: &Containers) -> Containers {
     }
 }
 
+/// Renders `status` in place of content the server couldn't provide yet, and
+/// asks `url` for that content again shortly, so it comes in by itself once
+/// the server is back.
+#[must_use]
+pub fn retry_when_ready(status: &moosicbox_app_models::ConnectionStatus, url: &str) -> Containers {
+    container! {
+        div hx-get=(url) hx-trigger="load delay:2s" { (connection_status_content(status)) }
+    }
+}
+
 /// Returns intentional UI content for a connection lifecycle state that is not ready.
 #[must_use]
 pub fn connection_status_content(

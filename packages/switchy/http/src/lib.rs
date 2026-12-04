@@ -131,6 +131,21 @@ impl Error {
         }
         false
     }
+
+    /// Whether the request failed because the server couldn't be reached.
+    #[must_use]
+    // Without the `reqwest` backend no variant can carry a connection error.
+    #[cfg_attr(
+        not(feature = "reqwest"),
+        allow(clippy::unused_self, clippy::missing_const_for_fn)
+    )]
+    pub fn is_connect(&self) -> bool {
+        #[cfg(feature = "reqwest")]
+        if let Self::Reqwest(error) = self {
+            return error.is_connect();
+        }
+        false
+    }
 }
 
 /// Common HTTP header names.

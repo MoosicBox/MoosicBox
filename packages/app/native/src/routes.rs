@@ -137,6 +137,55 @@ pub fn handle_route_result<T: Into<Content>>(
     }
 }
 
+/// Answers `req` with `route`. While the server is unavailable, a `GET` is
+/// answered with the connection's status, which asks for the same content
+/// again shortly, so pages fill in by themselves once the server is back.
+///
+/// # Errors
+///
+/// * Any error from `route` other than the server being unavailable
+pub async fn answer<T: Into<Content>, F: Future<Output = Result<T, RouteError>>>(
+    req: RouteRequest,
+    route: impl FnOnce(RouteRequest) -> F,
+) -> Result<Content, RouteError> {
+    let retry = matches!(req.method, Method::Get).then(|| request_url(&req));
+    let result = route(req).await;
+    let unavailable = match &result {
+        Err(RouteError::BackendUnavailable(status)) => Some(status.clone()),
+        // Reconnecting can let a request through before the server is back
+        Err(RouteError::Reqwest(error)) if error.is_connect() => {
+            Some(moosicbox_app_models::ConnectionStatus::Connecting)
+        }
+        _ => None,
+    };
+    match (unavailable, retry) {
+        (Some(status), Some(url)) => Ok(Content::builder()
+            .with_fragment(moosicbox_app_native_ui::retry_when_ready(&status, &url))
+            .build()),
+        _ => handle_route_result(result),
+    }
+}
+
+/// The URL `req` was made to, with its query.
+fn request_url(req: &RouteRequest) -> String {
+    if req.query.is_empty() {
+        return req.path.clone();
+    }
+    let query = req
+        .query
+        .iter()
+        .map(|(name, value)| {
+            format!(
+                "{}={}",
+                moosicbox_app_native_ui::albums::encode_query_value(name),
+                moosicbox_app_native_ui::albums::encode_query_value(value),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("&");
+    format!("{}?{query}", req.path)
+}
+
 /// Like [`handle_route_result`], for routes that answer some requests with no
 /// content, which leaves the page as it is.
 pub fn handle_optional_route_result(
@@ -2555,6 +2604,47 @@ pub async fn music_api_scan_route(req: RouteRequest) -> Result<Content, RouteErr
 mod tests {
     use super::*;
     use moosicbox_app_models::ConnectionStatus;
+
+    async fn unavailable(_: RouteRequest) -> Result<Content, RouteError> {
+        Err(RouteError::BackendUnavailable(ConnectionStatus::Connecting))
+    }
+
+    fn markup(content: &Content) -> String {
+        let Content::View(view) = content else {
+            panic!("expected a view");
+        };
+        view.fragments
+            .iter()
+            .map(|fragment| fragment.container.to_string())
+            .collect()
+    }
+
+    #[switchy::unsync::test]
+    async fn unavailable_content_asks_again_until_the_server_is_back() {
+        let req = RouteRequest::from_path(
+            "/albums-list-start?size=200&search=a b",
+            hyperchad::router::RequestInfo::default(),
+        );
+
+        let html = markup(&answer(req, unavailable).await.unwrap());
+
+        assert!(
+            html.contains("/albums-list-start?search=a%20b&amp;size=200"),
+            "{html}"
+        );
+        assert!(html.contains("load delay:2s"), "{html}");
+    }
+
+    #[switchy::unsync::test]
+    async fn unavailable_actions_are_not_repeated() {
+        let mut req =
+            RouteRequest::from_path("/download", hyperchad::router::RequestInfo::default());
+        req.method = Method::Post;
+
+        let html = markup(&answer(req, unavailable).await.unwrap());
+
+        assert!(!html.contains("hx-get"), "{html}");
+    }
 
     #[switchy::unsync::test]
     async fn music_api_settings_replace_the_section_by_its_id() {

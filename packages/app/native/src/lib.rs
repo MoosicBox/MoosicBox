@@ -174,13 +174,13 @@ pub fn init() -> Router {
             moosicbox_app_native_ui::home(&convert_state(&STATE).await)
         })
         .with_route_result("/setup", |req| async {
-            routes::handle_route_result(routes::setup_route(req).await)
+            routes::answer(req, routes::setup_route).await
         })
         .with_route_result("/setup/server", |req| async {
-            routes::handle_route_result(routes::setup_server_route(req).await)
+            routes::answer(req, routes::setup_server_route).await
         })
         .with_route_result("/setup/servers", |req| async {
-            routes::handle_route_result(routes::setup_servers_route(req).await)
+            routes::answer(req, routes::setup_servers_route).await
         })
         .with_route_result("/setup/music", |req| async move {
             routes::handle_route_result(routes::setup_music_route(&req))
@@ -214,68 +214,68 @@ impl AppRoutes for Router {
             |req| async move { routes::albums_route(req).await },
         )
         .with_route_result("/albums/transfer", |req| async move {
-            routes::handle_route_result(routes::album_transfer_route(req).await)
+            routes::answer(req, routes::album_transfer_route).await
         })
         .with_route_result("/home/status", |req| async move {
-            routes::handle_route_result(routes::home_status_route(req).await)
+            routes::answer(req, routes::home_status_route).await
         })
         .with_route_result::<Content, _, _, _>("/playlists", |req| async move {
             routes::handle_optional_route_result(playlists::playlists_route(req).await)
         })
         .with_route_result("/playlists/tracks", |req| async move {
-            routes::handle_route_result(playlists::playlist_tracks_route(req).await)
+            routes::answer(req, playlists::playlist_tracks_route).await
         })
         .with_route_result("/liked-tracks", |req| async move {
-            routes::handle_route_result(playlists::liked_tracks_route(req).await)
+            routes::answer(req, playlists::liked_tracks_route).await
         })
         .with_route_result("/playlists/add", |req| async move {
-            routes::handle_route_result(playlists::add_to_playlist_route(req).await)
+            routes::answer(req, playlists::add_to_playlist_route).await
         })
         .with_route_result("/home/recently-played", |req| async move {
-            routes::handle_route_result(routes::recently_played_route(req).await)
+            routes::answer(req, routes::recently_played_route).await
         })
         .with_route_result("/home/recently-added", |req| async move {
-            routes::handle_route_result(routes::recently_added_route(req).await)
+            routes::answer(req, routes::recently_added_route).await
         })
         .with_route_result("/albums-list-start", |req| async move {
-            routes::handle_route_result(routes::albums_list_start_route(req).await)
+            routes::answer(req, routes::albums_list_start_route).await
         })
         .with_route_result("/artists", |req| async move {
-            routes::handle_route_result(routes::artist_route(req).await)
+            routes::answer(req, routes::artist_route).await
         })
         .with_route_result("/artists-list", |req| async move {
-            routes::handle_route_result(routes::artists_list_route(req).await)
+            routes::answer(req, routes::artists_list_route).await
         })
         .with_route_result("/artists/albums-list", |req| async move {
-            routes::handle_route_result(routes::artist_albums_list_route(req).await)
+            routes::answer(req, routes::artist_albums_list_route).await
         })
         .with_no_content_result(
             "/search",
             |req| async move { routes::search_route(req).await },
         )
         .with_route_result("/library", |req| async move {
-            routes::handle_route_result(routes::library_route(req).await)
+            routes::answer(req, routes::library_route).await
         })
     }
 
     fn with_playback_routes(self) -> Self {
         self.with_route_result("/audio-zones", |req| async {
-            routes::handle_route_result(routes::audio_zones_route(req).await)
+            routes::answer(req, routes::audio_zones_route).await
         })
         .with_route_result("/playing-on", |req| async {
-            routes::handle_route_result(routes::playing_on_route(req).await)
+            routes::answer(req, routes::playing_on_route).await
         })
         .with_route_result("/audio-zones/edit-players", |req| async {
-            routes::handle_route_result(routes::edit_zone_players_route(req).await)
+            routes::answer(req, routes::edit_zone_players_route).await
         })
         .with_route_result("/audio-zones/devices", |req| async {
-            routes::handle_route_result(routes::forget_device_route(req).await)
+            routes::answer(req, routes::forget_device_route).await
         })
         .with_route_result("/audio-zones/players", |req| async {
-            routes::handle_route_result(routes::audio_zone_players_route(req).await)
+            routes::answer(req, routes::audio_zone_players_route).await
         })
         .with_route_result("/playback-target", |req| async {
-            routes::handle_route_result(routes::playback_target_route(req).await)
+            routes::answer(req, routes::playback_target_route).await
         })
         .with_route_result::<Content, _, _, _>("/playback-sessions", |req| async {
             routes::handle_optional_route_result(routes::playback_sessions_route(req).await)
@@ -293,89 +293,89 @@ impl AppRoutes for Router {
             routes::connection_profile_route(req).await
         })
         .with_route_result("/playback-quality", |req| async {
-            routes::handle_route_result(routes::playback_quality_route(req).await)
+            routes::answer(req, routes::playback_quality_route).await
         })
         .with_route_result("/signal-path-dot", |req| async {
-            routes::handle_route_result(routes::signal_path_dot_route(req).await)
+            routes::answer(req, routes::signal_path_dot_route).await
         })
         .with_route_result("/signal-path", |req| async {
-            routes::handle_route_result(routes::signal_path_route(req).await)
+            routes::answer(req, routes::signal_path_route).await
         })
     }
 
     fn with_settings_routes(self) -> Self {
         self.with_route_result("/settings", |req| async {
-            routes::handle_route_result(routes::settings_route(req).await)
+            routes::answer(req, routes::settings_route).await
         })
         .with_route_result("/settings/connections", |req| async {
-            routes::handle_route_result(routes::settings_connections_route(req).await)
+            routes::answer(req, routes::settings_connections_route).await
         })
         .with_route_result("/settings/connection-sign-in", |req| async {
-            routes::handle_route_result(routes::settings_connection_sign_in_route(req).await)
+            routes::answer(req, routes::settings_connection_sign_in_route).await
         })
         .with_route_result("/settings/connection-profiles", |req| async {
-            routes::handle_route_result(routes::settings_connection_profiles_route(req).await)
+            routes::answer(req, routes::settings_connection_profiles_route).await
         })
         .with_route_result("/settings/new-connection", |req| async {
-            routes::handle_route_result(routes::settings_new_connection_route(req).await)
+            routes::answer(req, routes::settings_new_connection_route).await
         })
         .with_route_result("/settings/select-connection", |req| async {
-            routes::handle_route_result(routes::settings_select_connection_route(req).await)
+            routes::answer(req, routes::settings_select_connection_route).await
         })
         .with_no_content_result("/settings/connection-name", |req| async {
             routes::settings_connection_name_route(req).await
         })
         .with_route_result("/settings/music-api-settings", |req| async {
-            routes::handle_route_result(routes::settings_music_api_settings_route(req).await)
+            routes::answer(req, routes::settings_music_api_settings_route).await
         })
         .with_route_result("/settings/app", |req| async {
-            routes::handle_route_result(routes::settings_app_route(req).await)
+            routes::answer(req, routes::settings_app_route).await
         })
         .with_route_result("/settings/download-settings", |req| async {
-            routes::handle_route_result(routes::settings_download_settings_route(req).await)
+            routes::answer(req, routes::settings_download_settings_route).await
         })
         .with_route_result("/settings/downloads/download-location", |req| async move {
-            routes::handle_route_result(
-                routes::settings_downloads_download_location_route(req).await,
-            )
+            routes::answer(req, routes::settings_downloads_download_location_route).await
         })
         .with_route_result(
             "/settings/downloads/default-download-location",
             |req| async move {
-                routes::handle_route_result(
-                    routes::settings_downloads_default_download_location_route(req).await,
+                routes::answer(
+                    req,
+                    routes::settings_downloads_default_download_location_route,
                 )
+                .await
             },
         )
         .with_route_result("/settings/scan-settings", |req| async {
-            routes::handle_route_result(routes::settings_scan_settings_route(req).await)
+            routes::answer(req, routes::settings_scan_settings_route).await
         })
         .with_route_result("/settings/scan/scan-path", |req| async move {
-            routes::handle_route_result(routes::settings_scan_scan_path_route(req).await)
+            routes::answer(req, routes::settings_scan_scan_path_route).await
         })
         .with_route_result("/settings/scan/pick-folder", |req| async move {
-            routes::handle_route_result(routes::settings_scan_pick_folder_route(req).await)
+            routes::answer(req, routes::settings_scan_pick_folder_route).await
         })
         .with_route_result("/settings/downloads/pick-location", |req| async move {
-            routes::handle_route_result(routes::settings_downloads_pick_location_route(req).await)
+            routes::answer(req, routes::settings_downloads_pick_location_route).await
         })
         .with_route_result("/music-api/scan", |req| async move {
-            routes::handle_route_result(routes::music_api_scan_route(req).await)
+            routes::answer(req, routes::music_api_scan_route).await
         })
         .with_route_result("/music-api/enable-scan-origin", |req| async move {
-            routes::handle_route_result(routes::music_api_enable_scan_origin_route(req).await)
+            routes::answer(req, routes::music_api_enable_scan_origin_route).await
         })
         .with_route_result("/music-api/auth", |req| async move {
-            routes::handle_route_result(routes::music_api_auth_route(req).await)
+            routes::answer(req, routes::music_api_auth_route).await
         })
         .with_route_result("/music-api/settings", |req| async move {
-            routes::handle_route_result(routes::music_api_settings_save_route(req).await)
+            routes::answer(req, routes::music_api_settings_save_route).await
         })
     }
 
     fn with_downloads_routes(self) -> Self {
         self.with_route_result("/downloads", |req| async {
-            routes::handle_route_result(routes::downloads_route(req).await)
+            routes::answer(req, routes::downloads_route).await
         })
         .with_no_content_result(
             "/download",
@@ -388,7 +388,7 @@ impl AppRoutes for Router {
             routes::cancel_download_route(req).await
         })
         .with_route_result("/downloads/clear-history", |req| async move {
-            routes::handle_route_result(routes::clear_download_history_route(req).await)
+            routes::answer(req, routes::clear_download_history_route).await
         })
     }
 }
