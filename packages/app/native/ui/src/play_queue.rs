@@ -82,6 +82,32 @@ fn render_play_queue_item(
     }
 }
 
+/// DOM element ID of the upcoming queue track at `position`, which it can be
+/// dragged by.
+#[must_use]
+pub fn queue_item_id(position: u16) -> String {
+    format!("queue-item-{position}")
+}
+
+/// The queue position a [`queue_item_id`] names.
+#[must_use]
+pub fn queue_item_position(id: &str) -> Option<u16> {
+    id.strip_prefix("queue-item-")?.parse().ok()
+}
+
+/// Wraps an upcoming queue track so it can be dragged onto another upcoming
+/// track, which moves it there.
+fn draggable_queue_item(position: u16, item: &Containers) -> Containers {
+    container! {
+        div
+            id=(queue_item_id(position))
+            fx-drop=fx { invoke(Action::DropInQueue { to: position }, get_event_value()) }
+        {
+            (item)
+        }
+    }
+}
+
 /// Renders a button that moves the track at `from` in the queue to `to`.
 fn move_button(icon: &str, from: u16, to: u16) -> Containers {
     let icon_size = 20;
@@ -172,7 +198,7 @@ pub fn play_queue(state: &State) -> Containers {
                         div { "Next up:" }
                     }
                     @for (position, track) in upcoming {
-                        (render_play_queue_item(state, track, position, current, last))
+                        (draggable_queue_item(position, &render_play_queue_item(state, track, position, current, last)))
                     }
                 }
             }
@@ -207,5 +233,51 @@ fn queue_button(label: &str, on_click: impl Into<OnClick>) -> Containers {
                 (label)
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use moosicbox_music_models::api::ApiTrack;
+
+    use super::*;
+    use crate::state::{PlaybackState, PlayerState};
+
+    #[test_log::test]
+    fn test_queue_item_ids_name_their_position() {
+        assert_eq!(queue_item_position(&queue_item_id(7)), Some(7));
+        assert_eq!(queue_item_position("something-else"), None);
+    }
+
+    #[test_log::test]
+    fn test_only_upcoming_tracks_can_be_dragged() {
+        let state = State {
+            connection: Some(moosicbox_app_models::Connection {
+                name: "Test".into(),
+                api_url: "http://host".into(),
+                profile: None,
+                token: None,
+            }),
+            player: PlayerState {
+                playback: Some(PlaybackState {
+                    session_id: 1,
+                    playing: true,
+                    position: 1,
+                    seek: 0.0,
+                    volume: 1.0,
+                    tracks: vec![ApiTrack::default(); 4],
+                    repeat: moosicbox_session_models::RepeatMode::default(),
+                }),
+            },
+            ..State::default()
+        };
+        let html: String = play_queue(&state).iter().map(ToString::to_string).collect();
+
+        assert!(!html.contains(&queue_item_id(0)), "played tracks stay put");
+        assert!(
+            !html.contains(&queue_item_id(1)),
+            "the current track stays put"
+        );
+        assert!(html.contains(&queue_item_id(2)) && html.contains(&queue_item_id(3)));
     }
 }

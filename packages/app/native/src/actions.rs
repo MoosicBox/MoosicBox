@@ -103,6 +103,18 @@ fn enqueue_seek(update: UpdateSession) {
 /// * If the active profile has no music APIs
 #[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
 pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), AppStateError> {
+    // A queue track dropped onto another moves there; the event value names it
+    let (action, value) = match action {
+        Action::DropInQueue { to } => {
+            let from = value
+                .as_ref()
+                .and_then(Value::as_str)
+                .and_then(moosicbox_app_native_ui::play_queue::queue_item_position)
+                .ok_or(AppStateError::ActionInvalidParam)?;
+            (Action::MoveInQueue { from, to }, None)
+        }
+        action => (action, value),
+    };
     let result = run_action(action, value).await;
 
     if let Err(e) = &result {
@@ -175,6 +187,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
         | Action::PlayQueuePosition { .. }
         | Action::RemoveFromQueue { .. }
         | Action::MoveInQueue { .. }
+        | Action::DropInQueue { .. }
         | Action::ClearQueue
         | Action::PlayAlbumNext { .. }
         | Action::ShuffleQueue
@@ -218,6 +231,8 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
 
             match &action {
                 Action::RefreshVisualization => unreachable!(),
+                // `handle_action` turns it into `MoveInQueue`
+                Action::DropInQueue { .. } => Err(AppStateError::ActionInvalidParam),
                 Action::TogglePlayback => {
                     if let Some(chosen) = chosen_target
                         && !session.playing

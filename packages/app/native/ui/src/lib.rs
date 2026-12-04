@@ -209,6 +209,12 @@ pub enum Action {
         /// Whether to queue them right after the current track.
         next: bool,
     },
+    /// Moves the queue track that was dropped here, named by the event value
+    /// (its [`play_queue::queue_item_id`]), to `to`.
+    DropInQueue {
+        /// The index the track moves to.
+        to: u16,
+    },
     /// Moves the track at `from` in the queue to `to`.
     MoveInQueue {
         /// The track's index in the queue.
