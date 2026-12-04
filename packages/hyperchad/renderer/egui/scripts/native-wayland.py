@@ -61,7 +61,8 @@ CORE_INTERFACES = ("wl_seat", "wl_output")
 # linux/input-event-codes.h
 POINTER_BUTTONS = {"left": 0x110, "right": 0x111}
 # What one wheel tick scrolls (libinput's convention); `discrete` makes winit
-# report it as one line, like an X11 button 4/5 click.
+# report it as one line, like a real wheel. (An XTEST button 4/5 click is two
+# lines: winit's X11 backend counts its press and its release.)
 WHEEL_TICK = 15.0
 # Sway's IPC message types.
 IPC_COMMAND, IPC_GET_OUTPUTS, IPC_GET_TREE = 0, 3, 4

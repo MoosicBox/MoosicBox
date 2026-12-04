@@ -110,9 +110,14 @@ launcher's own: both launchers turn a phase into the same device-neutral steps
 (`input_actions` in `native-screenshot.py`: move, button, wheel tick, key,
 character, pause) and only the last step differs (XTEST or the virtual
 devices). Pointer motion is absolute, at the same whole pixel XTEST would use;
-a wheel tick is one discrete step, which winit reports as one line, like an
-X11 button 4/5 click. `resize` changes the output's mode, which the one tiled
-window follows.
+a wheel tick is one discrete step, which winit reports as one line (24 px in
+the renderer), as a real mouse wheel does. An XTEST tick scrolls twice as far:
+winit's X11 backend reports a non-emulated button 4/5 as a line on both press
+and release (a real wheel's button events are emulated and ignored). A plan
+that needs a container at its end therefore scrolls enough ticks for the
+Wayland distance and lets X11 stop at the limit (`seeded-now-playing-scroll`
+uses 20). `resize` changes the output's mode, which the one tiled window
+follows.
 
 Sway's IPC stands in for `_NET_WM_PID`: before every phase the tree must hold
 exactly one view, owned by the launched PID, an `xdg_shell` (native Wayland)
