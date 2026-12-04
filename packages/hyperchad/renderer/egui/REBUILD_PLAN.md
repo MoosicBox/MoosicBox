@@ -48,8 +48,9 @@ implement or gets wrong. Audits on 2026-11-29 and 2026-12-04 found the gaps belo
 - [ ] CI workflow `.github/workflows/egui-visual.yml` is written but has never
       run in Actions.
 - [x] The October scenarios re-run and pass on egui 0.37.
-- [ ] Rare flake: "interaction I/O worker disconnected" (`interaction.rs`), seen
-      once during blessing.
+- [x] The "interaction I/O worker disconnected" flake: the worker read a request
+      the harness had just replaced (zero links) and failed; it now rereads it,
+      and records the real cause of any later stop.
 
 ## Phase 1 — Broken interactions (MoosicBox flows)
 
@@ -156,12 +157,11 @@ Submissions send the fields of enclosing parent forms, as vanilla-js does.
 
 ## Phase 5 — Platforms
 
-- [x] Wayland smoke: the real app under a private headless Weston
-      (`scripts/native-wayland.py`, scenario `wayland-seeded-home`). winit logs
-      `window=Ok("Wayland")`, and the frame is bit-identical to X11's.
-- [ ] Wayland input: Weston has no input-injection protocol here, so Wayland
-      plans can only capture and assert. Clicks need a wlroots compositor (sway
-      or cage headless) with virtual pointer/keyboard, or Weston's test plugin.
+- [x] Wayland: the real app under a private headless sway (wlroots, pixman,
+      no Xwayland) driven by a pywayland virtual pointer and keyboard
+      (`scripts/native-wayland.py`). Seven `wayland-*` scenarios (clicks, Escape,
+      drag onto, typing, right-click, wheel, hover drag) pass against the X11
+      baselines; winit logs `window=Ok("Wayland")`.
 - [x] Window resize scenario (`acceptance-resize`): responsive overrides and the
       scrollbar gutter follow the window.
 - [x] macOS and Windows in the clippier matrix; the crate and the app
