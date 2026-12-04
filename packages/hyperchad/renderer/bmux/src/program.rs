@@ -9158,6 +9158,23 @@ mod runtime_regressions {
     }
 
     #[test]
+    fn page_titles_are_accepted_and_leave_the_terminal_alone() {
+        // The presenter owns terminal output, so a title is a documented no-op.
+        let mut program = program();
+        program
+            .apply_unsolicited(
+                View::from(Container {
+                    str_id: Some("albums".into()),
+                    ..Default::default()
+                })
+                .with_title("Albums - MoosicBox"),
+                None,
+            )
+            .unwrap();
+        assert_eq!(program.state.root().str_id.as_deref(), Some("albums"));
+    }
+
+    #[test]
     fn the_newest_navigation_wins_across_app_pages_and_link_navigations() {
         use hyperchad_renderer::NavigationSequence;
 

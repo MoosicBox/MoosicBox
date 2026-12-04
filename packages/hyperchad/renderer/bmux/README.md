@@ -297,6 +297,11 @@ partial replacements and resize. It prints measured layout/update times without
 fragile timing thresholds; the new stress case must be run before claiming measured
 performance. Table stress is not virtualized-list scaling or a throughput SLA.
 
+Page titles (`View::title`, and the `init` title) are ignored: the runtime's
+presenter owns every byte written to the terminal (and an embedded surface owns
+no writer at all), so the renderer has no frame boundary at which to emit an
+OSC 2 title sequence without risking a torn frame. The terminal keeps its title.
+
 Terminal graphics, color, selection/clipboard conventions and cell pixel metrics
 vary by emulator/embedding host. Accessibility/semantic metadata is not a browser
 accessibility tree. Hosts remain responsible for scheduling, focus arbitration,
