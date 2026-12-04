@@ -1,0 +1,42 @@
+{
+  "description": "Seeded server: the play queue's Now playing scrolls to the playing track",
+  "target": "app",
+  "server": "seeded",
+  "plan": {
+    "version": 1,
+    "phases": [
+      {"op": "assert", "expect": {"route": "/"}},
+      {"op": "assert", "expect": {"selector": {"id": "connection-indicator"}, "text_matches": "(?s).*Connected.*"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=4&source=Library", "inside": {"id": "recently-added"}, "nth": 0}, "visible": true}},
+      {"op": "click", "selector": {"id": "playback-sessions-button"}},
+      {"op": "assert", "expect": {"selector": {"id": "playback-sessions"}, "visible": true}},
+      {"op": "click", "selector": {"tag": "button", "text": "New", "inside": {"id": "playback-sessions"}}},
+      {"op": "assert", "expect": {"selector": {"id": "playback-sessions-content"}, "text_matches": "(?s)(?!.*No playback sessions).+"}},
+      {"op": "click", "selector": {"tag": "button", "inside": {"id": "playback-sessions"}, "nth": 1}},
+      {"op": "assert", "expect": {"selector": {"id": "playback-sessions"}, "visible": false}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/albums"}},
+      {"op": "assert", "expect": {"route": "/albums"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=1&source=Library", "inside": {"id": "albums"}, "nth": 0}, "visible": true}},
+      {"op": "click", "button": "right", "selector": {"tag": "anchor", "href": "/albums?albumId=1&source=Library", "inside": {"id": "albums"}, "nth": 0}},
+      {"op": "assert", "expect": {"selector": {"tag": "button", "containing": {"tag": "div", "text": "Add to queue", "inside": {"id": "dialog"}}}, "visible": true}},
+      {"op": "click", "selector": {"tag": "button", "containing": {"tag": "div", "text": "Add to queue", "inside": {"id": "dialog"}}}},
+      {"op": "click", "button": "right", "selector": {"tag": "anchor", "href": "/albums?albumId=2&source=Library", "inside": {"id": "albums"}, "nth": 0}},
+      {"op": "assert", "expect": {"selector": {"tag": "button", "containing": {"tag": "div", "text": "Add to queue", "inside": {"id": "dialog"}}}, "visible": true}},
+      {"op": "click", "selector": {"tag": "button", "containing": {"tag": "div", "text": "Add to queue", "inside": {"id": "dialog"}}}},
+      {"op": "click", "button": "right", "selector": {"tag": "anchor", "href": "/albums?albumId=3&source=Library", "inside": {"id": "albums"}, "nth": 0}},
+      {"op": "assert", "expect": {"selector": {"tag": "button", "containing": {"tag": "div", "text": "Add to queue", "inside": {"id": "dialog"}}}, "visible": true}},
+      {"op": "click", "selector": {"tag": "button", "containing": {"tag": "div", "text": "Add to queue", "inside": {"id": "dialog"}}}},
+      {"op": "click", "selector": {"id": "play-queue-button"}},
+      {"op": "assert", "expect": {"selector": {"id": "play-queue"}, "visible": true}},
+      {"op": "wheel", "selector": {"id": "play-queue-content"}, "ticks": 10},
+      {"op": "click", "selector": {"tag": "button", "inside": {"id": "queue-item-6"}, "nth": 0}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "text": "Locked Versions", "inside": {"id": "player-current-playing"}}, "visible": true}},
+      {"op": "click", "selector": {"id": "player-play-button"}},
+      {"op": "assert", "expect": {"selector": {"id": "play-queue-current"}, "visible": false}},
+      {"op": "click", "selector": {"tag": "button", "text": "Now playing", "inside": {"id": "play-queue"}}},
+      {"op": "assert", "expect": {"selector": {"id": "play-queue-content"}, "scroll_y_min": 100}},
+      {"op": "assert", "expect": {"selector": {"id": "play-queue-current"}, "visible": true}},
+      {"op": "capture", "name": "now-playing"}
+    ]
+  }
+}

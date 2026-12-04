@@ -1,0 +1,22 @@
+{
+  "description": "Seeded server: an external link on Settings opens in the browser (a stub records it)",
+  "target": "app",
+  "server": "seeded",
+  "plan": {
+    "version": 1,
+    "phases": [
+      {"op": "assert", "expect": {"route": "/"}},
+      {"op": "assert", "expect": {"selector": {"id": "connection-indicator"}, "text_matches": "(?s).*Connected.*"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=4&source=Library", "inside": {"id": "recently-added"}, "nth": 0}, "visible": true}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/settings"}},
+      {"op": "assert", "expect": {"route": "/settings"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "https://moosicbox.com"}, "visible": false}},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-about"}}, "ticks": 20},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-about"}}, "ticks": 20},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "https://moosicbox.com"}, "visible": true}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "https://moosicbox.com"}},
+      {"op": "assert", "expect": {"opened": "https://moosicbox.com", "route": "/settings"}},
+      {"op": "capture", "name": "about"}
+    ]
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "description": "Seeded server: dragging an upcoming track onto another in the play queue moves it there",
+  "target": "app",
+  "server": "seeded",
+  "plan": {
+    "version": 1,
+    "phases": [
+      {"op": "assert", "expect": {"route": "/"}},
+      {"op": "assert", "expect": {"selector": {"id": "connection-indicator"}, "text_matches": "(?s).*Connected.*"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=4&source=Library", "inside": {"id": "recently-added"}, "nth": 0}, "visible": true}},
+      {"op": "click", "selector": {"id": "playback-sessions-button"}},
+      {"op": "assert", "expect": {"selector": {"id": "playback-sessions"}, "visible": true}},
+      {"op": "click", "selector": {"tag": "button", "text": "New", "inside": {"id": "playback-sessions"}}},
+      {"op": "assert", "expect": {"selector": {"id": "playback-sessions-content"}, "text_matches": "(?s)(?!.*No playback sessions).+"}},
+      {"op": "click", "selector": {"tag": "button", "inside": {"id": "playback-sessions"}, "nth": 1}},
+      {"op": "assert", "expect": {"selector": {"id": "playback-sessions"}, "visible": false}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/albums"}},
+      {"op": "assert", "expect": {"route": "/albums"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=1&source=Library", "inside": {"id": "albums"}, "nth": 0}, "visible": true}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/albums?albumId=1&source=Library", "inside": {"id": "albums"}, "nth": 0}},
+      {"op": "assert", "expect": {"route": "/albums"}},
+      {"op": "assert", "expect": {"selector": {"tag": "button", "text": " Play"}, "visible": true}},
+      {"op": "click", "selector": {"tag": "button", "text": " Play"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "text": "Opening Tone", "inside": {"id": "player-current-playing"}}, "visible": true}},
+      {"op": "click", "selector": {"id": "player-play-button"}},
+      {"op": "assert", "expect": {"selector": {"tag": "image", "src": "/public/img/play-button-white.svg", "inside": {"id": "player-play-button"}}, "visible": true}},
+      {"op": "click", "selector": {"id": "play-queue-button"}},
+      {"op": "assert", "expect": {"selector": {"id": "play-queue"}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"id": "queue-item-1"}, "text_matches": "(?s).*Second Harmonic.*"}},
+      {"op": "drag", "selector": {"id": "queue-item-2"}, "from": [0.5, 0.5], "onto": {"id": "queue-item-1"}, "to": [0.5, 0.5], "steps": 10},
+      {"op": "assert", "expect": {"selector": {"id": "queue-item-1"}, "text_matches": "(?s).*Low Hum.*"}},
+      {"op": "assert", "expect": {"selector": {"id": "queue-item-2"}, "text_matches": "(?s).*Second Harmonic.*"}},
+      {"op": "capture", "name": "reordered"}
+    ]
+  }
+}
