@@ -40,7 +40,7 @@ use crate::{
         Document, DocumentError, ElementKey, ElementStamp, MutationSummary, RequestTicket,
         ViewOrigin,
     },
-    widgets::forms::{FormSubmission, FormValue},
+    widgets::forms::{FormEntry, FormSubmission, FormValue},
 };
 
 /// Request causality for native lifecycle events. Initial navigation is App-owned.
@@ -214,6 +214,34 @@ impl RequestContext {
             requests.push(request);
         }
         Ok(requests)
+    }
+
+    /// Attach one control's value to a `change`/`input` route, as vanilla-js
+    /// sends it: GET appends it to the query, other methods send it as a
+    /// URL-encoded body. Unnamed or disabled controls send no value.
+    /// # Errors
+    /// * The value exceeds `max_bytes`, or a GET route is given a file.
+    pub fn with_entries(
+        mut self,
+        entries: Vec<FormEntry>,
+        max_bytes: usize,
+    ) -> Result<Self, RoutingError> {
+        if entries.is_empty() {
+            return Ok(self);
+        }
+        if matches!(self.method, Method::Get | Method::Head) {
+            self.query.extend(form_query(entries)?);
+        } else {
+            self.body = Some(urlencoded_body(entries, max_bytes)?.into());
+            self.headers.insert(
+                "content-type".into(),
+                "application/x-www-form-urlencoded".into(),
+            );
+        }
+        if request_size(&self) > max_bytes {
+            return Err(RoutingError::TooLarge);
+        }
+        Ok(self)
     }
 
     /// Apply J's captured successful controls, including only the selected submitter.

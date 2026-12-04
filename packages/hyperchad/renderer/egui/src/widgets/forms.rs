@@ -74,6 +74,28 @@ pub struct FormSubmission {
     pub entries: Vec<FormEntry>,
 }
 
+/// A control's value event, which `hx-trigger="input"` and `"change"` routes fire on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueEvent {
+    /// The value changed: every keystroke, toggle, selection or file choice.
+    Input,
+    /// The value was committed: a text field losing focus (or Enter) with a
+    /// different value than it last committed, or any toggle, selection or
+    /// file choice.
+    Change,
+}
+
+impl ValueEvent {
+    /// The `hx-trigger` event name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Input => "input",
+            Self::Change => "change",
+        }
+    }
+}
+
 /// A live form's authored submission attributes.
 #[derive(Clone)]
 struct FormSpec {
@@ -228,6 +250,8 @@ struct Field {
     stamp: ElementStamp,
     spec: Spec,
     value: Value,
+    /// Text value last reported as a `change`; editing fires it on commit.
+    committed: Value,
     files: Vec<FormFile>,
     name: Option<String>,
     form: Option<ElementKey>,
@@ -259,6 +283,7 @@ impl Field {
                     .map(|choice| (&choice.key, &choice.value)))
         {
             self.value = spec.initial.clone();
+            self.committed = spec.initial.clone();
             self.files.clear();
             self.editor_revision = self.editor_revision.wrapping_add(1);
         }
@@ -272,6 +297,7 @@ impl Field {
 
     fn reset(&mut self) {
         self.value = self.spec.initial.clone();
+        self.committed = self.spec.initial.clone();
         self.files.clear();
         self.pending = None;
         self.editor_revision = self.editor_revision.wrapping_add(1);
@@ -279,6 +305,29 @@ impl Field {
 
     fn id(&self) -> Id {
         Id::unique(("hyperchad-form", self.stamp.key))
+    }
+
+    /// This frame's value events. Text reports every edit as `input` and commits
+    /// a `change` when it loses focus (Enter included) with a new value; other
+    /// controls commit every edit.
+    fn value_events(&mut self, edited: bool, lost_focus: bool) -> &'static [ValueEvent] {
+        if !matches!(self.value, Value::Text(_)) {
+            return if edited {
+                &[ValueEvent::Input, ValueEvent::Change]
+            } else {
+                &[]
+            };
+        }
+        let committed = lost_focus && self.committed != self.value;
+        if committed {
+            self.committed = self.value.clone();
+        }
+        match (edited, committed) {
+            (true, true) => &[ValueEvent::Input, ValueEvent::Change],
+            (true, false) => &[ValueEvent::Input],
+            (false, true) => &[ValueEvent::Change],
+            (false, false) => &[],
+        }
     }
 
     /// Append this control's successful entries: none when disabled or unnamed.
@@ -339,6 +388,7 @@ pub struct FormsAdapter {
     file_requests: Vec<FileRequest>,
     next_file_sequence: u64,
     file_service: bool,
+    value_events: Vec<(ElementStamp, ValueEvent)>,
 }
 
 impl FormsAdapter {
@@ -357,6 +407,28 @@ impl FormsAdapter {
     #[must_use]
     pub fn take_actions(&mut self) -> Vec<FormAction> {
         std::mem::take(&mut self.actions)
+    }
+
+    /// Drain `input`/`change` value events in the order controls reported them.
+    #[must_use]
+    pub fn take_value_events(&mut self) -> Vec<(ElementStamp, ValueEvent)> {
+        std::mem::take(&mut self.value_events)
+    }
+
+    /// The successful entries one live control sends with its own route: its
+    /// name and current value, or nothing when it is unnamed or disabled.
+    ///
+    /// # Errors
+    /// * Returns a value-free error for a missing or stale control stamp.
+    pub fn control_entries(&self, source: ElementStamp) -> Result<Vec<FormEntry>, String> {
+        let field = self
+            .fields
+            .get(&source.key)
+            .filter(|field| field.stamp == source)
+            .ok_or("control value source is stale or missing")?;
+        let mut entries = Vec::new();
+        field.entries(&mut entries);
+        Ok(entries)
     }
 
     /// Drain lossless multi-select and file changes, attributed to the owning input.
@@ -586,6 +658,8 @@ impl FormsAdapter {
                 source: field.stamp,
                 values: field.files.iter().cloned().map(FormValue::File).collect(),
             });
+            self.value_events.push((field.stamp, ValueEvent::Input));
+            self.value_events.push((field.stamp, ValueEvent::Change));
         }
         Ok(())
     }
@@ -876,6 +950,7 @@ impl WidgetAdapter for FormsAdapter {
                 style: style.clone(),
                 stamp,
                 value: spec.initial.clone(),
+                committed: spec.initial.clone(),
                 spec: spec.clone(),
                 files: Vec::new(),
                 name: None,
@@ -912,25 +987,7 @@ impl WidgetAdapter for FormsAdapter {
             self.order.push(key);
         }
         self.fields.retain(|key, _| self.order.contains(key));
-        self.changes
-            .retain(|change| document.is_current(change.source));
-        self.actions.retain(|action| match action {
-            FormAction::Submit(submission) => {
-                document.is_current(submission.form)
-                    && submission
-                        .submitter
-                        .is_none_or(|submitter| document.is_current(submitter))
-            }
-            FormAction::Reset { form, submitter } => {
-                document.is_current(*form)
-                    && submitter.is_none_or(|submitter| document.is_current(submitter))
-            }
-        });
-        self.file_requests.retain(|request| {
-            self.fields
-                .get(&request.source.key)
-                .is_some_and(|field| field.pending == Some(*request))
-        });
+        self.retain_live_outputs(document);
         Ok(())
     }
 
@@ -983,6 +1040,7 @@ impl WidgetAdapter for FormsAdapter {
             return Err("file input requires an asynchronous native dialog service".into());
         }
         let mut changed_value = None;
+        let selections = self.changes.len();
         let mut response = match &mut field.value {
             Value::Text(_) => {
                 let (response, value) = paint_text(ui, field, authored, calculated, geometry)?;
@@ -1018,6 +1076,10 @@ impl WidgetAdapter for FormsAdapter {
         if changed_value.is_some() {
             response.mark_changed();
         }
+        let edited = changed_value.is_some() || self.changes.len() > selections;
+        let events = field.value_events(edited, response.lost_focus());
+        self.value_events
+            .extend(events.iter().map(|event| (stamp, *event)));
         let implicit_form = if matches!(field.spec.kind, ControlKind::Text | ControlKind::Password)
         {
             if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
@@ -1498,6 +1560,31 @@ fn paint_select(
 }
 
 impl FormsAdapter {
+    /// Drop queued outputs whose source or submitter is no longer current.
+    fn retain_live_outputs(&mut self, document: &Document) {
+        self.changes
+            .retain(|change| document.is_current(change.source));
+        self.value_events
+            .retain(|(source, _)| document.is_current(*source));
+        self.actions.retain(|action| match action {
+            FormAction::Submit(submission) => {
+                document.is_current(submission.form)
+                    && submission
+                        .submitter
+                        .is_none_or(|submitter| document.is_current(submitter))
+            }
+            FormAction::Reset { form, submitter } => {
+                document.is_current(*form)
+                    && submitter.is_none_or(|submitter| document.is_current(submitter))
+            }
+        });
+        self.file_requests.retain(|request| {
+            self.fields
+                .get(&request.source.key)
+                .is_some_and(|field| field.pending == Some(*request))
+        });
+    }
+
     fn register_form(
         &mut self,
         document: &Document,

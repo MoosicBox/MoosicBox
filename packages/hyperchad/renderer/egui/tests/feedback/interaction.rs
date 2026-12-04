@@ -147,6 +147,66 @@ fn form_submits_to_its_own_route_target_and_swap() {
     assert!(driver.app.take_diagnostics().is_empty());
 }
 
+#[test]
+fn input_and_change_routes_send_the_value_and_honour_delay() {
+    let (router, log) = recording_router(&["/search", "/rename", "/filter"], "<div></div>");
+    let root = fixture::parse(
+        r#"
+        <div id="root" sx-width="640" sx-height="480" sx-padding="20" sx-gap="10">
+            <input id="search" type="text" name="query" hx-post="/search" hx-trigger="input delay:300ms" hx-swap="none" sx-width="200" sx-height="30" />
+            <input id="name" type="text" name="name" value="Old" hx-patch="/rename" hx-trigger="change" hx-swap="none" sx-width="200" sx-height="30" />
+            <input id="enabled" type="checkbox" name="enabled" hx-get="/filter" hx-trigger="change" hx-swap="none" sx-width="24" sx-height="24" />
+            <div id="elsewhere" sx-width="200" sx-height="30"></div>
+        </div>
+        "#,
+    );
+    let mut driver = Driver::with_router(root, router);
+    driver.settle_on(&["search", "name", "enabled", "elsewhere"]);
+
+    // Search as you type: one request once typing has paused for 300ms.
+    driver.click("search");
+    driver.step(vec![egui::Event::Text("a".into())]);
+    for _ in 0..10 {
+        driver.step(vec![]);
+    }
+    driver.step(vec![egui::Event::Text("b".into())]);
+    for _ in 0..12 {
+        driver.step(vec![]);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(take(&log).is_empty(), "fired before the value settled");
+    driver.step_until("debounced search", |_| !log.lock().unwrap().is_empty());
+    assert_eq!(take(&log), [received("POST", "/search", &[], "query=ab")]);
+
+    // A change route fires once the edit is committed, not per keystroke.
+    type_text(&mut driver, "name", "New");
+    for _ in 0..5 {
+        driver.step(vec![]);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(take(&log).is_empty(), "change fired while still editing");
+    driver.click("elsewhere");
+    driver.step_until("rename on blur", |_| !log.lock().unwrap().is_empty());
+    assert_eq!(take(&log), [received("PATCH", "/rename", &[], "name=New")]);
+    // Leaving again without editing commits nothing new.
+    driver.click("name");
+    driver.click("elsewhere");
+    for _ in 0..5 {
+        driver.step(vec![]);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(take(&log).is_empty());
+
+    driver.click("enabled");
+    driver.step_until("checkbox change", |_| !log.lock().unwrap().is_empty());
+    assert_eq!(
+        take(&log),
+        [received("GET", "/filter", &[("enabled", "on")], "")]
+    );
+    let diagnostics = driver.app.take_diagnostics();
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
 fn reported(driver: &mut Driver, name: &str) -> Vec<String> {
     driver
         .app

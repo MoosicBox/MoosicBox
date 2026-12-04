@@ -59,6 +59,8 @@ pub struct FeedbackApp<C: EguiCalc + Clone + Send + Sync> {
     worker: ResourceWorker,
     action_outputs: Vec<(String, Option<Value>)>,
     navigation_outputs: Vec<String>,
+    /// `input`/`change` routes waiting out their `delay:`, with their deadline in ms.
+    delayed_values: BTreeMap<crate::document::ElementKey, (crate::widgets::forms::ValueEvent, u64)>,
     file_service: Option<crate::widgets::forms::NativeFileService>,
     previous_scene: Option<crate::resources::SceneResourceReadiness>,
     resources_ready: bool,
@@ -118,6 +120,7 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
             worker,
             action_outputs: Vec::new(),
             navigation_outputs: Vec::new(),
+            delayed_values: BTreeMap::new(),
             file_service: None,
             previous_scene: None,
             resources_ready: false,
@@ -706,6 +709,77 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
         self.routing = Some(routing);
     }
 
+    /// Requests for `hx-trigger="input"`/`"change"` routes, carrying the control's
+    /// value. A `delay:` waits until the value has settled: each new event
+    /// restarts the wait, as htmx does.
+    fn value_routes(&mut self, ctx: &egui::Context) -> Vec<crate::routing::RequestContext> {
+        use hyperchad_transformer::models::RouteTrigger;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let now = ctx.input(|input| (input.time.max(0.0) * 1000.0) as u64);
+        let mut due = Vec::new();
+        for (source, event) in self.painter.forms_mut().take_value_events() {
+            let Some(trigger) = self
+                .app
+                .document()
+                .get(source.key)
+                .and_then(|node| node.route.as_ref())
+                .and_then(hyperchad_transformer::models::Route::trigger)
+                .map(RouteTrigger::parse)
+            else {
+                continue;
+            };
+            if trigger.event != event.name() {
+                continue;
+            }
+            match trigger.delay {
+                Some(delay) => {
+                    let delay = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
+                    self.delayed_values
+                        .insert(source.key, (event, now.saturating_add(delay)));
+                }
+                None => due.push((source.key, event)),
+            }
+        }
+        self.delayed_values.retain(|key, (event, deadline)| {
+            let waiting = *deadline > now;
+            if !waiting {
+                due.push((*key, *event));
+            }
+            waiting
+        });
+        if let Some(deadline) = self.delayed_values.values().map(|(_, at)| *at).min() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(deadline - now));
+        }
+        let mut requests = Vec::new();
+        for (key, event) in due {
+            // The control may have been re-rendered while its value settled.
+            let document = self.app.document();
+            let (Some(source), Some(route)) = (
+                document.stamp(key),
+                document.get(key).and_then(|node| node.route.as_ref()),
+            ) else {
+                continue;
+            };
+            let request = crate::routing::RequestContext::route(source, route, event.name())
+                .and_then(|request| {
+                    let entries = self
+                        .painter
+                        .forms_mut()
+                        .control_entries(source)
+                        .unwrap_or_default();
+                    request
+                        .map(|request| request.with_entries(entries, MAX_REQUEST_BYTES))
+                        .transpose()
+                });
+            match request {
+                Ok(Some(request)) => requests.push(request),
+                Ok(None) => {}
+                Err(error) => self.app.diagnostics.push(error.to_string()),
+            }
+        }
+        requests
+    }
+
     fn route_widget_outputs(&mut self, ctx: &egui::Context) {
         let clicked: Vec<_> = self
             .app
@@ -747,6 +821,7 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
                 }
             }
         }
+        requests.extend(self.value_routes(ctx));
         for action in self.painter.forms_mut().take_actions() {
             match action {
                 crate::widgets::forms::FormAction::Submit(submission) => {

@@ -165,12 +165,17 @@ impl Driver {
     }
 
     pub fn click(&mut self, id: &str) {
-        let rect = self
-            .app
-            .geometry()
-            .get(id)
-            .copied()
-            .unwrap_or_else(|| panic!("missing semantic geometry {id}"));
+        // A route response applied at the end of the last frame is projected
+        // on the next one: give it a frame before giving up on the element.
+        let mut rect = self.app.geometry().get(id).copied();
+        for _ in 0..2 {
+            if rect.is_some() {
+                break;
+            }
+            self.step(vec![]);
+            rect = self.app.geometry().get(id).copied();
+        }
+        let rect = rect.unwrap_or_else(|| panic!("missing semantic geometry {id}"));
         assert!(rect.is_finite() && rect.is_positive());
         let pos = rect.center();
         self.step(vec![egui::Event::PointerMoved(pos)]);
