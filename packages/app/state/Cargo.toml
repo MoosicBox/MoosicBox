@@ -37,6 +37,7 @@ moosicbox_upnp = { workspace = true, optional = true, features = [
 moosicbox_ws = { workspace = true }
 switchy_async = { workspace = true, features = ["macros", "sync", "tokio"] }
 switchy_http = { workspace = true, features = ["json", "reqwest"] }
+switchy_time = { workspace = true, features = ["std"] }
 switchy_upnp = { workspace = true, optional = true }
 
 log        = { workspace = true }
@@ -74,6 +75,7 @@ fail-on-warnings = [
     "moosicbox_ws/fail-on-warnings",
     "switchy_async/fail-on-warnings",
     "switchy_http/fail-on-warnings",
+    "switchy_time/fail-on-warnings",
     "switchy_upnp?/fail-on-warnings",
 ]
 

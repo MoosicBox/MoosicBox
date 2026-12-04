@@ -502,6 +502,10 @@ pub struct AppState {
     resource_publication_incomplete: Arc<AtomicBool>,
     /// Join handles for output/player/fetch work owned by the active generation.
     pub connection_task_handles: ConnectionTasks,
+    /// One more than the connection generation `UPnP` discovery last started
+    /// for, so each generation discovers once.
+    #[cfg(feature = "upnp")]
+    upnp_discovery_generation: Arc<AtomicU64>,
     /// `MoosicBox` API server URL
     pub api_url: Arc<RwLock<Option<String>>>,
     /// `MoosicBox` profile name
@@ -2554,9 +2558,10 @@ impl AppState {
 
     /// Re-establishes the connection to the `MoosicBox` server.
     ///
-    /// Closes existing `WebSocket` connections, scans for outputs, initializes `UPnP`
-    /// players if enabled, reinitializes all players, and establishes a new `WebSocket`
-    /// connection. Called after connection details (URL, auth tokens) change.
+    /// Closes existing `WebSocket` connections, reinitializes all players, scans for
+    /// outputs, starts `UPnP` discovery in the background if enabled, and establishes a
+    /// new `WebSocket` connection. Called after connection details (URL, auth tokens)
+    /// change.
     ///
     /// # Errors
     ///
@@ -2649,6 +2654,12 @@ impl AppState {
         Ok(())
     }
 
+    /// Gets the app ready to play through the active connection.
+    ///
+    /// Rebuilds existing players and registers this device's outputs while
+    /// the server's audio zones load, then returns. `UPnP` discovery waits on
+    /// a fixed network timeout, so it runs in the background (once per
+    /// connection generation) and adds its players when it finishes.
     pub(crate) async fn initialize_connection_dependencies(
         &self,
         generation: u64,
@@ -2656,35 +2667,74 @@ impl AppState {
         if !self.is_active_connection_generation(generation) {
             return Ok(());
         }
-        log::debug!("Attempting to scan_outputs...");
-        if let Err(e) = self.scan_outputs().await {
-            log::debug!("initialize_connection_dependencies: scan_outputs failed: {e:?}");
-        }
+        let started = switchy_time::instant_now();
 
         #[cfg(feature = "upnp")]
-        {
+        self.start_upnp_discovery(generation).await;
+
+        let local_players = async {
+            log::debug!("Attempting to reinit_players...");
+            if let Err(e) = self.reinit_players().await {
+                log::debug!("initialize_connection_dependencies: reinit_players failed: {e:?}");
+            }
             if !self.is_active_connection_generation(generation) {
-                return Ok(());
+                return;
             }
-            log::debug!("Attempting to init_upnp_players...");
-            if let Err(e) = self.init_upnp_players().await {
-                log::debug!("initialize_connection_dependencies: init_upnp_players failed: {e:?}");
+            log::debug!("Attempting to scan_outputs...");
+            if let Err(e) = self.scan_outputs().await {
+                log::debug!("initialize_connection_dependencies: scan_outputs failed: {e:?}");
             }
+        };
+        let audio_zones = async {
+            log::debug!("Attempting to fetch_audio_zones...");
+            self.fetch_audio_zones().await
+        };
+        let ((), audio_zones) = switchy_async::join!(local_players, audio_zones);
+
+        log::debug!(
+            "initialize_connection_dependencies: done in {}ms",
+            started.elapsed().as_millis()
+        );
+
+        audio_zones
+    }
+
+    /// Discovers `UPnP` players in the background, unless discovery already
+    /// started for `generation`. The task belongs to the generation, so
+    /// switching connections cancels it.
+    #[cfg(feature = "upnp")]
+    async fn start_upnp_discovery(&self, generation: u64) {
+        let marker = generation + 1;
+        if self
+            .upnp_discovery_generation
+            .swap(marker, Ordering::SeqCst)
+            == marker
+        {
+            return;
         }
 
-        if !self.is_active_connection_generation(generation) {
-            return Ok(());
-        }
-        log::debug!("Attempting to reinit_players...");
-        if let Err(e) = self.reinit_players().await {
-            log::debug!("initialize_connection_dependencies: reinit_players failed: {e:?}");
-        }
-
-        if !self.is_active_connection_generation(generation) {
-            return Ok(());
-        }
-        log::debug!("Attempting to fetch_audio_zones...");
-        self.fetch_audio_zones().await
+        let state = self.clone();
+        let task = switchy_async::runtime::Handle::current().spawn_with_name(
+            "moosicbox_app_state: discover UPnP players",
+            async move {
+                let started = switchy_time::instant_now();
+                log::debug!("Attempting to init_upnp_players...");
+                if let Err(e) = state.init_upnp_players().await {
+                    log::debug!("start_upnp_discovery: init_upnp_players failed: {e:?}");
+                }
+                log::debug!(
+                    "start_upnp_discovery: done in {}ms",
+                    started.elapsed().as_millis()
+                );
+                if !state.is_active_connection_generation(generation) {
+                    return Ok(());
+                }
+                // Zones fetched before discovery finished couldn't use the
+                // UPnP players they contain yet
+                state.update_audio_zones().await
+            },
+        );
+        self.connection_task_handles.write().await.push(task);
     }
 
     /// Checks that the server has the connection's profile.

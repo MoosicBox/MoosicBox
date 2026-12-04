@@ -10931,6 +10931,7 @@ dependencies = [
  "strum 0.28.0",
  "switchy_async",
  "switchy_http",
+ "switchy_time",
  "switchy_upnp",
  "test-log",
  "thiserror 2.0.21",
