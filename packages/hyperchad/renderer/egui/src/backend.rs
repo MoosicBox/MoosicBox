@@ -348,6 +348,8 @@ pub struct EguiRenderer<C> {
     window: std::sync::Arc<std::sync::Mutex<WindowConfiguration>>,
     input_sender: flume::Sender<crate::events::InputEvent>,
     responsive: ResponsiveTriggers,
+    /// The App runtime from `to_runner`, which runs route handlers.
+    runtime: RuntimeSlot,
     context: std::sync::Arc<std::sync::Mutex<Option<egui::Context>>>,
     handle: DocumentHandle,
     bootstrap: std::sync::Arc<std::sync::Mutex<Option<BackendFrame<C>>>>,
@@ -364,6 +366,8 @@ pub struct EguiRenderer<C> {
     pub(crate) client_info: std::sync::Arc<hyperchad_router::ClientInfo>,
 }
 
+type RuntimeSlot = std::sync::Arc<std::sync::Mutex<Option<hyperchad_renderer::Handle>>>;
+
 type ContextSetup = std::sync::Arc<dyn Fn(&egui::Context) -> Result<(), String> + Send + Sync>;
 
 impl<C> Clone for EguiRenderer<C> {
@@ -375,6 +379,7 @@ impl<C> Clone for EguiRenderer<C> {
             window: self.window.clone(),
             input_sender: self.input_sender.clone(),
             responsive: self.responsive.clone(),
+            runtime: self.runtime.clone(),
             context: self.context.clone(),
             handle: self.handle.clone(),
             bootstrap: self.bootstrap.clone(),
@@ -414,11 +419,18 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> EguiRenderer<C> {
         let custom_output = request_action.clone();
         let resize_output = on_resize.clone();
         let host_router = router.clone();
+        let runtime = RuntimeSlot::default();
+        let host_runtime = runtime.clone();
         let factory: std::sync::Arc<HostFactory<C>> = std::sync::Arc::new(move |frame, _ctx| {
+            let runtime = host_runtime
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
             Ok(Box::new(NativeHost {
                 app: crate::feedback::FeedbackApp::from_frame(frame)
                     .with_native_capture_from_env()
-                    .with_router(host_router.clone(), "/".to_owned()),
+                    .with_router(host_router.clone(), "/".to_owned())
+                    .with_route_runtime(runtime),
                 navigation: navigation_output.clone(),
                 custom: custom_output.clone(),
                 resize: resize_output.clone(),
@@ -432,6 +444,7 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> EguiRenderer<C> {
             window: std::sync::Arc::default(),
             input_sender,
             responsive,
+            runtime,
             context: std::sync::Arc::default(),
             handle,
             bootstrap: std::sync::Arc::new(std::sync::Mutex::new(Some(frame))),
@@ -596,10 +609,15 @@ pub struct EguiRenderRunner<C> {
 impl<C: EguiCalc + Clone + Send + Sync + 'static> hyperchad_renderer::ToRenderRunner
     for EguiRenderer<C>
 {
+    /// Route handlers run on `handle`, the App's runtime, like its other work.
     fn to_runner(
         self,
-        _: hyperchad_renderer::Handle,
+        handle: hyperchad_renderer::Handle,
     ) -> Result<Box<dyn hyperchad_renderer::RenderRunner>, Box<dyn std::error::Error + Send>> {
+        *self
+            .runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
         Ok(Box::new(EguiRenderRunner { renderer: self }))
     }
 }

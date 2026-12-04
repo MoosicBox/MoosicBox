@@ -52,6 +52,8 @@ pub struct FeedbackApp<C: EguiCalc + Clone + Send + Sync> {
     routing: Option<crate::routing::Routing>,
     resource_router: Option<hyperchad_router::Router>,
     router: Option<hyperchad_router::Router>,
+    /// Runtime that runs route handlers; without one they get a private thread.
+    route_runtime: Option<hyperchad_renderer::Handle>,
     current_url: String,
     history: History,
     app: BackendFrame<C>,
@@ -114,6 +116,7 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
             routing: None,
             resource_router: None,
             router: None,
+            route_runtime: None,
             current_url: "/".to_owned(),
             history: History::default(),
             app,
@@ -155,6 +158,13 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
         self.resource_router = Some(router.clone());
         self.router = Some(router);
         self.current_url = current_url;
+        self
+    }
+
+    /// Run route handlers on `runtime` (the App's) instead of a private thread.
+    #[must_use]
+    pub fn with_route_runtime(mut self, runtime: Option<hyperchad_renderer::Handle>) -> Self {
+        self.route_runtime = runtime;
         self
     }
 
@@ -220,12 +230,16 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
                     // opens them in the system browser instead of the App router.
                     routing.external_policy = crate::routing::ExternalPolicy::HttpAndHttps;
                     self.routing = Some(routing);
-                    std::thread::spawn(move || {
-                        match switchy_async::runtime::Builder::new().build() {
-                            Ok(runtime) => runtime.block_on(worker.run(router)),
-                            Err(error) => log::error!("route worker startup: {error}"),
-                        }
-                    });
+                    if let Some(runtime) = &self.route_runtime {
+                        runtime.spawn(worker.run(router));
+                    } else {
+                        std::thread::spawn(move || {
+                            match switchy_async::runtime::Builder::new().build() {
+                                Ok(runtime) => runtime.block_on(worker.run(router)),
+                                Err(error) => log::error!("route worker startup: {error}"),
+                            }
+                        });
+                    }
                 }
                 Err(error) => self.app.diagnostics.push(error.to_string()),
             }

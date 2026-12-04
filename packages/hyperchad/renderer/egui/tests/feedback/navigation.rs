@@ -89,6 +89,53 @@ fn back_and_forward_buttons_and_keys_walk_the_navigation_history() {
 }
 
 #[test]
+fn route_handlers_run_on_the_supplied_app_runtime() {
+    let threads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = threads.clone();
+    let router = router().with_route("/where", move |_| {
+        let recorded = recorded.clone();
+        async move {
+            recorded
+                .lock()
+                .unwrap()
+                .push(std::thread::current().name().map(str::to_owned));
+            page("where", "/")
+        }
+    });
+    let runtime = switchy_async::runtime::Builder::new()
+        .thread_name("app-runtime")
+        .build()
+        .unwrap();
+    let handle = runtime.handle();
+    let (stop, stopped) = flume::bounded::<()>(1);
+    let driving = std::thread::Builder::new()
+        .name("app-runtime".into())
+        .spawn(move || runtime.block_on(async move { stopped.recv_async().await }))
+        .unwrap();
+
+    let root = parse(
+        r#"<div id="start" sx-width="300" sx-height="200"><a id="to-where" href="/where" sx-width="100" sx-height="30">Where</a></div>"#,
+    );
+    let mut driver = Driver::with_router(root.clone(), router.clone());
+    driver.app = hyperchad_renderer_egui::feedback::FeedbackApp::new(
+        root,
+        crate::driver::FixtureCalc::default(),
+    )
+    .with_router(router, "/".to_owned())
+    .with_route_runtime(Some(handle));
+    driver.settle_on(&["to-where"]);
+    driver.click("to-where");
+    showing(&mut driver, "where");
+    assert_eq!(
+        *threads.lock().unwrap(),
+        [Some("app-runtime".to_owned())],
+        "the handler ran off the App runtime"
+    );
+    stop.send(()).unwrap();
+    let _ = driving.join();
+}
+
+#[test]
 fn redirects_are_followed_and_a_newer_navigation_supersedes_an_older_one() {
     let (release, released) = flume::unbounded::<()>();
     let router = router()
