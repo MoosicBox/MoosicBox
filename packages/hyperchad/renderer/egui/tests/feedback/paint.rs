@@ -193,3 +193,119 @@ fn text_overflow_ellipsis_comes_from_the_block_container_like_css() {
         );
     }
 }
+
+/// Every painted shape, flattened, in paint order.
+pub fn shapes(output: &egui::FullOutput) -> Vec<Shape> {
+    fn collect(shape: &Shape, result: &mut Vec<Shape>) {
+        if let Shape::Vec(shapes) = shape {
+            for shape in shapes {
+                collect(shape, result);
+            }
+        } else {
+            result.push(shape.clone());
+        }
+    }
+    let mut result = Vec::new();
+    for clipped in &output.shapes {
+        collect(&clipped.shape, &mut result);
+    }
+    result
+}
+
+/// A solid 16x16 PNG in a fresh temporary directory, as a `file://` source.
+fn png_source(name: &str) -> String {
+    let directory = std::env::temp_dir().join(format!(
+        "hyperchad-egui-paint-{}-{name}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("cover.png");
+    image::RgbaImage::from_pixel(16, 16, image::Rgba([200, 40, 40, 255]))
+        .save(&path)
+        .unwrap();
+    format!("file://{}", path.display())
+}
+
+/// Steps until `done` holds for a frame's shapes (image loads are threaded).
+fn step_until(driver: &mut Driver, done: impl Fn(&[Shape]) -> bool) -> Vec<Shape> {
+    for _ in 0..400 {
+        let painted = shapes(&driver.step(vec![]));
+        if done(&painted) {
+            return painted;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!(
+        "condition not reached; diagnostics: {:?}",
+        driver.app.take_diagnostics()
+    );
+}
+
+fn textured(shape: &Shape) -> bool {
+    match shape {
+        Shape::Rect(rect) => rect.brush.is_some(),
+        Shape::Mesh(mesh) => mesh.texture_id != egui::TextureId::default(),
+        _ => false,
+    }
+}
+
+#[test]
+fn image_with_border_radius_paints_as_a_rounded_texture() {
+    let source = png_source("own");
+    let mut driver = Driver::new(view(&format!(
+        r##"
+        <div sx-dir="col" sx-width="600" sx-height="400">
+            <img id="cover" src="{source}" sx-width="120" sx-height="120" sx-border-radius="100%" />
+        </div>
+        "##
+    )));
+    let painted = step_until(&mut driver, |shapes| shapes.iter().any(textured));
+    let cover = driver.app.geometry()["cover"];
+    let image = painted.iter().find(|shape| textured(shape)).unwrap();
+    let Shape::Rect(rect) = image else {
+        panic!("a rounded image over its own box is an anti-aliased rounded rect: {image:?}");
+    };
+    assert_eq!(rect.rect, cover);
+    assert_eq!(rect.corner_radius, egui::CornerRadius::same(60));
+}
+
+#[test]
+fn rounded_overflow_hidden_clips_descendant_images_and_backgrounds() {
+    let source = png_source("descendant");
+    let mut driver = Driver::new(view(&format!(
+        r##"
+        <div sx-dir="col" sx-width="600" sx-height="400">
+            <div id="frame" sx-width="100" sx-height="100" sx-border-radius="50" sx-overflow-x="hidden" sx-overflow-y="hidden">
+                <div sx-width="100" sx-height="40" sx-background="#00ff00"></div>
+                <img src="{source}" sx-fit="fill" sx-width="100" sx-height="120" />
+            </div>
+        </div>
+        "##
+    )));
+    let painted = step_until(&mut driver, |shapes| shapes.iter().any(textured));
+    let frame = driver.app.geometry()["frame"];
+    let inside = |point: egui::Pos2| point.distance(frame.center()) <= 50.0 + 0.05;
+    let Some(Shape::Mesh(image)) = painted.iter().find(|shape| textured(shape)) else {
+        panic!("a descendant image is clipped as a mesh");
+    };
+    assert!(!image.vertices.is_empty());
+    assert!(
+        image.vertices.iter().all(|vertex| inside(vertex.pos)),
+        "image vertices outside the rounded clip"
+    );
+    // Texture coordinates are interpolated over the image's own 120pt box
+    // (40pt below the frame top), not stretched over the clipped shape.
+    for vertex in &image.vertices {
+        assert!((vertex.uv.y - (vertex.pos.y - frame.top() - 40.0) / 120.0).abs() < 0.01);
+        assert!((vertex.uv.x - (vertex.pos.x - frame.left()) / 100.0).abs() < 0.01);
+    }
+    let green = painted
+        .iter()
+        .find_map(|shape| match shape {
+            Shape::Path(path) if path.fill == egui::Color32::from_rgb(0, 255, 0) => Some(path),
+            _ => None,
+        })
+        .expect("clipped child background");
+    assert!(green.points.iter().all(|point| inside(*point)));
+    assert!(green.points.len() > 4, "the background follows the curve");
+}

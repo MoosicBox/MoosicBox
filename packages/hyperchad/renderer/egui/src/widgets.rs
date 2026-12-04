@@ -15,7 +15,7 @@ use hyperchad_transformer::{Container, Element};
 mod disclosure;
 mod dispatch;
 pub mod forms;
-mod paint;
+pub mod paint;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -109,6 +109,10 @@ pub trait WidgetAdapter {
         Vec::new()
     }
 
+    /// Rounded clips of ancestors (outermost first) for the next `paint_node`
+    /// of `source`. Adapters that can clip their paint to them should.
+    fn set_rounded_clips(&mut self, _source: ElementStamp, _clips: &[paint::RoundedClip]) {}
+
     /// Number of current-generation asynchronous operations still outstanding.
     fn pending_resources(&self) -> usize {
         0
@@ -188,6 +192,8 @@ pub struct WidgetPainter<F, R, C> {
     calculated_text_paths: std::collections::BTreeMap<ElementKey, Vec<Container>>,
     text_styles: std::collections::BTreeMap<ElementKey, text::TextStyle>,
     opacity: std::collections::BTreeMap<ElementKey, f32>,
+    /// Rounded overflow clips that apply to each node's descendants.
+    rounded_clips: std::collections::BTreeMap<ElementKey, Vec<paint::RoundedClip>>,
 }
 
 impl<F: WidgetAdapter, R, C> WidgetPainter<F, R, C> {
@@ -250,6 +256,7 @@ impl<F, R, C> WidgetPainter<F, R, C> {
             calculated_text_paths: std::collections::BTreeMap::new(),
             text_styles: std::collections::BTreeMap::new(),
             opacity: std::collections::BTreeMap::new(),
+            rounded_clips: std::collections::BTreeMap::new(),
         }
     }
 }

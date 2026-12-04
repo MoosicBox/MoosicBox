@@ -20,6 +20,8 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
         self.native_children.clear();
         self.list_markers.clear();
         self.opacity.retain(|key, _| document.get(*key).is_some());
+        self.rounded_clips
+            .retain(|key, _| document.get(*key).is_some());
         for key in document.keys() {
             let mut ancestor = document.parent(key);
             while let Some(parent) = ancestor {
@@ -160,6 +162,7 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
         );
         style.establish_ellipsis(calculated, geometry.content_box);
         self.text_styles.insert(stamp.key, style);
+        self.rounded_clips(calculated, geometry);
         Ok(())
     }
 
@@ -194,6 +197,7 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
         );
         text_style.establish_ellipsis(calculated, geometry.content_box);
         self.text_styles.insert(stamp.key, text_style.clone());
+        let clips = self.rounded_clips(calculated, geometry);
         // Even fully clipped ancestors prepare inherited state for escaping children.
         if geometry.visible_bounds().is_none() {
             return Ok(None);
@@ -207,24 +211,28 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
             calculated,
             geometry.padding_box,
             geometry.transform.scale,
+            &clips,
         );
         let (role, interactive) = match &authored.element {
             Element::Input { .. }
             | Element::Textarea { .. }
             | Element::Select { .. }
             | Element::Option { .. } => {
+                self.forms.set_rounded_clips(stamp, &clips);
                 return self
                     .forms
                     .paint_node(ui, stamp, authored, calculated, geometry)
                     .map(Some);
             }
             Element::Image { .. } => {
+                self.resources.set_rounded_clips(stamp, &clips);
                 return self
                     .resources
                     .paint_node(ui, stamp, authored, calculated, geometry)
                     .map(Some);
             }
             Element::Canvas => {
+                self.canvas.set_rounded_clips(stamp, &clips);
                 return self
                     .canvas
                     .paint_node(ui, stamp, authored, calculated, geometry)
@@ -246,6 +254,29 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
 }
 
 impl<F, R, C> WidgetPainter<F, R, C> {
+    /// Returns the rounded clips that apply to this node and records the clips
+    /// for its descendants. Clips follow the containing-block chain, like the
+    /// rectangular clip: a fixed node escapes them.
+    fn rounded_clips(
+        &mut self,
+        calculated: &Container,
+        geometry: &NodeGeometry<ElementKey>,
+    ) -> Vec<paint::RoundedClip> {
+        let inherited = geometry
+            .containing_block
+            .and_then(|key| self.rounded_clips.get(&key))
+            .cloned()
+            .unwrap_or_default();
+        let mut descendants = inherited.clone();
+        if let Some(clip) =
+            paint::RoundedClip::overflow(calculated, geometry.padding_box, geometry.transform.scale)
+        {
+            descendants.push(clip);
+        }
+        self.rounded_clips.insert(geometry.key, descendants);
+        inherited
+    }
+
     fn paint_summary(
         &self,
         painter: &egui::Painter,

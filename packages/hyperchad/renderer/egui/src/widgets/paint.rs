@@ -1,8 +1,8 @@
 //! Screen-space structural paint primitives. No egui layout allocation occurs here.
 
-use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, pos2};
+use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, epaint::Vertex, pos2};
 use hyperchad_color::Color;
-use hyperchad_transformer::Container;
+use hyperchad_transformer::{Container, models::LayoutOverflow};
 
 /// Convert straight-alpha document color; opacity is applied by the painter once.
 pub(super) fn color(value: Color) -> Color32 {
@@ -88,17 +88,25 @@ fn corners(rect: Rect, radii: [f32; 4]) -> [Vec<Pos2>; 4] {
 /// Background and independent colored/weighted borders with rounded corners.
 /// Border tessellation splits each corner between its two adjacent sides; there
 /// are no full-rect strokes that would overwrite differently colored neighbors.
-pub(super) fn box_paint(painter: &egui::Painter, node: &Container, rect: Rect, scale: f32) {
+///
+/// `clips` are the rounded overflow clips of ancestors ([`RoundedClip`]).
+pub(super) fn box_paint(
+    painter: &egui::Painter,
+    node: &Container,
+    rect: Rect,
+    scale: f32,
+    clips: &[RoundedClip],
+) {
     if !rect.is_positive() {
         return;
     }
     let radii = radii(node, rect, scale);
     let outer = corners(rect, radii);
     if let Some(fill) = node.background {
-        painter.add(Shape::convex_polygon(
+        painter.add(clipped_polygon(
             outer.iter().flatten().copied().collect(),
             color(fill),
-            Stroke::NONE,
+            clips,
         ));
     }
     let borders = [
@@ -188,8 +196,270 @@ pub(super) fn box_paint(painter: &egui::Painter, node: &Container, rect: Rect, s
             mesh.add_triangle(index, index + 1, index + 2);
             mesh.add_triangle(index + 1, index + 3, index + 2);
         }
-        painter.add(Shape::mesh(mesh));
+        painter.add(Shape::mesh(clip_mesh(&mesh, clips)));
     }
+}
+
+/// A rounded clip: the inner border edge of a box with a border radius, as a
+/// convex screen-space outline.
+///
+/// Content is clipped to it like CSS clips the content of an `overflow: hidden`
+/// box (or an image) with rounded corners. Rectangular clipping stays with
+/// egui's clip rect. Text and native widgets are clipped by the rectangle only.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoundedClip {
+    /// Inner border edge.
+    pub rect: Rect,
+    /// Inner corner radii in TL, TR, BR, BL order.
+    pub radii: [f32; 4],
+    /// Convex outline of `rect` with `radii`.
+    pub outline: Vec<Pos2>,
+}
+
+impl RoundedClip {
+    /// The rounded inner border edge of `node` (padding box `padding_box`);
+    /// `None` when it has no corner radius.
+    #[must_use]
+    pub fn inner(node: &Container, padding_box: Rect, scale: f32) -> Option<Self> {
+        if !padding_box.is_positive() {
+            return None;
+        }
+        let outer = radii(node, padding_box, scale);
+        if outer.iter().all(|radius| *radius <= 0.0) {
+            return None;
+        }
+        let width = |border: Option<(Color, f32)>| {
+            border.map_or(0.0, |(_, width)| (width * scale).max(0.0))
+        };
+        let [top, right, bottom, left] = [
+            width(node.calculated_border_top),
+            width(node.calculated_border_right),
+            width(node.calculated_border_bottom),
+            width(node.calculated_border_left),
+        ];
+        let rect = Rect::from_min_max(
+            pos2(padding_box.left() + left, padding_box.top() + top),
+            pos2(padding_box.right() - right, padding_box.bottom() - bottom),
+        );
+        if !rect.is_positive() {
+            return None;
+        }
+        let radii = normalize_radii(
+            [
+                outer[0] - left.max(top),
+                outer[1] - right.max(top),
+                outer[2] - right.max(bottom),
+                outer[3] - left.max(bottom),
+            ],
+            rect.width(),
+            rect.height(),
+        );
+        if radii.iter().all(|radius| *radius <= 0.0) {
+            return None;
+        }
+        Some(Self {
+            rect,
+            radii,
+            outline: outline(rect, radii),
+        })
+    }
+
+    /// The clip `node` imposes on its descendants: its rounded inner border
+    /// edge, when it clips overflow on either axis.
+    #[must_use]
+    pub fn overflow(node: &Container, padding_box: Rect, scale: f32) -> Option<Self> {
+        let clips = |overflow| {
+            matches!(
+                overflow,
+                LayoutOverflow::Hidden | LayoutOverflow::Auto | LayoutOverflow::Scroll
+            )
+        };
+        if clips(node.overflow_x) || clips(node.overflow_y) {
+            Self::inner(node, padding_box, scale)
+        } else {
+            None
+        }
+    }
+
+    /// Corner radii for an egui rounded rect drawn exactly over this clip, when
+    /// they fit egui's integer corner radius.
+    #[must_use]
+    pub fn corner_radius_for(&self, rect: Rect) -> Option<egui::CornerRadius> {
+        let same =
+            (rect.min - self.rect.min).length() < 0.5 && (rect.max - self.rect.max).length() < 0.5;
+        let fits = self
+            .radii
+            .iter()
+            .all(|radius| *radius <= f32::from(u8::MAX));
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let radius = |value: f32| value.round() as u8;
+        (same && fits).then(|| egui::CornerRadius {
+            nw: radius(self.radii[0]),
+            ne: radius(self.radii[1]),
+            se: radius(self.radii[2]),
+            sw: radius(self.radii[3]),
+        })
+    }
+}
+
+/// Convex outline of `rect` with corner `radii`, without repeated points.
+fn outline(rect: Rect, radii: [f32; 4]) -> Vec<Pos2> {
+    let mut points: Vec<Pos2> = Vec::new();
+    for point in corners(rect, radii).into_iter().flatten() {
+        if points.last().is_none_or(|last| last.distance(point) > 0.01) {
+            points.push(point);
+        }
+    }
+    while points.len() > 1 && points[0].distance(points[points.len() - 1]) <= 0.01 {
+        points.pop();
+    }
+    points
+}
+
+fn cross(a: egui::Vec2, b: egui::Vec2) -> f32 {
+    a.x.mul_add(b.y, -(a.y * b.x))
+}
+
+/// Clips a convex polygon to a convex outline (Sutherland–Hodgman),
+/// interpolating texture coordinates and colors along cut edges.
+fn clip_vertices(mut polygon: Vec<Vertex>, outline: &[Pos2]) -> Vec<Vertex> {
+    if outline.len() < 3 {
+        return polygon;
+    }
+    let area: f32 = outline
+        .iter()
+        .zip(outline.iter().cycle().skip(1))
+        .map(|(a, b)| cross(a.to_vec2(), b.to_vec2()))
+        .sum();
+    let orientation = area.signum();
+    for (index, &start) in outline.iter().enumerate() {
+        let end = outline[(index + 1) % outline.len()];
+        let side = |point: Pos2| orientation * cross(end - start, point - start);
+        let input = std::mem::take(&mut polygon);
+        for (index, &current) in input.iter().enumerate() {
+            let previous = input[(index + input.len() - 1) % input.len()];
+            let (current_side, previous_side) = (side(current.pos), side(previous.pos));
+            if (current_side >= 0.0) != (previous_side >= 0.0) {
+                let t = previous_side / (previous_side - current_side);
+                polygon.push(lerp_vertex(previous, current, t));
+            }
+            if current_side >= 0.0 {
+                polygon.push(current);
+            }
+        }
+        if polygon.len() < 3 {
+            return Vec::new();
+        }
+    }
+    polygon
+}
+
+fn lerp_vertex(a: Vertex, b: Vertex, t: f32) -> Vertex {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let channel = |a: u8, b: u8| {
+        (f32::from(b) - f32::from(a))
+            .mul_add(t, f32::from(a))
+            .round() as u8
+    };
+    Vertex {
+        pos: a.pos + (b.pos - a.pos) * t,
+        uv: a.uv + (b.uv - a.uv) * t,
+        color: Color32::from_rgba_premultiplied(
+            channel(a.color.r(), b.color.r()),
+            channel(a.color.g(), b.color.g()),
+            channel(a.color.b(), b.color.b()),
+            channel(a.color.a(), b.color.a()),
+        ),
+    }
+}
+
+/// Clips a convex polygon to a convex outline.
+fn clip_points(points: Vec<Pos2>, outline: &[Pos2]) -> Vec<Pos2> {
+    let vertices = points
+        .into_iter()
+        .map(|pos| Vertex {
+            pos,
+            uv: egui::epaint::WHITE_UV,
+            color: Color32::WHITE,
+        })
+        .collect();
+    clip_vertices(vertices, outline)
+        .into_iter()
+        .map(|vertex| vertex.pos)
+        .collect()
+}
+
+/// Clips every triangle of `mesh` to all `clips`, keeping its texture.
+fn clip_mesh(mesh: &egui::Mesh, clips: &[RoundedClip]) -> egui::Mesh {
+    if clips.is_empty() {
+        return mesh.clone();
+    }
+    let mut clipped = egui::Mesh::with_texture(mesh.texture_id);
+    for triangle in mesh.indices.as_chunks::<3>().0 {
+        let mut polygon: Vec<Vertex> = triangle
+            .iter()
+            .map(|&index| mesh.vertices[index as usize])
+            .collect();
+        for clip in clips {
+            polygon = clip_vertices(polygon, &clip.outline);
+        }
+        if polygon.len() < 3 {
+            continue;
+        }
+        let base = u32::try_from(clipped.vertices.len()).expect("bounded clipped mesh");
+        clipped.vertices.extend(&polygon);
+        for index in 1..polygon.len() - 1 {
+            let index = u32::try_from(index).expect("bounded clipped polygon");
+            clipped.add_triangle(base, base + index, base + index + 1);
+        }
+    }
+    clipped
+}
+
+/// A textured rectangle (`uv` over `rect`) clipped to all `clips`.
+pub fn clipped_image(
+    texture: egui::TextureId,
+    rect: Rect,
+    uv: Rect,
+    tint: Color32,
+    clips: &[RoundedClip],
+) -> Shape {
+    if let [clip] = clips
+        && let Some(corner_radius) = clip.corner_radius_for(rect)
+    {
+        // One clip exactly over the image: egui's anti-aliased rounded rect.
+        return Shape::Rect(
+            egui::epaint::RectShape::filled(rect, corner_radius, tint).with_texture(texture, uv),
+        );
+    }
+    let mut mesh = egui::Mesh::with_texture(texture);
+    mesh.add_rect_with_uv(rect, uv, tint);
+    Shape::mesh(clip_mesh(&mesh, clips))
+}
+
+/// A filled rectangle clipped to all `clips`.
+pub fn clipped_rect(rect: Rect, fill: Color32, clips: &[RoundedClip]) -> Shape {
+    clipped_polygon(
+        vec![
+            rect.left_top(),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+        ],
+        fill,
+        clips,
+    )
+}
+
+/// A filled convex polygon clipped to all `clips`; anti-aliased by egui.
+fn clipped_polygon(mut outline: Vec<Pos2>, fill: Color32, clips: &[RoundedClip]) -> Shape {
+    for clip in clips {
+        outline = clip_points(outline, &clip.outline);
+    }
+    if outline.len() < 3 {
+        return Shape::Noop;
+    }
+    Shape::convex_polygon(outline, fill, Stroke::NONE)
 }
 
 #[cfg(test)]
@@ -206,6 +476,78 @@ mod tests {
             normalize_radii([f32::NAN, -1.0, 5.0, 2.0], 100.0, 100.0),
             [0.0, 0.0, 5.0, 2.0]
         );
+    }
+
+    fn rounded(radius: f32, overflow: LayoutOverflow, border: f32) -> Container {
+        let border = (border > 0.0).then_some((
+            Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: None,
+            },
+            border,
+        ));
+        Container {
+            calculated_border_top_left_radius: Some(radius),
+            calculated_border_top_right_radius: Some(radius),
+            calculated_border_bottom_right_radius: Some(radius),
+            calculated_border_bottom_left_radius: Some(radius),
+            calculated_border_top: border,
+            calculated_border_right: border,
+            calculated_border_bottom: border,
+            calculated_border_left: border,
+            overflow_x: overflow,
+            ..Container::default()
+        }
+    }
+
+    #[test]
+    fn rounded_clip_is_the_inner_border_edge_of_a_clipping_box() {
+        let rect = Rect::from_min_size(pos2(10.0, 10.0), egui::vec2(100.0, 100.0));
+        assert!(
+            RoundedClip::overflow(&rounded(20.0, LayoutOverflow::Expand, 0.0), rect, 1.0).is_none()
+        );
+        assert!(
+            RoundedClip::overflow(&rounded(0.0, LayoutOverflow::Hidden, 0.0), rect, 1.0).is_none()
+        );
+        let clip =
+            RoundedClip::overflow(&rounded(20.0, LayoutOverflow::Hidden, 4.0), rect, 1.0).unwrap();
+        assert_eq!(clip.rect, rect.shrink(4.0));
+        assert_eq!(clip.radii, [16.0; 4]);
+        let zoomed =
+            RoundedClip::inner(&rounded(20.0, LayoutOverflow::Expand, 0.0), rect, 2.0).unwrap();
+        assert_eq!(zoomed.radii, [40.0; 4]);
+        assert_eq!(
+            clip.corner_radius_for(rect.shrink(4.0)),
+            Some(egui::CornerRadius::same(16))
+        );
+        assert_eq!(clip.corner_radius_for(rect), None);
+    }
+
+    #[test]
+    fn mesh_clipping_keeps_vertices_inside_and_interpolates_uv() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let circle =
+            RoundedClip::inner(&rounded(50.0, LayoutOverflow::Hidden, 0.0), rect, 1.0).unwrap();
+        let mut mesh = egui::Mesh::with_texture(egui::TextureId::User(7));
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        mesh.add_rect_with_uv(rect, uv, Color32::WHITE);
+        let clipped = clip_mesh(&mesh, std::slice::from_ref(&circle));
+        assert_eq!(clipped.texture_id, egui::TextureId::User(7));
+        assert!(clipped.vertices.len() > 8);
+        for vertex in &clipped.vertices {
+            assert!(vertex.pos.distance(rect.center()) <= 50.01);
+            assert!((vertex.uv.x - vertex.pos.x / 100.0).abs() < 1e-4);
+            assert!((vertex.uv.y - vertex.pos.y / 100.0).abs() < 1e-4);
+        }
+        // Content entirely outside the clip disappears.
+        let mut outside = egui::Mesh::default();
+        outside.add_colored_rect(
+            Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(5.0, 5.0)),
+            Color32::RED,
+        );
+        assert_eq!(clip_mesh(&outside, &[circle]).vertices.len(), 0);
     }
 
     #[test]

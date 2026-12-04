@@ -34,7 +34,10 @@ use crate::{
     backend::NodeOutput,
     document::{Document, ElementKey, ElementStamp, MutationSummary},
     geometry::NodeGeometry,
-    widgets::WidgetAdapter,
+    widgets::{
+        WidgetAdapter,
+        paint::{RoundedClip, clipped_image, clipped_rect},
+    },
 };
 
 /// Hard resource admission budgets, including cancelled jobs not yet released.
@@ -261,6 +264,8 @@ pub struct ImageResources {
     permits: Vec<Weak<AtomicBool>>,
     next_ticket: u64,
     diagnostic: Option<String>,
+    /// Ancestor rounded clips for the next paint of this image.
+    clips: Option<(ElementStamp, Vec<RoundedClip>)>,
 }
 
 impl ImageResources {
@@ -278,6 +283,7 @@ impl ImageResources {
                 permits: Vec::new(),
                 next_ticket: 0,
                 diagnostic: None,
+                clips: None,
             },
             ResourceWorker {
                 requests: receiver,
@@ -558,7 +564,7 @@ impl WidgetAdapter for ImageResources {
         ui: &mut egui::Ui,
         stamp: ElementStamp,
         authored: &Container,
-        _calculated: &Container,
+        calculated: &Container,
         geometry: &NodeGeometry<ElementKey>,
     ) -> Result<NodeOutput, String> {
         let Element::Image {
@@ -630,26 +636,27 @@ impl WidgetAdapter for ImageResources {
                     .intersect(ui.clip_rect())
                     .intersect(rect),
             );
-            if let Some(texture) = &entry.texture {
-                let (destination, uv) =
-                    fitted(rect, texture.size_vec2() / density, fit.unwrap_or_default());
-                painter.image(texture.id(), destination, uv, Color32::WHITE);
-            } else {
-                painter.rect_filled(rect, 0.0, Color32::from_gray(40));
-                let label = match &entry.status {
-                    ResourceStatus::Failed(error) => {
-                        format!("{}: {error}", alt.as_deref().unwrap_or("Image failed"))
-                    }
-                    _ => alt.clone().unwrap_or_else(|| "Loading image…".into()),
-                };
-                painter.text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    label,
-                    egui::FontId::proportional(12.0),
-                    Color32::LIGHT_GRAY,
-                );
-            }
+            // Ancestor rounded overflow clips, then the image's own corners.
+            let mut clips = self
+                .clips
+                .take()
+                .filter(|(source, _)| *source == stamp)
+                .map(|(_, clips)| clips)
+                .unwrap_or_default();
+            clips.extend(RoundedClip::inner(
+                calculated,
+                geometry.padding_box,
+                geometry.transform.scale,
+            ));
+            paint_entry(
+                &painter,
+                entry,
+                rect,
+                density,
+                fit.unwrap_or_default(),
+                alt.as_deref(),
+                &clips,
+            );
         }
         if let ResourceStatus::Failed(error) = &entry.status {
             // Surface failure through FramePainter as well as the exact capture snapshot.
@@ -659,6 +666,10 @@ impl WidgetAdapter for ImageResources {
             response,
             value: None,
         })
+    }
+
+    fn set_rounded_clips(&mut self, source: ElementStamp, clips: &[RoundedClip]) {
+        self.clips = Some((source, clips.to_vec()));
     }
 
     fn pending_resources(&self) -> usize {
@@ -671,6 +682,43 @@ impl WidgetAdapter for ImageResources {
                 )
             })
             .count()
+    }
+}
+
+/// Paints the texture, or a placeholder with the alt text or failure, clipped.
+fn paint_entry(
+    painter: &egui::Painter,
+    entry: &Entry,
+    rect: Rect,
+    density: f32,
+    fit: ImageFit,
+    alt: Option<&str>,
+    clips: &[RoundedClip],
+) {
+    if let Some(texture) = &entry.texture {
+        let (destination, uv) = fitted(rect, texture.size_vec2() / density, fit);
+        painter.add(clipped_image(
+            texture.id(),
+            destination,
+            uv,
+            Color32::WHITE,
+            clips,
+        ));
+    } else {
+        painter.add(clipped_rect(rect, Color32::from_gray(40), clips));
+        let label = match &entry.status {
+            ResourceStatus::Failed(error) => {
+                format!("{}: {error}", alt.unwrap_or("Image failed"))
+            }
+            _ => alt.map_or_else(|| "Loading image…".into(), str::to_owned),
+        };
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(12.0),
+            Color32::LIGHT_GRAY,
+        );
     }
 }
 
