@@ -4666,21 +4666,32 @@ fn count_resource_scan(calls: usize, predicates: usize) {
 }
 
 /// Whether replacing `node` with an identical copy has no effect: it has no
-/// actions or route, isn't a form control or link, and shows no image or
-/// canvas.
+/// actions or route, and is plain content, holding no state of its own.
+/// Anything else, including elements added later, restarts its lifecycle.
 const fn has_no_lifecycle(node: &Container) -> bool {
     node.actions.is_empty()
         && node.route.is_none()
-        && !matches!(
+        && matches!(
             node.element,
-            Element::Input { .. }
-                | Element::Textarea { .. }
-                | Element::Select { .. }
-                | Element::Button { .. }
-                | Element::Anchor { .. }
-                | Element::Details { .. }
-                | Element::Image { .. }
-                | Element::Canvas
+            Element::Div
+                | Element::Raw { .. }
+                | Element::Text { .. }
+                | Element::Span
+                | Element::Heading { .. }
+                | Element::Aside
+                | Element::Main
+                | Element::Header
+                | Element::Footer
+                | Element::Section
+                | Element::UnorderedList
+                | Element::OrderedList
+                | Element::ListItem
+                | Element::Table
+                | Element::THead
+                | Element::TBody
+                | Element::TR
+                | Element::TD { .. }
+                | Element::TH { .. }
         )
 }
 
