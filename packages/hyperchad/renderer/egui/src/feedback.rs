@@ -777,6 +777,7 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
             return;
         };
         routing.reconcile(self.app.document_mut());
+        let mut redirect = None;
         {
             for event in routing.terminal_events(self.app.document(), &prepared) {
                 if let Err(error) = self.app.dispatch_host_event(ctx, event) {
@@ -809,10 +810,23 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
                         self.app.retain_route_mutation(mutation);
                         ctx.request_repaint();
                     }
-                    Ok(
-                        crate::routing::NativeOutcome::Redirected(metadata)
-                        | crate::routing::NativeOutcome::Metadata(metadata),
-                    ) => {
+                    Ok(crate::routing::NativeOutcome::Redirected(mut metadata)) => {
+                        // Follow the redirect here, so a newer navigation cancels it
+                        // like any other instead of racing it through the App.
+                        match metadata.navigation.take() {
+                            Some(hyperchad_renderer::ResponseNavigation::Internal(path)) => {
+                                redirect = Some(path);
+                            }
+                            Some(hyperchad_renderer::ResponseNavigation::External(url)) => {
+                                self.navigation_outputs.push(url);
+                            }
+                            None => {}
+                        }
+                        if metadata != hyperchad_renderer::ResponseMetadata::default() {
+                            self.app.response_effects.push(metadata);
+                        }
+                    }
+                    Ok(crate::routing::NativeOutcome::Metadata(metadata)) => {
                         self.app.response_effects.push(metadata);
                     }
                     Ok(crate::routing::NativeOutcome::NoContent) => {}
@@ -821,6 +835,15 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
             }
         }
         self.routing = Some(routing);
+        let document = self.app.document();
+        if let Some(path) = redirect
+            && let Some(source) = document
+                .root_keys()
+                .first()
+                .and_then(|key| document.stamp(*key))
+        {
+            self.navigate(ctx, source, &path);
+        }
     }
 
     /// Requests for `hx-trigger="input"`/`"change"` routes, carrying the control's

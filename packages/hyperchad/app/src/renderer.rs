@@ -1158,26 +1158,44 @@ pub mod egui {
             self.runtime_handle().spawn({
                 let renderer = renderer.clone();
                 async move {
-                    while let Some(path) = renderer.wait_for_navigation().await {
+                    let mut next = renderer.wait_for_navigation().await;
+                    while let Some(path) = next {
                         // The renderer only hands over validated http/https links;
                         // they open in the user's browser, not the App router.
                         if is_web_link(&path) {
                             if let Err(error) = open::that_detached(&path) {
                                 log::error!("Failed to open {path} in the browser: {error}");
                             }
+                            next = renderer.wait_for_navigation().await;
                             continue;
                         }
-                        if let Err(error) = router
-                            .navigate_send((
-                                &path,
-                                hyperchad_router::RequestInfo {
-                                    client: DEFAULT_CLIENT_INFO.clone(),
-                                },
-                            ))
-                            .await
-                        {
-                            log::error!("Failed to navigate: {error:?}");
-                        }
+                        let request = hyperchad_router::RouteRequest::from_path(
+                            &path,
+                            hyperchad_router::RequestInfo {
+                                client: DEFAULT_CLIENT_INFO.clone(),
+                            },
+                        );
+                        // A newer navigation supersedes this one: dropping the route
+                        // future cancels it, so its stale response is never rendered.
+                        next = switchy::unsync::select! {
+                            result = router.navigate(request) => {
+                                match result {
+                                    Ok(Some(hyperchad_renderer::Content::View(view))) => {
+                                        if let Err(error) = crate::apply_native_view_response(
+                                            &renderer, &router, *view,
+                                        )
+                                        .await
+                                        {
+                                            log::error!("Failed to render {path}: {error:?}");
+                                        }
+                                    }
+                                    Ok(_) => {}
+                                    Err(error) => log::error!("Failed to navigate: {error:?}"),
+                                }
+                                renderer.wait_for_navigation().await
+                            }
+                            newer = renderer.wait_for_navigation() => newer,
+                        };
                     }
                 }
             });

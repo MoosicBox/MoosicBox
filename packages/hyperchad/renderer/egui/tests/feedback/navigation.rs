@@ -87,3 +87,51 @@ fn back_and_forward_buttons_and_keys_walk_the_navigation_history() {
         "history navigation reported failures"
     );
 }
+
+#[test]
+fn redirects_are_followed_and_a_newer_navigation_supersedes_an_older_one() {
+    let (release, released) = flume::unbounded::<()>();
+    let router = router()
+        .with_route("/moved", |_| async {
+            hyperchad_renderer::View {
+                response: hyperchad_renderer::ResponseMetadata {
+                    navigation: Some(hyperchad_renderer::ResponseNavigation::Internal(
+                        "/artists".into(),
+                    )),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        })
+        .with_route("/slow", move |_| {
+            let released = released.clone();
+            async move {
+                let _ = released.recv_async().await;
+                page("slow", "/")
+            }
+        });
+    let root = parse(
+        r#"<div id="start" sx-width="300" sx-height="200">
+            <a id="to-moved" href="/moved" sx-width="100" sx-height="30">Moved</a>
+            <a id="to-slow" href="/slow" sx-width="100" sx-height="30">Slow</a>
+            <a id="to-albums" href="/albums" sx-width="100" sx-height="30">Albums</a>
+        </div>"#,
+    );
+    let mut driver = Driver::with_router(root.clone(), router.clone());
+    driver.settle_on(&["to-moved"]);
+    driver.click("to-moved");
+    showing(&mut driver, "artists");
+
+    let mut driver = Driver::with_router(root, router);
+    driver.settle_on(&["to-slow", "to-albums"]);
+    driver.click("to-slow");
+    driver.click("to-albums");
+    showing(&mut driver, "albums");
+    release.send(()).unwrap();
+    for _ in 0..20 {
+        driver.step(vec![]);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(driver.app.geometry().contains_key("albums"));
+    assert!(!driver.app.geometry().contains_key("slow"));
+}
