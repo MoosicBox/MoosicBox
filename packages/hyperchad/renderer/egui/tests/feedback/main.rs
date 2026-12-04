@@ -3,6 +3,7 @@
 mod driver;
 mod fixture;
 mod interaction;
+mod navigation;
 mod paint;
 mod screenshot;
 

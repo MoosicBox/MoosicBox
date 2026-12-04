@@ -53,6 +53,7 @@ pub struct FeedbackApp<C: EguiCalc + Clone + Send + Sync> {
     resource_router: Option<hyperchad_router::Router>,
     router: Option<hyperchad_router::Router>,
     current_url: String,
+    history: History,
     app: BackendFrame<C>,
     painter: ProductionPainter,
     completions: std::sync::Arc<std::sync::Mutex<Vec<crate::resources::LoadCompletion>>>,
@@ -114,6 +115,7 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
             resource_router: None,
             router: None,
             current_url: "/".to_owned(),
+            history: History::default(),
             app,
             completions: std::sync::Arc::default(),
             painter,
@@ -228,6 +230,7 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
                 Err(error) => self.app.diagnostics.push(error.to_string()),
             }
         }
+        self.traverse_history(ctx);
         self.enqueue_routes(ctx);
         if self.file_service.is_none() {
             let service = crate::widgets::forms::NativeFileService::new(ctx.clone());
@@ -579,6 +582,67 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
         }
     }
 
+    /// Back/forward through the committed navigations, like a browser's mouse
+    /// back/forward buttons and Alt+Left/Right.
+    /// Alt+Left/Right are left to a focused text editor, which moves by word.
+    fn traverse_history(&mut self, ctx: &egui::Context) {
+        let editing = ctx.egui_wants_keyboard_input();
+        let steps = ctx.input(|input| {
+            input
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    egui::Event::PointerButton {
+                        button: egui::PointerButton::Extra1,
+                        pressed: true,
+                        ..
+                    } => Some(-1),
+                    egui::Event::PointerButton {
+                        button: egui::PointerButton::Extra2,
+                        pressed: true,
+                        ..
+                    } => Some(1),
+                    egui::Event::Key {
+                        key: key @ (egui::Key::ArrowLeft | egui::Key::ArrowRight),
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.alt && !modifiers.ctrl && !modifiers.command && !editing => {
+                        Some(if *key == egui::Key::ArrowLeft { -1 } else { 1 })
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        });
+        for step in steps {
+            let Some((index, url)) = self.history.step(step) else {
+                continue;
+            };
+            let document = self.app.document();
+            let Some(source) = document
+                .root_keys()
+                .first()
+                .and_then(|key| document.stamp(*key))
+            else {
+                continue;
+            };
+            match crate::routing::RequestContext::get(
+                source,
+                &url,
+                hyperchad_transformer::models::Selector::SelfTarget,
+                hyperchad_transformer::models::SwapStrategy::This,
+            ) {
+                Ok(mut request) => {
+                    request.trigger = crate::routing::Trigger::Navigation;
+                    HISTORY_SCOPE.clone_into(&mut request.scope);
+                    self.history.pending = Some(index);
+                    self.admit_route(ctx, request);
+                }
+                Err(error) => self.app.diagnostics.push(error.to_string()),
+            }
+        }
+    }
+
     fn navigate(&mut self, ctx: &egui::Context, source: crate::document::ElementStamp, url: &str) {
         self.follow(ctx, source, url, None);
     }
@@ -731,6 +795,11 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
                         if has_primary
                             && completion.context.trigger == crate::routing::Trigger::Navigation
                         {
+                            self.history.commit(
+                                &self.current_url,
+                                completion.context.url(),
+                                completion.context.scope == HISTORY_SCOPE,
+                            );
                             self.current_url.clone_from(&completion.context.path);
                         }
                         if mutation.response != hyperchad_renderer::ResponseMetadata::default() {
@@ -951,6 +1020,55 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
         self.capture
             .as_ref()
             .and_then(|capture| capture.result.as_ref())
+    }
+}
+
+/// Route scope of back/forward navigations, so committing one moves through
+/// the history instead of adding to it.
+const HISTORY_SCOPE: &str = "history";
+
+/// Most navigations kept for back/forward; the oldest are forgotten first.
+const MAX_HISTORY: usize = 64;
+
+/// Committed navigation URLs (with their queries) and the current position.
+#[derive(Debug, Default)]
+struct History {
+    entries: Vec<String>,
+    index: usize,
+    /// Target index of a back/forward navigation in flight. Repeated steps
+    /// move on from it, so pressing back twice goes back two entries.
+    pending: Option<usize>,
+}
+
+impl History {
+    /// The entry `step` away from the current (or in-flight) position.
+    fn step(&self, step: isize) -> Option<(usize, String)> {
+        let index = self
+            .pending
+            .unwrap_or(self.index)
+            .checked_add_signed(step)?;
+        Some((index, self.entries.get(index)?.clone()))
+    }
+
+    /// Record a committed navigation to `url`. A back/forward navigation moves
+    /// to its entry; any other drops the forward entries and appends `url`.
+    fn commit(&mut self, previous: &str, url: String, traversal: bool) {
+        if self.entries.is_empty() {
+            self.entries.push(previous.to_owned());
+        }
+        if traversal && let Some(index) = self.pending.take() {
+            self.index = index.min(self.entries.len() - 1);
+            return;
+        }
+        self.pending = None;
+        self.entries.truncate(self.index + 1);
+        if self.entries.last() != Some(&url) {
+            self.entries.push(url);
+        }
+        if self.entries.len() > MAX_HISTORY {
+            self.entries.remove(0);
+        }
+        self.index = self.entries.len() - 1;
     }
 }
 
@@ -1906,6 +2024,38 @@ mod tests {
         host.routing = Some(routing);
         host.poll_routes(&ctx);
         host
+    }
+
+    #[test]
+    fn history_steps_from_the_pending_entry_and_truncates_forward_entries() {
+        let mut history = History::default();
+        assert_eq!(history.step(-1), None);
+        history.commit("/", "/a".into(), false);
+        history.commit("/a", "/b?page=2".into(), false);
+        assert_eq!(history.entries, ["/", "/a", "/b?page=2"]);
+        assert_eq!(history.step(1), None);
+
+        // Two backs before the first completes go back two entries.
+        let (index, url) = history.step(-1).unwrap();
+        assert_eq!(url, "/a");
+        history.pending = Some(index);
+        let (index, url) = history.step(-1).unwrap();
+        assert_eq!(url, "/");
+        history.pending = Some(index);
+        history.commit("/b", "/".into(), true);
+        assert_eq!(history.index, 0);
+        assert_eq!(history.step(1).unwrap().1, "/a");
+
+        // A new navigation from there drops the forward entries.
+        history.commit("/", "/c".into(), false);
+        assert_eq!(history.entries, ["/", "/c"]);
+        assert_eq!(history.step(1), None);
+
+        for index in 0..MAX_HISTORY {
+            history.commit("/", format!("/{index}"), false);
+        }
+        assert_eq!(history.entries.len(), MAX_HISTORY);
+        assert_eq!(history.index, MAX_HISTORY - 1);
     }
 
     #[test]

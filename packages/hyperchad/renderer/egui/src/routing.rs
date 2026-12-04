@@ -135,6 +135,19 @@ impl RequestContext {
         })
     }
 
+    /// The request URL: its path and re-encoded query, as `get` accepts it.
+    #[must_use]
+    pub fn url(&self) -> String {
+        let mut url = self.path.clone();
+        for (index, (name, value)) in self.query.iter().enumerate() {
+            url.push(if index == 0 { '?' } else { '&' });
+            url.push_str(&encode(name));
+            url.push('=');
+            url.push_str(&encode(value));
+        }
+        url
+    }
+
     /// Adapt the actual transformer route model. B supplies the event name from G.
     /// Only matching triggers are admitted; unsupported trigger syntax is explicit.
     /// # Errors
