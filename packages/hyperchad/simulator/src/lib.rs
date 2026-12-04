@@ -314,15 +314,15 @@ impl HyperChadSimulator {
         TestResult::success()
     }
 
+    /// egui is not simulated here: the simulator has no application to render.
+    /// Headless egui coverage lives in `hyperchad_renderer_egui`'s feedback
+    /// tests, which drive the production frame through `egui::Context::run`.
     #[cfg(feature = "test-utils")]
     fn simulate_egui_renderer(_plan: &TestPlan) -> TestResult {
-        // TODO: Implement egui renderer simulation
-        // This would involve:
-        // - Setting up an egui context
-        // - Running the HyperChad egui application
-        // - Executing the test plan steps
-        log::info!("egui renderer simulation - placeholder implementation");
-        TestResult::success()
+        let mut result = TestResult::success();
+        result
+            .add_warning("egui renderer simulation is not implemented; the plan was not executed");
+        result
     }
 
     #[cfg(feature = "test-utils")]
@@ -707,6 +707,14 @@ mod tests {
 
         // After starting, the web server should be running
         assert!(web_server.is_running().await);
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[test_log::test]
+    fn egui_simulation_reports_that_the_plan_was_not_executed() {
+        let result = HyperChadSimulator::simulate_renderer(RendererType::Egui, &TestPlan::new());
+        assert!(result.success);
+        assert_eq!(result.warnings.len(), 1);
     }
 
     #[test_log::test(switchy_async::test)]

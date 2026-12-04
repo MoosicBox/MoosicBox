@@ -211,7 +211,6 @@ renderer-egui = [
     "dep:hyperchad_renderer_egui",
     "hyperchad_app?/egui",
     "hyperchad_renderer_egui?/bundled-fonts",
-    "hyperchad_simulator?/renderer-egui",
 ]
 # Glow (OpenGL) is the egui renderer unless `renderer-egui-wgpu` is also enabled.
 renderer-egui-glow = ["hyperchad_app?/egui-glow"]
@@ -516,7 +515,6 @@ simulation = ["simulator", "test-utils"]
 simulator = [
     "dep:hyperchad_simulator",
     "hyperchad_renderer_html_web_server?/simulator",
-    "hyperchad_simulator?/renderer-egui",
     "hyperchad_simulator?/renderer-fltk",
     "hyperchad_simulator?/renderer-html",
     "hyperchad_simulator?/renderer-vanilla-js",

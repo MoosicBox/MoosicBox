@@ -41,7 +41,6 @@ fail-on-warnings = [
 ]
 
 # Renderer simulation features
-renderer-egui       = []
 renderer-fltk       = []
 renderer-html       = []
 renderer-vanilla-js = []
