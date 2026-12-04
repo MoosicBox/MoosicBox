@@ -16,7 +16,7 @@
     "feedback-example": {
       "captures": {
         "screenshot": {
-          "sha256": "f333273f24a5ee288e5dbb7513f85a54a0320c4c3e2f72328fafa492c87912c7",
+          "sha256": "02f5442d2e55f956138dc6c1245f825403abbcc0e03989a4dc69d77d920a4d45",
           "size": [
             640,
             480
@@ -28,7 +28,7 @@
     "feedback-example-negative": {
       "captures": {
         "screenshot": {
-          "sha256": "48fd10371554868413b7c9e693e43f7167c996eedc3289e51b87566658725339",
+          "sha256": "26297266141e0443142cf054e8d604c9970939b9bca4fca833f19b4de1952bb1",
           "size": [
             640,
             480
@@ -40,49 +40,49 @@
     "production-template": {
       "captures": {
         "canvas-cleared": {
-          "sha256": "83ee276841f88b5faa7f092772033369432b6e90d40803b637af793ec9dae728",
+          "sha256": "592dd521ede5c51526f3e3232b49f87b6f7fc9908bd4aa3409f9699b0da235cb",
           "size": [
             1000,
             700
           ]
         },
         "canvas-drawn": {
-          "sha256": "ce154114b00f2eb646df833c28fcf2c802566afddc4d81043be001b22d893a26",
+          "sha256": "3bbbf437a085fca194774a2e8c861fd062d1bd2a6f0aa153c09996730df5fd88",
           "size": [
             1000,
             700
           ]
         },
         "canvas-replayed": {
-          "sha256": "ce154114b00f2eb646df833c28fcf2c802566afddc4d81043be001b22d893a26",
+          "sha256": "3bbbf437a085fca194774a2e8c861fd062d1bd2a6f0aa153c09996730df5fd88",
           "size": [
             1000,
             700
           ]
         },
         "initial": {
-          "sha256": "83ee276841f88b5faa7f092772033369432b6e90d40803b637af793ec9dae728",
+          "sha256": "592dd521ede5c51526f3e3232b49f87b6f7fc9908bd4aa3409f9699b0da235cb",
           "size": [
             1000,
             700
           ]
         },
         "modal-open": {
-          "sha256": "32e8324db298eb012b4054bc1c47323cb2ef35432f1fc991a3ddf5954adbb975",
+          "sha256": "5a90b424da4e62f4c56ff59bbd3900bec17890fcba2ddaba34bc9ccc0db3ac1c",
           "size": [
             1000,
             700
           ]
         },
         "modal-reopened": {
-          "sha256": "d6750a76b1c817222ba1a9109b9894b21bf8fafc60b33fa18addf759429e747a",
+          "sha256": "c9a190105d07d41d2949914fb88701a88d6ca531c1569ac27ae608f814bf5159",
           "size": [
             1000,
             700
           ]
         },
         "modal-scrolled": {
-          "sha256": "d6750a76b1c817222ba1a9109b9894b21bf8fafc60b33fa18addf759429e747a",
+          "sha256": "c9a190105d07d41d2949914fb88701a88d6ca531c1569ac27ae608f814bf5159",
           "size": [
             1000,
             700
@@ -94,49 +94,49 @@
     "production-template-125": {
       "captures": {
         "canvas-cleared": {
-          "sha256": "b43cd5102a5115a459b5268e7c0ba7111f0c63c63b4a00d4c52458bd25b86f98",
+          "sha256": "81daf32a1067882673ba076c029dff43f5f011feb21c25ede7afa750c61c3343",
           "size": [
             1250,
             875
           ]
         },
         "canvas-drawn": {
-          "sha256": "e0340c55c8d50b7bbc0f2b80dc5b047d5c27dbaa52a62aa98311ebeacd11b265",
+          "sha256": "dd1940a6e15bb38a29d654f26f2920ab6c1762893bd355212eaf6bd6f3691778",
           "size": [
             1250,
             875
           ]
         },
         "canvas-replayed": {
-          "sha256": "e0340c55c8d50b7bbc0f2b80dc5b047d5c27dbaa52a62aa98311ebeacd11b265",
+          "sha256": "dd1940a6e15bb38a29d654f26f2920ab6c1762893bd355212eaf6bd6f3691778",
           "size": [
             1250,
             875
           ]
         },
         "initial": {
-          "sha256": "b43cd5102a5115a459b5268e7c0ba7111f0c63c63b4a00d4c52458bd25b86f98",
+          "sha256": "81daf32a1067882673ba076c029dff43f5f011feb21c25ede7afa750c61c3343",
           "size": [
             1250,
             875
           ]
         },
         "modal-open": {
-          "sha256": "a16c261028e7c4dfd91e765d78575627d39ff24333aa732d71d8fbc61b8180ea",
+          "sha256": "205988542a56f275186f3797a8a80ab2e6a64178ef8222238b928c35cba6fabf",
           "size": [
             1250,
             875
           ]
         },
         "modal-reopened": {
-          "sha256": "1f443ef8d2ec1e304457e1854c20415493fb3ad71a5e30a37f5eecee302bdc31",
+          "sha256": "d905cead1bfbd64ccb92a183699c7a762aced25db421befe509164f8a3667d15",
           "size": [
             1250,
             875
           ]
         },
         "modal-scrolled": {
-          "sha256": "1f443ef8d2ec1e304457e1854c20415493fb3ad71a5e30a37f5eecee302bdc31",
+          "sha256": "d905cead1bfbd64ccb92a183699c7a762aced25db421befe509164f8a3667d15",
           "size": [
             1250,
             875
@@ -144,6 +144,325 @@
         }
       },
       "scale": 1.25
+    },
+    "production-template-outside-close": {
+      "captures": {
+        "canvas-cleared": {
+          "sha256": "592dd521ede5c51526f3e3232b49f87b6f7fc9908bd4aa3409f9699b0da235cb",
+          "size": [
+            1000,
+            700
+          ]
+        },
+        "canvas-drawn": {
+          "sha256": "3bbbf437a085fca194774a2e8c861fd062d1bd2a6f0aa153c09996730df5fd88",
+          "size": [
+            1000,
+            700
+          ]
+        },
+        "canvas-replayed": {
+          "sha256": "3bbbf437a085fca194774a2e8c861fd062d1bd2a6f0aa153c09996730df5fd88",
+          "size": [
+            1000,
+            700
+          ]
+        },
+        "initial": {
+          "sha256": "592dd521ede5c51526f3e3232b49f87b6f7fc9908bd4aa3409f9699b0da235cb",
+          "size": [
+            1000,
+            700
+          ]
+        },
+        "modal-closed-outside": {
+          "sha256": "3bbbf437a085fca194774a2e8c861fd062d1bd2a6f0aa153c09996730df5fd88",
+          "size": [
+            1000,
+            700
+          ]
+        },
+        "modal-open": {
+          "sha256": "5a90b424da4e62f4c56ff59bbd3900bec17890fcba2ddaba34bc9ccc0db3ac1c",
+          "size": [
+            1000,
+            700
+          ]
+        },
+        "modal-reopened": {
+          "sha256": "c9a190105d07d41d2949914fb88701a88d6ca531c1569ac27ae608f814bf5159",
+          "size": [
+            1000,
+            700
+          ]
+        },
+        "modal-scrolled": {
+          "sha256": "c9a190105d07d41d2949914fb88701a88d6ca531c1569ac27ae608f814bf5159",
+          "size": [
+            1000,
+            700
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-album": {
+      "captures": {
+        "album": {
+          "sha256": "b47b450adc65280ab0453f668b86d309c7f24907aef969a5ae8895cd5e45d0cd",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-albums": {
+      "captures": {
+        "albums": {
+          "sha256": "6213671ad7e6f698e61daf635de1b2ce8525d90eae7550f3f7ae203cc1e9decc",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-artist": {
+      "captures": {
+        "artist": {
+          "sha256": "b47164405534415a35a8f9e32428def671f25ad4b1fc3abc115827bf3270f027",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-artists": {
+      "captures": {
+        "artists": {
+          "sha256": "9d72d6c29d14509cfe874b6ee3545dfbd19cb9602794c9ee6df82a32f14dedf2",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-audio-zones": {
+      "captures": {
+        "audio-zones": {
+          "sha256": "c909274f812b3d8ef1f6beb894c07977f60cd8ae5cb53025dc1291d6e937278f",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-downloads": {
+      "captures": {
+        "downloads": {
+          "sha256": "65d2c28f39e1485b2d471f445636695d4e726a75481d9728c8365988cb4b2fa4",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-drag-seek": {
+      "captures": {
+        "seeked": {
+          "sha256": "b28be96a03fbdb17d708d79c87c8d76659a9131774386502dec0117967b87867",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-escape-closes-modals": {
+      "captures": {
+        "closed": {
+          "sha256": "badaa99fae14eaa3eeb46861e063ee792e04140fc51573aeb647eb2ef0702e96",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-home": {
+      "captures": {
+        "home": {
+          "sha256": "badaa99fae14eaa3eeb46861e063ee792e04140fc51573aeb647eb2ef0702e96",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-play-album": {
+      "captures": {
+        "playing": {
+          "sha256": "b6146f9ba500aadec3986d52a62c8f16de0f963880f71fc1bc3c3716867a6125",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-play-from-grid": {
+      "captures": {
+        "playing": {
+          "sha256": "eecd4b81648ca41acf5072166028c9375ab508c3a0545069b847eef33aabf919",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-playlists": {
+      "captures": {
+        "playlists": {
+          "sha256": "77465ecbc5abbcafd4864b1a82ac3cf5d454f66872812c27b0e727af60648b26",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-queue": {
+      "captures": {
+        "queue-closed": {
+          "sha256": "badaa99fae14eaa3eeb46861e063ee792e04140fc51573aeb647eb2ef0702e96",
+          "size": [
+            1000,
+            600
+          ]
+        },
+        "queue-open": {
+          "sha256": "c24ec0454c56e348cb84a44f17b319bc530e187a799c4b6dcdcb76f8292bef24",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-search": {
+      "captures": {
+        "search-open": {
+          "sha256": "40edef63fbf6d1e06e9355230bbf240137fc78b8adf26ea8baf55101bd8b62fb",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-search-as-you-type": {
+      "captures": {
+        "results": {
+          "sha256": "5952d497cc9026865bd7d771faa5e63e70648326a1f0ae667554a18f47eda27b",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-sessions": {
+      "captures": {
+        "sessions": {
+          "sha256": "233318eb136911789e8e8fcf6225744cb1eda4a3840297b748e58d912c47fed8",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-settings": {
+      "captures": {
+        "settings": {
+          "sha256": "d6459a29f038d2bbf668eb5c8daf516f5446cce9786ff891c66574fa21869bb5",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "settings-disconnected": {
+      "captures": {
+        "home": {
+          "sha256": "8c89052b1adb4420d69cfde6d237b3bd47b1d429210a2ad892bb45881d33de74",
+          "size": [
+            1000,
+            600
+          ]
+        },
+        "home-again": {
+          "sha256": "8c89052b1adb4420d69cfde6d237b3bd47b1d429210a2ad892bb45881d33de74",
+          "size": [
+            1000,
+            600
+          ]
+        },
+        "name-blurred": {
+          "sha256": "c436c275035ec346fc5fa68a82173043a1b2bec14d31287ee0ac704b48eccfdf",
+          "size": [
+            1000,
+            600
+          ]
+        },
+        "name-typed": {
+          "sha256": "4cd21ccb9ac8d793030030a37db3b5592a946794b7b3da64e3b6b4438e995530",
+          "size": [
+            1000,
+            600
+          ]
+        },
+        "settings": {
+          "sha256": "6d2fd4a9aed5b7e37db8460eef7dfb70ee61b7f3d62be1c20853b59508c09966",
+          "size": [
+            1000,
+            600
+          ]
+        },
+        "settings-reset": {
+          "sha256": "6d2fd4a9aed5b7e37db8460eef7dfb70ee61b7f3d62be1c20853b59508c09966",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
     }
   }
 }
