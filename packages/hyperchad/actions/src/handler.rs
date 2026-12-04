@@ -927,6 +927,27 @@ where
                 .cloned()
                 .ok_or_else(|| format!("undefined variable: {name}")),
             Expression::Grouping(inner) => self.expression(inner, event_value, context),
+            // `let x = element_by_id(..)` binds the element's ID: methods on
+            // `x` target it by reference (`Target::Ref`), resolved to that ID.
+            Expression::ElementByIdRef(inner) => {
+                match self.expression(inner, event_value, context)? {
+                    id @ Expression::Literal(Literal::String(_)) => Ok(id),
+                    _ => Err("element_by_id requires a string ID".into()),
+                }
+            }
+            // `element("#id")` binds the same way; other selectors can't be
+            // targeted through a variable.
+            Expression::ElementRef(inner) => match self.expression(inner, event_value, context)? {
+                Expression::Literal(Literal::String(selector)) => {
+                    match (crate::dsl::ElementReference { selector }).parse_selector() {
+                        crate::dsl::ParsedSelector::Id(id) => {
+                            Ok(Expression::Literal(Literal::String(id)))
+                        }
+                        _ => Err("only an ID element reference can be bound".into()),
+                    }
+                }
+                _ => Err("element requires a string selector".into()),
+            },
             Expression::RawRust(_) => Err("RawRust execution is forbidden".into()),
             _ => Err("unsupported runtime DSL expression".into()),
         }
@@ -3307,6 +3328,62 @@ mod tests {
                 .success
         );
         assert!(!context.logs.borrow().is_empty());
+    }
+
+    /// `let x = element_by_id("id"); x.hide()` and `let x = element("#id")`
+    /// bind the element, so methods on `x` act on it.
+    #[test]
+    fn element_reference_variables_target_their_element() {
+        use crate::dsl::{Expression, Literal};
+
+        let string = |value: &str| Box::new(Expression::Literal(Literal::String(value.into())));
+        for (name, value, id) in [
+            (
+                "by_id",
+                Expression::ElementByIdRef(string("test-element")),
+                10,
+            ),
+            (
+                "element",
+                Expression::ElementRef(string("#other-element")),
+                20,
+            ),
+        ] {
+            let mut handler = create_test_handler();
+            let context = MockActionContext::default();
+            let effect: ActionEffect = ActionType::Multi(vec![
+                ActionType::Let {
+                    name: name.into(),
+                    value,
+                },
+                ActionType::hide_by_id(Target::Ref(name.into())),
+            ])
+            .into();
+            assert!(
+                handler
+                    .execute_binding(1, &effect, 1, &context, None, 0)
+                    .success,
+                "{name}"
+            );
+            assert_eq!(
+                handler.get_visibility_override(id),
+                Some(&Some(Visibility::Hidden)),
+                "{name}"
+            );
+        }
+
+        let mut handler = create_test_handler();
+        let context = MockActionContext::default();
+        let class: ActionEffect = ActionType::Let {
+            name: "x".into(),
+            value: Expression::ElementRef(string(".my-class")),
+        }
+        .into();
+        assert!(
+            !handler
+                .execute_binding(1, &class, 1, &context, None, 0)
+                .success
+        );
     }
 
     #[test]

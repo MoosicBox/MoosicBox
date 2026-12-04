@@ -595,13 +595,37 @@ fn expression_to_js(expr: &Expression) -> String {
 /// Translates action types (style changes, navigation, logging, etc.) into JavaScript code
 /// that can be executed in response to user interactions. Returns a tuple of (action code,
 /// optional reset code) where reset code can be used to undo the action.
+/// The ID a `let` binds for an element reference (`element_by_id("id")` or
+/// `element("#id")`). Methods on the variable target it by reference
+/// (`Target::Ref`), which looks the ID up, as the shared action handler does.
+fn bound_element_id(value: &Expression) -> Option<String> {
+    match value {
+        Expression::ElementByIdRef(id) => match &**id {
+            Expression::Literal(Literal::String(id)) => Some(id.clone()),
+            _ => None,
+        },
+        Expression::ElementRef(selector) => match &**selector {
+            Expression::Literal(Literal::String(selector)) => {
+                selector.strip_prefix('#').map(ToOwned::to_owned)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn action_to_js(action: &ActionType, trigger_action: bool) -> (String, Option<String>) {
     match action {
         ActionType::NoOp => (String::new(), None),
-        ActionType::Let { name, value } => {
-            (format!("let {name}={};", expression_to_js(value)), None)
-        }
+        ActionType::Let { name, value } => (
+            format!(
+                "let {name}={};",
+                bound_element_id(value)
+                    .map_or_else(|| expression_to_js(value), |id| format!("'{id}'"))
+            ),
+            None,
+        ),
         ActionType::Input(action) => match action {
             InputActionType::Select { target } => {
                 let target = element_target_to_js(target);
@@ -2100,6 +2124,25 @@ mod tests {
             let (result, reset) = action_to_js(&action, true);
             assert_eq!(result, "let x=42;");
             assert_eq!(reset, None);
+        }
+
+        #[test_log::test]
+        fn test_action_let_element_reference_binds_its_id() {
+            for value in [
+                Expression::ElementByIdRef(Box::new(Expression::Literal(Literal::String(
+                    "dialog".to_string(),
+                )))),
+                Expression::ElementRef(Box::new(Expression::Literal(Literal::String(
+                    "#dialog".to_string(),
+                )))),
+            ] {
+                let action = ActionType::Let {
+                    name: "dialog".to_string(),
+                    value,
+                };
+                let (result, _) = action_to_js(&action, true);
+                assert_eq!(result, "let dialog='dialog';");
+            }
         }
 
         #[test_log::test]
