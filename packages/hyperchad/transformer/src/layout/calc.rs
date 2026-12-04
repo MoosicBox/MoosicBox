@@ -642,13 +642,13 @@ mod table_layout {
     }
 
     fn horizontal_box(node: &Container) -> f32 {
-        node.padding_x().unwrap_or_default()
+        node.padding_border_x().unwrap_or_default()
             + node.margin_x().unwrap_or_default()
             + node.scrollbar_right.unwrap_or_default()
     }
 
     fn vertical_box(node: &Container) -> f32 {
-        node.padding_y().unwrap_or_default()
+        node.padding_border_y().unwrap_or_default()
             + node.margin_y().unwrap_or_default()
             + node.scrollbar_bottom.unwrap_or_default()
     }
@@ -1149,13 +1149,25 @@ macro_rules! calc_size_on_axis {
 
                     $each_child(&mut *child, view_width, view_height, context, defaults);
 
+                    // Authored sizes are border-box sizes (the HTML renderer
+                    // emits `box-sizing: border-box`); calculated sizes are
+                    // content sizes, so the fixed padding and borders on this
+                    // axis come off. Dynamic insets are handled in the flex pass.
+                    let fixed_inset = [paste!(child.[<padding_ $x>]).as_ref(), paste!(child.[<padding_ $y>]).as_ref()]
+                        .into_iter()
+                        .chain([paste!(child.[<border_ $x>]).as_ref(), paste!(child.[<border_ $y>]).as_ref()].map(|border| border.map(|(_, size)| size)))
+                        .flatten()
+                        .filter_map(crate::Number::as_fixed)
+                        .map(|size| size.calc(0.0, view_width, view_height))
+                        .sum::<f32>();
+
                     if let Some(max) = paste!(child.[<max_ $size>]).as_ref().and_then(crate::Number::as_fixed) {
-                        let size = max.calc(0.0, view_width, view_height);
+                        let size = (max.calc(0.0, view_width, view_height) - fixed_inset).max(0.0);
                         log::trace!("{LABEL}: calculated_max_size={size}");
                         paste!(child.[<calculated_max_ $size>]) = Some(size);
                     }
                     if let Some(min) = paste!(child.[<min_ $size>]).as_ref().and_then(crate::Number::as_fixed) {
-                        let size = min.calc(0.0, view_width, view_height);
+                        let size = (min.calc(0.0, view_width, view_height) - fixed_inset).max(0.0);
                         log::trace!("{LABEL}: calculated_min_size={size}");
                         paste!(child.[<calculated_min_ $size>]) = Some(size);
                     }
@@ -1165,7 +1177,7 @@ macro_rules! calc_size_on_axis {
                         Err(error) => { $measurements.record(error); return; }
                     };
                     let (mut min, mut preferred) = if let Some(size) = child.$size.as_ref().and_then(Number::as_fixed) {
-                        let new_size = size.calc(0.0, view_width, view_height);
+                        let new_size = (size.calc(0.0, view_width, view_height) - fixed_inset).max(0.0);
 
                         paste!(child.[<calculated_ $size>]) = Some(new_size);
                         (Some(new_size), new_size)
@@ -1265,6 +1277,8 @@ macro_rules! calc_size_on_axis {
                         } else {
                             paste!(child.[<calculated_border_ $x>]) = Some((color, size));
                         }
+                        preferred += size;
+                        crate::layout::increase_opt(&mut min, size);
                     }
                     if let Some((&color, size)) = paste!(child.[<border_ $y>])
                         .as_ref()
@@ -1281,6 +1295,8 @@ macro_rules! calc_size_on_axis {
                         } else {
                             paste!(child.[<calculated_border_ $y>]) = Some((color, size));
                         }
+                        preferred += size;
+                        crate::layout::increase_opt(&mut min, size);
                     }
 
                     macro_rules! handle_auto_sizing {
@@ -1400,14 +1416,29 @@ macro_rules! flex_on_axis {
 
                 for child in &mut parent.children {
                     log::trace!("{LABEL}: processing child\n{child}");
+                    // Authored sizes are border-box sizes; see calc_size_on_axis.
+                    let inset = paste!(child.[<padding_border_ $unit>]()).unwrap_or_default();
+                    let has_dynamic_inset = [paste!(child.[<padding_ $x>]).as_ref(), paste!(child.[<padding_ $y>]).as_ref()]
+                        .into_iter()
+                        .chain([paste!(child.[<border_ $x>]).as_ref(), paste!(child.[<border_ $y>]).as_ref()].map(|border| border.map(|(_, size)| size)))
+                        .flatten()
+                        .any(crate::Number::is_dynamic);
+                    if has_dynamic_inset {
+                        // Dynamic padding is only known now, so a fixed
+                        // border-box size gets its content size here.
+                        if let Some(size) = child.$size.as_ref().and_then(crate::Number::as_fixed) {
+                            let size = (size.calc(container_size, view_width, view_height) - inset).max(0.0);
+                            paste!(child.[<calculated_ $size>]) = Some(size);
+                        }
+                    }
                     let calculated_size = paste!(child.[<calculated_ $size>]).as_mut().expect("Missing calculated size");
                     if let Some(min) = paste!(child.[<min_ $size>]).as_ref().and_then(crate::Number::as_dynamic) {
-                        let size = min.calc(container_size, view_width, view_height);
+                        let size = (min.calc(container_size, view_width, view_height) - inset).max(0.0);
                         log::trace!("{LABEL}: calculated_min_size={size}");
                         paste!(child.[<calculated_min_ $size>]) = Some(size);
                     }
                     if let Some(max) = paste!(child.[<max_ $size>]).as_ref().and_then(crate::Number::as_dynamic) {
-                        let size = max.calc(container_size, view_width, view_height);
+                        let size = (max.calc(container_size, view_width, view_height) - inset).max(0.0);
                         log::trace!("{LABEL}: calculated_max_size={size}");
                         paste!(child.[<calculated_max_ $size>]) = Some(size);
 
@@ -1480,7 +1511,7 @@ macro_rules! flex_on_axis {
                                     );
                                     remaining_container_size -= size;
                                 }
-                                if let Some(size) = paste!(child.[<padding_ $unit>]()) {
+                                if let Some(size) = paste!(child.[<padding_border_ $unit>]()) {
                                     log::trace!(
                                         "{LABEL}: removing padding size={size} from remaining_container_size={remaining_container_size} ({})",
                                         remaining_container_size - size
@@ -1493,21 +1524,26 @@ macro_rules! flex_on_axis {
                     }
 
                     log::trace!("{LABEL}: container_size={container_size} remaining_container_size={remaining_container_size}");
+                    let full_container_size = container_size;
                     let container_size = remaining_container_size;
 
-                    // Calculate relative positioned children dynamic sizes
+                    // Calculate relative positioned children dynamic sizes.
+                    // Percentages resolve against the parent's content box to a
+                    // border-box size; on the cross axis the child's own
+                    // margins are kept inside the parent.
                     for child in parent.relative_positioned_elements_mut() {
                         if let Some(size) = child.$size.as_ref().and_then(crate::Number::as_dynamic) {
-                            let container_size = match direction {
-                                LayoutDirection::$axis => container_size,
+                            let basis = match direction {
+                                LayoutDirection::$axis => full_container_size,
                                 LayoutDirection::$cross_axis => {
-                                    container_size
+                                    full_container_size
                                         - paste!(child.[<margin_ $unit>]()).unwrap_or_default()
-                                        - paste!(child.[<padding_ $unit>]()).unwrap_or_default()
                                 }
                             };
                             log::trace!("{LABEL}: calculating dynamic size={size:?}");
-                            let size = size.calc(container_size, view_width, view_height);
+                            let size = (size.calc(basis, view_width, view_height)
+                                - paste!(child.[<padding_border_ $unit>]()).unwrap_or_default())
+                            .max(0.0);
                             log::trace!("{LABEL}: calculated dynamic size={size}");
                             paste!(child.[<calculated_ $size>]) = Some(size);
                         }
@@ -1628,10 +1664,9 @@ macro_rules! flex_on_axis {
                                                 let mut clipped = false;
                                                 let mut target = target;
 
+                                                // Calculated minimums are content sizes already.
                                                 if let Some(min) = paste!(child.[<calculated_min_ $size>]) {
                                                     log::trace!("{LABEL}: calculated_min={min}");
-                                                    let min = min - paste!(child.[<padding_ $unit>]()).unwrap_or_default() - paste!(child.[<margin_ $unit>]()).unwrap_or_default();
-                                                    log::trace!("{LABEL}: calculated_min={min} without padding/margins");
                                                     if target < min {
                                                         remaining_size -= min - target;
                                                         target = min;
@@ -1640,7 +1675,7 @@ macro_rules! flex_on_axis {
                                                 if direction == LayoutDirection::Row && child.is_raw() {
                                                     if let Some(preferred) = paste!(child.[<calculated_preferred_ $size>]) {
                                                         log::trace!("{LABEL}: calculated_preferred={preferred}");
-                                                        let preferred = preferred - paste!(child.[<padding_ $unit>]()).unwrap_or_default() - paste!(child.[<margin_ $unit>]()).unwrap_or_default();
+                                                        let preferred = preferred - paste!(child.[<padding_border_ $unit>]()).unwrap_or_default() - paste!(child.[<margin_ $unit>]()).unwrap_or_default();
                                                         log::trace!("{LABEL}: calculated_preferred={preferred} without padding/margins");
                                                         if target > preferred {
                                                             remaining_size += target - preferred;
@@ -1694,7 +1729,7 @@ macro_rules! flex_on_axis {
                                             );
                                             remaining_container_size -= size;
                                         }
-                                        if let Some(size) = paste!(child.[<padding_ $unit>]()) {
+                                        if let Some(size) = paste!(child.[<padding_border_ $unit>]()) {
                                             log::trace!(
                                                 "{LABEL}: removing padding size={size} from remaining_container_size={remaining_container_size} ({})",
                                                 remaining_container_size - size
@@ -1756,21 +1791,15 @@ macro_rules! flex_on_axis {
                         );
                         remaining_container_size -= size;
                     }
-                    if let Some(size) = paste!(child.[<padding_ $unit>]()) {
-                        log::trace!(
-                            "{LABEL}: absolute removing padding size={size} from remaining_container_size={remaining_container_size} ({})",
-                            remaining_container_size - size
-                        );
-                        remaining_container_size -= size;
-                    }
+                    let inset = paste!(child.[<padding_border_ $unit>]()).unwrap_or_default();
 
                     if let Some(size) = &child.$size {
                         log::trace!("{LABEL}: calculating absolute child size={size:?}");
-                        let size = size.calc(remaining_container_size, view_width, view_height);
+                        let size = (size.calc(remaining_container_size, view_width, view_height) - inset).max(0.0);
                         log::trace!("{LABEL}: calculated absolute child size={size}");
                         paste!(child.[<calculated_ $size>]) = Some(size);
                     } else {
-                        paste!(child.[<calculated_ $size>]) = Some(remaining_container_size);
+                        paste!(child.[<calculated_ $size>]) = Some((remaining_container_size - inset).max(0.0));
                     }
                 }
 
@@ -1784,17 +1813,11 @@ macro_rules! flex_on_axis {
                         );
                         remaining_container_size -= size;
                     }
-                    if let Some(size) = paste!(child.[<padding_ $unit>]()) {
-                        log::trace!(
-                            "{LABEL}: fixed removing padding size={size} from remaining_container_size={remaining_container_size} ({})",
-                            remaining_container_size - size
-                        );
-                        remaining_container_size -= size;
-                    }
+                    let inset = paste!(child.[<padding_border_ $unit>]()).unwrap_or_default();
 
                     if let Some(size) = &child.$size {
                         log::trace!("{LABEL}: calculating fixed child size={size:?}");
-                        let size = size.calc(remaining_container_size, view_width, view_height);
+                        let size = (size.calc(remaining_container_size, view_width, view_height) - inset).max(0.0);
                         log::trace!("{LABEL}: calculated fixed child size={size}");
                         paste!(child.[<calculated_ $size>]) = Some(size);
                     }
@@ -2920,30 +2943,68 @@ impl Container {
         borders
     }
 
-    /// Returns the total bounding width including content, padding, scrollbar, and margin.
+    /// Returns the sum of the left and right padding and border widths.
+    ///
+    /// Returns `None` if none of them is set.
+    #[must_use]
+    pub fn padding_border_x(&self) -> Option<f32> {
+        match (self.padding_x(), self.border_x()) {
+            (None, None) => None,
+            (padding, border) => Some(padding.unwrap_or(0.0) + border.unwrap_or(0.0)),
+        }
+    }
+
+    /// Returns the sum of the top and bottom padding and border widths.
+    ///
+    /// Returns `None` if none of them is set.
+    #[must_use]
+    pub fn padding_border_y(&self) -> Option<f32> {
+        match (self.padding_y(), self.border_y()) {
+            (None, None) => None,
+            (padding, border) => Some(padding.unwrap_or(0.0) + border.unwrap_or(0.0)),
+        }
+    }
+
+    /// Returns the calculated border-box width: content, padding, scrollbar
+    /// gutter and borders.
+    ///
+    /// Returns `None` if calculated width is not set.
+    #[must_use]
+    pub fn border_box_calculated_width(&self) -> Option<f32> {
+        self.calculated_width.map(|width| {
+            width + self.padding_border_x().unwrap_or(0.0) + self.scrollbar_right.unwrap_or(0.0)
+        })
+    }
+
+    /// Returns the calculated border-box height: content, padding, scrollbar
+    /// gutter and borders.
+    ///
+    /// Returns `None` if calculated height is not set.
+    #[must_use]
+    pub fn border_box_calculated_height(&self) -> Option<f32> {
+        self.calculated_height.map(|height| {
+            height + self.padding_border_y().unwrap_or(0.0) + self.scrollbar_bottom.unwrap_or(0.0)
+        })
+    }
+
+    /// Returns the total bounding width including content, padding, scrollbar,
+    /// borders, and margin.
     ///
     /// Returns `None` if calculated width is not set.
     #[must_use]
     pub fn bounding_calculated_width(&self) -> Option<f32> {
-        self.calculated_width.map(|width| {
-            width
-                + self.padding_x().unwrap_or(0.0)
-                + self.scrollbar_right.unwrap_or(0.0)
-                + self.margin_x().unwrap_or(0.0)
-        })
+        self.border_box_calculated_width()
+            .map(|width| width + self.margin_x().unwrap_or(0.0))
     }
 
-    /// Returns the total bounding height including content, padding, scrollbar, and margin.
+    /// Returns the total bounding height including content, padding, scrollbar,
+    /// borders, and margin.
     ///
     /// Returns `None` if calculated height is not set.
     #[must_use]
     pub fn bounding_calculated_height(&self) -> Option<f32> {
-        self.calculated_height.map(|height| {
-            height
-                + self.padding_y().unwrap_or(0.0)
-                + self.scrollbar_bottom.unwrap_or(0.0)
-                + self.margin_y().unwrap_or(0.0)
-        })
+        self.border_box_calculated_height()
+            .map(|height| height + self.margin_y().unwrap_or(0.0))
     }
 }
 
@@ -8148,7 +8209,7 @@ mod test {
         let mut container = Container {
             children: vec![
                 Container {
-                    width: Some(Number::Integer(30)),
+                    width: Some(Number::Integer(65)),
                     padding_right: Some(Number::Integer(35)),
                     ..Default::default()
                 },
@@ -8267,7 +8328,7 @@ mod test {
     }
 
     #[test_log::test]
-    fn calc_calculates_sized_widths_based_on_the_container_width_minus_all_its_childrens_padding() {
+    fn calc_resolves_percentage_widths_as_border_box_sizes() {
         let mut container = Container {
             children: vec![
                 Container {
@@ -8294,14 +8355,14 @@ mod test {
             &Container {
                 children: vec![
                     Container {
-                        calculated_width: Some(40.0),
+                        calculated_width: Some(30.0),
                         calculated_padding_right: Some(20.0),
                         calculated_x: Some(0.0),
                         ..container.children[0].clone()
                     },
                     Container {
-                        calculated_width: Some(40.0),
-                        calculated_x: Some(60.0),
+                        calculated_width: Some(50.0),
+                        calculated_x: Some(50.0),
                         ..container.children[1].clone()
                     },
                 ],
@@ -8311,8 +8372,7 @@ mod test {
     }
 
     #[test_log::test]
-    fn calc_calculates_unsized_widths_based_on_the_container_width_minus_all_its_childrens_padding()
-    {
+    fn calc_calculates_unsized_widths_after_a_padded_border_box_percentage_sibling() {
         let mut container = Container {
             children: vec![
                 Container {
@@ -8336,14 +8396,14 @@ mod test {
             &Container {
                 children: vec![
                     Container {
-                        calculated_width: Some(40.0),
+                        calculated_width: Some(30.0),
                         calculated_padding_right: Some(20.0),
                         calculated_x: Some(0.0),
                         ..container.children[0].clone()
                     },
                     Container {
                         calculated_width: Some(0.0),
-                        calculated_x: Some(60.0),
+                        calculated_x: Some(50.0),
                         ..container.children[1].clone()
                     },
                 ],
@@ -8353,7 +8413,7 @@ mod test {
     }
 
     #[test_log::test]
-    fn calc_calculates_unsized_widths_based_on_the_container_width_minus_second_childs_padding() {
+    fn calc_calculates_unsized_widths_after_a_border_box_percentage_sibling() {
         let mut container = Container {
             children: vec![
                 Container {
@@ -8379,14 +8439,14 @@ mod test {
             &Container {
                 children: vec![
                     Container {
-                        calculated_width: Some(40.0),
+                        calculated_width: Some(50.0),
                         calculated_x: Some(0.0),
                         ..container.children[0].clone()
                     },
                     Container {
                         calculated_width: Some(0.0),
                         calculated_padding_right: Some(20.0),
-                        calculated_x: Some(40.0),
+                        calculated_x: Some(50.0),
                         ..container.children[1].clone()
                     },
                 ],
@@ -8663,7 +8723,7 @@ mod test {
             &container.clone(),
             &Container {
                 children: vec![Container {
-                    calculated_width: Some(35.0),
+                    calculated_width: Some(20.0),
                     calculated_x: Some(0.0),
                     ..container.children[0].clone()
                 }],
@@ -8704,7 +8764,7 @@ mod test {
             &Container {
                 children: vec![Container {
                     children: vec![Container {
-                        calculated_width: Some(32.5),
+                        calculated_width: Some(30.0),
                         calculated_x: Some(0.0),
                         calculated_padding_left: Some(2.0),
                         calculated_padding_right: Some(3.0),
@@ -8757,7 +8817,7 @@ mod test {
             &Container {
                 children: vec![Container {
                     children: vec![Container {
-                        calculated_width: Some(32.5),
+                        calculated_width: Some(30.0),
                         calculated_x: Some(0.0),
                         calculated_padding_left: Some(2.0),
                         calculated_padding_right: Some(3.0),
@@ -8842,9 +8902,9 @@ mod test {
             &container.clone(),
             &Container {
                 children: vec![Container {
-                    calculated_width: Some(35.0),
+                    calculated_width: Some(20.0),
                     calculated_height: Some(50.0),
-                    calculated_x: Some(100.0 - 35.0 - 10.0 - 20.0 - 5.0),
+                    calculated_x: Some(100.0 - 20.0 - 10.0 - 20.0 - 5.0),
                     calculated_y: Some(0.0),
                     calculated_padding_left: Some(10.0),
                     calculated_padding_right: Some(20.0),
@@ -9043,9 +9103,9 @@ mod test {
             &container.clone(),
             &Container {
                 children: vec![Container {
-                    calculated_width: Some((1600.0 - 40.0) * 0.3),
+                    calculated_width: Some(1600.0f32.mul_add(0.3, -40.0)),
                     calculated_height: Some(800.0),
-                    calculated_x: Some(1092.0),
+                    calculated_x: Some(1120.0),
                     calculated_y: Some(0.0),
                     calculated_padding_left: Some(20.0),
                     calculated_padding_right: Some(20.0),
@@ -9124,9 +9184,9 @@ mod test {
             &container.clone(),
             &Container {
                 children: vec![Container {
-                    calculated_width: Some((1600.0 - 40.0) * 0.3),
+                    calculated_width: Some(1600.0f32.mul_add(0.3, -40.0)),
                     calculated_height: Some(1000.0 - 200.0 - 40.0),
-                    calculated_x: Some(1092.0),
+                    calculated_x: Some(1120.0),
                     calculated_y: Some(30.0),
                     calculated_padding_left: Some(20.0),
                     calculated_padding_right: Some(20.0),
@@ -9173,9 +9233,9 @@ mod test {
         compare_containers(
             &container.clone(),
             &Container {
-                calculated_width: Some((1600.0 - 40.0) * 0.3),
+                calculated_width: Some(1600.0f32.mul_add(0.3, -40.0)),
                 calculated_height: Some(1000.0 - 200.0 - 40.0),
-                calculated_x: Some(1092.0),
+                calculated_x: Some(1120.0),
                 calculated_y: Some(30.0),
                 calculated_padding_left: Some(20.0),
                 calculated_padding_right: Some(20.0),
@@ -9211,9 +9271,9 @@ mod test {
         compare_containers(
             &main.clone(),
             &Container {
-                calculated_width: Some(1320.0),
+                calculated_width: Some(1360.0),
                 calculated_height: Some(860.0),
-                calculated_x: Some(280.0),
+                calculated_x: Some(240.00002),
                 calculated_y: Some(0.0),
                 ..main
             },
@@ -9224,7 +9284,7 @@ mod test {
         compare_containers(
             &aside.clone(),
             &Container {
-                calculated_width: Some(240.0),
+                calculated_width: Some(200.00002),
                 calculated_x: Some(0.0),
                 calculated_y: Some(0.0),
                 calculated_padding_left: Some(20.0),
@@ -9270,9 +9330,9 @@ mod test {
         compare_containers(
             &main.clone(),
             &Container {
-                calculated_width: Some(1320.0),
+                calculated_width: Some(1360.0),
                 calculated_height: Some(860.0),
-                calculated_x: Some(280.0),
+                calculated_x: Some(240.00002),
                 calculated_y: Some(0.0),
                 ..main
             },
@@ -10084,7 +10144,7 @@ mod test {
     #[test_log::test]
     fn calc_includes_fixed_left_padding_in_min_size_with_explicit_fixed_size() {
         let mut container: Container = html! {
-            div sx-padding-left=(50.0) sx-width=(25.0) {}
+            div sx-padding-left=(50.0) sx-width=(75.0) {}
         }
         .into_string()
         .try_into()
@@ -10113,7 +10173,7 @@ mod test {
     #[test_log::test]
     fn calc_includes_fixed_right_padding_in_min_size_with_explicit_fixed_size() {
         let mut container: Container = html! {
-            div sx-padding-right=(50.0) sx-width=(25.0) {}
+            div sx-padding-right=(50.0) sx-width=(75.0) {}
         }
         .into_string()
         .try_into()
@@ -10142,7 +10202,7 @@ mod test {
     #[test_log::test]
     fn calc_includes_fixed_top_padding_in_min_size_with_explicit_fixed_size() {
         let mut container: Container = html! {
-            div sx-padding-top=(50.0) sx-height=(25.0) {}
+            div sx-padding-top=(50.0) sx-height=(75.0) {}
         }
         .into_string()
         .try_into()
@@ -10171,7 +10231,7 @@ mod test {
     #[test_log::test]
     fn calc_includes_fixed_bottom_padding_in_min_size_with_explicit_fixed_size() {
         let mut container: Container = html! {
-            div sx-padding-bottom=(50.0) sx-height=(25.0) {}
+            div sx-padding-bottom=(50.0) sx-height=(75.0) {}
         }
         .into_string()
         .try_into()
@@ -13120,6 +13180,130 @@ mod test {
                     ..container
                 },
             );
+        }
+    }
+
+    mod borders {
+        use super::*;
+
+        fn calc(markup: String, width: f32, height: f32) -> Container {
+            let mut container: Container = markup.try_into().unwrap();
+            container.calculated_width = Some(width);
+            container.calculated_height = Some(height);
+            CALCULATOR.calc(&mut container);
+            container
+        }
+
+        #[test_log::test]
+        fn fixed_size_is_a_border_box_that_contains_padding_and_borders() {
+            let container = calc(
+                html! {
+                    div sx-dir=(LayoutDirection::Row) {
+                        div
+                            sx-width=(100)
+                            sx-height=(50)
+                            sx-padding=(10)
+                            sx-border-x="5, #000"
+                            sx-border-y="3, #000"
+                        {}
+                        div sx-width=(20) {}
+                    }
+                }
+                .into_string(),
+                400.0,
+                100.0,
+            );
+            let boxed = &container.children[0].children[0];
+            pretty_assertions::assert_eq!(boxed.calculated_width, Some(70.0));
+            pretty_assertions::assert_eq!(boxed.calculated_height, Some(24.0));
+            pretty_assertions::assert_eq!(boxed.border_x(), Some(10.0));
+            pretty_assertions::assert_eq!(boxed.border_y(), Some(6.0));
+            pretty_assertions::assert_eq!(boxed.border_box_calculated_width(), Some(100.0));
+            pretty_assertions::assert_eq!(boxed.border_box_calculated_height(), Some(50.0));
+            pretty_assertions::assert_eq!(boxed.bounding_calculated_width(), Some(100.0));
+            pretty_assertions::assert_eq!(
+                container.children[0].children[1].calculated_x,
+                Some(100.0)
+            );
+        }
+
+        #[test_log::test]
+        fn borders_grow_content_sized_boxes_and_push_siblings() {
+            let container = calc(
+                html! {
+                    div {
+                        div sx-border-y="2, #000" { div sx-height=(20) {} }
+                        div sx-height=(10) {}
+                    }
+                }
+                .into_string(),
+                400.0,
+                100.0,
+            );
+            let parent = &container.children[0];
+            pretty_assertions::assert_eq!(parent.children[0].calculated_height, Some(20.0));
+            pretty_assertions::assert_eq!(
+                parent.children[0].bounding_calculated_height(),
+                Some(24.0)
+            );
+            pretty_assertions::assert_eq!(parent.children[1].calculated_y, Some(24.0));
+        }
+
+        #[test_log::test]
+        fn percentage_and_stretched_sizes_leave_room_for_borders() {
+            let container = calc(
+                html! {
+                    div sx-width=(200) {
+                        div sx-width="50%" sx-border-x="4, #000" {}
+                        div sx-border-left="3, #000" {}
+                    }
+                }
+                .into_string(),
+                400.0,
+                100.0,
+            );
+            let parent = &container.children[0];
+            pretty_assertions::assert_eq!(parent.children[0].calculated_width, Some(92.0));
+            pretty_assertions::assert_eq!(parent.children[1].calculated_width, Some(197.0));
+        }
+
+        #[test_log::test]
+        fn min_and_max_sizes_are_border_box_sizes() {
+            let container = calc(
+                html! {
+                    div sx-dir=(LayoutDirection::Row) {
+                        div sx-min-width=(50) sx-padding-x=(10) {}
+                        div sx-width=(300) sx-max-width=(60) sx-border-x="5, #000" {}
+                    }
+                }
+                .into_string(),
+                400.0,
+                100.0,
+            );
+            let parent = &container.children[0];
+            pretty_assertions::assert_eq!(parent.children[0].calculated_width, Some(30.0));
+            pretty_assertions::assert_eq!(parent.children[1].calculated_width, Some(50.0));
+            pretty_assertions::assert_eq!(parent.children[1].calculated_x, Some(50.0));
+        }
+
+        #[test_log::test]
+        fn table_cell_borders_sit_inside_the_column_track() {
+            let container = calc(
+                html! {
+                    table sx-width=(200) {
+                        tr {
+                            td sx-border-x="2, #000" { "a" }
+                            td { "b" }
+                        }
+                    }
+                }
+                .into_string(),
+                400.0,
+                100.0,
+            );
+            let row = &container.children[0].children[0];
+            pretty_assertions::assert_eq!(row.children[0].calculated_width, Some(98.0));
+            pretty_assertions::assert_eq!(row.children[1].calculated_x, Some(102.0));
         }
     }
 
