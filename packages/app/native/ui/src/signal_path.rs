@@ -57,8 +57,8 @@ pub fn signal_path_dot_slot(playing: bool) -> Containers {
             div width=0 height=0 hx-get="/signal-path-dot" hx-trigger="load" {}
             button
                 #signal-path-trigger
-                width=24
-                height=24
+                width=16
+                height=16
                 margin-left=8
                 direction=row
                 align-items=center
@@ -75,12 +75,11 @@ pub fn signal_path_dot_slot(playing: bool) -> Containers {
 
 /// Renders the live signal-path indicator dot inside `#signal-path-dot`.
 ///
-/// Uses a single circular element with a border ring so the center dot and
-/// outer halo are always mathematically concentric (no nested cell-grid offset).
+/// Sized to a compact single-row (`16×16`) circular dot so it sits cleanly
+/// beside the track info without expanding across multiple terminal rows.
 #[must_use]
 pub fn signal_path_dot(live: bool, quality: SignalQuality) -> Containers {
-    let (fill, ring, _) = quality_colors(live, quality);
-    let ring_border = (hyperchad::color::Color::from_hex(ring), 3);
+    let (fill, _, _) = quality_colors(live, quality);
     container! {
         div
             id=(SIGNAL_PATH_DOT_ID)
@@ -88,7 +87,6 @@ pub fn signal_path_dot(live: bool, quality: SignalQuality) -> Containers {
             height=16
             border-radius=100%
             background=(fill)
-            border=(ring_border)
         {}
     }
 }
