@@ -113,17 +113,28 @@ Submissions send the fields of enclosing parent forms, as vanilla-js does.
 
 ## Phase 4 — Contract and performance
 
-- [ ] Responsive triggers applied. `render_canvas`/`emit_event` wait instead of
+- [x] Responsive triggers applied before layout (shared with bmux through
+      `hyperchad_transformer`). `render_canvas`/`emit_event` wait instead of
       dropping when the queue is full.
-- [ ] Title updates; back/forward history; a newer navigation cancels an older
-      one; request timeout; full selector grammar.
-- [ ] Route handlers run on the App runtime. `build_egui(custom)` gets assets and
+- [x] Back/forward history (mouse buttons, Alt+arrows); a newer navigation
+      supersedes an older one; 30 s request timeout (`HttpRequestTimeout`); a
+      shared CSS selector subset (`hyperchad_transformer::selector`). A bare
+      identifier now means a tag, as in HTML and bmux.
+- [ ] Title updates: `View` has no title field, so the window title is the one
+      `init` sets. Needs a model change first.
+- [x] Route handlers run on the App runtime. `build_egui(custom)` gets assets and
       action wiring. The `egui` module in the app crate is public.
-- [ ] Wheel scroll and hover rebuild only geometry, not the full layout.
-      `projected_roots` copies nodes without their subtrees.
-- [ ] Cut `Document::apply_view`'s double full clone and the per-frame full-tree
-      passes. Add a byte/depth budget for incoming documents.
-- [ ] Frame-time tracking on a large album grid in the Phase 0 harness.
+- [x] Wheel/touch scroll rebuild only geometry; background-only hover styles
+      repaint without layout. `projected_roots` copies nodes without subtrees.
+- [x] `Document::apply_view` makes one staging copy; per-frame passes are cached
+      by document revision and geometry identity. Views over 64 MiB or deeper
+      than 128 elements are rejected.
+- [x] Frame-time benchmark on a 2000-card album grid (`tests/feedback/perf.rs`,
+      `--release -- --ignored`): idle 9 ms, wheel 42 ms, hover 42 ms, first
+      frames 82 ms.
+- [ ] App navigations sent through `render` aren't correlated with internal
+      ones, so a late App response can still overwrite a newer internal page.
+- [ ] Wheel frames still rerun `prepare_node` (~15 ms at 2000 cards).
 
 ## Phase 5 — Platforms
 
