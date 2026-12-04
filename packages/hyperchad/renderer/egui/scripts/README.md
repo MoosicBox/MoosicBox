@@ -1,3 +1,156 @@
+# egui visual and interaction suite
+
+## One command
+
+```sh
+packages/hyperchad/renderer/egui/scripts/run-visual-suite
+```
+
+It enters `nix develop .#egui-visual-test` when it is not already inside it,
+builds what the scenarios need (the app with `dev,egui-wgpu,x11`, the
+`egui_acceptance` and `feedback` examples, and `moosicbox_server`, each with the
+renderer's `feedback` feature), runs every scenario in `scenarios/` on its own
+private Xvfb, compares every capture with its reference screenshot and writes
+everything to `target/egui-visual/<run>/`:
+
+* `summary.md` / `summary.json`: one row per scenario with its status, the
+  comparison of every capture and any tolerated diagnostics;
+* `<scenario>/native/`: the launcher's artifacts (`interaction/capture-*.png`,
+  `state.json`, per-phase evidence, `app.log`, `metadata.json`, ...);
+* `<scenario>/compare/<capture>/`: `expected.png`, `actual.png` and `diff.png`
+  (differing pixels in magenta over the dimmed baseline) when a capture differs;
+* `seeded-template/`: the seeded server's library and databases.
+
+The exit status is nonzero when a scenario that is expected to pass fails or a
+capture differs from its baseline.
+
+```sh
+run-visual-suite --list                    # scenarios and their expected failures
+run-visual-suite 'seeded-*' settings-disconnected   # a subset (shell patterns)
+run-visual-suite --skip-build --run mine   # reuse binaries, name the run directory
+run-visual-suite --bless                   # write/replace reference screenshots
+run-visual-suite --skip-expected-failures
+```
+
+Statuses: `pass`, `fail`, `xfail` (marked expected to fail, and did), `xpass`
+(marked expected to fail but ran to completion: remove the marker and bless),
+`skipped` (needs another scenario's baseline first).
+
+## Scenarios
+
+Each `scenarios/<name>.json` is one registry entry:
+
+```json
+{
+  "description": "...",
+  "target": "app | acceptance | feedback",
+  "mode": "interaction (default) | screenshot",
+  "server": "seeded",
+  "scale": 1.25,
+  "fonts": "dejavu",
+  "expect": "fail",
+  "reason": "why it fails today",
+  "tolerate_diagnostics": [{"message": "document: MissingTarget", "reason": "..."}],
+  "tolerance": {"channel": 2, "pixels": 0.0005},
+  "plan": {"version": 1, "phases": [{"op": "capture", "name": "home"}]}
+}
+```
+
+`capture` phases may be named; unnamed ones are `capture-01`, `capture-02`, ...
+Screenshot-mode scenarios drive the feedback example's one-shot capture
+(`required_ids`, `variant`, `expect_mismatch`, `baseline_from`).
+`feedback-example-negative` is the comparator's negative self-test: the
+alternate background must make the example's own comparator report a mismatch
+against the `feedback-example` baseline.
+
+`tolerate_diagnostics` names exact host diagnostic messages that are known and
+declared with a reason. The host reports them as `tolerated_diagnostics`
+instead of `diagnostics` (via `HYPERCHAD_EGUI_INTERACTION_TOLERATE`), so they
+don't block settling; every one that occurs is listed in the summary. Any other
+diagnostic still fails the scenario.
+
+## Reference screenshots (Git LFS)
+
+`baselines/<scenario>/<capture>.png` are stored in Git LFS (`.gitattributes`
+covers only that directory; `git-lfs` comes from the egui shells in
+`flake.nix`). A capture matches when the size is equal and at most the pixel
+budget of pixels differ by more than the per-channel tolerance (defaults: 2 and
+0.05% of the image, per scenario `tolerance` overrides; a budget of 1 or more
+is an absolute pixel count). On the pinned software renderer captures are
+normally bit-identical.
+
+`--bless` replaces the baselines of every scenario that ran to completion and
+records `baselines/manifest.json`: Mesa and the GL renderer string, the font
+package, egui/eframe/wgpu versions, rustc, and per scenario its scale and each
+capture's size and SHA-256. The summary flags environment drift from that
+manifest. Review the new PNGs before committing them.
+
+## Seeded server
+
+App scenarios with `"server": "seeded"` run against a real `moosicbox_server`
+(`seeded_server.py`) with a temporary HOME, so its config and library SQLite
+databases are fresh. The library is generated deterministically: three
+artists, four albums and nine ~30 s FLAC sine tones with Vorbis comments and a
+PNG cover per album. It is scanned album by album through the server's own
+`/scan/run-scan-path`, so album and artist IDs are fixed (`EXPECTED_*_IDS`).
+The suite seeds once per run and gives each scenario its own copy of the server
+on a random loopback port. Run one by hand with
+`python3 seeded_server.py --server target/debug/moosicbox_server --root /tmp/x`.
+
+The launcher's `--connection http://127.0.0.1:<port>` writes that connection
+into the isolated config root exactly as the app persists it
+(`app/profiles/master/persistence.db`), routes ALSA's default device to a null
+sink so playback never reaches the host's speakers, and lifts the
+disconnected-mode refusals (Save/New/Connect/Select/Play, navigation outside
+`/` and `/settings`) for that run.
+
+## Headless layout snapshots
+
+```sh
+cargo test -p moosicbox_app_native_ui --test egui_layout
+EGUI_LAYOUT_BLESS=1 cargo test -p moosicbox_app_native_ui --test egui_layout
+```
+
+Home, the albums grid, an album, artists, an artist, the open search modal,
+settings, the open play queue and downloads are built from the real templates
+with fixture data (`tests/fixtures/library.json`, captured from the seeded
+server), laid out and painted by the production egui frame headlessly, and
+their semantic trees with rounded rectangles are compared with
+`tests/snapshots/egui_layout/*.txt`. No display, server or GPU is needed.
+
+## HTML parity (report only)
+
+```sh
+nix develop .#hyperchad-web --command python3 -B \
+  packages/hyperchad/renderer/egui/scripts/html_parity.py --egui-run target/egui-visual/<run>
+```
+
+Builds the app with the vanilla-js HTML renderer (in `target/egui-visual-html`,
+with its port baked in at compile time), serves it against a copy of that run's
+seeded server, measures the pages in `parity.json` in headless Chromium
+(`html_parity.mjs`, Playwright from `vanilla_js/web`) and compares element
+rectangles by id, and by anchor href where it is unique, with the `state.json`
+the matching egui scenario captured. `<run>/parity/parity.md` lists the
+per-page counts and the worst mismatches; it never fails the build.
+
+## Contract tests and CI
+
+```sh
+nix develop .#egui-visual-test --command python3 -B -m unittest discover \
+  -s packages/hyperchad/renderer/egui/scripts -p 'test_*.py' -v
+black --check packages/hyperchad/renderer/egui/scripts/*.py
+```
+
+`.github/workflows/egui-visual.yml` runs the renderer unit and feedback tests,
+the layout snapshots and these contract tests on every relevant change, and the
+native suite under Nix with the screenshots and evidence uploaded as an
+artifact.
+
+---
+
+The rest of this file is the launcher's contract (`native-screenshot.py`), which
+the suite drives.
+
 # Isolated native screenshot
 
 Enter `nix develop .#egui-visual-test`, then run:
@@ -66,18 +219,19 @@ READY as evidence and never supplies screenshot/baseline aliases.
 python3 -B packages/hyperchad/renderer/egui/scripts/native-screenshot.py \
   --kind moosicbox --executable /absolute/frozen/moosicbox_app_native \
   --artifacts /tmp/fresh-interaction \
-  --interaction-plan /absolute/reviewed-plan.json \
-  --x11-library /nix/store/explicit-libx11/lib/libX11.so.6 \
-  --xtst-library /nix/store/explicit-libxtst/lib/libXtst.so.6 -- serve
+  --interaction-plan /absolute/reviewed-plan.json -- serve
 ```
 
-Library paths must be supplied explicitly; there is no discovery/install fallback.
+`--x11-library`/`--xtst-library` default to `$HYPERCHAD_EGUI_X11_LIBRARY` and
+`$HYPERCHAD_EGUI_XTST_LIBRARY`, which the egui-visual-test shell exports; there
+is no other discovery or install fallback.
 The launcher checks XTEST, host nonce/PID/window identity and native client size,
 then targets only the newly owned private display/window. Input uses XTEST physical
 pointer/buttons/keycodes, not XSendEvent or host semantic mutations. X focus is
 verified. Printable ASCII text uses the actual X keymap (unsupported levels fail).
 No Return/submit key is supported. Save/New/Connect/Select/Play clicks and navigation
-outside `/` and `/settings` are refused. Plans remain trusted, reviewed task input:
+outside `/` and `/settings` are refused, except in seeded mode (`--connection`).
+Plans remain trusted, reviewed task input:
 these guards are not a general policy engine or application/network sandbox.
 
 Plan shape (max 32 phases; this example edits without submitting):
@@ -96,11 +250,19 @@ Plan shape (max 32 phases; this example edits without submitting):
 ]}
 ```
 
-Other operations: `key` (Tab, Shift+Tab, Ctrl+A, BackSpace, Escape, Left, Right),
-`wheel` with semantic `selector` and signed nonzero `ticks` (max 20). Assertions
-support `route`, node `visible`, `focused`, `value`, `scroll_y_min` and
-`scroll_max_y_min`. Selectors use exact id/tag/name/href/text/parent matches and
-must resolve uniquely, including hidden nodes. Missing/ambiguous selectors fail;
+Other operations: `key` (Tab, Shift+Tab, Ctrl+A, BackSpace, Escape, Left, Right;
+seeded mode adds Return, Space, Slash, Up, Down), `wheel` with semantic
+`selector` and signed nonzero `ticks` (max 20), `hover` (pointer only), `click`
+with an optional fractional `at` point, and in seeded mode `drag` (press at
+`from`, move in `steps` to `to`, release; fractions of the target's rectangle).
+`capture` takes an optional unique `name`. Assertions support `route` (the path,
+without the query string), node `visible`, `focused`, `value`, `text_matches`
+(full-match regex on the node text), `scroll_y_min` and `scroll_max_y_min`, and
+wait (up to the phase deadline) while their selector does not resolve yet.
+Selectors use exact id/tag/name/href/text/parent matches, plus `inside` (a
+descendant of one unique node), `containing` (an ancestor of one) and `nth`
+(the n-th visible match in reading order, negative from the end), and must
+resolve uniquely, including hidden nodes. Missing/ambiguous selectors fail;
 input requires a visible/enabled clipped rectangle. Hidden rectangles may be null.
 No-overflow wheel input fails instead of claiming sticky coverage. Sticky-header
 proof additionally requires comparing captured header/content geometry and actual
@@ -110,7 +272,8 @@ scenarios need explicit assertions and screenshots, not implicit success.
 Wire protocol: env `HYPERCHAD_EGUI_INTERACTION_DIR` and
 `HYPERCHAD_EGUI_INTERACTION_NONCE` select fresh `interaction/` under artifacts.
 Host atomically publishes `state.json` containing version=1, nonce, pid, window_id,
-revision, frame, route, ready, diagnostics, pending routes/resources, client_pixels,
+revision, frame, route, ready, diagnostics, tolerated_diagnostics, pending
+routes/resources, client_pixels,
 focused_key and nodes. Each node has parent, id/tag/name/href/text, visible/enabled,
 rect_pixels, value, scroll_pixels and scroll_max_pixels. Secret/password/file values
 must be null/redacted at the producer; consumer never requires those values.
@@ -137,10 +300,10 @@ connected-App acceptance. No test silently creates a backend/server connection.
 
 ## Production-template fixture consumer extensions
 
-`production-template.plan.json` is **synthetic local fixture coverage, not connected
-MoosicBox acceptance**. It has 29 phases/eight captures and uses the actual native
-example/modal template. It does not change `settings-disconnected.plan.json`.
-Do not launch until an explicit fresh executable hash/grant is supplied.
+The `production-template*` scenarios are **synthetic local fixture coverage, not
+connected MoosicBox acceptance**. The full plan (`production-template-outside-close`)
+has 29 phases/eight captures and uses the actual native example/modal template;
+`production-template` and `production-template-125` stop after the reopen capture.
 
 Narrow font options (both weights required, only interaction mode):
 
