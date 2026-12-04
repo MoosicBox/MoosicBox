@@ -224,6 +224,9 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
             geometry.transform.scale,
             &clips,
         );
+        // Content egui paints itself (text, native widgets) is clipped to the
+        // ancestors' rounded corners after painting; images clip themselves.
+        let own_paint = paint::next_shape(ui.ctx(), ui.layer_id());
         let (output, structural) = match &authored.element {
             Element::Input { .. }
             | Element::Textarea { .. }
@@ -257,6 +260,9 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
                 (output, true)
             }
         };
+        if !matches!(authored.element, Element::Image { .. }) {
+            paint::clip_shapes_since(ui.ctx(), ui.layer_id(), own_paint, &clips);
+        }
         if authored.debug == Some(true) {
             self.debug_outline(ui, stamp, calculated, geometry);
         }

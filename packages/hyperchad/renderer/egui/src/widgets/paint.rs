@@ -207,7 +207,8 @@ pub(super) fn box_paint(
 ///
 /// Content is clipped to it like CSS clips the content of an `overflow: hidden`
 /// box (or an image) with rounded corners. Rectangular clipping stays with
-/// egui's clip rect. Text and native widgets are clipped by the rectangle only.
+/// egui's clip rect. Content egui paints itself (text, native widgets) is
+/// clipped after painting ([`clip_shapes_since`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoundedClip {
     /// Inner border edge.
@@ -396,26 +397,201 @@ fn clip_mesh(mesh: &egui::Mesh, clips: &[RoundedClip]) -> egui::Mesh {
     if clips.is_empty() {
         return mesh.clone();
     }
+    let outlines: Vec<&[Pos2]> = clips.iter().map(|clip| clip.outline.as_slice()).collect();
+    clip_triangles(mesh, &outlines, egui::Vec2::ZERO, 0..0).mesh
+}
+
+/// A mesh clipped by [`clip_triangles`].
+struct ClippedMesh {
+    mesh: egui::Mesh,
+    /// Where the vertices of the tracked range ended up.
+    tracked_vertices: std::ops::Range<usize>,
+    /// Indices before the first tracked triangle.
+    tracked_index_start: usize,
+}
+
+/// Clips every triangle of `mesh` (positioned at `offset`) to the convex
+/// `outlines`, keeping texture, texture coordinates and colors, and
+/// following where the triangles of the `tracked` vertex range end up.
+fn clip_triangles(
+    mesh: &egui::Mesh,
+    outlines: &[&[Pos2]],
+    offset: egui::Vec2,
+    tracked: std::ops::Range<usize>,
+) -> ClippedMesh {
     let mut clipped = egui::Mesh::with_texture(mesh.texture_id);
+    let mut tracked_vertices: Option<std::ops::Range<usize>> = None;
+    let mut tracked_index_start = None;
     for triangle in mesh.indices.as_chunks::<3>().0 {
         let mut polygon: Vec<Vertex> = triangle
             .iter()
-            .map(|&index| mesh.vertices[index as usize])
+            .map(|&index| {
+                let mut vertex = mesh.vertices[index as usize];
+                vertex.pos += offset;
+                vertex
+            })
             .collect();
-        for clip in clips {
-            polygon = clip_vertices(polygon, &clip.outline);
+        for outline in outlines {
+            polygon = clip_vertices(polygon, outline);
+        }
+        let in_tracked = tracked.contains(&(triangle[0] as usize));
+        if in_tracked && tracked_index_start.is_none() {
+            tracked_index_start = Some(clipped.indices.len());
         }
         if polygon.len() < 3 {
             continue;
         }
-        let base = u32::try_from(clipped.vertices.len()).expect("bounded clipped mesh");
-        clipped.vertices.extend(&polygon);
+        let start = clipped.vertices.len();
+        let base = u32::try_from(start).expect("bounded clipped mesh");
+        clipped.vertices.extend(polygon.iter().map(|vertex| Vertex {
+            pos: vertex.pos - offset,
+            ..*vertex
+        }));
         for index in 1..polygon.len() - 1 {
             let index = u32::try_from(index).expect("bounded clipped polygon");
             clipped.add_triangle(base, base + index, base + index + 1);
         }
+        if in_tracked {
+            let end = clipped.vertices.len();
+            tracked_vertices = Some(tracked_vertices.map_or(start..end, |range| range.start..end));
+        }
     }
-    clipped
+    let end = clipped.vertices.len();
+    ClippedMesh {
+        tracked_index_start: tracked_index_start.unwrap_or(clipped.indices.len()),
+        tracked_vertices: tracked_vertices.unwrap_or(end..end),
+        mesh: clipped,
+    }
+}
+
+/// Whether content covering `bounds` can show outside a clip's rounded
+/// corners: it reaches past the clip's rectangle or into a corner square.
+fn reaches_corners(bounds: Rect, clips: &[RoundedClip]) -> bool {
+    clips.iter().any(|clip| {
+        let rect = clip.rect;
+        let [tl, tr, br, bl] = clip.radii;
+        !rect.contains_rect(bounds)
+            || [
+                Rect::from_min_size(rect.left_top(), egui::vec2(tl, tl)),
+                Rect::from_min_size(rect.right_top() - egui::vec2(tr, 0.0), egui::vec2(tr, tr)),
+                Rect::from_min_max(
+                    rect.right_bottom() - egui::vec2(br, br),
+                    rect.right_bottom(),
+                ),
+                Rect::from_min_size(rect.left_bottom() - egui::vec2(0.0, bl), egui::vec2(bl, bl)),
+            ]
+            .iter()
+            .any(|corner| corner.is_positive() && corner.intersects(bounds))
+    })
+}
+
+/// The index after the last shape painted so far in `layer`.
+#[must_use]
+pub fn next_shape(ctx: &egui::Context, layer: egui::LayerId) -> egui::layers::ShapeIdx {
+    ctx.graphics(|graphics| {
+        graphics
+            .get(layer)
+            .map_or(egui::layers::ShapeIdx(0), egui::layers::PaintList::next_idx)
+    })
+}
+
+/// Clips the shapes painted in `layer` from `start` on to the rounded
+/// `clips`, for content egui paints itself (text, native widgets).
+///
+/// Text galleys are clipped glyph by glyph in place, so they stay text
+/// shapes with egui's font atlas; meshes are clipped triangle by triangle;
+/// other shapes are tessellated into meshes first. Shapes clear of every
+/// clip's corners are left as they are. Paint callbacks cannot be clipped.
+pub fn clip_shapes_since(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    start: egui::layers::ShapeIdx,
+    clips: &[RoundedClip],
+) {
+    if clips.is_empty() {
+        return;
+    }
+    let end = next_shape(ctx, layer);
+    if end.0 <= start.0 {
+        return;
+    }
+    #[allow(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method path is not general over the view's lifetime"
+    )]
+    let font_atlas = ctx.fonts(|fonts| fonts.font_image_size());
+    let mut tessellator = egui::epaint::Tessellator::new(
+        ctx.pixels_per_point(),
+        ctx.tessellation_options(|options| *options),
+        font_atlas,
+        Vec::new(),
+    );
+    ctx.graphics_mut(|graphics| {
+        let list = graphics.entry(layer);
+        for index in start.0..end.0 {
+            list.mutate_shape(egui::layers::ShapeIdx(index), |clipped| {
+                let shape = std::mem::replace(&mut clipped.shape, Shape::Noop);
+                clipped.shape = clip_shape(shape, clips, &mut tessellator);
+            });
+        }
+    });
+}
+
+/// One shape clipped to the rounded `clips` ([`clip_shapes_since`]).
+fn clip_shape(
+    shape: Shape,
+    clips: &[RoundedClip],
+    tessellator: &mut egui::epaint::Tessellator,
+) -> Shape {
+    match shape {
+        Shape::Noop | Shape::Callback(_) => shape,
+        Shape::Vec(shapes) => Shape::Vec(
+            shapes
+                .into_iter()
+                .map(|shape| clip_shape(shape, clips, tessellator))
+                .collect(),
+        ),
+        shape if !reaches_corners(shape.visual_bounding_rect(), clips) => shape,
+        Shape::Text(mut text) if text.angle == 0.0 => {
+            clip_galley(&mut text, clips);
+            Shape::Text(text)
+        }
+        Shape::Mesh(mesh) => Shape::mesh(clip_mesh(&mesh, clips)),
+        shape => {
+            let mut mesh = egui::Mesh::default();
+            tessellator.tessellate_shape(shape, &mut mesh);
+            Shape::mesh(clip_mesh(&mesh, clips))
+        }
+    }
+}
+
+/// Clips the glyph meshes of a text shape to the rounded `clips` in place.
+///
+/// Row meshes use texel texture coordinates, which clipping interpolates
+/// like any other. Rows with color glyphs (emoji) keep their shape, since
+/// their glyph-to-vertex map cannot follow the cut.
+fn clip_galley(text: &mut egui::epaint::TextShape, clips: &[RoundedClip]) {
+    let outlines: Vec<&[Pos2]> = clips.iter().map(|clip| clip.outline.as_slice()).collect();
+    let galley_pos = text.pos.to_vec2();
+    let galley = std::sync::Arc::make_mut(&mut text.galley);
+    for placed in &mut galley.rows {
+        let origin = galley_pos + placed.pos.to_vec2();
+        let bounds = placed.visuals.mesh_bounds.translate(origin);
+        if placed.row.glyphs.iter().any(|glyph| glyph.is_color) || !reaches_corners(bounds, clips) {
+            continue;
+        }
+        let row = std::sync::Arc::make_mut(&mut placed.row);
+        let clipped = clip_triangles(
+            &row.visuals.mesh,
+            &outlines,
+            origin,
+            row.visuals.glyph_vertex_range.clone(),
+        );
+        row.visuals.mesh = clipped.mesh;
+        row.visuals.mesh_bounds = row.visuals.mesh.calc_bounds();
+        row.visuals.glyph_vertex_range = clipped.tracked_vertices;
+        row.visuals.glyph_index_start = clipped.tracked_index_start;
+    }
 }
 
 /// A textured rectangle (`uv` over `rect`) clipped to all `clips`.
@@ -550,6 +726,87 @@ mod tests {
             Color32::RED,
         );
         assert_eq!(clip_mesh(&outside, &[circle]).vertices.len(), 0);
+    }
+
+    /// Paints with `paint` into the background layer, clips what it painted
+    /// to `clip`, and returns the clipped shapes in screen space.
+    fn painted_and_clipped(clip: &RoundedClip, paint: impl Fn(&egui::Painter)) -> Vec<Shape> {
+        let context = egui::Context::default();
+        let mut output = context.run_pass(egui::RawInput::default(), |ctx| {
+            let layer = egui::LayerId::background();
+            let start = next_shape(ctx, layer);
+            paint(&ctx.layer_painter(layer));
+            clip_shapes_since(ctx, layer, start, std::slice::from_ref(clip));
+        });
+        output.textures_delta.clear();
+        output.shapes.into_iter().map(|shape| shape.shape).collect()
+    }
+
+    /// Whether `point` is within `rect` with all corners rounded by `radius`.
+    fn within_rounded(rect: Rect, radius: f32, point: Pos2) -> bool {
+        let inner = rect.shrink(radius);
+        rect.expand(0.01).contains(point) && inner.clamp(point).distance(point) <= radius + 0.01
+    }
+
+    #[test]
+    fn text_clips_to_rounded_corners_glyph_by_glyph() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(100.0, 40.0));
+        let clip =
+            RoundedClip::inner(&rounded(20.0, LayoutOverflow::Hidden, 0.0), rect, 1.0).unwrap();
+        // Text across the rounded top-left corner.
+        let shapes = painted_and_clipped(&clip, |painter| {
+            painter.text(
+                pos2(0.0, 0.0),
+                egui::Align2::LEFT_TOP,
+                "WWWWWWWWWW",
+                egui::FontId::proportional(30.0),
+                Color32::WHITE,
+            );
+        });
+        let [Shape::Text(text)] = shapes.as_slice() else {
+            panic!("text stays a text shape: {shapes:?}");
+        };
+        let mut vertices = 0;
+        for row in &text.galley.rows {
+            for vertex in &row.visuals.mesh.vertices {
+                let screen = text.pos + row.pos.to_vec2() + vertex.pos.to_vec2();
+                assert!(
+                    within_rounded(rect, 20.0, screen),
+                    "{screen:?} is outside the rounded corner"
+                );
+                vertices += 1;
+            }
+            let range = &row.visuals.glyph_vertex_range;
+            assert!(range.end <= row.visuals.mesh.vertices.len());
+            assert_ne!(range.len(), 0);
+        }
+        assert!(vertices > 0);
+    }
+
+    #[test]
+    fn widget_strokes_clip_to_rounded_corners_and_inner_content_is_untouched() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let clip =
+            RoundedClip::inner(&rounded(30.0, LayoutOverflow::Hidden, 0.0), rect, 1.0).unwrap();
+        let shapes = painted_and_clipped(&clip, |painter| {
+            // A native widget's frame over the whole box.
+            painter.rect_stroke(
+                rect,
+                0.0,
+                Stroke::new(2.0, Color32::RED),
+                egui::StrokeKind::Inside,
+            );
+            // Content clear of the corners.
+            painter.rect_filled(rect.shrink(35.0), 0.0, Color32::BLUE);
+        });
+        let [Shape::Mesh(frame), Shape::Rect(inner)] = shapes.as_slice() else {
+            panic!("{shapes:?}");
+        };
+        assert_ne!(frame.vertices.len(), 0);
+        for vertex in &frame.vertices {
+            assert!(within_rounded(rect, 30.0, vertex.pos), "{:?}", vertex.pos);
+        }
+        assert_eq!(inner.rect, rect.shrink(35.0));
     }
 
     #[test]
