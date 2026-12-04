@@ -270,6 +270,12 @@ impl TouchScroll {
         }
     }
 
+    /// Whether a finger is down.
+    #[must_use]
+    pub fn touching(&self) -> bool {
+        !self.touches.is_empty()
+    }
+
     /// Whether a live touch is panning: its press must not click.
     #[must_use]
     pub fn panning(&self) -> bool {

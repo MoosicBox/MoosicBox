@@ -93,13 +93,16 @@ impl TextStyle {
     }
 }
 
-/// Controls a press activates. Browsers start no text selection on their
-/// labels: a press clicks (or drags a link) instead.
-const fn activates(node: &Container) -> bool {
+/// Controls a press activates, and elements it drags (`fx-drop`). Browsers
+/// start no text selection on them: a press clicks or drags instead.
+fn activates(node: &Container) -> bool {
     matches!(
         node.element,
         Element::Button { .. } | Element::Anchor { href: Some(_), .. } | Element::Summary
-    )
+    ) || node
+        .actions
+        .iter()
+        .any(|action| action.trigger == hyperchad_actions::ActionTrigger::Drop)
 }
 
 const fn is_text(node: &Container) -> bool {

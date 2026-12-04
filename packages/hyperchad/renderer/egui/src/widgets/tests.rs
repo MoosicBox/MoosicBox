@@ -523,6 +523,14 @@ fn static_text_selects_with_a_drag_and_copies_unless_user_select_none() {
     let (copied, cursor) = drag_select_and_copy(&text(Some(UserSelect::None)), from, to);
     assert_eq!(copied, None);
     assert_eq!(cursor, egui::CursorIcon::Default);
+    // A press on an `fx-drop` element drags it instead.
+    let mut draggable = text(None);
+    draggable.actions = vec![hyperchad_actions::Action {
+        trigger: hyperchad_actions::ActionTrigger::Drop,
+        effect: hyperchad_actions::ActionType::NoOp.into(),
+    }];
+    let (copied, _) = drag_select_and_copy(&draggable, from, to);
+    assert_eq!(copied, None);
 }
 
 #[test]

@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eframe::egui::{Modifiers, PointerButton, Pos2, Vec2};
+use eframe::egui::{Modifiers, PointerButton, Pos2, Rect, Vec2};
 use hyperchad_actions::{Action, ActionTrigger};
 
 use crate::document::{Document, ElementKey, ElementStamp};
@@ -110,6 +110,9 @@ pub struct PointerEvent {
     /// Native widget owns command activation. Raw release still routes `Click` once.
     /// Save this owner on press and supply it unchanged on release, even outside.
     pub native_widget: Option<ElementKey>,
+    /// A finger, not a mouse: a long press opens the context menu, and the
+    /// press never starts a drag (it pans instead).
+    pub touch: bool,
 }
 
 /// Native-widget facts, emitted once by the widget integration.
@@ -217,6 +220,43 @@ pub const MOUSE_DOWN_REPEAT_MS: u64 = 16;
 /// Abandoned presses remembered until their release.
 const MAX_ABANDONED_GESTURES: usize = 16;
 
+/// How far, in points, the pointer must travel with the primary button down
+/// on an `fx-drop` element before it drags it. Further than egui's click
+/// distance, so a drag never also activates a native widget it started on.
+pub const DRAG_THRESHOLD: f32 = 8.0;
+
+/// How long a touch must stay down, without moving, to open a context menu,
+/// as a long press does in browsers.
+pub const LONG_PRESS_MS: u64 = 500;
+
+/// How far, in points, a long press may wander.
+const LONG_PRESS_SLOP: f32 = 10.0;
+
+/// An `fx-drop` element being dragged, or that a press may start dragging.
+#[derive(Clone, Debug)]
+struct Drag {
+    /// The element that moves.
+    source: ElementKey,
+    /// Its authored ID, the value its drop target's actions get.
+    id: Option<String>,
+    /// Where the pointer grabbed it, from its border box's top left.
+    grab: Vec2,
+    /// Whether the pointer has moved past [`DRAG_THRESHOLD`].
+    active: bool,
+}
+
+/// What the host paints while an element is dragged: its border box follows
+/// the pointer, and the element it would drop on is marked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DragPreview {
+    /// The dragged element.
+    pub source: ElementKey,
+    /// Where its border box is drawn, under the pointer.
+    pub rect: Rect,
+    /// The `fx-drop` element a release would drop it on, if any.
+    pub target: Option<ElementKey>,
+}
+
 #[derive(Clone, Debug)]
 struct Mounted {
     stamp: ElementStamp,
@@ -231,6 +271,10 @@ struct Gesture {
     released: bool,
     /// When `MouseDown` last fired while held, and where the pointer was.
     held: Option<(u64, Pos2)>,
+    /// When the press was first seen held, for a touch's long press.
+    since: Option<u64>,
+    /// The `fx-drop` element this press drags, or may start dragging.
+    drag: Option<Drag>,
 }
 
 /// UI-thread-owned persistent routing state. Never recreated per frame.
@@ -256,6 +300,9 @@ pub struct EventRouter {
     validated: Option<(u64, u64)>,
     /// Document revision and geometry identity `refresh_geometry` last ran for.
     refreshed: Option<(u64, u64)>,
+    /// Presses that became a drag or a long press: a native widget they
+    /// started on may still report a click, which activates nothing.
+    suppressed: BTreeSet<u64>,
 }
 
 impl EventRouter {
@@ -528,9 +575,10 @@ impl EventRouter {
                     return Err(EventError::InvalidPosition);
                 }
                 self.position = Some(position);
+                self.start_drags(position);
                 Ok(self.hover(geometry, Some(position)))
             }
-            InputEvent::Pointer(pointer) => self.pointer(geometry, pointer),
+            InputEvent::Pointer(pointer) => self.pointer(document, geometry, pointer),
             InputEvent::PointerDeparted => {
                 self.position = None;
                 Ok(self.hover(geometry, None))
@@ -557,6 +605,10 @@ impl EventRouter {
                     return Err(EventError::MissingLogicalKey);
                 }
                 if key.composing {
+                    return Ok(Vec::new());
+                }
+                if key.pressed && key.key == "Escape" && self.cancel_drags() {
+                    // Escape cancels a drag, and goes no further, as in browsers.
                     return Ok(Vec::new());
                 }
                 let value = EventValue::String(key.key.clone());
@@ -672,6 +724,10 @@ impl EventRouter {
                 &ActionTrigger::Click,
                 &EventValue::Null,
             )),
+            WidgetEventKind::Activate { gesture: Some(id) } if self.suppressed.remove(&id) => {
+                // A drag or long press, not a click.
+                Ok(Vec::new())
+            }
             WidgetEventKind::Activate { gesture: Some(id) } => {
                 let gesture = self.gestures.get(&id).ok_or(EventError::InvalidGesture)?;
                 if gesture.pointer.native_widget.is_none() {
@@ -694,8 +750,13 @@ impl EventRouter {
         }
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "One ordered press/release state machine; splitting it scatters the gesture rules"
+    )]
     fn pointer(
         &mut self,
+        document: &Document,
         geometry: &GeometrySnapshot<ElementKey>,
         pointer: PointerEvent,
     ) -> Result<Vec<UiEvent>, EventError> {
@@ -720,6 +781,18 @@ impl EventRouter {
                 return Err(EventError::InvalidGesture);
             }
             let outside = self.outside_snapshot(geometry);
+            // Only a mouse drags: a finger pans the page.
+            let drag = (pointer.button == PointerButton::Primary && !pointer.touch)
+                .then(|| self.with_trigger(geometry, &path, &ActionTrigger::Drop))
+                .flatten()
+                .and_then(|source| {
+                    Some(Drag {
+                        source,
+                        id: document.get(source)?.str_id.clone(),
+                        grab: pointer.position - geometry.node(source)?.border_box.min,
+                        active: false,
+                    })
+                });
             self.gestures.insert(
                 pointer.gesture,
                 Gesture {
@@ -728,6 +801,8 @@ impl EventRouter {
                     outside,
                     released: false,
                     held: None,
+                    since: None,
+                    drag,
                 },
             );
             self.last_gesture = Some(pointer.gesture);
@@ -739,6 +814,16 @@ impl EventRouter {
                 &ActionTrigger::MouseDown,
                 &EventValue::Null,
             ));
+            if pointer.button == PointerButton::Secondary {
+                // A right press opens the context menu, like the browser's
+                // `contextmenu`, which follows `mousedown`.
+                out.extend(self.nearest(
+                    geometry,
+                    &path,
+                    &ActionTrigger::ContextMenu,
+                    &EventValue::Null,
+                ));
+            }
             for event in &mut out {
                 event.pointer = Some(pointer);
             }
@@ -767,6 +852,27 @@ impl EventRouter {
         self.capture = None;
         self.position = Some(pointer.position);
         let mut out = self.hover(geometry, Some(pointer.position));
+        if let Some(drag) = gesture.drag.as_ref().filter(|drag| drag.active) {
+            // A drag ends in a drop, never a click: the `fx-drop` element under
+            // the pointer, unless it is the dragged one, gets its ID.
+            let target = self.with_trigger(geometry, &path, &ActionTrigger::Drop);
+            if let (Some(target), Some(id)) = (target, drag.id.as_ref())
+                && target != drag.source
+                && !id.is_empty()
+            {
+                let mut drops = self.at(
+                    target,
+                    &ActionTrigger::Drop,
+                    EventPhase::Fire,
+                    &EventValue::String(id.clone()),
+                );
+                for event in &mut drops {
+                    event.pointer = Some(pointer);
+                }
+                out.extend(drops);
+            }
+            return Ok(out);
+        }
         // Browser click uses the nearest common ancestor of press/release targets.
         // Crossing into the viewport background from an element has no such target.
         // Native widgets are authoritative activation targets, never decorative
@@ -825,12 +931,35 @@ impl EventRouter {
         self.validate(document, geometry)?;
         let position = self.position;
         let mut repeats = Vec::new();
+        let mut long_presses = Vec::new();
         let mut next = None::<u64>;
         for gesture in self.gestures.values_mut() {
-            if gesture.released || gesture.pointer.button != PointerButton::Primary {
+            if gesture.released
+                || gesture.pointer.button != PointerButton::Primary
+                || gesture.drag.as_ref().is_some_and(|drag| drag.active)
+            {
                 continue;
             }
             let current = position.unwrap_or(gesture.pointer.position);
+            if gesture.pointer.touch {
+                let since = *gesture.since.get_or_insert(now_ms);
+                let due = since.saturating_add(LONG_PRESS_MS);
+                if current.distance(gesture.pointer.position) > LONG_PRESS_SLOP {
+                    // It moved: a pan, not a long press.
+                    gesture.pointer.touch = false;
+                } else if now_ms >= due {
+                    long_presses.push((
+                        gesture.pointer.gesture,
+                        gesture.path.clone(),
+                        PointerEvent {
+                            position: current,
+                            ..gesture.pointer
+                        },
+                    ));
+                } else {
+                    next = Some(next.map_or(due, |next| next.min(due)));
+                }
+            }
             match gesture.held {
                 // The press itself fired this frame; repeats start from here.
                 None => gesture.held = Some((now_ms, current)),
@@ -853,11 +982,26 @@ impl EventRouter {
                 next = Some(next.map_or(due, |next| next.min(due)));
             }
         }
-        if repeats.is_empty() {
+        if repeats.is_empty() && long_presses.is_empty() {
             return Ok((Vec::new(), next));
         }
         self.tick()?;
         let mut out = Vec::new();
+        for (id, path, pointer) in long_presses {
+            // The long press is the context menu; its release clicks nothing.
+            self.abandon_press(id);
+            self.suppressed.insert(id);
+            let mut events = self.nearest(
+                geometry,
+                &path,
+                &ActionTrigger::ContextMenu,
+                &EventValue::Null,
+            );
+            for event in &mut events {
+                event.pointer = Some(pointer);
+            }
+            out.extend(events);
+        }
         for (path, pointer) in repeats {
             let mut events = self.nearest(
                 geometry,
@@ -908,6 +1052,80 @@ impl EventRouter {
     /// Unreleased presses survive frames. Call after processing native activation.
     pub fn end_input_batch(&mut self) {
         self.gestures.retain(|_, gesture| !gesture.released);
+        // Released drags and long presses had their chance to be acknowledged.
+        let (gestures, abandoned) = (&self.gestures, &self.abandoned);
+        self.suppressed
+            .retain(|id| gestures.contains_key(id) || abandoned.contains(id));
+    }
+
+    /// The nearest visible element on `path` with a `trigger` binding: what
+    /// a press drags, or where a drag drops.
+    fn with_trigger(
+        &self,
+        geometry: &GeometrySnapshot<ElementKey>,
+        path: &[ElementKey],
+        trigger: &ActionTrigger,
+    ) -> Option<ElementKey> {
+        path.iter().copied().find(|key| {
+            geometry.node(*key).is_some_and(|node| node.visible)
+                && self.mounted.get(key).is_some_and(|mounted| {
+                    mounted
+                        .actions
+                        .iter()
+                        .any(|action| &action.trigger == trigger)
+                })
+        })
+    }
+
+    /// Turns presses on `fx-drop` elements into drags once the pointer has
+    /// moved [`DRAG_THRESHOLD`] from where they were pressed. A drag cancels
+    /// the press's click and its held `MouseDown` repeats.
+    fn start_drags(&mut self, position: Pos2) {
+        for (id, gesture) in &mut self.gestures {
+            if let Some(drag) = gesture.drag.as_mut()
+                && !drag.active
+                && !gesture.released
+                && position.distance(gesture.pointer.position) > DRAG_THRESHOLD
+            {
+                drag.active = true;
+                self.suppressed.insert(*id);
+            }
+        }
+    }
+
+    /// Cancels every drag in progress, returning whether there was one. Their
+    /// release drops nothing and clicks nothing.
+    fn cancel_drags(&mut self) -> bool {
+        let dragging = |gesture: &Gesture| gesture.drag.as_ref().is_some_and(|drag| drag.active);
+        if !self.gestures.values().any(dragging) {
+            return false;
+        }
+        self.drop_gestures(|gesture| !dragging(gesture));
+        self.capture = None;
+        true
+    }
+
+    /// What to paint for the drag in progress, if any: the dragged element's
+    /// border box under the pointer, and the element it would drop on.
+    #[must_use]
+    pub fn drag_preview(&self, geometry: &GeometrySnapshot<ElementKey>) -> Option<DragPreview> {
+        let position = self.position?;
+        let drag = self
+            .gestures
+            .values()
+            .filter(|gesture| !gesture.released)
+            .find_map(|gesture| gesture.drag.as_ref().filter(|drag| drag.active))?;
+        let source = geometry.node(drag.source)?;
+        let path = geometry
+            .hit_test(position, |_| true)
+            .map_or_else(Vec::new, |key| Self::path(geometry, key));
+        Some(DragPreview {
+            source: drag.source,
+            rect: Rect::from_min_size(position - drag.grab, source.border_box.size()),
+            target: self
+                .with_trigger(geometry, &path, &ActionTrigger::Drop)
+                .filter(|target| *target != drag.source),
+        })
     }
 
     fn outside_snapshot(
@@ -1229,6 +1447,7 @@ mod tests {
             pressed,
             modifiers: Modifiers::default(),
             native_widget,
+            touch: false,
         })
     }
 
@@ -2584,6 +2803,399 @@ mod tests {
                 )
                 .unwrap_err(),
             EventError::InvalidPosition
+        );
+    }
+
+    fn press(
+        gesture: u64,
+        pressed: bool,
+        x: f32,
+        y: f32,
+        button: PointerButton,
+        touch: bool,
+    ) -> InputEvent {
+        InputEvent::Pointer(PointerEvent {
+            gesture,
+            position: pos2(x, y),
+            button,
+            pressed,
+            modifiers: Modifiers::default(),
+            native_widget: None,
+            touch,
+        })
+    }
+
+    const fn moved(x: f32, y: f32) -> InputEvent {
+        InputEvent::PointerMoved(pos2(x, y))
+    }
+
+    fn fired(events: &[UiEvent]) -> Vec<(ActionTrigger, EventValue)> {
+        events
+            .iter()
+            .filter(|event| event.phase == EventPhase::Fire)
+            .map(|event| (event.trigger.clone(), event.value.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn secondary_press_opens_the_topmost_context_menu_with_the_pointer() {
+        let document = document(node(
+            "root",
+            0.0,
+            0.0,
+            200.0,
+            200.0,
+            vec![ActionTrigger::ContextMenu],
+            vec![node(
+                "row",
+                0.0,
+                0.0,
+                100.0,
+                40.0,
+                vec![ActionTrigger::ContextMenu, ActionTrigger::Click],
+                vec![node("label", 0.0, 0.0, 50.0, 20.0, vec![], vec![])],
+            )],
+        ));
+        let (mut router, geometry) = setup(&document);
+        let events = router
+            .route(
+                &document,
+                &geometry,
+                press(1, true, 10.0, 10.0, PointerButton::Secondary, false),
+            )
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].trigger, ActionTrigger::ContextMenu);
+        assert_eq!(events[0].source.key, key(&document, "row"));
+        assert_eq!(events[0].pointer.unwrap().position, pos2(10.0, 10.0));
+        // Its release clicks nothing.
+        assert!(
+            router
+                .route(
+                    &document,
+                    &geometry,
+                    press(1, false, 10.0, 10.0, PointerButton::Secondary, false)
+                )
+                .unwrap()
+                .is_empty()
+        );
+        // A primary press is a click, not a context menu.
+        router
+            .route(&document, &geometry, pointer(2, true, 10.0, 10.0, None))
+            .unwrap();
+        assert_eq!(
+            fired(
+                &router
+                    .route(&document, &geometry, pointer(2, false, 10.0, 10.0, None))
+                    .unwrap()
+            ),
+            vec![(ActionTrigger::Click, EventValue::Null)]
+        );
+    }
+
+    #[test]
+    fn a_still_touch_long_press_opens_the_context_menu_instead_of_clicking() {
+        let document = document(node(
+            "root",
+            0.0,
+            0.0,
+            200.0,
+            200.0,
+            vec![],
+            vec![node(
+                "row",
+                0.0,
+                0.0,
+                100.0,
+                40.0,
+                vec![ActionTrigger::ContextMenu, ActionTrigger::Click],
+                vec![],
+            )],
+        ));
+        let (mut router, geometry) = setup(&document);
+        let row = key(&document, "row");
+        let menus = |events: &[UiEvent]| {
+            events
+                .iter()
+                .filter(|event| event.trigger == ActionTrigger::ContextMenu)
+                .map(|event| (event.source.key, event.pointer.unwrap().position))
+                .collect::<Vec<_>>()
+        };
+        router
+            .route(
+                &document,
+                &geometry,
+                press(1, true, 10.0, 10.0, PointerButton::Primary, true),
+            )
+            .unwrap();
+        let (events, next) = router.held_mouse_down(&document, &geometry, 100).unwrap();
+        assert!(events.is_empty());
+        assert_eq!(next, Some(100 + MOUSE_DOWN_REPEAT_MS));
+        // A finger's jitter is still a long press.
+        router
+            .route(&document, &geometry, moved(14.0, 12.0))
+            .unwrap();
+        let (events, _) = router.held_mouse_down(&document, &geometry, 599).unwrap();
+        assert!(menus(&events).is_empty());
+        let (events, _) = router
+            .held_mouse_down(&document, &geometry, 100 + LONG_PRESS_MS)
+            .unwrap();
+        assert_eq!(menus(&events), vec![(row, pos2(14.0, 12.0))]);
+        // Once only, and the release clicks nothing.
+        let (events, _) = router.held_mouse_down(&document, &geometry, 700).unwrap();
+        assert!(events.is_empty());
+        assert!(
+            fired(
+                &router
+                    .route(
+                        &document,
+                        &geometry,
+                        press(1, false, 14.0, 12.0, PointerButton::Primary, true)
+                    )
+                    .unwrap()
+            )
+            .is_empty()
+        );
+        router.end_input_batch();
+
+        // A finger that moves pans: no menu, even when it comes back.
+        router
+            .route(
+                &document,
+                &geometry,
+                press(2, true, 10.0, 10.0, PointerButton::Primary, true),
+            )
+            .unwrap();
+        router.held_mouse_down(&document, &geometry, 1000).unwrap();
+        router
+            .route(&document, &geometry, moved(10.0, 30.0))
+            .unwrap();
+        router.held_mouse_down(&document, &geometry, 1100).unwrap();
+        router
+            .route(&document, &geometry, moved(10.0, 12.0))
+            .unwrap();
+        let (events, _) = router.held_mouse_down(&document, &geometry, 2000).unwrap();
+        assert!(menus(&events).is_empty());
+        router
+            .route(
+                &document,
+                &geometry,
+                press(2, false, 10.0, 12.0, PointerButton::Primary, true),
+            )
+            .unwrap();
+        router.end_input_batch();
+
+        // A mouse never long-presses.
+        router
+            .route(
+                &document,
+                &geometry,
+                press(3, true, 10.0, 10.0, PointerButton::Primary, false),
+            )
+            .unwrap();
+        router.held_mouse_down(&document, &geometry, 3000).unwrap();
+        let (events, _) = router.held_mouse_down(&document, &geometry, 4000).unwrap();
+        assert!(menus(&events).is_empty());
+    }
+
+    fn drop_list() -> Document {
+        let item = |name: &str, y: f32| {
+            node(
+                name,
+                0.0,
+                y,
+                100.0,
+                40.0,
+                vec![ActionTrigger::Drop, ActionTrigger::Click],
+                vec![node(
+                    &format!("{name}-label"),
+                    0.0,
+                    0.0,
+                    50.0,
+                    20.0,
+                    vec![],
+                    vec![],
+                )],
+            )
+        };
+        document(node(
+            "root",
+            0.0,
+            0.0,
+            200.0,
+            200.0,
+            vec![],
+            vec![item("a", 0.0), item("b", 50.0), item("c", 100.0)],
+        ))
+    }
+
+    #[test]
+    fn dragging_one_drop_element_onto_another_runs_its_actions_with_the_id() {
+        let document = drop_list();
+        let (mut router, geometry) = setup(&document);
+        let (a, b) = (key(&document, "a"), key(&document, "b"));
+        router
+            .route(&document, &geometry, pointer(1, true, 10.0, 10.0, None))
+            .unwrap();
+        // Within the threshold it is still a press.
+        router
+            .route(&document, &geometry, moved(14.0, 14.0))
+            .unwrap();
+        assert_eq!(router.drag_preview(&geometry), None);
+        router
+            .route(&document, &geometry, moved(20.0, 60.0))
+            .unwrap();
+        let preview = router.drag_preview(&geometry).unwrap();
+        assert_eq!(preview.source, a);
+        assert_eq!(preview.target, Some(b));
+        // The box keeps the point it was grabbed by under the pointer.
+        assert_eq!(
+            preview.rect,
+            Rect::from_min_size(pos2(10.0, 50.0), vec2(100.0, 40.0))
+        );
+        // No held MouseDown repeats while dragging.
+        let (events, _) = router.held_mouse_down(&document, &geometry, 100).unwrap();
+        assert!(events.is_empty());
+        let events = router
+            .route(&document, &geometry, pointer(1, false, 20.0, 60.0, None))
+            .unwrap();
+        let fires: Vec<_> = events
+            .iter()
+            .filter(|event| event.phase == EventPhase::Fire)
+            .collect();
+        assert_eq!(fires.len(), 1, "a drop, and no click");
+        assert_eq!(fires[0].trigger, ActionTrigger::Drop);
+        assert_eq!(fires[0].source.key, b);
+        assert_eq!(fires[0].value, EventValue::String("a".into()));
+        router.end_input_batch();
+        assert_eq!(router.drag_preview(&geometry), None);
+    }
+
+    #[test]
+    fn a_drop_on_itself_or_elsewhere_does_nothing_and_a_short_move_clicks() {
+        let document = drop_list();
+        let (mut router, geometry) = setup(&document);
+        // Back onto itself.
+        router
+            .route(&document, &geometry, pointer(1, true, 10.0, 10.0, None))
+            .unwrap();
+        router
+            .route(&document, &geometry, moved(10.0, 60.0))
+            .unwrap();
+        router
+            .route(&document, &geometry, moved(30.0, 20.0))
+            .unwrap();
+        assert_eq!(router.drag_preview(&geometry).unwrap().target, None);
+        assert!(
+            fired(
+                &router
+                    .route(&document, &geometry, pointer(1, false, 30.0, 20.0, None))
+                    .unwrap()
+            )
+            .is_empty()
+        );
+        router.end_input_batch();
+        // Off every drop element.
+        router
+            .route(&document, &geometry, pointer(2, true, 10.0, 10.0, None))
+            .unwrap();
+        router
+            .route(&document, &geometry, moved(150.0, 180.0))
+            .unwrap();
+        assert!(
+            fired(
+                &router
+                    .route(&document, &geometry, pointer(2, false, 150.0, 180.0, None))
+                    .unwrap()
+            )
+            .is_empty()
+        );
+        router.end_input_batch();
+        // A press that barely moves is a click.
+        router
+            .route(&document, &geometry, pointer(3, true, 10.0, 10.0, None))
+            .unwrap();
+        router
+            .route(&document, &geometry, moved(13.0, 13.0))
+            .unwrap();
+        assert_eq!(
+            fired(
+                &router
+                    .route(&document, &geometry, pointer(3, false, 13.0, 13.0, None))
+                    .unwrap()
+            ),
+            vec![(ActionTrigger::Click, EventValue::Null)]
+        );
+        router.end_input_batch();
+        // A finger pans instead of dragging.
+        router
+            .route(
+                &document,
+                &geometry,
+                press(4, true, 10.0, 10.0, PointerButton::Primary, true),
+            )
+            .unwrap();
+        router
+            .route(&document, &geometry, moved(10.0, 60.0))
+            .unwrap();
+        assert_eq!(router.drag_preview(&geometry), None);
+    }
+
+    #[test]
+    fn escape_cancels_a_drag_and_goes_no_further() {
+        let mut root = node(
+            "root",
+            0.0,
+            0.0,
+            200.0,
+            200.0,
+            vec![ActionTrigger::Event("key-down".into())],
+            vec![],
+        );
+        root.children = drop_list().roots()[0].children.clone();
+        let document = document(root);
+        let (mut router, geometry) = setup(&document);
+        let escape = |pressed| {
+            InputEvent::Key(KeyboardEvent {
+                key: "Escape".into(),
+                code: Some("Escape".into()),
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::default(),
+                composing: false,
+                editing_consumed: false,
+            })
+        };
+        router
+            .route(&document, &geometry, pointer(1, true, 10.0, 10.0, None))
+            .unwrap();
+        router
+            .route(&document, &geometry, moved(10.0, 60.0))
+            .unwrap();
+        assert!(router.drag_preview(&geometry).is_some());
+        assert!(
+            router
+                .route(&document, &geometry, escape(true))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(router.drag_preview(&geometry), None);
+        assert!(
+            fired(
+                &router
+                    .route(&document, &geometry, pointer(1, false, 10.0, 60.0, None))
+                    .unwrap()
+            )
+            .is_empty()
+        );
+        router.end_input_batch();
+        // Without a drag, Escape reaches the page.
+        assert_eq!(
+            fired(&router.route(&document, &geometry, escape(true)).unwrap()),
+            vec![(
+                ActionTrigger::Event("key-down".into()),
+                EventValue::String("Escape".into())
+            )]
         );
     }
 }

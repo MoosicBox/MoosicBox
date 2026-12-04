@@ -1613,10 +1613,16 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 self.diagnostics.push(error.to_string());
             }
         }
+        // Whether a finger is down: its presses long-press and pan, not drag.
+        let mut touching = self.touch_scroll.touching();
         for event in raw_events {
             use crate::events::{InputEvent, PointerEvent};
             self.keyboard.observe(&event);
             match event {
+                egui::Event::Touch { phase, .. } => {
+                    touching = phase == egui::TouchPhase::Start
+                        || (touching && phase == egui::TouchPhase::Move);
+                }
                 egui::Event::PointerMoved(position) => {
                     self.pending_inputs.push(InputEvent::PointerMoved(position));
                 }
@@ -1712,6 +1718,7 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                         pressed,
                         modifiers,
                         native_widget,
+                        touch: touching,
                     }));
                 }
                 _ => {}
@@ -1790,6 +1797,9 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 }
             }
             Err(error) => self.diagnostics.push(error.to_string()),
+        }
+        if let Some(preview) = self.events.drag_preview(snapshot) {
+            paint_drag_preview(ctx, snapshot, preview);
         }
         self.actions.sync_focus(
             self.interactions
@@ -1902,6 +1912,36 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
     pub fn ready(&self, painter: &impl FramePainter) -> bool {
         !self.backlog && self.geometry.is_some() && painter.pending_resources() == 0
     }
+}
+
+/// Paints an element being dragged: its outline follows the pointer over a
+/// faint fill, the element it would drop on is outlined, and the cursor grabs.
+fn paint_drag_preview(
+    ctx: &egui::Context,
+    snapshot: &GeometrySnapshot<ElementKey>,
+    preview: crate::events::DragPreview,
+) {
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::unique("hyperchad-drag-preview"),
+    ));
+    let accent = egui::Color32::from_rgb(0x8a, 0xaa, 0xff);
+    if let Some(target) = preview.target.and_then(|key| snapshot.node(key)) {
+        painter.rect_stroke(
+            target.border_box.intersect(target.paint_clip),
+            4.0,
+            egui::Stroke::new(2.0, accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+    painter.rect(
+        preview.rect,
+        4.0,
+        egui::Color32::from_white_alpha(24),
+        egui::Stroke::new(1.5, egui::Color32::from_white_alpha(160)),
+        egui::StrokeKind::Inside,
+    );
+    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
 }
 
 fn native_hit_owner(
