@@ -1004,8 +1004,9 @@ where
                     .resolve_target(target)
                     .and_then(|target| self.finder.find_all(&target, source))
                 {
-                    Ok(ids) if !ids.is_empty() => ids,
-                    Ok(_) => return fail("action target did not match an element"),
+                    // Like the vanilla-js renderer, a target that matches
+                    // nothing (yet) is a no-op, not an evaluation failure.
+                    Ok(ids) => ids,
                     Err(error) => return fail(&error),
                 };
                 for id in ids {
@@ -1043,8 +1044,7 @@ where
                     .resolve_target(target)
                     .and_then(|target| self.finder.find_all(&target, source))
                 {
-                    Ok(ids) if !ids.is_empty() => ids,
-                    Ok(_) => return fail("input target did not match an element"),
+                    Ok(ids) => ids,
                     Err(error) => return fail(&error),
                 };
                 for id in ids {
@@ -1183,15 +1183,17 @@ where
             ActionType::Logic(logic) => {
                 let condition = match &logic.condition {
                     crate::logic::Condition::Bool(value) => *value,
-                    crate::logic::Condition::Eq(a, b) => {
-                        let (Some(a), Some(b)) = (
-                            self.calc_value(a, source, context, event_value),
-                            self.calc_value(b, source, context, event_value),
-                        ) else {
-                            return fail("condition evaluation failed");
-                        };
-                        logic_values_equal(&a, &b)
-                    }
+                    // A value that resolves to nothing, like a property of a
+                    // missing element, compares like JavaScript's `undefined`
+                    // in the vanilla-js renderer: equal only to another
+                    // missing value, never an evaluation failure.
+                    crate::logic::Condition::Eq(a, b) => match (
+                        self.calc_value(a, source, context, event_value),
+                        self.calc_value(b, source, context, event_value),
+                    ) {
+                        (Some(a), Some(b)) => logic_values_equal(&a, &b),
+                        (a, b) => a.is_none() && b.is_none(),
+                    },
                 };
                 path.push(usize::from(!condition));
                 let actions = if condition {
@@ -3027,6 +3029,54 @@ mod tests {
         // Values are equal, so true branch should execute
         assert_eq!(
             handler.get_visibility_override(10),
+            Some(&Some(Visibility::Hidden))
+        );
+    }
+
+    /// As in the vanilla-js renderer, a missing element's property is
+    /// `undefined`: the comparison is false and the else branch runs, and a
+    /// style aimed at a missing element does nothing. Neither fails.
+    #[test_log::test]
+    fn missing_elements_compare_unequal_and_take_no_styles() {
+        let mut handler = create_test_handler();
+        let context = MockActionContext::default();
+        let style = |target: &str, visibility| ActionEffect {
+            action: ActionType::Style {
+                target: ElementTarget::ById(Target::from(target)),
+                action: StyleAction::SetVisibility(visibility),
+            },
+            delay_off: None,
+            throttle: None,
+            unique: None,
+        };
+        let action = ActionType::Logic(crate::logic::If {
+            condition: crate::logic::Condition::Eq(
+                Value::Calc(crate::logic::CalcValue::Visibility {
+                    target: ElementTarget::ById(Target::from("missing")),
+                }),
+                Value::Visibility(Visibility::Hidden),
+            ),
+            actions: vec![style("test-element", Visibility::Hidden)],
+            else_actions: vec![
+                style("missing", Visibility::Hidden),
+                style("other-element", Visibility::Hidden),
+            ],
+        });
+
+        let success = handler.handle_action(
+            &action,
+            None,
+            StyleTrigger::UiEvent,
+            1,
+            &context,
+            None,
+            None,
+        );
+
+        assert!(success);
+        assert!(handler.get_visibility_override(10).is_none());
+        assert_eq!(
+            handler.get_visibility_override(20),
             Some(&Some(Visibility::Hidden))
         );
     }
