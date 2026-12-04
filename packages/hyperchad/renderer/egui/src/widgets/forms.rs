@@ -104,6 +104,8 @@ struct FormSpec {
     method: Option<String>,
     multipart: bool,
     route: Option<Route>,
+    /// The nearest form enclosing this one, whose fields a submission also sends.
+    parent: Option<ElementKey>,
 }
 
 /// Structured changes that cannot fit `NodeOutput::value` without loss.
@@ -665,6 +667,9 @@ impl FormsAdapter {
     }
 
     /// Snapshot successful fields in document order; names are neither filtered nor deduplicated.
+    /// Like vanilla-js, the fields of each enclosing parent form follow the
+    /// form's own, nearest parent first. A field belongs only to its nearest
+    /// form, so a nested form's fields are never sent twice.
     /// The submitter must be validated with `activate_button` or by the coordinator.
     ///
     /// # Errors
@@ -682,11 +687,15 @@ impl FormsAdapter {
             return Err("submitter is stale or belongs to another form".into());
         }
         let mut entries = Vec::new();
-        for key in &self.order {
-            let field = &self.fields[key];
-            if field.form == Some(form) {
-                field.entries(&mut entries);
+        let mut current = Some(form);
+        while let Some(owner) = current {
+            for key in &self.order {
+                let field = &self.fields[key];
+                if field.form == Some(owner) {
+                    field.entries(&mut entries);
+                }
             }
+            current = self.forms.get(&owner).and_then(|spec| spec.parent);
         }
         Ok(FormSubmission {
             form: spec.stamp,
@@ -1606,6 +1615,7 @@ impl FormsAdapter {
                     method: method.clone(),
                     multipart: *multipart,
                     route: container.route.clone(),
+                    parent: enclosing_form(document, key),
                 },
             );
         }

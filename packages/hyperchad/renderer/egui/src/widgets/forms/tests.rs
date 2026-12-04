@@ -352,6 +352,53 @@ fn submitter_and_reset_are_explicit_coordinator_outputs() {
     );
 }
 
+#[test]
+fn nested_form_sends_its_own_fields_then_each_enclosing_form() {
+    let inner_form = |id, children| {
+        node(
+            id,
+            Element::Form {
+                action: None,
+                method: None,
+                multipart: false,
+            },
+            children,
+        )
+    };
+    let document = document(form(vec![
+        text_input(2, Some("outer"), "before"),
+        inner_form(
+            3,
+            vec![
+                text_input(4, Some("middle"), "m"),
+                inner_form(5, vec![text_input(6, Some("inner"), "i")]),
+                text_input(7, Some("same"), "middle"),
+            ],
+        ),
+        text_input(8, Some("same"), "outer"),
+    ]));
+    let mut adapter = FormsAdapter::new();
+    adapter.reconcile(&document, &[]).unwrap();
+
+    // Innermost form first, then each ancestor form's own fields in document order.
+    let innermost = adapter.collect_submission(key(&document, 5), None).unwrap();
+    assert_eq!(
+        entries(&innermost),
+        [
+            ("inner", "i"),
+            ("middle", "m"),
+            ("same", "middle"),
+            ("outer", "before"),
+            ("same", "outer"),
+        ]
+    );
+    assert_eq!(innermost.form, document.stamp(key(&document, 5)).unwrap());
+
+    // A parent form never sends the fields of forms nested inside it.
+    let outer = adapter.collect_submission(key(&document, 1), None).unwrap();
+    assert_eq!(entries(&outer), [("outer", "before"), ("same", "outer")]);
+}
+
 fn geometry(key: ElementKey) -> NodeGeometry<ElementKey> {
     let rect = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(220.0, 32.0));
     NodeGeometry {

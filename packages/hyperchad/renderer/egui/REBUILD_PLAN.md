@@ -76,8 +76,8 @@ implement or gets wrong. Audits on 2026-11-29 and 2026-12-04 found the gaps belo
       bounded (`backend.rs:890`, `action_runtime.rs:244`).
 
 Still to do for Phase 1: confirm drag seek/volume, Space, `/`, Escape,
-the browser opening and "Now playing" scrolling in real native scenarios;
-send fields of enclosing parent forms, as vanilla-js does.
+the browser opening and "Now playing" scrolling in real native scenarios.
+Submissions send the fields of enclosing parent forms, as vanilla-js does.
 
 ## Phase 2 — Resilience and fonts
 
