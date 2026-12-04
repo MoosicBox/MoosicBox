@@ -251,14 +251,7 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
             }
         }
         self.route_widget_outputs(ctx);
-        for effects in std::mem::take(&mut self.app.action_effects) {
-            self.action_outputs.extend(effects.custom);
-            if !effects.navigation.is_empty() {
-                self.app
-                    .diagnostics
-                    .push("deferred navigation requires source-stamped H effects".to_owned());
-            }
-        }
+        self.drain_action_effects();
         for (source, url) in std::mem::take(&mut self.app.navigation_effects) {
             self.navigate(ctx, source, &url);
         }
@@ -292,6 +285,22 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
         self.stable = scene_stable && !geometry.is_empty() && geometry == self.previous_geometry;
         self.previous_geometry = geometry;
         self.update_capture(ctx);
+        self.app.publish_diagnostics();
+    }
+
+    /// Log `Log` actions and collect custom actions for the host.
+    fn drain_action_effects(&mut self) {
+        for effects in std::mem::take(&mut self.app.action_effects) {
+            for (level, message) in &effects.logs {
+                log::log!(log_level(*level), "hyperchad action: {message}");
+            }
+            self.action_outputs.extend(effects.custom);
+            if !effects.navigation.is_empty() {
+                self.app
+                    .diagnostics
+                    .push("deferred navigation requires source-stamped H effects".to_owned());
+            }
+        }
     }
 
     #[cfg(feature = "feedback")]
@@ -1208,6 +1217,17 @@ fn save_capture(image: &egui::ColorImage, path: &std::path::Path) -> Result<(), 
         let _ = std::fs::remove_file(path);
     }
     result
+}
+
+const fn log_level(level: hyperchad_actions::handler::LogLevel) -> log::Level {
+    use hyperchad_actions::handler::LogLevel;
+    match level {
+        LogLevel::Error => log::Level::Error,
+        LogLevel::Warn => log::Level::Warn,
+        LogLevel::Info => log::Level::Info,
+        LogLevel::Debug => log::Level::Debug,
+        LogLevel::Trace => log::Level::Trace,
+    }
 }
 
 #[cfg(test)]

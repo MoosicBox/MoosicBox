@@ -751,6 +751,9 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> hyperchad_renderer::Renderer f
     }
 }
 
+/// Most recent diagnostics kept for readiness checks and observation once logged.
+pub const MAX_RETAINED_DIAGNOSTICS: usize = 128;
+
 /// UI-thread-only state; no document or calculated tree is shared with producers.
 pub struct BackendFrame<C> {
     terminal_error: std::sync::Arc<std::sync::Mutex<Option<String>>>,
@@ -780,7 +783,11 @@ pub struct BackendFrame<C> {
     pub routed_events: Vec<crate::events::UiEvent>,
     /// Already-normalized inputs from the platform adapter, in native order.
     pub pending_inputs: Vec<crate::events::InputEvent>,
+    /// Failures this frame and recent ones, newest last. `publish_diagnostics`
+    /// logs each once and keeps only the latest [`MAX_RETAINED_DIAGNOSTICS`].
     pub diagnostics: Vec<String>,
+    /// Leading `diagnostics` entries already written to the log.
+    published_diagnostics: usize,
     pub interactions: Vec<NodeInteraction>,
     /// Response effects are retained for the host; unsupported effects also diagnose.
     response_sender: Option<flume::Sender<hyperchad_renderer::ResponseMetadata>>,
@@ -822,6 +829,7 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 routed_events: Vec::new(),
                 pending_inputs: Vec::new(),
                 diagnostics: Vec::new(),
+                published_diagnostics: 0,
                 interactions: Vec::new(),
                 response_sender: None,
                 response_effects: Vec::new(),
@@ -918,7 +926,24 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
 
     /// Clear accumulated diagnostics after the host has observed them.
     pub fn take_diagnostics(&mut self) -> Vec<String> {
+        self.published_diagnostics = 0;
         std::mem::take(&mut self.diagnostics)
+    }
+
+    /// Write diagnostics not yet logged to the `log` crate, then drop all but the
+    /// latest [`MAX_RETAINED_DIAGNOSTICS`] so a recurring failure cannot grow the
+    /// buffer without bound. The native host calls this once per frame.
+    pub fn publish_diagnostics(&mut self) {
+        let published = self.published_diagnostics.min(self.diagnostics.len());
+        for diagnostic in &self.diagnostics[published..] {
+            log::error!("hyperchad egui: {diagnostic}");
+        }
+        let excess = self
+            .diagnostics
+            .len()
+            .saturating_sub(MAX_RETAINED_DIAGNOSTICS);
+        self.diagnostics.drain(..excess);
+        self.published_diagnostics = self.diagnostics.len();
     }
 
     #[must_use]
@@ -1826,6 +1851,27 @@ mod tests {
                     .is_none()
             );
         }
+    }
+
+    #[test]
+    fn published_diagnostics_are_logged_once_and_bounded() {
+        let (_handle, mut frame) = BackendFrame::new(Calc);
+        for index in 0..super::MAX_RETAINED_DIAGNOSTICS + 10 {
+            frame.diagnostics.push(format!("failure {index}"));
+        }
+        frame.publish_diagnostics();
+        assert_eq!(frame.diagnostics.len(), super::MAX_RETAINED_DIAGNOSTICS);
+        assert_eq!(frame.diagnostics[0], "failure 10");
+        assert_eq!(frame.published_diagnostics, super::MAX_RETAINED_DIAGNOSTICS);
+        frame.diagnostics.push("later".into());
+        frame.publish_diagnostics();
+        assert_eq!(frame.diagnostics.len(), super::MAX_RETAINED_DIAGNOSTICS);
+        assert_eq!(frame.diagnostics.last().map(String::as_str), Some("later"));
+        assert_eq!(
+            frame.take_diagnostics().len(),
+            super::MAX_RETAINED_DIAGNOSTICS
+        );
+        assert_eq!(frame.published_diagnostics, 0);
     }
 
     #[test]
