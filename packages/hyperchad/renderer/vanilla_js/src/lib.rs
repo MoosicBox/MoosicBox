@@ -1546,6 +1546,20 @@ mod tests {
             assert_eq!(value_to_js(&value, false), ("'Escape'".to_string(), true));
         }
 
+        /// The browser compares `event.key` against the same string the shared
+        /// handler compares a native key event value against.
+        #[test_log::test]
+        fn test_value_key_matches_shared_handler_string_form() {
+            for key in [Key::Escape, Key::Space, Key::Slash, Key::Enter] {
+                assert_eq!(
+                    value_to_js(&Value::Key(key.clone()), false),
+                    (format!("'{}'", key.as_str()), true)
+                );
+            }
+            assert_eq!(value_to_js(&Value::Key(Key::Space), false).0, "' '");
+            assert_eq!(value_to_js(&Value::Key(Key::Slash), false).0, "'/'");
+        }
+
         #[test_log::test]
         fn test_value_visibility_visible() {
             let value = Value::Visibility(Visibility::Visible);

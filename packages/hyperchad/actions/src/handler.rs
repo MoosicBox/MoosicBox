@@ -282,6 +282,19 @@ pub trait ActionContext {
     }
 }
 
+/// Compares two evaluated logic values. A [`crate::Key`] equals its string
+/// form, so `get_event_value() == Key::Escape` matches the `"Escape"` event value
+/// hosts report, the way the generated JavaScript compares `event.key`.
+fn logic_values_equal(a: &crate::logic::Value, b: &crate::logic::Value) -> bool {
+    use crate::logic::Value;
+    match (a, b) {
+        (Value::Key(key), Value::String(value)) | (Value::String(value), Value::Key(key)) => {
+            key.as_str() == value
+        }
+        _ => a == b,
+    }
+}
+
 /// Trait for action event handling
 pub trait ActionEventHandler {
     /// Handle an action event
@@ -1177,7 +1190,7 @@ where
                         ) else {
                             return fail("condition evaluation failed");
                         };
-                        a == b
+                        logic_values_equal(&a, &b)
                     }
                 };
                 path.push(usize::from(!condition));
@@ -3016,6 +3029,62 @@ mod tests {
             handler.get_visibility_override(10),
             Some(&Some(Visibility::Hidden))
         );
+    }
+
+    #[test_log::test]
+    fn event_value_compares_equal_to_key_by_its_string_form() {
+        let cases = [
+            (crate::Key::Escape, "Escape", true),
+            (crate::Key::Space, " ", true),
+            (crate::Key::Slash, "/", true),
+            (crate::Key::Escape, "Enter", false),
+            (crate::Key::Slash, "Slash", false),
+        ];
+        for (key, event_value, expected) in cases {
+            for key_first in [false, true] {
+                let mut handler = create_test_handler();
+                let context = MockActionContext::default();
+                let (a, b) = if key_first {
+                    (
+                        Value::Key(key.clone()),
+                        Value::Calc(crate::logic::CalcValue::EventValue),
+                    )
+                } else {
+                    (
+                        Value::Calc(crate::logic::CalcValue::EventValue),
+                        Value::Key(key.clone()),
+                    )
+                };
+                let action = ActionType::Logic(crate::logic::If {
+                    condition: crate::logic::Condition::Eq(a, b),
+                    actions: vec![ActionEffect {
+                        action: ActionType::Style {
+                            target: ElementTarget::Id(10),
+                            action: StyleAction::SetVisibility(Visibility::Hidden),
+                        },
+                        delay_off: None,
+                        throttle: None,
+                        unique: None,
+                    }],
+                    else_actions: vec![],
+                });
+
+                assert!(handler.handle_action(
+                    &action,
+                    None,
+                    StyleTrigger::UiEvent,
+                    1,
+                    &context,
+                    Some(event_value),
+                    None,
+                ));
+                assert_eq!(
+                    handler.get_visibility_override(10).is_some(),
+                    expected,
+                    "{key:?} == {event_value:?}"
+                );
+            }
+        }
     }
 
     #[test_log::test]
