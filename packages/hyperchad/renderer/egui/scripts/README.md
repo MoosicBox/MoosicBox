@@ -139,8 +139,10 @@ on a random loopback port. Run one by hand with
 
 The launcher's `--connection http://127.0.0.1:<port>` writes that connection
 into the isolated config root exactly as the app persists it
-(`app/profiles/master/persistence.db`), routes ALSA's default device to a null
-sink so playback never reaches the host's speakers, and lifts the
+(`app/profiles/master/persistence.db`), routes ALSA's default device to a
+FIFO that a thread drains in real time (ALSA's null device would let a 30 s
+track finish in a few seconds), so playback keeps time but never reaches the
+host's speakers, and lifts the
 disconnected-mode refusals (Save/New/Connect/Select/Play, navigation outside
 `/` and `/settings`) for that run.
 
@@ -293,21 +295,27 @@ Plan shape (max 32 phases; this example edits without submitting):
 Other operations: `key` (Tab, Shift+Tab, Ctrl+A, BackSpace, Escape, Left, Right;
 seeded mode adds Return, Space, Slash, Up, Down), `wheel` with semantic
 `selector` and signed nonzero `ticks` (max 20), `hover` (pointer only), `click`
-with an optional fractional `at` point, and in seeded mode `drag` (press at
-`from`, move in `steps` to `to`, release; fractions of the target's rectangle).
+with an optional fractional `at` point and `"button": "right"` (a right click),
+and in seeded mode `drag` (press at `from`, move in `steps` to `to`, release;
+fractions of the target's rectangle, or of the `onto` selector's to drag one
+element onto another).
 `capture` takes an optional unique `name`. Assertions support `route` (the path,
 without the query string), node `visible`, `focused`, `value`, `text_matches`
 (full-match regex on the node text), `scroll_y_min`, `scroll_max_y_min` and
 `rect` (inclusive `[min, max]` physical-pixel bounds for any of `x`, `y`,
 `width`, `height` of the node's clipped rectangle), and wait (up to the phase
-deadline) while their selector does not resolve yet.
+deadline) while their selector does not resolve yet. `opened` asserts that the
+app asked the system to open that external URL: every launch puts stubs of the
+openers the `open` crate tries (`xdg-open`, `gio`, ...) first on `PATH`, which
+record the URL in `state/opened-urls.txt`, so no browser ever starts.
 `{"op":"resize","logical_client":[700,400]}` resizes the window with
 `XResizeWindow` (there is no window manager on the private display, so the
 client's own window takes the new size, as a user resize would), waits for a
 settled frame at that size times `--scale`, and records the before/after client
 size; `acceptance-resize` uses it to cross the fixture's `narrow` responsive
 breakpoint and to make the root overflow and reserve its scrollbar gutter.
-Selectors use exact id/tag/name/href/text/parent matches, plus `inside` (a
+Selectors use exact id/tag/name/href/src/text/parent matches (`src` is an
+image's source), plus `inside` (a
 descendant of one unique node), `containing` (an ancestor of one) and `nth`
 (the n-th visible match in reading order, negative from the end), and must
 resolve uniquely, including hidden nodes. Missing/ambiguous selectors fail;
@@ -322,7 +330,7 @@ Wire protocol: env `HYPERCHAD_EGUI_INTERACTION_DIR` and
 Host atomically publishes `state.json` containing version=1, nonce, pid, window_id,
 revision, frame, route, ready, diagnostics, tolerated_diagnostics, pending
 routes/resources, client_pixels,
-focused_key and nodes. Each node has parent, id/tag/name/href/text, visible/enabled,
+focused_key and nodes. Each node has parent, id/tag/name/href/src/text, visible/enabled,
 rect_pixels, value, scroll_pixels and scroll_max_pixels. Secret/password/file values
 must be null/redacted at the producer; consumer never requires those values.
 Node keys are generation-qualified; rects are clipped client-relative physical pixels.

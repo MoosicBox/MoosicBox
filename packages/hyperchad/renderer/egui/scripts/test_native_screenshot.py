@@ -505,6 +505,51 @@ class InteractionContracts(unittest.TestCase):
             )
         )
 
+    def test_right_click_drop_opened_and_src_vocabulary(self):
+        seeded = [
+            dict(op="click", button="right", selector={"id": "row"}),
+            dict(
+                op="drag",
+                selector={"id": "queue-item-2"},
+                onto={"id": "queue-item-1"},
+                **{"from": [0.5, 0.5], "to": [0.5, 0.5]},
+            ),
+            dict(op="assert", expect={"opened": "https://example.test"}),
+            dict(
+                op="assert",
+                expect={"selector": {"tag": "image", "src": "/a.svg"}, "visible": True},
+            ),
+        ]
+        CAPTURE.validate_plan(dict(version=1, phases=seeded), seeded=True)
+        for phase in [
+            dict(op="click", button="middle", selector={"id": "row"}),
+            dict(
+                op="drag",
+                selector={"id": "a"},
+                onto={"x": 1},
+                **{"from": [0, 0], "to": [0, 0]},
+            ),
+            dict(op="assert", expect={"opened": 7}),
+        ]:
+            with self.subTest(phase=phase):
+                with self.assertRaises(ValueError):
+                    CAPTURE.validate_plan(dict(version=1, phases=[phase]), seeded=True)
+
+    def test_seeded_audio_sink_is_paced_in_real_time(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            config = CAPTURE.paced_audio_sink(directory / "audio.fifo")
+            self.assertIn("type file", config)
+            self.assertIn(f"rate {CAPTURE.PACED_AUDIO_RATE}", config)
+            self.assertTrue((directory / "audio.fifo").is_fifo())
+            # A second of audio takes about a second to drain.
+            second = CAPTURE.PACED_AUDIO_RATE * CAPTURE.PACED_AUDIO_FRAME_BYTES
+            start = time.monotonic()
+            with open(directory / "audio.fifo", "wb") as fifo:
+                # Blocks once the pipe is full, until the drain catches up.
+                fifo.write(bytes(second))
+            self.assertGreaterEqual(time.monotonic() - start, 0.5)
+
     def test_native_input_fails_before_events_without_overflow_or_safe_target(self):
         native = CAPTURE.NativeXTest.__new__(CAPTURE.NativeXTest)
         native.verify = lambda state: None

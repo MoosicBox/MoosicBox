@@ -400,9 +400,7 @@ def selector_valid(selector, depth=0):
         "src",
         "text",
         "parent",
-    } and all(
-        value is None or isinstance(value, str) for value in plain.values()
-    )
+    } and all(value is None or isinstance(value, str) for value in plain.values())
 
 
 def ancestors(state, key):
@@ -1045,7 +1043,7 @@ def paced_audio_sink(fifo):
     return (
         f'pcm.paced {{ type file; slave.pcm {{ type null }}; file "{fifo}"; '
         'format "raw" }\n'
-        "pcm.!default { type plug; slave { pcm \"paced\"; format S16_LE; "
+        'pcm.!default { type plug; slave { pcm "paced"; format S16_LE; '
         f"rate {PACED_AUDIO_RATE}; channels 2 }} }}\n"
         "ctl.!default { type hw card 0 }\n"
     )
