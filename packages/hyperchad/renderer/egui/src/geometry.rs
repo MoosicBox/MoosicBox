@@ -7,6 +7,7 @@
 //! Only `Relative` establishes an absolute containing block in the current
 //! calculator. Fixed coordinates resolve and project relative to the viewport.
 //! Sticky uses the shared axis constraint solver without altering normal flow.
+//! `translate` offsets a box and its subtree for paint and hit testing only.
 
 use std::collections::BTreeMap;
 
@@ -174,6 +175,8 @@ struct Placement {
     origin: Pos2,
     visible: bool,
     sticky_insets: Option<[Option<f32>; 4]>,
+    /// Paint-only `translate` offset in document units.
+    translate: Vec2,
     view_size: Vec2,
     layer: Layer,
 }
@@ -187,7 +190,8 @@ enum Layer {
     /// Positioned (`relative`/`absolute`): painted after the in-flow content
     /// of its stacking context, in tree order, with its in-flow descendants.
     Positioned,
-    /// Creates a stacking context (`fixed`, `sticky`, opacity below 1):
+    /// Creates a stacking context (`fixed`, `sticky`, opacity below 1,
+    /// `translate`, which is a CSS transform):
     /// positioned like `Positioned`, and painted atomically.
     Context,
 }
@@ -257,6 +261,7 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
                     origin: Pos2::ZERO,
                     visible: true,
                     sticky_insets: None,
+                    translate: Vec2::ZERO,
                     view_size: viewport.logical_size()?,
                     layer: Layer::Flow,
                 },
@@ -326,8 +331,8 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
             } else {
                 (Vec2::ZERO, viewport.rect)
             };
-            // Sticky is a DOM-subtree displacement, even when an absolute
-            // descendant skips static ancestors for its scroll/clip chain.
+            // Sticky and translate are DOM-subtree displacements, even when an
+            // absolute descendant skips static ancestors for its scroll/clip chain.
             let inherited_sticky = if n.fixed {
                 Vec2::ZERO
             } else {
@@ -354,7 +359,7 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
                     project(self.nodes[i].border_box),
                     project(self.nodes[i].margin_box),
                 ),
-            )?;
+            )? + placements[i].translate * viewport.zoom;
             translations[i] += displacement / viewport.zoom;
             sticky_translations[i] = inherited_sticky + displacement / viewport.zoom;
             let n = &mut self.nodes[i];
@@ -602,6 +607,15 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
         {
             return Err(invalid());
         }
+        // Like a CSS transform, translate moves paint and hit testing, never
+        // layout: scroll extents and siblings use the untranslated boxes.
+        let translate = vec2(
+            tree.calculated_translate_x.unwrap_or_default(),
+            tree.calculated_translate_y.unwrap_or_default(),
+        );
+        if !translate.is_finite() {
+            return Err(invalid());
+        }
         let visible = tree
             .visibility
             .map_or(placement.visible, |v| v != Visibility::Hidden);
@@ -667,6 +681,8 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
         };
         let layer = if matches!(tree.position, Some(Position::Fixed | Position::Sticky))
             || tree.calculated_opacity.is_some_and(|opacity| opacity < 1.0)
+            || tree.calculated_translate_x.is_some()
+            || tree.calculated_translate_y.is_some()
         {
             Layer::Context
         } else if matches!(tree.position, Some(Position::Relative | Position::Absolute)) {
@@ -677,6 +693,7 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
         placements.push(Placement {
             geometry_parent: containing,
             sticky_insets,
+            translate,
             layer,
             ..placement
         });
@@ -697,6 +714,7 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
                     origin: content_box.min,
                     visible,
                     sticky_insets: None,
+                    translate: Vec2::ZERO,
                     view_size,
                     layer: Layer::Flow,
                 },
@@ -713,7 +731,8 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
 
 /// CSS painting order without `z-index` (CSS 2.2 Appendix E).
 ///
-/// Each stacking context (a root, `fixed`, `sticky`, opacity below 1) paints
+/// Each stacking context (a root, `fixed`, `sticky`, opacity below 1,
+/// `translate`) paints
 /// itself, then its in-flow non-positioned descendants in tree order, then its
 /// positioned descendants and child contexts in tree order. A positioned node
 /// paints with its in-flow descendants; its own positioned descendants join
@@ -933,6 +952,53 @@ mod tests {
             bars[0].track,
             Rect::from_min_max(pos2(188.0, 2.0), pos2(198.0, 98.0))
         );
+    }
+
+    #[test]
+    fn translate_moves_paint_and_hit_testing_but_not_layout() {
+        let tree = |translate: Option<(f32, f32)>| {
+            let mut root = node(1, 0.0, 0.0, 100.0, 100.0);
+            root.overflow_y = LayoutOverflow::Scroll;
+            let mut moved = node(2, 10.0, 10.0, 20.0, 20.0);
+            moved.calculated_translate_x = translate.map(|t| t.0);
+            moved.calculated_translate_y = translate.map(|t| t.1);
+            moved.children.push(node(3, 2.0, 2.0, 5.0, 5.0));
+            root.children.push(moved);
+            root.children.push(node(4, 0.0, 40.0, 10.0, 10.0));
+            root.children.push(node(5, 0.0, 150.0, 10.0, 10.0));
+            root
+        };
+        let plain = build(&tree(None), &BTreeMap::new());
+        let translated_tree = tree(Some((15.0, -5.0)));
+        let translated = build(&translated_tree, &BTreeMap::new());
+        // Zoom 2: the box and its descendants paint 30 right and 10 up.
+        let offset = vec2(30.0, -10.0);
+        for key in [2, 3] {
+            let (before, after) = (plain.node(key).unwrap(), translated.node(key).unwrap());
+            assert_eq!(after.border_box, before.border_box.translate(offset));
+            assert_eq!(after.content_box, before.content_box.translate(offset));
+            assert_eq!(after.transform.origin, before.transform.origin + offset);
+        }
+        assert_eq!(translated.node(2).unwrap().border_box.min, pos2(60.0, 30.0));
+        // Siblings, the scroll range and the calculated layout are unchanged.
+        assert_eq!(
+            translated.node(4).unwrap().border_box,
+            plain.node(4).unwrap().border_box
+        );
+        assert_eq!(
+            translated.node(1).unwrap().scroll_max,
+            plain.node(1).unwrap().scroll_max
+        );
+        assert_eq!(translated_tree.children[0].calculated_x, Some(10.0));
+        // A transform paints above later in-flow siblings, like CSS.
+        assert_eq!(
+            translated.paint_order().map(|n| n.key).collect::<Vec<_>>(),
+            [1, 4, 5, 2, 3]
+        );
+        // Hit testing follows the painted box.
+        assert_eq!(translated.hit_test(pos2(90.0, 35.0), |k| k == 2), Some(2));
+        assert_eq!(translated.hit_test(pos2(40.0, 75.0), |k| k == 2), None);
+        assert_eq!(plain.hit_test(pos2(40.0, 75.0), |k| k == 2), Some(2));
     }
 
     #[test]
