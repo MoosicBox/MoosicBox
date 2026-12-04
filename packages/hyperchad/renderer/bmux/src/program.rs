@@ -3712,12 +3712,15 @@ impl BmuxProgram {
     }
 
     fn message(&mut self, message: Message) -> Result<(), Error> {
+        // New canvas pixels are painted into the committed layout, like a
+        // resource; see `update_canvas`
         if !matches!(
             &message,
             Message::Completed {
                 work: Completion::Resource { .. },
                 ..
             } | Message::ResourcePrepared(_)
+                | Message::Canvas(_)
         ) {
             self.resource_paint_only = false;
             self.geometry_dirty = true;
@@ -3785,7 +3788,10 @@ impl BmuxProgram {
                     log::error!("bmux: failed to apply a pushed view: {e:?}");
                 }
             }
-            Message::Canvas(update) => self.update_canvas(&update)?,
+            Message::Canvas(update) => {
+                self.update_canvas(&update)?;
+                self.paint_dirty = true;
+            }
             Message::Emit(name, value) => {
                 self.emit_named(&name, value.as_deref())?;
             }
@@ -4527,6 +4533,17 @@ fn count_resource_scan(calls: usize, predicates: usize) {
     });
 }
 
+/// Whether `event` can change the page's geometry. Merely crossing a hit
+/// region is not a document mutation: hover actions and native controls mark
+/// geometry dirty when they actually change it. New canvas pixels only need
+/// painting.
+fn may_change_geometry(event: &RuntimeEvent<Message>) -> bool {
+    !matches!(
+        event,
+        RuntimeEvent::Terminal(Event::Mouse(mouse)) if mouse.kind == MouseEventKind::Move
+    ) && !matches!(event, RuntimeEvent::Message(Message::Canvas(_)))
+}
+
 impl Program for BmuxProgram {
     type Message = Message;
     type Error = Error;
@@ -4609,9 +4626,7 @@ impl Program for BmuxProgram {
             &event,
             RuntimeEvent::Terminal(Event::Mouse(mouse)) if mouse.kind == MouseEventKind::Move
         );
-        // Merely crossing a hit region is not a document mutation. Hover actions
-        // and native controls mark geometry dirty when they actually change it.
-        self.geometry_dirty |= !pointer_move;
+        self.geometry_dirty |= may_change_geometry(&event);
         self.styles_changed = false;
         let generation_before = self.state.generation();
         match event {
@@ -5048,6 +5063,47 @@ mod runtime_regressions {
                 .iter()
                 .any(|work| { matches!(work, Work::Navigate(url) if url == "/albums?albumId=42") })
         );
+    }
+
+    #[test]
+    fn canvas_updates_repaint_without_layout() {
+        use hyperchad_renderer::canvas::CanvasAction;
+        let mut program = program();
+        program
+            .apply_view(
+                View::from(Container {
+                    children: vec![Container {
+                        str_id: Some("visualization".into()),
+                        element: Element::Canvas,
+                        width: Some(hyperchad_transformer::Number::Integer(80)),
+                        height: Some(hyperchad_transformer::Number::Integer(32)),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                None,
+            )
+            .unwrap();
+        program.prepare().unwrap();
+        program.commit_prepared();
+        let update = || {
+            Message::Canvas(CanvasUpdate {
+                target: "visualization".into(),
+                canvas_actions: vec![CanvasAction::Clear],
+            })
+        };
+        // The first update creates the canvas's surface
+        program.message(update()).unwrap();
+        program.prepare().unwrap();
+        program.commit_prepared();
+
+        for _ in 0..3 {
+            program.update(RuntimeEvent::Message(update())).unwrap();
+            assert!(!program.geometry_dirty);
+            program.prepare().unwrap();
+            assert_eq!(program.performance.full_layouts, 0);
+            program.commit_prepared();
+        }
     }
 
     #[test]
