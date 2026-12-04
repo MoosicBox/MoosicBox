@@ -22,6 +22,61 @@ use crate::{RENDERER, STATE};
 /// The volume to restore when playback is unmuted.
 static VOLUME_BEFORE_MUTE: std::sync::RwLock<f64> = std::sync::RwLock::new(1.0);
 
+#[derive(Default)]
+struct PendingSeek {
+    latest: Option<UpdateSession>,
+    active: bool,
+}
+
+/// Coalesces rapid seek actions (for example while dragging across the
+/// visualization bar) so only the latest requested position is sent instead of
+/// queueing a backlog of server-side stream restarts.
+static PENDING_SEEK: std::sync::LazyLock<std::sync::Mutex<PendingSeek>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(PendingSeek::default()));
+
+fn enqueue_seek(update: UpdateSession) {
+    let should_spawn = {
+        let mut pending = PENDING_SEEK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.latest = Some(update);
+        if pending.active {
+            false
+        } else {
+            pending.active = true;
+            true
+        }
+    };
+
+    if should_spawn {
+        switchy_async::runtime::Handle::current().spawn_with_name(
+            "moosicbox_app: coalesced seek",
+            async move {
+                loop {
+                    let next = {
+                        let mut pending = PENDING_SEEK
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let next = pending.latest.take();
+                        if next.is_none() {
+                            pending.active = false;
+                        }
+                        next
+                    };
+
+                    let Some(update) = next else {
+                        break;
+                    };
+
+                    if let Err(e) = send(update).await {
+                        log::error!("Failed to send coalesced seek update: {e:?}");
+                    }
+                }
+            },
+        );
+    }
+}
+
 /// Handles UI actions and dispatches them to the appropriate handlers.
 ///
 /// # Examples
@@ -276,48 +331,39 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                         .ok_or(AppStateError::ActionMissingParam)?
                         .as_f32(None::<&Box<dyn Fn(&actions::logic::CalcValue) -> Option<Value>>>)
                         .ok_or(AppStateError::ActionInvalidParam)?;
-                    let session = STATE.get_current_session_ref().await;
-                    if let Some(session) = session {
-                        if let Some(position) = session.position {
-                            if let Some(duration) = session
+                    let snapshot = {
+                        let session = STATE.get_current_session_ref().await;
+                        session.as_ref().and_then(|session| {
+                            let position = session.position?;
+                            let duration = session
                                 .playlist
                                 .tracks
                                 .get(position as usize)
-                                .map(|x| x.duration)
-                            {
-                                let seek = duration * f64::from(seek);
+                                .map(|x| x.duration)?;
+                            Some((duration, session.playing, session.seek))
+                        })
+                    };
+                    let Some((duration, playing, current_seek)) = snapshot else {
+                        log::debug!("handle_action: SeekCurrentTrackPercent: no active track");
+                        return Ok(());
+                    };
+                    let seek = duration * f64::from(seek);
 
-                                if seek < 0.0 || seek > duration {
-                                    log::debug!(
-                                        "handle_action: SeekCurrentTrackPercent: target seek is out of track duration bounds"
-                                    );
-                                    Ok(())
-                                } else if !session.playing
-                                    && session.seek.is_some_and(|x| (x - seek).abs() < 0.1)
-                                {
-                                    log::debug!(
-                                        "handle_action: SeekCurrentTrackPercent: already at desired position"
-                                    );
-                                    Ok(())
-                                } else {
-                                    send(UpdateSession {
-                                        seek: Some(seek),
-                                        ..base
-                                    })
-                                    .await
-                                }
-                            } else {
-                                log::debug!("handle_action: SeekCurrentTrackPercent: no track");
-                                Ok(())
-                            }
-                        } else {
-                            log::debug!("handle_action: SeekCurrentTrackPercent: no position");
-                            Ok(())
-                        }
+                    if seek < 0.0 || seek > duration {
+                        log::debug!(
+                            "handle_action: SeekCurrentTrackPercent: target seek is out of track duration bounds"
+                        );
+                    } else if !playing && current_seek.is_some_and(|x| (x - seek).abs() < 0.1) {
+                        log::debug!(
+                            "handle_action: SeekCurrentTrackPercent: already at desired position"
+                        );
                     } else {
-                        log::debug!("handle_action: SeekCurrentTrackPercent: no session");
-                        Ok(())
+                        enqueue_seek(UpdateSession {
+                            seek: Some(seek),
+                            ..base
+                        });
                     }
+                    Ok(())
                 }
                 Action::PlayAlbum {
                     album_id,

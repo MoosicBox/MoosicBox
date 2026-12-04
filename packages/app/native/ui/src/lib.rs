@@ -439,11 +439,17 @@ pub fn player(state: &State) -> Containers {
                     cursor=pointer
                     width=100%
                     height=(VIZ_HEIGHT)
+                    fx-click=fx {
+                        invoke(
+                            Action::SeekCurrentTrackPercent,
+                            (get_mouse_x_self() / get_width_px_self()).clamp(0.0, 1.0)
+                        )
+                    }
                     fx-mouse-down=fx {
                         invoke(
                             Action::SeekCurrentTrackPercent,
                             (get_mouse_x_self() / get_width_px_self()).clamp(0.0, 1.0)
-                        ).throttle(100)
+                        ).throttle(150)
                     }
                     fx-resize=fx { invoke(Action::RefreshVisualization, get_width_px_self()) }
                     fx-immediate=fx { invoke(Action::RefreshVisualization, get_width_px_self()) }
