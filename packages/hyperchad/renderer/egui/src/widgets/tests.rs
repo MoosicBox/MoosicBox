@@ -450,6 +450,81 @@ fn paint_once(
     output
 }
 
+/// Drags over a text node from `from` to `to`, then copies; returns the
+/// copied text and the cursor shown while hovering it.
+fn drag_select_and_copy(
+    node: &Container,
+    from: egui::Pos2,
+    to: egui::Pos2,
+) -> (Option<String>, egui::CursorIcon) {
+    use egui::{Event, PointerButton};
+    let (document, stamp) = document(node.clone());
+    let mut painter =
+        WidgetPainter::new(Adapter::default(), Adapter::default(), Adapter::default());
+    painter.reconcile(&document, &[]).unwrap();
+    let context = egui::Context::default();
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let mut copied = None;
+    let mut hover_cursor = None;
+    for events in [
+        vec![Event::PointerMoved(from)],
+        vec![button(from, true)],
+        vec![Event::PointerMoved(to)],
+        vec![button(to, false)],
+        vec![Event::Copy],
+    ] {
+        let mut output = context.run_pass(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                ctx.root_ui(|ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        painter
+                            .paint_node(ui, stamp, node, node, &geometry(stamp))
+                            .unwrap();
+                    })
+                });
+            },
+        );
+        output.textures_delta.clear();
+        hover_cursor.get_or_insert(output.platform_output.cursor_icon);
+        for command in output.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                copied = Some(text);
+            }
+        }
+    }
+    (copied, hover_cursor.unwrap())
+}
+
+#[test]
+fn static_text_selects_with_a_drag_and_copies_unless_user_select_none() {
+    use hyperchad_transformer::models::UserSelect;
+    let text = |user_select| Container {
+        element: Element::Text {
+            value: "Hello world".to_owned(),
+        },
+        calculated_font_size: Some(14.0),
+        calculated_text_wrap_width: Some(f32::INFINITY),
+        user_select,
+        ..Default::default()
+    };
+    let (from, to) = (pos2(10.5, 27.0), pos2(129.0, 27.0));
+    let (copied, cursor) = drag_select_and_copy(&text(None), from, to);
+    assert_eq!(copied.as_deref(), Some("Hello world"));
+    assert_eq!(cursor, egui::CursorIcon::Text);
+    let (copied, cursor) = drag_select_and_copy(&text(Some(UserSelect::None)), from, to);
+    assert_eq!(copied, None);
+    assert_eq!(cursor, egui::CursorIcon::Default);
+}
+
 #[test]
 fn debug_elements_get_an_outline_over_their_border_box() {
     let outlines = |debug| {

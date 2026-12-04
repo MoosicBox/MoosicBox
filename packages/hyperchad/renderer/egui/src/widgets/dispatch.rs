@@ -203,7 +203,12 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
         text_style.establish_ellipsis(calculated, geometry.content_box);
         self.text_styles.insert(stamp.key, text_style.clone());
         let clips = self.rounded_clips(calculated, geometry);
-        let cursor = self.inherit_cursor(calculated, geometry);
+        let cursor = self.inherit_cursor(calculated, geometry).or_else(|| {
+            // Browsers show the text cursor over selectable text.
+            (matches!(authored.element, Element::Raw { .. } | Element::Text { .. })
+                && text_style.selectable())
+            .then_some(Cursor::Text)
+        });
         // Even fully clipped ancestors prepare inherited state for escaping children.
         if geometry.visible_bounds().is_none() {
             return Ok(None);
@@ -245,14 +250,8 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
                 (output, false)
             }
             _ => {
-                let semantics = self.paint_structure(
-                    &painter,
-                    stamp,
-                    authored,
-                    calculated,
-                    geometry,
-                    &text_style,
-                )?;
+                let semantics =
+                    self.paint_structure(ui, stamp, authored, calculated, geometry, &text_style)?;
                 let output =
                     self.structural_response(ui, &painter, stamp, authored, geometry, semantics);
                 (output, true)
@@ -500,13 +499,16 @@ impl<F, R, C> WidgetPainter<F, R, C> {
     }
     fn paint_structure(
         &self,
-        painter: &egui::Painter,
+        ui: &egui::Ui,
         stamp: ElementStamp,
         authored: &Container,
         calculated: &Container,
         geometry: &NodeGeometry<ElementKey>,
         text_style: &text::TextStyle,
     ) -> Result<(Role, bool), String> {
+        let painter = &ui
+            .painter()
+            .with_clip_rect(geometry.paint_clip.intersect(ui.clip_rect()));
         Ok(match &authored.element {
             // Raw is also the production HTML parser's ordinary text-run node.
             // Native policy is literal text for BOTH variants, not HTML execution
@@ -514,7 +516,7 @@ impl<F, R, C> WidgetPainter<F, R, C> {
             // corrupt legitimate text. HTML-only unescaped markup has no native
             // interpretation; its source is deliberately displayed verbatim.
             Element::Raw { value } | Element::Text { value } => {
-                text::paint_text(
+                let run = text::text_run(
                     painter,
                     calculated,
                     text_style,
@@ -522,6 +524,15 @@ impl<F, R, C> WidgetPainter<F, R, C> {
                     geometry.content_box,
                     geometry.transform.scale,
                 )?;
+                if text_style.selectable() {
+                    text::paint_selectable_text(
+                        ui,
+                        egui::Id::unique(("hyperchad-text-selection", stamp.key)),
+                        run,
+                    );
+                } else {
+                    painter.galley(run.origin, run.galley, run.color);
+                }
                 (Role::Label, false)
             }
             Element::Button { .. } => (Role::Button, true),

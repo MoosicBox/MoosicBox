@@ -7,7 +7,7 @@ use hyperchad_transformer::{
     Container, Element,
     models::{
         LayoutOverflow, TextAlign, TextDecorationLine, TextDecorationStyle, TextOverflow,
-        WhiteSpace,
+        UserSelect, WhiteSpace,
     },
 };
 
@@ -27,6 +27,9 @@ pub(super) struct TextStyle {
     /// its inline content (`text-overflow: ellipsis`). Not inherited past
     /// block-level descendants, as `text-overflow` is not inherited in CSS.
     ellipsis_edge: Option<f32>,
+    /// Whether text here cannot be selected with the pointer (used
+    /// `user-select: none`).
+    unselectable: bool,
 }
 
 impl TextStyle {
@@ -47,7 +50,21 @@ impl TextStyle {
             text_decoration: node.text_decoration.clone().or(inherited.text_decoration),
             text_align: node.text_align.or(inherited.text_align),
             white_space: node.white_space.or(inherited.white_space),
+            unselectable: match node.user_select {
+                Some(UserSelect::None) => true,
+                Some(UserSelect::Text | UserSelect::All) => false,
+                Some(UserSelect::Auto) | None => inherited.unselectable || activates(node),
+            },
         }
+    }
+
+    /// Whether text with this style is selectable with the pointer, as in a
+    /// browser: by default (`user-select: auto`) all text is, except the
+    /// labels of controls a press activates (buttons, links, summaries),
+    /// where a browser starts no selection either; `user-select: none`
+    /// prevents it for a subtree and `text`/`all` re-allow it.
+    pub(super) const fn selectable(&self) -> bool {
+        !self.unselectable
     }
 
     /// Makes `node` the ellipsis block for its inline content when CSS would:
@@ -67,6 +84,15 @@ impl TextStyle {
             self.ellipsis_edge = Some(content_box.right());
         }
     }
+}
+
+/// Controls a press activates. Browsers start no text selection on their
+/// labels: a press clicks (or drags a link) instead.
+const fn activates(node: &Container) -> bool {
+    matches!(
+        node.element,
+        Element::Button { .. } | Element::Anchor { href: Some(_), .. } | Element::Summary
+    )
 }
 
 const fn is_text(node: &Container) -> bool {
@@ -91,6 +117,15 @@ fn resolved_weight(style: &TextStyle, baseline: Option<u16>) -> Result<TextFontW
     )
 }
 
+/// Laid-out text, ready to paint at `origin`.
+pub(super) struct TextRun {
+    pub(super) origin: egui::Pos2,
+    pub(super) galley: std::sync::Arc<egui::Galley>,
+    pub(super) color: Color32,
+}
+
+/// Paints a text node's run with `painter`.
+#[cfg(test)]
 pub(super) fn paint_text(
     painter: &egui::Painter,
     node: &Container,
@@ -99,6 +134,47 @@ pub(super) fn paint_text(
     rect: egui::Rect,
     scale: f32,
 ) -> Result<(), String> {
+    let run = text_run(painter, node, style, value, rect, scale)?;
+    painter.galley(run.origin, run.galley, run.color);
+    Ok(())
+}
+
+/// Paints a text node's run, selectable with the pointer like browser text:
+/// click-drag selects (also across text nodes), a double or triple click
+/// selects a word or line, Ctrl/Cmd+C copies, a click elsewhere or Escape
+/// deselects. This is egui's label selection. On a touch screen a drag pans
+/// instead, so text is selected with clicks only, like egui labels.
+///
+/// The selection widget is separate from the node's structural response,
+/// so text never becomes a native click owner.
+pub(super) fn paint_selectable_text(ui: &egui::Ui, id: egui::Id, run: TextRun) {
+    let mut sense = if ui.input(egui::InputState::has_touch_screen) {
+        egui::Sense::click()
+    } else {
+        egui::Sense::click_and_drag()
+    };
+    sense -= egui::Sense::FOCUSABLE;
+    let response = ui.interact(run.galley.rect.translate(run.origin.to_vec2()), id, sense);
+    egui::text_selection::LabelSelectionState::label_text_selection(
+        ui,
+        &response,
+        run.origin,
+        run.galley,
+        run.color,
+        Stroke::NONE,
+    );
+}
+
+/// Lays out a text node and paints its decorations; the caller paints the
+/// returned run.
+pub(super) fn text_run(
+    painter: &egui::Painter,
+    node: &Container,
+    style: &TextStyle,
+    value: &str,
+    rect: egui::Rect,
+    scale: f32,
+) -> Result<TextRun, String> {
     let foreground = style.color.map_or(Color32::BLACK, color);
     let size = style.size.unwrap_or(14.0) * scale;
     if !size.is_finite() || size <= 0.0 {
@@ -190,8 +266,11 @@ pub(super) fn paint_text(
             );
         }
     }
-    painter.galley(origin, galley, foreground);
-    Ok(())
+    Ok(TextRun {
+        origin,
+        galley,
+        color: foreground,
+    })
 }
 
 type Decoration = (TextDecorationLine, TextDecorationStyle, Stroke);
@@ -644,6 +723,55 @@ mod tests {
             FontRegistry::bundled().resolve(None, Some(400), 14.0),
             FontRegistry::bundled().resolve(None, None, 14.0)
         );
+    }
+
+    #[test]
+    fn user_select_follows_the_browser_defaults() {
+        let node = |element, user_select| Container {
+            element,
+            user_select,
+            ..Default::default()
+        };
+        let selectable = |path: &[Container]| {
+            path.iter()
+                .fold(None, |parent: Option<TextStyle>, node| {
+                    Some(TextStyle::resolve(node, parent.as_ref()))
+                })
+                .unwrap()
+                .selectable()
+        };
+        let text = || node(Element::Text { value: "a".into() }, None);
+        let link = |href: Option<&str>| Element::Anchor {
+            target: None,
+            href: href.map(str::to_owned),
+        };
+        // Text is selectable by default (`auto`), also in a plain anchor.
+        assert!(selectable(&[node(Element::Div, None), text()]));
+        assert!(selectable(&[node(link(None), None), text()]));
+        // Not in a control a press activates.
+        assert!(!selectable(&[
+            node(Element::Button { r#type: None }, None),
+            text()
+        ]));
+        assert!(!selectable(&[node(link(Some("/a")), None), text()]));
+        assert!(!selectable(&[node(Element::Summary, None), text()]));
+        // `none` holds for the subtree; `text` and `all` re-allow selection.
+        let unselectable = node(Element::Div, Some(UserSelect::None));
+        assert!(!selectable(&[unselectable.clone(), text()]));
+        assert!(!selectable(&[
+            unselectable.clone(),
+            node(Element::Span, Some(UserSelect::Auto)),
+            text()
+        ]));
+        assert!(selectable(&[
+            unselectable,
+            node(Element::Span, Some(UserSelect::Text)),
+            text()
+        ]));
+        assert!(selectable(&[
+            node(Element::Button { r#type: None }, Some(UserSelect::All)),
+            text()
+        ]));
     }
 
     #[test]
