@@ -4,17 +4,13 @@ The goal is one proper native renderer for HyperChad: every MoosicBox native pag
 and flow works on egui, it looks like the HTML renderer, it never fails silently,
 and a repeatable screenshot suite proves it in CI.
 
-## Where things stand (2026-12-04, master `09437ed31`)
+## Where things stand (2026-12-04)
 
-The October rebuild is in place. v1/v2 are gone. A single `EguiRenderer` handles
-the shared calculator layout, geometry/clip/scroll projection, sticky and fixed
-positioning, tables, native forms, images, canvas, async routing and resources.
-Its tests pass: 236 unit, 11 feedback and 1 doctest. The native screenshot runs
-recorded in October predate the egui 0.37 upgrade (`5b51ec1b2`), so they must be
-re-run.
-
-Since then the app-parity work added HyperChad primitives that egui either doesn't
-implement or gets wrong. Audits on 2026-11-29 and 2026-12-04 found the gaps below.
+Phases 0–6 are done on `bcode/hyperchad-egui`, rebased on origin/master. The real
+MoosicBox app runs on egui against a seeded server, and 42 visual scenarios
+pass: X11, Wayland (headless sway), IME (ibus over XIM) and window resize, all
+against LFS reference screenshots. Unticked items below are follow-ups or need
+hardware this machine doesn't have (macOS).
 
 ## Decisions
 
