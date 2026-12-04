@@ -11265,6 +11265,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_fft"
+version = "0.1.0"
+
+[[package]]
 name = "moosicbox_files"
 version = "0.5.0"
 dependencies = [

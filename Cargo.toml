@@ -32,6 +32,7 @@ default-members = [
     "packages/date_utils",
     "packages/downloader",
     "packages/env_utils",
+    "packages/fft",
     "packages/files",
     "packages/gpipe",
     "packages/gpipe/ast",
@@ -231,6 +232,7 @@ members = [
     "packages/date_utils",
     "packages/downloader",
     "packages/env_utils",
+    "packages/fft",
     "packages/files",
     "packages/gpipe",
     "packages/gpipe/ast",
@@ -479,6 +481,7 @@ moosicbox_date_utils               = { version = "0.5.0", default-features = fal
 moosicbox_dash                     = { version = "0.5.0", default-features = false, path = "packages/dash" }
 moosicbox_downloader               = { version = "0.5.0", default-features = false, path = "packages/downloader" }
 moosicbox_env_utils                = { version = "0.5.0", default-features = false, path = "packages/env_utils" }
+moosicbox_fft                      = { version = "0.1.0", default-features = false, path = "packages/fft" }
 moosicbox_files                    = { version = "0.5.0", default-features = false, path = "packages/files" }
 moosicbox_image                    = { version = "0.5.0", default-features = false, path = "packages/image" }
 moosicbox_json_utils               = { version = "0.5.0", default-features = false, path = "packages/json_utils" }

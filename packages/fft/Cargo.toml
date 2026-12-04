@@ -1,0 +1,19 @@
+[package]
+authors     = { workspace = true }
+categories  = ["algorithms", "mathematics", "multimedia::audio"]
+description = "MoosicBox FFT: fast Fourier transforms of any length, real-input transforms, and window functions"
+edition     = { workspace = true }
+keywords    = ["dft", "fft", "fourier", "signal", "spectrum"]
+license     = { workspace = true }
+name        = "moosicbox_fft"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.1.0"
+
+[package.metadata]
+examples = true
+
+[features]
+default = []
+
+fail-on-warnings = []
