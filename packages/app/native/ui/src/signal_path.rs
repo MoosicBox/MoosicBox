@@ -41,6 +41,10 @@ pub const fn quality_colors(
 }
 
 /// Renders the initial footer indicator dot slot (loads its live state immediately).
+///
+/// The outer trigger `<button>` stays mounted across partial updates so its
+/// `toggle_visibility()` action on `#signal-path-popover` is never reverted when
+/// the inner `#signal-path-dot` indicator updates.
 #[must_use]
 pub fn signal_path_dot_slot(playing: bool) -> Containers {
     let quality = if playing {
@@ -49,8 +53,21 @@ pub fn signal_path_dot_slot(playing: bool) -> Containers {
         SignalQuality::Idle
     };
     container! {
-        div id=(SIGNAL_PATH_DOT_ID) hx-get="/signal-path-dot" hx-trigger="load" {
-            (signal_path_dot_button(playing, quality))
+        button
+            #signal-path-trigger
+            width=24
+            height=24
+            margin-left=8
+            direction=row
+            align-items=center
+            justify-content=center
+            cursor=pointer
+            hx-get="/signal-path"
+            fx-click=fx { element_by_id(SIGNAL_PATH_POPOVER_ID).toggle_visibility() }
+        {
+            div hx-get="/signal-path-dot" hx-trigger="load" {
+                (signal_path_dot(playing, quality))
+            }
         }
     }
 }
@@ -58,28 +75,17 @@ pub fn signal_path_dot_slot(playing: bool) -> Containers {
 /// Renders the live signal-path indicator dot inside `#signal-path-dot`.
 #[must_use]
 pub fn signal_path_dot(live: bool, quality: SignalQuality) -> Containers {
-    container! {
-        div id=(SIGNAL_PATH_DOT_ID) {
-            (signal_path_dot_button(live, quality))
-        }
-    }
-}
-
-fn signal_path_dot_button(live: bool, quality: SignalQuality) -> Containers {
     let (fill, ring, _) = quality_colors(live, quality);
     container! {
-        button
+        div
+            id=(SIGNAL_PATH_DOT_ID)
             width=24
             height=24
-            margin-left=8
             direction=row
             align-items=center
             justify-content=center
             border-radius=100%
             background=(ring)
-            cursor=pointer
-            hx-get="/signal-path"
-            fx-click=fx { element_by_id(SIGNAL_PATH_POPOVER_ID).toggle_visibility() }
         {
             div
                 width=12
@@ -92,6 +98,10 @@ fn signal_path_dot_button(live: bool, quality: SignalQuality) -> Containers {
 }
 
 /// Renders the anchored floating popover above the footer dot (initially hidden).
+///
+/// Keeps the header close button and `"Full details..."` button outside the
+/// dynamically swapped `#signal-path-popover-content` so live playback refreshes
+/// never unmount the action owners of `#signal-path-popover` or `#signal-path-modal`.
 #[must_use]
 pub fn signal_path_popover_shell() -> Containers {
     container! {
@@ -107,17 +117,47 @@ pub fn signal_path_popover_shell() -> Containers {
             border="1, #333"
             border-radius=10
             padding=14
+            gap=8
             overflow-y=auto
         {
+            div direction=row align-items=center justify-content=space-between {
+                div font-size=15 { "Signal Path" }
+                button
+                    padding-x=6
+                    padding-y=2
+                    border-radius=5
+                    background=#222
+                    cursor=pointer
+                    fx-click=fx { element_by_id(SIGNAL_PATH_POPOVER_ID).hide() }
+                {
+                    "✕"
+                }
+            }
             div id=(SIGNAL_PATH_POPOVER_CONTENT_ID) {
                 "Loading signal path..."
+            }
+            div direction=row justify-content=end padding-top=4 {
+                button
+                    padding-x=10
+                    padding-y=5
+                    border-radius=5
+                    background=#242424
+                    border="1, #3a3a3a"
+                    cursor=pointer
+                    hx-get="/signal-path?full=true"
+                    fx-click=fx {
+                        element_by_id(SIGNAL_PATH_POPOVER_ID).hide();
+                        element_by_id(SIGNAL_PATH_MODAL_ID).show();
+                    }
+                {
+                    "Full details..."
+                }
             }
         }
     }
 }
 
-/// Renders the compact anchored popover content with meaningful signal hops and a
-/// `"Full details..."` action button that opens the centered scrollable modal.
+/// Renders the compact anchored popover content with meaningful signal hops.
 #[must_use]
 pub fn signal_path_popover_content(path: &SignalPath) -> Containers {
     let (dot_fill, _, badge_bg) = quality_colors(path.live, path.quality);
@@ -135,38 +175,25 @@ pub fn signal_path_popover_content(path: &SignalPath) -> Containers {
 
     container! {
         div id=(SIGNAL_PATH_POPOVER_CONTENT_ID) gap=8 {
-            div direction=row align-items=center justify-content=space-between {
-                div direction=row align-items=center gap=8 {
-                    div width=10 height=10 border-radius=100% background=(dot_fill) {}
-                    div font-size=15 { "Signal Path" }
-                    div
-                        padding-x=6
-                        padding-y=2
-                        border-radius=5
-                        background=(badge_bg)
-                        font-size=11
-                    {
-                        (status_label)
-                    }
-                }
-                button
+            div direction=row align-items=center gap=8 {
+                div width=10 height=10 border-radius=100% background=(dot_fill) {}
+                div
                     padding-x=6
                     padding-y=2
                     border-radius=5
-                    background=#222
-                    cursor=pointer
-                    fx-click=fx { element_by_id(SIGNAL_PATH_POPOVER_ID).hide() }
+                    background=(badge_bg)
+                    font-size=11
                 {
-                    "✕"
+                    (status_label)
+                }
+                div color=#888 font-size=11 {
+                    (path.playback_target)
                 }
             }
             @if let Some(track) = &path.track_summary {
                 div color=#ccc font-size=12 white-space=preserve text-overflow=ellipsis {
                     (track)
                 }
-            }
-            div color=#888 font-size=11 {
-                "Output target: " (path.playback_target)
             }
             @if stages.is_empty() {
                 div color=#888 padding-y=10 {
@@ -180,23 +207,6 @@ pub fn signal_path_popover_content(path: &SignalPath) -> Containers {
                         }
                         (signal_stage_row(stage, false))
                     }
-                }
-            }
-            div direction=row justify-content=end padding-top=4 {
-                button
-                    padding-x=10
-                    padding-y=5
-                    border-radius=5
-                    background=#242424
-                    border="1, #3a3a3a"
-                    cursor=pointer
-                    hx-get="/signal-path?full=true"
-                    fx-click=fx {
-                        element_by_id(SIGNAL_PATH_POPOVER_ID).hide();
-                        element_by_id(SIGNAL_PATH_MODAL_ID).show();
-                    }
-                {
-                    "Full details..."
                 }
             }
         }
