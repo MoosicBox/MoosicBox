@@ -4,8 +4,9 @@
 //! finder assigns private stable handles; numeric selectors expand `numeric_matches`.
 //! Action child-class selectors search descendants, unlike document direct-child
 //! selectors. Scalar getters take the first document-order match, mutations take all.
-//! CSS grammar is deliberately bounded: `#identifier`, `.identifier`, or a legacy
-//! bare identifier. Combinators, attributes, pseudo selectors and lists are errors.
+//! Selector targets use the shared CSS subset of [`hyperchad_transformer::selector`]
+//! (compound, descendant/child, lists, `[id]`/`[data-*]` attributes, `:scope`);
+//! anything else is an error, never an empty match.
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
@@ -55,6 +56,7 @@ pub struct ActionEffects {
 struct Node {
     key: ElementKey,
     container: Container,
+    parent: Option<usize>,
     children: Vec<usize>,
     dimensions: Option<(f32, f32)>,
     position: Option<(f32, f32)>,
@@ -67,38 +69,39 @@ struct Finder {
     numeric: BTreeMap<usize, Vec<usize>>,
 }
 
-fn identifier(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .chars()
-            .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
+/// The finder's nodes as a selector tree, resolved from `scope`.
+struct FinderTree<'a> {
+    finder: &'a Finder,
+    scope: usize,
+}
+
+impl hyperchad_transformer::selector::SelectorTree for FinderTree<'_> {
+    type Node = usize;
+    fn container(&self, node: usize) -> Option<&Container> {
+        Some(&self.finder.nodes.get(&node)?.container)
+    }
+    fn parent(&self, node: usize) -> Option<usize> {
+        self.finder.nodes.get(&node)?.parent
+    }
+    fn is_scope(&self, node: usize) -> bool {
+        node == self.scope
+    }
 }
 
 impl Finder {
-    fn selector(&self, selector: &str) -> Result<Vec<usize>, String> {
-        let (prefix, value) = selector.strip_prefix('#').map_or_else(
-            || {
-                selector
-                    .strip_prefix('.')
-                    .map_or(('#', selector), |value| ('.', value))
-            },
-            |value| ('#', value),
-        );
-        if !identifier(value) {
-            return Err(format!("unsupported action selector: {selector:?}"));
-        }
+    /// Every element matching `selector`, in document order.
+    fn selector(&self, selector: &str, source: usize) -> Result<Vec<usize>, String> {
+        let list = hyperchad_transformer::selector::parse(selector)
+            .map_err(|error| format!("unsupported action selector: {:?}", error.0))?;
+        let tree = FinderTree {
+            finder: self,
+            scope: source,
+        };
         Ok(self
             .order
             .iter()
             .copied()
-            .filter(|id| {
-                let node = &self.nodes[id].container;
-                if prefix == '#' {
-                    node.str_id.as_deref() == Some(value)
-                } else {
-                    node.classes.iter().any(|class| class == value)
-                }
-            })
+            .filter(|id| hyperchad_transformer::selector::matches(&tree, *id, &list))
             .collect())
     }
 
@@ -162,7 +165,7 @@ impl ElementFinder for Finder {
     }
     fn find_all(&self, target: &ElementTarget, source: usize) -> Result<Vec<usize>, String> {
         match target {
-            ElementTarget::Selector(Target::Literal(value)) => self.selector(value),
+            ElementTarget::Selector(Target::Literal(value)) => self.selector(value, source),
             ElementTarget::ById(Target::Literal(value)) => Ok(self
                 .order
                 .iter()
@@ -380,6 +383,7 @@ impl ActionRuntime {
                 Node {
                     key,
                     container,
+                    parent: document.parent(key).map(|parent| self.handles[&parent]),
                     children: document
                         .children(key)
                         .iter()
@@ -794,6 +798,68 @@ mod tests {
     }
 
     #[test]
+    fn selector_targets_support_compound_combinator_list_and_data_selectors() {
+        let document = fixture(Vec::new());
+        let mut runtime = ActionRuntime::new();
+        runtime.synchronize(&document, None).unwrap();
+        let ids = |runtime: &ActionRuntime, selector: &str, source: usize| {
+            runtime
+                .finder
+                .find_all(
+                    &ElementTarget::Selector(Target::Literal(selector.into())),
+                    source,
+                )
+                .map(|found| {
+                    found
+                        .into_iter()
+                        .map(|id| runtime.finder.nodes[&id].container.str_id.clone().unwrap())
+                        .collect::<Vec<_>>()
+                })
+        };
+        let root = runtime.finder.order[0];
+        let a = runtime.finder.order[1];
+        assert_eq!(ids(&runtime, "div.item#a", root).unwrap(), ["a"]);
+        assert_eq!(ids(&runtime, "#root .item", root).unwrap(), ["a", "b"]);
+        assert_eq!(ids(&runtime, "#root > .item", root).unwrap(), ["a"]);
+        assert_eq!(ids(&runtime, "#b, #root", root).unwrap(), ["root", "b"]);
+        assert_eq!(ids(&runtime, ":scope > .item", a).unwrap(), ["b"]);
+        assert_eq!(ids(&runtime, "[id=b]", root).unwrap(), ["b"]);
+        assert_eq!(
+            ids(&runtime, "[data-kind]", root).unwrap(),
+            Vec::<String>::new()
+        );
+        for unsupported in ["a:hover", "#a ~ .item", ""] {
+            assert!(ids(&runtime, unsupported, root).is_err(), "{unsupported:?}");
+        }
+
+        let mut tagged = Document::new();
+        tagged
+            .apply_view(
+                View {
+                    primary: Some(Container {
+                        str_id: Some("list".into()),
+                        children: vec![Container {
+                            str_id: Some("lp".into()),
+                            data: [("kind".to_owned(), "lp".to_owned())].into(),
+                            ..Container::default()
+                        }],
+                        ..Container::default()
+                    }),
+                    ..View::default()
+                },
+                ViewOrigin::Navigation,
+            )
+            .unwrap();
+        runtime.synchronize(&tagged, None).unwrap();
+        let list = runtime.finder.order[0];
+        assert_eq!(ids(&runtime, "[data-kind=lp]", list).unwrap(), ["lp"]);
+        assert_eq!(
+            ids(&runtime, "[data-kind='ep']", list).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
     fn effects_focus_input_navigation_custom_and_event_wrapper_are_not_dropped() {
         let actions = ActionType::Multi(vec![
             ActionType::set_focus_by_id(true, "a"),
@@ -831,7 +897,7 @@ mod tests {
     fn unsupported_selectors_and_regressing_clock_propagate_errors() {
         let document = fixture(vec![binding(
             ActionType::Style {
-                target: ElementTarget::Selector(Target::Literal("div > .item".into())),
+                target: ElementTarget::Selector(Target::Literal("#a + .item".into())),
                 action: StyleAction::SetDisplay(false),
             }
             .into(),

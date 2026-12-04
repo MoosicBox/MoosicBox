@@ -2,7 +2,10 @@
 use std::collections::BTreeMap;
 
 use hyperchad_actions::{ElementTarget, Target};
-use hyperchad_transformer::Container;
+use hyperchad_transformer::{
+    Container,
+    selector::{SelectorTree, Step, matches_chain, parse},
+};
 
 use super::{ActionError, ActionLimits, Source, Work};
 
@@ -168,7 +171,7 @@ impl Work<'_> {
         if matches!(selector, "self" | "this" | ":scope") {
             return Ok(vec![source.path.clone()]);
         }
-        let groups = parse(selector)?;
+        let groups = parse(selector).map_err(|error| ActionError::Selector(error.0))?;
         let mut result = Vec::new();
         let mut paths: Vec<_> = self.index.values().cloned().collect();
         paths.sort();
@@ -176,7 +179,7 @@ impl Work<'_> {
             self.step(depth)?;
             let mut matches = false;
             for group in &groups {
-                if matches_chain(
+                if matches_group(
                     self.root,
                     &path,
                     group,
@@ -202,238 +205,42 @@ impl Work<'_> {
     }
 }
 
-#[derive(Debug)]
-struct Simple {
-    tag: Option<String>,
-    id: Option<String>,
-    classes: Vec<String>,
-    attrs: Vec<(String, Option<String>)>,
-    scope: bool,
+/// Bmux's child-index paths as a shared selector tree.
+struct PathTree<'a> {
+    root: &'a Container,
+    scope: &'a [usize],
 }
-#[derive(Debug)]
-struct Segment {
-    simple: Simple,
-    child: bool,
-}
-// Tokenization is kept together so rejected syntax cannot bypass separator validation.
-#[allow(clippy::too_many_lines)]
-fn parse(selector: &str) -> Result<Vec<Vec<Segment>>, ActionError> {
-    let bad = || ActionError::Selector(selector.into());
-    let mut groups = Vec::new();
-    // Commas inside attribute values are deliberately rejected instead of misparsed.
-    for group in selector.split(',') {
-        let mut segments = Vec::new();
-        let mut rest = group.trim();
-        let mut child = rest.strip_prefix('>').is_some_and(|tail| {
-            segments.push(Segment {
-                simple: Simple {
-                    tag: None,
-                    id: None,
-                    classes: Vec::new(),
-                    attrs: Vec::new(),
-                    scope: true,
-                },
-                child: false,
-            });
-            rest = tail.trim_start();
-            true
-        });
-        while !rest.is_empty() {
-            let mut simple = Simple {
-                tag: None,
-                id: None,
-                classes: Vec::new(),
-                attrs: Vec::new(),
-                scope: false,
-            };
-            let initial = rest;
-            if let Some(tail) = rest.strip_prefix(":scope") {
-                simple.scope = true;
-                rest = tail;
-            } else if let Some(tail) = rest.strip_prefix('*') {
-                rest = tail;
-            } else if rest.starts_with(|c: char| c.is_ascii_alphabetic()) {
-                let len = ident_len(rest);
-                simple.tag = Some(rest[..len].to_ascii_lowercase());
-                rest = &rest[len..];
-            }
-            loop {
-                if rest.starts_with('#') || rest.starts_with('.') {
-                    let id = rest.starts_with('#');
-                    rest = &rest[1..];
-                    let len = ident_len(rest);
-                    if len == 0 {
-                        return Err(bad());
-                    }
-                    let value = rest[..len].to_owned();
-                    rest = &rest[len..];
-                    if id {
-                        if simple.id.replace(value).is_some() {
-                            return Err(bad());
-                        }
-                    } else {
-                        simple.classes.push(value);
-                    }
-                } else if let Some(tail) = rest.strip_prefix('[') {
-                    let end = tail.find(']').ok_or_else(bad)?;
-                    let attr = tail[..end].trim();
-                    let (name, value) = if let Some((name, value)) = attr.split_once('=') {
-                        let value = value.trim();
-                        let value = if value.starts_with('"') && value.ends_with('"')
-                            || value.starts_with('\'') && value.ends_with('\'')
-                        {
-                            &value[1..value.len() - 1]
-                        } else {
-                            value
-                        };
-                        (name.trim(), Some(value.to_owned()))
-                    } else {
-                        (attr, None)
-                    };
-                    if name.is_empty()
-                        || !name
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                    {
-                        return Err(bad());
-                    }
-                    simple.attrs.push((name.into(), value));
-                    rest = &tail[end + 1..];
-                } else {
-                    break;
-                }
-            }
-            if rest.len() == initial.len() {
-                return Err(bad());
-            }
-            segments.push(Segment { simple, child });
-            let had_space = rest.starts_with(char::is_whitespace);
-            rest = rest.trim_start();
-            if let Some(tail) = rest.strip_prefix('>') {
-                rest = tail.trim_start();
-                child = true;
-                if rest.is_empty() {
-                    return Err(bad());
-                }
-            } else if !rest.is_empty() && !had_space {
-                return Err(bad());
-            } else {
-                child = false;
-            }
-        }
-        if segments.is_empty() {
-            return Err(bad());
-        }
-        groups.push(segments);
+
+impl<'a> SelectorTree for PathTree<'a> {
+    type Node = &'a [usize];
+    fn container(&self, path: &'a [usize]) -> Option<&Container> {
+        at(self.root, path)
     }
-    Ok(groups)
+    fn parent(&self, path: &'a [usize]) -> Option<&'a [usize]> {
+        path.split_last().map(|(_, parent)| parent)
+    }
+    fn is_scope(&self, path: &'a [usize]) -> bool {
+        path == self.scope
+    }
 }
-fn ident_len(text: &str) -> usize {
-    text.bytes()
-        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        .count()
-}
-fn matches_chain(
+
+fn matches_group(
     root: &Container,
     path: &[usize],
-    chain: &[Segment],
+    chain: &[Step],
     source: &Source,
     steps: &mut usize,
     limits: &ActionLimits,
 ) -> Result<bool, ActionError> {
-    *steps = steps.saturating_add(1);
-    if *steps > limits.max_steps || chain.len() > limits.max_depth {
-        return Err(ActionError::Limit("selector steps/depth"));
-    }
-    let Some(last) = chain.last() else {
-        return Ok(true);
+    let tree = PathTree {
+        root,
+        scope: &source.path,
     };
-    let node = at(root, path).ok_or(ActionError::InvalidSource)?;
-    if !simple_matches(node, path, &last.simple, source) {
-        return Ok(false);
-    }
-    if chain.len() == 1 {
-        return Ok(true);
-    }
-    if path.is_empty() {
-        return Ok(false);
-    }
-    let rest = &chain[..chain.len() - 1];
-    if last.child {
-        return matches_chain(root, &path[..path.len() - 1], rest, source, steps, limits);
-    }
-    for length in (0..path.len()).rev() {
-        if matches_chain(root, &path[..length], rest, source, steps, limits)? {
-            return Ok(true);
+    matches_chain(&tree, path, chain, &mut |chain: &[Step]| {
+        *steps = steps.saturating_add(1);
+        if *steps > limits.max_steps || chain.len() > limits.max_depth {
+            return Err(ActionError::Limit("selector steps/depth"));
         }
-    }
-    Ok(false)
-}
-fn simple_matches(node: &Container, path: &[usize], simple: &Simple, source: &Source) -> bool {
-    if simple.scope && path != source.path {
-        return false;
-    }
-    if simple
-        .id
-        .as_ref()
-        .is_some_and(|id| node.str_id.as_ref() != Some(id))
-    {
-        return false;
-    }
-    if simple
-        .classes
-        .iter()
-        .any(|class| !node.classes.contains(class))
-    {
-        return false;
-    }
-    if simple
-        .tag
-        .as_ref()
-        .is_some_and(|tag| tag_name(&node.element) != tag)
-    {
-        return false;
-    }
-    simple.attrs.iter().all(|(name, expected)| {
-        let value = match name.as_str() {
-            "id" => node.str_id.as_deref(),
-            name if name.starts_with("data-") => node.data.get(&name[5..]).map(String::as_str),
-            _ => None,
-        };
-        value.is_some_and(|value| expected.as_ref().is_none_or(|e| e == value))
+        Ok(())
     })
-}
-const fn tag_name(element: &hyperchad_transformer::Element) -> &'static str {
-    use hyperchad_transformer::Element;
-    match element {
-        Element::Div => "div",
-        Element::Raw { .. } | Element::Text { .. } => "#text",
-        Element::Aside => "aside",
-        Element::Main => "main",
-        Element::Header => "header",
-        Element::Footer => "footer",
-        Element::Section => "section",
-        Element::Form { .. } => "form",
-        Element::Span => "span",
-        Element::Input { .. } => "input",
-        Element::Button { .. } => "button",
-        Element::Image { .. } => "img",
-        Element::Anchor { .. } => "a",
-        Element::Heading { .. } => "heading",
-        Element::UnorderedList => "ul",
-        Element::OrderedList => "ol",
-        Element::ListItem => "li",
-        Element::Table => "table",
-        Element::THead => "thead",
-        Element::TH { .. } => "th",
-        Element::TBody => "tbody",
-        Element::TR => "tr",
-        Element::TD { .. } => "td",
-        Element::Canvas => "canvas",
-        Element::Textarea { .. } => "textarea",
-        Element::Details { .. } => "details",
-        Element::Summary => "summary",
-        Element::Select { .. } => "select",
-        Element::Option { .. } => "option",
-    }
 }

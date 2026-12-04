@@ -83,6 +83,8 @@ pub mod html;
 pub mod layout;
 /// Parsing utilities for numeric values and CSS calculation expressions.
 pub mod parse;
+/// The CSS selector subset native renderers resolve action targets with.
+pub mod selector;
 
 /// Represents a calculation expression that can be evaluated with context.
 ///
