@@ -26,7 +26,7 @@ const pendingRequests = new Map<
         startTime: number;
         url: string;
         method: string;
-        controller?: AbortController;
+        controller: AbortController;
     }
 >();
 
@@ -45,7 +45,22 @@ window.fetch = async function (
     const method = init?.method?.toUpperCase() ?? 'GET';
     const startTime = Date.now();
 
-    const controller = init?.signal ? undefined : new AbortController();
+    // The request carries its own abort controller for the timeout. A signal
+    // the caller passes in, like one a newer search uses to supersede this
+    // request, is forwarded to it.
+    const controller = new AbortController();
+    const callerSignal = init?.signal;
+    if (callerSignal) {
+        if (callerSignal.aborted) {
+            controller.abort(callerSignal.reason);
+        } else {
+            callerSignal.addEventListener(
+                'abort',
+                () => controller.abort(callerSignal.reason),
+                { once: true },
+            );
+        }
+    }
 
     const detail: HttpEventDetail = {
         url,
@@ -54,25 +69,20 @@ window.fetch = async function (
 
     dispatchHttpEvent('http-before-request', detail, element);
 
-    let timeoutId: ReturnType<typeof setTimeout> | undefined;
-    if (controller) {
-        timeoutId = setTimeout(() => {
-            controller.abort();
-            dispatchHttpEvent(
-                'http-timeout',
-                {
-                    ...detail,
-                    duration_ms: Date.now() - startTime,
-                    error: 'Request timeout',
-                },
-                element,
-            );
-        }, 30000);
-    }
+    const timeoutId = setTimeout(() => {
+        controller.abort();
+        dispatchHttpEvent(
+            'http-timeout',
+            {
+                ...detail,
+                duration_ms: Date.now() - startTime,
+                error: 'Request timeout',
+            },
+            element,
+        );
+    }, 30000);
 
-    const fetchInit = controller
-        ? { ...init, signal: controller.signal }
-        : init;
+    const fetchInit = { ...init, signal: controller.signal };
 
     const promise = originalFetch.call(window, input, fetchInit);
 
@@ -80,7 +90,7 @@ window.fetch = async function (
 
     promise
         .then((response) => {
-            if (timeoutId) clearTimeout(timeoutId);
+            clearTimeout(timeoutId);
 
             const duration_ms = Date.now() - startTime;
             const headers: Record<string, string> = {};
@@ -114,7 +124,7 @@ window.fetch = async function (
             pendingRequests.delete(promise);
         })
         .catch((error) => {
-            if (timeoutId) clearTimeout(timeoutId);
+            clearTimeout(timeoutId);
 
             const duration_ms = Date.now() - startTime;
             const eventDetail: HttpEventDetail = {

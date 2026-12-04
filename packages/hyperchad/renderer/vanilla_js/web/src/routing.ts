@@ -128,9 +128,10 @@ function parseResponse(responseText: string, headers: Headers): ParsedResponse {
 async function handleHtmlResponse(
     element: HTMLElement,
     response: Promise<Response>,
+    signal?: AbortSignal,
 ): Promise<void> {
     const resp = await response;
-    if (resp.status === 204) return;
+    if (signal?.aborted || resp.status === 204) return;
 
     const contentType = resp.headers.get('content-type');
     if (!contentType || !contentType.includes('text/html')) {
@@ -138,6 +139,8 @@ async function handleHtmlResponse(
     }
 
     const responseText = await resp.text();
+    if (signal?.aborted) return;
+
     const { primary, fragments, deleteSelectors } = parseResponse(
         responseText,
         resp.headers,
@@ -299,7 +302,14 @@ export function parseTrigger(value: string): RouteTrigger {
     return { event, delay: delay[2] === 's' ? amount * 1000 : amount };
 }
 
-// Sends an input's name and value to its hx-* route
+// The latest value request of each input, so a newer value can supersede it
+const valueRequests = new WeakMap<HTMLElement, AbortController>();
+
+// Sends an input's name and value to its hx-* route. A newer value supersedes
+// the previous request for the same input, so its stale response is never
+// swapped in. A superseded request still waiting in the queue is dropped and
+// a GET in flight is aborted. A write already in flight is left to finish, so
+// the server still receives the values in the order they were made.
 function sendValue(element: HTMLElement) {
     const inputElement = element as
         | HTMLInputElement
@@ -312,12 +322,17 @@ function sendValue(element: HTMLElement) {
         let route = element.getAttribute(`hx-${method.toLowerCase()}`);
         if (!route) continue;
 
+        valueRequests.get(element)?.abort();
+        const controller = new AbortController();
+        valueRequests.set(element, controller);
+
         const options: RequestInit = {
             method,
             headers: { 'hx-request': 'true' },
         };
 
         if (method === 'GET') {
+            options.signal = controller.signal;
             // Append as query parameter for GET requests
             if (name) {
                 route = appendQueryParams(route, { name, value });
@@ -331,9 +346,23 @@ function sendValue(element: HTMLElement) {
             }
         }
 
-        void enqueueRoute(element, () =>
-            handleHtmlResponse(element, elementFetch(route, options, element)),
-        );
+        void enqueueRoute(element, async () => {
+            try {
+                if (controller.signal.aborted) return;
+                await handleHtmlResponse(
+                    element,
+                    elementFetch(route, options, element),
+                    controller.signal,
+                );
+            } catch (error) {
+                // A superseded request rejects as aborted; nothing to report
+                if (!controller.signal.aborted) throw error;
+            } finally {
+                if (valueRequests.get(element) === controller) {
+                    valueRequests.delete(element);
+                }
+            }
+        });
         return;
     }
 }

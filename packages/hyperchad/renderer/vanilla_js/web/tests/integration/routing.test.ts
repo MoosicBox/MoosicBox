@@ -1,5 +1,5 @@
 import { describe, expect, vi, beforeEach } from 'vitest';
-import { http, HttpResponse } from 'msw';
+import { http, HttpResponse, delay } from 'msw';
 import { test } from '../helpers/test-extend';
 
 describe('routing', () => {
@@ -306,6 +306,149 @@ describe('routing', () => {
             });
             await new Promise((resolve) => setTimeout(resolve, 200));
             expect(searches).toEqual(['abc']);
+        });
+    });
+
+    describe('superseded value requests', () => {
+        test('a newer value aborts the request it supersedes', async ({
+            worker,
+        }) => {
+            const searches: string[] = [];
+
+            worker.use(
+                http.get('/api/search', async ({ request }) => {
+                    const query =
+                        new URL(request.url).searchParams.get('query') ?? '';
+                    searches.push(query);
+                    if (query === 'a') await delay(1000);
+                    return new HttpResponse(
+                        `<div id="results">Results for ${query}</div>`,
+                        { headers: { 'content-type': 'text/html' } },
+                    );
+                }),
+            );
+
+            await import('../../src/core');
+            await import('../../src/idiomorph');
+            await import('../../src/actions-http-events');
+            await import('../../src/routing');
+
+            const results = document.createElement('div');
+            results.id = 'results';
+            document.body.appendChild(results);
+
+            const input = document.createElement('input');
+            input.name = 'query';
+            input.setAttribute('hx-get', '/api/search');
+            input.setAttribute('hx-trigger', 'input');
+            input.setAttribute('hx-target', '#results');
+            document.body.appendChild(input);
+
+            const aborted: string[] = [];
+            input.addEventListener('hyperchad:http-abort', (event) => {
+                const { url } = (event as CustomEvent<{ url: string }>).detail;
+                aborted.push(url);
+            });
+
+            const type = (value: string) => {
+                input.value = value;
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            };
+
+            // 'a' is in flight when 'ab' arrives; 'ab' is still queued
+            // behind it when 'abc' supersedes both
+            type('a');
+            await vi.waitFor(() => expect(searches).toEqual(['a']), {
+                timeout: 3000,
+            });
+            type('ab');
+            type('abc');
+
+            await vi.waitFor(
+                () =>
+                    expect(
+                        document.getElementById('results')?.textContent,
+                    ).toBe('Results for abc'),
+                { timeout: 3000 },
+            );
+            expect(aborted).toEqual(['/api/search?query=a']);
+
+            // The slow response for 'a' never lands over the newer results
+            await new Promise((resolve) => setTimeout(resolve, 1200));
+            expect(searches).toEqual(['a', 'abc']);
+            expect(document.getElementById('results')?.textContent).toBe(
+                'Results for abc',
+            );
+        });
+
+        test('a write in flight finishes before the newer value is sent', async ({
+            worker,
+        }) => {
+            const saves: string[] = [];
+            const finished: string[] = [];
+
+            worker.use(
+                http.patch('/api/rename', async ({ request }) => {
+                    const name = String(
+                        (await request.formData()).get('name') ?? '',
+                    );
+                    saves.push(name);
+                    if (name === 'a') await delay(500);
+                    finished.push(name);
+                    return new HttpResponse(
+                        `<div id="saved">Saved ${name}</div>`,
+                        { headers: { 'content-type': 'text/html' } },
+                    );
+                }),
+            );
+
+            await import('../../src/core');
+            await import('../../src/idiomorph');
+            await import('../../src/actions-http-events');
+            await import('../../src/routing');
+
+            const saved = document.createElement('div');
+            saved.id = 'saved';
+            document.body.appendChild(saved);
+
+            const input = document.createElement('input');
+            input.name = 'name';
+            input.setAttribute('hx-patch', '/api/rename');
+            input.setAttribute('hx-trigger', 'change');
+            input.setAttribute('hx-target', '#saved');
+            document.body.appendChild(input);
+
+            const aborted: string[] = [];
+            input.addEventListener('hyperchad:http-abort', (event) => {
+                const { url } = (event as CustomEvent<{ url: string }>).detail;
+                aborted.push(url);
+            });
+
+            const change = (value: string) => {
+                input.value = value;
+                input.dispatchEvent(new Event('change', { bubbles: true }));
+            };
+
+            // 'a' is on its way to the server when 'ab' and then 'abc' arrive
+            change('a');
+            await vi.waitFor(() => expect(saves).toEqual(['a']), {
+                timeout: 3000,
+            });
+            change('ab');
+            change('abc');
+
+            await vi.waitFor(
+                () =>
+                    expect(document.getElementById('saved')?.textContent).toBe(
+                        'Saved abc',
+                    ),
+                { timeout: 3000 },
+            );
+            // 'a' was not cut off, the queued 'ab' never went out, and 'abc'
+            // only left once the server had finished with 'a'
+            expect(aborted).toEqual([]);
+            expect(saves).toEqual(['a', 'abc']);
+            expect(finished).toEqual(['a', 'abc']);
         });
     });
 
