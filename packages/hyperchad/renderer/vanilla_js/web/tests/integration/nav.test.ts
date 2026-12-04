@@ -74,6 +74,31 @@ describe('nav', () => {
             expect(document.querySelector('#stale-dashboard')).toBeNull();
         });
 
+        test('takes the page title from the navigated document', async ({
+            worker,
+        }) => {
+            window.history.replaceState({}, '', '/');
+            worker.use(
+                http.get('/albums', () =>
+                    HttpResponse.html(
+                        '<html><head><title>Albums - MoosicBox</title></head><body><div id="albums">Albums</div></body></html>',
+                    ),
+                ),
+            );
+
+            await import('../../src/core');
+            await import('../../src/idiomorph');
+            const { navigate } = await import('../../src/nav');
+
+            document.title = 'Home - MoosicBox';
+            navigate('/albums');
+
+            await expect
+                .poll(() => Boolean(document.querySelector('#albums')))
+                .toBe(true);
+            expect(document.title).toBe('Albums - MoosicBox');
+        });
+
         test('caches fetched documents', async ({ worker }) => {
             let fetchCount = 0;
 

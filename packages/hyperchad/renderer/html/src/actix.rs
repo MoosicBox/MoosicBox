@@ -409,6 +409,10 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync>
                     }
                 };
                 let has_fragments = matches!(&content, hyperchad_renderer::Content::View(v) if !v.fragments.is_empty());
+                let title = match &content {
+                    hyperchad_renderer::Content::View(view) => view.title.clone(),
+                    _ => None,
+                };
                 let delete_selectors = if let hyperchad_renderer::Content::View(v) = &content {
                     if v.delete_selectors.is_empty() {
                         None
@@ -450,6 +454,10 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync>
                 }
                 if has_fragments {
                     response.append_header(("X-HyperChad-Fragments", "true"));
+                }
+                if let Some(title) = title {
+                    response
+                        .append_header((crate::TITLE_HEADER, crate::encode_title_header(&title)));
                 }
                 if let Some(selectors) = delete_selectors {
                     response.append_header(("X-HyperChad-Delete-Selectors", selectors));
@@ -506,7 +514,7 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync>
                             html,
                             self.viewport.as_deref(),
                             self.background,
-                            self.title.as_deref(),
+                            view.title.as_deref().or(self.title.as_deref()),
                             self.description.as_deref(),
                             &self.css_urls,
                             &self.css_paths,
@@ -652,6 +660,69 @@ mod tests {
 
         assert!(set_cookie.starts_with("custom-csrf=development-token;"));
         assert!(!set_cookie.contains("Secure"));
+    }
+
+    #[allow(clippy::future_not_send)] // actix responses are not `Send`.
+    async fn titled_response(
+        title: Option<&'static str>,
+        partial: bool,
+    ) -> actix_web::HttpResponse {
+        let router = Router::new().with_route("/", move |_req| async move {
+            View {
+                title: title.map(str::to_owned),
+                ..View::from(hyperchad_transformer::Container::default())
+            }
+        });
+        let mut processor =
+            HtmlActixResponseProcessor::new(DefaultHtmlTagRenderer::default(), router);
+        processor.title = Some("App".to_string());
+        let mut request = actix_web::test::TestRequest::get().uri("/");
+        if partial {
+            request = request.insert_header(("hx-request", "true"));
+        }
+        let prepared = hyperchad_renderer_html_actix::ActixResponseProcessor::prepare_request(
+            &processor,
+            request.to_http_request(),
+            None,
+        )
+        .expect("request should prepare");
+        hyperchad_renderer_html_actix::ActixResponseProcessor::to_response(&processor, prepared)
+            .await
+            .expect("response should render")
+    }
+
+    #[allow(clippy::future_not_send)] // actix responses are not `Send`.
+    async fn body(response: actix_web::HttpResponse) -> String {
+        let bytes = actix_web::body::to_bytes(response.into_body())
+            .await
+            .expect("readable body");
+        String::from_utf8(bytes.to_vec()).expect("UTF-8 body")
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn view_titles_name_full_pages_and_travel_with_partial_responses() {
+        let full = titled_response(Some("Café – MoosicBox"), false).await;
+        assert!(full.headers().get(crate::TITLE_HEADER).is_some());
+        assert!(body(full).await.contains("<title>Café – MoosicBox</title>"));
+
+        let partial = titled_response(Some("Café – MoosicBox"), true).await;
+        assert_eq!(
+            partial
+                .headers()
+                .get(crate::TITLE_HEADER)
+                .and_then(|value| value.to_str().ok()),
+            Some("Caf%C3%A9%20%E2%80%93%20MoosicBox")
+        );
+
+        // Without one, a full page keeps the app's title and a partial
+        // response leaves the page's title alone.
+        assert!(
+            body(titled_response(None, false).await)
+                .await
+                .contains("<title>App</title>")
+        );
+        let untitled = titled_response(None, true).await;
+        assert!(untitled.headers().get(crate::TITLE_HEADER).is_none());
     }
 
     #[test_log::test(switchy_async::test)]

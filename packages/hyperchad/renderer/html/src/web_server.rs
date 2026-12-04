@@ -330,6 +330,10 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync> WebServerResponseProcessor<Prepar
                     }
                 };
                 let has_fragments = matches!(&content, hyperchad_renderer::Content::View(v) if !v.fragments.is_empty());
+                let title = match &content {
+                    hyperchad_renderer::Content::View(view) => view.title.clone(),
+                    _ => None,
+                };
                 let delete_selectors = if let hyperchad_renderer::Content::View(v) = &content {
                     if v.delete_selectors.is_empty() {
                         None
@@ -364,6 +368,12 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync> WebServerResponseProcessor<Prepar
                             response
                                 .headers
                                 .insert("X-HyperChad-Fragments".to_string(), "true".to_string());
+                        }
+                        if let Some(title) = title {
+                            response.headers.insert(
+                                crate::TITLE_HEADER.to_string(),
+                                crate::encode_title_header(&title),
+                            );
                         }
 
                         if let Some(selectors) = delete_selectors {
@@ -434,7 +444,7 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync> WebServerResponseProcessor<Prepar
                             html,
                             self.viewport.as_deref(),
                             self.background,
-                            self.title.as_deref(),
+                            view.title.as_deref().or(self.title.as_deref()),
                             self.description.as_deref(),
                             &self.css_urls,
                             &self.css_paths,

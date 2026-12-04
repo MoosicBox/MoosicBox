@@ -393,6 +393,60 @@ describe('routing', () => {
         });
     });
 
+    describe('page titles', () => {
+        test('X-HyperChad-Title sets the document title, and its absence keeps it', async ({
+            worker,
+        }) => {
+            worker.use(
+                http.get('/api/titled', () => {
+                    return new HttpResponse('<div id="titled">Albums</div>', {
+                        headers: {
+                            'content-type': 'text/html',
+                            'X-HyperChad-Title':
+                                'Caf%C3%A9%20%E2%80%93%20MoosicBox',
+                        },
+                    });
+                }),
+                http.get('/api/untitled', () => {
+                    return new HttpResponse('<div id="untitled">Plain</div>', {
+                        headers: { 'content-type': 'text/html' },
+                    });
+                }),
+            );
+
+            await import('../../src/core');
+            await import('../../src/idiomorph');
+            await import('../../src/routing');
+
+            document.title = 'Before';
+            const titled = document.createElement('button');
+            titled.setAttribute('hx-get', '/api/titled');
+            document.body.appendChild(titled);
+            titled.dispatchEvent(
+                new MouseEvent('click', { bubbles: true, cancelable: true }),
+            );
+            await vi.waitFor(
+                () => expect(document.title).toBe('Café – MoosicBox'),
+                {
+                    timeout: 3000,
+                },
+            );
+
+            const untitled = document.createElement('button');
+            untitled.setAttribute('hx-get', '/api/untitled');
+            document.body.appendChild(untitled);
+            untitled.dispatchEvent(
+                new MouseEvent('click', { bubbles: true, cancelable: true }),
+            );
+            await vi.waitFor(
+                () =>
+                    expect(document.getElementById('untitled')).not.toBeNull(),
+                { timeout: 3000 },
+            );
+            expect(document.title).toBe('Café – MoosicBox');
+        });
+    });
+
     describe('fragment responses', () => {
         test('handles X-HyperChad-Fragments header', async ({ worker }) => {
             worker.use(

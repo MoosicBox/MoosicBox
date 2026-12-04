@@ -82,6 +82,30 @@ pub mod web_server;
 #[cfg(feature = "extend")]
 pub mod extend;
 
+/// Response header carrying a view's page title.
+///
+/// Clients that swap a response into the page, instead of loading a document
+/// with its `<title>`, set the title from it. The value is
+/// [`encode_title_header`]: `decodeURIComponent` reverses it.
+pub const TITLE_HEADER: &str = "X-HyperChad-Title";
+
+/// Percent-encodes a page title for [`TITLE_HEADER`], since header values
+/// must be visible ASCII. Leaves exactly what `encodeURIComponent` leaves.
+#[must_use]
+pub fn encode_title_header(title: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut encoded = String::with_capacity(title.len());
+    for byte in title.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
+}
+
 /// Default implementation of HTML tag rendering with responsive trigger support.
 ///
 /// This renderer converts hyperchad containers into HTML elements with CSS styling
@@ -1155,6 +1179,18 @@ mod tests {
         },
     };
     use std::collections::BTreeMap;
+
+    #[test_log::test]
+    fn title_headers_encode_like_encode_uri_component() {
+        assert_eq!(
+            encode_title_header("Albums - MoosicBox"),
+            "Albums%20-%20MoosicBox"
+        );
+        assert_eq!(
+            encode_title_header("Café: \"Live\" (2024) – 100%"),
+            "Caf%C3%A9%3A%20%22Live%22%20(2024)%20%E2%80%93%20100%25"
+        );
+    }
 
     #[test_log::test]
     fn root_html_renders_csrf_cookie_name() {

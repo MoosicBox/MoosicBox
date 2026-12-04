@@ -175,6 +175,13 @@ async function handleHtmlResponse(
     if (primary !== null) {
         handleResponse(element, primary);
     }
+
+    // A swapped response has no <title>: the server sends the page title
+    // percent-encoded instead. Without one, the title stays as it is.
+    const title = resp.headers.get('X-HyperChad-Title');
+    if (title !== null) {
+        document.title = decodeURIComponent(title);
+    }
 }
 
 /**

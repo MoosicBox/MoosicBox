@@ -388,6 +388,12 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync>
                 if !view.fragments.is_empty() {
                     headers.push(("X-HyperChad-Fragments".to_string(), "true".to_string()));
                 }
+                if let Some(title) = &view.title {
+                    headers.push((
+                        crate::TITLE_HEADER.to_string(),
+                        crate::encode_title_header(title),
+                    ));
+                }
 
                 if !view.delete_selectors.is_empty()
                     && let Ok(selectors_json) = serde_json::to_string(
@@ -436,7 +442,7 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync>
                             html,
                             self.viewport.as_deref(),
                             self.background,
-                            self.title.as_deref(),
+                            view.title.as_deref().or(self.title.as_deref()),
                             self.description.as_deref(),
                             &self.css_urls,
                             &self.css_paths,
