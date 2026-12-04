@@ -7,7 +7,7 @@ runs through `native-screenshot.py` on its own private Xvfb. Every `capture`
 is compared against `baselines/<scenario>/<capture>.png` (Git LFS) and
 `--bless` writes or replaces those baselines and the environment manifest.
 Scenarios with `"display": "wayland"` run through `native-wayland.py` on a
-private headless Weston instead, and are skipped when `weston` is missing.
+private headless sway instead, and are skipped when `sway` is missing.
 
 Artifacts go to `target/egui-visual/<run>/`; `summary.json` and `summary.md`
 list each scenario's outcome. The exit status is nonzero when a scenario that
@@ -33,9 +33,6 @@ BASELINES = SCRIPTS / "baselines"
 MANIFEST = BASELINES / "manifest.json"
 LAUNCHER = SCRIPTS / "native-screenshot.py"
 WAYLAND_LAUNCHER = SCRIPTS / "native-wayland.py"
-# What a Wayland plan may do: Weston offers no input injection (see
-# native-wayland.py), so these scenarios only observe and capture.
-WAYLAND_OPS = {"capture", "assert", "scale", "pixels", "sticky"}
 
 sys.path.insert(0, str(SCRIPTS))
 import seeded_server  # noqa: E402
@@ -165,11 +162,11 @@ def load_scenarios():
         if scenario["display"] == "wayland" and (
             scenario["mode"] != "interaction"
             or scenario["scale"] != 1.0
-            or any(p["op"] not in WAYLAND_OPS for p in scenario["plan"]["phases"])
+            or "fonts" in scenario
         ):
             raise ValueError(
-                f"{path.name}: Wayland scenarios observe only, at scale 1 "
-                f"({', '.join(sorted(WAYLAND_OPS))})"
+                f"{path.name}: Wayland scenarios are interaction plans at scale 1 "
+                "with the renderer's own fonts"
             )
         for entry in scenario.get("tolerate_diagnostics", []):
             if set(entry) != {"message", "reason"}:
@@ -328,8 +325,8 @@ def run_scenario(name, scenario, run_directory, template, options):
     }
     server = None
     baseline = None
-    if scenario["display"] == "wayland" and not shutil.which("weston"):
-        result.update(status="skipped", error="weston is not available")
+    if scenario["display"] == "wayland" and not shutil.which("sway"):
+        result.update(status="skipped", error="sway is not available")
         return result
     if scenario.get("baseline_from"):
         source, capture = scenario["baseline_from"].split("/")

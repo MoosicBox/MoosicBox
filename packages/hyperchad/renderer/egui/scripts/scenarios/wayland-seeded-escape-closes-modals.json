@@ -1,0 +1,5 @@
+{
+  "description": "Wayland input: seeded-escape-closes-modals through the virtual pointer and keyboard (clicks and Escape), compared with its X11 baseline",
+  "display": "wayland",
+  "same_as": "seeded-escape-closes-modals"
+}

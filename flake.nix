@@ -687,12 +687,16 @@
           # Private X11/software-GL capture; deliberately separate from GPU/dev shells.
           # It carries the Rust toolchain and build libraries so run-visual-suite can
           # build what it captures, libX11/libXtst for XTEST input (their paths are
-          # exported below), headless Weston for the Wayland smoke and git-lfs for
-          # the stored reference screenshots.
+          # exported below), headless sway plus pywayland for Wayland input through
+          # the virtual pointer/keyboard protocols, and git-lfs for the stored
+          # reference screenshots.
           egui-visual-test = pkgs.mkShell {
             env = gitLfsEnv;
             packages = with pkgs; [
-              (python3.withPackages (python: [ python.pillow ]))
+              (python3.withPackages (python: [
+                python.pillow
+                python.pywayland
+              ]))
               xorg-server
               xauth
               xdpyinfo
@@ -700,8 +704,9 @@
               fontconfig
               dejavu_fonts
               git-lfs
-              # Headless Wayland compositor for the Wayland smoke scenarios.
-              weston
+              # Headless wlroots compositor for the Wayland scenarios.
+              # Unwrapped: the wrapper would start a D-Bus session and fork sway.
+              sway-unwrapped
             ];
             buildInputs = [
               rustToolchain
@@ -727,6 +732,11 @@
             # Defaults for native-screenshot.py --x11-library/--xtst-library.
             HYPERCHAD_EGUI_X11_LIBRARY = "${pkgs.libx11}/lib/libX11.so.6";
             HYPERCHAD_EGUI_XTST_LIBRARY = "${pkgs.libxtst}/lib/libXtst.so.6";
+            # native-wayland.py's input client: the protocol XML its pywayland
+            # bindings are generated from, and libxkbcommon for its keymap.
+            # (wlroots' own copies: wlr-protocols lacks the virtual keyboard).
+            HYPERCHAD_EGUI_WLR_PROTOCOLS = "${pkgs.wlroots.src}/protocol";
+            HYPERCHAD_EGUI_XKBCOMMON_LIBRARY = "${pkgs.libxkbcommon}/lib/libxkbcommon.so.0";
             # Recorded in the reference screenshot environment manifest.
             HYPERCHAD_EGUI_VISUAL_MESA = "mesa-${pkgs.mesa.version}";
             HYPERCHAD_EGUI_VISUAL_FONTS = "dejavu-fonts-${pkgs.dejavu_fonts.version}";

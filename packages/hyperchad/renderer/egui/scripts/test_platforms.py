@@ -8,6 +8,7 @@ packages/hyperchad/renderer/egui/scripts -p 'test_*.py'
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -50,34 +51,112 @@ class WaylandLauncher(unittest.TestCase):
             with self.subTest(log=log), self.assertRaises(RuntimeError):
                 WAYLAND.platform_evidence(log)
 
-    def test_plans_may_only_observe(self):
-        observe = dict(
-            version=1,
-            phases=[
-                dict(op="assert", expect={"route": "/"}),
-                dict(op="capture", name="home"),
+    def test_sway_runs_one_bare_output_without_xwayland(self):
+        config = WAYLAND.sway_config((1000, 600))
+        self.assertIn("output * mode 1000x600 position 0 0 scale 1", config)
+        for line in ("default_border none", "xwayland disable"):
+            self.assertIn(line, config.splitlines())
+
+    def test_owned_view_must_be_the_apps_one_native_surface(self):
+        def tree(*views):
+            return dict(type="root", nodes=[dict(type="workspace", nodes=list(views))])
+
+        app = dict(type="con", id=4, pid=42, shell="xdg_shell", app_id="moosicbox")
+        self.assertEqual(WAYLAND.owned_view(tree(app), 42)["id"], 4)
+        for case, value in (
+            ("foreign", tree(dict(app, pid=7))),
+            ("two views", tree(app, dict(app, id=5))),
+            ("none", tree()),
+        ):
+            with self.subTest(case=case), self.assertRaisesRegex(
+                ValueError, "exactly one view"
+            ):
+                WAYLAND.owned_view(value, 42)
+        with self.assertRaisesRegex(ValueError, "native Wayland"):
+            WAYLAND.owned_view(tree(dict(app, shell="xwayland")), 42)
+
+    def test_virtual_devices_receive_the_shared_input_steps(self):
+        class Recorder:
+            def __init__(self, calls, name):
+                self.calls, self.name = calls, name
+
+            def __getattr__(self, request):
+                return lambda *args: self.calls.append((self.name, request, args))
+
+        class Keymap:
+            def named(self, name):
+                return {"Shift_L": 50, "Control_L": 37, "a": 38, "Escape": 9}[name]
+
+            def character(self, char):
+                return 38, char.isupper()
+
+            def update(self, code, pressed):
+                return [code if pressed else 0, 0, 0, 0]
+
+        calls = []
+        device = object.__new__(WAYLAND.WaylandInput)
+        device.pointer = Recorder(calls, "pointer")
+        device.keyboard = Recorder(calls, "keyboard")
+        device.keymap = Keymap()
+        device.origin, device.layout = (0, 0), (1000, 600)
+        device.now = lambda: 7
+        device.sync = lambda: calls.append(("sync",))
+        CAPTURE.perform(
+            device,
+            [
+                ("move", 10.6, 20.2),
+                ("button", "right", True),
+                ("button", "right", False),
+                ("wheel", -1),
+                ("key", "Escape", True),
+                ("key", "Escape", False),
+                ("char", "A"),
             ],
         )
-        WAYLAND.validate_observation_plan(observe)
-        for phase in (
-            dict(op="click", selector={"id": "x"}),
-            dict(op="key", key="Tab"),
-            dict(op="resize", logical_client=[800, 600]),
-        ):
-            plan = dict(version=1, phases=[*observe["phases"], phase])
-            with self.subTest(op=phase["op"]), self.assertRaisesRegex(
-                ValueError, "Wayland"
-            ):
-                WAYLAND.validate_observation_plan(plan)
+        self.assertEqual(
+            calls,
+            [
+                ("pointer", "motion_absolute", (7, 10, 20, 1000, 600)),
+                ("pointer", "frame", ()),
+                ("pointer", "button", (7, 0x111, 1)),
+                ("pointer", "frame", ()),
+                ("pointer", "button", (7, 0x111, 0)),
+                ("pointer", "frame", ()),
+                ("pointer", "axis_source", (0,)),
+                ("pointer", "axis_discrete", (7, 0, -15.0, -1)),
+                ("pointer", "frame", ()),
+                ("keyboard", "key", (7, 1, 1)),
+                ("keyboard", "modifiers", (9, 0, 0, 0)),
+                ("keyboard", "key", (7, 1, 0)),
+                ("keyboard", "modifiers", (0, 0, 0, 0)),
+                ("keyboard", "key", (7, 42, 1)),
+                ("keyboard", "modifiers", (50, 0, 0, 0)),
+                ("keyboard", "key", (7, 30, 1)),
+                ("keyboard", "modifiers", (38, 0, 0, 0)),
+                ("keyboard", "key", (7, 30, 0)),
+                ("keyboard", "modifiers", (0, 0, 0, 0)),
+                ("keyboard", "key", (7, 42, 0)),
+                ("keyboard", "modifiers", (0, 0, 0, 0)),
+            ],
+        )
 
-    def test_observer_keeps_one_surface_and_refuses_input(self):
-        observer = WAYLAND.WaylandObserver()
-        observer.verify(dict(window_id=7))
-        observer.verify(dict(window_id=7))
-        with self.assertRaisesRegex(ValueError, "identity"):
-            observer.verify(dict(window_id=8))
-        with self.assertRaisesRegex(ValueError, "no input"):
-            observer.input({}, dict(op="click"))
+    @unittest.skipUnless(
+        os.environ.get("HYPERCHAD_EGUI_XKBCOMMON_LIBRARY"),
+        "needs libxkbcommon (nix develop .#egui-visual-test)",
+    )
+    def test_keymap_resolves_like_the_x11_keymap(self):
+        keymap = WAYLAND.Keymap(Path(os.environ["HYPERCHAD_EGUI_XKBCOMMON_LIBRARY"]))
+        self.assertTrue(keymap.text.startswith(b"xkb_keymap"))
+        self.assertEqual(keymap.named("Escape"), 9)
+        self.assertEqual(keymap.character("a"), (38, False))
+        self.assertEqual(keymap.character("A"), (38, True))
+        self.assertEqual(keymap.character(" "), (65, False))
+        with self.assertRaisesRegex(ValueError, "not in the virtual keymap"):
+            keymap.character("é")
+        shift = keymap.named("Shift_L")
+        depressed, _, _, _ = keymap.update(shift, True)
+        self.assertEqual(depressed, 1)  # Shift
+        self.assertEqual(keymap.update(shift, False)[0], 0)
 
     def test_arguments(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -101,6 +180,136 @@ class WaylandLauncher(unittest.TestCase):
             self.assertFalse(Path(directory, "a").exists())
 
 
+class SharedInput(unittest.TestCase):
+    STATE = dict(
+        focused_key="input",
+        nodes=dict(
+            input=dict(tag="input", value=""),
+        ),
+    )
+
+    def node(self, rect, text="", href=None, scroll=0):
+        return dict(
+            rect_pixels=rect, text=text, href=href, scroll_max_pixels=[0, scroll]
+        )
+
+    def actions(self, phase, nodes, seeded=True):
+        with patch.object(
+            CAPTURE, "select_node", side_effect=lambda _s, sel, *_: (None, nodes[sel])
+        ):
+            return CAPTURE.input_actions(self.STATE, phase, seeded)
+
+    def test_every_op_becomes_device_neutral_steps(self):
+        a = self.node([100, 200, 40, 20], scroll=50)
+        b = self.node([100, 300, 40, 20])
+        nodes = {"a": a, "b": b}
+        self.assertEqual(
+            self.actions(dict(op="click", selector="a", button="right"), nodes),
+            [
+                ("move", 120.0, 210.0),
+                ("button", "right", True),
+                ("button", "right", False),
+            ],
+        )
+        self.assertEqual(
+            self.actions(dict(op="hover", selector="a", at=[0, 1]), nodes),
+            [("move", 100, 220)],
+        )
+        self.assertEqual(
+            self.actions(dict(op="wheel", selector="a", ticks=-2), nodes),
+            [("move", 120.0, 210.0), ("wheel", -1), ("wheel", -1)],
+        )
+        drag = self.actions(
+            dict(
+                op="drag", selector="a", onto="b", steps=2, **{"from": [0.5, 0.5]},
+                to=[0.5, 0.5],
+            ),
+            nodes,
+        )  # fmt: skip
+        self.assertEqual(
+            drag,
+            [
+                ("move", 120.0, 210.0),
+                ("pause",),
+                ("button", "left", True),
+                ("pause",),
+                ("move", 120.0, 260.0),
+                ("pause",),
+                ("move", 120.0, 310.0),
+                ("pause",),
+                ("button", "left", False),
+            ],
+        )
+        self.assertEqual(
+            self.actions(dict(op="key", key="Ctrl+A"), nodes),
+            [
+                ("key", "Control_L", True),
+                ("key", "a", True),
+                ("key", "a", False),
+                ("key", "Control_L", False),
+            ],
+        )
+        self.assertEqual(
+            self.actions(dict(op="text", text="hi"), nodes),
+            [("char", "h"), ("char", "i")],
+        )
+
+    def test_disconnected_guards_still_apply(self):
+        nodes = {
+            "save": self.node([0, 0, 10, 10], text=" Save "),
+            "away": self.node([0, 0, 10, 10], href="/albums"),
+            "flat": self.node([0, 0, 10, 10]),
+        }
+        for phase, message in (
+            (dict(op="click", selector="save"), "unsafe"),
+            (dict(op="click", selector="away"), "navigation"),
+            (dict(op="wheel", selector="flat", ticks=1), "no-overflow"),
+        ):
+            with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, message):
+                self.actions(phase, nodes, seeded=False)
+
+    def test_failed_step_releases_what_is_held(self):
+        class Device:
+            def __init__(self):
+                self.calls = []
+
+            def move(self, x, y):
+                if self.calls:
+                    raise ValueError("motion failed")
+                self.calls.append(("move", x, y))
+
+            def flush_pause(self):
+                pass
+
+            def pointer_button(self, name, pressed):
+                self.calls.append(("button", name, pressed))
+
+            def key(self, name, pressed):
+                self.calls.append(("key", name, pressed))
+
+        device = Device()
+        with self.assertRaisesRegex(ValueError, "motion failed"):
+            CAPTURE.perform(
+                device,
+                [
+                    ("move", 1, 1),
+                    ("key", "Shift_L", True),
+                    ("button", "left", True),
+                    ("move", 2, 2),
+                ],
+            )
+        self.assertEqual(
+            device.calls,
+            [
+                ("move", 1, 1),
+                ("key", "Shift_L", True),
+                ("button", "left", True),
+                ("button", "left", False),
+                ("key", "Shift_L", False),
+            ],
+        )
+
+
 class WaylandScenarios(unittest.TestCase):
     def test_same_as_inherits_the_plan_and_borrows_the_baselines(self):
         scenarios = visual_suite.load_scenarios()
@@ -117,7 +326,23 @@ class WaylandScenarios(unittest.TestCase):
             visual_suite.bless("wayland-seeded-home", wayland, {"launcher_exit": 0}, {})
         )
 
-    def test_wayland_scenarios_observe_at_scale_one(self):
+    def test_wayland_input_scenarios_repeat_their_x11_plans(self):
+        scenarios = visual_suite.load_scenarios()
+        for name, ops in (
+            ("seeded-escape-closes-modals", {"click", "key"}),
+            ("seeded-queue-reorder", {"click", "drag"}),
+            ("seeded-search-as-you-type", {"click", "text"}),
+        ):
+            with self.subTest(name=name):
+                wayland = scenarios[f"wayland-{name}"]
+                self.assertEqual(wayland["display"], "wayland")
+                self.assertEqual(wayland["plan"], scenarios[name]["plan"])
+                self.assertLessEqual(ops, {p["op"] for p in wayland["plan"]["phases"]})
+                self.assertEqual(
+                    visual_suite.baseline_name(f"wayland-{name}", wayland), name
+                )
+
+    def test_wayland_scenarios_interact_at_scale_one(self):
         def registry(extra):
             with tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -136,8 +361,13 @@ class WaylandScenarios(unittest.TestCase):
                 with patch.object(visual_suite, "SCENARIOS", root):
                     return visual_suite.load_scenarios()
 
-        with self.assertRaisesRegex(ValueError, "observe only"):
-            registry(dict(display="wayland", same_as="plain"))
+        copy = registry(dict(display="wayland", same_as="plain"))["copy"]
+        self.assertEqual(copy["plan"]["phases"][0]["op"], "click")
+        for extra in (dict(scale=1.25), dict(fonts="dejavu"), dict(mode="screenshot")):
+            with self.subTest(extra=extra), self.assertRaisesRegex(
+                ValueError, "scale 1"
+            ):
+                registry(dict(display="wayland", same_as="plain", **extra))
         with self.assertRaisesRegex(ValueError, "same_as"):
             registry(dict(display="wayland", same_as="missing"))
         with self.assertRaisesRegex(ValueError, "display"):

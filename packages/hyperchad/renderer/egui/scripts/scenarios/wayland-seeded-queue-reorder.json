@@ -1,0 +1,5 @@
+{
+  "description": "Wayland input: seeded-queue-reorder through the virtual pointer (clicks and a drag onto another row), compared with its X11 baseline",
+  "display": "wayland",
+  "same_as": "seeded-queue-reorder"
+}

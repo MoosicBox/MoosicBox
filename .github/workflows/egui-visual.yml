@@ -69,7 +69,7 @@ jobs:
                   python -B -m unittest discover -s packages/hyperchad/renderer/egui/scripts -p 'test_*.py' -v
 
     native:
-        name: Native visual suite (Xvfb and Weston, llvmpipe)
+        name: Native visual suite (Xvfb and headless sway, llvmpipe)
         runs-on: ubuntu-24.04
         timeout-minutes: 120
 
@@ -116,7 +116,7 @@ jobs:
                       target/egui-visual/ci/build.log
                       target/egui-visual/ci/*/native/metadata.json
                       target/egui-visual/ci/*/native/app.log
-                      target/egui-visual/ci/*/native/weston.log
+                      target/egui-visual/ci/*/native/sway.log
                       target/egui-visual/ci/*/native/interaction/*.png
                       target/egui-visual/ci/*/native/interaction/state.json
                       target/egui-visual/ci/*/native/screenshot.png

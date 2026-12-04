@@ -1,0 +1,5 @@
+{
+  "description": "Wayland input: seeded-search-as-you-type through the virtual keyboard (typed text), compared with its X11 baseline",
+  "display": "wayland",
+  "same_as": "seeded-search-as-you-type"
+}

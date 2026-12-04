@@ -867,149 +867,177 @@ class NativeXTest:
         self.checked_sync()
         time.sleep(seconds)
 
+    def pointer_button(self, name, pressed):
+        self.button(CLICK_BUTTONS[name], int(pressed))
+
+    def wheel(self, direction):
+        for pressed in (1, 0):
+            self.button(5 if direction > 0 else 4, pressed)
+
+    def char(self, char):
+        """Type one printable ASCII character through the private X keymap."""
+        symbol = ord(char)
+        code = self.x.XKeysymToKeycode(self.display, symbol)
+        if not code:
+            raise ValueError("text character not in private keymap")
+        shift = self.x.XkbKeycodeToKeysym(self.display, code, 0, 0) != symbol
+        if shift and self.x.XkbKeycodeToKeysym(self.display, code, 0, 1) != symbol:
+            raise ValueError("text character requires unsupported keymap level")
+        try:
+            if shift:
+                self.key("Shift_L", True)
+            if not self.t.XTestFakeKeyEvent(self.display, code, 1, 0):
+                raise ValueError("XTEST text press failed")
+            if not self.t.XTestFakeKeyEvent(self.display, code, 0, 0):
+                raise ValueError("XTEST text release failed")
+        finally:
+            if shift:
+                self.key("Shift_L", False)
+
     def input(self, state, phase):
         self.verify(state)
-        op = phase["op"]
-        if op == "hover":
-            _, node = select_node(state, phase["selector"], True)
-            x, y, w, h = node["rect_pixels"]
-            fx, fy = phase.get("at", (0.5, 0.5))
-            self.move(x + w * fx, y + h * fy)
-        elif op == "drag":
-            _, node = select_node(state, phase["selector"], True)
-            # `to` is a point of `onto` when given (drag and drop), else of
-            # the dragged node itself.
-            _, onto = select_node(state, phase.get("onto", phase["selector"]), True)
-
-            def point(rect, fraction):
-                x, y, w, h = rect
-                return (x + w * fraction[0], y + h * fraction[1])
-
-            start = point(node["rect_pixels"], phase["from"])
-            end = point(onto["rect_pixels"], phase["to"])
-            steps = phase.get("steps", 8)
-            self.move(*start)
-            self.flush_pause()
-            self.button(1, 1)
-            try:
-                for step in range(1, steps + 1):
-                    self.flush_pause()
-                    t = step / steps
-                    self.move(
-                        start[0] + (end[0] - start[0]) * t,
-                        start[1] + (end[1] - start[1]) * t,
-                    )
-                self.flush_pause()
-            finally:
-                self.button(1, 0)
-        elif op == "outside":
-            x, y = outside_point(state, phase["selector"], phase["content"])
-            if not self.t.XTestFakeMotionEvent(
-                self.display, -1, self.origin[0] + x, self.origin[1] + y, 0
-            ):
-                raise ValueError("XTEST outside motion failed")
-            for pressed in (1, 0):
-                if not self.t.XTestFakeButtonEvent(self.display, 1, pressed, 0):
-                    raise ValueError("XTEST outside click failed")
-        elif op in ("click", "wheel"):
-            _, node = select_node(state, phase["selector"], True)
-            if (
-                not self.seeded
-                and op == "click"
-                and node["text"].strip().lower()
-                in (
-                    "save",
-                    "new",
-                    "connect",
-                    "select",
-                    "play",
-                )
-            ):
-                raise ValueError("unsafe action forbidden in disconnected acceptance")
-            if op == "wheel" and node["scroll_max_pixels"][1] <= 0:
-                raise ValueError("no-overflow: cannot validate scrolling")
-            if (
-                not self.seeded
-                and op == "click"
-                and node["href"] not in (None, "/", "/settings")
-            ):
-                raise ValueError(
-                    "navigation outside disconnected Home/Settings forbidden"
-                )
-            x, y, w, h = node["rect_pixels"]
-            fx, fy = phase.get("at", (0.5, 0.5))
-            if not self.t.XTestFakeMotionEvent(
-                self.display,
-                -1,
-                int(self.origin[0] + x + w * fx),
-                int(self.origin[1] + y + h * fy),
-                0,
-            ):
-                raise ValueError("XTEST motion failed")
-            if op == "wheel" and node["scroll_max_pixels"][1] <= 0:
-                raise ValueError("no-overflow: cannot validate scrolling")
-            if op == "click":
-                button = CLICK_BUTTONS[phase.get("button", "left")]
-            else:
-                button = 5 if phase["ticks"] > 0 else 4
-            for _ in range(1 if op == "click" else abs(phase["ticks"])):
-                for pressed in (1, 0):
-                    if not self.t.XTestFakeButtonEvent(
-                        self.display, button, pressed, 0
-                    ):
-                        raise ValueError("XTEST button failed")
-        elif op == "key":
-            names = {
-                "Tab": ["Tab"],
-                "Shift+Tab": ["Shift_L", "Tab"],
-                "Ctrl+A": ["Control_L", "a"],
-                "BackSpace": ["BackSpace"],
-                "Escape": ["Escape"],
-                "Left": ["Left"],
-                "Right": ["Right"],
-                # Seeded mode only (validate_plan rejects them otherwise).
-                "Return": ["Return"],
-                "Space": ["space"],
-                "Slash": ["slash"],
-                "Up": ["Up"],
-                "Down": ["Down"],
-            }[phase["key"]]
-            try:
-                for key in names:
-                    self.key(key, True)
-            finally:
-                for key in reversed(names):
-                    self.key(key, False)
-        elif op == "text":
-            key = state["focused_key"]
-            if key is None:
-                raise ValueError("text input has no semantic focus")
-            node = state["nodes"][key]
-            if node["tag"] not in ("input", "textarea") or node["value"] is None:
-                raise ValueError("focused target is not an observable text field")
-            for char in phase["text"]:
-                symbol = ord(char)
-                code = self.x.XKeysymToKeycode(self.display, symbol)
-                if not code:
-                    raise ValueError("text character not in private keymap")
-                shift = self.x.XkbKeycodeToKeysym(self.display, code, 0, 0) != symbol
-                if (
-                    shift
-                    and self.x.XkbKeycodeToKeysym(self.display, code, 0, 1) != symbol
-                ):
-                    raise ValueError("text character requires unsupported keymap level")
-                try:
-                    if shift:
-                        self.key("Shift_L", True)
-                    if not self.t.XTestFakeKeyEvent(self.display, code, 1, 0):
-                        raise ValueError("XTEST text press failed")
-                    if not self.t.XTestFakeKeyEvent(self.display, code, 0, 0):
-                        raise ValueError("XTEST text release failed")
-                finally:
-                    if shift:
-                        self.key("Shift_L", False)
+        perform(self, input_actions(state, phase, self.seeded))
         self.x.XFlush(self.display)
         self.checked_sync()
+
+
+# The keysyms each plan `key` presses, in order (released in reverse).
+KEY_CHORDS = {
+    "Tab": ["Tab"],
+    "Shift+Tab": ["Shift_L", "Tab"],
+    "Ctrl+A": ["Control_L", "a"],
+    "BackSpace": ["BackSpace"],
+    "Escape": ["Escape"],
+    "Left": ["Left"],
+    "Right": ["Right"],
+    # Seeded mode only (validate_plan rejects them otherwise).
+    "Return": ["Return"],
+    "Space": ["space"],
+    "Slash": ["slash"],
+    "Up": ["Up"],
+    "Down": ["Down"],
+}
+# Clicks refused outside seeded mode: they would write or play.
+UNSAFE_CLICK_TEXT = ("save", "new", "connect", "select", "play")
+
+
+def input_actions(state, phase, seeded):
+    """An input phase as device-neutral steps, shared by every launcher.
+
+    Targets resolve from the published semantic state; points are
+    client-relative physical pixels. Steps are `("move", x, y)`,
+    `("button", "left" | "right", pressed)`, `("wheel", +1 | -1)` (one tick
+    down or up), `("key", keysym_name, pressed)`, `("char", c)` and
+    `("pause",)` (flush and let the app see a frame, between drag steps).
+    """
+    op = phase["op"]
+    if op == "hover":
+        _, node = select_node(state, phase["selector"], True)
+        x, y, w, h = node["rect_pixels"]
+        fx, fy = phase.get("at", (0.5, 0.5))
+        return [("move", x + w * fx, y + h * fy)]
+    if op == "drag":
+        _, node = select_node(state, phase["selector"], True)
+        # `to` is a point of `onto` when given (drag and drop), else of the
+        # dragged node itself.
+        _, onto = select_node(state, phase.get("onto", phase["selector"]), True)
+
+        def point(rect, fraction):
+            x, y, w, h = rect
+            return (x + w * fraction[0], y + h * fraction[1])
+
+        start = point(node["rect_pixels"], phase["from"])
+        end = point(onto["rect_pixels"], phase["to"])
+        steps = phase.get("steps", 8)
+        actions = [("move", *start), ("pause",), ("button", "left", True)]
+        for step in range(1, steps + 1):
+            t = step / steps
+            actions += [
+                ("pause",),
+                (
+                    "move",
+                    start[0] + (end[0] - start[0]) * t,
+                    start[1] + (end[1] - start[1]) * t,
+                ),
+            ]
+        return actions + [("pause",), ("button", "left", False)]
+    if op == "outside":
+        x, y = outside_point(state, phase["selector"], phase["content"])
+        return [("move", x, y), ("button", "left", True), ("button", "left", False)]
+    if op in ("click", "wheel"):
+        _, node = select_node(state, phase["selector"], True)
+        if (
+            not seeded
+            and op == "click"
+            and node["text"].strip().lower() in UNSAFE_CLICK_TEXT
+        ):
+            raise ValueError("unsafe action forbidden in disconnected acceptance")
+        if op == "wheel" and node["scroll_max_pixels"][1] <= 0:
+            raise ValueError("no-overflow: cannot validate scrolling")
+        if (
+            not seeded
+            and op == "click"
+            and node["href"] not in (None, "/", "/settings")
+        ):
+            raise ValueError("navigation outside disconnected Home/Settings forbidden")
+        x, y, w, h = node["rect_pixels"]
+        fx, fy = phase.get("at", (0.5, 0.5))
+        actions = [("move", x + w * fx, y + h * fy)]
+        if op == "wheel":
+            direction = 1 if phase["ticks"] > 0 else -1
+            return actions + [("wheel", direction)] * abs(phase["ticks"])
+        button = phase.get("button", "left")
+        return actions + [("button", button, True), ("button", button, False)]
+    if op == "key":
+        names = KEY_CHORDS[phase["key"]]
+        return [("key", name, True) for name in names] + [
+            ("key", name, False) for name in reversed(names)
+        ]
+    if op == "text":
+        key = state["focused_key"]
+        if key is None:
+            raise ValueError("text input has no semantic focus")
+        node = state["nodes"][key]
+        if node["tag"] not in ("input", "textarea") or node["value"] is None:
+            raise ValueError("focused target is not an observable text field")
+        return [("char", char) for char in phase["text"]]
+    raise ValueError(f"no input for {op!r}")
+
+
+def perform(device, actions):
+    """Run `input_actions` steps on a device (`move`, `pointer_button`,
+    `wheel`, `key`, `char`, `flush_pause`). Whatever is still held when a step
+    fails is released, so a failed phase never leaves a button or key down."""
+    held = []
+    try:
+        for kind, *args in actions:
+            if kind == "move":
+                device.move(*args)
+            elif kind == "pause":
+                device.flush_pause()
+            elif kind == "wheel":
+                device.wheel(*args)
+            elif kind == "char":
+                device.char(*args)
+            else:
+                name, pressed = args
+                if kind == "button":
+                    device.pointer_button(name, pressed)
+                else:
+                    device.key(name, pressed)
+                if pressed:
+                    held.append((kind, name))
+                else:
+                    held.remove((kind, name))
+    finally:
+        for kind, name in reversed(held):
+            try:
+                if kind == "button":
+                    device.pointer_button(name, False)
+                else:
+                    device.key(name, False)
+            except Exception:  # noqa: BLE001 - the original error wins
+                pass
 
 
 # The format ALSA converts playback to before the paced sink drains it.
@@ -1055,6 +1083,27 @@ CLICK_BUTTONS = {"left": 1, "right": 3}
 OPENERS = ("xdg-open", "gio", "gnome-open", "kde-open", "wslview")
 # Where the opener stubs record URLs, under the launch's state directory.
 OPENED_URLS = "opened-urls.txt"
+
+
+def install_opener_stubs(state, env):
+    """Never open the user's browser: the app opens external links with the
+    first of `OPENERS` on PATH, so stubs that only record the URL come first.
+    `assert` with `opened` checks what they recorded."""
+    openers = state / "openers"
+    openers.mkdir(mode=0o700)
+    for name in OPENERS:
+        stub = openers / name
+        stub.write_text(
+            # The URL is the last argument (`gio open <url>`).
+            "#!/bin/sh\n"
+            "for url; do :; done\n"
+            f"printf '%s\\n' \"$url\" >> '{state / OPENED_URLS}'\n"
+        )
+        stub.chmod(0o700)
+    env["PATH"] = os.pathsep.join(
+        [str(openers)] + ([env["PATH"]] if env.get("PATH") else [])
+    )
+
 
 SAFE_KEYS = ("Tab", "Shift+Tab", "Ctrl+A", "BackSpace", "Escape", "Left", "Right")
 SEEDED_KEYS = SAFE_KEYS + ("Return", "Space", "Slash", "Up", "Down")
@@ -1640,23 +1689,7 @@ def main():
         alsa = state / "alsa.conf"
         alsa.write_text(paced_audio_sink(state / "audio.fifo"))
         env["ALSA_CONFIG_PATH"] = str(alsa)
-    # Never open the user's browser: the app opens external links with the
-    # first of these openers on PATH, so stubs that only record the URL come
-    # first. `assert` with `opened` checks what they recorded.
-    openers = state / "openers"
-    openers.mkdir(mode=0o700)
-    for name in OPENERS:
-        stub = openers / name
-        stub.write_text(
-            # The URL is the last argument (`gio open <url>`).
-            "#!/bin/sh\n"
-            "for url; do :; done\n"
-            f"printf '%s\\n' \"$url\" >> '{state / OPENED_URLS}'\n"
-        )
-        stub.chmod(0o700)
-    env["PATH"] = os.pathsep.join(
-        [str(openers)] + ([env["PATH"]] if env.get("PATH") else [])
-    )
+    install_opener_stubs(state, env)
     env["MOOSICBOX_STATE_DIR"] = env["XDG_STATE_HOME"]
     log_root = state / "logs"
     log_root.mkdir(mode=0o700)

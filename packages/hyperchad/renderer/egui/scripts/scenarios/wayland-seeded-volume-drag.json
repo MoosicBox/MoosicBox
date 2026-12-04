@@ -1,0 +1,5 @@
+{
+  "description": "Wayland input: seeded-volume-drag through the virtual pointer (hover reveal and a drag), compared with its X11 baseline",
+  "display": "wayland",
+  "same_as": "seeded-volume-drag"
+}

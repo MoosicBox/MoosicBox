@@ -1,0 +1,5 @@
+{
+  "description": "Wayland input: seeded-track-menu through the virtual pointer (a right click opens the track menu), compared with its X11 baselines",
+  "display": "wayland",
+  "same_as": "seeded-track-menu"
+}

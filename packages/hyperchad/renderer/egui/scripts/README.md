@@ -10,7 +10,7 @@ It enters `nix develop .#egui-visual-test` when it is not already inside it,
 builds what the scenarios need (the app with `dev,egui-wgpu,x11,wayland`, the
 `egui_acceptance` and `feedback` examples, and `moosicbox_server`, each with the
 renderer's `feedback` feature), runs every scenario in `scenarios/` on its own
-private Xvfb (Wayland scenarios: a private headless Weston), compares every
+private Xvfb (Wayland scenarios: a private headless sway), compares every
 capture with its reference screenshot and writes everything to
 `target/egui-visual/<run>/`:
 
@@ -36,7 +36,7 @@ run-visual-suite --skip-expected-failures
 Statuses: `pass`, `fail`, `xfail` (marked expected to fail, and did), `xpass`
 (marked expected to fail but ran to completion: remove the marker and bless),
 `skipped` (needs another scenario's baseline first, or a Wayland scenario
-without `weston`).
+without `sway`).
 
 ## Scenarios
 
@@ -72,33 +72,55 @@ don't block settling; every one that occurs is listed in the summary. Any other
 diagnostic still fails the scenario.
 
 `"display": "wayland"` runs a scenario through `native-wayland.py` on a private
-headless Weston instead of Xvfb (see "Wayland smoke" below). `"same_as":
+headless sway instead of Xvfb (see "Wayland" below). `"same_as":
 "<scenario>"` repeats another scenario: it takes that scenario's target, server,
 scale, fonts, tolerances and plan, and is compared with *its* baselines, so
 `wayland-seeded-home` proves the Wayland frame is identical to the X11 one.
-`--bless` never writes baselines for a `same_as` scenario.
+`--bless` never writes baselines for a `same_as` scenario. Wayland scenarios
+run at scale 1 with the renderer's own fonts.
 
-## Wayland smoke (headless Weston)
+## Wayland (headless sway, virtual pointer and keyboard)
 
-`wayland-seeded-home` runs `seeded-home`'s plan on Wayland and compares its
-capture with `seeded-home`'s X11 baseline. `native-wayland.py` starts
-`weston --backend=headless --renderer=pixman --shell=kiosk` (the window gets the
-whole 1000x600 output) on a socket in a short private runtime directory (a Unix
-socket path is limited to 108 bytes, which the artifact directory can exceed),
-launches the app with `WAYLAND_DISPLAY` set and no `DISPLAY`, and drives the
-same interaction protocol for captures and assertions. The run fails unless
-`app.log` shows `HyperChad native platform window=Ok("Wayland")` and an
-llvmpipe adapter (the renderer's `feedback` feature logs both at startup);
-`metadata.json` records them under `platform`. Artifacts add `weston.log` and,
-when `eglinfo` is available, `graphics.txt`.
+`wayland-seeded-home`, `wayland-seeded-escape-closes-modals` (clicks, Escape),
+`wayland-seeded-queue-reorder` (a drag onto another row),
+`wayland-seeded-search-as-you-type` (typed text), `wayland-seeded-track-menu`
+(a right click), `wayland-seeded-now-playing-scroll` (wheel ticks) and
+`wayland-seeded-volume-drag` (hover reveal, a drag) run their X11 scenario's
+plan on Wayland and compare every capture with that scenario's X11 baseline.
 
-Wayland plans may only observe: `capture`, `assert`, `scale`, `pixels` and
-`sticky`. The X11 launcher's input is XTEST, which Wayland has no equivalent
-of; Weston ships no input-injection protocol (its test plugin is not
-installed), and the app's interaction protocol deliberately exposes no input.
-Clicking and typing on Wayland needs a different input path: a wlroots
-compositor (`sway`/`cage` headless) with the virtual-pointer and
-virtual-keyboard protocols, or Weston built with its test plugin.
+`native-wayland.py` starts `sway` from `sway-unwrapped` (the wrapped package
+would start a D-Bus session and fork) with `WLR_BACKENDS=headless
+WLR_RENDERER=pixman`, one 1000x600 output at scale 1, no bar, borders or
+Xwayland, so the app's one window is tiled over the whole output. Its sockets
+live in a short private runtime directory (a Unix socket path is limited to
+108 bytes, which the artifact directory can exceed). The app runs with
+`WAYLAND_DISPLAY` set and no `DISPLAY`.
+
+Input goes through the `zwlr_virtual_pointer_v1` and `zwp_virtual_keyboard_v1`
+protocols that sway offers. A small pywayland client, generated at launch
+from the protocol XML in `$HYPERCHAD_EGUI_WLR_PROTOCOLS` (wlroots' own copies;
+the `wlr-protocols` package lacks the virtual keyboard), creates one virtual
+pointer and one virtual keyboard on sway's seat. The keyboard's keymap is `us`
+(`evdev`/`pc105`), compiled by libxkbcommon (`$HYPERCHAD_EGUI_XKBCOMMON_LIBRARY`),
+the same keymap Xvfb uses; the client tracks the modifier state its own key
+events imply and sends it, as the protocol requires. Plans, selectors, the
+seeded-mode vocabulary and the disconnected-mode refusals are the X11
+launcher's own: both launchers turn a phase into the same device-neutral steps
+(`input_actions` in `native-screenshot.py`: move, button, wheel tick, key,
+character, pause) and only the last step differs (XTEST or the virtual
+devices). Pointer motion is absolute, at the same whole pixel XTEST would use;
+a wheel tick is one discrete step, which winit reports as one line, like an
+X11 button 4/5 click. `resize` changes the output's mode, which the one tiled
+window follows.
+
+Sway's IPC stands in for `_NET_WM_PID`: before every phase the tree must hold
+exactly one view, owned by the launched PID, an `xdg_shell` (native Wayland)
+surface, focused, and exactly the client size the app reports. The run also
+fails unless `app.log` shows `HyperChad native platform window=Ok("Wayland")`
+and an llvmpipe adapter (the renderer's `feedback` feature logs both at
+startup); `metadata.json` records them under `platform`. Artifacts add
+`sway.log` and, when `eglinfo` is available, `graphics.txt`. Seeded scenarios
+get the X11 launcher's paced audio sink and URL-opener stubs.
 
 ## Reference screenshots (Git LFS)
 
@@ -474,6 +496,6 @@ is 45 seconds by default (`--timeout 1..300`); setup subprocesses have individua
 5-second limits and process termination has bounded grace periods. Exit code is
 nonzero on failed capture. A generated PNG alone is not product acceptance.
 
-Wayland coverage is the separate `native-wayland.py` (see "Wayland smoke"),
-which runs its own private headless Weston. Never point either launcher at the
+Wayland coverage is the separate `native-wayland.py` (see "Wayland"),
+which runs its own private headless sway. Never point either launcher at the
 user's compositor or X server.

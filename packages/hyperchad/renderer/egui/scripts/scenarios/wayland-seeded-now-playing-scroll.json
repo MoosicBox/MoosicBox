@@ -1,0 +1,5 @@
+{
+  "description": "Wayland input: seeded-now-playing-scroll through the virtual pointer and keyboard (wheel ticks and a key), compared with its X11 baseline",
+  "display": "wayland",
+  "same_as": "seeded-now-playing-scroll"
+}
