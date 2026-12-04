@@ -1,4 +1,5 @@
-//! Menus for a track or an album: what can be done with it, in one place.
+//! Menus for a track, an album or an artist: what can be done with it, in
+//! one place.
 //!
 //! A right-click opens them where the renderer supports it, and a "more"
 //! button opens them everywhere. They show in the page's dialog slot, and
@@ -11,8 +12,9 @@ use hyperchad::{
     template::{Containers, IntoActionEffect, container},
 };
 use moosicbox_music_models::{
-    TrackApiSource,
-    api::{ApiAlbum, ApiTrack},
+    ApiSource, TrackApiSource,
+    api::{ApiAlbum, ApiArtist, ApiTrack},
+    id::Id,
 };
 
 use crate::{
@@ -37,6 +39,16 @@ pub fn show_album_menu(album: &ApiAlbum) -> Action {
     Action::ShowAlbumMenu {
         album_id: album.album_id.clone(),
         api_source: album.api_source.clone(),
+    }
+}
+
+/// The action that opens the menu of the artist with `artist_id` from
+/// `api_source`.
+#[must_use]
+pub fn show_artist_menu(artist_id: &Id, api_source: &ApiSource) -> Action {
+    Action::ShowArtistMenu {
+        artist_id: artist_id.clone(),
+        api_source: api_source.clone(),
     }
 }
 
@@ -136,6 +148,39 @@ pub fn album_menu(album: &ApiAlbum) -> Containers {
             @if !album.api_source.is_library() {
                 (post_item("Download", public_img!("download-white.svg"), &format!("/download?{album_query}")))
             }
+            (link_item("Go to artist", public_img!("speaker-white.svg"), &artist_url))
+        },
+    )
+}
+
+/// Renders an artist's menu: play or shuffle their albums and singles, queue
+/// them, or go to the artist's page.
+#[must_use]
+pub fn artist_menu(artist: &ApiArtist) -> Containers {
+    let play = |shuffle| Action::PlayArtist {
+        artist_id: artist.artist_id.clone(),
+        api_source: artist.api_source.clone(),
+        shuffle,
+    };
+    let queue = |next| Action::QueueArtist {
+        artist_id: artist.artist_id.clone(),
+        api_source: artist.api_source.clone(),
+        next,
+    };
+    let artist_url = format!(
+        "{}&source={}",
+        artist_page_url(&artist.artist_id.to_string()),
+        artist.api_source,
+    );
+
+    menu(
+        &artist.title,
+        "Artist",
+        &container! {
+            (action_item("Play", public_img!("play-button-white.svg"), play(false)))
+            (action_item("Shuffle", public_img!("playlist-white.svg"), play(true)))
+            (action_item("Play next", public_img!("next-button-white.svg"), queue(true)))
+            (action_item("Add to queue", public_img!("plus-white.svg"), queue(false)))
             (link_item("Go to artist", public_img!("speaker-white.svg"), &artist_url))
         },
     )
@@ -256,5 +301,23 @@ mod tests {
         let html = render(&album_menu(&album));
         assert!(html.contains("Record") && html.contains("Add to playlist"));
         assert!(!html.contains("Download"));
+    }
+
+    #[test_log::test]
+    fn test_artist_menu_plays_queues_and_links_to_the_artist() {
+        let artist = ApiArtist {
+            artist_id: Id::Number(4),
+            title: "Band".into(),
+            api_source: ApiSource::library(),
+            ..ApiArtist::default()
+        };
+
+        let html = render(&artist_menu(&artist));
+        assert!(html.contains("Band"));
+        for label in ["Play", "Shuffle", "Play next", "Add to queue"] {
+            assert!(html.contains(label), "missing {label}");
+        }
+        assert!(html.contains("QueueArtist"));
+        assert!(html.contains("/artists?artistId=4&amp;source=Library"));
     }
 }

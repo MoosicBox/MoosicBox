@@ -16,9 +16,9 @@ use moosicbox_music_models::{
 };
 
 use crate::{
-    Action, action_button,
+    Action, action_button, cover_with_controls,
     formatting::{AlbumTypeFormat as _, ApiSourceFormat},
-    page, public_img,
+    menus, page, public_img,
     state::State,
 };
 
@@ -112,6 +112,16 @@ pub fn artist_page_content(state: &State, artist: &ApiArtist) -> Containers {
     };
 
     let size = 200;
+    let play = |shuffle| Action::PlayArtist {
+        artist_id: artist.artist_id.clone(),
+        api_source: artist.api_source.clone(),
+        shuffle,
+    };
+    let queue = |next| Action::QueueArtist {
+        artist_id: artist.artist_id.clone(),
+        api_source: artist.api_source.clone(),
+        next,
+    };
 
     // The artist's own source first, then every other source it's on
     let sources = std::iter::once((&artist.api_source, &artist.artist_id))
@@ -138,23 +148,17 @@ pub fn artist_page_content(state: &State, artist: &ApiArtist) -> Containers {
             div padding-y=20 {
                 (crate::back_link("/artists", "Artists"))
             }
-            div direction=row gap=15 {
+            div direction=row gap=15 fx-context-menu=(menus::show_artist_menu(&artist.artist_id, &artist.api_source)) {
                 div {
                     (artist_cover_img(&connection.api_url, &artist, size))
                 }
                 div gap=15 {
                     h1 { (artist.title) }
-                    div direction=row gap=8 {
-                        (action_button("Play", public_img!("play-button.svg"), Action::PlayArtist {
-                            artist_id: artist.artist_id.clone(),
-                            api_source: artist.api_source.clone(),
-                            shuffle: false,
-                        }))
-                        (action_button("Shuffle", public_img!("playlist.svg"), Action::PlayArtist {
-                            artist_id: artist.artist_id.clone(),
-                            api_source: artist.api_source.clone(),
-                            shuffle: true,
-                        }))
+                    div direction=row overflow-x=(LayoutOverflow::Wrap { grid: false }) gap=8 {
+                        (action_button("Play", public_img!("play-button.svg"), play(false)))
+                        (action_button("Shuffle", public_img!("playlist.svg"), play(true)))
+                        (action_button("Play next", public_img!("next-button.svg"), queue(true)))
+                        (action_button("Add to queue", public_img!("plus.svg"), queue(false)))
                     }
                 }
             }
@@ -260,7 +264,8 @@ pub fn artists_page_content(
 /// Edge length of an artist's picture in the grid.
 const ARTIST_SIZE: u16 = 200;
 
-/// Renders the artist cards of the grid.
+/// Renders the artist cards of the grid. Hovering a card shows buttons to
+/// play the artist or open their menu, which a right-click opens too.
 #[must_use]
 pub fn artists_grid(host: &str, artists: &[ApiArtist]) -> Containers {
     #[allow(clippy::cast_sign_loss)]
@@ -269,14 +274,28 @@ pub fn artists_grid(host: &str, artists: &[ApiArtist]) -> Containers {
 
     container! {
         @for artist in artists {
-            anchor href=(artist_page_url(&artist.artist_id.to_string())) width=(ARTIST_SIZE) {
+            anchor
+                href=(artist_page_url(&artist.artist_id.to_string()))
+                width=(ARTIST_SIZE)
+                fx-context-menu=(menus::show_artist_menu(&artist.artist_id, &artist.api_source))
+            {
                 div width=(ARTIST_SIZE) {
-                    image
-                        loading=(ImageLoading::Lazy)
-                        src=(artist_cover_url_from_artist(host, artist, request_size, request_size))
-                        width=(ARTIST_SIZE)
-                        height=(ARTIST_SIZE);
-
+                    (cover_with_controls(
+                        ARTIST_SIZE,
+                        &container! {
+                            image
+                                loading=(ImageLoading::Lazy)
+                                src=(artist_cover_url_from_artist(host, artist, request_size, request_size))
+                                width=(ARTIST_SIZE)
+                                height=(ARTIST_SIZE);
+                        },
+                        Action::PlayArtist {
+                            artist_id: artist.artist_id.clone(),
+                            api_source: artist.api_source.clone(),
+                            shuffle: false,
+                        },
+                        menus::show_artist_menu(&artist.artist_id, &artist.api_source),
+                    ))
                     (artist.title)
                 }
             }

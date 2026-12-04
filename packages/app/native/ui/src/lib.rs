@@ -179,6 +179,16 @@ pub enum Action {
         /// Whether to shuffle the tracks.
         shuffle: bool,
     },
+    /// Adds an artist's albums and singles to the queue, right after the
+    /// current track when `next`.
+    QueueArtist {
+        /// The artist's ID.
+        artist_id: Id,
+        /// The source of the artist.
+        api_source: ApiSource,
+        /// Whether to queue them right after the current track.
+        next: bool,
+    },
     /// Plays a list of specific tracks.
     PlayTracks {
         /// The track identifiers to play.
@@ -223,6 +233,13 @@ pub enum Action {
         /// The album's ID.
         album_id: Id,
         /// The album's source.
+        api_source: ApiSource,
+    },
+    /// Opens an artist's menu.
+    ShowArtistMenu {
+        /// The artist's ID.
+        artist_id: Id,
+        /// The artist's source.
         api_source: ApiSource,
     },
     /// Moves the queue track that was dropped here, named by the event value
@@ -1277,6 +1294,75 @@ pub fn action_button(label: &str, icon: &str, on_click: impl Into<OnClick>) -> C
                 (content)
             }
         },
+    }
+}
+
+/// Renders `cover`, a `size` square like an album's cover, with buttons over
+/// it while hovered: one that runs `play`, and one that runs `more`, which
+/// opens a menu.
+#[must_use]
+pub fn cover_with_controls(
+    size: u16,
+    cover: &Containers,
+    play: Action,
+    more: Action,
+) -> Containers {
+    let button_size = size / 4;
+
+    container! {
+        div
+            width=(size)
+            height=(size)
+            position=relative
+            fx-hover=fx { show_last_child() }
+        {
+            (cover)
+            div
+                width=(size)
+                height=(size)
+                position=absolute
+                visibility=hidden
+            {
+                button
+                    direction=row
+                    position=absolute
+                    bottom=5%
+                    left=5%
+                    width=(button_size)
+                    height=(button_size)
+                    justify-content=center
+                    align-items=center
+                    background=#fff
+                    border-radius=(button_size)
+                    fx-click=(play)
+                {
+                    @let icon_size = size / 10;
+                    image
+                        width=(icon_size)
+                        height=(icon_size)
+                        src=(public_img!("play-button.svg"));
+                }
+                button
+                    direction=row
+                    position=absolute
+                    bottom=5%
+                    right=5%
+                    width=(button_size)
+                    height=(button_size)
+                    justify-content=center
+                    align-items=center
+                    background=#fff
+                    border-radius=(button_size)
+                    fx-click=(more)
+                {
+                    @let icon_size = size / 7;
+                    image
+                        width=(icon_size)
+                        height=(icon_size)
+                        src=(public_img!("more-options.svg"));
+                }
+            }
+        }
     }
 }
 

@@ -48,16 +48,22 @@ div [0 0 1000x600]
           div [300 76 640x200]
             div [300 76 200x200]
               image [300 76 200x200]
-            div [515 76 268x200]
-              heading [515 95 268x32]
+            div [515 76 425x200]
+              heading [515 95 425x32]
                 text [515 95 180x32] "Aurora Fixture"
-              div [515 161 268x40]
+              div [515 161 425x88]
                 button [515 161 130x40]
                   image [556 174 14x14]
                   text [578 173 26x16] "Play"
                 button [653 161 130x40]
                   image [685 174 14x14]
                   text [707 173 45x16] "Shuffle"
+                button [791 161 130x40]
+                  image [817 174 14x14]
+                  text [839 173 57x16] "Play next"
+                button [515 209 130x40]
+                  image [527 222 14x14]
+                  text [549 221 85x16] "Add to queue"
           div hidden
           div hidden
           div hidden

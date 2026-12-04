@@ -775,71 +775,22 @@ pub fn album_display(
         container! {}
     };
 
+    let album_cover = album_cover_img_from_album(host, album, size);
     let album_cover = if show_media_controls {
-        container! {
-            div
-                width=(size)
-                height=(size)
-                position=relative
-                fx-hover=fx { show_last_child() }
-            {
-                (album_cover_img_from_album(host, album, size))
-                div
-                    width=(size)
-                    height=(size)
-                    position=absolute
-                    visibility=hidden
-                {
-                    @let button_size = size / 4;
-                    @let icon_size = size / 10;
-                    button
-                        direction=row
-                        position=absolute
-                        bottom=5%
-                        left=5%
-                        width=(button_size)
-                        height=(button_size)
-                        justify-content=center
-                        align-items=center
-                        background=#fff
-                        border-radius=(button_size)
-                        fx-click=(Action::PlayAlbum {
-                            album_id: album.album_id.clone(),
-                            api_source: album.api_source.clone(),
-                            version_source: None,
-                            sample_rate: None,
-                            bit_depth: None,
-                        })
-                    {
-                        image
-                            width=(icon_size)
-                            height=(icon_size)
-                            src=(public_img!("play-button.svg"));
-                    }
-                    @let icon_size = size / 7;
-                    button
-                        direction=row
-                        position=absolute
-                        bottom=5%
-                        right=5%
-                        width=(button_size)
-                        height=(button_size)
-                        justify-content=center
-                        align-items=center
-                        background=#fff
-                        border-radius=(button_size)
-                        fx-click=(menus::show_album_menu(album))
-                    {
-                        image
-                            width=(icon_size)
-                            height=(icon_size)
-                            src=(public_img!("more-options.svg"));
-                    }
-                }
-            }
-        }
+        crate::cover_with_controls(
+            size,
+            &album_cover,
+            Action::PlayAlbum {
+                album_id: album.album_id.clone(),
+                api_source: album.api_source.clone(),
+                version_source: None,
+                sample_rate: None,
+                bit_depth: None,
+            },
+            menus::show_album_menu(album),
+        )
     } else {
-        container! { (album_cover_img_from_album(host, album, size)) }
+        album_cover
     };
 
     container! {

@@ -14,7 +14,7 @@ use moosicbox_app_native_ui::{Action, DialogChoice, TrackList, confirm_dialog, m
 use moosicbox_app_state::AppStateError;
 use moosicbox_app_state::REMOTE_MUSIC_APIS;
 use moosicbox_music_api::SourceToMusicApi as _;
-use moosicbox_music_models::api::{ApiAlbum, ApiTrack};
+use moosicbox_music_models::api::{ApiAlbum, ApiArtist, ApiTrack};
 use moosicbox_session_models::{PlaybackTarget, UpdateSession, UpdateSessionPlaylist};
 use moosicbox_ws::models::{InboundPayload, UpdateSessionPayload};
 use switchy::random::seq::SliceRandom as _;
@@ -206,6 +206,22 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
             show(menus::album_menu(&album)).await;
             Ok(())
         }
+        Action::ShowArtistMenu {
+            artist_id,
+            api_source,
+        } => {
+            let api = crate::routes::album_music_api(api_source)
+                .await
+                .map_err(|e| AppStateError::unknown(e.to_string()))?;
+            let artist: ApiArtist = api
+                .artist(artist_id)
+                .await
+                .map_err(|e| AppStateError::unknown(e.to_string()))?
+                .ok_or_else(|| AppStateError::unknown("that artist no longer exists"))?
+                .into();
+            show(menus::artist_menu(&artist)).await;
+            Ok(())
+        }
         Action::TogglePlayback
         | Action::PreviousTrack
         | Action::NextTrack
@@ -222,6 +238,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
         | Action::PlayAlbumStartingAtTrackId { .. }
         | Action::PlayTracks { .. }
         | Action::PlayArtist { .. }
+        | Action::QueueArtist { .. }
         | Action::PlayQueuePosition { .. }
         | Action::RemoveFromQueue { .. }
         | Action::MoveInQueue { .. }
@@ -266,7 +283,8 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
             match &action {
                 Action::RefreshVisualization
                 | Action::ShowTrackMenu { .. }
-                | Action::ShowAlbumMenu { .. } => unreachable!(),
+                | Action::ShowAlbumMenu { .. }
+                | Action::ShowArtistMenu { .. } => unreachable!(),
                 // `handle_action` turns it into `MoveInQueue`
                 Action::DropInQueue { .. } => Err(AppStateError::ActionInvalidParam),
                 Action::TogglePlayback => {
@@ -491,16 +509,8 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                     let mut tracks: Vec<_> = tracks.into_iter().map(Into::into).collect();
 
                     if !play {
-                        let mut queue = session.playlist.tracks;
-                        let at = if play_next {
-                            queue
-                                .len()
-                                .min(usize::from(session.position.unwrap_or(0)) + 1)
-                        } else {
-                            queue.len()
-                        };
-                        queue.splice(at..at, tracks);
-                        tracks = queue;
+                        tracks =
+                            queued(session.playlist.tracks, session.position, tracks, play_next);
                     }
 
                     let position = if play { Some(0) } else { None };
@@ -559,20 +569,15 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                         .items()
                         .to_vec();
 
-                    let mut queue = session.playlist.tracks;
-                    let at = if *next {
-                        queue
-                            .len()
-                            .min(usize::from(session.position.unwrap_or(0)) + 1)
-                    } else {
-                        queue.len()
-                    };
-                    queue.splice(at..at, tracks);
-
                     send(UpdateSession {
                         playlist: Some(UpdateSessionPlaylist {
                             session_playlist_id: session.playlist.session_playlist_id,
-                            tracks: queue,
+                            tracks: queued(
+                                session.playlist.tracks,
+                                session.position,
+                                tracks,
+                                *next,
+                            ),
                         }),
                         ..base
                     })
@@ -596,20 +601,15 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                 Action::QueueTrackList { list, next } => {
                     let tracks = track_list(*list).await?;
 
-                    let mut queue = session.playlist.tracks;
-                    let at = if *next {
-                        queue
-                            .len()
-                            .min(usize::from(session.position.unwrap_or(0)) + 1)
-                    } else {
-                        queue.len()
-                    };
-                    queue.splice(at..at, tracks);
-
                     send(UpdateSession {
                         playlist: Some(UpdateSessionPlaylist {
                             session_playlist_id: session.playlist.session_playlist_id,
-                            tracks: queue,
+                            tracks: queued(
+                                session.playlist.tracks,
+                                session.position,
+                                tracks,
+                                *next,
+                            ),
                         }),
                         ..base
                     })
@@ -708,6 +708,27 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                     })
                     .await
                 }
+                Action::QueueArtist {
+                    artist_id,
+                    api_source,
+                    next,
+                } => {
+                    let tracks = artist_tracks(artist_id, api_source).await?;
+
+                    send(UpdateSession {
+                        playlist: Some(UpdateSessionPlaylist {
+                            session_playlist_id: session.playlist.session_playlist_id,
+                            tracks: queued(
+                                session.playlist.tracks,
+                                session.position,
+                                tracks,
+                                *next,
+                            ),
+                        }),
+                        ..base
+                    })
+                    .await
+                }
                 Action::PlayTracks {
                     track_ids,
                     api_source,
@@ -776,6 +797,18 @@ async fn artist_tracks(
     }
 
     Ok(tracks)
+}
+
+/// `queue` with `tracks` added at its end, or right after the track at
+/// `position` when `next`.
+fn queued<T>(mut queue: Vec<T>, position: Option<u16>, tracks: Vec<T>, next: bool) -> Vec<T> {
+    let at = if next {
+        queue.len().min(usize::from(position.unwrap_or(0)) + 1)
+    } else {
+        queue.len()
+    };
+    queue.splice(at..at, tracks);
+    queue
 }
 
 /// Where the track at `current` ends up when the track at `from` moves to
@@ -1032,7 +1065,18 @@ async fn close_dialog() {
 
 #[cfg(test)]
 mod tests {
-    use super::moved_position;
+    use super::{moved_position, queued};
+
+    #[test]
+    fn test_queued_tracks_go_last_or_right_after_the_current_track() {
+        assert_eq!(queued(vec![1, 2, 3], Some(0), vec![9], false), [1, 2, 3, 9]);
+        assert_eq!(
+            queued(vec![1, 2, 3], Some(0), vec![8, 9], true),
+            [1, 8, 9, 2, 3]
+        );
+        assert_eq!(queued(vec![1, 2, 3], Some(2), vec![9], true), [1, 2, 3, 9]);
+        assert_eq!(queued(Vec::new(), None, vec![9], true), [9]);
+    }
 
     #[test]
     fn test_moving_upcoming_tracks_keeps_the_current_track() {

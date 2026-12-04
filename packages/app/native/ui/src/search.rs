@@ -18,7 +18,7 @@ use moosicbox_music_models::ApiSource;
 
 use crate::{
     Action, BACKGROUND, albums::album_cover_url, artists::artist_cover_url,
-    formatting::classify_name, public_img, state::State,
+    formatting::classify_name, menus, public_img, state::State,
 };
 
 /// Renders the global search interface.
@@ -252,7 +252,8 @@ pub fn results_content(
     }
 }
 
-/// Renders a search result for an artist, linking to their page.
+/// Renders a search result for an artist, linking to their page, with
+/// buttons to play them or open their menu.
 #[must_use]
 fn artist_result(host: &str, artist: &ApiGlobalArtistSearchResult) -> Containers {
     let source = &artist.api_source;
@@ -266,7 +267,22 @@ fn artist_result(host: &str, artist: &ApiGlobalArtistSearchResult) -> Containers
     );
     let href = format!("/artists?artistId={}&source={source}", artist.artist_id);
 
-    result_row(&cover, &href, &artist.title, "Artist", &container! {})
+    let play = Action::PlayArtist {
+        artist_id: artist.artist_id.clone(),
+        api_source: source.clone(),
+        shuffle: false,
+    };
+
+    result_row(
+        &cover,
+        &href,
+        &artist.title,
+        "Artist",
+        &container! {
+            (result_action(public_img!("play-button-white.svg"), play))
+            (result_action(public_img!("more-options-white.svg"), menus::show_artist_menu(&artist.artist_id, source)))
+        },
+    )
 }
 
 /// Renders a search result for an album, linking to its page, with
