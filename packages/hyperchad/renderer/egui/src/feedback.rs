@@ -235,6 +235,8 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
                     // Web links leave the app: they are handed to the host, which
                     // opens them in the system browser instead of the App router.
                     routing.external_policy = crate::routing::ExternalPolicy::HttpAndHttps;
+                    // Pages the App renders are stamped on the router's clock.
+                    routing.navigation_clock = router.navigation_clock().clone();
                     self.routing = Some(routing);
                     if let Some(runtime) = &self.route_runtime {
                         runtime.spawn(worker.run(router));

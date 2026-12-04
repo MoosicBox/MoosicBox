@@ -411,6 +411,8 @@ pub struct BmuxProgram {
     location: String,
     navigation_serial: u64,
     navigation_pending: Option<(u64, String, Option<u64>)>,
+    /// Start order of the navigation that produced the shown page, if stamped.
+    navigation_shown: Option<hyperchad_renderer::NavigationSequence>,
     history_back: crate::history::DocumentHistory,
     history_forward: crate::history::DocumentHistory,
     restoring_history: bool,
@@ -534,6 +536,7 @@ impl BmuxProgram {
             location: String::new(),
             navigation_serial: 0,
             navigation_pending: None,
+            navigation_shown: None,
             history_back: crate::history::DocumentHistory::default(),
             history_forward: crate::history::DocumentHistory::default(),
             restoring_history: false,
@@ -3763,6 +3766,10 @@ impl BmuxProgram {
         let Some(view) = view else {
             return Ok(());
         };
+        if !self.navigation_is_current(&view) {
+            log::debug!("bmux: dropped the page of a superseded navigation to {url}");
+            return Ok(());
+        }
         // Validate a candidate before caching or replacing the current document.
         validate_view(&view, &self.shared.config)?;
         let mut candidate = self.state.clone();
@@ -3777,12 +3784,31 @@ impl BmuxProgram {
         self.restoring_history = false;
         cleared?;
         self.location = url;
+        let shown = view.sequence;
         self.apply_view(view, None)?;
+        self.navigation_shown = shown.or(self.navigation_shown);
         self.history_document_valid = true;
         Ok(())
     }
 
+    /// Whether a page may replace the shown one: a page from a navigation that
+    /// started before the shown page's did is stale. Unstamped views and views
+    /// without a primary always apply.
+    fn navigation_is_current(&self, view: &View) -> bool {
+        view.primary.is_none()
+            || view
+                .sequence
+                .is_none_or(|sequence| self.navigation_shown.is_none_or(|shown| sequence >= shown))
+    }
+
     fn apply_unsolicited(&mut self, mut view: View, target: Option<&str>) -> Result<(), Error> {
+        if target.is_none() && !self.navigation_is_current(&view) {
+            log::debug!("bmux: dropped the page of a superseded navigation");
+            return Ok(());
+        }
+        let shown = view
+            .sequence
+            .filter(|_| target.is_none() && view.primary.is_some());
         // Pushed updates are asynchronous, like canvas updates: the document
         // can change before they arrive, or they can arrive before the page
         // that holds their targets. Parts aimed at nothing are dropped.
@@ -3805,6 +3831,7 @@ impl BmuxProgram {
         if target.is_none() {
             self.history_document_valid = true;
         }
+        self.navigation_shown = shown.or(self.navigation_shown);
         Ok(())
     }
 
@@ -9128,6 +9155,70 @@ mod runtime_regressions {
         program.restore_history(true).unwrap();
         assert_eq!(program.location, "/album?albumId=2250");
         assert_eq!(program.state.root().str_id.as_deref(), Some("detail"));
+    }
+
+    #[test]
+    fn the_newest_navigation_wins_across_app_pages_and_link_navigations() {
+        use hyperchad_renderer::NavigationSequence;
+
+        fn page(id: &str, sequence: Option<u64>) -> View {
+            View {
+                sequence: sequence.map(NavigationSequence),
+                ..View::from(Container {
+                    str_id: Some(id.into()),
+                    ..Default::default()
+                })
+            }
+        }
+        let shown = |program: &BmuxProgram| program.state.root().str_id.clone();
+        let mut program = program();
+        // A link started at 2 shows its page; the App's page from 1 is late.
+        program.navigation_pending = Some((1, "/albums".into(), program.resource_context));
+        program
+            .complete_navigation(1, "/albums".into(), Some(page("albums", Some(2))))
+            .unwrap();
+        program
+            .apply_unsolicited(page("app", Some(1)), None)
+            .unwrap();
+        assert_eq!(shown(&program).as_deref(), Some("albums"));
+        // Partial updates still apply, whatever their stamp.
+        program
+            .apply_unsolicited(
+                View {
+                    sequence: Some(NavigationSequence(1)),
+                    fragments: vec![
+                        Container {
+                            str_id: Some("albums".into()),
+                            children: vec![Container {
+                                str_id: Some("status".into()),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        }
+                        .into(),
+                    ],
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        assert!(program.state.find_node("status").is_some());
+        // An App page from 4 beats a link started at 3 that completes later.
+        program.navigation_pending = Some((2, "/slow".into(), program.resource_context));
+        program
+            .apply_unsolicited(page("app", Some(4)), None)
+            .unwrap();
+        assert_eq!(shown(&program).as_deref(), Some("app"));
+        program
+            .complete_navigation(2, "/slow".into(), Some(page("slow", Some(3))))
+            .unwrap();
+        assert_eq!(shown(&program).as_deref(), Some("app"));
+        assert_eq!(program.location, "/albums");
+        // Unstamped pages always apply.
+        program
+            .apply_unsolicited(page("plain", None), None)
+            .unwrap();
+        assert_eq!(shown(&program).as_deref(), Some("plain"));
     }
 
     #[test]

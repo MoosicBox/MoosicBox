@@ -145,6 +145,7 @@ fn none_ignores_primary_but_applies_fragments_deletes_and_response_metadata() {
         }],
         delete_selectors: vec![Selector::Id("b".into())],
         response: response.clone(),
+        ..View::default()
     };
     let report = state
         .apply_response(view, None, SwapStrategy::None)

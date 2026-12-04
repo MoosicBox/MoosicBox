@@ -182,3 +182,96 @@ fn redirects_are_followed_and_a_newer_navigation_supersedes_an_older_one() {
     assert!(driver.app.geometry().contains_key("albums"));
     assert!(!driver.app.geometry().contains_key("slow"));
 }
+
+/// What the App's `navigate_send` hands to `Renderer::render`: the view,
+/// stamped when its navigation started.
+fn app_navigation(router: &Router, path: &str) -> hyperchad_renderer::View {
+    switchy_async::runtime::Builder::new()
+        .build()
+        .unwrap()
+        .block_on(router.navigate_send(path))
+        .unwrap();
+    match router.receiver.try_recv() {
+        Ok(hyperchad_renderer::Content::View(view)) => *view,
+        other => panic!("expected a view from {path}: {other:?}"),
+    }
+}
+
+/// `Renderer::render`: the App's views enter the document mailbox as navigations.
+fn render(driver: &mut Driver, view: hyperchad_renderer::View) {
+    driver
+        .app
+        .submit(hyperchad_renderer_egui::runtime::DocumentCommand::Apply {
+            view,
+            origin: hyperchad_renderer_egui::document::ViewOrigin::Navigation,
+        })
+        .unwrap();
+    for _ in 0..5 {
+        driver.step(vec![]);
+    }
+}
+
+#[test]
+fn the_newest_navigation_wins_across_app_renders_and_link_navigations() {
+    let (release, released) = flume::unbounded::<()>();
+    let router = router()
+        .with_route("/status", |_| async {
+            hyperchad_renderer::View::builder()
+                .with_fragment(hyperchad_renderer::ReplaceContainer {
+                    selector: hyperchad_transformer::models::Selector::Id("link-home".into()),
+                    container: parse(
+                        r#"<div id="updated" sx-width="50" sx-height="20">Updated</div>"#,
+                    ),
+                })
+                .build()
+        })
+        .with_route("/slow", move |_| {
+            let released = released.clone();
+            async move {
+                let _ = released.recv_async().await;
+                page("slow", "/")
+            }
+        });
+    let root = parse(
+        r#"<div id="start" sx-width="300" sx-height="200">
+            <a id="to-slow" href="/slow" sx-width="100" sx-height="30">Slow</a>
+            <a id="to-albums" href="/albums" sx-width="100" sx-height="30">Albums</a>
+        </div>"#,
+    );
+
+    // An App navigation that started before a link was followed arrives
+    // last: its page is dropped.
+    let mut driver = Driver::with_router(root.clone(), router.clone());
+    driver.settle_on(&["to-albums"]);
+    let late = app_navigation(&router, "/artists");
+    driver.click("to-albums");
+    showing(&mut driver, "albums");
+    render(&mut driver, late);
+    assert!(driver.app.geometry().contains_key("albums"));
+    assert!(!driver.app.geometry().contains_key("artists"));
+
+    // A link followed before an App navigation started loses to the App page,
+    // and an older partial update still applies to it.
+    let mut driver = Driver::with_router(root, router.clone());
+    driver.settle_on(&["to-slow"]);
+    let older = app_navigation(&router, "/status");
+    driver.click("to-slow");
+    let newer = app_navigation(&router, "/");
+    assert!(older.sequence < newer.sequence);
+    render(&mut driver, newer);
+    showing(&mut driver, "home");
+    release.send(()).unwrap();
+    for _ in 0..20 {
+        driver.step(vec![]);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(driver.app.geometry().contains_key("home"));
+    assert!(!driver.app.geometry().contains_key("slow"));
+    let diagnostics = driver.app.take_diagnostics();
+    assert!(
+        diagnostics.is_empty(),
+        "a superseded navigation is dropped silently: {diagnostics:?}"
+    );
+    render(&mut driver, older);
+    assert!(driver.app.geometry().contains_key("updated"));
+}

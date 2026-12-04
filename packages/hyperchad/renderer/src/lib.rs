@@ -281,6 +281,30 @@ pub struct ResponseMetadata {
     pub navigation: Option<ResponseNavigation>,
 }
 
+/// Start order of a navigation, from a shared [`NavigationClock`].
+///
+/// A renderer that commits a full page from a navigation drops a later-arriving
+/// full page whose navigation started earlier, so the newest navigation wins
+/// whichever path delivered it. Views without a primary still apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NavigationSequence(pub u64);
+
+/// Shared, monotonic source of [`NavigationSequence`]s. Clones share one clock.
+#[derive(Debug, Clone, Default)]
+pub struct NavigationClock(std::sync::Arc<std::sync::atomic::AtomicU64>);
+
+impl NavigationClock {
+    /// Stamp a navigation that starts now: later calls return larger sequences.
+    #[must_use]
+    pub fn begin(&self) -> NavigationSequence {
+        NavigationSequence(
+            self.0
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                .saturating_add(1),
+        )
+    }
+}
+
 /// Unified view structure - handles full pages, partials, and composite responses
 #[derive(Debug, Clone, Default)]
 pub struct View {
@@ -302,6 +326,10 @@ pub struct View {
 
     /// Renderer-neutral response effects for web renderers.
     pub response: ResponseMetadata,
+
+    /// When the navigation that produced this view started, if it came from one.
+    /// `None` always applies. See [`NavigationSequence`].
+    pub sequence: Option<NavigationSequence>,
 }
 
 impl View {
@@ -436,6 +464,7 @@ impl ViewBuilder {
             fragments: self.fragments,
             delete_selectors: self.delete_selectors,
             response: self.response,
+            sequence: None,
         }
     }
 }
@@ -587,10 +616,7 @@ impl From<Container> for Content {
     fn from(value: Container) -> Self {
         Self::View(Box::new(View {
             primary: Some(value),
-            primary_is_fragment: false,
-            fragments: vec![],
-            delete_selectors: vec![],
-            response: ResponseMetadata::default(),
+            ..View::default()
         }))
     }
 }
@@ -613,10 +639,7 @@ impl<'a> TryFrom<&'a str> for View {
     fn try_from(value: &'a str) -> Result<Self, Self::Error> {
         Ok(Self {
             primary: Some(value.try_into()?),
-            primary_is_fragment: false,
-            fragments: vec![],
-            delete_selectors: vec![],
-            response: ResponseMetadata::default(),
+            ..Self::default()
         })
     }
 }
@@ -627,10 +650,7 @@ impl TryFrom<String> for View {
     fn try_from(value: String) -> Result<Self, Self::Error> {
         Ok(Self {
             primary: Some(value.try_into()?),
-            primary_is_fragment: false,
-            fragments: vec![],
-            delete_selectors: vec![],
-            response: ResponseMetadata::default(),
+            ..Self::default()
         })
     }
 }
@@ -639,10 +659,7 @@ impl From<Container> for View {
     fn from(value: Container) -> Self {
         Self {
             primary: Some(value),
-            primary_is_fragment: false,
-            fragments: vec![],
-            delete_selectors: vec![],
-            response: ResponseMetadata::default(),
+            ..Self::default()
         }
     }
 }
@@ -652,9 +669,7 @@ impl From<Vec<Container>> for View {
         Self {
             primary: Some(value.into()),
             primary_is_fragment: true,
-            fragments: vec![],
-            delete_selectors: vec![],
-            response: ResponseMetadata::default(),
+            ..Self::default()
         }
     }
 }
@@ -815,6 +830,17 @@ pub trait HtmlTagRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_log::test]
+    fn navigation_clocks_order_navigations_across_clones() {
+        let clock = NavigationClock::default();
+        let shared = clock.clone();
+        let first = clock.begin();
+        let second = shared.begin();
+        assert!(first < second);
+        assert!(second < clock.begin());
+        assert!(NavigationClock::default().begin() < second);
+    }
 
     #[test_log::test]
     fn test_replace_container_from_container_with_id() {

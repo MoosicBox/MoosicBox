@@ -181,11 +181,16 @@ pub mod bmux {
     ) -> NavigationOutcome {
         // Do not use navigate_send: its shared render channel cannot retain the
         // request identity and may install an obsolete document before completion.
+        // The stamp orders it against pages the App renders on its own.
+        let sequence = router.begin_navigation();
         let mut navigation = Box::pin(router.navigate(navigation_request(url)));
         switchy::unsync::select! {
             result = &mut navigation => {
                 let view = match result {
-                    Ok(Some(Content::View(view))) => Some(view),
+                    Ok(Some(Content::View(mut view))) => {
+                        view.sequence.get_or_insert(sequence);
+                        Some(view)
+                    }
                     Ok(None) => None,
                     Ok(Some(_)) => {
                         log::warn!("terminal navigation returned non-document content: {url}");
@@ -1177,10 +1182,13 @@ pub mod egui {
                         );
                         // A newer navigation supersedes this one: dropping the route
                         // future cancels it, so its stale response is never rendered.
+                        // The stamp orders it against the renderer's own navigations.
+                        let sequence = router.begin_navigation();
                         next = switchy::unsync::select! {
                             result = router.navigate(request) => {
                                 match result {
-                                    Ok(Some(hyperchad_renderer::Content::View(view))) => {
+                                    Ok(Some(hyperchad_renderer::Content::View(mut view))) => {
+                                        view.sequence.get_or_insert(sequence);
                                         if let Err(error) = crate::apply_native_view_response(
                                             &renderer, &router, *view,
                                         )

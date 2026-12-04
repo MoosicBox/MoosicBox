@@ -103,7 +103,7 @@ use std::{
 use bytes::Bytes;
 use flume::{Receiver, Sender};
 use futures::Future;
-use hyperchad_renderer::Content;
+use hyperchad_renderer::{Content, NavigationClock, NavigationSequence};
 pub use hyperchad_transformer::{Container, Element};
 use qstring::QString;
 use switchy::http::models::Method;
@@ -1269,6 +1269,7 @@ pub struct Router {
     sender: Sender<Content>,
     /// Receiver for navigation content.
     pub receiver: Receiver<Content>,
+    navigation_clock: NavigationClock,
 }
 
 impl std::fmt::Debug for Router {
@@ -1496,7 +1497,22 @@ impl Router {
             routes: Arc::new(RwLock::new(vec![])),
             sender: tx,
             receiver: rx,
+            navigation_clock: NavigationClock::default(),
         }
+    }
+
+    /// The clock that orders this router's navigations. Clones of the router
+    /// share it, so a renderer navigating through its own route coordinator can
+    /// stamp those navigations on the same timeline as [`Self::navigate_send`].
+    #[must_use]
+    pub const fn navigation_clock(&self) -> &NavigationClock {
+        &self.navigation_clock
+    }
+
+    /// Stamp a navigation that starts now. See [`NavigationSequence`].
+    #[must_use]
+    pub fn begin_navigation(&self) -> NavigationSequence {
+        self.navigation_clock.begin()
     }
 
     /// Register a route with a handler that returns a `Result`.
@@ -1718,6 +1734,8 @@ impl Router {
 
         log::debug!("navigate_send: method={} path={}", req.method, req.path);
 
+        // Stamped at the start, so a slow handler cannot outrank newer navigations.
+        let sequence = self.begin_navigation();
         let view = {
             let handler = self.get_route_func(&req.path);
 
@@ -1737,7 +1755,10 @@ impl Router {
             }
         };
 
-        if let Some(view) = view {
+        if let Some(mut view) = view {
+            if let Content::View(view) = &mut view {
+                view.sequence.get_or_insert(sequence);
+            }
             self.sender.send(view).map_err(|e| {
                 log::error!("Failed to send: {e:?}");
                 NavigateError::Sender
@@ -3368,6 +3389,39 @@ mod tests {
             // Content should be available on receiver
             let content = router.receiver.try_recv();
             assert!(content.is_ok());
+        }
+
+        /// The sequence stamped on the view `navigate_send` delivered last.
+        fn sent_sequence(router: &Router) -> Option<NavigationSequence> {
+            match router.receiver.try_recv() {
+                Ok(Content::View(view)) => view.sequence,
+                other => panic!("expected a view, got {other:?}"),
+            }
+        }
+
+        #[test_log::test(switchy_async::test)]
+        async fn navigate_send_stamps_views_in_start_order_on_a_shared_clock() {
+            let router = Router::new()
+                .with_route("/page", |_req| async {
+                    hyperchad_renderer::View::default()
+                })
+                .with_route("/stamped", |_req| async {
+                    hyperchad_renderer::View {
+                        sequence: Some(NavigationSequence(1)),
+                        ..Default::default()
+                    }
+                });
+
+            router.navigate_send("/page").await.unwrap();
+            let first = sent_sequence(&router).unwrap();
+            // A clone (e.g. a renderer's own route coordinator) shares the clock.
+            let internal = router.clone().begin_navigation();
+            router.navigate_send("/page").await.unwrap();
+            let second = sent_sequence(&router).unwrap();
+            assert!(first < internal && internal < second);
+            // A handler that stamped its own view keeps that stamp.
+            router.navigate_send("/stamped").await.unwrap();
+            assert_eq!(sent_sequence(&router), Some(NavigationSequence(1)));
         }
 
         #[test_log::test(switchy_async::test)]

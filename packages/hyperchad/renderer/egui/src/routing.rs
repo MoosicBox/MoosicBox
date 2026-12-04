@@ -418,6 +418,8 @@ struct Pending {
     /// Host time after which the request times out, from its first `expire`.
     deadline: Option<u64>,
     timed_out: bool,
+    /// When a navigation started, on [`Routing::navigation_clock`].
+    sequence: Option<hyperchad_renderer::NavigationSequence>,
 }
 
 /// A queued result held by B while it dispatches lifecycle events before swapping.
@@ -528,6 +530,10 @@ pub struct Routing {
     pub request_timeout_ms: u64,
     pub cookie_policy: CookiePolicy,
     pub external_policy: ExternalPolicy,
+    /// Orders navigations against the application's own (the router's
+    /// [`hyperchad_router::Router::navigation_clock`]), so the newest page wins
+    /// whichever path delivers it.
+    pub navigation_clock: hyperchad_renderer::NavigationClock,
 }
 
 impl Routing {
@@ -782,6 +788,7 @@ impl Routing {
                 request_timeout_ms: DEFAULT_REQUEST_TIMEOUT_MS,
                 cookie_policy: CookiePolicy::Reject,
                 external_policy: ExternalPolicy::Reject,
+                navigation_clock: hyperchad_renderer::NavigationClock::default(),
             },
             RouteWorker {
                 incoming,
@@ -990,6 +997,7 @@ impl Routing {
         self.pending.insert(
             id,
             Pending {
+                sequence: self.navigation_sequence(&context),
                 context,
                 ticket,
                 cancellation,
@@ -1000,6 +1008,15 @@ impl Routing {
             },
         );
         Ok(id)
+    }
+
+    /// When a navigation starts, on [`Self::navigation_clock`]; other requests
+    /// are not navigations and stay unstamped.
+    fn navigation_sequence(
+        &self,
+        context: &RequestContext,
+    ) -> Option<hyperchad_renderer::NavigationSequence> {
+        (context.trigger == Trigger::Navigation).then(|| self.navigation_clock.begin())
     }
 
     /// Release one prepared request after G/H before-event delivery. A prepared
@@ -1167,6 +1184,7 @@ impl Routing {
             RequestPhase::Timeout
         } else if pending.cancellation.cancelled.load(Ordering::Acquire)
             || !document.request_is_current(&pending.ticket)
+            || (prepared.has_primary() && !document.navigation_is_current(pending.sequence))
         {
             RequestPhase::Abort
         } else {
@@ -1253,7 +1271,7 @@ impl Routing {
         &self,
         document: &mut Document,
         pending: &Pending,
-        view: View,
+        mut view: View,
     ) -> Result<NativeOutcome, RoutingError> {
         self.validate_response(&view)?;
         // Match App: redirects do not also render their primary/fragments.
@@ -1261,11 +1279,16 @@ impl Routing {
             return Ok(NativeOutcome::Redirected(view.response));
         }
         let summary = if pending.context.trigger == Trigger::Navigation {
+            view.sequence = view.sequence.or(pending.sequence);
             document.apply_view(view, ViewOrigin::Navigation)
         } else {
             document.complete_request(&pending.ticket, view)
         }
-        .map_err(RoutingError::Document)?;
+        .map_err(|error| match error {
+            // A newer navigation already showed its page: drop this one.
+            crate::document::DocumentError::StaleNavigation => RoutingError::Stale,
+            error => RoutingError::Document(error),
+        })?;
         Ok(NativeOutcome::Applied(summary))
     }
 }

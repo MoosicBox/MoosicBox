@@ -92,6 +92,7 @@ egui = [
     "dep:hyperchad_renderer_egui",
     "hyperchad_renderer_egui/bundled-fonts",
     "logic",
+    "switchy/async-macros",
 ]
 # eframe's Glow (OpenGL) renderer is always compiled and is used unless
 # `egui-wgpu` is also enabled, in which case Wgpu wins.

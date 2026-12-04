@@ -1371,6 +1371,10 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                     }
                     mutations.push(mutation);
                 }
+                // A page from a navigation that a newer one overtook is dropped.
+                crate::runtime::CommandOutcome::Document(Err(
+                    error @ crate::document::DocumentError::StaleNavigation,
+                )) => log::debug!("document: {error}"),
                 crate::runtime::CommandOutcome::Document(Err(error)) => {
                     self.diagnostics.push(error.to_string());
                 }

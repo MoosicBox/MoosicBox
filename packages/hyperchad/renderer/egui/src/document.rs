@@ -21,7 +21,7 @@ fn next_revision() -> u64 {
         .expect("document revision exhausted")
 }
 
-use hyperchad_renderer::{ResponseMetadata, View};
+use hyperchad_renderer::{NavigationSequence, ResponseMetadata, View};
 use hyperchad_transformer::{
     Container,
     models::{Selector, SwapStrategy},
@@ -89,6 +89,8 @@ pub enum DocumentError {
     /// The view's payload exceeds [`MAX_VIEW_BYTES`] or nests deeper than
     /// [`MAX_DOCUMENT_DEPTH`] (alone or where it lands); nothing is applied.
     TooLarge,
+    /// A full page from a navigation that started before the page already shown.
+    StaleNavigation,
 }
 
 /// Most bytes (estimated: nodes plus their owned strings) one view may carry.
@@ -105,6 +107,7 @@ impl fmt::Display for DocumentError {
             Self::StaleRequest => "request was superseded or its source/targets changed",
             Self::IdentityExhausted => "document identity or generation counter exhausted",
             Self::TooLarge => "view exceeds the document size or depth budget",
+            Self::StaleNavigation => "a newer navigation already replaced the page",
         })
     }
 }
@@ -145,6 +148,8 @@ pub struct Document {
     next_serial: u64,
     next_request: u64,
     requests: BTreeMap<(ElementKey, String), RequestTicket>,
+    /// Start order of the navigation that produced the shown page, if stamped.
+    navigation: Option<NavigationSequence>,
 }
 
 impl Default for Document {
@@ -167,6 +172,7 @@ impl Default for Document {
             next_serial: 0,
             next_request: 0,
             requests: BTreeMap::new(),
+            navigation: None,
         }
     }
 }
@@ -188,6 +194,7 @@ impl Document {
             next_serial: self.next_serial,
             next_request: self.next_request,
             requests: self.requests.clone(),
+            navigation: self.navigation,
         }
     }
     /// [`Self::snapshot`] without the tree, for a transaction that replaces it.
@@ -205,6 +212,7 @@ impl Document {
             next_serial: self.next_serial,
             next_request: self.next_request,
             requests: self.requests.clone(),
+            navigation: self.navigation,
         }
     }
 
@@ -362,6 +370,7 @@ impl Document {
         } else {
             self.snapshot()
         };
+        staged.navigation = self.navigation_after(&view, &origin)?;
         let mut diagnostics = Vec::new();
         for fragment in view.fragments {
             let targets = staged.select(&fragment.selector, source);
@@ -446,6 +455,32 @@ impl Document {
         staged.revision = next_revision();
         *self = staged;
         Ok(summary)
+    }
+
+    /// The navigation the shown page comes from once `view` applies.
+    ///
+    /// # Errors
+    /// * `StaleNavigation` if `view` is a page from an older navigation.
+    fn navigation_after(
+        &self,
+        view: &View,
+        origin: &ViewOrigin,
+    ) -> Result<Option<NavigationSequence>, DocumentError> {
+        if !matches!(origin, ViewOrigin::Navigation) || view.primary.is_none() {
+            return Ok(self.navigation);
+        }
+        if !self.navigation_is_current(view.sequence) {
+            return Err(DocumentError::StaleNavigation);
+        }
+        Ok(view.sequence.or(self.navigation))
+    }
+
+    /// Whether a full page from the navigation stamped `sequence` may replace the
+    /// shown page: unstamped pages always may; stamped ones only when no newer
+    /// navigation produced the shown page. Fragment-only views are never stale.
+    #[must_use]
+    pub fn navigation_is_current(&self, sequence: Option<NavigationSequence>) -> bool {
+        sequence.is_none_or(|sequence| self.navigation.is_none_or(|shown| sequence >= shown))
     }
 
     /// Rejects a tree nested deeper than [`MAX_DOCUMENT_DEPTH`].
@@ -1122,6 +1157,7 @@ mod tests {
             primary: Some(Container::from(vec![node(5, Some("last"), vec![])])),
             primary_is_fragment: false,
             response: response.clone(),
+            sequence: None,
         };
         let summary = document
             .apply_view(
@@ -1137,6 +1173,58 @@ mod tests {
         assert_eq!(summary.response, response);
         assert_eq!(summary.inserted.len(), 1); // transient fragment is not a live insertion
         assert_eq!(summary.removed.len(), 1);
+    }
+
+    #[test]
+    fn pages_from_older_navigations_are_dropped_but_fragments_and_unstamped_apply() {
+        fn stamped(id: usize, sequence: u64) -> View {
+            View {
+                sequence: Some(NavigationSequence(sequence)),
+                ..page(node(id, Some(&format!("page-{id}")), vec![]))
+            }
+        }
+        let mut document = Document::new();
+        document
+            .apply_view(stamped(1, 5), ViewOrigin::Navigation)
+            .unwrap();
+        assert_eq!(
+            document
+                .apply_view(stamped(2, 4), ViewOrigin::Navigation)
+                .err(),
+            Some(DocumentError::StaleNavigation)
+        );
+        assert_eq!(names(document.roots()), ["page-1"]);
+        assert!(!document.navigation_is_current(Some(NavigationSequence(4))));
+        // Fragments from an older navigation still apply; so do unstamped pages,
+        // which leave the newest navigation in place.
+        document
+            .apply_view(
+                View {
+                    sequence: Some(NavigationSequence(1)),
+                    fragments: vec![ReplaceContainer::from(node(9, Some("page-1"), vec![]))],
+                    ..View::default()
+                },
+                ViewOrigin::Navigation,
+            )
+            .unwrap();
+        assert_eq!(document.roots()[0].id, 9);
+        document
+            .apply_view(
+                page(node(3, Some("page-3"), vec![])),
+                ViewOrigin::Navigation,
+            )
+            .unwrap();
+        assert_eq!(names(document.roots()), ["page-3"]);
+        assert_eq!(
+            document
+                .apply_view(stamped(4, 4), ViewOrigin::Navigation)
+                .err(),
+            Some(DocumentError::StaleNavigation)
+        );
+        document
+            .apply_view(stamped(6, 6), ViewOrigin::Navigation)
+            .unwrap();
+        assert_eq!(names(document.roots()), ["page-6"]);
     }
 
     #[test]
