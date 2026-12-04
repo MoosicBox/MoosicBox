@@ -588,10 +588,10 @@ mod tests {
             resolved_weight(&child, Some(300)).unwrap(),
             TextFontWeight::Absolute(400)
         );
-        assert!(
-            FontRegistry::compatibility()
-                .resolve(None, Some(400), 14.0)
-                .is_err()
+        // An explicit 400 and the unspecified default use the same face.
+        assert_eq!(
+            FontRegistry::bundled().resolve(None, Some(400), 14.0),
+            FontRegistry::bundled().resolve(None, None, 14.0)
         );
     }
 

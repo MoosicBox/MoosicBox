@@ -154,7 +154,7 @@ fn registry() -> Result<Arc<FontRegistry>, Box<dyn std::error::Error>> {
         );
         builder.register_face("FixtureSans", weight, egui::FontData::from_owned(bytes))?;
     }
-    builder.set_default_face("FixtureSans", 400);
+    builder.set_default_family("FixtureSans");
     let registry = Arc::new(builder.build()?);
     preflight_registry(&registry)?;
     Ok(registry)
@@ -203,7 +203,7 @@ mod tests {
         }
         let registry = registry().expect("supplied fixture fonts");
         preflight_registry(&registry).unwrap();
-        assert_eq!(registry.compatibility_weight(), Some(300));
+        assert_eq!(registry.compatibility_weight(), Some(400));
     }
 
     #[test]

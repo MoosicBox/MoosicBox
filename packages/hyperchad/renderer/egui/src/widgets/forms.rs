@@ -1185,7 +1185,7 @@ mod calculated_style_dispatch_tests {
         assert!(style.calculated_path);
         let job = style
             .job(
-                &FontRegistry::compatibility(),
+                &FontRegistry::bundled(),
                 "inherited",
                 24.0,
                 f32::INFINITY,
@@ -1194,7 +1194,7 @@ mod calculated_style_dispatch_tests {
             .unwrap();
         assert_eq!(
             job.sections[0].format.font_id,
-            FontRegistry::compatibility()
+            FontRegistry::bundled()
                 .resolve(Some(&["Ubuntu Light".into()]), Some(300), 24.0)
                 .unwrap()
         );

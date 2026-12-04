@@ -291,16 +291,37 @@ fn supplied_exact_mono_face_matches_measurement_and_native_selection() {
 }
 
 #[test]
-fn unsupported_editor_face_fails_before_native_paint_or_value_mutation() {
+fn unavailable_editor_weight_uses_the_nearest_face_for_measurement_and_paint() {
+    // Ubuntu Light has only 300: bold is served by that face, never an error.
     let (document, mut forms, source) = fixture("Ubuntu Light", FontWeight::Bold, false, None);
-    let context = egui::Context::default();
-    let (_, result) = paint(&context, &document, &mut forms, source);
-    assert!(result.is_err());
-    assert!(
-        egui::text_edit::TextEditState::load(&context, forms.focus_id(source).unwrap()).is_none()
+    assert_native_editor(
+        &egui::Context::default(),
+        &document,
+        &mut forms,
+        source,
+        "Ubuntu Light",
+        700,
     );
-    assert!(
-        matches!(forms.current_value(source).unwrap(), crate::events::EventValue::String(value) if value == BUFFER)
+    assert_eq!(
+        FontRegistry::bundled()
+            .resolve(Some(&["Ubuntu Light".into()]), Some(700), 24.0)
+            .unwrap(),
+        FontRegistry::bundled()
+            .resolve(Some(&["Ubuntu Light".into()]), Some(300), 24.0)
+            .unwrap()
+    );
+}
+
+#[test]
+fn unknown_editor_family_uses_the_default_family_for_measurement_and_paint() {
+    let (document, mut forms, source) = fixture("Missing Sans", FontWeight::Bold, false, None);
+    assert_native_editor(
+        &egui::Context::default(),
+        &document,
+        &mut forms,
+        source,
+        "Missing Sans",
+        700,
     );
 }
 

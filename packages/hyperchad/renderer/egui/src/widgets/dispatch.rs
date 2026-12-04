@@ -103,6 +103,7 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
         roots: &mut [Container],
     ) -> Result<(), String> {
         self.calculated_text_paths.clear();
+        crate::text_layout::apply_user_agent_weights(roots);
         Self::prepare_layout(self, document, roots)
     }
 

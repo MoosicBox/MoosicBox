@@ -51,7 +51,10 @@ serde             = { workspace = true, optional = true, features = ["derive"] }
 serde_json        = { workspace = true, optional = true }
 
 [features]
-default = ["debug", "wayland", "wgpu", "x11"]
+default = ["bundled-fonts", "debug", "wayland", "wgpu", "x11"]
+
+# Bundle Inter (300-700) as the default family; without it, egui's Ubuntu Light.
+bundled-fonts = []
 
 fail-on-warnings = [
     "hyperchad_actions/fail-on-warnings",

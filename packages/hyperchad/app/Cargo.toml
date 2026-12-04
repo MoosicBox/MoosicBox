@@ -88,7 +88,11 @@ fail-on-warnings = [
 
 bmux = ["dep:cap-std", "dep:hyperchad_renderer_bmux", "dep:libc", "logic"]
 bmux-images = ["bmux", "hyperchad_renderer_bmux/all-protocols"]
-egui = ["dep:hyperchad_renderer_egui", "logic"]
+egui = [
+    "dep:hyperchad_renderer_egui",
+    "hyperchad_renderer_egui/bundled-fonts",
+    "logic",
+]
 egui-glow = ["egui", "hyperchad_renderer_egui/glow"]
 egui-wgpu = ["egui", "hyperchad_renderer_egui/wgpu"]
 fltk = ["dep:hyperchad_renderer_fltk", "logic"]

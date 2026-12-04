@@ -235,7 +235,9 @@ The application runs from its fresh state directory, not the source tree.
 Xvfb uses a randomly selected high display, an authentication cookie, disabled
 TCP, and its readiness pipe; an occupied display fails closed. Neither `:0` nor
 `wayland-1` is used. Mesa must identify as llvmpipe. Fontconfig lists only the
-shell's pinned DejaVu fonts (egui's embedded fonts remain controlled by the app).
+shell's pinned DejaVu fonts. egui does not use fontconfig: text renders with the
+renderer's embedded faces (Inter 300–700 by default, Hack for monospace) unless the
+app installs its own registry, so DejaVu does not change what is rendered.
 The display and application have separate process groups; success, failure,
 timeout, SIGINT and SIGTERM clean up owned groups. State/logs remain for audit.
 

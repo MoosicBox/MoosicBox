@@ -3,6 +3,7 @@
 mod driver;
 mod fixture;
 mod interaction;
+mod paint;
 mod screenshot;
 
 use driver::Driver;

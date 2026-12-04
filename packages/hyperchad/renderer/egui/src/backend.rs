@@ -1087,6 +1087,11 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
         self.interactions.clear();
         self.routed_events.clear();
         if !self.initialized {
+            // Measurement and paint must use the same faces from the first layout.
+            if !crate::text_layout::FontRegistry::for_context(ctx).is_active(ctx) {
+                ctx.request_repaint();
+                return;
+            }
             egui_extras::install_image_loaders(ctx);
             self.calculator = self.calculator.clone().with_context(ctx.clone());
             self.initialized = true;

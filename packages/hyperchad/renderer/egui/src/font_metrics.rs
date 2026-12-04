@@ -144,14 +144,70 @@ mod tests {
             let painted = metrics.ctx.fonts_mut(|fonts| fonts.layout_job(job));
             assert!((measured.width() - painted.rect.width()).abs() < 0.001);
             assert!((measured.height() - painted.rect.height()).abs() < 0.001);
-            let unavailable = TextMeasureRequest {
+            // Ubuntu Light has only 300: 700 is served by the nearest face, the
+            // same one paint uses, instead of failing.
+            let heavier = TextMeasureRequest {
                 weight: TextFontWeight::Absolute(700),
                 ..request
             };
-            assert!(matches!(
-                metrics.measure_text(&unavailable),
-                Err(TextMeasureError::UnsupportedStyle { .. })
-            ));
+            let measured_heavier = metrics.measure_text(&heavier).unwrap();
+            assert!((measured_heavier.width() - measured.width()).abs() < 0.001);
+        });
+    }
+
+    #[test]
+    fn unknown_family_measures_with_the_default_family() {
+        with_fonts(|metrics| {
+            let missing = ["Missing Sans".to_owned()];
+            let request = |family, weight| TextMeasureRequest {
+                text: "Albums and artists",
+                family,
+                weight,
+                size: 16.0,
+                wrap_width: f32::INFINITY,
+                whitespace: None,
+            };
+            let fallback = metrics
+                .measure_text(&request(
+                    TextFontFamily::Authored(&missing),
+                    TextFontWeight::Absolute(700),
+                ))
+                .unwrap();
+            let default = metrics
+                .measure_text(&request(
+                    TextFontFamily::CompatibilityDefault,
+                    TextFontWeight::Absolute(700),
+                ))
+                .unwrap();
+            assert!((fallback.width() - default.width()).abs() < 0.001);
+        });
+    }
+
+    #[cfg(feature = "bundled-fonts")]
+    #[test]
+    fn inter_weights_measure_differently() {
+        with_fonts(|metrics| {
+            let width = |weight| {
+                metrics
+                    .measure_text(&TextMeasureRequest {
+                        text: "Albums and artists",
+                        family: TextFontFamily::CompatibilityDefault,
+                        weight,
+                        size: 16.0,
+                        wrap_width: f32::INFINITY,
+                        whitespace: None,
+                    })
+                    .unwrap()
+                    .width()
+            };
+            let light = width(TextFontWeight::Absolute(300));
+            let regular = width(TextFontWeight::CompatibilityDefault);
+            let bold = width(TextFontWeight::Absolute(700));
+            assert!((regular - width(TextFontWeight::Absolute(400))).abs() < 0.001);
+            assert!(
+                light < regular && regular < bold,
+                "{light} {regular} {bold}"
+            );
         });
     }
 
