@@ -1,3 +1,147 @@
 # 1000x600 logical, 1 pixel per point
-# diagnostic: invalid calculated geometry or scroll for container 0
-div hidden
+div [0 0 1000x600]
+  div#root [0 0 1000x600]
+    section [0 0 1000x452]
+      aside [0 0 240x452]
+        div [0 0 240x251]
+          div [20 20 200x36]
+            anchor href=/ [20 20 133x36]
+              image [20 20 36x36]
+              heading hidden
+            div [153 27 64x22]
+              anchor href=/settings [153 27 32x22]
+                image [153 27 22x22]
+              div [185 27 32x22]
+                image [185 27 22x22]
+          unorderedlist [20 66 200x23]
+            listitem [20 66 200x16]
+              anchor href=/ [20 66 200x16]
+                text [20 66 38x16] "Home"
+            listitem [20 82 200x16]
+              anchor href=/downloads [20 82 200x16]
+                text [20 82 70x16] "Downloads"
+          heading [20 118 200x17]
+            text [20 118 121x23] "My Collection"
+          unorderedlist [20 163 200x46]
+            listitem [20 163 200x16]
+              anchor href=/albums [20 163 200x16]
+                text [20 163 47x16] "Albums"
+            listitem [20 179 200x16]
+              anchor href=/artists [20 179 200x16]
+                text [20 179 40x16] "Artists"
+            listitem [20 195 200x16]
+              anchor href=/playlists [20 195 200x16]
+                text [20 195 50x16] "Playlists"
+            listitem [20 211 200x16]
+              anchor href=/liked-tracks [20 211 200x16]
+                text [20 211 75x16] "Liked Tracks"
+          div#connection-indicator [20 219 200x12]
+            div [20 221 8x8]
+            text [36 217 68x16] "Connected"
+      main [240 0 760x452]
+        div [240 0 760x154]
+          div hidden
+          heading hidden
+          div#recently-played hidden
+          heading hidden
+          div#recently-added hidden
+    footer [0 452 1000x148]
+      div [0 452 1000x148]
+        div [0 455 1000x35]
+          canvas#visualization [0 460 1000x35]
+        div [0 490 1000x100]
+          div [0 490 303x100]
+            div#player-current-playing hidden
+          div [303 490 452x100]
+            div [433 505 190x40]
+              button [438 505 40x40]
+                image [449 516 18x18]
+              button#player-play-button [488 505 40x40]
+                image [500 517 16x16]
+              button [538 505 40x40]
+                image [549 516 18x18]
+              button#repeat-button [588 505 30x30]
+                image [594 511 18x18]
+            div [515 555 27x20]
+              div#player-current-progress [515 555 27x45]
+                text [515 555 27x16] "0:01"
+                text [515 571 11x16] "/"
+                text [515 587 27x13] "0:03"
+          div [754 490 246x100]
+            div#volume-slider-container [810 528 25x25]
+              button#mute-button [810 528 25x25]
+                image [810 528 25x25]
+              div#volume-slider hidden
+            button [845 528 30x25]
+              image [845 528 25x25]
+              div#playing-on hidden
+            button [885 528 25x25]
+              image [885 528 25x25]
+            button [920 528 25x25]
+              image [920 528 25x25]
+            button [955 528 25x25]
+              image [955 528 25x25]
+    div#play-queue [700 30 300x400]
+      div [700 30 300x410]
+        div [700 30 300x410]
+          div [720 50 260x96]
+            heading [720 50 79x96]
+              text [720 50 64x96] "Play queue"
+            div [703 67 277x62]
+              button [703 67 69x62]
+                text [715 74 37x48] "Now playing"
+              button [777 67 68x62]
+                text [789 74 43x48] "Save as playlist"
+              button [850 67 69x62]
+                text [862 74 45x16] "Shuffle"
+              button [924 67 56x62]
+                text [936 74 32x16] "Clear"
+          div [720 156 260x64]
+            button [720 163 50x50]
+              image [720 163 50x50]
+            div [780 156 170x64]
+              anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [780 156 170x48]
+                text [780 156 88x16] "Opening Tone"
+                text [780 172 10x16] "-"
+                text [780 188 107x16] "Sine Waves Vol. 1"
+              anchor href=/artists?artistId=1 [780 204 170x16]
+                text [780 204 90x16] "Aurora Fixture"
+            button [960 178 20x20]
+              image [960 178 20x20]
+          div#play-queue-current [720 230 260x16]
+            text [720 230 85x16] "Playing from:"
+            anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [805 230 107x16]
+              text [805 230 107x16] "Sine Waves Vol. 1"
+          div [720 256 260x64]
+            button [720 263 50x50]
+              image [720 263 50x50]
+            div [780 256 200x64]
+              anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [780 256 200x48]
+                text [780 256 109x16] "Second Harmonic"
+                text [780 272 10x16] "-"
+                text [780 288 107x16] "Sine Waves Vol. 1"
+              anchor href=/artists?artistId=1 [780 304 200x16]
+                text [780 304 90x16] "Aurora Fixture"
+          div [720 330 260x16]
+            text [720 330 53x16] "Next up:"
+          div [720 356 260x64]
+            button [720 363 50x50]
+              image [720 363 50x50]
+            div [780 356 170x64]
+              anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [780 356 170x48]
+                text [780 356 59x16] "Low Hum"
+                text [780 372 10x16] "-"
+                text [780 388 107x16] "Sine Waves Vol. 1"
+              anchor href=/artists?artistId=1 [780 404 170x16]
+                text [780 404 90x16] "Aurora Fixture"
+            button [960 378 20x20]
+              image [960 378 20x20]
+    div#audio-zones hidden
+    div#playback-sessions hidden
+    div#playback-quality hidden
+    div#dialog hidden
+    div#scan-status hidden
+    div#toast hidden
+    div#search hidden
+    button#search-button [936 10 44x44]
+      image [948 22 20x20]

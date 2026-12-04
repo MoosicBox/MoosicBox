@@ -1,3 +1,116 @@
 # 1000x600 logical, 1 pixel per point
-# diagnostic: invalid calculated geometry or scroll for container 0
-div hidden
+div [0 0 1000x600]
+  div#root [0 0 1000x600]
+    section [0 0 1000x452]
+      aside [0 0 240x452]
+        div [0 0 240x251]
+          div [20 20 200x36]
+            anchor href=/ [20 20 133x36]
+              image [20 20 36x36]
+              heading hidden
+            div [153 27 64x22]
+              anchor href=/settings [153 27 32x22]
+                image [153 27 22x22]
+              div [185 27 32x22]
+                image [185 27 22x22]
+          unorderedlist [20 66 200x23]
+            listitem [20 66 200x16]
+              anchor href=/ [20 66 200x16]
+                text [20 66 38x16] "Home"
+            listitem [20 82 200x16]
+              anchor href=/downloads [20 82 200x16]
+                text [20 82 70x16] "Downloads"
+          heading [20 118 200x17]
+            text [20 118 121x23] "My Collection"
+          unorderedlist [20 163 200x46]
+            listitem [20 163 200x16]
+              anchor href=/albums [20 163 200x16]
+                text [20 163 47x16] "Albums"
+            listitem [20 179 200x16]
+              anchor href=/artists [20 179 200x16]
+                text [20 179 40x16] "Artists"
+            listitem [20 195 200x16]
+              anchor href=/playlists [20 195 200x16]
+                text [20 195 50x16] "Playlists"
+            listitem [20 211 200x16]
+              anchor href=/liked-tracks [20 211 200x16]
+                text [20 211 75x16] "Liked Tracks"
+          div#connection-indicator [20 219 200x12]
+            div [20 221 8x8]
+            text [36 217 68x16] "Connected"
+      main [240 0 760x452]
+        div [240 0 760x62]
+          heading [270 15 140x32]
+            text [270 15 140x32] "Downloads"
+        div [240 62 760x324]
+          div [270 67 700x36]
+            anchor href=/downloads?tab=CURRENT [270 67 104x40]
+              text [280 77 84x16] "Current Tasks"
+            anchor href=/downloads?tab=HISTORY [379 67 65x40]
+              text [389 77 45x16] "History"
+          div#downloads-content [270 103 700x278]
+            div [280 113 680x258]
+              div [298 202 80x80]
+                anchor href=/albums?albumId=1&source=Library [298 202 80x80]
+                  image [298 202 80x80]
+              div [398 133 392x218]
+                div [398 133 392x144]
+                  text [398 133 41x16] "Track ("
+                  text [398 149 8x16] "1"
+                  text [398 165 15x16] ") -"
+                  text [398 181 88x16] "Opening Tone"
+                  text [398 197 10x16] "-"
+                  text [398 213 45x16] "started"
+                  text [398 229 10x16] "-"
+                  text [398 245 21x16] "API"
+                  button [398 261 392x16]
+                    text [398 261 41x16] "Cancel"
+                div [398 282 392x16]
+                  text [398 282 392x16] "/music/Aurora Fixture/Sine Waves Vol. 1/…"
+                div [398 303 392x48]
+                  div#download-task-1-progress [398 303 392x48]
+                    text [398 303 152x16] "53.7 KiB/128.3 KiB MiB -"
+                    text [398 319 27x16] "42%"
+                    text [398 335 96x16] "- 19.5 KiB KiB/s"
+    footer [0 452 1000x148]
+      div [0 452 1000x148]
+        div [0 455 1000x35]
+          canvas#visualization [0 460 1000x35]
+        div [0 490 1000x100]
+          div [0 490 245x100]
+            div#player-current-playing hidden
+          div [245 490 490x100]
+            div [395 505 190x40]
+              button [400 505 40x40]
+                image [411 516 18x18]
+              button#player-play-button [450 505 40x40]
+                image [462 517 16x16]
+              button [500 505 40x40]
+                image [511 516 18x18]
+              button#repeat-button [550 505 30x30]
+                image [556 511 18x18]
+            div hidden
+          div [735 490 265x100]
+            div#volume-slider-container [810 528 25x25]
+              button#mute-button [810 528 25x25]
+                image [810 528 25x25]
+              div#volume-slider hidden
+            button [845 528 30x25]
+              image [845 528 25x25]
+              div#playing-on hidden
+            button [885 528 25x25]
+              image [885 528 25x25]
+            button [920 528 25x25]
+              image [920 528 25x25]
+            button [955 528 25x25]
+              image [955 528 25x25]
+    div#play-queue hidden
+    div#audio-zones hidden
+    div#playback-sessions hidden
+    div#playback-quality hidden
+    div#dialog hidden
+    div#scan-status hidden
+    div#toast hidden
+    div#search hidden
+    button#search-button [936 10 44x44]
+      image [948 22 20x20]

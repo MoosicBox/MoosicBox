@@ -30,7 +30,7 @@ use moosicbox_app_native_ui::{
     albums, artists, downloads,
     downloads::DownloadTab,
     playlists::LikedTracks,
-    search, settings,
+    settings,
     state::{PlaybackState, PlayerState, State},
 };
 use moosicbox_downloader::{
@@ -53,39 +53,43 @@ const WIDTH: f32 = 1000.0;
 const HEIGHT: f32 = 600.0;
 const MAX_FRAMES: u32 = 40;
 
-/// The app's egui calculator settings (`hyperchad_app`'s `EguiCalculator`).
+/// The app's egui calculator settings (`hyperchad_app`'s `EguiCalculator`),
+/// scrollbar gutters included.
 #[derive(Clone, Default)]
 struct AppCalc(Option<std::sync::Arc<Calculator<EguiFontMetrics>>>);
 
 impl EguiCalc for AppCalc {
     fn with_context(self, context: egui::Context) -> Self {
         const DELTA: f32 = 14.0 / 16.0;
-        Self(Some(std::sync::Arc::new(Calculator::new(
-            EguiFontMetrics::new(context),
-            CalculatorDefaults {
-                font_size: 16.0 * DELTA,
-                font_margin_top: 0.0,
-                font_margin_bottom: 0.0,
-                h1_font_size: 32.0 * DELTA,
-                h1_font_margin_top: 21.44 * DELTA,
-                h1_font_margin_bottom: 21.44 * DELTA,
-                h2_font_size: 24.0 * DELTA,
-                h2_font_margin_top: 19.92 * DELTA,
-                h2_font_margin_bottom: 19.92 * DELTA,
-                h3_font_size: 18.72 * DELTA,
-                h3_font_margin_top: 18.72 * DELTA,
-                h3_font_margin_bottom: 18.72 * DELTA,
-                h4_font_size: 16.0 * DELTA,
-                h4_font_margin_top: 21.28 * DELTA,
-                h4_font_margin_bottom: 21.28 * DELTA,
-                h5_font_size: 13.28 * DELTA,
-                h5_font_margin_top: 22.1776 * DELTA,
-                h5_font_margin_bottom: 22.1776 * DELTA,
-                h6_font_size: 10.72 * DELTA,
-                h6_font_margin_top: 24.9776 * DELTA,
-                h6_font_margin_bottom: 24.9776 * DELTA,
-            },
-        ))))
+        Self(Some(std::sync::Arc::new(
+            Calculator::new(
+                EguiFontMetrics::new(context),
+                CalculatorDefaults {
+                    font_size: 16.0 * DELTA,
+                    font_margin_top: 0.0,
+                    font_margin_bottom: 0.0,
+                    h1_font_size: 32.0 * DELTA,
+                    h1_font_margin_top: 21.44 * DELTA,
+                    h1_font_margin_bottom: 21.44 * DELTA,
+                    h2_font_size: 24.0 * DELTA,
+                    h2_font_margin_top: 19.92 * DELTA,
+                    h2_font_margin_bottom: 19.92 * DELTA,
+                    h3_font_size: 18.72 * DELTA,
+                    h3_font_margin_top: 18.72 * DELTA,
+                    h3_font_margin_bottom: 18.72 * DELTA,
+                    h4_font_size: 16.0 * DELTA,
+                    h4_font_margin_top: 21.28 * DELTA,
+                    h4_font_margin_bottom: 21.28 * DELTA,
+                    h5_font_size: 13.28 * DELTA,
+                    h5_font_margin_top: 22.1776 * DELTA,
+                    h5_font_margin_bottom: 22.1776 * DELTA,
+                    h6_font_size: 10.72 * DELTA,
+                    h6_font_margin_top: 24.9776 * DELTA,
+                    h6_font_margin_bottom: 24.9776 * DELTA,
+                },
+            )
+            .with_scrollbar_size(hyperchad_renderer_egui::scrollbar::SCROLLBAR_GUTTER_WIDTH),
+        )))
     }
 }
 
@@ -166,15 +170,18 @@ fn fill(root: &mut Container, id: &str, children: Vec<Container>) {
 }
 
 fn show(root: &mut Container, id: &str) {
+    set_visibility(root, id, Visibility::Visible);
+}
+
+fn set_visibility(root: &mut Container, id: &str, visibility: Visibility) {
     root.find_element_by_str_id_mut(id)
         .unwrap_or_else(|| panic!("missing #{id}"))
-        .visibility = Some(Visibility::Visible);
+        .visibility = Some(visibility);
 }
 
 fn views() -> Vec<(&'static str, Container)> {
     let library = library();
     let connected = state(false);
-    let sources = [ApiSource::library()];
 
     let home = root(moosicbox_app_native_ui::home(&connected));
 
@@ -214,11 +221,10 @@ fn views() -> Vec<(&'static str, Container)> {
         &artists::artist_page_content(&connected, &library.artist),
     ));
 
+    // What opening search does: the modal shows and its button hides.
     let mut search_open = root(moosicbox_app_native_ui::home(&connected));
-    let open = search::search(&connected, &sources, false, true);
-    search_open
-        .replace_str_id_with_elements(open, "search")
-        .expect("page has a search modal");
+    show(&mut search_open, "search");
+    set_visibility(&mut search_open, "search-button", Visibility::Hidden);
 
     let selected = connection();
     let settings_page = root(settings::settings(
@@ -452,12 +458,9 @@ fn layout_is_deterministic_across_fresh_contexts() {
     assert_eq!(strip(first), strip(second));
 }
 
-/// The views must lay out without diagnostics. Today every page fails geometry
-/// projection ("invalid calculated geometry or scroll for container 0") as soon
-/// as the page's empty hidden slots (`#dialog`, `#scan-status`, `#toast`) are
-/// present, which blanks the whole window; the snapshots record that state.
+/// The views must lay out without diagnostics: a projection failure blanks the
+/// whole window (as `visibility: hidden` slots like `#dialog` once did).
 #[test]
-#[ignore = "egui: empty hidden slot divs make geometry projection fail (whole page blank)"]
 fn real_views_lay_out_without_diagnostics() {
     for (name, view) in views() {
         let (nodes, diagnostics) = render(view);
