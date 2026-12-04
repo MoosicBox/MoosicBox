@@ -562,7 +562,10 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
         {
             RawWindowHandle::Xlib(handle) => u64::from(handle.window),
             RawWindowHandle::Xcb(handle) => u64::from(handle.window.get()),
-            _ => return Err("native interaction requires an actual X11 window".into()),
+            // Wayland has no global window IDs; the surface proxy identifies this
+            // window for the life of the process, which is all the protocol checks.
+            RawWindowHandle::Wayland(handle) => handle.surface.as_ptr() as usize as u64,
+            _ => return Err("native interaction requires an X11 or Wayland window".into()),
         };
         let state = self.observation_state(ctx, window_id);
         let interaction = self.interaction.as_mut().ok_or("interaction disappeared")?;

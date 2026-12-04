@@ -664,6 +664,8 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> hyperchad_renderer::RenderRunn
                 ..Default::default()
             },
             Box::new(move |cc| {
+                #[cfg(feature = "feedback")]
+                log_native_platform(cc);
                 #[cfg(all(feature = "feedback", feature = "wgpu"))]
                 if let Some(state) = &cc.wgpu_render_state {
                     let info = state.adapter.get_info();
@@ -790,6 +792,30 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> hyperchad_renderer::Renderer f
                     as Box<dyn std::error::Error + Send>
             })
     }
+}
+
+/// Logs which windowing platform winit chose (`Wayland`, `Xlib`, `AppKit`, ...),
+/// so native acceptance can prove what it ran on rather than assume it.
+#[cfg(feature = "feedback")]
+fn log_native_platform(cc: &eframe::CreationContext<'_>) {
+    use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+    let window = cc.window_handle().map(|handle| match handle.as_raw() {
+        RawWindowHandle::Wayland(_) => "Wayland",
+        RawWindowHandle::Xlib(_) => "Xlib",
+        RawWindowHandle::Xcb(_) => "Xcb",
+        RawWindowHandle::AppKit(_) => "AppKit",
+        RawWindowHandle::Win32(_) => "Win32",
+        _ => "other",
+    });
+    let display = cc.display_handle().map(|handle| match handle.as_raw() {
+        RawDisplayHandle::Wayland(_) => "Wayland",
+        RawDisplayHandle::Xlib(_) => "Xlib",
+        RawDisplayHandle::Xcb(_) => "Xcb",
+        RawDisplayHandle::AppKit(_) => "AppKit",
+        RawDisplayHandle::Windows(_) => "Windows",
+        _ => "other",
+    });
+    log::info!("HyperChad native platform window={window:?} display={display:?}");
 }
 
 /// Responsive triggers registered through `Renderer::add_responsive_trigger`,

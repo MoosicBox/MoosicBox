@@ -1,7 +1,8 @@
 //! Version-one native interaction observation and capture protocol.
 //!
 //! No input injection or document mutation is exposed. The caller provides production
-//! geometry and the actual XID; the worker alone reads/writes protocol files and PNGs.
+//! geometry and the actual window (X11 XID or Wayland surface); the worker alone
+//! reads/writes protocol files and PNGs.
 //! All strings must already be safe for diagnostics/export. Secret input values must
 //! be constructed with `ExportValue::read`, which never reads a secret field.
 
