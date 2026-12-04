@@ -149,6 +149,7 @@ pub async fn convert_state(app_state: &moosicbox_app_state::AppState) -> state::
     moosicbox_app_native_ui::server::set_profile(&profile().await);
     moosicbox_app_native_ui::server::set_token(app_state.api_token.read().await.as_deref());
 
+    let buffering = app_state.buffering_sessions.read().await.clone();
     let session = app_state.get_current_session_ref().await;
     if let Some(session) = &session {
         state.player.playback = Some(state::PlaybackState {
@@ -160,6 +161,7 @@ pub async fn convert_state(app_state: &moosicbox_app_state::AppState) -> state::
             tracks: session.playlist.tracks.clone(),
             repeat: session.repeat,
             shuffle: session.shuffle.is_on(),
+            buffering: buffering.contains(&session.session_id),
         });
     }
     drop(session);

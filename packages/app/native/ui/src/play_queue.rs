@@ -279,6 +279,7 @@ mod tests {
                     tracks: vec![ApiTrack::default(); 4],
                     repeat: moosicbox_session_models::RepeatMode::default(),
                     shuffle: false,
+                    buffering: false,
                 }),
             },
             ..State::default()

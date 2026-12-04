@@ -364,6 +364,7 @@ async fn handle_media_event(
                     quality: None,
                     repeat: None,
                     shuffle: None,
+                    buffering: None,
                 },
                 false,
             )
@@ -402,6 +403,7 @@ async fn handle_media_event(
                     quality: None,
                     repeat: None,
                     shuffle: None,
+                    buffering: None,
                 },
                 false,
             )
@@ -440,6 +442,7 @@ async fn handle_media_event(
                     quality: None,
                     repeat: None,
                     shuffle: None,
+                    buffering: None,
                 },
                 false,
             )
@@ -468,6 +471,7 @@ async fn handle_media_event(
                     quality: None,
                     repeat: None,
                     shuffle: None,
+                    buffering: None,
                 },
                 false,
             )
@@ -495,6 +499,7 @@ async fn handle_media_event(
                     quality: None,
                     repeat: None,
                     shuffle: None,
+                    buffering: None,
                 },
                 false,
             )

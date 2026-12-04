@@ -39,7 +39,7 @@
 #![allow(clippy::multiple_crate_versions)]
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     pin::Pin,
     sync::{
@@ -569,6 +569,9 @@ pub struct AppState {
     pub pending_player_sessions: Arc<RwLock<BTreeMap<u64, u64>>>,
     /// List of all active sessions
     pub current_sessions: Arc<RwLock<Vec<ApiSession>>>,
+    /// Sessions whose player is waiting for audio: loading the current
+    /// track, or catching up after running out
+    pub buffering_sessions: Arc<RwLock<BTreeSet<u64>>>,
     /// Default location for downloaded files
     pub default_download_location: Arc<std::sync::RwLock<Option<String>>>,
     /// Listeners called when sessions are updated
@@ -703,6 +706,7 @@ impl std::fmt::Debug for AppState {
             .field("current_playback_target", &self.current_playback_target)
             .field("current_connections", &self.current_connections)
             .field("pending_player_sessions", &self.pending_player_sessions)
+            .field("buffering_sessions", &self.buffering_sessions)
             .field("current_sessions", &self.current_sessions)
             .field("default_download_location", &self.default_download_location)
             .field("current_session_id", &self.current_session_id)

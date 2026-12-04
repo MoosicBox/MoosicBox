@@ -14,7 +14,7 @@ use std::{
     collections::BTreeSet,
     sync::{
         Arc, Mutex, PoisonError, RwLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -65,6 +65,8 @@ struct Shared {
     generation: AtomicU64,
     queued: Mutex<Option<Queued>>,
     status: watch::Sender<Status>,
+    /// Whether the player last reported waiting for audio.
+    buffering: AtomicBool,
     http_telemetry: Arc<Mutex<moosicbox_stream_utils::http_range_source::HttpSourceTelemetry>>,
 }
 
@@ -190,6 +192,7 @@ impl Player for LocalPlayer {
         }
         lock(&self.shared.queued).take();
         self.renew_abort();
+        self.set_buffering(false);
         Ok(())
     }
 
@@ -200,6 +203,7 @@ impl Player for LocalPlayer {
         }
         // End the handler's wait; the session keeps its place.
         self.renew_abort();
+        self.set_buffering(false);
         Ok(())
     }
 
@@ -300,6 +304,7 @@ impl LocalPlayer {
                 generation: AtomicU64::new(0),
                 queued: Mutex::new(None),
                 status: watch::Sender::new(Status::default()),
+                buffering: AtomicBool::new(false),
                 http_telemetry: Arc::new(Mutex::new(
                     moosicbox_stream_utils::http_range_source::HttpSourceTelemetry::default(),
                 )),
@@ -522,7 +527,13 @@ impl LocalPlayer {
             status.failed = None;
         });
         session.set_volume(self.volume());
-        session.play(tracks, start).await.map_err(playback_error)
+        // Waiting for the first track's audio until the device starts playing it
+        self.set_buffering(true);
+        session
+            .play(tracks, start)
+            .await
+            .inspect_err(|_| self.set_buffering(false))
+            .map_err(playback_error)
     }
 
     /// Waits until `wanted` has been played to its end (or playback failed).
@@ -554,6 +565,7 @@ impl LocalPlayer {
                             player.shared.status.send_modify(|status| {
                                 status.current = Some(track);
                             });
+                            player.set_buffering(false);
                             player.started(track);
                         }
                         PipelineEvent::Progress { track, position } => {
@@ -563,9 +575,33 @@ impl LocalPlayer {
                             let report = last_second != Some((track, second));
                             if player.progress(track, seconds, report) {
                                 last_second = Some((track, second));
+                                // The current track is audible again after an underrun
+                                player.set_buffering(false);
+                            }
+                        }
+                        PipelineEvent::Underrun { .. } => {
+                            // Only a playing track running dry is waiting for audio,
+                            // not a paused or finished session.
+                            if player.shared.status.borrow().current.is_some()
+                                && !watched.is_paused()
+                            {
+                                player.set_buffering(true);
                             }
                         }
                         PipelineEvent::TrackEnded { track } => {
+                            // The playlist's track played out (the device may have run
+                            // dry on the way): nothing is waiting for its audio. A track
+                            // left behind for another isn't, so that one's loading stays.
+                            // Reported before the end is, which the handler acts on.
+                            let current = player
+                                .playback
+                                .read()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .as_ref()
+                                .is_some_and(|playback| player.is_current(track, playback));
+                            if current {
+                                player.set_buffering(false);
+                            }
                             player.shared.status.send_modify(|status| {
                                 status.ended.insert(track.0);
                                 if status.current == Some(track) {
@@ -580,6 +616,7 @@ impl LocalPlayer {
                                 status.current = None;
                                 status.failed = Some(message);
                             });
+                            player.set_buffering(false);
                         }
                         _ => {}
                     }
@@ -594,6 +631,34 @@ impl LocalPlayer {
         lock(&self.shared.queued).as_ref().is_some_and(|queued| {
             queued.playback_id == playback.id && tag(queued.generation, playback.position) == track
         })
+    }
+
+    /// Reports whether the player is waiting for audio, when that changed:
+    /// the current track is loading, or the device ran out of audio.
+    fn set_buffering(&self, buffering: bool) {
+        if self.shared.buffering.swap(buffering, Ordering::AcqRel) == buffering {
+            return;
+        }
+        // A copy: listeners run without the lock held.
+        let Some(playback) = self
+            .playback
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        else {
+            return;
+        };
+        let Some(playback_target) = playback.playback_target.clone() else {
+            return;
+        };
+        let update = UpdateSession {
+            session_id: playback.session_id,
+            profile: playback.profile.clone(),
+            playback_target,
+            buffering: Some(buffering),
+            ..UpdateSession::default()
+        };
+        send_playback_event(&update, &playback);
     }
 
     /// Reports that playback of the current track started.
@@ -627,6 +692,7 @@ impl LocalPlayer {
             quality: None,
             repeat: None,
             shuffle: None,
+            buffering: None,
         };
         send_playback_event(&update, &playback);
     }
@@ -665,6 +731,7 @@ impl LocalPlayer {
                 quality: None,
                 repeat: None,
                 shuffle: None,
+                buffering: None,
             };
             send_playback_event(&update, &old);
         }

@@ -151,6 +151,7 @@ fn state(playing: bool) -> State {
                 tracks: library.versions[0].tracks.clone(),
                 repeat: RepeatMode::default(),
                 shuffle: false,
+                buffering: false,
             }),
         },
     }

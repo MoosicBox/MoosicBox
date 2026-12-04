@@ -313,6 +313,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                 quality: None,
                 repeat: None,
                 shuffle: None,
+                buffering: None,
             };
 
             match &action {

@@ -776,6 +776,7 @@ pub async fn update_session(
         quality: payload.quality,
         repeat: payload.repeat,
         shuffle: payload.shuffle.clone(),
+        buffering: payload.buffering,
     };
 
     let session_updated =

@@ -422,6 +422,7 @@ impl AppState {
                                         quality: None,
                                         repeat: None,
                                         shuffle: None,
+                                        buffering: None,
                                     },
                                     true,
                                 )
@@ -503,6 +504,7 @@ impl AppState {
                                     quality: None,
                                     repeat: None,
                                     shuffle: None,
+                                    buffering: None,
                                 },
                                 true,
                             )
@@ -581,6 +583,10 @@ impl AppState {
                         }
                         {
                             (*state.current_sessions.write().await).clone_from(&payload.payload);
+                            // A session that's gone isn't waiting for audio
+                            state.buffering_sessions.write().await.retain(|id| {
+                                payload.payload.iter().any(|x| x.session_id == *id)
+                            });
 
                             for listener in &state.on_current_sessions_updated_listeners {
                                 listener(&payload.payload).await;
@@ -626,7 +632,8 @@ impl AppState {
     /// Applies an update to a session's state fields.
     ///
     /// This method updates the session matching `update.session_id` in `current_sessions`
-    /// with any non-`None` fields from the update. This is a pure state mutation
+    /// with any non-`None` fields from the update, and records whether its player
+    /// is waiting for audio in `buffering_sessions`. This is a pure state mutation
     /// without player interaction or event triggering.
     pub async fn apply_session_update(&self, update: &ApiUpdateSession) {
         let mut binding = self.current_sessions.write().await;
@@ -672,6 +679,22 @@ impl AppState {
             }
         }
         drop(binding);
+
+        // A paused or stopped session isn't waiting for audio
+        let halted = update.playing == Some(false) || update.stop == Some(true);
+        let buffering = if halted {
+            Some(false)
+        } else {
+            update.buffering
+        };
+        if let Some(buffering) = buffering {
+            let mut sessions = self.buffering_sessions.write().await;
+            if buffering {
+                sessions.insert(update.session_id);
+            } else {
+                sessions.remove(&update.session_id);
+            }
+        }
     }
 
     /// Updates the playlist for the current session.
@@ -891,6 +914,7 @@ mod tests {
             quality: None,
             repeat: None,
             shuffle: None,
+            buffering: None,
         }
     }
 
@@ -1114,6 +1138,38 @@ mod tests {
         let sessions = state.current_sessions.read().await;
         assert_eq!(sessions[0].seek, Some(42.5));
         drop(sessions);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_apply_session_update_tracks_buffering_until_paused() {
+        let state = crate::AppState::new();
+        *state.current_sessions.write().await = vec![create_test_session(1, "Test Session")];
+        let buffering = || async { state.buffering_sessions.read().await.contains(&1) };
+
+        let mut update = create_update(1);
+        update.buffering = Some(true);
+        state.apply_session_update(&update).await;
+        assert!(buffering().await);
+
+        // Other updates leave it as it is
+        let mut update = create_update(1);
+        update.seek = Some(1.0);
+        state.apply_session_update(&update).await;
+        assert!(buffering().await);
+
+        // A paused session isn't waiting for audio
+        let mut update = create_update(1);
+        update.playing = Some(false);
+        state.apply_session_update(&update).await;
+        assert!(!buffering().await);
+
+        let mut update = create_update(1);
+        update.buffering = Some(true);
+        state.apply_session_update(&update).await;
+        let mut update = create_update(1);
+        update.buffering = Some(false);
+        state.apply_session_update(&update).await;
+        assert!(!buffering().await);
     }
 
     #[test_log::test(switchy_async::test)]

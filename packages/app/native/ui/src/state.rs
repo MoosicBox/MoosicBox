@@ -32,6 +32,10 @@ pub struct PlaybackState {
     /// Whether the session shuffles its upcoming tracks.
     #[serde(default)]
     pub shuffle: bool,
+    /// Whether the player is waiting for audio: the current track is
+    /// loading, or playback ran out of audio.
+    #[serde(default)]
+    pub buffering: bool,
 }
 
 /// Represents the state of the music player.

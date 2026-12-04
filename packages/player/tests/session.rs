@@ -183,6 +183,54 @@ async fn an_album_plays_gaplessly_through_the_playback_handler() {
     }
 }
 
+/// The buffering reports of the session played to zone 42.
+static BUFFERING: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(vec![]);
+
+fn record_buffering(update: &moosicbox_session::models::UpdateSession, _: &Playback) {
+    let zone = moosicbox_session::models::PlaybackTarget::AudioZone { audio_zone_id: 42 };
+    if update.playback_target == zone
+        && let Some(buffering) = update.buffering
+    {
+        BUFFERING.lock().unwrap().push(buffering);
+    }
+}
+
+#[test_log::test(switchy_async::test(real_fs, real_time))]
+async fn the_player_reports_waiting_for_a_track_until_it_is_heard() {
+    moosicbox_player::on_playback_event(record_buffering);
+    let mut rig = rig(vec![track(1, "chirp_s24_96000_stereo.flac", 1.0)]).await;
+    if let Some(playback) = rig.player.playback.write().unwrap().as_mut() {
+        playback.playback_target =
+            Some(moosicbox_session::models::PlaybackTarget::AudioZone { audio_zone_id: 42 });
+    }
+    rig.handler.play_playback(None, None).await.unwrap();
+    rig.wait_until("playback started", |rig| rig.state().1 > 0.1)
+        .await;
+
+    let reports = BUFFERING.lock().unwrap().clone();
+    assert_eq!(
+        reports.get(..2),
+        Some([true, false].as_slice()),
+        "loading until the device played the track, then not"
+    );
+    // The device can run dry under load; every report is a change
+    assert!(
+        reports.windows(2).all(|pair| pair[0] != pair[1]),
+        "{reports:?}"
+    );
+
+    rig.wait_until("the track finished", |rig| !rig.playing())
+        .await;
+    assert_eq!(
+        BUFFERING.lock().unwrap().last(),
+        Some(&false),
+        "a finished track isn't waiting for audio"
+    );
+    if let Some(session) = rig.player.current_session() {
+        session.close().await;
+    }
+}
+
 #[test_log::test(switchy_async::test(real_fs, real_time))]
 async fn seek_pause_resume_and_volume_act_on_the_playing_session() {
     let mut rig = rig(vec![track(1, "chirp_s24_96000_stereo.flac", 1.0)]).await;

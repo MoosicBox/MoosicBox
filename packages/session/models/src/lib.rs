@@ -288,6 +288,11 @@ pub struct UpdateSession {
     /// Whether the session shuffles its upcoming tracks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shuffle: Option<Shuffle>,
+    /// Whether the player is waiting for audio: the current track is loading,
+    /// or playback ran out of audio and is catching up. Only reported, never
+    /// stored with the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buffering: Option<bool>,
 }
 
 impl UpdateSession {
@@ -328,6 +333,7 @@ impl From<ApiUpdateSession> for UpdateSession {
             quality: value.quality,
             repeat: value.repeat,
             shuffle: value.shuffle,
+            buffering: value.buffering,
         }
     }
 }
@@ -352,6 +358,7 @@ impl From<UpdateSession> for ApiUpdateSession {
             quality: value.quality,
             repeat: value.repeat,
             shuffle: value.shuffle,
+            buffering: value.buffering,
         }
     }
 }
@@ -481,6 +488,11 @@ pub struct ApiUpdateSession {
     /// Whether the session shuffles its upcoming tracks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shuffle: Option<Shuffle>,
+    /// Whether the player is waiting for audio: the current track is loading,
+    /// or playback ran out of audio and is catching up. Only reported, never
+    /// stored with the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buffering: Option<bool>,
 }
 
 /// API representation of updated playlist data for a session.

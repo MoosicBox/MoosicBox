@@ -890,13 +890,27 @@ fn player_current_album_from_state(state: &State, size: u16) -> Containers {
     }
 }
 
+/// Whether the current session is playing but waiting for audio: its track
+/// is loading, or playback ran out of audio.
+fn is_loading(state: &State) -> bool {
+    state
+        .player
+        .playback
+        .as_ref()
+        .is_some_and(|x| x.playing && x.buffering)
+}
+
 /// Renders the current playback progress indicator.
 ///
-/// Displays the current seek position and total duration in a formatted time display.
-fn player_current_progress(progress: f64, duration: f64) -> Containers {
+/// Displays the current seek position and total duration in a formatted time
+/// display, and says so while the track is `loading`.
+fn player_current_progress(progress: f64, duration: f64, loading: bool) -> Containers {
     container! {
         div #player-current-progress {
             (progress.into_formatted()) " / " (duration.into_formatted())
+            @if loading {
+                span color=#aaa { " · Loading…" }
+            }
         }
     }
 }
@@ -909,7 +923,7 @@ fn player_current_progress_from_state(state: &State) -> Containers {
         let track: Option<&ApiTrack> = playback.tracks.get(playback.position as usize);
 
         if let Some(track) = track {
-            return player_current_progress(playback.seek, track.duration);
+            return player_current_progress(playback.seek, track.duration, is_loading(state));
         }
     }
 
@@ -954,7 +968,7 @@ pub fn session_updated(
         log::debug!("session_updated: rendering play button");
         partials.extend(player_play_button(playing));
     }
-    if let Some(seek) = update.seek {
+    if update.seek.is_some() || update.playing.is_some() || update.buffering.is_some() {
         let track: Option<&ApiTrack> = session
             .playlist
             .tracks
@@ -962,7 +976,12 @@ pub fn session_updated(
 
         if let Some(track) = track {
             log::debug!("session_updated: rendering current progress");
-            partials.extend(player_current_progress(seek, track.duration));
+            let seek = update.seek.or(session.seek).unwrap_or_default();
+            partials.extend(player_current_progress(
+                seek,
+                track.duration,
+                is_loading(state),
+            ));
         }
     }
     if let Some(repeat) = update.repeat {

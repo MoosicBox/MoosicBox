@@ -224,6 +224,7 @@ pub async fn set_current_session(session: ApiSession) {
         quality: None,
         repeat: Some(session.repeat),
         shuffle: Some(session.shuffle.clone()),
+        buffering: None,
     };
 
     let state = convert_state(&STATE).await;
@@ -427,6 +428,7 @@ mod tests {
             quality: None,
             repeat: None,
             shuffle: None,
+            buffering: None,
         };
 
         handle_local_playback_event(&state, rollover, 999).await;

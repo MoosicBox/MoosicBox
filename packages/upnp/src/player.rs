@@ -578,6 +578,7 @@ impl UpnpPlayer {
                                             quality: None,
                                             repeat: None,
                                             shuffle: None,
+                                            buffering: None,
                                         };
                                         send_playback_event(&update, playback);
                                     }
