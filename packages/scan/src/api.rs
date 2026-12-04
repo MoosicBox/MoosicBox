@@ -59,6 +59,28 @@ fn validate_path(path: &str) -> Result<String, actix_web::Error> {
     Ok(canonical_str.to_string())
 }
 
+/// Converts a path given in Unix form to this computer's form: on Windows,
+/// `/mnt/c/Music` becomes `C:\Music`.
+///
+/// # Panics
+///
+/// * If the internal path normalization regex fails to compile
+#[cfg(feature = "local")]
+fn local_path(path: &str) -> String {
+    static REGEX: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"/mnt/(\w+)").unwrap());
+
+    if std::env::consts::OS == "windows" {
+        REGEX
+            .replace(path, |caps: &regex::Captures| {
+                format!("{}:", caps[1].to_uppercase())
+            })
+            .replace('/', "\\")
+    } else {
+        path.to_string()
+    }
+}
+
 /// Binds all scan-related API endpoints to an Actix-Web scope.
 #[must_use]
 pub fn bind_services<
@@ -78,6 +100,7 @@ pub fn bind_services<
         .service(run_scan_path_endpoint)
         .service(get_scan_paths_endpoint)
         .service(add_scan_path_endpoint)
+        .service(estimate_scan_path_endpoint)
         .service(remove_scan_path_endpoint);
 
     scope
@@ -96,11 +119,13 @@ pub fn bind_services<
         disable_scan_origin_endpoint,
         get_scan_paths_endpoint,
         add_scan_path_endpoint,
+        estimate_scan_path_endpoint,
         remove_scan_path_endpoint,
     ),
     components(schemas(
         ScanOrigin,
         crate::models::api::ApiScanPath,
+        crate::models::api::ApiScanPathEstimate,
     ))
 )]
 /// `OpenAPI` documentation structure for scan endpoints.
@@ -525,21 +550,8 @@ pub async fn add_scan_path_endpoint(
     db: LibraryDatabase,
     _: NonTunnelRequestAuthorized,
 ) -> Result<Json<Value>> {
-    static REGEX: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"/mnt/(\w+)").unwrap());
-
-    let path = if std::env::consts::OS == "windows" {
-        REGEX
-            .replace(&query.path, |caps: &regex::Captures| {
-                format!("{}:", caps[1].to_uppercase())
-            })
-            .replace('/', "\\")
-    } else {
-        query.path.clone()
-    };
-
     // Validate and canonicalize the path to prevent path traversal attacks
-    let validated_path = validate_path(&path)?;
+    let validated_path = validate_path(&local_path(&query.path))?;
 
     crate::add_scan_path(&db, &validated_path)
         .await
@@ -549,6 +561,81 @@ pub async fn add_scan_path_endpoint(
         })?;
 
     Ok(Json(serde_json::json!({"success": true})))
+}
+
+#[cfg(feature = "local")]
+/// Query parameters for the scan path estimate endpoint.
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct EstimateScanPathQuery {
+    /// The filesystem path to estimate.
+    path: String,
+}
+
+/// The most files counted before a folder is called very large.
+#[cfg(feature = "local")]
+const ESTIMATE_MAX_FILES: u64 = crate::models::api::ApiScanPathEstimate::LARGE_FILE_COUNT;
+/// The longest a folder is counted for before it's called very large.
+#[cfg(feature = "local")]
+const ESTIMATE_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+#[cfg(feature = "local")]
+impl From<crate::local::FolderEstimate> for crate::models::api::ApiScanPathEstimate {
+    fn from(value: crate::local::FolderEstimate) -> Self {
+        Self {
+            files: value.files,
+            music_files: value.music_files,
+            bytes: value.bytes,
+            complete: value.complete,
+        }
+    }
+}
+
+#[cfg(feature = "local")]
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Scan"],
+        get,
+        path = "/scan-path-estimate",
+        description = "Quickly count the files in a folder, to warn before adding a very large one as a scan path",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("path" = String, Query, description = "Local folder to count"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "What the folder holds, counted up to a limit on files and time",
+                body = crate::models::api::ApiScanPathEstimate,
+            )
+        )
+    )
+)]
+/// Quickly counts the files in a folder, up to a limit on files and time, so
+/// a client can warn before adding a very large folder as a scan path.
+///
+/// # Errors
+///
+/// * If the provided path is invalid or unsafe
+/// * If the count can't be run
+#[actix_web::get("/scan-path-estimate")]
+pub async fn estimate_scan_path_endpoint(
+    query: web::Query<EstimateScanPathQuery>,
+    _: NonTunnelRequestAuthorized,
+) -> Result<Json<crate::models::api::ApiScanPathEstimate>> {
+    let path = std::path::PathBuf::from(validate_path(&local_path(&query.path))?);
+
+    let estimate = switchy_async::runtime::Handle::current()
+        .spawn_blocking_with_name("scan: estimate_scan_path", move || {
+            crate::local::estimate_folder(&path, ESTIMATE_MAX_FILES, ESTIMATE_TIME_LIMIT)
+        })
+        .await
+        .map_err(|e| {
+            log::error!("Failed to estimate scan path: {e:?}");
+            ErrorInternalServerError("Failed to count the folder")
+        })?;
+
+    Ok(Json(estimate.into()))
 }
 
 #[cfg(feature = "local")]

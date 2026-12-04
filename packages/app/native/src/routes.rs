@@ -42,7 +42,7 @@ use moosicbox_music_models::{
     api::{ApiAlbum, ApiArtist},
 };
 use moosicbox_paging::Page;
-use moosicbox_scan_models::api::ApiScanPath;
+use moosicbox_scan_models::api::{ApiScanPath, ApiScanPathEstimate};
 use moosicbox_session_models::{
     ApiConnection, ApiPlayedTrack, ApiSession, CreateSession, CreateSessionPlaylist, DeleteSession,
     PlaybackTarget, UpdateSession,
@@ -3641,11 +3641,12 @@ pub async fn settings_scan_settings_route(req: RouteRequest) -> Result<Content, 
     let state = convert_state(&STATE).await;
     let connection = require_ready_connection(&state)?;
 
-    scan_settings(&connection.api_url).await
+    scan_settings(&connection.api_url, vec![]).await
 }
 
-/// Renders the scan settings section from the server's scan paths.
-async fn scan_settings(host: &str) -> Result<Content, RouteError> {
+/// Renders the scan settings section from the server's scan paths, with
+/// `fragments` to apply along with it.
+async fn scan_settings(host: &str, fragments: Containers) -> Result<Content, RouteError> {
     let response = CLIENT
         .get(&format!("{host}/scan/scan-paths"))
         .for_server()
@@ -3665,7 +3666,10 @@ async fn scan_settings(host: &str) -> Result<Content, RouteError> {
 
     let markup = scan_settings_content(&settings, crate::host::can_pick_folders());
 
-    Ok(Content::builder().with_fragments(markup).build())
+    Ok(Content::builder()
+        .with_fragments(markup)
+        .with_fragments(fragments)
+        .build())
 }
 
 /// Request body for scan path operations.
@@ -3676,8 +3680,13 @@ pub struct ScanScanPathRequest {
     pub path: String,
 }
 
-/// Handles adding (`POST`) or deleting (`DELETE`) a scan path. Adding one
-/// also turns on local scanning and scans.
+/// Handles adding (`POST`) or deleting (`DELETE`) a scan path, given in the
+/// `path` form field or query parameter. Adding one also turns on local
+/// scanning and scans.
+///
+/// A very large folder is only added once it's `confirmed`: until then the
+/// answer is a dialog asking whether to add it anyway, which posts it again
+/// confirmed.
 ///
 /// # Errors
 ///
@@ -3688,15 +3697,24 @@ pub struct ScanScanPathRequest {
 /// * [`RouteError::RouteFailed`] if the server returns an error response
 /// * [`RouteError::Parse`] if fails to create the success response view
 pub async fn settings_scan_scan_path_route(req: RouteRequest) -> Result<Content, RouteError> {
-    let request = req.parse_form::<ScanScanPathRequest>()?;
-    let path = &request.path;
+    let path = match req.query.get("path") {
+        Some(path) => path.clone(),
+        None => req.parse_form::<ScanScanPathRequest>()?.path,
+    };
+    let path = &path;
+    let confirmed = req.query.contains_key("confirmed");
 
     let state = convert_state(&STATE).await;
     let connection = require_ready_connection(&state)?;
     let host = &connection.api_url;
 
     match req.method {
-        Method::Post => add_scan_path(host, path).await?,
+        Method::Post => {
+            if !confirmed && let Some(warning) = large_folder_warning(host, path).await {
+                return Ok(Content::builder().with_fragments(warning).build());
+            }
+            add_scan_path(host, path).await?;
+        }
         Method::Delete => {
             let response = CLIENT
                 .delete(&format!("{host}/scan/scan-paths"))
@@ -3714,7 +3732,45 @@ pub async fn settings_scan_scan_path_route(req: RouteRequest) -> Result<Content,
         _ => return Err(RouteError::UnsupportedMethod),
     }
 
-    scan_settings(host).await
+    // Confirming happens in a dialog, which closes as the list updates
+    let close_dialog = if confirmed {
+        moosicbox_app_native_ui::dialog_slot()
+    } else {
+        vec![]
+    };
+    scan_settings(host, close_dialog).await
+}
+
+/// Counts the folder at `path` on the server, answering a dialog asking
+/// whether to add it anyway when it's very large. A server that can't count
+/// it, such as an older one, gives no warning.
+async fn large_folder_warning(host: &str, path: &str) -> Option<Containers> {
+    let response = CLIENT
+        .get(&format!("{host}/scan/scan-path-estimate"))
+        .query_param("path", path)
+        .for_server()
+        .send()
+        .await
+        .inspect_err(|e| log::debug!("large_folder_warning: couldn't count {path}: {e:?}"))
+        .ok()?;
+
+    if !response.status().is_success() {
+        log::debug!(
+            "large_folder_warning: couldn't count {path}: {}",
+            response.status()
+        );
+        return None;
+    }
+
+    let estimate: ApiScanPathEstimate = response
+        .json()
+        .await
+        .inspect_err(|e| log::debug!("large_folder_warning: invalid count for {path}: {e:?}"))
+        .ok()?;
+
+    estimate
+        .is_large()
+        .then(|| moosicbox_app_native_ui::settings::confirm_large_scan_path(path, &estimate))
 }
 
 /// Adds a music folder: turns on local scanning, adds the folder, and scans.
@@ -3768,10 +3824,13 @@ pub async fn settings_scan_pick_folder_route(req: RouteRequest) -> Result<Conten
     let host = &connection.api_url;
 
     if let Some(path) = pick_folder("Choose a music folder").await {
+        if let Some(warning) = large_folder_warning(host, &path).await {
+            return Ok(Content::builder().with_fragments(warning).build());
+        }
         add_scan_path(host, &path).await?;
     }
 
-    scan_settings(host).await
+    scan_settings(host, vec![]).await
 }
 
 /// Handles choosing a download location with the system folder picker.

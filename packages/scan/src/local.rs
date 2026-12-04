@@ -602,6 +602,64 @@ fn primary_album_artist(album_artist: &str) -> &str {
         .map_or(album_artist, |comma| &album_artist[..comma])
 }
 
+/// A quick, bounded count of the files in a folder.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FolderEstimate {
+    /// How many files were counted.
+    pub files: u64,
+    /// How many of those are music files a scan reads.
+    pub music_files: u64,
+    /// How many bytes the counted files take up.
+    pub bytes: u64,
+    /// Whether the whole folder was counted before reaching a limit.
+    pub complete: bool,
+}
+
+/// Counts the files in the folder at `path` and its subfolders.
+///
+/// It stops once more than `max_files` are counted or `time_limit` passes. It reads
+/// no file contents and doesn't follow symbolic links, so it's quick even on
+/// a huge folder. Folders it can't read are skipped.
+///
+/// It blocks, so run it off the async runtime.
+#[must_use]
+pub fn estimate_folder(
+    path: &Path,
+    max_files: u64,
+    time_limit: std::time::Duration,
+) -> FolderEstimate {
+    let started = switchy_time::instant_now();
+    let mut estimate = FolderEstimate::default();
+    let mut folders = vec![path.to_path_buf()];
+
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+
+        for entry in entries.flatten() {
+            if estimate.files > max_files || started.elapsed() > time_limit {
+                return estimate;
+            }
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                folders.push(entry.path());
+            } else if file_type.is_file() {
+                estimate.files += 1;
+                estimate.bytes += entry.metadata().map_or(0, |metadata| metadata.len());
+                if MUSIC_FILE_PATTERN.is_match(&entry.file_name().to_string_lossy()) {
+                    estimate.music_files += 1;
+                }
+            }
+        }
+    }
+
+    estimate.complete = true;
+    estimate
+}
+
 /// Represents an item discovered during filesystem scanning.
 ///
 /// During directory traversal, files are classified into scan items for processing.
@@ -694,6 +752,40 @@ mod tests {
     use super::*;
     use moosicbox_lofty::{TagExt as _, id3::v2::Id3v2Tag, ogg::VorbisComments};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test_log::test]
+    fn estimating_a_folder_counts_its_files_and_music() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("Album")).unwrap();
+        std::fs::write(dir.path().join("Album/01 Song.flac"), [0; 10]).unwrap();
+        std::fs::write(dir.path().join("Album/cover.jpg"), [0; 5]).unwrap();
+        std::fs::write(dir.path().join("notes.txt"), [0; 1]).unwrap();
+
+        let estimate = estimate_folder(dir.path(), 100, std::time::Duration::from_secs(10));
+
+        assert_eq!(
+            estimate,
+            FolderEstimate {
+                files: 3,
+                music_files: 1,
+                bytes: 16,
+                complete: true,
+            }
+        );
+    }
+
+    #[test_log::test]
+    fn estimating_stops_at_the_file_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..5 {
+            std::fs::write(dir.path().join(format!("{i}.mp3")), []).unwrap();
+        }
+
+        let estimate = estimate_folder(dir.path(), 2, std::time::Duration::from_secs(10));
+
+        assert!(!estimate.complete);
+        assert_eq!(estimate.files, 3);
+    }
 
     #[test_log::test]
     fn test_extract_track_number_with_leading_digits() {

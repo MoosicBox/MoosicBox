@@ -12,6 +12,7 @@ use hyperchad::{
 use moosicbox_app_models::{
     AuthMethod, Connection, DownloadSettings, MusicApiSettings, ScanSettings,
 };
+use moosicbox_scan_models::api::ApiScanPathEstimate;
 use strum::{AsRefStr, EnumString};
 
 use crate::{formatting::classify_name, page, state::State};
@@ -252,7 +253,7 @@ pub fn scan_settings_content(scan_settings: &ScanSettings, can_pick: bool) -> Co
                     @for path in &scan_settings.scan_paths {
                         li {
                             (path)
-                            form hx-delete="/settings/scan/scan-path" {
+                            form hx-delete=(SCAN_PATH_ROUTE) {
                                 input type=hidden name="path" value=(path);
                                 button
                                     type=submit
@@ -270,7 +271,7 @@ pub fn scan_settings_content(scan_settings: &ScanSettings, can_pick: bool) -> Co
                 }
             }
             (add_path_form(&AddPath {
-                route: "/settings/scan/scan-path",
+                route: SCAN_PATH_ROUTE,
                 pick_route: can_pick.then_some("/settings/scan/pick-folder"),
                 name: "path",
                 placeholder: "/path/to/music",
@@ -278,6 +279,39 @@ pub fn scan_settings_content(scan_settings: &ScanSettings, can_pick: bool) -> Co
             }))
         }
     }
+}
+
+/// Where scan paths are added and deleted.
+pub const SCAN_PATH_ROUTE: &str = "/settings/scan/scan-path";
+
+/// Renders the dialog that asks whether to add the music folder at `path`
+/// anyway, now that counting it showed it's very large.
+#[must_use]
+pub fn confirm_large_scan_path(path: &str, estimate: &ApiScanPathEstimate) -> Containers {
+    let size = crate::formatting::format_size(estimate.bytes);
+    let holds = if estimate.complete {
+        format!("{} files ({size})", estimate.files)
+    } else {
+        format!("more than {} files ({size} counted so far)", estimate.files)
+    };
+
+    crate::confirm_dialog_with_details(
+        "This folder is very large",
+        &format!(
+            "{path} holds {holds}, {} of them music. Scanning it could take a long time and add files you didn't mean to. Choosing just the folder your music is in is usually better.",
+            estimate.music_files,
+        ),
+        vec![
+            crate::DialogChoice::Dismiss("Cancel"),
+            crate::DialogChoice::Post(
+                "Add anyway",
+                format!(
+                    "{SCAN_PATH_ROUTE}?path={}&confirmed=true",
+                    crate::albums::encode_query_value(path)
+                ),
+            ),
+        ],
+    )
 }
 
 /// A form that adds a path to a settings list, typed in or, where the host
@@ -1024,6 +1058,31 @@ mod tests {
         for child in &node.children {
             ids(child, found);
         }
+    }
+
+    #[test]
+    fn a_very_large_folder_is_added_only_once_confirmed() {
+        let dialog = format!(
+            "{:?}",
+            Container {
+                children: confirm_large_scan_path(
+                    "/home/me",
+                    &ApiScanPathEstimate {
+                        files: 100_001,
+                        music_files: 12,
+                        bytes: 2_000_000_000,
+                        complete: false,
+                    },
+                ),
+                ..Container::default()
+            }
+        );
+
+        assert!(dialog.contains("more than 100001 files"), "{dialog}");
+        assert!(
+            dialog.contains("/settings/scan/scan-path?path=%2Fhome%2Fme&confirmed=true"),
+            "{dialog}"
+        );
     }
 
     #[test]

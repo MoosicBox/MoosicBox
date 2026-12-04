@@ -1516,6 +1516,8 @@ pub enum DialogChoice<'a> {
     /// Sends a `DELETE` to a route, then goes to the page at the last path
     /// once it succeeds.
     DeleteThenGo(&'a str, String, &'a str),
+    /// Sends a `POST` to a route, whose response closes the dialog.
+    Post(&'a str, String),
     /// Closes the dialog without doing anything.
     Dismiss(&'a str),
 }
@@ -1632,6 +1634,18 @@ pub(crate) fn dialog_button(choice: DialogChoice<'_>) -> Containers {
                 padding-y=8
                 hx-delete=(url)
                 fx-http-success=fx { navigate(then) }
+            {
+                (label)
+            }
+        },
+        DialogChoice::Post(label, url) => container! {
+            button
+                border-radius=5
+                background=#111
+                border="2, #222"
+                padding-x=15
+                padding-y=8
+                hx-post=(url)
             {
                 (label)
             }

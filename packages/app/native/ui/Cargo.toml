@@ -34,6 +34,7 @@ moosicbox_music_api_models = { workspace = true, features = ["api-search"] }
 moosicbox_music_models = { workspace = true, features = ["api"] }
 moosicbox_paging = { workspace = true }
 moosicbox_playlist_models = { workspace = true }
+moosicbox_scan_models = { workspace = true, features = ["api"] }
 moosicbox_session_models = { workspace = true }
 
 bytesize            = { workspace = true }
@@ -59,6 +60,7 @@ fail-on-warnings = [
     "moosicbox_music_models/fail-on-warnings",
     "moosicbox_paging/fail-on-warnings",
     "moosicbox_playlist_models/fail-on-warnings",
+    "moosicbox_scan_models/fail-on-warnings",
     "moosicbox_session_models/fail-on-warnings",
 ]
 
