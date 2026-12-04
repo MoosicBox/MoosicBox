@@ -82,6 +82,8 @@ pub mod resources;
 pub mod routing;
 /// Nonblocking document command transport.
 pub mod runtime;
+/// Scrollbars: geometry, paint, thumb dragging and keyboard scrolling.
+pub mod scrollbar;
 /// Projected native widgets and state adapters.
 pub mod widgets;
 

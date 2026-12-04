@@ -800,6 +800,10 @@ pub struct BackendFrame<C> {
     pub response_effects: Vec<hyperchad_renderer::ResponseMetadata>,
     /// Window background from `init`, painted beneath the document.
     background: Option<egui::Color32>,
+    /// Scrollbar thumb being dragged: container, axis and grab offset.
+    scroll_grab: Option<(ElementKey, usize, f32)>,
+    /// Offsets set by scrollbars while painting, applied on the next frame.
+    pending_scroll: Vec<(ElementKey, usize, f32)>,
 }
 
 impl<C: EguiCalc + Clone> BackendFrame<C> {
@@ -844,6 +848,8 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 response_sender: None,
                 response_effects: Vec::new(),
                 background: None,
+                scroll_grab: None,
+                pending_scroll: Vec::new(),
             },
         )
     }
@@ -1199,7 +1205,30 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                             );
                         }
                     }
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if !modifiers.ctrl && !modifiers.alt && !modifiers.command => {
+                        wheel_changed |= scroll_key(
+                            &self.document,
+                            snapshot,
+                            &mut self.scroll,
+                            (self.events.focused(), cursor_position),
+                            key,
+                        );
+                    }
                     _ => {}
+                }
+            }
+        }
+        for (container, axis, offset) in std::mem::take(&mut self.pending_scroll) {
+            if let Some(node) = self.geometry.as_ref().and_then(|g| g.node(container)) {
+                let current = self.scroll.entry(container).or_insert(node.scroll_offset);
+                if (current[axis] - offset).abs() > f32::EPSILON {
+                    current[axis] = offset;
+                    wheel_changed = true;
                 }
             }
         }
@@ -1235,44 +1264,65 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
             }
         }
         let paths_by_key: BTreeMap<_, _> = paths.iter().map(|(path, key)| (*key, path)).collect();
+        let scrollbars = crate::scrollbar::paint_slots(snapshot);
+        // Presses on a scrollbar belong to it, not to the content beneath.
+        let scrollbar_hits: Vec<egui::Rect> = scrollbars
+            .values()
+            .flatten()
+            .filter_map(|(container, bar)| {
+                Some(bar.track.intersect(snapshot.node(*container)?.paint_clip))
+            })
+            .collect();
+        let mut scroll_requests = Vec::new();
         let mut paint = |ui: &mut egui::Ui| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new())
                 .show(ui, |ui| {
                     for geometry in snapshot.paint_order() {
                         let key = geometry.key;
-                        let Some(path) = paths_by_key.get(&key) else {
-                            continue;
-                        };
-                        let (Some(stamp), Some(authored), Some(calculated)) = (
-                            self.document.stamp(key),
-                            self.document.get(key),
-                            at_path(&self.roots, path),
-                        ) else {
-                            continue;
-                        };
-                        if !painter.allows_node(key) {
-                            continue;
-                        }
-                        if geometry.visible_bounds().is_none() {
-                            continue;
-                        }
-                        let mut builder = egui::UiBuilder::new()
-                            .id_salt(key)
-                            .max_rect(geometry.border_box);
-                        if let Some(parent) = self.document.parent(key) {
-                            builder = builder.accessibility_parent(egui::Id::unique(parent));
-                        }
-                        ui.scope_builder(builder, |ui| {
-                            ui.set_clip_rect(geometry.paint_clip);
-                            match painter.paint_node(ui, stamp, authored, calculated, geometry) {
-                                Ok(Some(output)) => {
-                                    self.interactions.push(NodeInteraction { stamp, output });
-                                }
-                                Ok(None) => {}
-                                Err(error) => self.diagnostics.push(error),
+                        'node: {
+                            let Some(path) = paths_by_key.get(&key) else {
+                                break 'node;
+                            };
+                            let (Some(stamp), Some(authored), Some(calculated)) = (
+                                self.document.stamp(key),
+                                self.document.get(key),
+                                at_path(&self.roots, path),
+                            ) else {
+                                break 'node;
+                            };
+                            if !painter.allows_node(key) || geometry.visible_bounds().is_none() {
+                                break 'node;
                             }
-                        });
+                            let mut builder = egui::UiBuilder::new()
+                                .id_salt(key)
+                                .max_rect(geometry.border_box);
+                            if let Some(parent) = self.document.parent(key) {
+                                builder = builder.accessibility_parent(egui::Id::unique(parent));
+                            }
+                            ui.scope_builder(builder, |ui| {
+                                ui.set_clip_rect(geometry.paint_clip);
+                                match painter.paint_node(ui, stamp, authored, calculated, geometry)
+                                {
+                                    Ok(Some(output)) => {
+                                        self.interactions.push(NodeInteraction { stamp, output });
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) => self.diagnostics.push(error),
+                                }
+                            });
+                        }
+                        // Scrollbars cover everything their container scrolls.
+                        for (container, bar) in scrollbars.get(&key).into_iter().flatten() {
+                            if let Some(node) = snapshot.node(*container) {
+                                scroll_requests.extend(paint_scrollbar(
+                                    ui,
+                                    node,
+                                    bar,
+                                    &mut self.scroll_grab,
+                                ));
+                            }
+                        }
                     }
                 })
         };
@@ -1280,6 +1330,10 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
             paint(ui);
         } else {
             ctx.root_ui(paint);
+        }
+        if !scroll_requests.is_empty() {
+            self.pending_scroll = scroll_requests;
+            ctx.request_repaint();
         }
         // Feed normalized platform facts and authoritative native widget facts to
         // G's persistent router. H consumes routed_events after this traversal.
@@ -1370,6 +1424,8 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 egui::Event::WindowFocused(focus) => {
                     self.pending_inputs.push(InputEvent::WindowFocus(focus));
                 }
+                egui::Event::PointerButton { pos, .. }
+                    if scrollbar_hits.iter().any(|bar| bar.contains(pos)) => {}
                 egui::Event::PointerButton {
                     pos,
                     button,
@@ -1715,6 +1771,90 @@ fn scroll_into_view(
         }
     }
     changed
+}
+
+/// Scrolls with a navigation key, from the focused node (unless it edits
+/// text or is a native control) or else the hovered node.
+fn scroll_key(
+    document: &Document,
+    snapshot: &GeometrySnapshot<ElementKey>,
+    offsets: &mut BTreeMap<ElementKey, egui::Vec2>,
+    (focused, pointer): (Option<ElementKey>, Option<egui::Pos2>),
+    key: egui::Key,
+) -> bool {
+    use hyperchad_transformer::Element;
+    if focused
+        .and_then(|key| document.get(key))
+        .is_some_and(|node| {
+            matches!(
+                node.element,
+                Element::Input { .. } | Element::Textarea { .. } | Element::Select { .. }
+            )
+        })
+    {
+        return false;
+    }
+    let start = focused
+        .filter(|key| snapshot.node(*key).is_some())
+        .or_else(|| pointer.and_then(|point| snapshot.hit_test(point, |_| true)));
+    let Some(start) = start else {
+        return false;
+    };
+    let Some((container, offset)) = crate::scrollbar::key_scroll(snapshot, offsets, start, key)
+    else {
+        return false;
+    };
+    offsets.insert(container, offset);
+    true
+}
+
+/// Paints one scrollbar and handles its pointer input. Returns the new
+/// offset `(container, axis, offset)` for a thumb drag or a track click.
+fn paint_scrollbar(
+    ui: &egui::Ui,
+    node: &crate::geometry::NodeGeometry<ElementKey>,
+    bar: &crate::scrollbar::Scrollbar,
+    grab: &mut Option<(ElementKey, usize, f32)>,
+) -> Option<(ElementKey, usize, f32)> {
+    let axis = bar.axis;
+    let response = ui.interact(
+        bar.track.intersect(node.paint_clip),
+        egui::Id::unique(("hyperchad-scrollbar", node.key, axis)),
+        egui::Sense::click_and_drag(),
+    );
+    let dragging = grab.is_some_and(|(key, grabbed, _)| key == node.key && grabbed == axis);
+    bar.paint(
+        &ui.painter().with_clip_rect(node.paint_clip),
+        response.hovered() || dragging,
+    );
+    let pointer = response.interact_pointer_pos()?;
+    if response.drag_started() {
+        // Grab where the press happened, not where the drag was recognized.
+        let origin = ui
+            .input(|input| input.pointer.press_origin())
+            .unwrap_or(pointer);
+        *grab = bar
+            .thumb
+            .contains(origin)
+            .then(|| (node.key, axis, origin[axis] - bar.thumb.min[axis]));
+    }
+    if response.drag_stopped() {
+        *grab = None;
+    }
+    if response.dragged()
+        && let Some((_, _, offset)) =
+            grab.filter(|(key, grabbed, _)| *key == node.key && *grabbed == axis)
+    {
+        return Some((
+            node.key,
+            axis,
+            bar.offset_for_thumb_start(node, pointer[axis] - offset),
+        ));
+    }
+    if response.clicked() && !bar.thumb.contains(pointer) {
+        return Some((node.key, axis, bar.offset_for_track_click(node, pointer)));
+    }
+    None
 }
 
 fn key_paths(document: &Document) -> BTreeMap<Vec<usize>, ElementKey> {

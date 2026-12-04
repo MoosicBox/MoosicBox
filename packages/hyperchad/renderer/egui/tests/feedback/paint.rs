@@ -361,3 +361,132 @@ fn authored_cursor_is_inherited_and_the_topmost_node_wins() {
         egui::CursorIcon::ResizeColumn
     );
 }
+
+/// A 200pt scroll pane holding ten 50pt rows (300pt of scroll range).
+fn scroll_pane() -> Driver {
+    let rows: String = (0..10)
+        .map(|row| format!(r#"<div id="row-{row}" sx-height="50">Row {row}</div>"#))
+        .collect();
+    let mut driver = Driver::new(view(&format!(
+        r##"
+        <div sx-dir="col" sx-width="600" sx-height="400" sx-color="#000000">
+            <div id="pane" sx-width="300" sx-height="200" sx-overflow-y="auto">{rows}</div>
+        </div>
+        "##
+    )));
+    for _ in 0..4 {
+        driver.step(vec![]);
+    }
+    driver
+}
+
+/// The pane's scroll offset, from the position of a row that stays visible.
+fn scrolled(driver: &mut Driver) -> f32 {
+    for _ in 0..3 {
+        driver.step(vec![]);
+    }
+    let geometry = driver.app.geometry();
+    let pane = geometry["pane"];
+    (0..10)
+        .find_map(|row| {
+            let rect = geometry.get(&format!("row-{row}"))?;
+            #[allow(clippy::cast_precision_loss)]
+            let offset = 50.0 * row as f32 - (rect.bottom() - 50.0 - pane.top());
+            (rect.height() >= 49.9).then_some(offset)
+        })
+        .expect("a fully visible row")
+}
+
+fn thumb(output: &egui::FullOutput) -> egui::Rect {
+    shapes(output)
+        .iter()
+        .find_map(|shape| match shape {
+            Shape::Rect(rect)
+                if rect.fill == egui::Color32::from_rgba_unmultiplied(160, 160, 160, 150)
+                    || rect.fill == egui::Color32::from_rgba_unmultiplied(160, 160, 160, 220) =>
+            {
+                Some(rect.rect)
+            }
+            _ => None,
+        })
+        .expect("a painted scrollbar thumb")
+}
+
+#[test]
+fn scroll_containers_paint_a_scrollbar_thumb() {
+    let mut driver = scroll_pane();
+    let output = driver.step(vec![]);
+    let pane = driver.app.geometry()["pane"];
+    let thumb = thumb(&output);
+    assert!(
+        (thumb.right() - (pane.right() - 1.0)).abs() < 0.01,
+        "{thumb:?} {pane:?}"
+    );
+    assert!((thumb.top() - (pane.top() + 1.0)).abs() < 0.01);
+    // 200 visible of 500: the thumb is 40% of the track.
+    assert!((thumb.height() + 2.0 - 80.0).abs() < 0.01, "{thumb:?}");
+    assert!(
+        (thumb.width() + 2.0 - hyperchad_renderer_egui::scrollbar::SCROLLBAR_GUTTER_WIDTH).abs()
+            < 0.01
+    );
+}
+
+#[test]
+fn dragging_the_thumb_and_clicking_the_track_scroll_the_pane() {
+    let mut driver = scroll_pane();
+    let start = thumb(&driver.step(vec![])).center();
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    driver.step(vec![egui::Event::PointerMoved(start)]);
+    driver.step(vec![press(start, true)]);
+    let end = start + egui::vec2(0.0, 30.0);
+    for step in 1..=6 {
+        #[allow(clippy::cast_precision_loss)]
+        let point = start + egui::vec2(0.0, 5.0 * step as f32);
+        driver.step(vec![egui::Event::PointerMoved(point)]);
+    }
+    driver.step(vec![press(end, false)]);
+    // 30pt of thumb travel over a 120pt track travel is a quarter of 300pt.
+    let after_drag = scrolled(&mut driver);
+    assert!((after_drag - 75.0).abs() < 0.5, "{after_drag}");
+
+    // A click on the track below the thumb pages down (87.5% of 200pt).
+    let pane = driver.app.geometry()["pane"];
+    let below = egui::pos2(pane.right() - 3.0, pane.bottom() - 5.0);
+    driver.step(vec![egui::Event::PointerMoved(below)]);
+    driver.step(vec![press(below, true)]);
+    driver.step(vec![press(below, false)]);
+    assert!((scrolled(&mut driver) - 250.0).abs() < 0.5);
+}
+
+#[test]
+fn navigation_keys_scroll_the_hovered_pane() {
+    let mut driver = scroll_pane();
+    let pane = driver.app.geometry()["pane"];
+    driver.step(vec![egui::Event::PointerMoved(pane.center())]);
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for (pressed, expected) in [
+        (egui::Key::PageDown, 175.0),
+        (egui::Key::ArrowUp, 135.0),
+        (egui::Key::End, 300.0),
+        (egui::Key::Home, 0.0),
+        (egui::Key::ArrowDown, 40.0),
+    ] {
+        driver.step(vec![key(pressed)]);
+        assert!(
+            (scrolled(&mut driver) - expected).abs() < 0.5,
+            "{pressed:?}: {}",
+            scrolled(&mut driver)
+        );
+    }
+}
