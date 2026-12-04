@@ -47,6 +47,18 @@ impl NativeKeyboardState {
         }
     }
 
+    /// A composition can't outlive the input method. When no text field holds
+    /// it (egui's `PlatformOutput::ime` is `None`), the integration disables
+    /// the IME and the composition ends, often with no terminal event: a field
+    /// that loses focus mid-composition keeps its preedit text, and X11's XIM
+    /// sends neither a commit nor an empty preedit. Without this, every later
+    /// key press would count as composing and reach no listener.
+    const fn release(&mut self, ime_allowed: bool) {
+        if !ime_allowed {
+            self.composing = false;
+        }
+    }
+
     fn key(
         &self,
         event: &egui::Event,
@@ -1794,6 +1806,10 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 _ => {}
             }
         }
+        // This frame's keys were classified above; from the next frame on, no
+        // composition survives a frame in which no text field held the IME.
+        self.keyboard
+            .release(ctx.output(|output| output.ime.is_some()));
         for input in std::mem::take(&mut self.pending_inputs) {
             match self.events.route(&self.document, snapshot, input) {
                 Ok(events) => self.routed_events.extend(events),
@@ -2702,35 +2718,51 @@ mod tests {
         }
     }
 
-    #[test]
-    fn native_frame_uses_prepaint_snapshot_when_widget_consumes_ime_events() {
-        struct Consuming;
-        impl FramePainter for Consuming {
-            fn reconcile(&mut self, _: &Document, _: &[MutationSummary]) -> Result<(), String> {
-                Ok(())
-            }
-            fn pending_resources(&self) -> usize {
-                0
-            }
-            fn paint_node(
-                &mut self,
-                ui: &mut egui::Ui,
-                _: ElementStamp,
-                _: &Container,
-                _: &Container,
-                _: &NodeGeometry<ElementKey>,
-            ) -> Result<Option<NodeOutput>, String> {
-                // Match egui TextEdit's right to consume IME events. The production
-                // adapter must already have its independent observation snapshot.
-                ui.input_mut(|input| {
-                    input
-                        .events
-                        .retain(|event| !matches!(event, egui::Event::Ime(_)));
-                });
-                Ok(None)
-            }
+    /// Consumes IME events like egui's `TextEdit` and, while `ime` is set,
+    /// holds the platform IME the way a focused text field does.
+    struct Consuming {
+        ime: bool,
+    }
+
+    impl FramePainter for Consuming {
+        fn reconcile(&mut self, _: &Document, _: &[MutationSummary]) -> Result<(), String> {
+            Ok(())
         }
-        let (handle, mut frame) = BackendFrame::new(Calc);
+        fn pending_resources(&self) -> usize {
+            0
+        }
+        fn paint_node(
+            &mut self,
+            ui: &mut egui::Ui,
+            _: ElementStamp,
+            _: &Container,
+            _: &Container,
+            _: &NodeGeometry<ElementKey>,
+        ) -> Result<Option<NodeOutput>, String> {
+            // Match egui TextEdit's right to consume IME events. The production
+            // adapter must already have its independent observation snapshot.
+            ui.input_mut(|input| {
+                input
+                    .events
+                    .retain(|event| !matches!(event, egui::Event::Ime(_)));
+            });
+            if self.ime {
+                let rect = ui.max_rect();
+                ui.ctx().output_mut(|output| {
+                    output.ime = Some(egui::output::IMEOutput {
+                        purpose: egui::IMEPurpose::Normal,
+                        rect,
+                        cursor_rect: rect,
+                        should_interrupt_composition: false,
+                    });
+                });
+            }
+            Ok(None)
+        }
+    }
+
+    fn ime_frame() -> BackendFrame<Calc> {
+        let (handle, frame) = BackendFrame::new(Calc);
         handle
             .submit(DocumentCommand::Apply {
                 view: hyperchad_renderer::View::from(Container {
@@ -2744,8 +2776,49 @@ mod tests {
                 origin: ViewOrigin::Navigation,
             })
             .unwrap();
+        frame
+    }
+
+    fn ime_pass(
+        ctx: &egui::Context,
+        frame: &mut BackendFrame<Calc>,
+        painter: &mut Consuming,
+        events: Vec<egui::Event>,
+    ) {
+        let mut input = overlap_input(None);
+        input.events = events;
+        let mut output = ctx.run_pass(input, |ctx| frame.frame(ctx, painter));
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn native_composition_ends_once_no_text_field_holds_the_ime() {
+        let mut frame = ime_frame();
         let ctx = egui::Context::default();
-        let mut painter = Consuming;
+        let mut painter = Consuming { ime: true };
+        let preedit = egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "é".into(),
+            active_range_chars: None,
+        });
+        ime_pass(&ctx, &mut frame, &mut painter, vec![preedit]);
+        assert!(frame.keyboard.composing);
+        // The field loses focus mid-composition: it keeps the preedit text and
+        // the platform (X11 XIM) ends the composition without any IME event.
+        painter.ime = false;
+        let key = native_key(egui::Key::Escape, None);
+        ime_pass(&ctx, &mut frame, &mut painter, vec![key.clone()]);
+        assert!(!frame.keyboard.composing);
+        assert!(!frame.keyboard.key(&key, false).unwrap().composing);
+        // Frames without a field holding the IME stay out of composition.
+        ime_pass(&ctx, &mut frame, &mut painter, Vec::new());
+        assert!(!frame.keyboard.composing);
+    }
+
+    #[test]
+    fn native_frame_uses_prepaint_snapshot_when_widget_consumes_ime_events() {
+        let mut frame = ime_frame();
+        let ctx = egui::Context::default();
+        let mut painter = Consuming { ime: true };
         let mut input = overlap_input(None);
         input.events = vec![
             egui::Event::Ime(egui::ImeEvent::Preedit {
