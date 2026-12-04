@@ -1112,14 +1112,20 @@ pub(crate) async fn resize_image_path(
 
     tokio::fs::create_dir_all(cache_path.parent().unwrap()).await?;
 
-    let mut file = tokio::fs::File::options()
-        .truncate(true)
+    // Concurrent requests for the same size race to cache it; the loser
+    // still serves the image it resized.
+    match tokio::fs::File::options()
         .write(true)
         .create_new(true)
-        .open(cache_path)
-        .await?;
-
-    file.write_all(&resized).await?;
+        .open(&cache_path)
+        .await
+    {
+        Ok(mut file) => file.write_all(&resized).await?,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            log::debug!("resized image already cached: {}", cache_path.display());
+        }
+        Err(error) => return Err(error.into()),
+    }
 
     let mut response = HttpResponse::Ok();
     response.insert_header(CacheControl(vec![CacheDirective::MaxAge(86400u32 * 14)]));
