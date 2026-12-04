@@ -2575,7 +2575,7 @@ mod tests {
         let (mut document, source) = fixture();
         // Keep the request source alive across both operations. Replacing the source
         // itself detaches its key; D intentionally refuses subsequent selector
-        // resolution from that stale source (including otherwise-global selectors).
+        // resolution relative to that stale source (global ones still resolve).
         document
             .apply_view(
                 View::from(Container::from(vec![Container {

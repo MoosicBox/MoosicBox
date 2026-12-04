@@ -289,17 +289,18 @@ impl Document {
 
     /// Resolve in document order. Class/ID selectors are global; child-class is direct
     /// children only. Without a source, self means roots and child-class means their
-    /// direct children. A supplied stale source never falls back to navigation roots.
+    /// direct children. A supplied stale source never falls back to navigation roots:
+    /// selectors relative to it match nothing, while global ones still resolve, as a
+    /// browser applies a response's fragments after one replaced its requester.
     /// # Panics
     /// * If the private tree and identity indexes disagree (an internal invariant bug).
     #[must_use]
     pub fn select(&self, selector: &Selector, source: Option<ElementKey>) -> Vec<ElementKey> {
-        if source.is_some_and(|key| !self.paths.contains_key(&key)) {
-            return Vec::new();
-        }
+        let stale = source.is_some_and(|key| !self.paths.contains_key(&key));
         match selector {
             Selector::Id(id) => self.string_ids.get(id).cloned().unwrap_or_default(),
             Selector::Class(class) => self.classes.get(class).cloned().unwrap_or_default(),
+            _ if stale => Vec::new(),
             Selector::SelfTarget => source.map_or_else(|| self.root_keys(), |key| vec![key]),
             Selector::ChildClass(class) => {
                 let parents = source.map_or_else(|| self.root_keys(), |key| vec![key]);
@@ -1410,8 +1411,14 @@ mod tests {
             SwapStrategy::Delete,
             vec![],
         );
+        // A detached source still resolves global selectors, never its own scope.
         assert_eq!(
             document.select(&Selector::Id("root".into()), Some(detached)),
+            vec![root]
+        );
+        assert_eq!(document.select(&Selector::SelfTarget, Some(detached)), []);
+        assert_eq!(
+            document.select(&Selector::ChildClass("match".into()), Some(detached)),
             []
         );
     }
@@ -1916,5 +1923,37 @@ mod tests {
             DocumentError::StaleRequest
         );
         assert_eq!(document.roots(), before);
+    }
+
+    #[test]
+    fn fragments_after_one_replacing_the_requester_still_apply() {
+        // A button in `a` asks for fragments for `a` (itself included) and `b`.
+        let mut document = fixture();
+        let requester = key(&document, "a");
+        let summary = document
+            .apply_view(
+                View {
+                    fragments: vec![
+                        node(4, Some("a"), vec![node(5, Some("a-new"), vec![])]).into(),
+                        node(6, Some("b"), vec![node(7, Some("b-new"), vec![])]).into(),
+                    ],
+                    ..View::default()
+                },
+                ViewOrigin::Element {
+                    source: requester,
+                    target: Selector::SelfTarget,
+                    strategy: SwapStrategy::None,
+                },
+            )
+            .unwrap();
+        assert_eq!(summary.diagnostics, []);
+        assert_eq!(
+            document.select(&Selector::Id("a-new".into()), None).len(),
+            1
+        );
+        assert_eq!(
+            document.select(&Selector::Id("b-new".into()), None).len(),
+            1
+        );
     }
 }
