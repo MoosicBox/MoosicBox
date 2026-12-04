@@ -669,11 +669,34 @@ mod table_layout {
         }
     }
 
-    fn minimum_width<F: FontMetrics>(
+    /// The min-content outer width: the widest unbreakable content, or the
+    /// node's own fixed width/min-width when larger, plus its box and margins.
+    pub(super) fn minimum_width<F: FontMetrics>(
         node: &Container,
         measurements: &super::TextMeasurements<'_, F>,
         vw: f32,
         vh: f32,
+    ) -> Result<f32, LayoutError> {
+        minimum(node, measurements, vw, vh, true)
+    }
+
+    /// Like [`minimum_width`], but ignoring the node's own specified width
+    /// and min-width: the content-size suggestion of a flex item.
+    pub(super) fn content_minimum_width<F: FontMetrics>(
+        node: &Container,
+        measurements: &super::TextMeasurements<'_, F>,
+        vw: f32,
+        vh: f32,
+    ) -> Result<f32, LayoutError> {
+        minimum(node, measurements, vw, vh, false)
+    }
+
+    fn minimum<F: FontMetrics>(
+        node: &Container,
+        measurements: &super::TextMeasurements<'_, F>,
+        vw: f32,
+        vh: f32,
+        own_constraints: bool,
     ) -> Result<f32, LayoutError> {
         if node.is_hidden() {
             return Ok(0.0);
@@ -694,24 +717,43 @@ mod table_layout {
             Element::Table => node.calculated_child_min_width.unwrap_or_default(),
             _ => {
                 let mut width = 0.0_f32;
+                // A row's items sit side by side (with gaps between them)
+                // unless it wraps, when the widest item is the minimum.
+                let row = node.element == Element::TR
+                    || (node.direction == hyperchad_transformer_models::LayoutDirection::Row
+                        && !matches!(
+                            node.overflow_x,
+                            hyperchad_transformer_models::LayoutOverflow::Wrap { .. }
+                        ));
+                let mut count = 0_u16;
                 for child in node.relative_positioned_elements() {
                     let child_width = minimum_width(child, measurements, vw, vh)?;
-                    if node.element == Element::TR
-                        || node.direction == hyperchad_transformer_models::LayoutDirection::Row
-                    {
+                    count = count.saturating_add(1);
+                    if row {
                         width += child_width;
                     } else {
                         width = width.max(child_width);
                     }
                 }
+                if row && node.element != Element::TR {
+                    width = node
+                        .calculated_column_gap
+                        .unwrap_or_default()
+                        .mul_add(f32::from(count.saturating_sub(1)), width);
+                }
                 width
             }
         };
+        if !own_constraints {
+            return Ok(content + horizontal_box(node));
+        }
+        // Authored widths are border-box sizes.
         let authored = node
             .width
             .as_ref()
             .and_then(Number::as_fixed)
-            .map_or(0.0, |n| n.calc(0.0, vw, vh));
+            .map_or(0.0, |n| n.calc(0.0, vw, vh))
+            - node.content_inset_x().unwrap_or_default();
         Ok(content
             .max(authored)
             .max(node.calculated_min_width.unwrap_or_default())
@@ -719,7 +761,8 @@ mod table_layout {
     }
 
     // Generic preferred dimensions already include this container's box
-    // additions; authored dimensions describe its content box.
+    // additions; authored dimensions are border-box sizes, so only margins
+    // are added to them.
     fn columns<F: FontMetrics>(
         table: &Container,
         grid: &Grid,
@@ -743,12 +786,13 @@ mod table_layout {
                 let min_constraint = node.min_width.as_ref().map_or(0.0, |n| {
                     n.calc(table.calculated_width.unwrap_or_default(), vw, vh)
                 });
+                let margin = node.margin_x().unwrap_or_default();
                 let min = minimum_width(node, measurements, vw, vh)?
-                    .max(authored.max(min_constraint) + horizontal_box(node));
+                    .max(authored.max(min_constraint) + margin);
                 let desired = node
                     .calculated_preferred_width
                     .unwrap_or_default()
-                    .max(authored + horizontal_box(node));
+                    .max(authored + margin);
                 satisfy(&mut minima, cell.column, cell.columns, min);
                 satisfy(&mut preferred, cell.column, cell.columns, desired.max(min));
             }
@@ -847,13 +891,10 @@ mod table_layout {
         let mut tracks = vec![0.0; grid.rows.len()];
         for (index, path) in grid.rows.iter().enumerate() {
             let row = at(table, path);
-            tracks[index] = row
-                .height
-                .as_ref()
-                .map_or(0.0, |n| {
-                    n.calc(table.calculated_height.unwrap_or_default(), vw, vh)
-                })
-                .max(row.calculated_min_height.unwrap_or_default())
+            tracks[index] = (row.height.as_ref().map_or(0.0, |n| {
+                n.calc(table.calculated_height.unwrap_or_default(), vw, vh)
+            }) - row.content_inset_y().unwrap_or_default())
+            .max(row.calculated_min_height.unwrap_or_default())
                 + vertical_box(row);
         }
         for spanning in [false, true] {
@@ -868,7 +909,7 @@ mod table_layout {
                 let height = node
                     .calculated_preferred_height
                     .unwrap_or_default()
-                    .max(authored + vertical_box(node))
+                    .max(authored + node.margin_y().unwrap_or_default())
                     .max(node.calculated_min_height.unwrap_or_default() + vertical_box(node));
                 satisfy(&mut tracks, cell.row, cell.rows, height);
             }
@@ -910,6 +951,106 @@ mod table_layout {
         }
         table.calculated_preferred_height = Some(tracks.iter().sum());
         table.calculated_child_min_height = table.calculated_preferred_height;
+    }
+}
+
+// CSS flexbox "resolve flexible lengths" (css-flexbox-1 §9.7) for one line.
+// Sizes are content sizes; `extra` holds the item's padding, borders,
+// scrollbar gutter and margins on the main axis.
+pub(super) mod flex_layout {
+    #[derive(Clone, Copy, Debug)]
+    pub struct Item {
+        pub base: f32,
+        pub min: f32,
+        pub max: f32,
+        pub grow: f32,
+        pub shrink: f32,
+        pub extra: f32,
+        pub size: f32,
+    }
+
+    impl Item {
+        const fn clamp(&self, size: f32) -> f32 {
+            size.min(self.max).max(self.min)
+        }
+    }
+
+    pub fn resolve(items: &mut [Item], available: f32) {
+        if items.is_empty() || !available.is_finite() {
+            return;
+        }
+        let hypothetical: f32 = items.iter().map(|x| x.clamp(x.base) + x.extra).sum();
+        let initial_free = available - hypothetical;
+        let growing = initial_free > 0.0;
+        let mut frozen = vec![false; items.len()];
+        for (item, frozen) in items.iter_mut().zip(&mut frozen) {
+            let hypothetical = item.clamp(item.base);
+            let factor = if growing { item.grow } else { item.shrink };
+            if factor <= 0.0
+                || (growing && item.base > hypothetical)
+                || (!growing && item.base < hypothetical)
+                || crate::float_eq!(initial_free, 0.0)
+            {
+                *frozen = true;
+                item.size = hypothetical;
+            }
+        }
+        for _ in 0..=items.len() {
+            if frozen.iter().all(|x| *x) {
+                break;
+            }
+            let used: f32 = items
+                .iter()
+                .zip(&frozen)
+                .map(|(x, frozen)| if *frozen { x.size } else { x.base } + x.extra)
+                .sum();
+            let mut free = available - used;
+            let factors: f32 = items
+                .iter()
+                .zip(&frozen)
+                .filter(|(_, frozen)| !**frozen)
+                .map(|(x, _)| if growing { x.grow } else { x.shrink })
+                .sum();
+            if factors < 1.0 && (initial_free * factors).abs() < free.abs() {
+                free = initial_free * factors;
+            }
+            let scaled: f32 = items
+                .iter()
+                .zip(&frozen)
+                .filter(|(_, frozen)| !**frozen)
+                .map(|(x, _)| x.shrink * x.base)
+                .sum();
+            let mut violation = 0.0;
+            // Per item: the clamp adjustment (positive for a min violation).
+            let mut adjustments = vec![0.0_f32; items.len()];
+            for ((item, frozen), adjustment) in items.iter_mut().zip(&frozen).zip(&mut adjustments)
+            {
+                if *frozen {
+                    continue;
+                }
+                let target = if growing {
+                    item.base + free * item.grow / factors
+                } else if scaled > 0.0 {
+                    item.base + free * (item.shrink * item.base) / scaled
+                } else {
+                    item.base
+                };
+                item.size = item.clamp(target);
+                *adjustment = item.size - target;
+                violation += *adjustment;
+            }
+            for (frozen, adjustment) in frozen.iter_mut().zip(&adjustments) {
+                if *frozen {
+                    continue;
+                }
+                if crate::float_eq!(violation, 0.0)
+                    || (violation > 0.0 && *adjustment > 0.0)
+                    || (violation < 0.0 && *adjustment < 0.0)
+                {
+                    *frozen = true;
+                }
+            }
+        }
     }
 }
 
@@ -1481,14 +1622,17 @@ macro_rules! calc_size_on_axis {
                             preferred_size += gaps;
                             min_size += gaps;
                         }
-                        LayoutOverflow::Wrap { .. } if stringify!($size) == "height" => {
+                        // A wrapping container's max-content size is its
+                        // single-line size; its min-content size stays the
+                        // largest item.
+                        LayoutOverflow::Wrap { .. } => {
                             preferred_size = parent
                                 .relative_positioned_elements()
-                                .filter_map(|child| child.calculated_preferred_height)
+                                .filter_map(|child| paste!(child.[<calculated_preferred_ $size>]))
                                 .sum::<f32>()
                                 + gaps;
                         }
-                        LayoutOverflow::Wrap { .. } | LayoutOverflow::Hidden => {}
+                        LayoutOverflow::Hidden => {}
                     }
                 }
 
@@ -1771,114 +1915,9 @@ macro_rules! flex_on_axis {
 
                         // Fit all unsized children to remaining_size
                         match direction {
-                            LayoutDirection::$axis => {
-                                if parent.is_flex_container() {
-                                    if float_gt!(remaining_size, 0.0)
-                                        && parent
-                                            .relative_positioned_elements()
-                                            .any(|x| x.$size.is_none() && x.is_expandable(parent))
-                                    {
-                                        loop {
-                                            let mut smallest = f32::INFINITY;
-                                            let mut target = f32::INFINITY;
-                                            let mut smallest_count = 0_u16;
-
-                                            for size in parent
-                                                .relative_positioned_elements()
-                                                .filter(|x| x.$size.is_none() && x.is_expandable(parent))
-                                                .filter_map(|x| paste!(x.[<calculated_ $size>]))
-                                            {
-                                                if smallest > size {
-                                                    target = smallest;
-                                                    smallest = size;
-                                                    smallest_count = 1;
-                                                } else if float_eq!(smallest, size) {
-                                                    smallest_count += 1;
-                                                } else if size < target {
-                                                    target = size;
-                                                }
-                                            }
-
-                                            moosicbox_assert::assert!(smallest_count > 0, "expected at least one smallest item");
-                                            moosicbox_assert::assert!(smallest.is_finite(), "expected smallest to be finite");
-
-                                            let smallest_countf = f32::from(smallest_count);
-
-                                            let last_iteration = if target.is_infinite() {
-                                                log::trace!("{LABEL}: last iteration remaining_size={remaining_size}");
-                                                target = smallest + if smallest_count == 1 {
-                                                    remaining_size
-                                                } else {
-                                                    remaining_size / smallest_countf
-                                                };
-                                                remaining_size = 0.0;
-                                                true
-                                            } else if target > remaining_size {
-                                                log::trace!("{LABEL}: target={target} > remaining_size={remaining_size}");
-                                                target = if smallest_count == 1 {
-                                                    remaining_size
-                                                } else {
-                                                    remaining_size / smallest_countf
-                                                };
-                                                remaining_size = 0.0;
-                                                true
-                                            } else {
-                                                remaining_size = (target - smallest)
-                                                    .mul_add(-smallest_countf, remaining_size);
-                                                float_eq!(remaining_size, 0.0)
-                                            };
-
-                                            log::trace!("{LABEL}: target={target} smallest={smallest} smallest_count={smallest_count} remaining_size={remaining_size} container_size={container_size}");
-
-                                            moosicbox_assert::assert!(target.is_finite(), "expected target to be finite");
-
-                                            let mut dynamic_child_size = false;
-
-                                            for child in parent
-                                                .relative_positioned_elements_mut()
-                                                .filter(|x| x.$size.is_none())
-                                                .filter(|x| paste!(x.[<calculated_ $size>]).is_some_and(|x| float_eq!(x, smallest)))
-                                            {
-                                                let mut clipped = false;
-                                                let mut target = target;
-
-                                                // Calculated minimums are content sizes already.
-                                                if let Some(min) = paste!(child.[<calculated_min_ $size>]) {
-                                                    log::trace!("{LABEL}: calculated_min={min}");
-                                                    if target < min {
-                                                        remaining_size -= min - target;
-                                                        target = min;
-                                                    }
-                                                }
-                                                if direction == LayoutDirection::Row && child.is_raw() {
-                                                    if let Some(preferred) = paste!(child.[<calculated_preferred_ $size>]) {
-                                                        log::trace!("{LABEL}: calculated_preferred={preferred}");
-                                                        let preferred = preferred - paste!(child.[<content_inset_ $unit>]()).unwrap_or_default() - paste!(child.[<margin_ $unit>]()).unwrap_or_default();
-                                                        log::trace!("{LABEL}: calculated_preferred={preferred} without padding/margins");
-                                                        if target > preferred {
-                                                            remaining_size += target - preferred;
-                                                            target = preferred;
-                                                            clipped = true;
-                                                        }
-                                                    }
-                                                }
-
-                                                if !clipped {
-                                                    dynamic_child_size = true;
-                                                }
-
-                                                let prev = paste!(child.[<calculated_ $size>]).unwrap();
-                                                paste!(child.[<calculated_ $size>]) = Some(target);
-                                                log::trace!("{LABEL}: increasing child size prev={prev} to target={target}:\n{child}");
-                                            }
-
-                                            if last_iteration || !dynamic_child_size {
-                                                break;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            // Main-axis flex sizing runs below for every
+                            // flex container, sized children or not.
+                            LayoutDirection::$axis => {}
                             LayoutDirection::$cross_axis => {
                                 log::trace!("{LABEL}: size_cross_axis\n{parent}");
 
@@ -1930,7 +1969,14 @@ macro_rules! flex_on_axis {
                                                 new_size = min;
                                             }
                                         } else if let Some(min) = paste!(child.[<calculated_child_min_ $size>]) {
+                                            // A flex line along this axis shrinks its
+                                            // items to fit instead of growing past
+                                            // the space it is stretched to.
+                                            let shrinks_items = child.direction == LayoutDirection::$axis
+                                                && child.is_flex_container()
+                                                && !matches!(paste!(child.[<overflow_ $unit>]), LayoutOverflow::Wrap { .. });
                                             if new_size < min
+                                                && !shrinks_items
                                                 && !(child.element == crate::Element::Table && stringify!($size) == "width")
                                                 && paste!(child.[<calculated_max_ $size>]).is_none_or(|x| min < x)
                                                 && paste!(child.[<calculated_min_ $size>]).is_none_or(|x| min > x)
@@ -1952,6 +1998,77 @@ macro_rules! flex_on_axis {
                                 }
                             }
                         }
+                    }
+                }
+
+                if direction == LayoutDirection::$axis && parent.is_flex_container() {
+                    // A wrapping container moves overflowing items to the
+                    // next line instead of shrinking them.
+                    let wraps = matches!(paste!(parent.[<overflow_ $unit>]), LayoutOverflow::Wrap { .. });
+                    let in_flow = parent.relative_positioned_elements().count();
+                    #[allow(clippy::cast_precision_loss)]
+                    let gaps = paste!(parent.[<calculated_ $cross_axis:lower _gap>]).unwrap_or_default()
+                        * in_flow.saturating_sub(1) as f32;
+                    let mut items = Vec::with_capacity(in_flow);
+                    for child in parent.relative_positioned_elements() {
+                        let extra = paste!(child.[<content_inset_ $unit>]()).unwrap_or_default()
+                            + paste!(child.[<margin_ $unit>]()).unwrap_or_default();
+                        let current = paste!(child.[<calculated_ $size>]).unwrap_or_default();
+                        let text = matches!(child.element, Element::Raw { .. } | Element::Text { .. });
+                        let factor = |n: &crate::Number| n.calc(0.0, view_width, view_height).max(0.0);
+                        let (grow, shrink, base) = child.flex.as_ref().map_or(
+                            // `flex: 0 1 auto`: the main size, else the content size.
+                            (0.0, 1.0, current),
+                            |flex| (
+                                factor(&flex.grow),
+                                factor(&flex.shrink),
+                                // The basis is a border-box size, like `width`.
+                                (flex.basis.calc(container_size, view_width, view_height)
+                                    - paste!(child.[<content_inset_ $unit>]()).unwrap_or_default())
+                                .max(0.0),
+                            ),
+                        );
+                        // The automatic minimum size (css-flexbox-1 §4.5): none
+                        // for scroll containers, otherwise the min-content size,
+                        // capped by the specified size. Text keeps its measured
+                        // size; wrapping is decided by the wrap pass.
+                        let specified = child.$size.is_some().then_some(current);
+                        let min = if let Some(min) = paste!(child.[<calculated_min_ $size>]) {
+                            min
+                        } else if text {
+                            current
+                        } else if [child.overflow_x, child.overflow_y].iter().any(|overflow| matches!(
+                            overflow,
+                            LayoutOverflow::Auto | LayoutOverflow::Scroll | LayoutOverflow::Hidden
+                        )) {
+                            0.0
+                        } else if stringify!($size) == "width" {
+                            let content = match $crate::layout::calc::table_layout::content_minimum_width(child, $measurements, view_width, view_height) {
+                                Ok(min) => (min - extra).max(0.0),
+                                Err(error) => { $measurements.record(error); return; }
+                            };
+                            specified.map_or(content, |specified| specified.min(content))
+                        } else {
+                            // A sized box's content height is not tracked
+                            // separately, so its specified height is its minimum.
+                            specified.unwrap_or_else(|| {
+                                (paste!(child.[<calculated_child_min_ $size>]).unwrap_or_default() - extra).max(0.0)
+                            })
+                        };
+                        items.push($crate::layout::calc::flex_layout::Item {
+                            base,
+                            min,
+                            max: paste!(child.[<calculated_max_ $size>]).unwrap_or(f32::INFINITY),
+                            grow,
+                            shrink: if wraps { 0.0 } else { shrink },
+                            extra,
+                            size: current,
+                        });
+                    }
+                    $crate::layout::calc::flex_layout::resolve(&mut items, container_size - gaps);
+                    for (child, item) in parent.relative_positioned_elements_mut().zip(&items) {
+                        log::trace!("{LABEL}: flex item base={} size={}", item.base, item.size);
+                        set_float(&mut paste!(child.[<calculated_ $size>]), item.size);
                     }
                 }
 
@@ -3102,12 +3219,6 @@ mod pass_positioning {
     }
 }
 
-impl Container {
-    fn is_expandable(&self, parent: &Self) -> bool {
-        !self.is_span() && (!parent.is_flex_container() || self.flex.is_some())
-    }
-}
-
 macro_rules! axis_sum_func {
     ($prop:ident, $unit:ident, $x:ident, $y:ident $(,)?) => {
         paste! {
@@ -3405,6 +3516,8 @@ mod test {
                 div sx-width="100%" sx-height="100%" sx-position="relative" {
                     section sx-dir="row" sx-height=("calc(100% - 140px)") {
                         aside sx-width="calc(max(240, min(280, 15%)))" {}
+                        // Without `flex: 1`, main would be sized from its single-line
+                        // max-content width and shrink the aside with it.
                         main sx-overflow-y="auto" sx-flex=(1) {
                             div
                                 sx-dir="row"
@@ -12892,11 +13005,10 @@ mod test {
         }
 
         #[test_log::test]
-        #[ignore = "Unimplemented"]
         fn flex_child_does_take_full_width_if_flex_is_specified() {
             let mut container: Container = html! {
                 div sx-width="100%" sx-dir=(LayoutDirection::Row) {
-                    div flex=(1) {}
+                    div sx-flex=(1) {}
                 }
             }
             .into_string()
@@ -13211,9 +13323,11 @@ mod test {
                     children: vec![Container {
                         children: vec![Container {
                             calculated_x: Some(0.0),
-                            calculated_y: Some(0.0),
+                            // The flex item grows to fill the column but stops at its
+                            // 90vh max height, so it is centered.
+                            calculated_y: Some(25.0),
                             calculated_width: Some(600.0),
-                            calculated_height: Some(500.0),
+                            calculated_height: Some(450.0),
                             ..container.children[0].children[0].clone()
                         }],
                         ..container.children[0].clone()
@@ -13527,6 +13641,177 @@ mod test {
         pretty_assertions::assert_eq!(parent.children[0].calculated_height, Some(110.0));
         pretty_assertions::assert_eq!(parent.children[1].calculated_y, Some(110.0));
         pretty_assertions::assert_eq!(parent.calculated_height, Some(115.0));
+    }
+
+    mod flex {
+        use super::*;
+
+        fn widths(markup: String, width: f32) -> Vec<f32> {
+            let mut container: Container = markup.try_into().unwrap();
+            container.calculated_width = Some(width);
+            container.calculated_height = Some(100.0);
+            CALCULATOR.calc(&mut container);
+            container.children[0]
+                .children
+                .iter()
+                .map(|child| child.calculated_width.unwrap())
+                .collect()
+        }
+
+        #[test_log::test]
+        fn grow_factors_split_free_space_by_ratio() {
+            let widths = widths(
+                html! {
+                    div sx-dir=(LayoutDirection::Row) {
+                        div sx-flex=(1) {}
+                        div sx-flex=(3) {}
+                    }
+                }
+                .into_string(),
+                400.0,
+            );
+            pretty_assertions::assert_eq!(widths, vec![100.0, 300.0]);
+        }
+
+        #[test_log::test]
+        fn basis_is_the_starting_size_before_growing() {
+            let widths = widths(
+                html! {
+                    div sx-dir=(LayoutDirection::Row) {
+                        div sx-flex="1 1 100" {}
+                        div sx-flex="1 1 0" {}
+                    }
+                }
+                .into_string(),
+                400.0,
+            );
+            pretty_assertions::assert_eq!(widths, vec![250.0, 150.0]);
+        }
+
+        #[test_log::test]
+        fn basis_is_a_border_box_size() {
+            let widths = widths(
+                html! {
+                    div sx-dir=(LayoutDirection::Row) {
+                        div sx-flex="0 1 100" sx-padding-x=(10) {}
+                        div sx-flex="1 1 0" {}
+                    }
+                }
+                .into_string(),
+                400.0,
+            );
+            pretty_assertions::assert_eq!(widths, vec![80.0, 300.0]);
+        }
+
+        #[test_log::test]
+        fn growing_stops_at_max_size_and_the_rest_goes_to_siblings() {
+            let widths = widths(
+                html! {
+                    div sx-dir=(LayoutDirection::Row) {
+                        div sx-flex=(1) sx-max-width=(50) {}
+                        div sx-flex=(1) {}
+                    }
+                }
+                .into_string(),
+                400.0,
+            );
+            pretty_assertions::assert_eq!(widths, vec![50.0, 350.0]);
+        }
+
+        #[test_log::test]
+        fn items_without_flex_keep_their_size_when_there_is_room() {
+            let widths = widths(
+                html! {
+                    div sx-dir=(LayoutDirection::Row) {
+                        div sx-width=(100) {}
+                        div sx-width=(50) {}
+                    }
+                }
+                .into_string(),
+                400.0,
+            );
+            pretty_assertions::assert_eq!(widths, vec![100.0, 50.0]);
+        }
+
+        #[test_log::test]
+        fn overflowing_items_shrink_in_proportion_to_their_size() {
+            let widths = widths(
+                html! {
+                    div sx-dir=(LayoutDirection::Row) {
+                        div sx-width=(200) {}
+                        div sx-width=(400) {}
+                    }
+                }
+                .into_string(),
+                300.0,
+            );
+            pretty_assertions::assert_eq!(widths, vec![100.0, 200.0]);
+        }
+
+        #[test_log::test]
+        fn shrinking_stops_at_the_min_content_width() {
+            let widths = widths(
+                html! {
+                    div sx-dir=(LayoutDirection::Row) {
+                        div sx-width=(300) { "aaaa" }
+                        div sx-width=(300) {}
+                    }
+                }
+                .into_string(),
+                100.0,
+            );
+            pretty_assertions::assert_eq!(widths, vec![56.0, 44.0]);
+        }
+
+        #[test_log::test]
+        fn zero_shrink_keeps_the_basis() {
+            let widths = widths(
+                html! {
+                    div sx-dir=(LayoutDirection::Row) {
+                        div sx-flex="0 0 200" {}
+                        div sx-width=(300) {}
+                    }
+                }
+                .into_string(),
+                300.0,
+            );
+            pretty_assertions::assert_eq!(widths, vec![200.0, 100.0]);
+        }
+
+        #[test_log::test]
+        fn gaps_take_space_from_flexible_items() {
+            let widths = widths(
+                html! {
+                    div sx-dir=(LayoutDirection::Row) sx-gap=(20) {
+                        div sx-flex=(1) {}
+                        div sx-flex=(1) {}
+                    }
+                }
+                .into_string(),
+                420.0,
+            );
+            pretty_assertions::assert_eq!(widths, vec![200.0, 200.0]);
+        }
+
+        #[test_log::test]
+        fn column_flex_items_grow_by_ratio() {
+            let mut container: Container = html! {
+                div sx-height=(300) sx-justify-content=(JustifyContent::Start) {
+                    div sx-flex=(2) {}
+                    div sx-flex=(1) {}
+                }
+            }
+            .into_string()
+            .try_into()
+            .unwrap();
+            container.calculated_width = Some(100.0);
+            container.calculated_height = Some(400.0);
+            CALCULATOR.calc(&mut container);
+            let parent = &container.children[0];
+            pretty_assertions::assert_eq!(parent.children[0].calculated_height, Some(200.0));
+            pretty_assertions::assert_eq!(parent.children[1].calculated_height, Some(100.0));
+            pretty_assertions::assert_eq!(parent.children[1].calculated_y, Some(200.0));
+        }
     }
 
     mod borders {
