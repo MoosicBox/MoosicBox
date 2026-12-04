@@ -872,6 +872,20 @@ impl EventRouter {
         }
     }
 
+    /// Cancels the click of an unreleased press, as a browser does when a
+    /// touch press turns into a pan: its release still arrives but clicks
+    /// nothing, and held `MouseDown` repeats stop.
+    pub fn abandon_press(&mut self, gesture: u64) {
+        if self
+            .gestures
+            .get(&gesture)
+            .is_some_and(|pressed| !pressed.released)
+        {
+            self.drop_gestures(|pressed| pressed.pointer.gesture != gesture);
+            self.capture = None;
+        }
+    }
+
     /// Discard completed native gestures after all widget facts for an input batch.
     /// Unreleased presses survive frames. Call after processing native activation.
     pub fn end_input_batch(&mut self) {
@@ -1237,6 +1251,38 @@ mod tests {
             .unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].source.key, key(&document, "back"));
+    }
+
+    #[test]
+    fn abandoned_touch_press_releases_without_a_click() {
+        let document = document(node(
+            "root",
+            0.0,
+            0.0,
+            100.0,
+            100.0,
+            vec![ActionTrigger::Click],
+            vec![],
+        ));
+        let (mut router, geometry) = setup(&document);
+        router
+            .route(&document, &geometry, pointer(1, true, 10.0, 10.0, None))
+            .unwrap();
+        // The press turned into a pan.
+        router.abandon_press(1);
+        router.abandon_press(1);
+        let events = router
+            .route(&document, &geometry, pointer(1, false, 10.0, 40.0, None))
+            .unwrap();
+        assert!(events.is_empty());
+        // The next tap clicks again.
+        router
+            .route(&document, &geometry, pointer(2, true, 10.0, 10.0, None))
+            .unwrap();
+        let events = router
+            .route(&document, &geometry, pointer(2, false, 10.0, 10.0, None))
+            .unwrap();
+        assert_eq!(events.len(), 1);
     }
 
     #[test]

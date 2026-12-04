@@ -803,6 +803,8 @@ pub struct BackendFrame<C> {
     scroll_grab: Option<(ElementKey, usize, f32)>,
     /// Offsets set by scrollbars while painting, applied on the next frame.
     pending_scroll: Vec<(ElementKey, usize, f32)>,
+    /// Touch panning (drag-to-scroll).
+    touch_scroll: crate::scrollbar::TouchScroll,
 }
 
 impl<C: EguiCalc + Clone> BackendFrame<C> {
@@ -849,6 +851,7 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 background: None,
                 scroll_grab: None,
                 pending_scroll: Vec::new(),
+                touch_scroll: crate::scrollbar::TouchScroll::default(),
             },
         )
     }
@@ -1204,6 +1207,17 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                             );
                         }
                     }
+                    egui::Event::Touch { .. } => {
+                        if let Some((point, delta)) = self.touch_scroll.event(&event) {
+                            wheel_changed |= scroll_wheel(
+                                &self.document,
+                                snapshot,
+                                &mut self.scroll,
+                                point,
+                                delta,
+                            );
+                        }
+                    }
                     egui::Event::Key {
                         key,
                         pressed: true,
@@ -1221,6 +1235,14 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                     _ => {}
                 }
             }
+        }
+        // A touch press that turned into a pan scrolls instead of clicking.
+        if self.touch_scroll.panning()
+            && let Some((gesture, _)) = self
+                .active_gestures
+                .get(&(egui::PointerButton::Primary as u8))
+        {
+            self.events.abandon_press(*gesture);
         }
         for (container, axis, offset) in std::mem::take(&mut self.pending_scroll) {
             if let Some(node) = self.geometry.as_ref().and_then(|g| g.node(container)) {

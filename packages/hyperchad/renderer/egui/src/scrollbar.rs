@@ -32,20 +32,36 @@ pub struct Scrollbar {
     pub axis: usize,
     /// The full track, in screen points.
     pub track: Rect,
-    /// The thumb, in screen points.
+    /// The thumb, in screen points; [`Rect::NOTHING`] when disabled.
     pub thumb: Rect,
+    /// Whether the container can scroll on this axis. A disabled bar is the
+    /// empty track CSS shows for `overflow: scroll` without overflow.
+    pub enabled: bool,
 }
 
 impl Scrollbar {
-    /// The bars of a node that scrolls on an axis (nonzero maximum offset).
+    /// The bars of a node: an enabled bar on each axis it scrolls on (nonzero
+    /// maximum offset), and a disabled one on each axis with a reserved
+    /// gutter but nothing to scroll.
+    ///
+    /// The calculator reserves a gutter for `overflow: scroll` always and for
+    /// `overflow: auto` only when the content overflows, so a disabled bar
+    /// appears exactly where CSS shows an empty `overflow: scroll` track.
     #[must_use]
     pub fn of<K>(node: &NodeGeometry<K>) -> Vec<Self> {
         let scale = node.transform.scale;
         let width = SCROLLBAR_GUTTER_WIDTH * scale;
-        let scrolls = [node.scroll_max.x > 0.0, node.scroll_max.y > 0.0];
         // Bars sit in the gutter the calculator reserved past the padding box;
         // without one (or one too thin) they overlay the padding's inner edge.
         let reserved = |gutter: f32| if gutter + 0.01 >= width { gutter } else { 0.0 };
+        // The vertical bar's gutter is at the right (`x`), the horizontal
+        // bar's at the bottom (`y`).
+        let enabled = [node.scroll_max.x > 0.0, node.scroll_max.y > 0.0];
+        let gutters = [
+            reserved(node.scrollbar_gutter.y) > 0.0,
+            reserved(node.scrollbar_gutter.x) > 0.0,
+        ];
+        let scrolls = [enabled[0] || gutters[0], enabled[1] || gutters[1]];
         let outer = Rect::from_min_max(
             node.padding_box.min,
             node.padding_box.max
@@ -75,6 +91,15 @@ impl Scrollbar {
             if !track.is_positive() {
                 continue;
             }
+            if !enabled[axis] {
+                bars.push(Self {
+                    axis,
+                    track,
+                    thumb: Rect::NOTHING,
+                    enabled: false,
+                });
+                continue;
+            }
             let visible = node.content_box.size()[axis] / scale;
             let total = visible + node.scroll_max[axis];
             let length = track.size()[axis];
@@ -85,7 +110,12 @@ impl Scrollbar {
             let mut thumb = track;
             thumb.min[axis] = track.min[axis] + start;
             thumb.max[axis] = thumb.min[axis] + thumb_length;
-            bars.push(Self { axis, track, thumb });
+            bars.push(Self {
+                axis,
+                track,
+                thumb,
+                enabled: true,
+            });
         }
         bars
     }
@@ -96,7 +126,7 @@ impl Scrollbar {
     pub fn offset_for_thumb_start<K>(&self, node: &NodeGeometry<K>, thumb_start: f32) -> f32 {
         let axis = self.axis;
         let travel = self.track.size()[axis] - self.thumb.size()[axis];
-        if travel <= 0.0 {
+        if !self.enabled || travel <= 0.0 {
             return node.scroll_offset[axis];
         }
         ((thumb_start - self.track.min[axis]) / travel * node.scroll_max[axis])
@@ -107,6 +137,9 @@ impl Scrollbar {
     #[must_use]
     pub fn offset_for_track_click<K>(&self, node: &NodeGeometry<K>, pointer: Pos2) -> f32 {
         let axis = self.axis;
+        if !self.enabled {
+            return node.scroll_offset[axis];
+        }
         let page = node.content_box.size()[axis] / node.transform.scale * PAGE_FRACTION;
         let direction = if pointer[axis] < self.thumb.min[axis] {
             -1.0
@@ -120,6 +153,7 @@ impl Scrollbar {
     }
 
     /// Paints the track and the thumb; `active` while hovered or dragged.
+    /// A disabled bar paints its track only.
     pub fn paint(&self, painter: &egui::Painter, active: bool) {
         let radius = self.track.size()[1 - self.axis] / 2.0;
         painter.rect_filled(
@@ -127,6 +161,9 @@ impl Scrollbar {
             radius,
             Color32::from_rgba_unmultiplied(128, 128, 128, 28),
         );
+        if !self.enabled {
+            return;
+        }
         painter.rect_filled(
             self.thumb.shrink(1.0),
             radius,
@@ -151,7 +188,7 @@ pub fn paint_slots<K: Copy + Ord>(
             let Some(ancestor) = snapshot.node(key) else {
                 break;
             };
-            if ancestor.scroll_max != Vec2::ZERO {
+            if ancestor.scroll_max != Vec2::ZERO || ancestor.scrollbar_gutter != Vec2::ZERO {
                 last.insert(key, node.key);
             }
             current = ancestor.containing_block;
@@ -170,6 +207,74 @@ pub fn paint_slots<K: Copy + Ord>(
         }
     }
     slots
+}
+
+/// Distance, in screen points, a touch moves before it is a pan rather than a
+/// tap; past it the press no longer clicks, as in browsers.
+const TOUCH_SLOP: f32 = 6.0;
+
+/// Drag-to-scroll for touch input, like a browser's touch panning: a finger
+/// moving over content scrolls it by the same distance, in the opposite
+/// direction of a wheel (the content follows the finger).
+#[derive(Debug, Default)]
+pub struct TouchScroll {
+    /// Live touches: where each started and where it was last seen.
+    touches: BTreeMap<(u64, u64), (Pos2, Pos2)>,
+    /// Touches that moved past [`TOUCH_SLOP`].
+    panning: std::collections::BTreeSet<(u64, u64)>,
+}
+
+impl TouchScroll {
+    /// Tracks one input event. For a touch that moved, returns where it
+    /// started (which picks the scroll container, as in browsers) and the
+    /// wheel-equivalent scroll delta in screen points.
+    pub fn event(&mut self, event: &egui::Event) -> Option<(Pos2, Vec2)> {
+        let egui::Event::Touch {
+            device_id,
+            id,
+            phase,
+            pos,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        let key = (device_id.0, id.0);
+        match phase {
+            egui::TouchPhase::Start => {
+                self.touches.insert(key, (*pos, *pos));
+                None
+            }
+            egui::TouchPhase::Move => {
+                let Some((start, last)) = self.touches.get_mut(&key) else {
+                    // The start was missed (say, during a relayout frame).
+                    self.touches.insert(key, (*pos, *pos));
+                    return None;
+                };
+                let delta = *pos - *last;
+                *last = *pos;
+                if start.distance(*pos) > TOUCH_SLOP {
+                    self.panning.insert(key);
+                }
+                // Movement within the slop is a tap's jitter, not a pan.
+                self.panning
+                    .contains(&key)
+                    .then_some((*start, delta))
+                    .filter(|_| delta != Vec2::ZERO)
+            }
+            egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+                self.touches.remove(&key);
+                self.panning.remove(&key);
+                None
+            }
+        }
+    }
+
+    /// Whether a live touch is panning: its press must not click.
+    #[must_use]
+    pub fn panning(&self) -> bool {
+        !self.panning.is_empty()
+    }
 }
 
 /// The scroll change for a navigation key, if any: the nearest scroll
@@ -285,6 +390,113 @@ mod tests {
         let slots = paint_slots(&snapshot);
         assert_eq!(slots.len(), 1);
         assert_eq!(slots[&2][0].0, 1);
+    }
+
+    fn bars_of(overflow: LayoutOverflow, content_height: f32, gutter: f32) -> Vec<Scrollbar> {
+        let tree = Container {
+            id: 1,
+            calculated_width: Some(200.0 - gutter),
+            calculated_height: Some(100.0),
+            scrollbar_right: (gutter > 0.0).then_some(gutter),
+            overflow_y: overflow,
+            children: vec![Container {
+                id: 2,
+                calculated_x: Some(0.0),
+                calculated_y: Some(0.0),
+                calculated_width: Some(200.0 - gutter),
+                calculated_height: Some(content_height),
+                ..Container::default()
+            }],
+            ..Container::default()
+        };
+        let snapshot = GeometrySnapshot::build(
+            &tree,
+            GeometryViewport {
+                rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 100.0)),
+                zoom: 1.0,
+            },
+            1,
+            &BTreeMap::new(),
+            |node| Some(node.id),
+        )
+        .unwrap();
+        assert_eq!(
+            paint_slots(&snapshot).len(),
+            usize::from(gutter > 0.0 || content_height > 100.0)
+        );
+        Scrollbar::of(snapshot.node(1).unwrap())
+    }
+
+    #[test]
+    fn overflow_scroll_without_overflow_shows_a_disabled_track() {
+        // `overflow: scroll` reserves the gutter even without overflow: an
+        // empty track, like CSS, that never scrolls.
+        let bars = bars_of(LayoutOverflow::Scroll, 50.0, SCROLLBAR_GUTTER_WIDTH);
+        assert_eq!(bars.len(), 1);
+        let bar = bars[0];
+        assert!(!bar.enabled);
+        assert_eq!(bar.axis, 1);
+        assert_eq!(bar.thumb, Rect::NOTHING);
+        assert_eq!(
+            bar.track,
+            Rect::from_min_max(pos2(190.0, 0.0), pos2(200.0, 100.0))
+        );
+        let snapshot = scroller(Vec2::ZERO);
+        let node = snapshot.node(1).unwrap();
+        assert_eq!(bar.offset_for_track_click(node, pos2(195.0, 90.0)), 0.0);
+        assert_eq!(bar.offset_for_thumb_start(node, 50.0), 0.0);
+        // `overflow: auto` without overflow has neither gutter nor bar.
+        assert_eq!(bars_of(LayoutOverflow::Auto, 50.0, 0.0), []);
+        // With overflow the bar is enabled.
+        let bars = bars_of(LayoutOverflow::Scroll, 300.0, SCROLLBAR_GUTTER_WIDTH);
+        assert!(bars[0].enabled);
+        assert!(bars[0].thumb.is_positive());
+    }
+
+    #[test]
+    fn disabled_bar_paints_its_track_only() {
+        let context = egui::Context::default();
+        let bar = bars_of(LayoutOverflow::Scroll, 50.0, SCROLLBAR_GUTTER_WIDTH)[0];
+        let mut output = context.run_pass(egui::RawInput::default(), |ctx| {
+            bar.paint(&ctx.layer_painter(egui::LayerId::background()), false);
+        });
+        output.textures_delta.clear();
+        assert_eq!(output.shapes.len(), 1);
+    }
+
+    fn touch(id: u64, phase: egui::TouchPhase, x: f32, y: f32) -> egui::Event {
+        egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(id),
+            phase,
+            pos: pos2(x, y),
+            force: None,
+        }
+    }
+
+    #[test]
+    fn touch_drag_scrolls_with_the_finger_after_the_slop() {
+        use egui::TouchPhase::{End, Move, Start};
+        let mut touches = TouchScroll::default();
+        assert_eq!(touches.event(&touch(7, Start, 50.0, 80.0)), None);
+        // Jitter within the slop neither scrolls nor cancels the tap.
+        assert_eq!(touches.event(&touch(7, Move, 50.0, 77.0)), None);
+        assert!(!touches.panning());
+        // Dragging up scrolls the content down: a negative (wheel-down) delta,
+        // picked from where the touch started.
+        assert_eq!(
+            touches.event(&touch(7, Move, 50.0, 60.0)),
+            Some((pos2(50.0, 80.0), egui::vec2(0.0, -17.0)))
+        );
+        assert!(touches.panning());
+        assert_eq!(
+            touches.event(&touch(7, Move, 50.0, 70.0)),
+            Some((pos2(50.0, 80.0), egui::vec2(0.0, 10.0)))
+        );
+        assert_eq!(touches.event(&touch(7, End, 50.0, 70.0)), None);
+        assert!(!touches.panning());
+        // Non-touch events are ignored.
+        assert_eq!(touches.event(&egui::Event::PointerGone), None);
     }
 
     #[test]
