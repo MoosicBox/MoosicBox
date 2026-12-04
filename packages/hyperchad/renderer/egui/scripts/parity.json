@@ -1,6 +1,17 @@
 {
   "viewport": [1000, 600],
   "tolerance_pixels": 4,
+  "font": {
+    "family": "Inter",
+    "size": 14,
+    "faces": {
+      "300": "packages/hyperchad/renderer/egui/fonts/inter/Inter-Light.ttf",
+      "400": "packages/hyperchad/renderer/egui/fonts/inter/Inter-Regular.ttf",
+      "500": "packages/hyperchad/renderer/egui/fonts/inter/Inter-Medium.ttf",
+      "600": "packages/hyperchad/renderer/egui/fonts/inter/Inter-SemiBold.ttf",
+      "700": "packages/hyperchad/renderer/egui/fonts/inter/Inter-Bold.ttf"
+    }
+  },
   "pages": [
     {"name": "home", "url": "/", "egui": "seeded-home/home"},
     {"name": "albums", "url": "/albums", "egui": "seeded-albums/albums"},

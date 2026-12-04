@@ -1,7 +1,8 @@
 // Measure element rectangles of the HTML (vanilla-js) app in headless Chromium.
 //
 // Usage: node html_parity.mjs <config.json> <output-directory>
-// The config is {"base_url", "viewport": [w, h], "pages": [{"name", "url",
+// The config is {"base_url", "viewport": [w, h], "font": {"family", "size",
+// "faces": [{"weight", "path"}]} (optional), "pages": [{"name", "url",
 // "reveal": [ids]}]}. For each page this writes <name>.png and returns, in
 // <output-directory>/html.json, every element with an id and every anchor:
 // its viewport-clipped rectangle and whether it is visible.
@@ -33,6 +34,20 @@ function chromiumExecutable() {
 const [configPath, outputDirectory] = process.argv.slice(2);
 const config = JSON.parse(readFileSync(configPath, 'utf8'));
 const [width, height] = config.viewport;
+
+// The egui app paints with its bundled font at its own root size; the HTML
+// app leaves both to the browser (16px serif). Give the page the same font
+// and size so the rectangles are comparable.
+function fontCss(font) {
+    if (!font) return null;
+    const faces = font.faces.map(
+        ({ weight, path: file }) =>
+            `@font-face { font-family: '${font.family}'; font-weight: ${weight}; ` +
+            `src: url(data:font/ttf;base64,${readFileSync(file).toString('base64')}) format('truetype'); }`,
+    );
+    return `${faces.join('\n')}\nhtml { font-family: '${font.family}'; font-size: ${font.size}px; }`;
+}
+const css = fontCss(config.font);
 const browser = await chromium.launch({ executablePath: chromiumExecutable() });
 const results = {};
 try {
@@ -46,6 +61,10 @@ try {
             // The app keeps an SSE stream open, so the network never goes idle.
             waitUntil: 'load',
         });
+        if (css) {
+            await tab.addStyleTag({ content: css });
+            await tab.evaluate(() => document.fonts.ready);
+        }
         // Let hx-trigger="load" fragments and fonts settle.
         await tab.waitForTimeout(2500);
         await tab.evaluate((ids) => {

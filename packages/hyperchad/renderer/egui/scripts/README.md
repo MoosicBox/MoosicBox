@@ -194,7 +194,10 @@ with its port baked in at compile time), serves it against a copy of that run's
 seeded server, measures the pages in `parity.json` in headless Chromium
 (`html_parity.mjs`, Playwright from `vanilla_js/web`) and compares element
 rectangles by id, and by anchor href where it is unique, with the `state.json`
-the matching egui scenario captured. `<run>/parity/parity.md` lists the
+the matching egui scenario captured. The HTML app leaves the font to the
+browser (16px serif), so the run gives each page the egui app's font and root
+size (`font` in `parity.json`: bundled Inter at 14px) to keep the rectangles
+comparable. `<run>/parity/parity.md` lists the
 per-page counts and the worst mismatches; it never fails the build.
 
 ## Contract tests and CI

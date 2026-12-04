@@ -193,6 +193,18 @@ def report(results, tolerance, output):
     return "\n".join(lines)
 
 
+def parity_font(config):
+    """The font the egui app paints with, for the browser page, or None."""
+    font = config.get("font")
+    if font is None:
+        return None
+    faces = [
+        dict(weight=int(weight), path=str(REPOSITORY / path))
+        for weight, path in font["faces"].items()
+    ]
+    return dict(family=font["family"], size=font["size"], faces=faces)
+
+
 def start_app(directory, url, port):
     state = directory / "app-state"
     config = state / "moosicbox"
@@ -292,6 +304,7 @@ def main():
                 dict(
                     base_url=f"http://127.0.0.1:{port}",
                     viewport=config["viewport"],
+                    font=parity_font(config),
                     pages=config["pages"],
                 )
             )
