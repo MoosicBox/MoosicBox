@@ -1,0 +1,111 @@
+// Measure element rectangles of the HTML (vanilla-js) app in headless Chromium.
+//
+// Usage: node html_parity.mjs <config.json> <output-directory>
+// The config is {"base_url", "viewport": [w, h], "pages": [{"name", "url",
+// "reveal": [ids]}]}. For each page this writes <name>.png and returns, in
+// <output-directory>/html.json, every element with an id and every anchor:
+// its viewport-clipped rectangle and whether it is visible.
+//
+// Playwright comes from the vanilla-js web package (pnpm install there); the
+// browser is the Nix shell's Chromium unless PARITY_CHROMIUM names another.
+import { createRequire } from 'node:module';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const web = path.resolve(here, '../../vanilla_js/web');
+const require = createRequire(path.join(web, 'package.json'));
+const { chromium } = require('playwright');
+
+function chromiumExecutable() {
+    if (process.env.PARITY_CHROMIUM) return process.env.PARITY_CHROMIUM;
+    const root = process.env.PLAYWRIGHT_BROWSERS_PATH;
+    if (!root) return undefined;
+    for (const entry of readdirSync(root).sort().reverse()) {
+        if (!entry.startsWith('chromium-')) continue;
+        const candidate = path.join(root, entry, 'chrome-linux64', 'chrome');
+        if (existsSync(candidate)) return candidate;
+    }
+    return undefined;
+}
+
+const [configPath, outputDirectory] = process.argv.slice(2);
+const config = JSON.parse(readFileSync(configPath, 'utf8'));
+const [width, height] = config.viewport;
+const browser = await chromium.launch({ executablePath: chromiumExecutable() });
+const results = {};
+try {
+    for (const page of config.pages) {
+        const context = await browser.newContext({
+            viewport: { width, height },
+            deviceScaleFactor: 1,
+        });
+        const tab = await context.newPage();
+        await tab.goto(new URL(page.url, config.base_url).toString(), {
+            // The app keeps an SSE stream open, so the network never goes idle.
+            waitUntil: 'load',
+        });
+        // Let hx-trigger="load" fragments and fonts settle.
+        await tab.waitForTimeout(2500);
+        await tab.evaluate((ids) => {
+            for (const id of ids) {
+                const element = document.getElementById(id);
+                if (element) {
+                    element.style.visibility = 'visible';
+                    element.style.display = '';
+                }
+            }
+        }, page.reveal ?? []);
+        await tab.waitForTimeout(300);
+        await tab.screenshot({
+            path: path.join(outputDirectory, `${page.name}.png`),
+        });
+        results[page.name] = await tab.evaluate(
+            ([w, h]) => {
+                const clip = (rect) => {
+                    const x0 = Math.max(0, rect.left);
+                    const y0 = Math.max(0, rect.top);
+                    const x1 = Math.min(w, rect.right);
+                    const y1 = Math.min(h, rect.bottom);
+                    return x1 > x0 && y1 > y0
+                        ? [x0, y0, x1 - x0, y1 - y0]
+                        : null;
+                };
+                const visible = (element) => {
+                    for (let e = element; e; e = e.parentElement) {
+                        const style = getComputedStyle(e);
+                        if (style.display === 'none') return false;
+                    }
+                    return getComputedStyle(element).visibility !== 'hidden';
+                };
+                const describe = (element) => {
+                    const rect = clip(element.getBoundingClientRect());
+                    return {
+                        id: element.id || null,
+                        tag: element.tagName.toLowerCase(),
+                        href: element.getAttribute('href'),
+                        text: (element.innerText ?? '').trim().slice(0, 60),
+                        visible: visible(element) && rect !== null,
+                        rect,
+                    };
+                };
+                return {
+                    url: location.pathname + location.search,
+                    ids: [...document.querySelectorAll('[id]')].map(describe),
+                    anchors: [...document.querySelectorAll('a[href]')].map(
+                        describe,
+                    ),
+                };
+            },
+            [width, height],
+        );
+        await context.close();
+    }
+} finally {
+    await browser.close();
+}
+writeFileSync(
+    path.join(outputDirectory, 'html.json'),
+    JSON.stringify(results, null, 1),
+);

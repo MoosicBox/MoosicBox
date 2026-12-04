@@ -1,0 +1,18 @@
+{
+  "viewport": [1000, 600],
+  "tolerance_pixels": 4,
+  "pages": [
+    {"name": "home", "url": "/", "egui": "seeded-home/home"},
+    {"name": "albums", "url": "/albums", "egui": "seeded-albums/albums"},
+    {"name": "album", "url": "/albums?albumId=1&source=Library", "egui": "seeded-album/album"},
+    {"name": "artists", "url": "/artists", "egui": "seeded-artists/artists"},
+    {"name": "artist", "url": "/artists?artistId=1", "egui": "seeded-artist/artist"},
+    {"name": "downloads", "url": "/downloads", "egui": "seeded-downloads/downloads"},
+    {"name": "settings", "url": "/settings", "egui": "seeded-settings/settings"},
+    {"name": "playlists", "url": "/playlists", "egui": "seeded-playlists/playlists"},
+    {"name": "audio-zones", "url": "/", "reveal": ["audio-zones"], "egui": "seeded-audio-zones/audio-zones"},
+    {"name": "sessions", "url": "/", "reveal": ["playback-sessions"], "egui": "seeded-sessions/sessions"},
+    {"name": "queue", "url": "/", "reveal": ["play-queue"], "egui": "seeded-queue/queue-open"},
+    {"name": "search", "url": "/", "reveal": ["search"], "egui": "seeded-search/search-open"}
+  ]
+}
