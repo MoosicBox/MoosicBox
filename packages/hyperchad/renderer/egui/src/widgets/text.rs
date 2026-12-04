@@ -74,6 +74,24 @@ impl TextStyle {
         !self.unselectable
     }
 
+    /// The line end inline content here ellipsizes at, if any.
+    pub(super) const fn ellipsis_edge(&self) -> Option<f32> {
+        self.ellipsis_edge
+    }
+
+    /// Recomputes the ellipsis line end for `node`'s current `content_box`
+    /// from its parent's (`inherited`), as [`Self::resolve`] followed by
+    /// [`Self::establish_ellipsis`] would, without resolving the rest again.
+    pub(super) fn place_ellipsis(
+        &mut self,
+        node: &Container,
+        inherited: Option<f32>,
+        content_box: egui::Rect,
+    ) {
+        self.ellipsis_edge = inherited.filter(|_| is_inline(node));
+        self.establish_ellipsis(node, content_box);
+    }
+
     /// Makes `node` the ellipsis block for its inline content when CSS would:
     /// `text-overflow: ellipsis` on a block container (not a flex container)
     /// whose inline overflow is clipped (`overflow-x` hidden, auto or scroll)

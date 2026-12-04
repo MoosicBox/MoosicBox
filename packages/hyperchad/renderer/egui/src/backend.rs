@@ -245,9 +245,26 @@ pub trait FramePainter {
         mutations: &[MutationSummary],
     ) -> Result<(), String>;
     /// Prepare inherited node state even when this parent is fully clipped.
+    /// Runs in document preorder when the layout or the calculated styles
+    /// change, not when only positions do: see [`Self::place_node`].
     /// # Errors
     /// * Returns inherited state preparation failures.
     fn prepare_node(
+        &mut self,
+        _stamp: ElementStamp,
+        _authored: &Container,
+        _calculated: &Container,
+        _geometry: &NodeGeometry<ElementKey>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    /// Update the position-dependent part of a prepared node's state (clip
+    /// shapes, line ends, which images load eagerly). Runs in document
+    /// preorder whenever the geometry changes, after any `prepare_node`, so a
+    /// scroll-only frame redoes only this.
+    /// # Errors
+    /// * Returns placement failures.
+    fn place_node(
         &mut self,
         _stamp: ElementStamp,
         _authored: &Container,
@@ -889,10 +906,12 @@ pub struct BackendFrame<C> {
     /// Scroll offsets changed outside a frame's own input; the next frame
     /// rebuilds the geometry (not the layout).
     scroll_dirty: bool,
-    /// Geometry identity and style generation `prepare_node` last ran for.
-    prepared: Option<(u64, u64)>,
-    /// Bumped whenever `roots` are restyled in place.
-    style_generation: u64,
+    /// Layout generation `prepare_node` last ran for.
+    prepared: Option<u64>,
+    /// Geometry identity `place_node` last ran for.
+    placed: Option<u64>,
+    /// Bumped whenever `roots` are laid out again.
+    layout_generation: u64,
     pointer_gesture: u64,
     active_gestures: BTreeMap<u8, (u64, Option<ElementKey>)>,
     /// Buttons pressed over an egui popup (a dropdown's list): the popup
@@ -961,7 +980,8 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 style_dirty: false,
                 scroll_dirty: false,
                 prepared: None,
-                style_generation: 0,
+                placed: None,
+                layout_generation: 0,
                 pointer_gesture: 0,
                 active_gestures: BTreeMap::new(),
                 popup_presses: std::collections::BTreeSet::new(),
@@ -1198,6 +1218,7 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 self.geometry = Some(snapshot);
                 self.stale_geometry = None;
                 self.roots = roots;
+                self.layout_generation = self.layout_generation.wrapping_add(1);
                 self.projected_keys = paths
                     .iter()
                     .map(|(path, key)| (*key, path.clone()))
@@ -1284,7 +1305,6 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
             }
         }
         self.projected_overrides = overrides;
-        self.style_generation = self.style_generation.wrapping_add(1);
     }
 
     /// Apply queued mutations, calculate owned clones and paint projected geometry.
@@ -1505,9 +1525,13 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
         }
         let paths = &self.projected_paths;
         // Resolve inheritance in document preorder, independent of stacking.
-        // The result only changes with the geometry or the calculated styles.
-        let prepared = (snapshot.identity(), self.style_generation);
-        for (path, key) in paths.iter().filter(|_| self.prepared != Some(prepared)) {
+        // Inherited state changes only with the layout (an in-place restyle
+        // changes backgrounds, which nothing inherits); positions change with
+        // every scroll, and only `place_node` reruns for them.
+        let prepared = self.layout_generation;
+        let prepare = self.prepared != Some(prepared);
+        let place = prepare || self.placed != Some(snapshot.identity());
+        for (path, key) in paths.iter().filter(|_| place) {
             let (Some(geometry), Some(stamp), Some(authored), Some(calculated)) = (
                 snapshot.node(*key),
                 self.document.stamp(*key),
@@ -1516,13 +1540,20 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
             ) else {
                 continue;
             };
-            if painter.allows_node(*key)
+            if !painter.allows_node(*key) {
+                continue;
+            }
+            if prepare
                 && let Err(error) = painter.prepare_node(stamp, authored, calculated, geometry)
             {
                 self.diagnostics.push(error);
             }
+            if let Err(error) = painter.place_node(stamp, authored, calculated, geometry) {
+                self.diagnostics.push(error);
+            }
         }
         self.prepared = Some(prepared);
+        self.placed = Some(snapshot.identity());
         let paths_by_key = &self.projected_keys;
         let scrollbars = crate::scrollbar::paint_slots(snapshot);
         // Presses on a scrollbar belong to it, not to the content beneath.
@@ -3187,9 +3218,9 @@ mod tests {
         );
     }
 
-    /// Counts `prepare_node` calls and layout passes.
+    /// Counts `prepare_node` and `place_node` calls.
     #[derive(Default)]
-    struct PrepareProbe(usize);
+    struct PrepareProbe(usize, usize);
     impl FramePainter for PrepareProbe {
         fn reconcile(&mut self, _: &Document, _: &[MutationSummary]) -> Result<(), String> {
             Ok(())
@@ -3205,6 +3236,16 @@ mod tests {
             _: &NodeGeometry<ElementKey>,
         ) -> Result<(), String> {
             self.0 += 1;
+            Ok(())
+        }
+        fn place_node(
+            &mut self,
+            _: ElementStamp,
+            _: &Container,
+            _: &Container,
+            _: &NodeGeometry<ElementKey>,
+        ) -> Result<(), String> {
+            self.1 += 1;
             Ok(())
         }
         fn paint_node(
@@ -3299,7 +3340,9 @@ mod tests {
             .unwrap();
         let ctx = egui::Context::default();
         let mut painter = PrepareProbe::default();
-        let mut run = |frame: &mut BackendFrame<CountingCalc>, events: Vec<egui::Event>| {
+        let run = |frame: &mut BackendFrame<CountingCalc>,
+                   events: Vec<egui::Event>,
+                   painter: &mut PrepareProbe| {
             let mut output = ctx.run_pass(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -3309,12 +3352,12 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ctx| frame.frame(ctx, &mut painter),
+                |ctx| frame.frame(ctx, painter),
             );
             output.textures_delta.clear();
         };
         let point = egui::pos2(50.0, 50.0);
-        run(&mut frame, vec![egui::Event::PointerMoved(point)]);
+        run(&mut frame, vec![egui::Event::PointerMoved(point)], &mut painter);
         let layouts = calc.0.load(std::sync::atomic::Ordering::SeqCst);
         let child = frame.document.keys()[1];
         let top = |frame: &BackendFrame<CountingCalc>| {
@@ -3328,6 +3371,7 @@ mod tests {
                 .top()
         };
         let before = top(&frame);
+        painter = PrepareProbe::default();
         run(
             &mut frame,
             vec![egui::Event::MouseWheel {
@@ -3337,6 +3381,12 @@ mod tests {
                 delta: egui::vec2(0.0, -40.0),
                 modifiers: egui::Modifiers::NONE,
             }],
+            &mut painter,
+        );
+        assert_eq!(
+            (painter.0, painter.1),
+            (0, 2),
+            "scrolling only placed the moved nodes again"
         );
         assert!(
             (before - top(&frame) - 40.0).abs() < 0.01,

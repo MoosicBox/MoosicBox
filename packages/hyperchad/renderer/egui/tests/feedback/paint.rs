@@ -366,6 +366,70 @@ fn rounded_overflow_hidden_clips_descendant_images_and_backgrounds() {
     assert!(green.points.len() > 4, "the background follows the curve");
 }
 
+#[test]
+fn rounded_clips_and_ellipses_follow_their_boxes_when_a_wheel_scrolls_them() {
+    const LONG: &str = "A very long album title that cannot fit in the box";
+    let mut driver = Driver::new(view(&format!(
+        r##"
+        <div sx-dir="col" sx-width="600" sx-height="400" sx-color="#000000">
+            <div id="pane" sx-dir="col" sx-width="300" sx-height="200" sx-overflow-y="auto">
+                <div sx-height="80"></div>
+                <div id="frame" sx-width="100" sx-height="100" sx-border-radius="50" sx-overflow-x="hidden" sx-overflow-y="hidden">
+                    <div sx-width="100" sx-height="100" sx-background="#00ff00"></div>
+                </div>
+                <div id="ellipsis" sx-max-width="200" sx-overflow-x="hidden" sx-white-space="preserve" sx-text-overflow="ellipsis">{LONG}</div>
+                <div sx-height="300"></div>
+            </div>
+        </div>
+        "##
+    )));
+    for _ in 0..4 {
+        driver.step(vec![]);
+    }
+    let before = driver.app.geometry()["frame"];
+    let pane = driver.app.geometry()["pane"];
+    driver.step(vec![egui::Event::PointerMoved(pane.center())]);
+    driver.step(vec![egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -60.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    }]);
+    let output = driver.step(vec![]);
+    let geometry = driver.app.geometry();
+    let frame = geometry["frame"];
+    assert!(
+        frame.top() < before.top() - 30.0,
+        "the wheel scrolled the frame"
+    );
+    let inside = |point: egui::Pos2| point.distance(frame.center()) <= 50.0 + 0.05;
+    let painted = shapes(&output);
+    let green = painted
+        .iter()
+        .find_map(|shape| match shape {
+            Shape::Path(path) if path.fill == egui::Color32::from_rgb(0, 255, 0) => Some(path),
+            _ => None,
+        })
+        .expect("clipped child background");
+    assert!(
+        green.points.iter().all(|point| inside(*point)),
+        "the clip moved with its box"
+    );
+    let block = geometry["ellipsis"];
+    let text = texts(&output)
+        .into_iter()
+        .find(|text| text.galley.job.text == LONG)
+        .expect("the ellipsized title");
+    assert!(ends_with_ellipsis(&text));
+    assert!(
+        text.pos.y >= block.top() - 0.5,
+        "the title moved with its box"
+    );
+    assert!(text.pos.x + text.galley.size().x <= block.right() + 0.5);
+    assert!(driver.app.take_diagnostics().is_empty());
+}
+
 /// The cursor egui is asked to show with the pointer at `point`.
 fn cursor_at(driver: &mut Driver, point: egui::Pos2) -> egui::CursorIcon {
     driver.step(vec![egui::Event::PointerMoved(point)]);

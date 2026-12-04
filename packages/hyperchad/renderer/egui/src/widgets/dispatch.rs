@@ -135,7 +135,7 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
     fn prepare_node(
         &mut self,
         stamp: ElementStamp,
-        authored: &Container,
+        _authored: &Container,
         calculated: &Container,
         geometry: &NodeGeometry<ElementKey>,
     ) -> Result<(), String> {
@@ -183,14 +183,33 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
             .copied()
             .unwrap_or(1.0);
         self.opacity.insert(stamp.key, parent * own.clamp(0.0, 1.0));
-        let mut style = text::TextStyle::resolve(
+        let style = text::TextStyle::resolve(
             calculated,
             geometry.parent.and_then(|key| self.text_styles.get(&key)),
         );
-        style.establish_ellipsis(calculated, geometry.content_box);
         self.text_styles.insert(stamp.key, style);
-        self.rounded_clips(calculated, geometry);
         self.inherit_cursor(calculated, geometry);
+        Ok(())
+    }
+
+    fn place_node(
+        &mut self,
+        stamp: ElementStamp,
+        authored: &Container,
+        calculated: &Container,
+        geometry: &NodeGeometry<ElementKey>,
+    ) -> Result<(), String> {
+        if geometry.key != stamp.key {
+            return Err("widget identity does not match geometry".to_owned());
+        }
+        let inherited = geometry
+            .parent
+            .and_then(|key| self.text_styles.get(&key))
+            .and_then(text::TextStyle::ellipsis_edge);
+        if let Some(style) = self.text_styles.get_mut(&stamp.key) {
+            style.place_ellipsis(calculated, inherited, geometry.content_box);
+        }
+        self.rounded_clips(calculated, geometry);
         if matches!(calculated.element, Element::Image { .. }) {
             self.resources.prepare_node(stamp, authored, geometry)?;
         }
