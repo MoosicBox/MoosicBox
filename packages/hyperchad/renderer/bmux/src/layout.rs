@@ -2742,11 +2742,13 @@ pub(crate) const fn styled_box(node: &Container) -> bool {
 }
 
 pub(crate) fn composite_button(node: &Container) -> bool {
-    fn has_image(node: &Container) -> bool {
-        matches!(node.element, Element::Image { .. }) || node.children.iter().any(has_image)
+    fn has_visual_child(node: &Container) -> bool {
+        matches!(node.element, Element::Image { .. })
+            || styled_box(node)
+            || node.children.iter().any(has_visual_child)
     }
     matches!(node.element, Element::Button { .. })
-        && (node.children.iter().any(has_image)
+        && (node.children.iter().any(has_visual_child)
             // Multi-row terminal buttons can render their complete source label
             // with normal inline wrapping instead of one-line native [] chrome.
             || (!node.children.is_empty()

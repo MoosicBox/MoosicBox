@@ -53,7 +53,7 @@ pub fn signal_path_dot_slot(playing: bool) -> Containers {
         SignalQuality::Idle
     };
     container! {
-        button
+        div
             #signal-path-trigger
             width=24
             height=24
