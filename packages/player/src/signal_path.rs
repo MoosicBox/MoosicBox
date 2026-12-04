@@ -66,6 +66,8 @@ pub fn build_signal_path(
             desc,
             snap,
             http_telemetry,
+            probed.as_ref(),
+            output_spec.as_ref(),
             &mut stages,
             &mut is_lossy,
             &mut is_enhanced,
@@ -78,6 +80,8 @@ pub fn build_signal_path(
             desc,
             snap,
             None,
+            probed.as_ref(),
+            output_spec.as_ref(),
             &mut stages,
             &mut is_lossy,
             &mut is_enhanced,
@@ -88,12 +92,12 @@ pub fn build_signal_path(
     if let Some(session) = session {
         let (stage, attenuated) = build_volume_stage(session.volume());
         is_enhanced |= attenuated;
-        let insert_at = stages
-            .iter()
-            .position(|s| s.kind == SignalStageKind::Output)
-            .unwrap_or(stages.len());
-        stages.insert(insert_at, stage);
+        stages.push(stage);
     }
+
+    // Dynamically inserted nodes (such as `auto_convert`) receive higher NodeIds than
+    // the sink created at startup; keep Output sink stages strictly at the tail.
+    stages.sort_by_key(|stage| matches!(stage.kind, SignalStageKind::Output));
 
     let quality = if !live {
         SignalQuality::Idle
@@ -185,17 +189,26 @@ fn build_format_summary(
     output: Option<&OutputSinkInfo>,
 ) -> Option<String> {
     let codec_label = resolve_codec_label(track, http_telemetry, probed);
+    let lossy = probed.and_then(|p| p.codec).is_some_and(codec_is_lossy)
+        || codec_label.as_deref().is_some_and(format_str_is_lossy)
+        || track
+            .and_then(|t| t.format)
+            .is_some_and(audio_format_is_lossy);
     let src_rate = track
         .and_then(|t| t.sample_rate)
         .or_else(|| probed.and_then(|p| p.spec.map(|s| s.sample_rate)));
-    let src_depth = track
-        .and_then(|t| t.bit_depth.map(|d| format!("{d}-bit")))
-        .or_else(|| {
-            probed.and_then(|p| {
-                p.spec
-                    .map(|s| format_sample_format(s.source_format).to_string())
+    let src_depth = if lossy {
+        None
+    } else {
+        track
+            .and_then(|t| t.bit_depth.map(|d| format!("{d}-bit")))
+            .or_else(|| {
+                probed.and_then(|p| {
+                    p.spec
+                        .map(|s| format_sample_format(s.source_format).to_string())
+                })
             })
-        });
+    };
     let src_ch = track
         .and_then(|t| t.channels.map(u16::from))
         .or_else(|| probed.and_then(|p| p.spec.map(|s| s.channels.count())));
@@ -299,29 +312,41 @@ fn build_origin_stage(
     http_telemetry: Option<&HttpSourceTelemetry>,
     probed: Option<&ProbedSource>,
 ) -> (SignalStage, bool) {
-    let origin_name = http_telemetry
-        .and_then(|t| t.headers.get("x-moosicbox-source-origin"))
-        .cloned()
-        .unwrap_or_else(|| track.api_source.to_string());
+    let origin_name = match &track.track_source {
+        moosicbox_music_models::TrackApiSource::Api(source) => source.to_string(),
+        moosicbox_music_models::TrackApiSource::Local => http_telemetry
+            .and_then(|t| t.headers.get("x-moosicbox-source-origin"))
+            .filter(|s| !s.eq_ignore_ascii_case("Library"))
+            .cloned()
+            .unwrap_or_else(|| track.api_source.to_string()),
+    };
 
     let fmt_str = resolve_codec_label(Some(track), http_telemetry, probed)
         .unwrap_or_else(|| "Source".to_string());
 
+    let lossy = probed.and_then(|p| p.codec).is_some_and(codec_is_lossy)
+        || format_str_is_lossy(&fmt_str)
+        || track.format.is_some_and(audio_format_is_lossy);
+
     let sample_rate = track
         .sample_rate
         .or_else(|| probed.and_then(|p| p.spec.map(|s| s.sample_rate)));
-    let bit_depth = track.bit_depth.map(|d| format!("{d}-bit")).or_else(|| {
-        probed.and_then(|p| {
-            p.spec
-                .map(|s| format_sample_format(s.source_format).to_string())
+    let bit_depth = if lossy {
+        None
+    } else {
+        track.bit_depth.map(|d| format!("{d}-bit")).or_else(|| {
+            probed.and_then(|p| {
+                p.spec
+                    .map(|s| format_sample_format(s.source_format).to_string())
+            })
         })
-    });
+    };
     let channels = track
         .channels
         .map(u16::from)
         .or_else(|| probed.and_then(|p| p.spec.map(|s| s.channels.count())));
 
-    let mut parts = vec![fmt_str.clone()];
+    let mut parts = vec![fmt_str];
     if let Some(rate) = sample_rate {
         parts.push(format_sample_rate(rate));
     }
@@ -341,9 +366,6 @@ fn build_origin_stage(
         parts.push(format!("~{kbps} kbps"));
     }
 
-    let lossy = probed.and_then(|p| p.codec).is_some_and(codec_is_lossy)
-        || format_str_is_lossy(&fmt_str)
-        || track.format.is_some_and(audio_format_is_lossy);
     let badge = if lossy { "LOSSY" } else { "LOSSLESS" };
 
     let mut stage = SignalStage::new(
@@ -405,10 +427,13 @@ fn build_server_stage(telemetry: &HttpSourceTelemetry) -> Option<(SignalStage, b
     Some((stage, lossy))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_pipeline_stages(
     desc: &PipelineDescription,
     snap: &PipelineSnapshot,
     http_telemetry: Option<&HttpSourceTelemetry>,
+    probed: Option<&ProbedSource>,
+    output_spec: Option<&OutputSinkInfo>,
     stages: &mut Vec<SignalStage>,
     is_lossy: &mut bool,
     is_enhanced: &mut bool,
@@ -437,6 +462,8 @@ fn append_pipeline_stages(
             node_snap,
             snap.clock.as_ref(),
             http_telemetry,
+            probed,
+            output_spec,
             is_lossy,
             is_enhanced,
         ) {
@@ -453,6 +480,8 @@ fn stage_from_node(
     snap: Option<&NodeSnapshot>,
     clock: Option<&moosicbox_audio_pipeline::models::SinkClockStats>,
     http_telemetry: Option<&HttpSourceTelemetry>,
+    probed: Option<&ProbedSource>,
+    output_spec: Option<&OutputSinkInfo>,
     is_lossy: &mut bool,
     is_enhanced: &mut bool,
 ) -> Option<SignalStage> {
@@ -468,7 +497,14 @@ fn stage_from_node(
                 .map_or_else(|| "Gapless handoff".to_string(), format_stream_spec),
         )
         .with_summary(false),
-        "auto_convert" => build_auto_convert_stage(node, in_format, out_format, is_enhanced)?,
+        "auto_convert" => build_auto_convert_stage(
+            node,
+            in_format,
+            out_format,
+            probed,
+            output_spec,
+            is_enhanced,
+        )?,
         "resample" => {
             *is_enhanced = true;
             let from = in_format
@@ -578,32 +614,47 @@ fn build_auto_convert_stage(
     node: &NodeDescriptor,
     in_format: Option<&Format>,
     out_format: Option<&Format>,
+    probed: Option<&ProbedSource>,
+    output_spec: Option<&OutputSinkInfo>,
     is_enhanced: &mut bool,
 ) -> Option<SignalStage> {
     let in_spec = in_format.and_then(pcm_spec);
     let out_spec = out_format.and_then(pcm_spec);
+    let from_rate = in_spec
+        .map(|s| s.sample_rate)
+        .or_else(|| probed.and_then(|p| p.spec.map(|s| s.sample_rate)));
+    let to_rate = out_spec
+        .map(|s| s.sample_rate)
+        .or_else(|| output_spec.map(|o| o.sample_rate));
+    let from_ch = in_spec
+        .map(|s| s.channels.count())
+        .or_else(|| probed.and_then(|p| p.spec.map(|s| s.channels.count())));
+    let to_ch = out_spec
+        .map(|s| s.channels.count())
+        .or_else(|| output_spec.map(|o| o.channels));
+
     let steps = node.config.get("steps").map_or("", String::as_str);
-    let resampled = steps.contains("resample")
-        || in_spec
-            .zip(out_spec)
-            .is_some_and(|(a, b)| a.sample_rate != b.sample_rate);
-    let remixed = steps.contains("channel_map")
-        || in_spec
-            .zip(out_spec)
-            .is_some_and(|(a, b)| a.channels != b.channels);
+    let resampled = match (from_rate, to_rate) {
+        (Some(a), Some(b)) => a != b,
+        _ => steps.contains("resample"),
+    };
+    let remixed = match (from_ch, to_ch) {
+        (Some(a), Some(b)) => a != b,
+        _ => steps.contains("channel_map"),
+    };
     if !resampled && !remixed {
         return None;
     }
     *is_enhanced = true;
     let mut parts = Vec::new();
     if resampled {
-        let from = in_spec.map_or_else(|| "?".to_string(), |s| format_sample_rate(s.sample_rate));
-        let to = out_spec.map_or_else(|| "?".to_string(), |s| format_sample_rate(s.sample_rate));
+        let from = from_rate.map_or_else(|| "?".to_string(), format_sample_rate);
+        let to = to_rate.map_or_else(|| "?".to_string(), format_sample_rate);
         parts.push(format!("{from} → {to}"));
     }
     if remixed {
-        let from = in_spec.map_or_else(|| "?".to_string(), |s| format_channels(s.channels.count()));
-        let to = out_spec.map_or_else(|| "?".to_string(), |s| format_channels(s.channels.count()));
+        let from = from_ch.map_or_else(|| "?".to_string(), format_channels);
+        let to = to_ch.map_or_else(|| "?".to_string(), format_channels);
         parts.push(format!("{from} → {to}"));
     }
     let (title, badge) = match (resampled, remixed) {

@@ -514,7 +514,7 @@ pub fn track_opener(track: Track, context: TrackContext) -> TrackOpener {
                     &track.api_source,
                     &context.player_source,
                     context.quality,
-                    TrackAudioQuality::Low,
+                    TrackAudioQuality::FlacHighestRes,
                     false,
                 ))
                 .map_err(|error| PipelineError::new(ErrorKind::Io, error.to_string()))?;
