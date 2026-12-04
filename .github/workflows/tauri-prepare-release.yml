@@ -24,49 +24,49 @@ jobs:
                       profile: release-lto
                       target: desktop
                       tag: hyperchad
-                      features: desktop,bundled,moosicbox-app-native
+                      features: desktop,bundled
 
                     - os: ubuntu-latest
                       profile: release-lto
                       target: desktop
                       tag: hyperchad-client
-                      features: desktop,client,moosicbox-app-native
+                      features: desktop,client
 
                     - os: windows-latest
                       profile: release-lto
                       target: desktop
                       tag: hyperchad
-                      features: desktop,bundled,moosicbox-app-native
+                      features: desktop,bundled
 
                     - os: windows-latest
                       profile: release-lto
                       target: desktop
                       tag: hyperchad-client
-                      features: desktop,client,moosicbox-app-native
+                      features: desktop,client
 
                     - os: macos-latest
                       profile: release-lto
                       target: desktop
                       tag: hyperchad
-                      features: desktop,bundled,moosicbox-app-native
+                      features: desktop,bundled
 
                     - os: macos-latest
                       profile: release-lto
                       target: desktop
                       tag: hyperchad-client
-                      features: desktop,client,moosicbox-app-native
+                      features: desktop,client
 
                     - os: ubuntu-latest
                       profile: release
                       target: android
                       tag: hyperchad
-                      features: android,bundled,moosicbox-app-native
+                      features: android,bundled
 
                     - os: ubuntu-latest
                       profile: release
                       target: android
                       tag: hyperchad-client
-                      features: android,client,moosicbox-app-native
+                      features: android,client
 
         steps:
             - name: Clean self-hosted runner

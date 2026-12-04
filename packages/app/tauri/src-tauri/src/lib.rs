@@ -54,10 +54,9 @@ use tauri::{AppHandle, Emitter, Manager as _};
 use tauri_plugin_fs::FsExt as _;
 use thiserror::Error;
 
-#[cfg(feature = "moosicbox-app-native")]
 mod host;
 mod mdns;
-#[cfg(all(desktop, feature = "moosicbox-app-native"))]
+#[cfg(desktop)]
 mod tray;
 
 /// Error type for Tauri player operations.
@@ -105,7 +104,6 @@ static STATE_LOCK: OnceLock<moosicbox_app_state::AppState> = OnceLock::new();
 static STATE: LazyLock<moosicbox_app_state::AppState> =
     LazyLock::new(|| STATE_LOCK.get().unwrap().clone());
 
-#[cfg(feature = "moosicbox-app-native")]
 static HTTP_APP: OnceLock<hyperchad::renderer_html_http::HttpApp<native_app::Renderer>> =
     OnceLock::new();
 
@@ -509,7 +507,7 @@ async fn handle_media_event(
 
 /// Handles a command from the desktop's media keys or now playing controls
 /// with the app's own playback actions.
-#[cfg(all(not(target_os = "android"), feature = "moosicbox-app-native"))]
+#[cfg(not(target_os = "android"))]
 async fn handle_media_event(
     event: app_tauri_plugin_player::MediaEvent,
 ) -> Result<(), TauriPlayerError> {
@@ -618,7 +616,6 @@ fn init_log() {
     LOG_RUNTIME.set(handle).expect("Failed to set LOG_RUNTIME");
 }
 
-#[cfg(feature = "moosicbox-app-native")]
 /// HTTP request structure for the native app's custom URI scheme handler.
 ///
 /// This type represents an HTTP request received via Tauri's custom protocol
@@ -639,7 +636,6 @@ pub struct HttpRequest {
     pub body: Option<Vec<u8>>,
 }
 
-#[cfg(feature = "moosicbox-app-native")]
 async fn handle_http_request(
     request: HttpRequest,
 ) -> Result<http::Response<Vec<u8>>, TauriPlayerError> {
@@ -685,9 +681,9 @@ async fn handle_http_request(
 /// # Panics
 ///
 /// * If the data directory cannot be obtained
-/// * If the application state fails to initialize (with `moosicbox-app-native` feature)
+/// * If the application state fails to initialize
 /// * If the `STATE_LOCK` has already been set
-/// * If the `HTTP_APP` has already been set (with `moosicbox-app-native` feature)
+/// * If the `HTTP_APP` has already been set
 /// * If sending the `WaitForStartup` command fails (with `bundled` feature)
 /// * If the bundled app server fails to start (with `bundled` feature)
 /// * If the `UPNP_LISTENER_HANDLE` has already been set
@@ -757,7 +753,6 @@ pub fn run() {
         );
     }
 
-    #[cfg(feature = "moosicbox-app-native")]
     {
         app_builder = app_builder.register_asynchronous_uri_scheme_protocol(
             "tauri",
@@ -831,7 +826,7 @@ pub fn run() {
         );
     }
 
-    #[cfg(all(desktop, feature = "moosicbox-app-native"))]
+    #[cfg(desktop)]
     {
         app_builder = app_builder.on_window_event(tray::on_window_event);
     }
@@ -859,25 +854,9 @@ pub fn run() {
                 .with_on_before_handle_playback_update_listener(propagate_state_to_plugin)
                 .with_on_after_update_playlist_listener(update_player_plugin_playlist);
 
-            #[cfg(feature = "moosicbox-app-native")]
             let state = runtime_handle.block_on(async move { moosicbox_app_native::init_app_state(state).await }).unwrap();
-            #[cfg(not(feature = "moosicbox-app-native"))]
-            {
-                let _ = ApiSource::register_library();
-
-                #[cfg(feature = "tidal")]
-                ApiSource::register("Tidal", "Tidal");
-
-                #[cfg(feature = "qobuz")]
-                ApiSource::register("Qobuz", "Qobuz");
-
-                #[cfg(feature = "yt")]
-                ApiSource::register("Yt", "YouTube Music");
-            }
-
             STATE_LOCK.set(state).unwrap();
 
-            #[cfg(feature = "moosicbox-app-native")]
             {
                 use hyperchad::{
                     color::Color, renderer_html_http::HttpApp,
@@ -1005,10 +984,7 @@ pub fn run() {
                 (ready.endpoint, server_task)
             };
 
-            #[cfg(all(feature = "bundled", not(feature = "moosicbox-app-native")))]
-            let _ = bundled_endpoint;
-
-            #[cfg(all(feature = "moosicbox-app-native", feature = "bundled"))]
+            #[cfg(feature = "bundled")]
             {
                 let (bundled_endpoint, server_task) = bundled_endpoint;
                 RT.block_on(STATE.activate_endpoint(
@@ -1029,7 +1005,7 @@ pub fn run() {
                     }
                 });
             }
-            #[cfg(all(feature = "moosicbox-app-native", not(feature = "bundled")))]
+            #[cfg(not(feature = "bundled"))]
             tauri::async_runtime::block_on(STATE.activate_persisted_connection(
                 moosicbox_app_native::DEFAULT_PROFILE,
             ))?;
@@ -1053,7 +1029,6 @@ pub fn run() {
             // The player plugin reports the system's media controls: the
             // notification and lock screen on Android, media keys and the
             // OS's now playing controls on desktop
-            #[cfg(any(target_os = "android", feature = "moosicbox-app-native"))]
             {
                 use app_tauri_plugin_player::PlayerExt as _;
 
@@ -1182,9 +1157,8 @@ pub fn run() {
     }
 }
 
-#[cfg(feature = "moosicbox-app-native")]
 mod native_app {
-    //! Native app renderer integration used by the `moosicbox-app-native` feature.
+    //! Native app renderer integration: the `HyperChad` app this shell hosts.
 
     use std::{
         collections::BTreeMap,

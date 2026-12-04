@@ -43,7 +43,7 @@ The MoosicBox Tauri Application provides:
 ### Development Features
 
 - **Bundled Mode**: Self-contained application with bundled services
-- **Native UI**: Optional native UI components with HyperChad
+- **HyperChad UI**: The app is the HyperChad MoosicBox app (`moosicbox_app_native`), served into the webview
 - **HTTP Server**: Built-in HTTP server for web interface
 - **Action System**: Comprehensive action handling system
 
@@ -169,7 +169,6 @@ cargo tauri build --bundles rpm  # Linux RPM
 ### Core Features
 
 - **`bundled`**: Include bundled MoosicBox services
-- **`moosicbox-app-native`**: Enable native UI components
 
 ### Audio Sources
 
@@ -231,7 +230,6 @@ cargo tauri build --bundles rpm  # Linux RPM
 
 ### Optional Dependencies
 
-- **HyperChad / moosicbox_app_native**: Native UI components (with `moosicbox-app-native`)
 - **moosicbox_app_tauri_bundled**: Bundled embedded services (with `bundled`)
 - **moosicbox_app_client**: Client integration hooks (with `client`)
 

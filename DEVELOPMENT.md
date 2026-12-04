@@ -112,7 +112,7 @@ nix develop .#fltk-renderer --command cargo run --bin fltk_renderer
 # Work on the Tauri app
 cd packages/app/tauri
 nix develop ../../..#tauri-hyperchad-vanilla-js --command pnpm tauri dev \
-  --features desktop,client,moosicbox-app-native
+  --features desktop,client
 cd ../../..
 
 # Work on Android development
