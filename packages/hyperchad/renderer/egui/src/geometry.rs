@@ -721,6 +721,10 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
         } else {
             placement.relative
         };
+        if is_dropdown(tree) {
+            // Its options show in its popup, not in the page.
+            return Ok(());
+        }
         for (child_index, child) in tree.children.iter().enumerate() {
             path.push(child_index);
             self.collect(
@@ -745,6 +749,16 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
         }
         Ok(())
     }
+}
+
+/// Whether `node` is a dropdown: a single-choice select, whose options are
+/// not laid out in the page.
+#[must_use]
+pub fn is_dropdown(node: &Container) -> bool {
+    matches!(
+        node.element,
+        hyperchad_transformer::Element::Select { multiple, .. } if multiple != Some(true)
+    )
 }
 
 /// CSS painting order without `z-index` (CSS 2.2 Appendix E).

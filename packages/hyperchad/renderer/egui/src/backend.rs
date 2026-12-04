@@ -895,6 +895,9 @@ pub struct BackendFrame<C> {
     style_generation: u64,
     pointer_gesture: u64,
     active_gestures: BTreeMap<u8, (u64, Option<ElementKey>)>,
+    /// Buttons pressed over an egui popup (a dropdown's list): the popup
+    /// handles them, and the page underneath sees neither press nor release.
+    popup_presses: std::collections::BTreeSet<u8>,
     events: crate::events::EventRouter,
     keyboard: NativeKeyboardState,
     pub routed_events: Vec<crate::events::UiEvent>,
@@ -961,6 +964,7 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 style_generation: 0,
                 pointer_gesture: 0,
                 active_gestures: BTreeMap::new(),
+                popup_presses: std::collections::BTreeSet::new(),
                 events: crate::events::EventRouter::new(),
                 keyboard: NativeKeyboardState::default(),
                 routed_events: Vec::new(),
@@ -1687,6 +1691,16 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                     pos,
                     button,
                     pressed,
+                    ..
+                } if if pressed {
+                    over_popup(ctx, pos) && self.popup_presses.insert(button as u8)
+                } else {
+                    self.popup_presses.remove(&(button as u8))
+                } => {}
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
                     modifiers,
                 } => {
                     let hit_widget = native_hit_owner(snapshot, pos, &self.interactions, |key| {
@@ -1912,6 +1926,13 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
     pub fn ready(&self, painter: &impl FramePainter) -> bool {
         !self.backlog && self.geometry.is_some() && painter.pending_resources() == 0
     }
+}
+
+/// Whether `pos` is over an egui popup, such as a dropdown's open list,
+/// which takes the pointer from the page beneath it.
+fn over_popup(ctx: &egui::Context, pos: egui::Pos2) -> bool {
+    ctx.layer_id_at(pos)
+        .is_some_and(|layer| matches!(layer.order, egui::Order::Foreground | egui::Order::Tooltip))
 }
 
 /// Paints an element being dragged: its outline follows the pointer over a

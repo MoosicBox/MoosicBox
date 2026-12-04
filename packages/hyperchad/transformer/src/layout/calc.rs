@@ -120,6 +120,8 @@ const TEXT_FIELD_PADDING_X: f32 = 2.0;
 const TEXT_FIELD_PADDING_Y: f32 = 1.0;
 /// A browser text field's default border width.
 const TEXT_FIELD_BORDER: f32 = 2.0;
+/// The width of a dropdown's arrow, inside its right edge.
+const SELECT_ARROW_WIDTH: f32 = 16.0;
 
 impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
     fn new(
@@ -330,8 +332,13 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
             Element::Textarea { rows, cols, .. } => {
                 (count(cols.as_ref(), 20.0)?, count(rows.as_ref(), 2.0)?)
             }
-            // Select/file chrome has no approved shared policy. Do not pretend
-            // these controls are text editors; explicit authored sizes remain.
+            // A dropdown is as wide as its widest option, with an arrow, and
+            // one line tall: its options open in a popup, outside the page.
+            Element::Select { multiple, .. } if *multiple != Some(true) => {
+                return self.dropdown_size(node);
+            }
+            // List box and file chrome have no approved shared policy. Do not
+            // pretend these controls are text editors; authored sizes remain.
             _ => return Ok(None),
         };
         if node.width.is_some() && node.height.is_some() {
@@ -374,6 +381,60 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
             });
         }
         Ok(Some((width, height)))
+    }
+
+    /// A dropdown's size: its widest option label and its arrow, one line
+    /// tall, inside the same default chrome as a text field.
+    fn dropdown_size(&self, node: &Container) -> Result<Option<(f32, f32)>, LayoutError> {
+        fn label(node: &Container) -> String {
+            match &node.element {
+                crate::Element::Text { value } | crate::Element::Raw { value } => value.clone(),
+                _ => node.children.iter().map(label).collect(),
+            }
+        }
+        if node.width.is_some() && node.height.is_some() {
+            return Ok(None);
+        }
+        let mut width = 0.0f32;
+        for option in &node.children {
+            if matches!(option.element, crate::Element::Option { .. }) {
+                width = width.max(self.measure(node, &label(option), f32::INFINITY)?.width());
+            }
+        }
+        let height = self.measure(node, "0", f32::INFINITY)?.height();
+        let (chrome_x, chrome_y) = if Self::authored_box(node) {
+            (0.0, 0.0)
+        } else {
+            (
+                2.0f32.mul_add(TEXT_FIELD_PADDING_X, 2.0 * TEXT_FIELD_BORDER),
+                2.0f32.mul_add(TEXT_FIELD_PADDING_Y, 2.0 * TEXT_FIELD_BORDER),
+            )
+        };
+        Ok(Some((
+            width + chrome_x + SELECT_ARROW_WIDTH,
+            height + chrome_y,
+        )))
+    }
+
+    /// Whether the author styled a control's box, replacing its default
+    /// padding and border.
+    fn authored_box(node: &Container) -> bool {
+        [
+            &node.padding_left,
+            &node.padding_right,
+            &node.padding_top,
+            &node.padding_bottom,
+        ]
+        .iter()
+        .any(|x| x.is_some())
+            || [
+                &node.border_left,
+                &node.border_right,
+                &node.border_top,
+                &node.border_bottom,
+            ]
+            .iter()
+            .any(|x| x.is_some())
     }
 
     fn record(&self, error: LayoutError) {

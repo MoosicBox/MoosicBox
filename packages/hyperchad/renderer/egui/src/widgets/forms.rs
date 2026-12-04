@@ -1064,7 +1064,9 @@ impl WidgetAdapter for FormsAdapter {
                 }
                 response
             }
-            Value::Selected(_) => paint_select(ui, field, rect, &mut self.changes),
+            Value::Selected(_) => {
+                paint_select(ui, field, authored, calculated, geometry, &mut self.changes)?
+            }
             Value::Files => paint_file(
                 ui,
                 field,
@@ -1553,20 +1555,34 @@ fn editor_display(text: &str, whitespace: WhiteSpace, password: bool) -> String 
         .collect()
 }
 
+/// The width of a dropdown's arrow area, inside its right edge.
+const SELECT_ARROW_WIDTH: f32 = 16.0;
+
+/// Paints a select. A dropdown (single choice) is a field like a browser's:
+/// white with a gray border, the chosen label and an arrow, opening a list of
+/// its options when clicked. A list box (`multiple`) shows its options in
+/// the page, which paint themselves.
+#[allow(clippy::too_many_lines)]
 fn paint_select(
     ui: &mut egui::Ui,
     field: &mut Field,
-    rect: egui::Rect,
+    authored: &Container,
+    calculated: &Container,
+    geometry: &NodeGeometry<ElementKey>,
     changes: &mut Vec<FormChange>,
-) -> egui::Response {
+) -> Result<egui::Response, String> {
+    let rect = geometry.content_box;
+    let scale = geometry.transform.scale;
     let id = field.id();
+    let multiple = field.multiple;
+    let enabled = !field.disabled;
     let Value::Selected(selected) = &mut field.value else {
         unreachable!()
     };
     let mut response = ui
-        .add_enabled_ui(!field.disabled, |ui| ui.interact(rect, id, Sense::click()))
+        .add_enabled_ui(enabled, |ui| ui.interact(rect, id, Sense::click()))
         .inner;
-    if !field.disabled && response.has_focus() {
+    if enabled && response.has_focus() {
         let direction = ui.input(|input| {
             if input.key_pressed(Key::ArrowDown) {
                 1
@@ -1601,11 +1617,106 @@ fn paint_select(
                     .or_else(|| indices.last().copied())
             };
             if let Some(next) = next {
-                if field.multiple && ui.input(|input| input.modifiers.shift) {
+                if multiple && ui.input(|input| input.modifiers.shift) {
                     selected.insert(next);
                 } else {
                     *selected = BTreeSet::from([next]);
                 }
+                response.mark_changed();
+            }
+        }
+    }
+    if !multiple {
+        let mut style = field.style.clone();
+        style.families = calculated.font_family.clone().or(style.families);
+        style.color = calculated.color.or(style.color);
+        let size = calculated
+            .calculated_font_size
+            .or_else(|| (!style.authored_size).then_some(14.0))
+            .ok_or("select requires calculated inherited font size")?
+            * scale;
+        let registry = FontRegistry::for_context(ui.ctx());
+        let font = style
+            .job(&registry, "", size, f32::INFINITY, WhiteSpace::Normal)?
+            .sections[0]
+            .format
+            .font_id
+            .clone();
+        let default_chrome = default_field_chrome(authored);
+        let default_field = default_chrome && authored.background.is_none();
+        let foreground = if default_field && authored.color.is_none() {
+            FIELD_TEXT
+        } else {
+            style
+                .color
+                .map_or_else(|| ui.visuals().text_color(), super::paint::color)
+        };
+        if default_field {
+            paint_default_field(ui.painter(), rect, scale);
+        }
+        let inset = if default_chrome {
+            FIELD_INSET_X * scale
+        } else {
+            0.0
+        };
+        let arrow = SELECT_ARROW_WIDTH * scale;
+        let label = selected
+            .first()
+            .and_then(|index| field.spec.choices.get(*index))
+            .map_or("", |choice| choice.label.as_str());
+        let painter = ui.painter().with_clip_rect(
+            ui.clip_rect()
+                .intersect(rect.with_max_x(rect.right() - arrow)),
+        );
+        painter.text(
+            rect.left_center() + egui::vec2(inset, 0.0),
+            egui::Align2::LEFT_CENTER,
+            label,
+            font.clone(),
+            foreground,
+        );
+        // A chevron pointing down, centered in the arrow area.
+        let center = egui::pos2(rect.right() - arrow / 2.0, rect.center().y);
+        let half = 3.5 * scale;
+        ui.painter().add(egui::Shape::line(
+            vec![
+                center + egui::vec2(-half, -half / 2.0),
+                center + egui::vec2(0.0, half / 2.0),
+                center + egui::vec2(half, -half / 2.0),
+            ],
+            egui::Stroke::new(1.5 * scale, foreground),
+        ));
+        if default_field && response.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                FIELD_RADIUS * scale,
+                egui::Stroke::new(2.0 * scale, FIELD_FOCUS),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if enabled {
+            let mut chosen = None;
+            egui::Popup::menu(&response)
+                .id(id.with("hyperchad-select-popup"))
+                .width(rect.width())
+                .show(|ui| {
+                    for (index, choice) in field.spec.choices.iter().enumerate() {
+                        let option = ui.add_enabled(
+                            !choice.disabled,
+                            egui::Button::selectable(
+                                selected.contains(&index),
+                                egui::RichText::new(&choice.label).font(font.clone()),
+                            ),
+                        );
+                        if option.clicked() {
+                            chosen = Some(index);
+                        }
+                    }
+                });
+            if let Some(index) = chosen
+                && !selected.contains(&index)
+            {
+                *selected = BTreeSet::from([index]);
                 response.mark_changed();
             }
         }
@@ -1616,15 +1727,8 @@ fn paint_select(
         .map(|choice| choice.label.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    ui.painter().text(
-        rect.left_center(),
-        egui::Align2::LEFT_CENTER,
-        &label,
-        egui::FontId::default(),
-        ui.visuals().text_color(),
-    );
     response.widget_info(|| {
-        let mut info = WidgetInfo::labeled(Role::ComboBox, !field.disabled, &field.label);
+        let mut info = WidgetInfo::labeled(Role::ComboBox, enabled, &field.label);
         info.current_text_value = Some(label.clone());
         info
     });
@@ -1638,7 +1742,7 @@ fn paint_select(
                 .collect(),
         });
     }
-    response
+    Ok(response)
 }
 
 impl FormsAdapter {
