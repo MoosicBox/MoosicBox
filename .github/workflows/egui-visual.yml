@@ -1,0 +1,113 @@
+name: HyperChad egui visual
+
+on:
+    push:
+        branches: ["master"]
+        paths:
+            - packages/hyperchad/**
+            - packages/app/native/**
+            - packages/server/**
+            - flake.nix
+            - flake.lock
+            - .github/workflows/egui-visual.yml
+            - "!**/*.md"
+    pull_request:
+        branches: ["master"]
+        paths:
+            - packages/hyperchad/**
+            - packages/app/native/**
+            - packages/server/**
+            - flake.nix
+            - flake.lock
+            - .github/workflows/egui-visual.yml
+            - "!**/*.md"
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+    CARGO_TERM_COLOR: always
+
+jobs:
+    headless:
+        name: Unit, feedback and layout snapshot tests
+        runs-on: ubuntu-24.04
+        timeout-minutes: 60
+
+        steps:
+            - uses: actions/checkout@v6
+
+            - uses: dtolnay/rust-toolchain@stable
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  shared-key: egui-headless
+
+            - name: Install system dependencies
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y libwayland-dev libxkbcommon-dev libasound2-dev
+
+            - name: egui renderer unit and feedback tests
+              run: cargo test -p hyperchad_renderer_egui --features feedback,fail-on-warnings
+
+            - name: Layout snapshots of the real app views
+              run: cargo test -p moosicbox_app_native_ui --test egui_layout
+
+            - uses: actions/setup-python@v6
+              with:
+                  python-version: "3.13"
+
+            - name: Launcher, runner and fixture contract tests
+              run: |
+                  python -m pip install pillow
+                  python -B -m unittest discover -s packages/hyperchad/renderer/egui/scripts -p 'test_*.py' -v
+
+    native:
+        name: Native visual suite (Xvfb, llvmpipe)
+        runs-on: ubuntu-24.04
+        timeout-minutes: 120
+
+        steps:
+            - uses: actions/checkout@v6
+              with:
+                  # The reference screenshots are Git LFS objects.
+                  lfs: true
+
+            - uses: cachix/install-nix-action@v31
+              with:
+                  github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  shared-key: egui-native
+
+            - name: Run every scenario
+              run: packages/hyperchad/renderer/egui/scripts/run-visual-suite --run ci
+
+            - name: Upload screenshots and evidence
+              if: always()
+              uses: actions/upload-artifact@v6
+              with:
+                  name: egui-visual-${{ github.run_id }}
+                  path: |
+                      target/egui-visual/ci/summary.*
+                      target/egui-visual/ci/build.log
+                      target/egui-visual/ci/*/native/metadata.json
+                      target/egui-visual/ci/*/native/app.log
+                      target/egui-visual/ci/*/native/interaction/*.png
+                      target/egui-visual/ci/*/native/interaction/state.json
+                      target/egui-visual/ci/*/native/screenshot.png
+                      target/egui-visual/ci/*/compare/**
+                      target/egui-visual/ci/*/launcher.log
+                  if-no-files-found: warn
+                  retention-days: 14
+
+            - name: Summary
+              if: always()
+              run: cat target/egui-visual/ci/summary.md >> "$GITHUB_STEP_SUMMARY" || true
