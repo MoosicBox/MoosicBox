@@ -526,6 +526,17 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> EguiRenderer<C> {
         Ok(frame)
     }
 
+    /// Wake the UI thread, if it has started, to drain producer queues.
+    fn request_repaint(&self) {
+        if let Some(ctx) = &*self
+            .context
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            ctx.request_repaint();
+        }
+    }
+
     /// Next external `http`/`https` link the user followed, for the host to open
     /// in the system browser. `None` once the native window has closed.
     pub async fn wait_for_navigation(&self) -> Option<String> {
@@ -703,25 +714,27 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> hyperchad_renderer::Renderer f
     ) {
         self.responsive.insert(name, trigger);
     }
+    /// Waits for room in the bounded input queue rather than dropping the
+    /// event, waking the UI first so a full queue drains.
     async fn emit_event(
         &self,
         event_name: String,
         event_value: Option<String>,
     ) -> Result<(), Box<dyn std::error::Error + Send>> {
+        self.request_repaint();
         self.input_sender
-            .try_send(crate::events::InputEvent::Named {
+            .send_async(crate::events::InputEvent::Named {
                 name: event_name,
                 value: event_value.map_or(
                     crate::events::EventValue::Null,
                     crate::events::EventValue::String,
                 ),
             })
+            .await
             .map_err(|e| {
                 Box::new(std::io::Error::other(e.to_string())) as Box<dyn std::error::Error + Send>
             })?;
-        if let Some(ctx) = &*self.context.lock().unwrap() {
-            ctx.request_repaint();
-        }
+        self.request_repaint();
         Ok(())
     }
     async fn render(
@@ -743,14 +756,17 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> hyperchad_renderer::Renderer f
                 Box::new(std::io::Error::other(e.to_string())) as Box<dyn std::error::Error + Send>
             })
     }
+    /// Waits for room in the document mailbox, like `render`, so no canvas
+    /// update is lost when the queue is full.
     async fn render_canvas(
         &self,
-        _update: hyperchad_renderer::canvas::CanvasUpdate,
+        update: hyperchad_renderer::canvas::CanvasUpdate,
     ) -> Result<(), Box<dyn std::error::Error + Send>> {
         self.handle
-            .submit(crate::runtime::DocumentCommand::Canvas(
-                crate::canvas::CanvasCommand::Update(_update),
+            .submit_async(crate::runtime::DocumentCommand::Canvas(
+                crate::canvas::CanvasCommand::Update(update),
             ))
+            .await
             .map_err(|error| {
                 Box::new(std::io::Error::other(error.to_string()))
                     as Box<dyn std::error::Error + Send>
@@ -2081,6 +2097,77 @@ mod tests {
         assert!(matches!(
             pending.as_mut().poll(&mut context),
             std::task::Poll::Ready(Ok(()))
+        ));
+    }
+
+    #[test]
+    fn full_queues_delay_events_and_canvas_updates_instead_of_dropping_them() {
+        use hyperchad_renderer::{
+            Renderer,
+            canvas::{CanvasAction, CanvasUpdate},
+        };
+        use std::future::Future;
+        let (custom, _) = flume::unbounded();
+        let (resize, _) = flume::unbounded();
+        let renderer = EguiRenderer::new(
+            hyperchad_router::Router::new(),
+            custom,
+            resize,
+            std::sync::Arc::new(hyperchad_router::ClientInfo::default()),
+            Calc,
+        );
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut frame = renderer.take_frame(&egui::Context::default()).unwrap();
+
+        // Fill the document mailbox; the canvas update waits for a slot.
+        for _ in 0..crate::runtime::DEFAULT_DOCUMENT_CAPACITY {
+            renderer
+                .submit(hyperchad_renderer::View::default(), ViewOrigin::Navigation)
+                .unwrap();
+        }
+        let mut canvas = Box::pin(renderer.render_canvas(CanvasUpdate {
+            target: "chart".into(),
+            canvas_actions: vec![CanvasAction::Clear],
+        }));
+        assert!(canvas.as_mut().poll(&mut context).is_pending());
+        let mut applied = Vec::new();
+        let _ = frame.inbox.drain(&mut frame.document, 1, |_, _| {
+            Err("unexpected canvas".to_owned())
+        });
+        assert!(matches!(
+            canvas.as_mut().poll(&mut context),
+            std::task::Poll::Ready(Ok(()))
+        ));
+        let _ = frame
+            .inbox
+            .drain(&mut frame.document, usize::MAX, |_, command| {
+                applied.push(command);
+                Err("recorded".to_owned())
+            });
+        assert_eq!(applied.len(), 1, "the delayed canvas update is delivered");
+
+        // Fill the input queue; the named event waits for a slot.
+        let receiver = frame.input_receiver.take().unwrap();
+        let capacity = receiver.capacity().unwrap();
+        for index in 0..capacity {
+            assert!(matches!(
+                Box::pin(renderer.emit_event(format!("fill-{index}"), None))
+                    .as_mut()
+                    .poll(&mut context),
+                std::task::Poll::Ready(Ok(()))
+            ));
+        }
+        let mut event = Box::pin(renderer.emit_event("last".into(), Some("value".into())));
+        assert!(event.as_mut().poll(&mut context).is_pending());
+        assert!(receiver.try_recv().is_ok());
+        assert!(matches!(
+            event.as_mut().poll(&mut context),
+            std::task::Poll::Ready(Ok(()))
+        ));
+        let last = receiver.try_iter().last();
+        assert!(matches!(
+            last,
+            Some(crate::events::InputEvent::Named { name, .. }) if name == "last"
         ));
     }
 
