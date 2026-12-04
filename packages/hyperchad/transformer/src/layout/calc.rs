@@ -61,6 +61,43 @@ pub(crate) fn inline_level(node: &Container) -> bool {
         )
 }
 
+// Inline formatting contexts (CSS 2 §9.4.2). A block container holding only
+// inline-level content (text and inline-level boxes) lays it out in line
+// boxes: side by side, wrapping onto the next line when the line is full.
+// The calculator expresses that as a wrapping, centered row; the HTML renderer
+// emits the same markup as a plain block, so the browser does the same.
+mod inline_formatting {
+    use hyperchad_transformer_models::{AlignItems, LayoutDirection, LayoutOverflow};
+
+    use crate::{Container, Element};
+
+    fn inline_content(node: &Container) -> bool {
+        matches!(node.element, Element::Raw { .. } | Element::Text { .. })
+            || super::inline_level(node)
+    }
+
+    fn block_of_inline_content(node: &Container) -> bool {
+        !node.is_flex_container()
+            && node.overflow_x == LayoutOverflow::Expand
+            && node.overflow_y == LayoutOverflow::Expand
+            && !super::table_layout::structural(node)
+            && node.relative_positioned_elements().count() > 1
+            && node.relative_positioned_elements().all(inline_content)
+    }
+
+    pub(super) fn line_boxes(root: &mut Container) {
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            if block_of_inline_content(node) {
+                node.direction = LayoutDirection::Row;
+                node.overflow_x = LayoutOverflow::Wrap { grid: false };
+                node.align_items = Some(AlignItems::Center);
+            }
+            stack.extend(node.children.iter_mut());
+        }
+    }
+}
+
 /// A browser text field's default horizontal padding (`padding: 1px 2px`).
 const TEXT_FIELD_PADDING_X: f32 = 2.0;
 /// A browser text field's default vertical padding.
@@ -1431,6 +1468,7 @@ impl<F: FontMetrics> Calc for Calculator<F> {
         let view_height = container.calculated_height.unwrap_or_default();
         let scrollbar_size = self.scrollbar_size();
         scrollbar_gutter::reset(container, scrollbar_size);
+        inline_formatting::line_boxes(container);
 
         let mut changed = false;
         for _ in 0..scrollbar_gutter::MAX_PASSES {
@@ -3153,6 +3191,7 @@ mod pass_positioning {
                         let mut max_col_count = 0;
                         let mut row_width = 0.0;
                         let gaps = &mut bumpalo::collections::Vec::new_in(arena);
+                        let mut line_widths: Vec<f32> = Vec::new();
                         let grid_cell_size = parent
                             .grid_cell_size
                             .as_ref()
@@ -3206,6 +3245,8 @@ mod pass_positioning {
                                 moosicbox_assert::assert!(row > last_row);
 
                                 let gap = add_gap(row_width, col_count);
+                                #[allow(clippy::cast_precision_loss)]
+                                line_widths.push(column_gap.mul_add((col_count.max(1) - 1) as f32, row_width));
                                 log::trace!("position_elements: (r{row}, c{col}) gap={gap}");
 
                                 if grid && col_count > max_col_count {
@@ -3226,6 +3267,31 @@ mod pass_positioning {
                         }
 
                         add_gap(row_width, col_count);
+                        #[allow(clippy::cast_precision_loss)]
+                        line_widths.push(column_gap.mul_add((col_count.max(1) - 1) as f32, row_width));
+
+                        // `text-align` places each line of inline content
+                        // (see `inline_formatting`) inside the container.
+                        let line_factor = relative_container
+                            .text_align
+                            .and_then(|text_align| match text_align {
+                                TextAlign::Start | TextAlign::Justify => None,
+                                TextAlign::Center => Some(0.5),
+                                TextAlign::End => Some(1.0),
+                            })
+                            .filter(|_| {
+                                !grid
+                                    && justify_content == JustifyContent::Start
+                                    && parent.relative_positioned_elements().all(|x| {
+                                        x.is_span() || crate::layout::calc::inline_level(x)
+                                    })
+                            });
+                        let line_offset = |row: u32| {
+                            line_factor.map_or(0.0, |factor| {
+                                let width = line_widths.get(row as usize).copied().unwrap_or_default();
+                                ((container_width - width) * factor).max(0.0)
+                            })
+                        };
 
                         #[allow(unused_assignments)]
                         if col_count > max_col_count {
@@ -3242,7 +3308,27 @@ mod pass_positioning {
                             JustifyContent::SpaceEvenly => gap,
                         };
 
-                        let mut x = first_gap(gap);
+                        // Items align inside their line (`align-items`) in
+                        // a wrapping row of inline content.
+                        let mut line_heights: Vec<f32> = Vec::new();
+                        let align_factor = match align_items {
+                            AlignItems::Center if !grid => Some(0.5),
+                            AlignItems::End if !grid => Some(1.0),
+                            _ => None,
+                        };
+                        if align_factor.is_some() {
+                            for child in parent.relative_positioned_elements() {
+                                if let Some(LayoutPosition::Wrap { row, .. }) = child.calculated_position {
+                                    let row = row as usize;
+                                    if line_heights.len() <= row {
+                                        line_heights.resize(row + 1, 0.0);
+                                    }
+                                    line_heights[row] = line_heights[row].max(child.bounding_calculated_height().unwrap_or_default());
+                                }
+                            }
+                        }
+
+                        let mut x = first_gap(gap) + line_offset(0);
                         let mut y = 0.0;
 
                         let mut max_height = 0.0;
@@ -3265,7 +3351,7 @@ mod pass_positioning {
                                     gap = gaps.get(row as usize).copied().unwrap_or_default();
                                 }
 
-                                x = first_gap(gap);
+                                x = first_gap(gap) + line_offset(row);
                                 y += max_height + row_gap;
                                 max_height = 0.0;
                                 last_row = row;
@@ -3285,6 +3371,10 @@ mod pass_positioning {
                                 max_height = child_height;
                             }
 
+                            let y = align_factor.map_or(y, |factor| {
+                                let line = line_heights.get(row as usize).copied().unwrap_or_default();
+                                (line - child_height).max(0.0).mul_add(factor, y)
+                            });
                             log::trace!(
                                 "position_elements: setting wrapped position ({x}, {y}):\n{child}"
                             );
@@ -5751,7 +5841,9 @@ mod test {
 
         #[test_log::test]
         fn calc_calculates_table_column_widths_the_same_across_headers_and_body() {
-            // P4 policy correction: Intrinsic outer tracks 34/300 receive equal 449px surplus; body padding remains inside tracks.
+            // P4 policy correction: Intrinsic outer tracks 46/300 (the number and the
+            // hidden play button share a line) receive equal 443px surplus; body
+            // padding remains inside tracks.
             let mut container: Container = html! {
                 table {
                     thead {
@@ -5794,13 +5886,13 @@ mod test {
                                 children: vec![Container {
                                     children: vec![
                                         Container {
-                                            calculated_width: Some(483.0),
+                                            calculated_width: Some(489.0),
                                             ..container.children[0].children[0].children[0].children
                                                 [0]
                                             .clone()
                                         },
                                         Container {
-                                            calculated_width: Some(749.0),
+                                            calculated_width: Some(743.0),
                                             ..container.children[0].children[0].children[0].children
                                                 [1]
                                             .clone()
@@ -5814,13 +5906,13 @@ mod test {
                                 children: vec![Container {
                                     children: vec![
                                         Container {
-                                            calculated_width: Some(463.0),
+                                            calculated_width: Some(469.0),
                                             ..container.children[0].children[1].children[0].children
                                                 [0]
                                             .clone()
                                         },
                                         Container {
-                                            calculated_width: Some(729.0),
+                                            calculated_width: Some(723.0),
                                             ..container.children[0].children[1].children[0].children
                                                 [1]
                                             .clone()
@@ -6589,6 +6681,37 @@ mod test {
                 calculated_height: Some(40.0),
                 ..container
             },
+        );
+    }
+
+    #[test_log::test]
+    fn inline_content_of_a_block_container_shares_line_boxes() {
+        // Like the settings page's `div { "Name: " input }`
+        let mut container: Container = html! {
+            div sx-width=(500) {
+                div { "Name: " input type="text" name="name"; }
+                div { "block" }
+            }
+        }
+        .into_string()
+        .try_into()
+        .unwrap();
+        container.calculated_width = Some(600.0);
+        container.calculated_height = Some(100.0);
+
+        CALCULATOR.calc(&mut container);
+
+        let line = &container.children[0].children[0];
+        let (label, input) = (&line.children[0], &line.children[1]);
+        pretty_assertions::assert_eq!(label.calculated_x, Some(0.0));
+        pretty_assertions::assert_eq!(input.calculated_x, label.calculated_width);
+        pretty_assertions::assert_eq!(input.calculated_y, Some(0.0));
+        // Centered in the line, as the input's baseline-aligned label is
+        pretty_assertions::assert_eq!(label.calculated_y, Some(3.0));
+        pretty_assertions::assert_eq!(line.calculated_height, input.calculated_height);
+        pretty_assertions::assert_eq!(
+            container.children[0].children[1].calculated_y,
+            line.calculated_height
         );
     }
 
@@ -15095,9 +15218,12 @@ mod test {
             CALCULATOR.calc(&mut container);
             let parent = &container.children[0];
 
-            pretty_assertions::assert_eq!(parent.children[0].calculated_x, Some(36.0));
-            pretty_assertions::assert_eq!(parent.children[1].calculated_x, Some(30.0));
+            // Inline content shares line boxes: "ab" and the span fill the
+            // first line (68 of 100), "cdef" wraps onto the second.
+            pretty_assertions::assert_eq!(parent.children[0].calculated_x, Some(16.0));
+            pretty_assertions::assert_eq!(parent.children[1].calculated_x, Some(44.0));
             pretty_assertions::assert_eq!(parent.children[2].calculated_x, Some(22.0));
+            pretty_assertions::assert_eq!(parent.children[2].calculated_y, Some(14.0));
         }
 
         #[test_log::test]
