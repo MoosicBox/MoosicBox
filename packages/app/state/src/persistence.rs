@@ -28,7 +28,11 @@
 //! # }
 //! ```
 
-use std::{collections::BTreeSet, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::Arc,
+};
 
 use hyperchad::state::{StatePersistence as _, sqlite::SqlitePersistence};
 use moosicbox_app_models::Connection;
@@ -55,8 +59,12 @@ pub enum PersistenceKey {
     Connections,
     /// Default location for downloaded files
     DefaultDownloadLocation,
-    /// The zone or output that playback is sent to
+    /// The zone or output that playback is sent to, from before targets
+    /// were remembered per server
     PlaybackTarget,
+    /// The zone or output that playback is sent to on each server, by
+    /// [`ConnectionConfig::server_scope`]
+    PlaybackTargets,
     /// The audio format playback is transcoded to
     PlaybackQuality,
     /// Whether closing the window keeps the app running in the tray
@@ -497,7 +505,7 @@ impl AppState {
     }
 
     /// Sets the zone or output that playback is sent to, and remembers it
-    /// for future application starts.
+    /// for the current server on future application starts.
     ///
     /// # Errors
     ///
@@ -507,7 +515,24 @@ impl AppState {
         playback_target: Option<PlaybackTarget>,
     ) -> Result<(), AppStateError> {
         let persistence = self.persistence().await;
-        if let Some(target) = &playback_target {
+        let scope = self.connection_scope.read().await.clone();
+        if let Some(scope) = scope {
+            let mut targets: BTreeMap<String, PlaybackTarget> = persistence
+                .get(PersistenceKey::PlaybackTargets)
+                .await?
+                .unwrap_or_default();
+            if let Some(target) = &playback_target {
+                targets.insert(scope, target.clone());
+            } else {
+                targets.remove(&scope);
+            }
+            persistence
+                .set(PersistenceKey::PlaybackTargets, &targets)
+                .await?;
+            // The single target from before this belonged to a server too;
+            // once any server has its own, it'd only be applied to the wrong one
+            persistence.remove(PersistenceKey::PlaybackTarget).await?;
+        } else if let Some(target) = &playback_target {
             persistence
                 .set(PersistenceKey::PlaybackTarget, target)
                 .await?;
@@ -518,6 +543,23 @@ impl AppState {
         *self.current_playback_target.write().await = playback_target;
 
         Ok(())
+    }
+
+    /// The playback target remembered for the server `scope`, if any.
+    ///
+    /// # Errors
+    ///
+    /// * If reading the persisted targets fails
+    pub(crate) async fn remembered_playback_target(
+        &self,
+        scope: &str,
+    ) -> Result<Option<PlaybackTarget>, AppStateError> {
+        let Some(persistence) = self.persistence.read().await.clone() else {
+            return Ok(None);
+        };
+        let targets: Option<BTreeMap<String, PlaybackTarget>> =
+            persistence.get(PersistenceKey::PlaybackTargets).await?;
+        Ok(targets.and_then(|mut targets| targets.remove(scope)))
     }
 
     /// Whether closing the window keeps the app running in the system tray.

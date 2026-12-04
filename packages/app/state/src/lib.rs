@@ -276,6 +276,13 @@ pub struct ConnectionConfig {
 }
 
 impl ConnectionConfig {
+    /// The server and profile this connection talks to. Sessions, audio
+    /// zones and players only mean something within one of these.
+    #[must_use]
+    pub fn server_scope(&self) -> String {
+        format!("{}#{}", self.api_url, self.profile)
+    }
+
     /// Creates a validated runtime connection configuration.
     ///
     /// # Errors
@@ -473,6 +480,17 @@ pub struct PlaybackTargetSessionPlayer {
     pub player_type: PlayerType,
 }
 
+/// The choices made while connected to one server: the session being
+/// looked at and where playback goes. They're kept per server so switching
+/// connections never applies one server's ids to another.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConnectionSelection {
+    /// The session being looked at
+    pub session_id: Option<u64>,
+    /// Where playback goes
+    pub playback_target: Option<PlaybackTarget>,
+}
+
 type ConnectionTask = switchy_async::task::JoinHandle<Result<(), AppStateError>>;
 type ConnectionTasks = Arc<RwLock<Vec<ConnectionTask>>>;
 
@@ -584,6 +602,11 @@ pub struct AppState {
     >,
     /// Currently selected session identifier
     pub current_session_id: Arc<RwLock<Option<u64>>>,
+    /// [`ConnectionConfig::server_scope`] of the last activated connection,
+    /// kept through a disconnect so reconnecting elsewhere is still a switch
+    pub connection_scope: Arc<RwLock<Option<String>>>,
+    /// Selections left behind on other servers this run, by server scope
+    pub connection_selections: Arc<RwLock<BTreeMap<String, ConnectionSelection>>>,
     /// List of all audio zones with their sessions
     pub current_audio_zones: Arc<RwLock<Vec<ApiAudioZoneWithSession>>>,
     /// List of all available players
@@ -680,6 +703,8 @@ impl std::fmt::Debug for AppState {
             .field("current_sessions", &self.current_sessions)
             .field("default_download_location", &self.default_download_location)
             .field("current_session_id", &self.current_session_id)
+            .field("connection_scope", &self.connection_scope)
+            .field("connection_selections", &self.connection_selections)
             .field("current_audio_zones", &self.current_audio_zones)
             .field("current_players", &self.current_players)
             .finish_non_exhaustive()
@@ -771,6 +796,7 @@ impl AppState {
         self.cancel_connection_tasks().await;
         self.set_connection_status(ConnectionStatus::Connecting)
             .await;
+        self.enter_connection_scope(&config).await?;
         {
             let _publication = self.resource_publication.lock().await;
             *self.connection_config.write().await = Some(config.clone());
@@ -820,6 +846,91 @@ impl AppState {
             .collect::<BTreeMap<_, _>>();
 
         REMOTE_MUSIC_APIS.upsert(config.profile.clone(), Arc::new(apis));
+    }
+
+    /// Makes the state belong to `config`'s server.
+    ///
+    /// Moving to another server sets the current selection aside for when it
+    /// comes back, restores the one last used there, and drops everything
+    /// that came from the old server: its sessions, zones, connections and
+    /// players (stopping any that were playing). Players are never carried
+    /// over, since they'd keep a session id that means something else on the
+    /// new server.
+    ///
+    /// # Errors
+    ///
+    /// * If reading the remembered playback target fails
+    async fn enter_connection_scope(&self, config: &ConnectionConfig) -> Result<(), AppStateError> {
+        let scope = config.server_scope();
+        let previous = self.connection_scope.write().await.replace(scope.clone());
+        if previous.as_ref() == Some(&scope) {
+            return Ok(());
+        }
+        let remembered_target = self.remembered_playback_target(&scope).await?;
+
+        let Some(previous) = previous else {
+            // The first connection this run keeps the target loaded at
+            // startup unless one was remembered for this server
+            if remembered_target.is_some() {
+                *self.current_playback_target.write().await = remembered_target;
+            }
+            return Ok(());
+        };
+        log::debug!("enter_connection_scope: switching from '{previous}' to '{scope}'");
+
+        let left_behind = ConnectionSelection {
+            session_id: self.current_session_id.write().await.take(),
+            playback_target: self.current_playback_target.write().await.take(),
+        };
+        let restored = {
+            let mut selections = self.connection_selections.write().await;
+            selections.insert(previous, left_behind);
+            selections.remove(&scope)
+        };
+
+        self.drop_server_state().await;
+
+        let restored = restored.unwrap_or_default();
+        *self.current_session_id.write().await = restored.session_id;
+        *self.current_playback_target.write().await =
+            restored.playback_target.or(remembered_target);
+
+        Ok(())
+    }
+
+    /// Stops and forgets the players, and clears the sessions, zones and
+    /// connections fetched from the current server.
+    async fn drop_server_state(&self) {
+        let players = std::mem::take(&mut *self.active_players.write().await);
+        for mut entry in players {
+            let playing = entry
+                .player
+                .playback
+                .read()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|p| p.playing);
+            if playing && let Err(e) = entry.player.stop(None).await {
+                log::debug!("drop_server_state: failed to stop player: {e:?}");
+            }
+        }
+        self.audio_zone_active_api_players.write().await.clear();
+        self.pending_player_sessions.write().await.clear();
+        self.current_players.write().await.clear();
+        self.ws_message_buffer.write().await.clear();
+
+        self.current_sessions.write().await.clear();
+        for listener in &self.on_current_sessions_updated_listeners {
+            listener(&[]).await;
+        }
+        self.current_audio_zones.write().await.clear();
+        for listener in &self.on_audio_zone_with_sessions_updated_listeners {
+            listener(&[]).await;
+        }
+        self.current_connections.write().await.clear();
+        for listener in &self.on_connections_updated_listeners {
+            listener(&[]).await;
+        }
     }
 
     /// Replaces the active connection with a new complete configuration.
@@ -2968,6 +3079,45 @@ mod tests {
             },
             repeat: moosicbox_session::models::RepeatMode::Off,
         }
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn switching_servers_keeps_each_servers_session_and_playback_target() {
+        let state = AppState::new().with_persistence_in_memory().await.unwrap();
+        let server_a = ConnectionConfig::new("http://a.example", "master", "device").unwrap();
+        let server_b = ConnectionConfig::new("http://b.example", "master", "device").unwrap();
+        let zone = |audio_zone_id| Some(PlaybackTarget::AudioZone { audio_zone_id });
+
+        state.enter_connection_scope(&server_a).await.unwrap();
+        *state.current_session_id.write().await = Some(5);
+        state.set_playback_target(zone(1)).await.unwrap();
+        *state.current_sessions.write().await = vec![create_test_session(5, "On A")];
+
+        // Server A's session id and zone mean nothing on server B
+        state.enter_connection_scope(&server_b).await.unwrap();
+        assert_eq!(*state.current_session_id.read().await, None);
+        assert_eq!(*state.current_playback_target.read().await, None);
+        assert!(state.current_sessions.read().await.is_empty());
+        assert!(state.active_players.read().await.is_empty());
+
+        *state.current_session_id.write().await = Some(9);
+        state.set_playback_target(zone(2)).await.unwrap();
+
+        // Coming back to A picks up where it was left
+        state.enter_connection_scope(&server_a).await.unwrap();
+        assert_eq!(*state.current_session_id.read().await, Some(5));
+        assert_eq!(*state.current_playback_target.read().await, zone(1));
+
+        // Reconnecting to the same server keeps the selection as it is
+        state.enter_connection_scope(&server_a).await.unwrap();
+        assert_eq!(*state.current_session_id.read().await, Some(5));
+
+        // A later run remembers each server's playback target
+        let next_run = AppState::new();
+        *next_run.persistence.write().await = state.persistence.read().await.clone();
+        next_run.enter_connection_scope(&server_b).await.unwrap();
+        assert_eq!(*next_run.current_playback_target.read().await, zone(2));
+        assert_eq!(*next_run.current_session_id.read().await, None);
     }
 
     #[test_log::test(switchy_async::test)]
