@@ -2,6 +2,7 @@
 
 mod driver;
 mod fixture;
+mod interaction;
 mod screenshot;
 
 use driver::Driver;
@@ -140,7 +141,6 @@ fn production_html_labels_emit_visible_nontransparent_text_meshes() {
 
 #[test]
 fn production_interaction_geometry_actions_values_and_navigation() {
-    let mut driver = Driver::new(fixture::view());
     let (sent, received) = std::sync::mpsc::channel();
     let router = hyperchad_router::Router::new().with_route(
         fixture::NEXT_ROUTE,
@@ -152,11 +152,7 @@ fn production_interaction_geometry_actions_values_and_navigation() {
             }
         },
     );
-    driver.app = hyperchad_renderer_egui::feedback::FeedbackApp::new(
-        fixture::view(),
-        driver::FixtureCalc::default(),
-    )
-    .with_router(router, "/".to_owned());
+    let mut driver = Driver::with_router(fixture::view(), router);
     driver.settle();
     let geometry = driver.app.geometry();
     assert!(geometry[fixture::BUTTON_ID].top() > geometry[fixture::INPUT_ID].bottom());

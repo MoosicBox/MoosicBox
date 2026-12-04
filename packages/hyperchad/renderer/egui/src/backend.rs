@@ -61,22 +61,8 @@ impl NativeKeyboardState {
         else {
             return None;
         };
-        let logical = match key {
-            egui::Key::ArrowDown => "ArrowDown",
-            egui::Key::ArrowUp => "ArrowUp",
-            egui::Key::ArrowLeft => "ArrowLeft",
-            egui::Key::ArrowRight => "ArrowRight",
-            egui::Key::Escape => "Escape",
-            egui::Key::Enter => "Enter",
-            egui::Key::Tab => "Tab",
-            egui::Key::Backspace => "Backspace",
-            egui::Key::Delete => "Delete",
-            egui::Key::Space => " ",
-            key => key.name(),
-        }
-        .to_owned();
         Some(crate::events::KeyboardEvent {
-            key: logical,
+            key: logical_key(*key, *modifiers),
             code: physical_key.and_then(physical_code).map(str::to_owned),
             pressed: *pressed,
             repeat: *repeat,
@@ -85,6 +71,50 @@ impl NativeKeyboardState {
             editing_consumed,
         })
     }
+}
+
+/// The browser's `KeyboardEvent.key` for an egui key, so authored comparisons
+/// such as `get_event_value() == Key::Slash` see the same names as in HTML.
+/// egui keys are case-insensitive: Shift selects the uppercase letter, the way
+/// `event.key` reports it.
+fn logical_key(key: egui::Key, modifiers: egui::Modifiers) -> String {
+    use egui::Key;
+    let name = match key {
+        Key::ArrowDown => "ArrowDown",
+        Key::ArrowUp => "ArrowUp",
+        Key::ArrowLeft => "ArrowLeft",
+        Key::ArrowRight => "ArrowRight",
+        Key::Space => " ",
+        Key::Colon => ":",
+        Key::Comma => ",",
+        Key::Backslash => "\\",
+        Key::Slash => "/",
+        Key::Pipe => "|",
+        Key::Questionmark => "?",
+        Key::Exclamationmark => "!",
+        Key::OpenBracket => "[",
+        Key::CloseBracket => "]",
+        Key::OpenCurlyBracket => "{",
+        Key::CloseCurlyBracket => "}",
+        Key::Backtick => "`",
+        Key::Minus => "-",
+        Key::Period => ".",
+        Key::Plus => "+",
+        Key::Equals => "=",
+        Key::Semicolon => ";",
+        Key::Quote => "'",
+        key => {
+            let name = key.name();
+            // Letters are the only single-character names egui reports in uppercase.
+            let letter = name.len() == 1 && name.as_bytes()[0].is_ascii_uppercase();
+            return if letter && !modifiers.shift {
+                name.to_ascii_lowercase()
+            } else {
+                name.to_owned()
+            };
+        }
+    };
+    name.to_owned()
 }
 
 /// egui collapses numpad/main-row digits, Enter and punctuation. Do not invent
@@ -1777,7 +1807,7 @@ mod tests {
         let key = keyboard
             .key(&native_key(egui::Key::A, Some(egui::Key::Q)), false)
             .unwrap();
-        assert_eq!(key.key, "A");
+        assert_eq!(key.key, "a");
         assert_eq!(key.code.as_deref(), Some("KeyQ"));
         assert!(key.repeat && key.modifiers.alt);
         assert!(
@@ -1796,6 +1826,44 @@ mod tests {
                     .is_none()
             );
         }
+    }
+
+    #[test]
+    fn native_logical_keys_use_browser_key_names() {
+        let keyboard = NativeKeyboardState::default();
+        let name = |key, modifiers| {
+            keyboard
+                .key(
+                    &egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    },
+                    false,
+                )
+                .unwrap()
+                .key
+        };
+        let plain = egui::Modifiers::NONE;
+        for (key, expected) in [
+            (egui::Key::Space, " "),
+            (egui::Key::Slash, "/"),
+            (egui::Key::Escape, "Escape"),
+            (egui::Key::Enter, "Enter"),
+            (egui::Key::ArrowLeft, "ArrowLeft"),
+            (egui::Key::PageDown, "PageDown"),
+            (egui::Key::K, "k"),
+            (egui::Key::Num7, "7"),
+            (egui::Key::Questionmark, "?"),
+            (egui::Key::Backslash, "\\"),
+            (egui::Key::F5, "F5"),
+        ] {
+            assert_eq!(name(key, plain), expected, "{key:?}");
+        }
+        assert_eq!(name(egui::Key::K, egui::Modifiers::SHIFT), "K");
+        assert_eq!(name(egui::Key::Slash, egui::Modifiers::SHIFT), "/");
     }
 
     #[test]

@@ -38,16 +38,7 @@ const HTML: &str = r##"
 /// Panics if this checked-in fixture cannot be parsed or loses a required ID.
 #[must_use]
 pub fn view() -> Container {
-    let html = HTML.lines().map(str::trim).collect::<String>();
-    let mut root = Container::try_from(html).expect("feedback HTML must parse");
-    fn assign_fixture_ids(node: &mut Container, next: &mut usize) {
-        node.id = *next;
-        *next += 1;
-        for child in &mut node.children {
-            assign_fixture_ids(child, next);
-        }
-    }
-    assign_fixture_ids(&mut root, &mut 1);
+    let mut root = parse(HTML);
     for (id, trigger, name) in [
         (BUTTON_ID, ActionTrigger::Click, CLICK_ACTION),
         (INPUT_ID, ActionTrigger::Change, CHANGE_ACTION),
@@ -76,6 +67,24 @@ pub fn view() -> Container {
     root
 }
 
+/// Parse checked-in HTML with production parsing and unique numeric IDs.
+///
+/// Panics if the HTML cannot be parsed.
+#[must_use]
+pub fn parse(html: &str) -> Container {
+    fn assign_fixture_ids(node: &mut Container, next: &mut usize) {
+        node.id = *next;
+        *next += 1;
+        for child in &mut node.children {
+            assign_fixture_ids(child, next);
+        }
+    }
+    let html = html.lines().map(str::trim).collect::<String>();
+    let mut root = Container::try_from(html).expect("feedback HTML must parse");
+    assign_fixture_ids(&mut root, &mut 1);
+    root
+}
+
 /// Change the authored visible background, not the parser's transparent wrapper.
 /// The wrapper is a real ancestor; painting it behind an opaque child cannot
 /// produce a visible mismatch and must not override the child's authored color.
@@ -85,7 +94,7 @@ pub fn set_background(root: &mut Container, color: hyperchad_color::Color) {
         .background = Some(color);
 }
 
-fn find_mut<'a>(root: &'a mut Container, id: &str) -> Option<&'a mut Container> {
+pub fn find_mut<'a>(root: &'a mut Container, id: &str) -> Option<&'a mut Container> {
     if root.str_id.as_deref() == Some(id) {
         return Some(root);
     }

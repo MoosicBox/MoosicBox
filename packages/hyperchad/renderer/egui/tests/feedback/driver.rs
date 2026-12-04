@@ -103,14 +103,26 @@ impl Driver {
         output
     }
 
+    /// Drive a view with the real application router at `/`.
+    pub fn with_router(view: Container, router: hyperchad_router::Router) -> Self {
+        let mut driver = Self::new(view.clone());
+        driver.app =
+            FeedbackApp::new(view, FixtureCalc::default()).with_router(router, "/".to_owned());
+        driver
+    }
+
     pub fn settle(&mut self) {
-        let required = [
+        self.settle_on(&[
             super::fixture::BUTTON_ID,
             super::fixture::INPUT_ID,
             super::fixture::CHECKBOX_ID,
             super::fixture::LINK_ID,
-        ]
-        .map(str::to_owned);
+        ]);
+    }
+
+    /// Step until the named elements have stable visible geometry.
+    pub fn settle_on(&mut self, ids: &[&str]) {
+        let required = ids.iter().copied().map(str::to_owned).collect::<Vec<_>>();
         for _ in 0..12 {
             self.step(vec![]);
             if self.app.ready(&self.ctx, &required) {
@@ -122,6 +134,19 @@ impl Driver {
             self.app.geometry(),
             self.app.take_diagnostics()
         );
+    }
+
+    /// Press and release one key in separate frames.
+    pub fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+        for pressed in [true, false] {
+            self.step(vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers,
+            }]);
+        }
     }
 
     pub fn click(&mut self, id: &str) {

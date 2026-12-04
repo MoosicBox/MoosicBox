@@ -82,7 +82,7 @@ pub struct KeyboardEvent {
     pub key: String,
     /// Native physical code if available; never guessed from the logical key.
     pub code: Option<String>,
-    /// True on keydown, false on keyup. The model currently only has `KeyDown`.
+    /// True on keydown, false on keyup. Key-up only reaches global `key-up` listeners.
     pub pressed: bool,
     /// Native key repeat.
     pub repeat: bool,
@@ -163,7 +163,7 @@ pub enum InputEvent {
     PointerDeparted,
     /// Platform cancellation, not a click or release outside.
     PointerCancelled,
-    /// Full native key metadata. Keyup is recognized but has no model trigger.
+    /// Full native key metadata. Key-up only reaches global `key-up` listeners.
     Key(KeyboardEvent),
     /// Authoritative native activation/change/focus.
     Widget(WidgetEvent),
@@ -477,6 +477,9 @@ impl EventRouter {
     /// `KeyDown` without element focus selects the first root with a handler, in
     /// document order; it never broadcasts to unrelated descendants. Focused keys
     /// use nearest-handler ancestry. Editing-consumed and composing keys are excluded.
+    /// Every key press also broadcasts the global `key-down` event, and key releases
+    /// `key-up`. Presses without Ctrl/Alt/Meta outside text entry broadcast `shortcut`.
+    /// Composing keys reach no listener.
     ///
     /// # Errors
     /// * Rejects stale/unsynchronized sources and geometry.
@@ -524,19 +527,35 @@ impl EventRouter {
                 if key.key.is_empty() {
                     return Err(EventError::MissingLogicalKey);
                 }
-                if !key.pressed || key.editing_consumed || key.composing {
+                if key.composing {
                     return Ok(Vec::new());
                 }
-                let path = self.focused.map_or_else(
-                    || document.root_keys(),
-                    |target| Self::path(geometry, target),
-                );
-                let mut out = self.nearest(
-                    geometry,
-                    &path,
-                    &ActionTrigger::KeyDown,
-                    &EventValue::String(key.key.clone()),
-                );
+                let value = EventValue::String(key.key.clone());
+                if !key.pressed {
+                    let mut out = self.broadcast(&ActionTrigger::Event("key-up".into()), &value);
+                    for event in &mut out {
+                        event.keyboard = Some(key.clone());
+                    }
+                    return Ok(out);
+                }
+                let mut out = if key.editing_consumed {
+                    Vec::new()
+                } else {
+                    let path = self.focused.map_or_else(
+                        || document.root_keys(),
+                        |target| Self::path(geometry, target),
+                    );
+                    self.nearest(geometry, &path, &ActionTrigger::KeyDown, &value)
+                };
+                // Global listeners see every key press, typing included, like
+                // vanilla-js's document `keydown` listener.
+                out.extend(self.broadcast(&ActionTrigger::Event("key-down".into()), &value));
+                // Shortcuts are plain key presses outside text entry, so a
+                // single-key shortcut such as Space never fires mid-sentence.
+                let modified = key.modifiers.ctrl || key.modifiers.alt || key.modifiers.mac_cmd;
+                if !modified && !self.typing(document) {
+                    out.extend(self.broadcast(&ActionTrigger::Event("shortcut".into()), &value));
+                }
                 for event in &mut out {
                     event.keyboard = Some(key.clone());
                 }
@@ -576,6 +595,19 @@ impl EventRouter {
                 Ok(out)
             }
         }
+    }
+
+    /// Whether the focused control takes typed text, matching vanilla-js's
+    /// `isTyping`: text fields, text areas and selects, but not checkboxes.
+    fn typing(&self, document: &Document) -> bool {
+        use hyperchad_transformer::{Element, Input};
+        self.focused
+            .and_then(|key| document.get(key))
+            .is_some_and(|node| match &node.element {
+                Element::Textarea { .. } | Element::Select { .. } => true,
+                Element::Input { input, .. } => !matches!(input, Input::Checkbox { .. }),
+                _ => false,
+            })
     }
 
     fn widget(
@@ -1822,6 +1854,99 @@ mod tests {
         // Editors need not emit command activation. Outside delivery is complete now.
         router.end_input_batch();
         assert!(router.gestures.is_empty());
+    }
+
+    #[test]
+    fn global_key_down_up_and_shortcut_follow_vanilla_semantics() {
+        use hyperchad_transformer::{Element, Input};
+        let global = |name: &str| ActionTrigger::Event(name.into());
+        let mut field = node("field", 0.0, 0.0, 30.0, 30.0, vec![], vec![]);
+        field.element = Element::Input {
+            input: Input::Text {
+                value: None,
+                placeholder: None,
+            },
+            name: None,
+            autofocus: None,
+        };
+        let mut checkbox = node("checkbox", 40.0, 0.0, 30.0, 30.0, vec![], vec![]);
+        checkbox.element = Element::Input {
+            input: Input::Checkbox { checked: None },
+            name: None,
+            autofocus: None,
+        };
+        let document = document(node(
+            "root",
+            0.0,
+            0.0,
+            100.0,
+            100.0,
+            vec![global("key-down"), global("shortcut"), global("key-up")],
+            vec![field, checkbox],
+        ));
+        let (mut router, geometry) = setup(&document);
+        let mut keyboard = KeyboardEvent {
+            key: " ".into(),
+            code: Some("Space".into()),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            composing: false,
+            editing_consumed: false,
+        };
+        let route = |router: &mut EventRouter, keyboard: &KeyboardEvent| {
+            router
+                .route(&document, &geometry, InputEvent::Key(keyboard.clone()))
+                .unwrap()
+                .into_iter()
+                .map(|event| {
+                    assert_eq!(event.value, EventValue::String(keyboard.key.clone()));
+                    assert_eq!(event.keyboard.as_ref(), Some(keyboard));
+                    event.trigger
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            route(&mut router, &keyboard),
+            [global("key-down"), global("shortcut")]
+        );
+        // Ctrl/Alt/Meta chords are not shortcuts, but still global key presses.
+        for modifiers in [
+            Modifiers::CTRL,
+            Modifiers::ALT,
+            Modifiers {
+                mac_cmd: true,
+                ..Modifiers::default()
+            },
+        ] {
+            keyboard.modifiers = modifiers;
+            assert_eq!(route(&mut router, &keyboard), [global("key-down")]);
+        }
+        keyboard.modifiers = Modifiers::SHIFT;
+        assert_eq!(
+            route(&mut router, &keyboard),
+            [global("key-down"), global("shortcut")]
+        );
+        keyboard.modifiers = Modifiers::default();
+        // Typing into a text field (even keys it consumes) is not a shortcut.
+        router
+            .focus(&document, &geometry, Some(key(&document, "field")), true)
+            .unwrap();
+        keyboard.editing_consumed = true;
+        assert_eq!(route(&mut router, &keyboard), [global("key-down")]);
+        // A focused checkbox is not typing.
+        router
+            .focus(&document, &geometry, Some(key(&document, "checkbox")), true)
+            .unwrap();
+        keyboard.editing_consumed = false;
+        assert_eq!(
+            route(&mut router, &keyboard),
+            [global("key-down"), global("shortcut")]
+        );
+        keyboard.pressed = false;
+        assert_eq!(route(&mut router, &keyboard), [global("key-up")]);
+        keyboard.composing = true;
+        assert_eq!(route(&mut router, &keyboard), Vec::<ActionTrigger>::new());
     }
 
     #[test]
