@@ -77,9 +77,14 @@ implement or gets wrong. Audits on 2026-11-29 and 2026-12-04 found the gaps belo
 - [x] Diagnostics and `Log` actions are written to `log` and the buffer is
       bounded (`backend.rs:890`, `action_runtime.rs:244`).
 
-Confirmed in native scenarios: drag seek, Escape closing modals,
-search-as-you-type and hover reveal. Still to confirm natively: volume drag,
-Space, `/`, the browser opening and "Now playing" scrolling.
+- [x] `fx-context-menu` (secondary click, 500 ms touch long press) and `fx-drop`
+      (drag past 8 pt with a preview, drop runs the target's actions with the
+      dragged ID, Escape cancels).
+
+Confirmed in native scenarios: drag seek, volume drag, Escape closing modals,
+search-as-you-type, hover reveal, Space and `/`, track and album menus, queue
+drag reorder, the signal path inspector, "Now playing" scrolling, and external
+links reaching the system opener (stubbed in the launcher).
 Submissions send the fields of enclosing parent forms, as vanilla-js does.
 
 ## Phase 2 — Resilience and fonts
@@ -116,9 +121,10 @@ Submissions send the fields of enclosing parent forms, as vanilla-js does.
 - [ ] In a wrapping row with spare height, a line of fixed-height items doesn't
       grow by its share of the free space (no effect when the container fits
       its content, as the app's grids do).
-- [ ] The profile `select` on Settings has no browser field chrome; the
-      "Profile:" label sits apart from its field; the logo text nearly touches
-      the settings icon.
+- [x] Single-choice selects are dropdowns with browser field chrome; the
+      "Profile:" label shares its row; the sidebar header is spaced.
+- [ ] In a row, a `flex=1` item's text doesn't wrap: play queue titles run under
+      the move/remove icons and past the panel edge.
 
 ## Phase 4 — Contract and performance
 
