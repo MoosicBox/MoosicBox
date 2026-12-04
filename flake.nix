@@ -321,6 +321,21 @@
             '';
           };
 
+        # Git LFS filter for the egui reference screenshots. It is set only in the
+        # shells that carry git-lfs, so plain git outside them leaves the LFS
+        # pointer files alone instead of failing on a missing git-lfs.
+        gitLfsEnv = {
+          GIT_CONFIG_COUNT = "4";
+          GIT_CONFIG_KEY_0 = "filter.lfs.clean";
+          GIT_CONFIG_VALUE_0 = "${pkgs.git-lfs}/bin/git-lfs clean -- %f";
+          GIT_CONFIG_KEY_1 = "filter.lfs.smudge";
+          GIT_CONFIG_VALUE_1 = "${pkgs.git-lfs}/bin/git-lfs smudge -- %f";
+          GIT_CONFIG_KEY_2 = "filter.lfs.process";
+          GIT_CONFIG_VALUE_2 = "${pkgs.git-lfs}/bin/git-lfs filter-process";
+          GIT_CONFIG_KEY_3 = "filter.lfs.required";
+          GIT_CONFIG_VALUE_3 = "true";
+        };
+
         # Egui-based GUI shell
         mkEguiShell =
           {
@@ -328,6 +343,7 @@
             extraPackages ? [ ],
           }:
           pkgs.mkShell {
+            env = gitLfsEnv;
             buildInputs = [
               rustToolchain
               pkgs.fish
@@ -461,6 +477,7 @@
           # ===== MAIN SHELLS =====
           default = pkgs.mkShell {
             # Kitchen sink environment with everything
+            env = gitLfsEnv;
             buildInputs = [
               rustToolchain
               pkgs.fish
@@ -672,6 +689,7 @@
           # build what it captures, libX11/libXtst for XTEST input (their paths are
           # exported below) and git-lfs for the stored reference screenshots.
           egui-visual-test = pkgs.mkShell {
+            env = gitLfsEnv;
             packages = with pkgs; [
               (python3.withPackages (python: [ python.pillow ]))
               xorg-server

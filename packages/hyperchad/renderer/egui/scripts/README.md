@@ -72,12 +72,17 @@ diagnostic still fails the scenario.
 ## Reference screenshots (Git LFS)
 
 `baselines/<scenario>/<capture>.png` are stored in Git LFS (`.gitattributes`
-covers only that directory; `git-lfs` comes from the egui shells in
-`flake.nix`). Setup: the repository's `.git/config` needs the LFS filter
-(`filter.lfs.*`, as `git lfs install` writes it); do not install LFS hooks if
-`core.hooksPath` points at a shared hooks directory. Without the `pre-push`
-hook, upload the objects before pushing a branch with new baselines:
-`git lfs push origin <branch>` from inside a Nix shell that has `git-lfs`. A capture matches when the size is equal and at most the pixel
+covers only that directory). No setup is needed: the default, egui and
+`egui-visual-test` shells in `flake.nix` carry `git-lfs` and export the LFS
+filter (`filter.lfs.*`) through `GIT_CONFIG_*` variables. Outside those shells
+git has no filter and leaves the files as LFS pointers, so add, commit and check
+out baselines from inside one. Don't run `git lfs install`: it writes to the
+repository config and, when `core.hooksPath` is shared, to every repository's
+hooks. To upload new baselines, push from a shell whose `pre-push` hook runs
+`git lfs pre-push` (any shell that has `git-lfs`, if your hooks are set up for
+it), or run `git lfs push origin <branch>` from inside a Nix shell.
+
+A capture matches when the size is equal and at most the pixel
 budget of pixels differ by more than the per-channel tolerance (defaults: 2 and
 0.05% of the image, per scenario `tolerance` overrides; a budget of 1 or more
 is an absolute pixel count). On the pinned software renderer captures are
