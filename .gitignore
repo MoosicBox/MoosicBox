@@ -29,8 +29,9 @@ node_modules
 
 .direnv/
 __pycache__/
-.claude/worktrees/
+.claude/
 
 # stray rustc outputs from running rustc without -o
 rust_out
 *.rlib
+
