@@ -1,0 +1,25 @@
+{
+  "description": "Seeded server: the Artists page lists the three artists",
+  "target": "app",
+  "server": "seeded",
+  "expect": "fail",
+  "reason": "the page's empty hidden slots (#dialog, #scan-status, #toast) fail egui geometry projection ('invalid calculated geometry or scroll for container 0'), so the whole window is blank",
+  "tolerate_diagnostics": [
+    {
+      "message": "document: MissingTarget",
+      "reason": "fragment responses whose target is not in the current document: egui reports them where the HTML renderer ignores them; the source is not yet identified"
+    }
+  ],
+  "plan": {
+    "version": 1,
+    "phases": [
+      {"op": "assert", "expect": {"route": "/"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=4&source=Library", "inside": {"id": "recently-added"}, "nth": 0}, "visible": true}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/artists"}},
+      {"op": "assert", "expect": {"route": "/artists"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/artists?artistId=1", "nth": 0}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/artists?artistId=3", "nth": 0}, "visible": true}},
+      {"op": "capture", "name": "artists"}
+    ]
+  }
+}

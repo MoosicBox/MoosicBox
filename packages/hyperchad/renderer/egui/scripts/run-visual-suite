@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# One command for the native egui visual suite: enters the pinned
+# `nix develop .#egui-visual-test` shell when needed, builds the binaries and
+# runs every scenario in scenarios/. See README.md and `--help`.
+set -euo pipefail
+
+scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repository="$(cd "$scripts/../../../../.." && pwd)"
+
+if [ -z "${HYPERCHAD_EGUI_XTST_LIBRARY:-}" ]; then
+    exec nix develop "$repository#egui-visual-test" --command "$scripts/run-visual-suite" "$@"
+fi
+
+exec python3 -B "$scripts/visual_suite.py" "$@"

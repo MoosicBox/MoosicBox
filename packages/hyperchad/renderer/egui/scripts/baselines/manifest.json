@@ -1,0 +1,149 @@
+{
+  "environment": {
+    "eframe": "0.37.0",
+    "egui": "0.37.0",
+    "fonts": "dejavu-fonts-2.37",
+    "gl": {
+      "OpenGL core profile version string": "4.6 (Core Profile) Mesa 26.2.2",
+      "OpenGL renderer string": "llvmpipe (LLVM 21.1.8, 256 bits)"
+    },
+    "machine": "x86_64",
+    "mesa": "mesa-26.2.2",
+    "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+    "wgpu": "30.0.1"
+  },
+  "scenarios": {
+    "feedback-example": {
+      "captures": {
+        "screenshot": {
+          "sha256": "f333273f24a5ee288e5dbb7513f85a54a0320c4c3e2f72328fafa492c87912c7",
+          "size": [
+            640,
+            480
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "feedback-example-negative": {
+      "captures": {
+        "screenshot": {
+          "sha256": "48fd10371554868413b7c9e693e43f7167c996eedc3289e51b87566658725339",
+          "size": [
+            640,
+            480
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "production-template": {
+      "captures": {
+        "canvas-cleared": {
+          "sha256": "83ee276841f88b5faa7f092772033369432b6e90d40803b637af793ec9dae728",
+          "size": [
+            1000,
+            700
+          ]
+        },
+        "canvas-drawn": {
+          "sha256": "ce154114b00f2eb646df833c28fcf2c802566afddc4d81043be001b22d893a26",
+          "size": [
+            1000,
+            700
+          ]
+        },
+        "canvas-replayed": {
+          "sha256": "ce154114b00f2eb646df833c28fcf2c802566afddc4d81043be001b22d893a26",
+          "size": [
+            1000,
+            700
+          ]
+        },
+        "initial": {
+          "sha256": "83ee276841f88b5faa7f092772033369432b6e90d40803b637af793ec9dae728",
+          "size": [
+            1000,
+            700
+          ]
+        },
+        "modal-open": {
+          "sha256": "32e8324db298eb012b4054bc1c47323cb2ef35432f1fc991a3ddf5954adbb975",
+          "size": [
+            1000,
+            700
+          ]
+        },
+        "modal-reopened": {
+          "sha256": "d6750a76b1c817222ba1a9109b9894b21bf8fafc60b33fa18addf759429e747a",
+          "size": [
+            1000,
+            700
+          ]
+        },
+        "modal-scrolled": {
+          "sha256": "d6750a76b1c817222ba1a9109b9894b21bf8fafc60b33fa18addf759429e747a",
+          "size": [
+            1000,
+            700
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "production-template-125": {
+      "captures": {
+        "canvas-cleared": {
+          "sha256": "b43cd5102a5115a459b5268e7c0ba7111f0c63c63b4a00d4c52458bd25b86f98",
+          "size": [
+            1250,
+            875
+          ]
+        },
+        "canvas-drawn": {
+          "sha256": "e0340c55c8d50b7bbc0f2b80dc5b047d5c27dbaa52a62aa98311ebeacd11b265",
+          "size": [
+            1250,
+            875
+          ]
+        },
+        "canvas-replayed": {
+          "sha256": "e0340c55c8d50b7bbc0f2b80dc5b047d5c27dbaa52a62aa98311ebeacd11b265",
+          "size": [
+            1250,
+            875
+          ]
+        },
+        "initial": {
+          "sha256": "b43cd5102a5115a459b5268e7c0ba7111f0c63c63b4a00d4c52458bd25b86f98",
+          "size": [
+            1250,
+            875
+          ]
+        },
+        "modal-open": {
+          "sha256": "a16c261028e7c4dfd91e765d78575627d39ff24333aa732d71d8fbc61b8180ea",
+          "size": [
+            1250,
+            875
+          ]
+        },
+        "modal-reopened": {
+          "sha256": "1f443ef8d2ec1e304457e1854c20415493fb3ad71a5e30a37f5eecee302bdc31",
+          "size": [
+            1250,
+            875
+          ]
+        },
+        "modal-scrolled": {
+          "sha256": "1f443ef8d2ec1e304457e1854c20415493fb3ad71a5e30a37f5eecee302bdc31",
+          "size": [
+            1250,
+            875
+          ]
+        }
+      },
+      "scale": 1.25
+    }
+  }
+}

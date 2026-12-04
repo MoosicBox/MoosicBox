@@ -1,0 +1,37 @@
+{
+  "description": "Synthetic production-template fixture (egui_acceptance example, not the connected app) at scale 1.0: fonts, canvas draw/clear/replay, modal scroll with sticky header, close and reopen",
+  "target": "acceptance",
+  "scale": 1.0,
+  "fonts": "dejavu",
+  "plan": {
+    "version": 1,
+    "phases": [
+      {"op": "scale", "logical_client": [1000, 700]},
+      {"op": "assert", "expect": {"selector": {"id": "font-light-300"}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"id": "font-regular-400"}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"id": "font-bold-700"}, "visible": true}},
+      {"op": "capture", "name": "initial"},
+      {"op": "click", "selector": {"id": "canvas-draw"}},
+      {"op": "capture", "name": "canvas-drawn"},
+      {"op": "click", "selector": {"id": "canvas-clear"}},
+      {"op": "capture", "name": "canvas-cleared"},
+      {"op": "click", "selector": {"id": "canvas-replay"}},
+      {"op": "capture", "name": "canvas-replayed"},
+      {"op": "pixels", "before": 2, "after": 4, "selector": {"id": "acceptance-canvas"}, "equal": true},
+      {"op": "pixels", "before": 2, "after": 3, "selector": {"id": "acceptance-canvas"}, "equal": false},
+      {"op": "pixels", "before": 1, "after": 3, "selector": {"id": "acceptance-canvas"}, "equal": true},
+      {"op": "click", "selector": {"id": "open-modal"}},
+      {"op": "assert", "expect": {"selector": {"id": "acceptance-modal"}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"scroll_ancestor": {"id": "modal-first-row"}}, "scroll_max_y_min": 1}},
+      {"op": "capture", "name": "modal-open"},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "modal-first-row"}}, "ticks": 4, "settle_frames": 2},
+      {"op": "capture", "name": "modal-scrolled"},
+      {"op": "sticky", "before": 5, "after": 6, "header": {"id": "modal-heading"}, "content": {"id": "modal-first-row"}},
+      {"op": "click", "selector": {"button_within": {"id": "acceptance-modal"}}},
+      {"op": "assert", "expect": {"selector": {"id": "acceptance-modal"}, "visible": false}},
+      {"op": "click", "selector": {"id": "open-modal"}},
+      {"op": "assert", "expect": {"selector": {"id": "acceptance-modal"}, "visible": true}},
+      {"op": "capture", "name": "modal-reopened"}
+    ]
+  }
+}

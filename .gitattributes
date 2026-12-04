@@ -1,0 +1,2 @@
+# egui reference screenshots (run-visual-suite --bless) are stored in Git LFS.
+packages/hyperchad/renderer/egui/scripts/baselines/**/*.png filter=lfs diff=lfs merge=lfs -text

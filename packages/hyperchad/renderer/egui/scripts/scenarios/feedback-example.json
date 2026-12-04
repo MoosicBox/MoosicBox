@@ -1,0 +1,11 @@
+{
+  "description": "Feedback example one-shot capture through the production screenshot seam",
+  "target": "feedback",
+  "mode": "screenshot",
+  "required_ids": [
+    "feedback-submit",
+    "feedback-name",
+    "feedback-enabled",
+    "feedback-next"
+  ]
+}

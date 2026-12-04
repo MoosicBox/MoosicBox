@@ -1,0 +1,37 @@
+{
+  "description": "Seeded server: dragging across the visualization seeks the playing track",
+  "target": "app",
+  "server": "seeded",
+  "expect": "fail",
+  "reason": "the page's empty hidden slots (#dialog, #scan-status, #toast) fail egui geometry projection ('invalid calculated geometry or scroll for container 0'), so the whole window is blank; creating a playback session with New in Playback Sessions reports a 'Cancelled' diagnostic; the album page's track table (table > tbody) fails geometry projection the same way; fx-mouse-down does not repeat with the live pointer while dragging",
+  "tolerate_diagnostics": [
+    {
+      "message": "document: MissingTarget",
+      "reason": "fragment responses whose target is not in the current document: egui reports them where the HTML renderer ignores them; the source is not yet identified"
+    }
+  ],
+  "plan": {
+    "version": 1,
+    "phases": [
+      {"op": "assert", "expect": {"route": "/"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=4&source=Library", "inside": {"id": "recently-added"}, "nth": 0}, "visible": true}},
+      {"op": "click", "selector": {"tag": "button", "inside": {"tag": "footer"}, "nth": -2}},
+      {"op": "assert", "expect": {"selector": {"id": "playback-sessions"}, "visible": true}},
+      {"op": "click", "selector": {"tag": "button", "text": "New", "inside": {"id": "playback-sessions"}}},
+      {"op": "assert", "expect": {"selector": {"id": "playback-sessions-content"}, "text_matches": "(?s)(?!.*No playback sessions).+"}},
+      {"op": "click", "selector": {"tag": "button", "inside": {"id": "playback-sessions"}, "nth": 1}},
+      {"op": "assert", "expect": {"selector": {"id": "playback-sessions"}, "visible": false}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/albums"}},
+      {"op": "assert", "expect": {"route": "/albums"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=1&source=Library", "inside": {"id": "albums"}, "nth": 0}, "visible": true}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/albums?albumId=1&source=Library", "inside": {"id": "albums"}, "nth": 0}},
+      {"op": "assert", "expect": {"route": "/albums"}},
+      {"op": "assert", "expect": {"selector": {"tag": "button", "text": " Play"}, "visible": true}},
+      {"op": "click", "selector": {"tag": "button", "text": " Play"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "text": "Opening Tone", "inside": {"id": "player-current-playing"}}, "visible": true}},
+      {"op": "drag", "selector": {"id": "visualization"}, "from": [0.1, 0.5], "to": [0.8, 0.5], "steps": 8},
+      {"op": "assert", "expect": {"selector": {"id": "player-current-progress"}, "text_matches": ".*0:2[0-9].*"}},
+      {"op": "capture", "name": "seeked"}
+    ]
+  }
+}

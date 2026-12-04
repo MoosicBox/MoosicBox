@@ -1,0 +1,14 @@
+{
+  "description": "Negative self-test: the alternate background must make the example's own comparator report a mismatch against the feedback-example baseline",
+  "target": "feedback",
+  "mode": "screenshot",
+  "required_ids": [
+    "feedback-submit",
+    "feedback-name",
+    "feedback-enabled",
+    "feedback-next"
+  ],
+  "variant": "alternate",
+  "expect_mismatch": true,
+  "baseline_from": "feedback-example/screenshot"
+}

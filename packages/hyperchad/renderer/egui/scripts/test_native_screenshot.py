@@ -24,6 +24,12 @@ CAPTURE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CAPTURE)
 
 
+def scenario_plan(name):
+    return json.loads(
+        SCRIPT.with_name("scenarios").joinpath(f"{name}.json").read_text()
+    )["plan"]
+
+
 class LauncherContracts(unittest.TestCase):
     def test_invalid_arguments_have_no_side_effects(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -324,9 +330,7 @@ class FixtureContracts(unittest.TestCase):
             options.font_bold = None
             with self.assertRaises(ValueError):
                 CAPTURE.verified_fonts(options)
-        plan = CAPTURE.validate_plan(
-            CAPTURE.bounded_json(SCRIPT.with_name("production-template.plan.json"))
-        )
+        plan = CAPTURE.validate_plan(scenario_plan("production-template-outside-close"))
         self.assertEqual(len(plan["phases"]), 29)
         self.assertEqual(sum(p["op"] == "capture" for p in plan["phases"]), 8)
         with self.assertRaises(ValueError):
@@ -348,9 +352,7 @@ class FixtureContracts(unittest.TestCase):
 
 class InteractionContracts(unittest.TestCase):
     def test_settings_plan_home_selector_disambiguates_logo(self):
-        plan = CAPTURE.validate_plan(
-            CAPTURE.bounded_json(SCRIPT.with_name("settings-disconnected.plan.json"))
-        )
+        plan = CAPTURE.validate_plan(scenario_plan("settings-disconnected"))
         self.assertEqual(len(plan["phases"]), 24)
         self.assertEqual(sum(phase["op"] == "capture" for phase in plan["phases"]), 6)
         selector = plan["phases"][16]["selector"]

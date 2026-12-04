@@ -1,0 +1,24 @@
+{
+  "description": "Seeded server: the search modal opens over the page",
+  "target": "app",
+  "server": "seeded",
+  "expect": "fail",
+  "reason": "the page's empty hidden slots (#dialog, #scan-status, #toast) fail egui geometry projection ('invalid calculated geometry or scroll for container 0'), so the whole window is blank; opening search with #search-button reports 'action evaluation failed'",
+  "tolerate_diagnostics": [
+    {
+      "message": "document: MissingTarget",
+      "reason": "fragment responses whose target is not in the current document: egui reports them where the HTML renderer ignores them; the source is not yet identified"
+    }
+  ],
+  "plan": {
+    "version": 1,
+    "phases": [
+      {"op": "assert", "expect": {"route": "/"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=4&source=Library", "inside": {"id": "recently-added"}, "nth": 0}, "visible": true}},
+      {"op": "click", "selector": {"id": "search-button"}},
+      {"op": "assert", "expect": {"selector": {"id": "search"}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"id": "search-input"}, "visible": true}},
+      {"op": "capture", "name": "search-open"}
+    ]
+  }
+}
