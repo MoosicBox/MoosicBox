@@ -1,0 +1,42 @@
+{
+  "description": "Input method (ibus m17n latn-post over XIM) in a fixture field: the preedit shows in the field and is replaced by its commit, keys the input method consumes (/, BackSpace cancelling a composition) reach neither the field nor any global listener, losing focus mid-composition keeps the composed text once, and keys it passes on (Escape) still reach global listeners",
+  "target": "acceptance",
+  "fonts": "dejavu",
+  "args": ["ime"],
+  "ime": {"engine": "m17n:t:latn-post"},
+  "plan": {
+    "version": 1,
+    "phases": [
+      {"op": "click", "selector": {"id": "ime-input"}},
+      {"op": "assert", "expect": {"selector": {"id": "ime-input"}, "focused": true, "value": ""}},
+      {"op": "text", "text": "x"},
+      {"op": "assert", "expect": {"selector": {"id": "ime-input"}, "value": "x"}},
+      {"op": "text", "text": "a"},
+      {"op": "assert", "expect": {"selector": {"id": "ime-input"}, "value": "xa"}},
+      {"op": "text", "text": "/"},
+      {"op": "assert", "expect": {"selector": {"id": "ime-input"}, "value": "xå"}},
+      {"op": "assert", "expect": {"selector": {"id": "key-down-slash"}, "visible": false}},
+      {"op": "assert", "expect": {"selector": {"id": "shortcut-slash"}, "visible": false}},
+      {"op": "capture", "name": "preedit"},
+      {"op": "key", "key": "BackSpace"},
+      {"op": "assert", "expect": {"selector": {"id": "ime-input"}, "value": "x"}},
+      {"op": "text", "text": "a'"},
+      {"op": "assert", "expect": {"selector": {"id": "ime-input"}, "value": "xá"}},
+      {"op": "text", "text": " "},
+      {"op": "assert", "expect": {"selector": {"id": "ime-input"}, "value": "xá "}},
+      {"op": "text", "text": "e'"},
+      {"op": "assert", "expect": {"selector": {"id": "ime-input"}, "value": "xá é"}},
+      {"op": "click", "selector": {"id": "ime-hint"}},
+      {"op": "assert", "expect": {"selector": {"id": "ime-input"}, "focused": false, "value": "xá é"}},
+      {"op": "click", "selector": {"id": "ime-input"}},
+      {"op": "assert", "expect": {"selector": {"id": "ime-input"}, "focused": true}},
+      {"op": "text", "text": "x"},
+      {"op": "assert", "expect": {"selector": {"id": "ime-input"}, "value": "xá éx"}},
+      {"op": "key", "key": "Escape"},
+      {"op": "assert", "expect": {"selector": {"id": "key-down-escape"}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"id": "ime-input"}, "focused": false, "value": "xá éx"}},
+      {"op": "assert", "expect": {"selector": {"id": "key-down-slash"}, "visible": false}},
+      {"op": "capture", "name": "committed"}
+    ]
+  }
+}

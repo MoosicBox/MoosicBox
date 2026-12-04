@@ -13,6 +13,37 @@
     "wgpu": "30.0.1"
   },
   "scenarios": {
+    "acceptance-ime": {
+      "captures": {
+        "committed": {
+          "sha256": "0616742ac539d998f0edb4f7c763bc0f425a434a014e5d0c665808d60f2132cc",
+          "size": [
+            1000,
+            700
+          ]
+        },
+        "preedit": {
+          "sha256": "1897a6e61a451f644c1caf63d4ae7da2f37e3ed40d51c8b40a7723d14a945a7c",
+          "size": [
+            1000,
+            700
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "acceptance-ime-control": {
+      "captures": {
+        "typed": {
+          "sha256": "adc20f7f979b91d6fce8b2dd90c2a0b2a9f844f37218ee759e87dcd6fecade61",
+          "size": [
+            1000,
+            700
+          ]
+        }
+      },
+      "scale": 1.0
+    },
     "acceptance-resize": {
       "captures": {
         "narrow": {
@@ -363,6 +394,25 @@
       "captures": {
         "home": {
           "sha256": "292f87fa1e3a9eb852be10a2d82075b06509ac3f8814990580d0e1fc81ad49a6",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-ime-search": {
+      "captures": {
+        "preedit": {
+          "sha256": "890050ab8fced711bffd337b972a6baf0921571b0aaf312d90d15899d13c3940",
+          "size": [
+            1000,
+            600
+          ]
+        },
+        "results": {
+          "sha256": "24ea7567f6a72ea0afe4ebae94ab0f943721585860740970e5698d9e321837ee",
           "size": [
             1000,
             600

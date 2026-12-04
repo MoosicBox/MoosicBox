@@ -1,0 +1,43 @@
+{
+  "description": "Seeded server, input method (ibus m17n latn-post over XIM): with playback paused, composing into the search field runs search-as-you-type with the composed text, and / and Space typed while composing neither reselect the field nor resume playback (the visualization cursor may trail the pause and seek: hence the pixel budget)",
+  "target": "app",
+  "server": "seeded",
+  "tolerance": {"pixels": 1200},
+  "ime": {"engine": "m17n:t:latn-post"},
+  "plan": {
+    "version": 1,
+    "phases": [
+      {"op": "assert", "expect": {"selector": {"id": "connection-indicator"}, "text_matches": "(?s).*Connected.*"}},
+      {"op": "click", "selector": {"id": "playback-sessions-button"}},
+      {"op": "assert", "expect": {"selector": {"id": "playback-sessions"}, "visible": true}},
+      {"op": "click", "selector": {"tag": "button", "text": "New", "inside": {"id": "playback-sessions"}}},
+      {"op": "assert", "expect": {"selector": {"id": "playback-sessions-content"}, "text_matches": "(?s)(?!.*No playback sessions).+"}},
+      {"op": "click", "selector": {"tag": "button", "inside": {"id": "playback-sessions"}, "nth": 1}},
+      {"op": "assert", "expect": {"selector": {"id": "playback-sessions"}, "visible": false}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/albums"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=1&source=Library", "inside": {"id": "albums"}, "nth": 0}, "visible": true}},
+      {"op": "hover", "selector": {"tag": "anchor", "href": "/albums?albumId=1&source=Library", "inside": {"id": "albums"}, "nth": 0}},
+      {"op": "assert", "expect": {"selector": {"tag": "button", "inside": {"tag": "anchor", "href": "/albums?albumId=1&source=Library", "inside": {"id": "albums"}, "nth": 0}, "nth": 0}, "visible": true}},
+      {"op": "click", "selector": {"tag": "button", "inside": {"tag": "anchor", "href": "/albums?albumId=1&source=Library", "inside": {"id": "albums"}, "nth": 0}, "nth": 0}},
+      {"op": "assert", "expect": {"selector": {"tag": "image", "src": "/public/img/pause-button-white.svg", "inside": {"id": "player-play-button"}}, "visible": true}},
+      {"op": "click", "selector": {"id": "player-play-button"}},
+      {"op": "assert", "expect": {"selector": {"tag": "image", "src": "/public/img/play-button-white.svg", "inside": {"id": "player-play-button"}}, "visible": true}},
+      {"op": "click", "selector": {"id": "visualization"}, "at": [0.0, 0.5]},
+      {"op": "assert", "expect": {"selector": {"id": "player-current-progress"}, "text_matches": "\\s*0:00\\s+/\\s+0:30\\s*"}},
+      {"op": "click", "selector": {"id": "search-button"}},
+      {"op": "assert", "expect": {"selector": {"id": "search-input"}, "visible": true, "focused": true}},
+      {"op": "text", "text": "E'"},
+      {"op": "assert", "expect": {"selector": {"id": "search-input"}, "value": "É"}},
+      {"op": "assert", "expect": {"selector": {"tag": "text", "text": "No results", "inside": {"id": "search-results"}}, "visible": true}},
+      {"op": "capture", "name": "preedit"},
+      {"op": "text", "text": "/"},
+      {"op": "key", "key": "BackSpace"},
+      {"op": "text", "text": "quator"},
+      {"op": "text", "text": " "},
+      {"op": "assert", "expect": {"selector": {"id": "search-input"}, "value": "Équator "}},
+      {"op": "assert", "expect": {"selector": {"tag": "text", "text": "Equator", "inside": {"id": "search-results"}}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"tag": "image", "src": "/public/img/play-button-white.svg", "inside": {"id": "player-play-button"}}, "visible": true}},
+      {"op": "capture", "name": "results"}
+    ]
+  }
+}

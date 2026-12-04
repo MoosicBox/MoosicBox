@@ -1,0 +1,18 @@
+{
+  "description": "Control for acceptance-ime, without an input method: the same keys type a and / literally, and the / reaches the global key-down listener (but not the shortcut, since the field is being typed in)",
+  "target": "acceptance",
+  "fonts": "dejavu",
+  "args": ["ime"],
+  "plan": {
+    "version": 1,
+    "phases": [
+      {"op": "click", "selector": {"id": "ime-input"}},
+      {"op": "assert", "expect": {"selector": {"id": "ime-input"}, "focused": true, "value": ""}},
+      {"op": "text", "text": "a/"},
+      {"op": "assert", "expect": {"selector": {"id": "ime-input"}, "value": "a/"}},
+      {"op": "assert", "expect": {"selector": {"id": "key-down-slash"}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"id": "shortcut-slash"}, "visible": false}},
+      {"op": "capture", "name": "typed"}
+    ]
+  }
+}
