@@ -74,27 +74,22 @@ pub fn signal_path_dot_slot(playing: bool) -> Containers {
 }
 
 /// Renders the live signal-path indicator dot inside `#signal-path-dot`.
+///
+/// Uses a single circular element with a border ring so the center dot and
+/// outer halo are always mathematically concentric (no nested cell-grid offset).
 #[must_use]
 pub fn signal_path_dot(live: bool, quality: SignalQuality) -> Containers {
     let (fill, ring, _) = quality_colors(live, quality);
+    let ring_border = (hyperchad::color::Color::from_hex(ring), 3);
     container! {
         div
             id=(SIGNAL_PATH_DOT_ID)
-            width=24
-            height=24
-            direction=row
-            align-items=center
-            justify-content=center
+            width=16
+            height=16
             border-radius=100%
-            background=(ring)
-        {
-            div
-                width=12
-                height=12
-                border-radius=100%
-                background=(fill)
-            {}
-        }
+            background=(fill)
+            border=(ring_border)
+        {}
     }
 }
 
