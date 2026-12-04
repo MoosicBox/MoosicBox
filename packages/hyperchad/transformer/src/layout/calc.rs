@@ -2091,11 +2091,62 @@ macro_rules! flex_on_axis {
                                 // Images are inline in a block column: they keep
                                 // their natural width; flex items stretch.
                                 let block = !parent.is_flex_container();
+
+                                // A wrapping container's lines (css-flexbox-1
+                                // §9.4): each line is as tall as its tallest
+                                // item, lines share whatever room the container
+                                // has left (`align-content: normal`), and items
+                                // stretch to their line, never below it.
+                                // (Wrapping columns share width above.)
+                                let mut lines: Vec<f32> = Vec::new();
+                                for child in parent.relative_positioned_elements().filter(|_| stringify!($size) == "height") {
+                                    let Some(LayoutPosition::Wrap { $cell: line, .. }) = child.calculated_position else {
+                                        continue;
+                                    };
+                                    let line = line as usize;
+                                    // Parents are sized before their children
+                                    // here, so this is still the content size.
+                                    let outer = paste!(child.[<calculated_ $size>]).unwrap_or_default()
+                                        + paste!(child.[<content_inset_ $unit>]()).unwrap_or_default()
+                                        + paste!(child.[<margin_ $unit>]()).unwrap_or_default();
+                                    if lines.len() <= line {
+                                        lines.resize(line + 1, 0.0);
+                                    }
+                                    lines[line] = lines[line].max(outer);
+                                }
+                                if !lines.is_empty() {
+                                    #[allow(clippy::cast_precision_loss)]
+                                    let count = lines.len() as f32;
+                                    let gaps = paste!(parent.[<calculated_ $cross_axis:lower _gap>]).unwrap_or_default() * (count - 1.0);
+                                    let free = container_size - gaps - lines.iter().sum::<f32>();
+                                    if free > 0.0 {
+                                        for line in &mut lines {
+                                            *line += free / count;
+                                        }
+                                    }
+                                }
+
                                 for child in parent.relative_positioned_elements_mut() {
                                     if matches!(child.element, Element::Raw { .. } | Element::Text { .. })
                                         || (block && stringify!($size) == "width"
                                             && $crate::layout::calc::replaced::keeps_natural_width(child))
                                     {
+                                        continue;
+                                    }
+
+                                    if let Some(LayoutPosition::Wrap { $cell: line, .. }) = child.calculated_position.filter(|_| !lines.is_empty()) {
+                                        if align_items.is_none() && child.$size.is_none() {
+                                            let mut size = lines[line as usize]
+                                                - paste!(child.[<content_inset_ $unit>]()).unwrap_or_default()
+                                                - paste!(child.[<margin_ $unit>]()).unwrap_or_default();
+                                            if let Some(max) = paste!(child.[<calculated_max_ $size>]) {
+                                                size = size.min(max);
+                                            }
+                                            if let Some(min) = paste!(child.[<calculated_min_ $size>]) {
+                                                size = size.max(min);
+                                            }
+                                            set_float(&mut paste!(child.[<calculated_ $size>]), size.max(0.0));
+                                        }
                                         continue;
                                     }
 
@@ -6410,8 +6461,43 @@ mod test {
     }
 
     #[test_log::test]
+    fn wrapped_lines_are_as_tall_as_their_tallest_item() {
+        // Like the app's album grid: flex-column cards (they have a gap) in an
+        // auto-height wrapping grid inside a scroll container.
+        let mut container: Container = html! {
+            div sx-width=(120) sx-height=(60) sx-overflow-y="auto" {
+                div sx-dir="row" sx-overflow-x="wrap-grid" sx-grid-cell-size=(40) sx-gap=(10) {
+                    @for _ in 0..3 {
+                        div sx-width=(40) sx-gap=(5) {
+                            div sx-height=(30) {}
+                            div sx-height=(10) {}
+                        }
+                    }
+                }
+            }
+        }
+        .into_string()
+        .try_into()
+        .unwrap();
+        container.calculated_width = Some(120.0);
+        container.calculated_height = Some(60.0);
+
+        CALCULATOR.calc(&mut container);
+
+        let grid = &container.children[0].children[0];
+        assert_eq!(grid.calculated_height, Some(45.0 + 10.0 + 45.0));
+        for (card, y) in grid.children.iter().zip([0.0, 0.0, 55.0]) {
+            assert_eq!(card.calculated_height, Some(45.0));
+            assert_eq!(card.calculated_y, Some(y));
+            assert_eq!(card.children[1].calculated_y, Some(35.0));
+            assert_eq!(card.children[1].calculated_height, Some(10.0));
+        }
+    }
+
+    #[test_log::test]
     fn handles_justify_content_space_between_with_gap_and_wraps_elements_properly() {
-        let row_height = 40.0 / 3.0;
+        // Three lines share what the two 10px row gaps leave of 40px.
+        let row_height = (40.0 - 20.0) / 3.0;
 
         let mut container = Container {
             children: vec![
@@ -6504,7 +6590,8 @@ mod test {
 
     #[test_log::test]
     fn handles_justify_content_space_between_with_gap_and_wraps_elements_properly_and_can_recalc() {
-        let row_height = 40.0 / 3.0;
+        // Three lines share what the two 10px row gaps leave of 40px.
+        let row_height = (40.0 - 20.0) / 3.0;
 
         let mut container = Container {
             children: vec![
@@ -7211,7 +7298,8 @@ mod test {
 
     #[test_log::test]
     fn handles_justify_content_space_evenly_with_gap_and_wraps_elements_properly() {
-        let row_height = 40.0 / 3.0;
+        // Three lines share what the two 10px row gaps leave of 40px.
+        let row_height = (40.0 - 20.0) / 3.0;
 
         let mut container = Container {
             children: vec![
@@ -7314,7 +7402,8 @@ mod test {
 
     #[test_log::test]
     fn handles_justify_content_space_evenly_with_gap_and_wraps_elements_properly_and_can_recalc() {
-        let row_height = 40.0 / 3.0;
+        // Three lines share what the two 10px row gaps leave of 40px.
+        let row_height = (40.0 - 20.0) / 3.0;
 
         let mut container = Container {
             children: vec![
