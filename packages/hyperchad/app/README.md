@@ -293,7 +293,7 @@ The following features are enabled by default:
 
 ### Additional Features
 
-- **`egui`**, **`egui-glow`**, **`egui-wgpu`**: One native egui renderer with selectable graphics backends
+- **`egui`**, **`egui-glow`**, **`egui-wgpu`**: One native egui renderer. eframe's Glow (OpenGL) renderer is always compiled and is used by `egui` and `egui-glow`; `egui-wgpu` adds Wgpu, which wins whenever it is enabled
 - **`actions`**, **`sse`**: Server-sent events and action support
 - **`web-server`**, **`web-server-actix`**, **`web-server-simulator`**: Web server variants
 - **`wayland`**, **`x11`**: Linux display server support

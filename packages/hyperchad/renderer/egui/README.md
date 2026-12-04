@@ -49,7 +49,8 @@ The HyperChad Egui Renderer provides:
 - **Layout Caching**: Cached layout calculations for performance
 - **Image Caching**: Smart image loading and caching system
 - **Viewport Culling**: Only render visible elements
-- **Profiling Support**: Optional profiling with puffin and tracing
+- **Profiling Support**: Optional `profiling` scopes (puffin, tracing or Tracy)
+  for each frame, layout pass and document update
 
 ## Installation
 
@@ -401,18 +402,22 @@ renderer.render_canvas(canvas_update).await?;
 
 ## Feature Flags
 
-- **`wgpu`**: Enable WGPU backend for GPU acceleration (enabled by default)
-- **`glow`**: Enable OpenGL backend
-- **`wayland`**: Enable Wayland support on Linux
-- **`x11`**: Enable X11 support on Linux
-- **`profiling`**: Enable performance profiling support
-- **`profiling-puffin`**: Enable puffin profiler integration
-- **`profiling-tracing`**: Retain shared profiling feature selection; no local subscriber is installed
-- **`profiling-tracy`**: Enable Tracy profiler integration
-- **`debug`**: Enable debug rendering features (enabled by default)
+- **`wgpu`**: Render with Wgpu (enabled by default)
+- **`wayland`**: Enable Wayland support on Linux (enabled by default)
+- **`x11`**: Enable X11 support on Linux (enabled by default)
+- **`profiling`**: Emit `profiling` scopes for each frame, layout pass and
+  document update, and mark frame boundaries. On its own no backend records them.
+- **`profiling-puffin`**, **`profiling-tracing`**, **`profiling-tracy`**: Record
+  those scopes, and the shared calculator's, with puffin, `tracing` or Tracy. The
+  host application starts the profiler server or subscriber.
+- **`feedback`**: Native screenshot capture and the observation protocol used by
+  the feedback tests and `examples/feedback.rs`
+- **`fail-on-warnings`**: Deny warnings in this crate and its HyperChad dependencies
 
-When both graphics features are enabled, Wgpu is selected deterministically.
-Use `--no-default-features --features feedback,glow,x11` (or the corresponding
+eframe's Glow (OpenGL) renderer is always compiled. It is the native renderer
+unless `wgpu` is enabled, in which case Wgpu is selected deterministically.
+Use `--no-default-features --features feedback,x11` for Glow (or add `wgpu`, or
+swap in `wayland`, for the corresponding
 Wgpu/Wayland configuration) for focused validation. The default configuration
 includes Wgpu, X11 and Wayland. Accessibility remains enabled: upstream
 `accesskit_winit` defaults compile both winit platform backends even when only one

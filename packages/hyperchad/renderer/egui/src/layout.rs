@@ -39,6 +39,7 @@ impl std::error::Error for LayoutError {}
 /// * Returns `LayoutError::Viewport` for invalid viewport/zoom input.
 /// * Returns `LayoutError::Calculation` for unsupported checked calculators or
 ///   shared structural, budget, and geometry errors.
+#[cfg_attr(feature = "profiling", profiling::function)]
 pub fn calculate_layout(
     calculator: &impl Calc,
     tree: &mut Container,

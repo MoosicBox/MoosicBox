@@ -9,10 +9,14 @@
 //! One native backend owns document and interaction state on the UI thread;
 //! asynchronous producers submit ordered commands without blocking frames.
 //!
-//! * **wgpu** - Use wgpu backend for rendering (enabled by default)
-//! * **glow** - Explicitly select the OpenGL backend (also the fallback without wgpu)
+//! * **wgpu** - Render with Wgpu (enabled by default). Without it, eframe's
+//!   always-compiled Glow (OpenGL) renderer is used.
 //! * **wayland** - Enable Wayland support on Linux
 //! * **x11** - Enable X11 support on Linux
+//! * **profiling**, **profiling-puffin**, **profiling-tracing**,
+//!   **profiling-tracy** - Emit `profiling` scopes for each frame, layout pass
+//!   and document update, and mark frame boundaries, with the chosen backend
+//! * **feedback** - Native screenshot capture and observation for tests
 //!
 //! # Example
 //!

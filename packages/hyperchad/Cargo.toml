@@ -213,11 +213,8 @@ renderer-egui = [
     "hyperchad_renderer_egui?/bundled-fonts",
     "hyperchad_simulator?/renderer-egui",
 ]
-renderer-egui-debug = ["hyperchad_app?/debug", "hyperchad_renderer_egui?/debug"]
-renderer-egui-glow = [
-    "hyperchad_app?/egui-glow",
-    "hyperchad_renderer_egui?/glow",
-]
+# Glow (OpenGL) is the egui renderer unless `renderer-egui-wgpu` is also enabled.
+renderer-egui-glow = ["hyperchad_app?/egui-glow"]
 renderer-egui-profiling-puffin = [
     "hyperchad_app?/profiling-puffin",
     "hyperchad_renderer_egui?/profiling-puffin",
@@ -434,7 +431,6 @@ benchmark = [
 ]
 debug = [
     "hyperchad_app?/debug",
-    "hyperchad_renderer_egui?/debug",
     "hyperchad_renderer_fltk?/debug",
     "hyperchad_renderer_html?/debug",
     "hyperchad_renderer_html_actix?/debug",
@@ -442,7 +438,6 @@ debug = [
     "hyperchad_renderer_html_lambda?/debug",
     "hyperchad_renderer_html_web_server?/debug",
     "hyperchad_renderer_vanilla_js?/debug",
-    "renderer-egui-debug",
     "renderer-fltk-debug",
 ]
 format = [

@@ -8275,6 +8275,7 @@ dependencies = [
  "hyperchad_transformer",
  "image",
  "log 0.4.34",
+ "profiling",
  "raw-window-handle",
  "rfd 0.17.2",
  "serde",

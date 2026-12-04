@@ -101,7 +101,9 @@ cargo run --features "egui-wgpu"
 
 Additional Egui graphics backend:
 
-- `egui-glow` - OpenGL backend for the same canonical HyperChad renderer
+- `egui-glow` - OpenGL (Glow) backend for the same canonical HyperChad renderer.
+  Glow is always compiled; it is used unless `egui-wgpu` is also enabled, in
+  which case Wgpu wins.
 
 There is one egui engine; version-selection features have been removed. Use
 `--no-default-features --features "dev,egui-glow,x11"` for the focused Linux

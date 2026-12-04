@@ -281,6 +281,7 @@ impl Document {
     ///
     /// # Panics
     /// * If the private tree and identity indexes disagree (an internal invariant bug).
+    #[cfg_attr(feature = "profiling", profiling::function)]
     pub fn apply_view(
         &mut self,
         view: View,

@@ -201,6 +201,8 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
     }
 
     pub(crate) fn frame_with_ui(&mut self, ctx: &egui::Context, root_ui: Option<&mut egui::Ui>) {
+        #[cfg(feature = "profiling")]
+        profiling::function_scope!();
         if self.routing.is_none()
             && let Some(router) = self.router.take()
         {
@@ -1060,6 +1062,9 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> eframe::App for FeedbackApp<C>
             let _ = frame;
             self.frame_with_ui(ctx, Some(ui));
         }
+        // eframe emits its own scopes but never marks frame boundaries.
+        #[cfg(feature = "profiling")]
+        profiling::finish_frame!();
     }
 }
 

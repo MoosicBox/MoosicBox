@@ -15,7 +15,8 @@ use crate::{
 };
 
 /// Select from this crate's renderer features, independent of dependency feature
-/// unification. Wgpu wins when both renderers are enabled, matching eframe's default.
+/// unification. Glow is always compiled, so it is the renderer unless `wgpu` is
+/// enabled, matching eframe's default preference for Wgpu.
 const fn native_renderer() -> eframe::Renderer {
     #[cfg(feature = "wgpu")]
     {
@@ -636,7 +637,7 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> hyperchad_renderer::RenderRunn
                     let info = state.adapter.get_info();
                     log::info!("HyperChad native renderer=Wgpu adapter={:?} device_type={:?} backend={:?} driver={:?}", info.name, info.device_type, info.backend, info.driver);
                 }
-                #[cfg(all(feature = "feedback", feature = "glow"))]
+                #[cfg(all(feature = "feedback", not(feature = "wgpu")))]
                 if cc.gl.is_some() {
                     log::info!("HyperChad native renderer=Glow");
                 }
@@ -1900,14 +1901,8 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "wgpu", not(feature = "glow")))]
-    fn native_renderer_selects_wgpu_without_glow() {
-        assert_eq!(native_renderer(), eframe::Renderer::Wgpu);
-    }
-
-    #[test]
-    #[cfg(all(feature = "glow", feature = "wgpu"))]
-    fn native_renderer_prefers_wgpu_when_both_are_enabled() {
+    #[cfg(feature = "wgpu")]
+    fn native_renderer_prefers_wgpu_over_the_always_compiled_glow() {
         assert_eq!(native_renderer(), eframe::Renderer::Wgpu);
     }
 

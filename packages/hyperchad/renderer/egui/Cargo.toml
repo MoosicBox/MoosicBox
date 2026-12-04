@@ -34,7 +34,7 @@ eframe = { workspace = true, default-features = false, features = [
     "__screenshot",
     "accesskit",
     "default_fonts",
-    # The native runner uses Glow when the optional Wgpu backend is disabled.
+    # Glow is always compiled: it is the native renderer unless `wgpu` is enabled.
     "glow",
     "web_screen_reader",
 ] }
@@ -45,13 +45,14 @@ flume             = { workspace = true }
 futures-util      = { workspace = true }
 image             = { workspace = true, features = ["png", "webp"] }
 log               = { workspace = true }
+profiling         = { workspace = true, optional = true }
 raw-window-handle = { workspace = true, optional = true, features = ["std"] }
 rfd               = { workspace = true, features = ["wayland", "xdg-portal"] }
 serde             = { workspace = true, optional = true, features = ["derive"] }
 serde_json        = { workspace = true, optional = true }
 
 [features]
-default = ["bundled-fonts", "debug", "wayland", "wgpu", "x11"]
+default = ["bundled-fonts", "wayland", "wgpu", "x11"]
 
 # Bundle Inter (300-700) as the default family; without it, egui's Ubuntu Light.
 bundled-fonts = []
@@ -66,26 +67,29 @@ fail-on-warnings = [
     "switchy_http/fail-on-warnings",
 ]
 
-glow = ["eframe/glow"]
+# Without `wgpu`, eframe's always-compiled Glow (OpenGL) renderer is used.
 wgpu = ["dep:egui-wgpu", "eframe/wgpu", "egui-wgpu/default"]
 
 wayland = ["eframe/wayland"]
 x11     = ["eframe/x11"]
 
-profiling = ["hyperchad_transformer/profiling"]
+profiling = ["dep:profiling", "hyperchad_transformer/profiling"]
 profiling-puffin = [
     "hyperchad_renderer/profiling-puffin",
     "hyperchad_transformer/profiling-puffin",
     "profiling",
 ]
-profiling-tracing = ["profiling"]
+profiling-tracing = [
+    "hyperchad_renderer/profiling-tracing",
+    "hyperchad_transformer/profiling-tracing",
+    "profiling",
+]
 profiling-tracy = [
     "hyperchad_renderer/profiling-tracy",
     "hyperchad_transformer/profiling-tracy",
     "profiling",
 ]
 
-debug    = []
 feedback = ["dep:raw-window-handle", "dep:serde", "dep:serde_json"]
 
 [dev-dependencies]
