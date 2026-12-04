@@ -287,6 +287,7 @@ impl TryFrom<TidalAlbum> for Album {
             artwork,
             directory: None,
             blur: false,
+            explicit: value.explicit,
             versions: vec![],
             album_source: API_SOURCE.clone().into(),
             api_source: API_SOURCE.clone(),
@@ -321,7 +322,7 @@ impl TryFrom<Album> for TidalAlbum {
             copyright: None,
             cover: value.artwork,
             duration: 0,
-            explicit: false,
+            explicit: value.explicit,
             number_of_tracks: 0,
             popularity: 0,
             release_date: value.date_released.map(|x| x.and_utc().to_rfc3339()),
@@ -570,6 +571,7 @@ impl From<TidalTrack> for Track {
             file: None,
             artwork: value.artist_cover,
             blur: false,
+            explicit: value.explicit,
             bytes: 0,
             format: None,
             bit_depth: None,
@@ -1309,7 +1311,7 @@ mod tests {
             audio_quality: "LOSSLESS".to_string(),
             copyright: None,
             duration: 180,
-            explicit: false,
+            explicit: true,
             isrc: "USRC12345678".to_string(),
             popularity: 85,
             title: "Test Track".to_string(),
@@ -1326,6 +1328,9 @@ mod tests {
         assert_eq!(track.artist, "Test Artist");
         assert_eq!(track.artist_id, Id::from(12345_u64));
         assert_eq!(track.api_source, *API_SOURCE);
+        assert!(track.explicit, "Tidal's explicit flag carries over");
+        let api: moosicbox_music_models::api::ApiTrack = track.into();
+        assert!(api.explicit);
     }
 
     #[test_log::test]
@@ -1400,6 +1405,7 @@ mod tests {
             artwork: Some("https://example.com/cover.jpg".to_string()),
             directory: None,
             blur: false,
+            explicit: false,
             versions: vec![],
             album_source: API_SOURCE.clone().into(),
             api_source: API_SOURCE.clone(),

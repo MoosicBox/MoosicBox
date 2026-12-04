@@ -429,6 +429,7 @@ impl From<ApiQobuzTrack> for moosicbox_music_models::api::ApiTrack {
             artist_id: value.artist_id.into(),
             contains_cover: value.contains_cover,
             blur: false,
+            explicit: value.parental_warning,
             format: None,
             bit_depth: None,
             audio_bitrate: None,

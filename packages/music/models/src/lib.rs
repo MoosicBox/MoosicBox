@@ -553,6 +553,10 @@ pub struct Track {
     pub artwork: Option<String>,
     /// Whether to blur the artwork
     pub blur: bool,
+    /// Whether the track has explicit content. Sources that don't say leave
+    /// it false.
+    #[serde(default)]
+    pub explicit: bool,
     /// File size in bytes
     pub bytes: u64,
     /// Audio format (FLAC, MP3, etc.)
@@ -592,6 +596,8 @@ struct TrackInner {
     file: Option<String>,
     artwork: Option<String>,
     blur: bool,
+    #[serde(default)]
+    explicit: bool,
     bytes: u64,
     format: Option<AudioFormat>,
     bit_depth: Option<u8>,
@@ -634,6 +640,7 @@ impl From<TrackInner> for Track {
             file: value.file,
             artwork: value.artwork,
             blur: value.blur,
+            explicit: value.explicit,
             bytes: value.bytes,
             format: value.format,
             bit_depth: value.bit_depth,
@@ -824,6 +831,10 @@ pub struct Album {
     pub directory: Option<String>,
     /// Whether to blur the artwork
     pub blur: bool,
+    /// Whether the album has explicit content. Sources that don't say leave
+    /// it false.
+    #[serde(default)]
+    pub explicit: bool,
     /// Available quality versions of this album
     pub versions: Vec<AlbumVersionQuality>,
     /// Source of this album (Local or API)
@@ -877,6 +888,7 @@ impl TryFrom<Track> for Album {
                 .transpose()?,
             artwork: value.artwork,
             blur: value.blur,
+            explicit: value.explicit,
             versions: vec![],
             album_source: value.track_source.into(),
             api_source: value.api_source,

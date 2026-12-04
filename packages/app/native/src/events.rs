@@ -368,6 +368,7 @@ mod tests {
             artist_id: Id::Number(20),
             contains_cover: false,
             blur: false,
+            explicit: false,
             format: None,
             bit_depth: None,
             audio_bitrate: None,

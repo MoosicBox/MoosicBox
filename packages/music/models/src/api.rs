@@ -136,6 +136,9 @@ pub struct ApiTrack {
     pub contains_cover: bool,
     /// Whether to blur the artwork
     pub blur: bool,
+    /// Whether the track has explicit content.
+    #[serde(default)]
+    pub explicit: bool,
     /// Audio format (FLAC, MP3, etc.)
     pub format: Option<AudioFormat>,
     /// Audio bit depth (16, 24, etc.)
@@ -172,6 +175,7 @@ impl From<Track> for ApiTrack {
             artist_id: value.artist_id,
             contains_cover: value.artwork.is_some(),
             blur: value.blur,
+            explicit: value.explicit,
             format: value.format,
             bit_depth: value.bit_depth,
             audio_bitrate: value.audio_bitrate,
@@ -206,6 +210,7 @@ impl From<ApiTrack> for Track {
                 None
             },
             blur: value.blur,
+            explicit: value.explicit,
             bytes: 0,
             format: value.format,
             bit_depth: value.bit_depth,
@@ -246,6 +251,9 @@ pub struct ApiAlbum {
     pub contains_cover: bool,
     /// Whether to blur the artwork
     pub blur: bool,
+    /// Whether the album has explicit content.
+    #[serde(default)]
+    pub explicit: bool,
     /// Available quality versions of this album
     pub versions: Vec<AlbumVersionQuality>,
     /// Source of this album (Local or API)
@@ -270,6 +278,7 @@ impl From<Album> for ApiAlbum {
             date_added: value.date_added.map(|x| x.and_utc().to_rfc3339()),
             contains_cover: value.artwork.is_some(),
             blur: value.blur,
+            explicit: value.explicit,
             versions: value.versions,
             album_source: value.album_source,
             api_source: value.api_source,
@@ -338,6 +347,7 @@ impl From<ApiTrack> for ApiAlbum {
             date_added: value.date_added,
             contains_cover: value.contains_cover,
             blur: value.blur,
+            explicit: value.explicit,
             versions: vec![],
             album_source: value.track_source.into(),
             api_source: value.api_source,
@@ -365,6 +375,7 @@ impl From<Track> for ApiAlbum {
             date_added: value.date_added,
             contains_cover: value.artwork.is_some(),
             blur: value.blur,
+            explicit: value.explicit,
             versions: vec![],
             album_source: value.track_source.into(),
             api_source: value.api_source,

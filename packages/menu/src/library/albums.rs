@@ -745,6 +745,7 @@ mod tests {
             artwork: None,
             directory: None,
             blur: false,
+            explicit: false,
             versions: vec![],
             album_source: AlbumSource::Local,
             api_source: ApiSource::library(),

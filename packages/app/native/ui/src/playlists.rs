@@ -235,7 +235,10 @@ fn track_row(
                 (albums::album_cover_img_from_track(host, track, COVER_SIZE))
             }
             div flex=1 gap=3 {
-                div { (track.title) }
+                div direction=row gap=5 align-items=center {
+                    (track.title)
+                    (albums::explicit_badge(track.explicit, 14))
+                }
                 div color=#888 { (track.artist) " - " (track.album) }
             }
             div color=#888 { (track.duration.into_formatted()) }

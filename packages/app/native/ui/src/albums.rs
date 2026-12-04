@@ -205,7 +205,10 @@ pub fn album_page_content(
                     (album_cover_img_from_album(host, &album, size))
                 }
                 div flex=1 {
-                    h1 { (album.title) }
+                    h1 direction=row gap=8 align-items=center {
+                        (album.title)
+                        (explicit_badge(album.explicit, 20))
+                    }
                     anchor href={"/artists?artistId="(album.artist_id)"&source="(album.api_source)} {
                         h2 { (album.artist) }
                     }
@@ -368,6 +371,17 @@ pub fn transfer_dialog(album_id: &str, servers: &[String]) -> Containers {
     })
 }
 
+/// Renders the explicit-content badge, sized `size`, when `explicit`.
+#[must_use]
+pub fn explicit_badge(explicit: bool, size: u16) -> Containers {
+    if !explicit {
+        return container! {};
+    }
+    container! {
+        image width=(size) height=(size) src=(public_img!("explicit.svg"));
+    }
+}
+
 /// DOM element ID for the album page's full-size artwork.
 pub const ARTWORK_PREVIEW_ID: &str = "album-artwork-preview";
 
@@ -476,7 +490,10 @@ pub fn album_page_tracks_table_body(
                     }
                 }
                 td padding-x=10 min-height=50 {
-                    (track.title)
+                    div direction=row gap=5 align-items=center {
+                        (track.title)
+                        (explicit_badge(track.explicit, 14))
+                    }
                 }
                 td padding-x=10 min-height=50 {
                     anchor href={"/artists?artistId="(track.artist_id)"&source="(track.api_source)} { (track.artist) }
@@ -729,7 +746,10 @@ pub fn album_display(
         container! {
             div align-items=center text-align=center white-space=(hyperchad::transformer::models::WhiteSpace::Normal) text-overflow=ellipsis {
                 div {
-                    anchor href=(album_page_url) { (album.title) }
+                    anchor href=(album_page_url) direction=row gap=5 justify-content=center align-items=center {
+                        (album.title)
+                        (explicit_badge(album.explicit, 14))
+                    }
                 }
                 div {
                     anchor href=(artist_page_url) { (album.artist) }
@@ -1188,6 +1208,29 @@ pub fn load_albums(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_log::test]
+    fn test_explicit_badge_marks_only_explicit_albums() {
+        let render = |explicit| -> String {
+            album_display(
+                "http://host",
+                &ApiAlbum {
+                    title: "Album".into(),
+                    explicit,
+                    ..ApiAlbum::default()
+                },
+                100,
+                true,
+                false,
+            )
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+        };
+
+        assert!(render(true).contains("explicit.svg"));
+        assert!(!render(false).contains("explicit.svg"));
+    }
 
     #[test_log::test]
     fn test_album_page_renders_unselected_version_pills() {

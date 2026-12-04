@@ -1714,6 +1714,7 @@ mod tests {
             file: None,
             artwork: None,
             blur: false,
+            explicit: false,
             bytes: 0,
             format: None,
             bit_depth: None,

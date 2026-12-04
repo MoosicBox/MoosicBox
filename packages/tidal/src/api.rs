@@ -233,6 +233,7 @@ impl From<ApiTidalTrack> for moosicbox_music_models::api::ApiTrack {
             artist_id: value.artist_id.into(),
             contains_cover: value.contains_cover,
             blur: false,
+            explicit: false,
             format: None,
             bit_depth: None,
             audio_bitrate: None,

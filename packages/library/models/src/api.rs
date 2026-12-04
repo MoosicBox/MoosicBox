@@ -56,6 +56,7 @@ impl From<LibraryAlbum> for ApiAlbum {
             date_added: value.date_added,
             contains_cover: value.artwork.is_some(),
             blur: value.blur,
+            explicit: false,
             versions: value.versions,
             album_source: value.source,
             api_source: ApiSource::library(),
@@ -116,6 +117,7 @@ impl From<ApiLibraryAlbum> for ApiAlbum {
             date_added: value.date_added,
             contains_cover: value.contains_cover,
             blur: value.blur,
+            explicit: false,
             versions: value
                 .versions
                 .into_iter()
@@ -163,6 +165,7 @@ impl TryFrom<ApiLibraryAlbum> for Album {
             },
             directory: None,
             blur: value.blur,
+            explicit: false,
             versions: vec![],
             album_source: value.source,
             api_source: ApiSource::library(),
@@ -323,6 +326,7 @@ impl From<ApiLibraryTrack> for Track {
             file: None,
             artwork: None,
             blur: value.blur,
+            explicit: false,
             bytes: value.bytes,
             format: value.format,
             bit_depth: value.bit_depth,
