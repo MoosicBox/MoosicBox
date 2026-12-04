@@ -285,7 +285,7 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
         use crate::{Element, Input, Number};
         if !matches!(
             node.element,
-            Element::Input { .. } | Element::Textarea { .. }
+            Element::Input { .. } | Element::Textarea { .. } | Element::Select { .. }
         ) {
             return Ok(None);
         }
@@ -1862,7 +1862,9 @@ macro_rules! calc_size_on_axis {
                         paste!(child.[<calculated_ $size>]) = Some(size);
                         // Editor columns are a preferred width, not a hard
                         // minimum that would force narrow ancestors to overflow.
-                        (Some(if stringify!($size) == "width" { 0.0 } else { size }), size)
+                        // A dropdown can't shrink below its widest option.
+                        let dropdown = matches!(child.element, crate::Element::Select { multiple, .. } if multiple != Some(true));
+                        (Some(if stringify!($size) == "width" && !dropdown { 0.0 } else { size }), size)
                     } else if let Some(size) = paste!(child.[<calculated_preferred_ $size>]) {
                         paste!(child.[<calculated_ $size>]) = Some(size);
                         // Laid-out text can't be shorter than its lines.
@@ -4548,6 +4550,51 @@ mod test {
                 .calculated_width
                 .is_some_and(|width| width > 0.0 && width <= 50.0)
         );
+    }
+
+    #[test_log::test]
+    fn dropdown_fits_its_widest_option_and_arrow_in_one_line() {
+        let option = |label: &str| Container {
+            element: Element::Option {
+                value: None,
+                disabled: None,
+            },
+            // Where the options open in a popup, the page doesn't lay them out.
+            hidden: Some(true),
+            children: vec![Container {
+                element: Element::Text {
+                    value: label.into(),
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let dropdown = |labels: &[&str], multiple| {
+            let mut root = control_fixture();
+            root.calculated_width = Some(400.0);
+            root.children[0].children[0] = Container {
+                element: Element::Select {
+                    name: Some("choice".into()),
+                    selected: None,
+                    multiple,
+                    disabled: None,
+                    autofocus: None,
+                },
+                children: labels.iter().map(|label| option(label)).collect(),
+                ..Default::default()
+            };
+            crate::layout::Calc::try_calc(&CALCULATOR, &mut root).unwrap();
+            let select = &root.children[0].children[0];
+            (select.calculated_width, select.calculated_height)
+        };
+        let (short, height) = dropdown(&["a"], None);
+        let (long, _) = dropdown(&["a", "a longer option"], None);
+        // One line in a text field's chrome, as wide as the widest option
+        // plus the chrome and the arrow.
+        pretty_assertions::assert_eq!(height, Some(14.0 + 2.0 + 4.0));
+        assert!(short.is_some_and(|short| short > 4.0 + 4.0 + 16.0) && long > short);
+        // A list box keeps laying out its options.
+        assert_ne!(dropdown(&["a"], Some(true)), (short, height));
     }
 
     #[test_log::test]

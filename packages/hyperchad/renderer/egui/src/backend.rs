@@ -1163,6 +1163,7 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
         let mut roots = self.actions.projected_roots_with(&self.document, |node| {
             node.apply_responsive(triggers, size.x, size.y);
         });
+        hide_dropdown_options(&mut roots);
         let overrides = self.actions.style_overrides();
         self.action_dirty = false;
         self.style_dirty = false;
@@ -1925,6 +1926,19 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
     #[must_use]
     pub fn ready(&self, painter: &impl FramePainter) -> bool {
         !self.backlog && self.geometry.is_some() && painter.pending_resources() == 0
+    }
+}
+
+/// A dropdown's options open in its popup: they take no room in the page.
+fn hide_dropdown_options(nodes: &mut [Container]) {
+    for node in nodes {
+        if crate::geometry::is_dropdown(node) {
+            for option in &mut node.children {
+                option.hidden = Some(true);
+            }
+        } else {
+            hide_dropdown_options(&mut node.children);
+        }
     }
 }
 

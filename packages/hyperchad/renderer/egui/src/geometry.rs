@@ -721,10 +721,6 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
         } else {
             placement.relative
         };
-        if is_dropdown(tree) {
-            // Its options show in its popup, not in the page.
-            return Ok(());
-        }
         for (child_index, child) in tree.children.iter().enumerate() {
             path.push(child_index);
             self.collect(
