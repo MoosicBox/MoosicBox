@@ -19,13 +19,15 @@ use crate::{formatting::classify_name, page, state::State};
 /// Renders the settings page content.
 ///
 /// Displays forms for managing connection name, server connections,
-/// download settings, scan settings, and music API authentication.
+/// download settings, scan settings, and music API authentication, and
+/// which `version` of the app this is.
 #[must_use]
 pub fn settings_page_content(
     connection_name: &str,
     connections: &[Connection],
     selected: Option<&Connection>,
     music_api_settings: &[MusicApiSettings],
+    version: &str,
 ) -> Containers {
     container! {
         div padding=20 gap=10 {
@@ -97,7 +99,7 @@ pub fn settings_page_content(
                 (music_api_settings_section(&music_api_settings, None))
             }
 
-            (about())
+            (about(version))
         }
     }
 }
@@ -107,12 +109,13 @@ pub const WEBSITE_URL: &str = "https://moosicbox.com";
 /// Where to report a problem with `MoosicBox`.
 pub const ISSUES_URL: &str = "https://github.com/MoosicBox/MoosicBox/issues";
 
-/// Renders where to learn more about `MoosicBox` or report a problem. The
-/// links open in the browser.
-fn about() -> Containers {
+/// Renders which `version` of the app this is, and where to learn more
+/// about `MoosicBox` or report a problem. The links open in the browser.
+fn about(version: &str) -> Containers {
     container! {
         section #settings-about gap=10 {
             h2 { "About" }
+            div { "Version " (version) }
             div direction=row gap=5 {
                 "Website:"
                 anchor href=(WEBSITE_URL) target="_blank" color=#8af { (WEBSITE_URL) }
@@ -950,10 +953,17 @@ pub fn settings(
     connections: &[Connection],
     selected: Option<&Connection>,
     music_api_settings: &[MusicApiSettings],
+    version: &str,
 ) -> Containers {
     page(
         state,
-        &settings_page_content(connection_name, connections, selected, music_api_settings),
+        &settings_page_content(
+            connection_name,
+            connections,
+            selected,
+            music_api_settings,
+            version,
+        ),
     )
 }
 

@@ -90,6 +90,7 @@ div [0 0 1000x600]
               text [260 401 58x24] "About"
             div hidden
             div hidden
+            div hidden
     footer [0 452 1000x148]
       div [0 452 1000x148]
         div [0 455 1000x35]

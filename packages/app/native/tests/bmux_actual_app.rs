@@ -240,6 +240,7 @@ fn production_settings_exact_mouse_targets_activate() {
         &[],
         None,
         &[],
+        "1.2.3",
     )
     .into();
     let mut controls = Controls::new();
@@ -362,6 +363,7 @@ fn production_settings_exact_mouse_targets_activate() {
         std::slice::from_ref(&connection),
         Some(&connection),
         &[],
+        "1.2.3",
     )
     .into();
     let mut connected_controls = Controls::new();
@@ -519,6 +521,7 @@ fn production_settings_exact_mouse_targets_activate() {
         std::slice::from_ref(&connection),
         Some(&connection),
         &[],
+        "1.2.3",
     )
     .into();
     painted_surface

@@ -2044,6 +2044,7 @@ pub async fn settings_route(req: RouteRequest) -> Result<Content, RouteError> {
         &connections,
         current_connection.as_ref(),
         &[],
+        &crate::version(),
     );
     Ok(titled(page, "Settings").into())
 }
@@ -2749,6 +2750,7 @@ mod tests {
             &[],
             state.connection.as_ref(),
             &[],
+            "1.2.3",
         )
         .into();
         assert!(

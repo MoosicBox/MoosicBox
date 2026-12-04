@@ -44,6 +44,7 @@ fn settings_navigation_and_connection_fragments_keep_opaque_backgrounds() {
         &connections,
         Some(&connections[0]),
         &[],
+        "1.2.3",
     )
     .into();
     let home: Container = moosicbox_app_native_ui::page(

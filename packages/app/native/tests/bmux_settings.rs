@@ -73,6 +73,7 @@ fn saved_connection_fields_are_unique_and_stable_across_selection_and_reordering
         &connections,
         Some(&connections[1]),
         &[],
+        "1.2.3",
     )
     .into();
     ViewState::from_root(page).expect("full Settings page must have unique identities");

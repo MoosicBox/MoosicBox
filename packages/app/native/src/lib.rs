@@ -62,6 +62,21 @@ pub static STATE: LazyLock<moosicbox_app_state::AppState> =
 /// Application profile identifier.
 pub static DEFAULT_PROFILE: &str = "master";
 
+/// Which version of the app this is, such as `0.5.0 (commit 1a2b3c4)`, with
+/// the commit it was built from where the build knew it.
+#[must_use]
+pub fn version() -> String {
+    format_version(env!("CARGO_PKG_VERSION"), env!("GIT_HASH"))
+}
+
+/// Formats `version` with the short form of the commit `git_hash`, if any.
+fn format_version(version: &str, git_hash: &str) -> String {
+    git_hash.get(..7).map_or_else(
+        || version.to_string(),
+        |commit| format!("{version} (commit {commit})"),
+    )
+}
+
 /// The server profile of the active connection, else [`DEFAULT_PROFILE`].
 pub async fn profile() -> String {
     STATE
@@ -448,4 +463,22 @@ pub async fn init_app_state(
         .with_on_after_handle_ws_message_listener(scans::handle_ws_message)
         .with_persistence(persistence_db)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_version;
+
+    #[test]
+    fn the_version_shows_the_short_commit_it_was_built_from() {
+        assert_eq!(
+            format_version("0.5.0", "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"),
+            "0.5.0 (commit 1a2b3c4)"
+        );
+    }
+
+    #[test]
+    fn a_build_without_a_commit_shows_just_the_version() {
+        assert_eq!(format_version("0.5.0", ""), "0.5.0");
+    }
 }

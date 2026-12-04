@@ -233,6 +233,7 @@ fn views() -> Vec<(&'static str, Container)> {
         std::slice::from_ref(&selected),
         Some(&selected),
         &[],
+        "1.2.3",
     ));
 
     let mut queue = root(moosicbox_app_native_ui::home(&state(true)));
