@@ -1829,6 +1829,51 @@ impl BmuxProgram {
         }
     }
 
+    /// Whether the request sends a control's latest value from an `input` or
+    /// `change` route, so that a newer value makes it obsolete.
+    fn sends_latest_value(&self, request: &crate::actions::RequestEffect) -> bool {
+        !request.navigation
+            && self
+                .state
+                .find_node(&request.source.key)
+                .and_then(|node| node.route.as_ref())
+                .and_then(hyperchad_transformer_models::Route::trigger_event)
+                .is_some_and(|event| matches!(event, "input" | "change"))
+    }
+
+    /// Withdraw the earlier requests a control's newer value supersedes, like
+    /// a search typed over before its results came back.
+    ///
+    /// Queued requests from the control are dropped and in-flight reads are
+    /// aborted, so a slow response for an old value cannot land over the newer
+    /// one. An ordered mutation already in flight is left to finish: the newer
+    /// request is queued behind it, so its response still lands last.
+    fn supersede_value_requests(&mut self, key: &str) -> Result<(), Error> {
+        for read in &self.read_aborts {
+            if read.key == key {
+                let _ = read.cancel.send(true);
+            }
+        }
+        let mut superseded = Vec::new();
+        self.pending.retain(|work| {
+            if let Work::Host {
+                completion: Completion::Request(request) | Completion::Read(request),
+                ..
+            } = work
+                && request.source.key == key
+            {
+                superseded.push(request.clone());
+                return false;
+            }
+            true
+        });
+        for request in superseded {
+            self.http_event(&request, crate::actions::HttpPhase::Abort, None)?;
+            self.http_event(&request, crate::actions::HttpPhase::After, None)?;
+        }
+        Ok(())
+    }
+
     fn cancel_stale_reads(&mut self) {
         // Discard read-only requests whose source was replaced or invalidated.
         // Their cooperative abort frees bounded read capacity without cancelling
@@ -2793,6 +2838,9 @@ impl BmuxProgram {
                     );
                     let revealed = revealed::RevealedRoutes::owns(&request);
                     let key = request.source.key.clone();
+                    if self.sends_latest_value(&request) {
+                        self.supersede_value_requests(&key)?;
+                    }
                     let admission = (|| {
                         self.http_event(&request, crate::actions::HttpPhase::Before, None)?;
                         self.enqueue(Work::Host {
@@ -9705,6 +9753,142 @@ mod runtime_regressions {
             .unwrap();
         assert_eq!(update.commands.len(), 1);
         assert!(matches!(program.pending.front(), Some(Work::Custom(name, _)) if name == "after"));
+    }
+
+    /// A search box whose route sends each value it settles on, and the
+    /// request it makes for `query`
+    fn search_box(
+        method: &str,
+    ) -> (
+        BmuxProgram,
+        impl Fn(&BmuxProgram, &str) -> crate::actions::RequestEffect,
+    ) {
+        use hyperchad_transformer::Input;
+        use hyperchad_transformer_models::{Route, Selector, SwapStrategy};
+
+        let mut program = program();
+        let route = "/search".to_string();
+        let trigger = Some("input delay:300ms".to_string());
+        let target = Selector::SelfTarget;
+        let strategy = SwapStrategy::None;
+        let route = if method == "GET" {
+            Route::Get {
+                route,
+                trigger,
+                target,
+                strategy,
+            }
+        } else {
+            Route::Post {
+                route,
+                trigger,
+                target,
+                strategy,
+            }
+        };
+        let root = Container {
+            children: vec![Container {
+                str_id: Some("search".into()),
+                element: Element::Input {
+                    input: Input::Text {
+                        value: None,
+                        placeholder: None,
+                    },
+                    name: Some("query".into()),
+                    autofocus: None,
+                },
+                route: Some(route),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        program.apply_view(View::from(root), None).unwrap();
+        program.pending.clear();
+        let method = method.to_string();
+        let request = move |program: &BmuxProgram, query: &str| crate::actions::RequestEffect {
+            source: Source::at(program.state.root(), vec![0], program.state.generation()).unwrap(),
+            url: format!("/search?query={query}"),
+            base_url: "/".into(),
+            method: method.clone(),
+            body: crate::actions::RequestBody::Empty,
+            headers: BTreeMap::new(),
+            target: hyperchad_transformer_models::Selector::SelfTarget,
+            strategy: hyperchad_transformer_models::SwapStrategy::None,
+            request_id: None,
+            navigation: false,
+        };
+        (program, request)
+    }
+
+    fn queued_urls(program: &BmuxProgram) -> Vec<String> {
+        program
+            .pending
+            .iter()
+            .filter_map(|work| match work {
+                Work::Host {
+                    completion: Completion::Request(request) | Completion::Read(request),
+                    ..
+                } => Some(request.url.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_newer_search_aborts_the_read_it_supersedes() {
+        let (mut program, request) = search_box("GET");
+        let first = request(&program, "a");
+        program.effects(vec![Effect::Request(first)]).unwrap();
+        let in_flight = program.drive(Update::none());
+        assert_eq!(in_flight.commands.len(), 1);
+        assert_eq!(program.read_aborts.len(), 1);
+        assert!(!*program.read_aborts[0].cancel.borrow());
+
+        let second = request(&program, "ab");
+        let third = request(&program, "abc");
+        program
+            .effects(vec![Effect::Request(second), Effect::Request(third)])
+            .unwrap();
+
+        assert!(
+            *program.read_aborts[0].cancel.borrow(),
+            "the read for the old value is aborted"
+        );
+        assert_eq!(
+            queued_urls(&program),
+            ["/search?query=abc"],
+            "a queued value that was typed over never goes out"
+        );
+    }
+
+    #[test]
+    fn a_newer_search_drops_the_queued_request_it_supersedes() {
+        let (mut program, request) = search_box("POST");
+        // Another ordered request holds the lane, so the searches queue
+        program.active = true;
+        let first = request(&program, "a");
+        let second = request(&program, "ab");
+        program
+            .effects(vec![Effect::Request(first), Effect::Request(second)])
+            .unwrap();
+        assert_eq!(queued_urls(&program), ["/search?query=ab"]);
+    }
+
+    #[test]
+    fn requests_from_other_routes_are_not_superseded() {
+        let (mut program, request) = search_box("POST");
+        program.active = true;
+        let mut click = request(&program, "a");
+        click.source =
+            Source::at(program.state.root(), vec![], program.state.generation()).unwrap();
+        let search = request(&program, "ab");
+        program
+            .effects(vec![Effect::Request(click), Effect::Request(search)])
+            .unwrap();
+        assert_eq!(
+            queued_urls(&program),
+            ["/search?query=a", "/search?query=ab"]
+        );
     }
 
     #[test]
