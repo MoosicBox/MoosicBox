@@ -317,13 +317,16 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
             ctx,
             self.resource_router.as_ref(),
         );
-        self.update_stability(scene_stable);
+        self.update_stability(ctx, scene_stable);
         self.update_capture(ctx);
         self.app.publish_diagnostics();
     }
 
     /// Stable once two frames in a row show the same rectangles (and scene).
-    fn update_stability(&mut self, scene_stable: bool) {
+    /// Rectangles that changed this frame schedule the frame that confirms them:
+    /// a single relayout (one window resize, say) must not leave readiness
+    /// waiting for unrelated input.
+    fn update_stability(&mut self, ctx: &egui::Context, scene_stable: bool) {
         let identity = self
             .app
             .geometry()
@@ -333,8 +336,11 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
             self.stable = scene_stable && !self.previous_geometry.is_empty();
         } else {
             let geometry = self.geometry();
-            self.stable =
-                scene_stable && !geometry.is_empty() && geometry == self.previous_geometry;
+            let unchanged = geometry == self.previous_geometry;
+            self.stable = scene_stable && !geometry.is_empty() && unchanged;
+            if !unchanged {
+                ctx.request_repaint();
+            }
             self.previous_geometry = geometry;
             self.geometry_identity = identity;
         }
