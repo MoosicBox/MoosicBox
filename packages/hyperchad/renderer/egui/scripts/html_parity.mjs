@@ -2,7 +2,7 @@
 //
 // Usage: node html_parity.mjs <config.json> <output-directory>
 // The config is {"base_url", "viewport": [w, h], "font": {"family", "size",
-// "faces": [{"weight", "path"}]} (optional), "pages": [{"name", "url",
+// "faces": [{"weight", "path"}]} and "scrollbar": width (optional), "pages": [{"name", "url",
 // "reveal": [ids]}]}. For each page this writes <name>.png and returns, in
 // <output-directory>/html.json, every element with an id and every anchor:
 // its viewport-clipped rectangle and whether it is visible.
@@ -39,16 +39,29 @@ const [width, height] = config.viewport;
 // app leaves both to the browser (16px serif). Give the page the same font
 // and size so the rectangles are comparable.
 function fontCss(font) {
-    if (!font) return null;
+    if (!font) return '';
     const faces = font.faces.map(
         ({ weight, path: file }) =>
             `@font-face { font-family: '${font.family}'; font-weight: ${weight}; ` +
             `src: url(data:font/ttf;base64,${readFileSync(file).toString('base64')}) format('truetype'); }`,
     );
-    return `${faces.join('\n')}\nhtml { font-family: '${font.family}'; font-size: ${font.size}px; }`;
+    return `${faces.join('\n')}\nhtml { font-family: '${font.family}'; font-size: ${font.size}px; }\n`;
 }
-const css = fontCss(config.font);
-const browser = await chromium.launch({ executablePath: chromiumExecutable() });
+// egui reserves a scrollbar gutter in an overflowing scroll container; the
+// browser does too once its scrollbars are shown, at this width.
+function scrollbarCss(size) {
+    return size == null
+        ? ''
+        : `::-webkit-scrollbar { width: ${size}px; height: ${size}px; }\n`;
+}
+const css = fontCss(config.font) + scrollbarCss(config.scrollbar);
+const browser = await chromium.launch({
+    executablePath: chromiumExecutable(),
+    // Playwright hides scrollbars in headless mode, which takes their gutter
+    // out of the layout.
+    ignoreDefaultArgs:
+        config.scrollbar == null ? [] : ['--hide-scrollbars'],
+});
 const results = {};
 try {
     for (const page of config.pages) {
@@ -61,7 +74,7 @@ try {
             // The app keeps an SSE stream open, so the network never goes idle.
             waitUntil: 'load',
         });
-        if (css) {
+        if (css !== '') {
             await tab.addStyleTag({ content: css });
             await tab.evaluate(() => document.fonts.ready);
         }
@@ -72,7 +85,11 @@ try {
                 const element = document.getElementById(id);
                 if (element) {
                     element.style.visibility = 'visible';
-                    element.style.display = '';
+                    // Keep an inline `display: flex`: clearing it would lay
+                    // the element out as a block (a modal's centering).
+                    if (element.style.display === 'none') {
+                        element.style.display = '';
+                    }
                 }
             }
         }, page.reveal ?? []);

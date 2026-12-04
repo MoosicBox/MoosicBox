@@ -305,6 +305,7 @@ def main():
                     base_url=f"http://127.0.0.1:{port}",
                     viewport=config["viewport"],
                     font=parity_font(config),
+                    scrollbar=config.get("scrollbar"),
                     pages=config["pages"],
                 )
             )

@@ -1,6 +1,7 @@
 {
   "viewport": [1000, 600],
   "tolerance_pixels": 4,
+  "scrollbar": 10,
   "font": {
     "family": "Inter",
     "size": 14,
