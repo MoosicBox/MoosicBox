@@ -179,6 +179,24 @@ impl Document {
             requests: self.requests.clone(),
         }
     }
+    /// [`Self::snapshot`] without the tree, for a transaction that replaces it.
+    fn snapshot_without_tree(&self) -> Self {
+        Self {
+            namespace: self.namespace,
+            revision: self.revision,
+            host: Container::default(),
+            identities: Vec::new(),
+            paths: BTreeMap::new(),
+            string_ids: BTreeMap::new(),
+            classes: BTreeMap::new(),
+            numeric_ids: BTreeMap::new(),
+            epoch: self.epoch,
+            next_serial: self.next_serial,
+            next_request: self.next_request,
+            requests: self.requests.clone(),
+        }
+    }
+
     /// Create an empty document, before the first navigation response.
     ///
     /// # Panics
@@ -320,8 +338,16 @@ impl Document {
             }
         };
         let before = self.stamps();
-        let old_host = self.host.clone();
-        let mut staged = self.snapshot();
+        // Staging copies the tree for rollback, unless the view replaces it.
+        let replaces_tree = matches!(origin, ViewOrigin::Navigation)
+            && view.primary.is_some()
+            && view.fragments.is_empty()
+            && view.delete_selectors.is_empty();
+        let mut staged = if replaces_tree {
+            self.snapshot_without_tree()
+        } else {
+            self.snapshot()
+        };
         let mut diagnostics = Vec::new();
         for fragment in view.fragments {
             let targets = staged.select(&fragment.selector, source);
@@ -362,26 +388,20 @@ impl Document {
         }
         // A retained key's generation describes its entire content subtree. Normalize
         // once per transaction, including ancestors changed by descendant operations.
-        for key in staged.paths.keys().copied() {
-            if let Some(previous) = self.stamp(key) {
-                let generation = if self.get(key) == staged.get(key)
-                    && self.subtree_keys(key) == staged.subtree_keys(key)
-                {
-                    previous.generation
-                } else {
-                    increment(previous.generation)?
-                };
-                let path = staged.paths[&key].clone();
-                identity_at_mut(&mut staged.identities, &path)
-                    .expect("indexed node")
-                    .stamp
-                    .generation = generation;
-            }
-        }
+        let Self {
+            host, identities, ..
+        } = &mut staged;
+        normalize_generations(
+            &self.paths,
+            &mut self.host.children,
+            &self.identities,
+            &mut host.children,
+            identities,
+        )?;
         staged.prune_requests();
         diagnostics.extend(staged.duplicate_diagnostics());
         let after = staged.stamps();
-        let summary = MutationSummary {
+        let mut summary = MutationSummary {
             inserted: after
                 .iter()
                 .filter(|(key, _)| !before.contains_key(*key))
@@ -397,10 +417,17 @@ impl Document {
                 .filter(|(key, stamp)| before.get(*key).is_some_and(|old| old != *stamp))
                 .map(|(_, stamp)| *stamp)
                 .collect(),
-            layout_dirty: old_host != staged.host || before.keys().ne(after.keys()),
+            layout_dirty: false,
             diagnostics,
             response: view.response,
         };
+        // Every content change changes a generation (or the keys), so the
+        // tree changed exactly when some key is new, gone or changed, or the
+        // roots were reordered.
+        summary.layout_dirty = !summary.inserted.is_empty()
+            || !summary.removed.is_empty()
+            || !summary.changed.is_empty()
+            || self.root_keys() != staged.root_keys();
         staged.revision = next_revision();
         *self = staged;
         Ok(summary)
@@ -532,24 +559,6 @@ impl Document {
         let mut entries = self.paths.iter().collect::<Vec<_>>();
         entries.sort_by_key(|(_, path)| *path);
         entries.into_iter().map(|(key, _)| *key).collect()
-    }
-
-    fn subtree_keys(&self, key: ElementKey) -> Vec<ElementKey> {
-        fn collect(node: &Identity, keys: &mut Vec<ElementKey>) {
-            keys.push(node.stamp.key);
-            for child in &node.children {
-                collect(child, keys);
-            }
-        }
-        let mut keys = Vec::new();
-        if let Some(node) = self
-            .paths
-            .get(&key)
-            .and_then(|path| identity_at(&self.identities, path))
-        {
-            collect(node, &mut keys);
-        }
-        keys
     }
 
     fn stamps(&self) -> BTreeMap<ElementKey, ElementStamp> {
@@ -783,6 +792,62 @@ impl Document {
             )
             .collect()
     }
+}
+
+/// Gives each retained node of the staged tree its old generation if its
+/// whole subtree (content and keys) is unchanged, or the next one, bottom up
+/// in one pass. Returns whether each node of this level is unchanged.
+///
+/// Node content is compared without children (they are compared as nodes in
+/// their own right), so the old tree is borrowed mutably only to set aside
+/// children during a comparison; it is left as it was.
+fn normalize_generations(
+    old_paths: &BTreeMap<ElementKey, Vec<usize>>,
+    old_nodes: &mut [Container],
+    old_identities: &[Identity],
+    nodes: &mut [Container],
+    identities: &mut [Identity],
+) -> Result<Vec<bool>, DocumentError> {
+    let mut unchanged = Vec::with_capacity(nodes.len());
+    for (node, identity) in nodes.iter_mut().zip(identities.iter_mut()) {
+        let children = normalize_generations(
+            old_paths,
+            old_nodes,
+            old_identities,
+            &mut node.children,
+            &mut identity.children,
+        )?;
+        let Some(path) = old_paths.get(&identity.stamp.key) else {
+            unchanged.push(false);
+            continue;
+        };
+        let old_identity = identity_at(old_identities, path).expect("indexed identity");
+        let old = container_at_mut(old_nodes, path).expect("indexed container");
+        let same = children.iter().all(|same| *same)
+            && old_identity
+                .children
+                .iter()
+                .map(|child| child.stamp.key)
+                .eq(identity.children.iter().map(|child| child.stamp.key))
+            && same_content(old, node);
+        identity.stamp.generation = if same {
+            old_identity.stamp.generation
+        } else {
+            increment(old_identity.stamp.generation)?
+        };
+        unchanged.push(same);
+    }
+    Ok(unchanged)
+}
+
+/// Whether two nodes are equal apart from their children.
+fn same_content(a: &mut Container, b: &mut Container) -> bool {
+    let a_children = std::mem::take(&mut a.children);
+    let b_children = std::mem::take(&mut b.children);
+    let same = a == b;
+    a.children = a_children;
+    b.children = b_children;
+    same
 }
 
 fn increment(value: u64) -> Result<u64, DocumentError> {
