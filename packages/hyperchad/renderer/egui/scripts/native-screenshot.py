@@ -710,6 +710,7 @@ class NativeXTest:
                 I,
             ),
             "XSetInputFocus": ([D, U, I, U], I),
+            "XResizeWindow": ([D, U, c.c_uint, c.c_uint], I),
             "XGetInputFocus": ([D, P(U), P(I)], I),
             "XStringToKeysym": ([c.c_char_p], U),
             "XKeysymToKeycode": ([D, U], c.c_ubyte),
@@ -824,6 +825,15 @@ class NativeXTest:
         self.x.XGetInputFocus(self.display, c.byref(focus), c.byref(revert))
         if focus.value != window:
             raise ValueError("private window could not receive focus")
+        self.checked_sync()
+
+    def resize(self, width, height):
+        """There is no window manager on the private display, so the request
+        reaches the client's own window directly, as a user resize would."""
+        if self.window is None:
+            raise ValueError("resize before the native window was verified")
+        self.x.XResizeWindow(self.display, self.window, width, height)
+        self.x.XFlush(self.display)
         self.checked_sync()
 
     def key(self, name, pressed):
@@ -992,6 +1002,34 @@ CAPTURE_NAME = __import__("re").compile(r"[a-z0-9][a-z0-9-]{0,63}")
 CAPTURE_QUIET_SECONDS = 0.3
 
 
+# The largest logical client a resize may ask for: the private Xvfb screen.
+RESIZE_LIMIT = (1600, 1200)
+RECT_FIELDS = ("x", "y", "width", "height")
+
+
+def rect_bounds_valid(bounds):
+    return (
+        isinstance(bounds, dict)
+        and bool(bounds)
+        and set(bounds) <= set(RECT_FIELDS)
+        and all(
+            vector(bound, 2)
+            and all(type(v) in (int, float) and math.isfinite(v) for v in bound)
+            and bound[0] <= bound[1]
+            for bound in bounds.values()
+        )
+    )
+
+
+def rect_within(node, bounds):
+    """A visible node's physical rectangle lies within inclusive bounds."""
+    rect = node.get("rect_pixels")
+    if not rect:
+        return False
+    actual = dict(zip(RECT_FIELDS, rect))
+    return all(low <= actual[field] <= high for field, (low, high) in bounds.items())
+
+
 def fraction_point(value):
     return vector(value, 2) and all(0 <= v <= 1 for v in value)
 
@@ -1017,6 +1055,7 @@ def validate_plan(plan, seeded=False):
         "sticky": {"before", "after", "header", "content"},
         "pixels": {"before", "after", "selector", "equal"},
         "scale": {"logical_client"},
+        "resize": {"logical_client"},
         "drag": {"selector", "from", "to"},
         "hover": {"selector"},
     }
@@ -1079,6 +1118,16 @@ def validate_plan(plan, seeded=False):
             not vector(phase["logical_client"], 2) or min(phase["logical_client"]) <= 0
         ):
             raise ValueError("scale requires fixed positive logical client size")
+        if phase["op"] == "resize" and (
+            not vector(phase["logical_client"], 2)
+            or not all(
+                type(v) is int and 100 <= v <= limit
+                for v, limit in zip(phase["logical_client"], RESIZE_LIMIT)
+            )
+        ):
+            raise ValueError(
+                "resize requires an integer logical client size within the screen"
+            )
         if phase["op"] == "wheel" and (
             not integer(abs(phase["ticks"]), 1) or abs(phase["ticks"]) > 20
         ):
@@ -1108,9 +1157,14 @@ def validate_plan(plan, seeded=False):
                     "scroll_y_min",
                     "scroll_max_y_min",
                     "text_matches",
+                    "rect",
                 }
             ):
                 raise ValueError("unsupported assertion")
+            if "rect" in expect and not rect_bounds_valid(expect["rect"]):
+                raise ValueError(
+                    "rect assertion maps x/y/width/height to [min, max] pixels"
+                )
             if set(expect) != {"route"} and "selector" not in expect:
                 raise ValueError("node assertions require a selector")
             for key in ("visible", "focused"):
@@ -1225,6 +1279,23 @@ class InteractionConsumer:
 
         return self.wait(committed, settled_only=False)
 
+    def resize(self, state, logical_client):
+        """Resize the native window and wait for the host to lay out and paint
+        at the new size, settled. Returns that state and the evidence."""
+        physical = [round(v * self.requested_scale) for v in logical_client]
+        self.native.resize(*physical)
+        resized = self.wait(
+            lambda value: value["frame"] > state["frame"]
+            and all(abs(a - b) <= 1 for a, b in zip(value["client_pixels"], physical))
+        )
+        self.native.verify(resized)
+        return resized, dict(
+            requested_logical=logical_client,
+            requested_physical=physical,
+            before_client_pixels=state["client_pixels"],
+            after_client_pixels=resized["client_pixels"],
+        )
+
     def request(self, state, op):
         self.seq += 1
         request = dict(
@@ -1309,6 +1380,8 @@ class InteractionConsumer:
                 comparison = scale_check(
                     state, phase["logical_client"], self.requested_scale
                 )
+            elif phase["op"] == "resize":
+                state, comparison = self.resize(state, phase["logical_client"])
             elif phase["op"] == "capture":
                 state = self.wait_quiet()
                 result = self.request(state, "capture")
@@ -1351,6 +1424,7 @@ class InteractionConsumer:
                             or node["scroll_max_pixels"][1]
                             >= expect["scroll_max_y_min"]
                         )
+                        and ("rect" not in expect or rect_within(node, expect["rect"]))
                         and (
                             "text_matches" not in expect
                             or __import__("re").fullmatch(

@@ -13,6 +13,32 @@
     "wgpu": "30.0.1"
   },
   "scenarios": {
+    "acceptance-resize": {
+      "captures": {
+        "narrow": {
+          "sha256": "36ec43b3fc9ea7c58b248dadd424fcb67433ef2b042cb0612650736c53e895ad",
+          "size": [
+            700,
+            700
+          ]
+        },
+        "narrow-short-scrolled": {
+          "sha256": "08f2fba0f0fe09eb7f3279a401cfa6968790a7de744d17780d10d1ebd7ad1210",
+          "size": [
+            700,
+            400
+          ]
+        },
+        "restored": {
+          "sha256": "592dd521ede5c51526f3e3232b49f87b6f7fc9908bd4aa3409f9699b0da235cb",
+          "size": [
+            1000,
+            700
+          ]
+        }
+      },
+      "scale": 1.0
+    },
     "feedback-example": {
       "captures": {
         "screenshot": {

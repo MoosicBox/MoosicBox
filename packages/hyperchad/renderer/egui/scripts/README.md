@@ -297,8 +297,16 @@ with an optional fractional `at` point, and in seeded mode `drag` (press at
 `from`, move in `steps` to `to`, release; fractions of the target's rectangle).
 `capture` takes an optional unique `name`. Assertions support `route` (the path,
 without the query string), node `visible`, `focused`, `value`, `text_matches`
-(full-match regex on the node text), `scroll_y_min` and `scroll_max_y_min`, and
-wait (up to the phase deadline) while their selector does not resolve yet.
+(full-match regex on the node text), `scroll_y_min`, `scroll_max_y_min` and
+`rect` (inclusive `[min, max]` physical-pixel bounds for any of `x`, `y`,
+`width`, `height` of the node's clipped rectangle), and wait (up to the phase
+deadline) while their selector does not resolve yet.
+`{"op":"resize","logical_client":[700,400]}` resizes the window with
+`XResizeWindow` (there is no window manager on the private display, so the
+client's own window takes the new size, as a user resize would), waits for a
+settled frame at that size times `--scale`, and records the before/after client
+size; `acceptance-resize` uses it to cross the fixture's `narrow` responsive
+breakpoint and to make the root overflow and reserve its scrollbar gutter.
 Selectors use exact id/tag/name/href/text/parent matches, plus `inside` (a
 descendant of one unique node), `containing` (an ancestor of one) and `nth`
 (the n-th visible match in reading order, negative from the end), and must

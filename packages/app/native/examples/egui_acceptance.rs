@@ -15,9 +15,9 @@ use hyperchad::{
         scrollbar::SCROLLBAR_GUTTER_WIDTH, text_layout::FontRegistry,
     },
     router::{ClientInfo, Router},
-    template::{Containers, container},
+    template::{Containers, LayoutDirection, container, if_responsive},
     transformer::{
-        Container,
+        Container, Number, ResponsiveTrigger,
         layout::{
             Calc, LayoutError,
             calc::{Calculator, CalculatorDefaults},
@@ -25,6 +25,9 @@ use hyperchad::{
     },
 };
 use std::sync::Arc;
+
+/// Logical width below which the `narrow` responsive overrides apply.
+const NARROW_BREAKPOINT: i64 = 800;
 
 #[derive(Clone, Default)]
 struct AcceptanceCalc(Option<egui::Context>);
@@ -96,13 +99,17 @@ fn page() -> Container {
         .collect();
     let modal = moosicbox_app_native_ui::modal("acceptance-modal", &header, &content);
     let mut root = Container::from(container! {
-        div id="acceptance-root" width=100% height=100% background=#181a1b color=#ffffff padding=24 gap=12 {
+        // Scrolls (with a gutter) only once a resize makes it overflow.
+        div id="acceptance-root" width=100% height=100% overflow-y=auto background=#181a1b color=#ffffff padding=24 gap=12 {
             h1 { "Production-template fixture — not connected App" }
             button id="open-modal" width=180 height=32 fx-click=fx { element_by_id("acceptance-modal").show() } { "Open modal" }
             div id="font-light-300" font-weight=300 { "Bundled Ubuntu Light 300" }
             div id="font-regular-400" font-family="FixtureSans" font-weight=400 { "Registered regular 400 — café Ω" }
             div id="font-bold-700" font-family="FixtureSans" font-weight=700 { "Registered bold 700 — café Ω" }
-            div direction=row gap=12 {
+            // Stacks below the `narrow` breakpoint, which the default size is above.
+            div id="canvas-controls" gap=12 direction=(
+                if_responsive("narrow").then::<LayoutDirection>(LayoutDirection::Column).or_else(LayoutDirection::Row)
+            ) {
                 button id="canvas-draw" width=120 height=32 { "Draw" }
                 button id="canvas-clear" width=120 height=32 { "Clear" }
                 button id="canvas-replay" width=120 height=32 { "Replay" }
@@ -288,6 +295,10 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send>> {
         registry.install(ctx);
         Ok(())
     });
+    renderer.add_responsive_trigger(
+        "narrow".to_owned(),
+        ResponsiveTrigger::MaxWidth(Number::Integer(NARROW_BREAKPOINT)),
+    );
     runtime.block_on(renderer.init(
         1000.0,
         700.0,

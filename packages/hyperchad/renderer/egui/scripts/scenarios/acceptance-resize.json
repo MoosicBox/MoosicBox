@@ -1,0 +1,30 @@
+{
+  "description": "Synthetic production-template fixture: resize the window below the `narrow` breakpoint (the canvas controls stack), then short enough to overflow (the root scrolls and reserves its 10px gutter), then back (row again, gutter gone, scroll clamped)",
+  "target": "acceptance",
+  "scale": 1.0,
+  "fonts": "dejavu",
+  "plan": {
+    "version": 1,
+    "phases": [
+      {"op": "scale", "logical_client": [1000, 700]},
+      {"op": "assert", "expect": {"selector": {"id": "canvas-clear"}, "visible": true, "rect": {"x": [156, 156], "y": [205, 205]}}},
+      {"op": "assert", "expect": {"selector": {"id": "canvas-controls"}, "rect": {"width": [952, 952]}}},
+      {"op": "resize", "logical_client": [700, 700]},
+      {"op": "scale", "logical_client": [700, 700]},
+      {"op": "assert", "expect": {"selector": {"id": "canvas-draw"}, "rect": {"x": [24, 24]}}},
+      {"op": "assert", "expect": {"selector": {"id": "canvas-clear"}, "visible": true, "rect": {"x": [24, 24], "y": [270, 400]}}},
+      {"op": "assert", "expect": {"selector": {"id": "canvas-controls"}, "rect": {"width": [652, 652]}}},
+      {"op": "capture", "name": "narrow"},
+      {"op": "resize", "logical_client": [700, 400]},
+      {"op": "assert", "expect": {"selector": {"id": "acceptance-root"}, "scroll_max_y_min": 1}},
+      {"op": "assert", "expect": {"selector": {"id": "canvas-controls"}, "rect": {"width": [642, 642]}}},
+      {"op": "wheel", "selector": {"id": "acceptance-root"}, "ticks": 3, "settle_frames": 2},
+      {"op": "assert", "expect": {"selector": {"id": "acceptance-root"}, "scroll_y_min": 1}},
+      {"op": "capture", "name": "narrow-short-scrolled"},
+      {"op": "resize", "logical_client": [1000, 700]},
+      {"op": "assert", "expect": {"selector": {"id": "canvas-clear"}, "visible": true, "rect": {"x": [156, 156], "y": [205, 205]}}},
+      {"op": "assert", "expect": {"selector": {"id": "canvas-controls"}, "rect": {"width": [952, 952]}}},
+      {"op": "capture", "name": "restored"}
+    ]
+  }
+}

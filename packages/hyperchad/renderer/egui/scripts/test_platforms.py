@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Contract checks for the Wayland launcher, Wayland suite scenarios. Not native
-acceptance.
+"""Contract checks for the Wayland launcher, Wayland suite scenarios, window
+resize and rectangle assertions. Not native acceptance.
 
 Run inside egui-visual-test: python3 -B -m unittest discover -s
 packages/hyperchad/renderer/egui/scripts -p 'test_*.py'
@@ -62,6 +62,7 @@ class WaylandLauncher(unittest.TestCase):
         for phase in (
             dict(op="click", selector={"id": "x"}),
             dict(op="key", key="Tab"),
+            dict(op="resize", logical_client=[800, 600]),
         ):
             plan = dict(version=1, phases=[*observe["phases"], phase])
             with self.subTest(op=phase["op"]), self.assertRaisesRegex(
@@ -154,6 +155,72 @@ class WaylandScenarios(unittest.TestCase):
                 "wayland-seeded-home", scenario, Path(directory), None, None
             )
         self.assertEqual(result["status"], "skipped")
+
+
+class ResizeAndRect(unittest.TestCase):
+    def test_resize_validation(self):
+        def plan(size):
+            return dict(version=1, phases=[dict(op="resize", logical_client=size)])
+
+        CAPTURE.validate_plan(plan([700, 400]))
+        for size in ([99, 400], [700, 1201], [700.5, 400], [700], "700x400"):
+            with self.subTest(size=size), self.assertRaises(ValueError):
+                CAPTURE.validate_plan(plan(size))
+
+    def test_rect_assertion(self):
+        def plan(rect):
+            return dict(
+                version=1,
+                phases=[
+                    dict(op="assert", expect={"selector": {"id": "x"}, "rect": rect})
+                ],
+            )
+
+        CAPTURE.validate_plan(plan({"x": [24, 24], "width": [600, 700.5]}))
+        for rect in ({}, {"z": [0, 1]}, {"x": [2, 1]}, {"x": 3}, {"x": [0, "1"]}):
+            with self.subTest(rect=rect), self.assertRaises(ValueError):
+                CAPTURE.validate_plan(plan(rect))
+        node = dict(rect_pixels=[24, 100, 642, 32])
+        self.assertTrue(CAPTURE.rect_within(node, {"x": [24, 24], "width": [640, 645]}))
+        self.assertFalse(CAPTURE.rect_within(node, {"width": [646, 700]}))
+        self.assertFalse(CAPTURE.rect_within(dict(rect_pixels=None), {"x": [0, 9]}))
+
+    def test_consumer_resize_waits_for_the_new_client_size(self):
+        class Native:
+            def __init__(self):
+                self.calls = []
+
+            def resize(self, width, height):
+                self.calls.append(("resize", width, height))
+
+            def verify(self, state):
+                self.calls.append(("verify", state["client_pixels"]))
+
+        consumer = CAPTURE.InteractionConsumer(
+            Path("/nonexistent"), "n", None, 0, Native(), requested_scale=1.25
+        )
+        states = iter(
+            [
+                dict(frame=5, client_pixels=[1250, 875]),
+                dict(frame=6, client_pixels=[875, 500]),
+            ]
+        )
+
+        def wait(predicate, settled_only=True):
+            for state in states:
+                if predicate(state):
+                    return state
+            raise TimeoutError
+
+        consumer.wait = wait
+        state, evidence = consumer.resize(
+            dict(frame=4, client_pixels=[1250, 875]), [700, 400]
+        )
+        self.assertEqual(state["frame"], 6)
+        self.assertEqual(evidence["requested_physical"], [875, 500])
+        self.assertEqual(
+            consumer.native.calls, [("resize", 875, 500), ("verify", [875, 500])]
+        )
 
 
 if __name__ == "__main__":
