@@ -111,6 +111,63 @@ OpenGL application configuration. Accessibility currently compiles both winit
 platform backends through upstream AccessKit defaults; selecting `x11` or
 `wayland` is not a guarantee of dependency-level platform isolation.
 
+#### Egui on macOS through Nix
+
+The `egui-native` shell in the repository's `flake.nix` works on macOS (Apple
+Silicon and Intel). It provides the pinned Rust toolchain, Nix's `clang` (it
+exports `CC`/`CXX`) and `apple-sdk`, which carries AppKit, Metal and CoreAudio,
+so no Homebrew packages are needed. Its Linux-only parts (X11, Wayland, Mesa,
+AMDVLK) are left out on Darwin: wgpu renders through Metal and winit through
+AppKit.
+
+From the repository root:
+
+```bash
+# Interactive: enters the shell (fish), then build and run.
+nix develop .#egui-native
+cargo run -p moosicbox_app_native --no-default-features \
+    --features dev,egui-wgpu,all-decoders,cpal -- serve
+
+# Or in one step, without an interactive shell.
+nix develop .#egui-native --command cargo run -p moosicbox_app_native \
+    --no-default-features --features dev,egui-wgpu,all-decoders,cpal -- serve
+```
+
+`serve` is required: it is the subcommand that opens the window. Don't add the
+`x11` or `wayland` features; they only apply on Linux. For the OpenGL renderer,
+replace `egui-wgpu` with `egui-glow`.
+
+To have the app log which platform and GPU backend it actually used, also
+select the renderer's `feedback` feature and turn on info logging:
+
+```bash
+RUST_LOG=info cargo run -p moosicbox_app_native -p hyperchad_renderer_egui \
+    --no-default-features \
+    --features moosicbox_app_native/dev,moosicbox_app_native/egui-wgpu,moosicbox_app_native/all-decoders,moosicbox_app_native/cpal,hyperchad_renderer_egui/feedback \
+    --bin moosicbox_app_native -- serve
+```
+
+The startup log then contains `HyperChad native platform window=Ok("AppKit")
+display=Ok("AppKit")` and `HyperChad native renderer=Wgpu adapter="Apple ..."
+... backend=Metal`.
+
+To try it against a populated library, build the server and start the same
+seeded fixture server the Linux visual suite uses (standard-library Python 3
+only), then add its printed `url` under Settings:
+
+```bash
+cargo build -p moosicbox_server --no-default-features \
+    --features all-apis,all-formats,all-sources,sqlite-sqlx
+python3 packages/hyperchad/renderer/egui/scripts/seeded_server.py \
+    --server target/debug/moosicbox_server --root /tmp/moosicbox-seeded
+```
+
+Worth checking on a Mac, since the Linux suite cannot: Retina scaling (a scale
+factor of 2) of text and images, window resize, trackpad scrolling and
+momentum, Command-key shortcuts in text fields, the system IME (for example
+Japanese or Pinyin input in the search field), audio output through CoreAudio,
+and links opening in the default browser.
+
 #### FLTK (Lightweight)
 
 ```bash
