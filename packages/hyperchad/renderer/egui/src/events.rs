@@ -250,6 +250,12 @@ pub struct EventRouter {
     abandoned: BTreeSet<u64>,
     last_gesture: Option<u64>,
     sizes: BTreeMap<ElementKey, Vec2>,
+    /// Document revision the mounted bindings were last reconciled with.
+    reconciled: Option<u64>,
+    /// Document revision and geometry identity `validate` last accepted.
+    validated: Option<(u64, u64)>,
+    /// Document revision and geometry identity `refresh_geometry` last ran for.
+    refreshed: Option<(u64, u64)>,
 }
 
 impl EventRouter {
@@ -329,6 +335,10 @@ impl EventRouter {
     /// * Returns `SequenceExhausted` if operation ordering cannot be represented.
     pub fn reconcile(&mut self, document: &Document) -> Result<Vec<UiEvent>, EventError> {
         self.tick()?;
+        if self.reconciled == Some(document.revision()) {
+            // Same tree: same bindings, so nothing mounts, unmounts or changes.
+            return Ok(Vec::new());
+        }
         let mut out = Vec::new();
         let keys = document.keys();
         let mut next = BTreeMap::new();
@@ -420,6 +430,8 @@ impl EventRouter {
         }
         self.mounted = next;
         self.order = keys;
+        self.reconciled = Some(document.revision());
+        self.validated = None;
         Ok(out)
     }
 
@@ -436,6 +448,12 @@ impl EventRouter {
     ) -> Result<Vec<UiEvent>, EventError> {
         self.validate(document, geometry)?;
         self.tick()?;
+        let revisions = (document.revision(), geometry.identity());
+        if self.refreshed == Some(revisions) {
+            // Same tree and boxes: hover, eligibility and sizes are unchanged.
+            return Ok(Vec::new());
+        }
+        self.refreshed = Some(revisions);
         let mut out = self.hover(geometry, self.position);
         if self
             .focused
@@ -1062,20 +1080,29 @@ impl EventRouter {
         Ok(())
     }
 
+    /// Checks the mounted bindings and `geometry` against `document`. The
+    /// result is cached per document revision and geometry identity, since every input
+    /// routed in a frame validates the same pair.
     fn validate(
-        &self,
+        &mut self,
         document: &Document,
         geometry: &GeometrySnapshot<ElementKey>,
     ) -> Result<(), EventError> {
-        if document.keys() != self.order
-            || self.order.iter().any(|key| {
-                let old = &self.mounted[key];
-                document.stamp(*key) != Some(old.stamp)
-                    || document
-                        .get(*key)
-                        .is_none_or(|node| node.actions != old.actions)
-            })
-        {
+        let revisions = (document.revision(), geometry.identity());
+        if self.validated == Some(revisions) {
+            return Ok(());
+        }
+        // Reconciling with this very revision synchronized the bindings.
+        let synchronized = self.reconciled == Some(document.revision())
+            || (document.keys() == self.order
+                && self.order.iter().all(|key| {
+                    let old = &self.mounted[key];
+                    document.stamp(*key) == Some(old.stamp)
+                        && document
+                            .get(*key)
+                            .is_some_and(|node| node.actions == old.actions)
+                }));
+        if !synchronized {
             return Err(EventError::UnsynchronizedDocument);
         }
         if geometry
@@ -1084,6 +1111,7 @@ impl EventRouter {
         {
             return Err(EventError::StaleGeometry);
         }
+        self.validated = Some(revisions);
         Ok(())
     }
 

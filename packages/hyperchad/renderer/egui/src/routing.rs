@@ -521,6 +521,8 @@ pub struct Routing {
     max_bytes: usize,
     /// Earliest host time a delayed `load` becomes due, for the host to wake.
     automatic_wake: Option<u64>,
+    /// `load`/`revealed` route sources in document order, for a document revision.
+    automatic_sources: Option<(u64, Vec<ElementKey>)>,
     /// Milliseconds a request may take before it is cancelled with
     /// `HttpRequestTimeout`, like vanilla-js's fetch timeout. Zero disables it.
     pub request_timeout_ms: u64,
@@ -551,7 +553,7 @@ impl Routing {
         let live: BTreeSet<_> = self.automatic.values().map(|entry| entry.chain).collect();
         self.chains.retain(|id, _| live.contains(id));
         let mut requests = Vec::new();
-        for key in document.keys() {
+        for key in self.automatic_sources(document) {
             let Some(route) = document.get(key).and_then(|node| node.route.as_ref()) else {
                 continue;
             };
@@ -634,6 +636,33 @@ impl Routing {
             }
         }
         requests
+    }
+
+    /// The document's `load`/`revealed` route sources in document order,
+    /// found once per document revision.
+    fn automatic_sources(&mut self, document: &Document) -> Vec<ElementKey> {
+        if self
+            .automatic_sources
+            .as_ref()
+            .is_none_or(|(revision, _)| *revision != document.revision())
+        {
+            let sources = document
+                .keys()
+                .into_iter()
+                .filter(|key| {
+                    document
+                        .get(*key)
+                        .and_then(|node| node.route.as_ref())
+                        .and_then(hyperchad_transformer::models::Route::trigger_event)
+                        .is_some_and(|event| matches!(event, "load" | "revealed"))
+                })
+                .collect();
+            self.automatic_sources = Some((document.revision(), sources));
+        }
+        self.automatic_sources
+            .as_ref()
+            .map(|(_, sources)| sources.clone())
+            .unwrap_or_default()
     }
 
     /// Earliest host time, in milliseconds, a waiting `load delay:` route is due.
@@ -749,6 +778,7 @@ impl Routing {
                 capacity,
                 max_bytes,
                 automatic_wake: None,
+                automatic_sources: None,
                 request_timeout_ms: DEFAULT_REQUEST_TIMEOUT_MS,
                 cookie_policy: CookiePolicy::Reject,
                 external_policy: ExternalPolicy::Reject,

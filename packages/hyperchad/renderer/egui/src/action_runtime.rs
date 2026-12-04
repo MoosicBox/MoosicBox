@@ -199,8 +199,55 @@ impl ElementFinder for Finder {
     }
 }
 
+/// The evaluator's view of the current finder, shared instead of copied.
+#[derive(Clone, Debug, Default)]
+struct SharedFinder(std::sync::Arc<Finder>);
+
+impl std::ops::Deref for SharedFinder {
+    type Target = Finder;
+    fn deref(&self) -> &Finder {
+        &self.0
+    }
+}
+
+impl ElementFinder for SharedFinder {
+    fn find_by_str_id(&self, id: &str) -> Option<usize> {
+        self.0.find_by_str_id(id)
+    }
+    fn find_by_class(&self, class: &str) -> Option<usize> {
+        self.0.find_by_class(class)
+    }
+    fn find_child_by_class(&self, parent: usize, class: &str) -> Option<usize> {
+        self.0.find_child_by_class(parent, class)
+    }
+    fn get_last_child(&self, parent: usize) -> Option<usize> {
+        self.0.get_last_child(parent)
+    }
+    fn get_data_attr(&self, id: usize, attr: &str) -> Option<String> {
+        self.0.get_data_attr(id, attr)
+    }
+    fn get_str_id(&self, id: usize) -> Option<String> {
+        self.0.get_str_id(id)
+    }
+    fn get_dimensions(&self, id: usize) -> Option<(f32, f32)> {
+        self.0.get_dimensions(id)
+    }
+    fn get_position(&self, id: usize) -> Option<(f32, f32)> {
+        self.0.get_position(id)
+    }
+    fn get_visibility(&self, id: usize) -> Option<Visibility> {
+        self.0.get_visibility(id)
+    }
+    fn get_display(&self, id: usize) -> Option<bool> {
+        self.0.get_display(id)
+    }
+    fn find_all(&self, target: &ElementTarget, source: usize) -> Result<Vec<usize>, String> {
+        self.0.find_all(target, source)
+    }
+}
+
 type Handler = ActionHandler<
-    Finder,
+    SharedFinder,
     BTreeMapStyleManager<Option<Visibility>>,
     BTreeMapStyleManager<Option<Color>>,
     BTreeMapStyleManager<bool>,
@@ -306,7 +353,11 @@ impl ActionContext for Host<'_> {
 /// geometry afterwards, and feed G's reconcile-generated Leaves even when stale.
 pub struct ActionRuntime {
     handler: Handler,
-    finder: Finder,
+    finder: SharedFinder,
+    /// Document revision the finder was built from.
+    synchronized: Option<u64>,
+    /// Document revision and geometry identity the finder's geometry came from.
+    refreshed: Option<(u64, u64)>,
     handles: BTreeMap<ElementKey, usize>,
     next_handle: usize,
     bindings: BTreeMap<BindingKey, Binding>,
@@ -329,12 +380,14 @@ impl ActionRuntime {
     pub fn new() -> Self {
         Self {
             handler: ActionHandler::new(
-                Finder::default(),
+                SharedFinder::default(),
                 BTreeMapStyleManager::default(),
                 BTreeMapStyleManager::default(),
                 BTreeMapStyleManager::default(),
             ),
-            finder: Finder::default(),
+            finder: SharedFinder::default(),
+            synchronized: None,
+            refreshed: None,
             handles: BTreeMap::new(),
             next_handle: 0,
             bindings: BTreeMap::new(),
@@ -346,33 +399,41 @@ impl ActionRuntime {
         }
     }
 
+    /// Rebuild the finder from `document`. Sizes and positions come from
+    /// `geometry`, or without one are kept from the previous finder for nodes
+    /// that are still live.
     fn synchronize(
         &mut self,
         document: &Document,
         geometry: Option<&GeometrySnapshot<ElementKey>>,
     ) -> Result<(), String> {
-        let mut finder = Finder::default();
-        for key in document.keys() {
-            if !self.handles.contains_key(&key) {
+        let keys = document.keys();
+        for key in &keys {
+            if !self.handles.contains_key(key) {
                 self.next_handle = self
                     .next_handle
                     .checked_add(1)
                     .ok_or("action handle exhausted")?;
-                self.handles.insert(key, self.next_handle);
+                self.handles.insert(*key, self.next_handle);
             }
         }
-        for key in document.keys() {
+        let previous = &self.finder.0;
+        let mut finder = Finder::default();
+        for key in keys {
             let container = document
                 .get(key)
                 .ok_or("document key disappeared")?
                 .clone_without_children();
             let id = self.handles[&key];
-            let dimensions = geometry
-                .and_then(|snapshot| snapshot.node(key))
-                .map(|node| (node.border_box.width(), node.border_box.height()));
-            let position = geometry
-                .and_then(|snapshot| snapshot.node(key))
-                .map(|node| (node.border_box.left(), node.border_box.top()));
+            let (dimensions, position) = geometry.map_or_else(
+                || {
+                    previous
+                        .nodes
+                        .get(&id)
+                        .map_or((None, None), |old| (old.dimensions, old.position))
+                },
+                |snapshot| boxes(snapshot.node(key)),
+            );
             finder.numeric.insert(
                 container.id,
                 document
@@ -398,12 +459,14 @@ impl ActionRuntime {
             );
             finder.order.push(id);
         }
-        self.handler.set_finder(finder.clone());
-        self.finder = finder;
+        self.finder = SharedFinder(std::sync::Arc::new(finder));
+        self.handler.set_finder(self.finder.clone());
+        self.synchronized = Some(document.revision());
         Ok(())
     }
 
     /// Refresh calculated geometry before dispatching actions using size/position.
+    /// Does nothing while the document and geometry revisions are unchanged.
     /// # Errors
     /// * Identity exhaustion or inconsistent document keys.
     pub fn refresh(
@@ -411,7 +474,26 @@ impl ActionRuntime {
         document: &Document,
         geometry: &GeometrySnapshot<ElementKey>,
     ) -> Result<(), String> {
-        self.synchronize(document, Some(geometry))
+        let revisions = (document.revision(), geometry.identity());
+        if self.refreshed == Some(revisions) {
+            return Ok(());
+        }
+        if self.synchronized == Some(document.revision()) {
+            // Same tree, new boxes (a scroll): update the geometry in place.
+            self.handler.set_finder(SharedFinder::default());
+            if let Some(finder) = std::sync::Arc::get_mut(&mut self.finder.0) {
+                for node in finder.nodes.values_mut() {
+                    (node.dimensions, node.position) = boxes(geometry.node(node.key));
+                }
+                self.handler.set_finder(self.finder.clone());
+            } else {
+                self.synchronize(document, Some(geometry))?;
+            }
+        } else {
+            self.synchronize(document, Some(geometry))?;
+        }
+        self.refreshed = Some(revisions);
+        Ok(())
     }
 
     /// Dispatch one selected authored binding. Leaves resolve saved receipts before
@@ -444,15 +526,9 @@ impl ActionRuntime {
             return Err("stale action source".into());
         }
         // Preserve refreshed geometry when the key remains live.
-        let previous = self.finder.clone();
-        self.synchronize(document, None)?;
-        for (id, node) in &mut self.finder.nodes {
-            if let Some(old) = previous.nodes.get(id) {
-                node.dimensions = old.dimensions;
-                node.position = old.position;
-            }
+        if self.synchronized != Some(document.revision()) {
+            self.synchronize(document, None)?;
         }
-        self.handler.set_finder(self.finder.clone());
         let action = document
             .get(event.source.key)
             .and_then(|node| node.actions.get(event.action_index))
@@ -479,7 +555,7 @@ impl ActionRuntime {
             None
         };
         let host = Host {
-            finder: &self.finder,
+            finder: &self.finder.0,
             effects: &self.effects,
             focus: &self.focus,
             name,
@@ -519,7 +595,7 @@ impl ActionRuntime {
     pub fn tick(&mut self, now_ms: u64) -> Result<(), String> {
         self.clock(now_ms)?;
         let host = Host {
-            finder: &self.finder,
+            finder: &self.finder.0,
             effects: &self.effects,
             focus: &self.focus,
             name: None,
@@ -600,6 +676,16 @@ impl ActionRuntime {
             .filter_map(|key| project(self, document, key, &mut prepare))
             .collect()
     }
+}
+
+/// A node's border-box size and position, as the finder reports them.
+type Boxes = (Option<(f32, f32)>, Option<(f32, f32)>);
+
+fn boxes(node: Option<&crate::geometry::NodeGeometry<ElementKey>>) -> Boxes {
+    (
+        node.map(|node| (node.border_box.width(), node.border_box.height())),
+        node.map(|node| (node.border_box.left(), node.border_box.top())),
+    )
 }
 
 /// Event expressions preserve strings verbatim and expose arrays/objects as compact

@@ -230,6 +230,8 @@ pub struct WidgetPainter<F, R, C> {
     cursors: std::collections::BTreeMap<ElementKey, hyperchad_transformer::models::Cursor>,
     /// Generation of each `debug` element already logged.
     debug_logged: std::collections::BTreeMap<ElementKey, u64>,
+    /// Document revision the tree-derived state above was reconciled with.
+    reconciled: Option<u64>,
 }
 
 impl<F: WidgetAdapter, R, C> WidgetPainter<F, R, C> {
@@ -295,6 +297,7 @@ impl<F, R, C> WidgetPainter<F, R, C> {
             rounded_clips: std::collections::BTreeMap::new(),
             cursors: std::collections::BTreeMap::new(),
             debug_logged: std::collections::BTreeMap::new(),
+            reconciled: None,
         }
     }
 }

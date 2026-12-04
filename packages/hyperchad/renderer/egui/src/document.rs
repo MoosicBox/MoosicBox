@@ -10,6 +10,16 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_DOCUMENT: AtomicU64 = AtomicU64::new(1);
+static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
+
+/// A process-unique revision, so equal revisions mean the same document state.
+fn next_revision() -> u64 {
+    NEXT_REVISION
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+            next.checked_add(1)
+        })
+        .expect("document revision exhausted")
+}
 
 use hyperchad_renderer::{ResponseMetadata, View};
 use hyperchad_transformer::{
@@ -112,6 +122,8 @@ struct Identity {
 #[derive(Debug)]
 pub struct Document {
     namespace: u64,
+    /// Changes with every applied view; see [`Document::revision`].
+    revision: u64,
     host: Container,
     identities: Vec<Identity>,
     paths: BTreeMap<ElementKey, Vec<usize>>,
@@ -133,6 +145,7 @@ impl Default for Document {
             .expect("document namespace exhausted");
         Self {
             namespace,
+            revision: next_revision(),
             host: Container::default(),
             identities: Vec::new(),
             paths: BTreeMap::new(),
@@ -153,6 +166,7 @@ impl Document {
     fn snapshot(&self) -> Self {
         Self {
             namespace: self.namespace,
+            revision: self.revision,
             host: self.host.clone(),
             identities: self.identities.clone(),
             paths: self.paths.clone(),
@@ -172,6 +186,15 @@ impl Document {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Identifies the authored tree's state: it changes whenever a view is
+    /// applied and is unique across documents, so consumers can cache work
+    /// derived from the tree until it changes. Request bookkeeping does not
+    /// change it.
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// The real document roots, excluding the hidden host.
@@ -378,6 +401,7 @@ impl Document {
             diagnostics,
             response: view.response,
         };
+        staged.revision = next_revision();
         *self = staged;
         Ok(summary)
     }

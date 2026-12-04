@@ -69,6 +69,10 @@ pub struct FeedbackApp<C: EguiCalc + Clone + Send + Sync> {
     resources_ready: bool,
     initialized: bool,
     previous_geometry: BTreeMap<String, egui::Rect>,
+    /// Document revision and geometry identity `previous_geometry` came from.
+    geometry_identity: Option<(u64, u64)>,
+    /// Images the scene needs, with the revision and identity they came from.
+    scene_images: (Option<(u64, u64)>, Vec<crate::document::ElementStamp>),
     stable: bool,
     capture: Option<NativeCapture>,
     #[cfg(feature = "feedback")]
@@ -131,6 +135,8 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
             resources_ready: false,
             initialized: false,
             previous_geometry: BTreeMap::new(),
+            geometry_identity: None,
+            scene_images: (None, Vec::new()),
             stable: false,
             capture: None,
             #[cfg(feature = "feedback")]
@@ -311,11 +317,27 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
             ctx,
             self.resource_router.as_ref(),
         );
-        let geometry = self.geometry();
-        self.stable = scene_stable && !geometry.is_empty() && geometry == self.previous_geometry;
-        self.previous_geometry = geometry;
+        self.update_stability(scene_stable);
         self.update_capture(ctx);
         self.app.publish_diagnostics();
+    }
+
+    /// Stable once two frames in a row show the same rectangles (and scene).
+    fn update_stability(&mut self, scene_stable: bool) {
+        let identity = self
+            .app
+            .geometry()
+            .map(|geometry| (self.app.document().revision(), geometry.identity()));
+        if identity.is_some() && identity == self.geometry_identity {
+            // The same tree and boxes as last frame: the same rectangles.
+            self.stable = scene_stable && !self.previous_geometry.is_empty();
+        } else {
+            let geometry = self.geometry();
+            self.stable =
+                scene_stable && !geometry.is_empty() && geometry == self.previous_geometry;
+            self.previous_geometry = geometry;
+            self.geometry_identity = identity;
+        }
     }
 
     /// Log `Log` actions and collect custom actions for the host.
@@ -562,11 +584,19 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
     }
 
     fn update_scene_readiness(&mut self) -> bool {
-        let required_images = self.app.scene_images(&self.painter);
+        // Membership follows the tree and its boxes; reuse it until they change.
+        let identity = self
+            .app
+            .geometry()
+            .map(|geometry| (self.app.document().revision(), geometry.identity()));
+        if identity.is_none() || identity != self.scene_images.0 {
+            self.scene_images = (identity, self.app.scene_images(&self.painter));
+        }
+        let required_images = &self.scene_images.1;
         let scene = self
             .painter
             .resources_mut()
-            .scene_readiness(self.app.document(), &required_images);
+            .scene_readiness(self.app.document(), required_images);
         let stable = self.previous_scene.as_ref() == Some(&scene);
         self.resources_ready = scene.is_ready();
         self.previous_scene = Some(scene);

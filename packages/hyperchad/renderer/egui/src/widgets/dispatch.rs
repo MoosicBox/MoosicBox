@@ -12,10 +12,19 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
         document: &Document,
         mutations: &[MutationSummary],
     ) -> Result<(), String> {
-        self.reconcile_disclosures(document);
+        // Disclosures, native children and list markers derive from the
+        // authored tree alone: only a new document revision changes them.
+        let changed = self.reconciled != Some(document.revision());
+        if changed {
+            self.reconcile_disclosures(document);
+        }
         self.forms.reconcile(document, mutations)?;
         self.resources.reconcile(document, mutations)?;
         self.canvas.reconcile(document, mutations)?;
+        if !changed {
+            return Ok(());
+        }
+        self.reconciled = Some(document.revision());
         self.text_styles
             .retain(|key, _| document.get(*key).is_some());
         self.native_children.clear();

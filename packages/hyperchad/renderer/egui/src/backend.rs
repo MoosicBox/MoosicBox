@@ -838,6 +838,8 @@ pub struct BackendFrame<C> {
     roots: Vec<Container>,
     /// Document paths of `roots`, from the same successful projection.
     projected_paths: BTreeMap<Vec<usize>, ElementKey>,
+    /// `projected_paths` by key.
+    projected_keys: BTreeMap<ElementKey, Vec<usize>>,
     geometry: Option<GeometrySnapshot<ElementKey>>,
     stale_geometry: Option<GeometrySnapshot<ElementKey>>,
     scroll: BTreeMap<ElementKey, egui::Vec2>,
@@ -848,6 +850,8 @@ pub struct BackendFrame<C> {
     pub navigation_effects: Vec<(ElementStamp, String)>,
     pub action_effects: Vec<crate::action_runtime::ActionEffects>,
     action_dirty: bool,
+    /// Geometry identity `prepare_node` last ran for.
+    prepared: Option<u64>,
     pointer_gesture: u64,
     active_gestures: BTreeMap<u8, (u64, Option<ElementKey>)>,
     events: crate::events::EventRouter,
@@ -898,6 +902,7 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 revision: 0,
                 roots: Vec::new(),
                 projected_paths: BTreeMap::new(),
+                projected_keys: BTreeMap::new(),
                 geometry: None,
                 stale_geometry: None,
                 scroll: BTreeMap::new(),
@@ -908,6 +913,7 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 navigation_effects: Vec::new(),
                 action_effects: Vec::new(),
                 action_dirty: false,
+                prepared: None,
                 pointer_gesture: 0,
                 active_gestures: BTreeMap::new(),
                 events: crate::events::EventRouter::new(),
@@ -1140,6 +1146,10 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 self.geometry = Some(snapshot);
                 self.stale_geometry = None;
                 self.roots = roots;
+                self.projected_keys = paths
+                    .iter()
+                    .map(|(path, key)| (*key, path.clone()))
+                    .collect();
                 self.projected_paths = paths;
             }
             Err(message) => {
@@ -1280,8 +1290,8 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
         // scroll limits. Never apply this frame's wheel to that stale projection.
         if !projection_dirty && let Some(snapshot) = &self.geometry {
             let mut cursor_position = ctx.input(|input| input.pointer.hover_pos());
-            for event in ctx.input(|input| input.events.clone()) {
-                match event {
+            for event in &raw_events {
+                match *event {
                     egui::Event::PointerMoved(position) => cursor_position = Some(position),
                     egui::Event::MouseWheel { unit, delta, .. } => {
                         if let Some(point) = cursor_position {
@@ -1300,7 +1310,7 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                         }
                     }
                     egui::Event::Touch { .. } => {
-                        if let Some((point, delta)) = self.touch_scroll.event(&event) {
+                        if let Some((point, delta)) = self.touch_scroll.event(event) {
                             wheel_changed |= scroll_wheel(
                                 &self.document,
                                 snapshot,
@@ -1361,7 +1371,10 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
         }
         let paths = &self.projected_paths;
         // Resolve inheritance in document preorder, independent of stacking.
-        for (path, key) in paths {
+        // The result only changes with the geometry (and the calculated roots
+        // it was built from).
+        let prepared = snapshot.identity();
+        for (path, key) in paths.iter().filter(|_| self.prepared != Some(prepared)) {
             let (Some(geometry), Some(stamp), Some(authored), Some(calculated)) = (
                 snapshot.node(*key),
                 self.document.stamp(*key),
@@ -1376,7 +1389,8 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 self.diagnostics.push(error);
             }
         }
-        let paths_by_key: BTreeMap<_, _> = paths.iter().map(|(path, key)| (*key, path)).collect();
+        self.prepared = Some(prepared);
+        let paths_by_key = &self.projected_keys;
         let scrollbars = crate::scrollbar::paint_slots(snapshot);
         // Presses on a scrollbar belong to it, not to the content beneath.
         let scrollbar_hits: Vec<egui::Rect> = scrollbars
@@ -2959,6 +2973,80 @@ mod tests {
                 .iter()
                 .any(|message| message.starts_with("layout failed"))
         );
+    }
+
+    /// Counts `prepare_node` calls and layout passes.
+    #[derive(Default)]
+    struct PrepareProbe(usize);
+    impl FramePainter for PrepareProbe {
+        fn reconcile(&mut self, _: &Document, _: &[MutationSummary]) -> Result<(), String> {
+            Ok(())
+        }
+        fn pending_resources(&self) -> usize {
+            0
+        }
+        fn prepare_node(
+            &mut self,
+            _: ElementStamp,
+            _: &Container,
+            _: &Container,
+            _: &NodeGeometry<ElementKey>,
+        ) -> Result<(), String> {
+            self.0 += 1;
+            Ok(())
+        }
+        fn paint_node(
+            &mut self,
+            _: &mut egui::Ui,
+            _: ElementStamp,
+            _: &Container,
+            _: &Container,
+            _: &NodeGeometry<ElementKey>,
+        ) -> Result<Option<NodeOutput>, String> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn idle_frames_reuse_prepared_nodes_until_the_document_changes() {
+        let (handle, mut frame) = BackendFrame::new(Calc);
+        handle
+            .submit(DocumentCommand::Apply {
+                view: sized_view(&[2, 3]),
+                origin: ViewOrigin::Navigation,
+            })
+            .unwrap();
+        let ctx = egui::Context::default();
+        let mut painter = PrepareProbe::default();
+        let run = |frame: &mut BackendFrame<Calc>, painter: &mut PrepareProbe| {
+            painter.0 = 0;
+            let mut output = ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(100.0, 100.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| frame.frame(ctx, painter),
+            );
+            output.textures_delta.clear();
+            painter.0
+        };
+        assert_eq!(run(&mut frame, &mut painter), 3);
+        assert_eq!(
+            run(&mut frame, &mut painter),
+            0,
+            "an idle frame prepares nothing"
+        );
+        handle
+            .submit(DocumentCommand::Apply {
+                view: sized_view(&[4]),
+                origin: ViewOrigin::Navigation,
+            })
+            .unwrap();
+        assert_eq!(run(&mut frame, &mut painter), 2);
+        assert_eq!(run(&mut frame, &mut painter), 0);
     }
 
     #[test]

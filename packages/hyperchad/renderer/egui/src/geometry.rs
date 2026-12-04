@@ -157,11 +157,19 @@ impl std::fmt::Display for GeometryError {
 
 impl std::error::Error for GeometryError {}
 
+static NEXT_IDENTITY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_identity() -> u64 {
+    NEXT_IDENTITY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Immutable projection for one document/layout revision, supplied by the caller.
 #[derive(Clone, Debug)]
 pub struct GeometrySnapshot<K> {
     /// Caller-owned document/layout generation. Consumers must use the same stamp.
     pub revision: u64,
+    /// Process-unique per built or modified snapshot; see [`Self::identity`].
+    identity: u64,
     nodes: Vec<NodeGeometry<K>>,
     indices: BTreeMap<K, usize>,
     paint_indices: Vec<usize>,
@@ -245,6 +253,7 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
         viewport.logical_size()?;
         let mut snapshot = Self {
             revision,
+            identity: next_identity(),
             nodes: Vec::new(),
             indices: BTreeMap::new(),
             paint_indices: Vec::new(),
@@ -470,6 +479,7 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
     /// Used to keep painting a last good projection after the document removed
     /// some of its nodes, without ever routing input to those removed nodes.
     pub fn retain(&mut self, keep: impl Fn(K) -> bool) {
+        self.identity = next_identity();
         let mut remap = vec![None; self.nodes.len()];
         let mut nodes = Vec::with_capacity(self.nodes.len());
         for (index, node) in std::mem::take(&mut self.nodes).into_iter().enumerate() {
@@ -490,6 +500,14 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
             .iter()
             .filter_map(|&index| remap[index])
             .collect();
+    }
+
+    /// Identifies these exact boxes: unique across snapshots and changed by
+    /// [`Self::retain`] (clones share it), unlike the caller-owned revision.
+    /// Consumers can cache work derived from a snapshot by it.
+    #[must_use]
+    pub const fn identity(&self) -> u64 {
+        self.identity
     }
 
     /// Looks up geometry without consulting mutable document state.
