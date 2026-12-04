@@ -22,11 +22,8 @@ use crate::{RENDERER, STATE, STATE_LOCK, convert_state};
 ///
 /// This function is called when the list of active playback sessions changes. It updates
 /// the current session ID if a matching session exists, or selects the first available
-/// session if no current session is set.
-///
-/// # Panics
-///
-/// * If fails to navigate to the home page on native platforms (egui, fltk)
+/// session if no current session is set. The change reaches the page as
+/// fragments; the current page is never reloaded.
 pub async fn current_sessions_updated(sessions: Vec<ApiSession>) {
     log::trace!("current_sessions_updated: {sessions:?}");
 
@@ -52,17 +49,6 @@ pub async fn current_sessions_updated(sessions: Vec<ApiSession>) {
             log::debug!("current_sessions_updated: no sessions");
             STATE.current_session_id.write().await.take();
             update_playlist_sessions().await;
-        }
-        #[cfg(any(feature = "egui", feature = "fltk"))]
-        {
-            log::debug!("app_native: navigating to home");
-            crate::ROUTER
-                .get()
-                .unwrap()
-                .navigate_spawn("/")
-                .await
-                .expect("Failed to navigate to home")
-                .expect("Failed to navigate to home");
         }
     }
 }
