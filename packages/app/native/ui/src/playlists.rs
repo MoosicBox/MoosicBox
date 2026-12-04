@@ -1,8 +1,9 @@
 //! Saved playlists.
 //!
 //! The playlists page lists the saved playlists and creates new ones. A
-//! playlist's page plays, queues, renames and deletes it, and plays or removes
-//! its tracks. Tracks get into playlists from album pages and the play queue.
+//! playlist's page plays, queues, renames and deletes it, and plays, removes
+//! or reorders its tracks: by dragging them, or with their up and down
+//! buttons. Tracks get into playlists from album pages and the play queue.
 //!
 //! Liked tracks show the same way, and a heart on each album track likes or
 //! unlikes it.
@@ -17,7 +18,7 @@ use moosicbox_playlist_models::ApiPlaylist;
 
 use crate::{
     Action, DialogChoice, OnClick, TrackList, action_button, albums, back_link, confirm_delete_url,
-    dialog, dialog_button,
+    dialog, dialog_button, draggable,
     formatting::{TimeFormat as _, tracks_summary},
     menus, page, public_img,
     state::State,
@@ -197,22 +198,56 @@ fn track_list(
             }
             div gap=5 {
                 @for (position, track) in tracks.iter().enumerate() {
-                    (track_row(host, list, position, track, &remove_url(position, track)))
+                    @let row = track_row(host, list, position, tracks.len(), track, &remove_url(position, track));
+                    @if let TrackList::Playlist { id } = list {
+                        (draggable(
+                            &playlist_track_id(position),
+                            &Action::DropInPlaylist { playlist_id: id, to: action_position(position) },
+                            &row,
+                        ))
+                    } @else {
+                        (row)
+                    }
                 }
             }
         }
     }
 }
 
-/// Renders a track in a list, with buttons to play the list from it and to
-/// remove it.
+/// DOM element ID of the track at `position` in a playlist's page, which it
+/// can be dragged by.
+#[must_use]
+pub fn playlist_track_id(position: usize) -> String {
+    format!("playlist-track-{position}")
+}
+
+/// The playlist position a [`playlist_track_id`] names.
+#[must_use]
+pub fn playlist_track_position(id: &str) -> Option<u16> {
+    id.strip_prefix("playlist-track-")?.parse().ok()
+}
+
+/// `position` as an action names it.
+fn action_position(position: usize) -> u16 {
+    u16::try_from(position).unwrap_or(u16::MAX)
+}
+
+/// Renders a track in a list of `count` tracks, with buttons to play the
+/// list from it and to remove it. A playlist's tracks also move up and down.
 fn track_row(
     host: &str,
     list: TrackList,
     position: usize,
+    count: usize,
     track: &ApiTrack,
     remove_url: &str,
 ) -> Containers {
+    let move_to = |playlist_id, to| Action::MoveInPlaylist {
+        playlist_id,
+        from: action_position(position),
+        to: action_position(to),
+    };
+
     let album_page_url = albums::album_page_url(
         &track.album_id.to_string(),
         false,
@@ -226,10 +261,7 @@ fn track_row(
         div direction=row gap=10 align-items=center fx-context-menu=(menus::show_track_menu(track)) {
             (icon_button(
                 public_img!("play-button-white.svg"),
-                Action::PlayTrackList {
-                    list,
-                    position: u16::try_from(position).unwrap_or(u16::MAX),
-                },
+                Action::PlayTrackList { list, position: action_position(position) },
             ))
             anchor href=(album_page_url) width=(COVER_SIZE) height=(COVER_SIZE) {
                 (albums::album_cover_img_from_track(host, track, COVER_SIZE))
@@ -242,6 +274,14 @@ fn track_row(
                 div color=#888 { (track.artist) " - " (track.album) }
             }
             div color=#888 { (track.duration.into_formatted()) }
+            @if let TrackList::Playlist { id } = list {
+                @if position > 0 {
+                    (icon_button(public_img!("chevron-up-white.svg"), move_to(id, position - 1)))
+                }
+                @if position + 1 < count {
+                    (icon_button(public_img!("chevron-down-white.svg"), move_to(id, position + 1)))
+                }
+            }
             (icon_button(public_img!("more-options-white.svg"), menus::show_track_menu(track)))
             button width=(ICON_SIZE) height=(ICON_SIZE) hx-delete=(remove_url) {
                 image width=(ICON_SIZE) height=(ICON_SIZE) src=(public_img!("cross-white.svg"));
@@ -401,6 +441,38 @@ mod tests {
         assert!(html.contains("Track 1") && html.contains("Track 2"));
         assert!(html.contains("/playlists/tracks?playlistId=7&amp;position=0"));
         assert!(html.contains("/playlists/tracks?playlistId=7&amp;position=1"));
+    }
+
+    #[test_log::test]
+    fn test_playlist_tracks_drag_and_move_within_the_playlist() {
+        let tracks = [1, 2, 3].map(|id| ApiTrack {
+            track_id: Id::Number(id),
+            ..ApiTrack::default()
+        });
+        let html = render(&playlist_content("http://host", &playlist(), &tracks));
+
+        assert!((0..3).all(|position| html.contains(&playlist_track_id(position))));
+        assert!(html.contains("DropInPlaylist"));
+        // The first track only moves down and the last only up
+        assert_eq!(html.matches("chevron-up-white.svg").count(), 2);
+        assert_eq!(html.matches("chevron-down-white.svg").count(), 2);
+        assert_eq!(playlist_track_position(&playlist_track_id(2)), Some(2));
+        assert_eq!(playlist_track_position("queue-item-2"), None);
+    }
+
+    #[test_log::test]
+    fn test_liked_tracks_keep_their_order() {
+        let track = ApiTrack {
+            track_id: Id::Number(5),
+            ..ApiTrack::default()
+        };
+        let html = render(&liked_tracks_content(
+            "http://host",
+            &[track.clone(), track],
+        ));
+
+        assert!(!html.contains(&playlist_track_id(0)));
+        assert!(!html.contains("MoveInPlaylist"));
     }
 
     #[test_log::test]

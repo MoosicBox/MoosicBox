@@ -99,14 +99,11 @@ pub fn queue_item_position(id: &str) -> Option<u16> {
 /// Wraps an upcoming queue track so it can be dragged onto another upcoming
 /// track, which moves it there.
 fn draggable_queue_item(position: u16, item: &Containers) -> Containers {
-    container! {
-        div
-            id=(queue_item_id(position))
-            fx-drop=fx { invoke(Action::DropInQueue { to: position }, get_event_value()) }
-        {
-            (item)
-        }
-    }
+    crate::draggable(
+        &queue_item_id(position),
+        &Action::DropInQueue { to: position },
+        item,
+    )
 }
 
 /// Renders a button that moves the track at `from` in the queue to `to`.

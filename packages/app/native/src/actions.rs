@@ -126,20 +126,50 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
 async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppStateError> {
     log::debug!("handle_action: action={action:?} value={value:?}");
 
-    // A queue track dropped onto another moves there; the event value names it
+    // A queue or playlist track dropped onto another moves there; the event
+    // value names it
+    let dropped = |position: fn(&str) -> Option<u16>| {
+        value
+            .as_ref()
+            .and_then(Value::as_str)
+            .and_then(position)
+            .ok_or(AppStateError::ActionInvalidParam)
+    };
     let (action, value) = match action {
         Action::DropInQueue { to } => {
-            let from = value
-                .as_ref()
-                .and_then(Value::as_str)
-                .and_then(moosicbox_app_native_ui::play_queue::queue_item_position)
-                .ok_or(AppStateError::ActionInvalidParam)?;
+            let from = dropped(moosicbox_app_native_ui::play_queue::queue_item_position)?;
             (Action::MoveInQueue { from, to }, None)
+        }
+        Action::DropInPlaylist { playlist_id, to } => {
+            let from = dropped(moosicbox_app_native_ui::playlists::playlist_track_position)?;
+            (
+                Action::MoveInPlaylist {
+                    playlist_id,
+                    from,
+                    to,
+                },
+                None,
+            )
         }
         action => (action, value),
     };
 
     match &action {
+        Action::MoveInPlaylist {
+            playlist_id,
+            from,
+            to,
+        } => {
+            if from != to {
+                let playlist = crate::playlists::move_track(*playlist_id, *from, *to)
+                    .await
+                    .map_err(|e| AppStateError::unknown(format!("couldn't move the track: {e}")))?;
+                show(playlist).await;
+            }
+            Ok(())
+        }
+        // `handle_action` turns it into `MoveInPlaylist`
+        Action::DropInPlaylist { .. } => Err(AppStateError::ActionInvalidParam),
         Action::RefreshVisualization => {
             #[cfg(feature = "_canvas")]
             {
@@ -284,7 +314,9 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                 Action::RefreshVisualization
                 | Action::ShowTrackMenu { .. }
                 | Action::ShowAlbumMenu { .. }
-                | Action::ShowArtistMenu { .. } => unreachable!(),
+                | Action::ShowArtistMenu { .. }
+                | Action::MoveInPlaylist { .. }
+                | Action::DropInPlaylist { .. } => unreachable!(),
                 // `handle_action` turns it into `MoveInQueue`
                 Action::DropInQueue { .. } => Err(AppStateError::ActionInvalidParam),
                 Action::TogglePlayback => {

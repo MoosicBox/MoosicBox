@@ -167,6 +167,33 @@ pub async fn playlist_tracks_route(req: RouteRequest) -> Result<Content, RouteEr
     }
 }
 
+/// Moves the track at `from` in the playlist `id` to `to`, and renders the
+/// playlist in its new order.
+///
+/// # Errors
+///
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if a request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn move_track(
+    id: u64,
+    from: u16,
+    to: u16,
+) -> Result<hyperchad::template::Containers, RouteError> {
+    let host = host().await?;
+    server_ok(
+        CLIENT
+            .post(&format!("{host}/playlist/playlist-tracks/move"))
+            .query_param("playlistId", &id.to_string())
+            .query_param("from", &from.to_string())
+            .query_param("to", &to.to_string()),
+    )
+    .await?;
+
+    let (playlist, tracks) = fetch_playlist(&host, id).await?;
+    Ok(ui::playlist_content(&host, &playlist, &tracks))
+}
+
 /// Handles opening the dialog that adds the tracks named by the query to a
 /// playlist.
 ///

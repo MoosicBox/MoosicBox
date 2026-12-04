@@ -255,6 +255,23 @@ pub enum Action {
         /// Its new index.
         to: u16,
     },
+    /// Moves the playlist track that was dropped here, named by the event
+    /// value (its [`playlists::playlist_track_id`]), to `to`.
+    DropInPlaylist {
+        /// The playlist's ID.
+        playlist_id: u64,
+        /// The position the track moves to.
+        to: u16,
+    },
+    /// Moves the track at `from` in a saved playlist to `to`.
+    MoveInPlaylist {
+        /// The playlist's ID.
+        playlist_id: u64,
+        /// The track's position in the playlist.
+        from: u16,
+        /// Its new position.
+        to: u16,
+    },
     /// Plays the queue from the track at `position`.
     PlayQueuePosition {
         /// The track's index in the queue.
@@ -1362,6 +1379,17 @@ pub fn cover_with_controls(
                         src=(public_img!("more-options.svg"));
                 }
             }
+        }
+    }
+}
+
+/// Wraps `item` so it can be dragged onto another draggable item, which runs
+/// that item's `on_drop` with the dragged item's `id` as the event value.
+#[must_use]
+pub fn draggable(id: &str, on_drop: &Action, item: &Containers) -> Containers {
+    container! {
+        div id=(id) fx-drop=fx { invoke(on_drop, get_event_value()) } {
+            (item)
         }
     }
 }
