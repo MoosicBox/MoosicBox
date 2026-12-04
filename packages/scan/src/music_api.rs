@@ -304,6 +304,7 @@ async fn scan_tracks(
                 &None,
                 &None,
                 &None,
+                track.explicit,
                 source.clone().into(),
                 &Some(&track.id),
                 source.clone(),

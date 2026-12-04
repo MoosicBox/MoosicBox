@@ -1048,6 +1048,10 @@ pub async fn add_tracks(
                     "source",
                     DatabaseValue::String(insert.track.source.to_string()),
                 ),
+                (
+                    "explicit",
+                    DatabaseValue::Int64(i64::from(insert.track.explicit)),
+                ),
             ];
 
             if let Some(file) = &insert.file {

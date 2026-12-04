@@ -767,6 +767,7 @@ mod tests {
             directory: None,
             source: AlbumSource::Local,
             blur: false,
+            explicit: false,
             versions: vec![],
             album_sources,
             artist_sources: ApiSources::default()

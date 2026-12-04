@@ -204,6 +204,8 @@ pub struct LibraryAlbum {
     pub source: AlbumSource,
     /// Whether artwork should be blurred (e.g., for explicit content)
     pub blur: bool,
+    /// Whether any track on the album is marked as explicit
+    pub explicit: bool,
     /// Available quality versions of this album
     pub versions: Vec<AlbumVersionQuality>,
     /// Cross-references to this album on external services
@@ -242,7 +244,7 @@ impl TryFrom<LibraryAlbum> for Album {
             artwork: value.artwork,
             directory: value.directory,
             blur: value.blur,
-            explicit: false,
+            explicit: value.explicit,
             versions: value.versions,
             album_source: value.source,
             api_source: ApiSource::library(),
@@ -274,6 +276,7 @@ impl TryFrom<Album> for LibraryAlbum {
             artwork: value.artwork,
             directory: value.directory,
             blur: value.blur,
+            explicit: value.explicit,
             versions: value.versions,
             source: AlbumSource::Local,
             album_sources: value.album_sources,
@@ -364,6 +367,8 @@ pub struct LibraryTrack {
     pub artwork: Option<String>,
     /// Whether artwork should be blurred
     pub blur: bool,
+    /// Whether the track is marked as explicit
+    pub explicit: bool,
     /// File size in bytes
     pub bytes: u64,
     /// Audio format (FLAC, MP3, etc.)
@@ -424,7 +429,7 @@ impl From<LibraryTrack> for Track {
             file: value.file,
             artwork: value.artwork,
             blur: value.blur,
-            explicit: false,
+            explicit: value.explicit,
             bytes: value.bytes,
             format: value.format,
             bit_depth: value.bit_depth,

@@ -186,6 +186,7 @@ impl ToValueType<LibraryAlbum> for &switchy_database::Row {
             directory: self.to_value("directory")?,
             source: AlbumSource::Local,
             blur: self.to_value("blur")?,
+            explicit: self.to_value("explicit").unwrap_or_default(),
             versions: vec![],
             album_sources: api_sources.with_source(ApiSource::library(), id.into()),
             artist_sources: artist_api_sources
@@ -224,6 +225,7 @@ impl AsModelResult<LibraryAlbum, ParseError> for &switchy_database::Row {
             directory: self.to_value("directory")?,
             source: AlbumSource::Local,
             blur: self.to_value("blur")?,
+            explicit: self.to_value("explicit").unwrap_or_default(),
             versions: vec![],
             album_sources: api_sources.with_source(ApiSource::library(), id.into()),
             artist_sources: artist_api_sources.with_source(ApiSource::library(), artist_id.into()),
@@ -363,6 +365,7 @@ impl AsModelQuery<LibraryAlbum> for &switchy_database::Row {
             directory: self.to_value("directory")?,
             source: AlbumSource::Local,
             blur: self.to_value("blur")?,
+            explicit: self.to_value("explicit").unwrap_or_default(),
             versions: get_album_version_qualities(&db.into(), id).await?,
             album_sources: api_sources.with_source(ApiSource::library(), id.into()),
             artist_sources: artist_api_sources.with_source(ApiSource::library(), artist_id.into()),
@@ -422,6 +425,7 @@ impl ToValueType<LibraryTrack> for &switchy_database::Row {
             file: self.to_value("file")?,
             artwork: self.to_value("artwork").unwrap_or_default(),
             blur: self.to_value("blur").unwrap_or_default(),
+            explicit: self.to_value("explicit").unwrap_or_default(),
             bytes: self.to_value("bytes").unwrap_or_default(),
             format: self
                 .to_value::<Option<String>>("format")
@@ -477,6 +481,7 @@ impl AsModelResult<LibraryTrack, ParseError> for &switchy_database::Row {
             file: self.to_value("file")?,
             artwork: self.to_value("artwork").unwrap_or_default(),
             blur: self.to_value("blur").unwrap_or_default(),
+            explicit: self.to_value("explicit").unwrap_or_default(),
             bytes: self.to_value("bytes").unwrap_or_default(),
             format: self
                 .to_value::<Option<String>>("format")

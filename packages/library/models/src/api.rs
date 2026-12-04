@@ -56,7 +56,7 @@ impl From<LibraryAlbum> for ApiAlbum {
             date_added: value.date_added,
             contains_cover: value.artwork.is_some(),
             blur: value.blur,
-            explicit: false,
+            explicit: value.explicit,
             versions: value.versions,
             album_source: value.source,
             api_source: ApiSource::library(),
@@ -94,6 +94,9 @@ pub struct ApiLibraryAlbum {
     pub source: AlbumSource,
     /// Whether artwork should be blurred
     pub blur: bool,
+    /// Whether any track on the album is marked as explicit
+    #[serde(default)]
+    pub explicit: bool,
     /// Available quality versions
     pub versions: Vec<ApiAlbumVersionQuality>,
     /// Cross-references to this album on external services
@@ -117,7 +120,7 @@ impl From<ApiLibraryAlbum> for ApiAlbum {
             date_added: value.date_added,
             contains_cover: value.contains_cover,
             blur: value.blur,
-            explicit: false,
+            explicit: value.explicit,
             versions: value
                 .versions
                 .into_iter()
@@ -165,7 +168,7 @@ impl TryFrom<ApiLibraryAlbum> for Album {
             },
             directory: None,
             blur: value.blur,
-            explicit: false,
+            explicit: value.explicit,
             versions: vec![],
             album_source: value.source,
             api_source: ApiSource::library(),
@@ -191,6 +194,7 @@ impl From<LibraryAlbum> for ApiLibraryAlbum {
             date_added: value.date_added,
             source: value.source,
             blur: value.blur,
+            explicit: value.explicit,
             versions: value.versions.into_iter().map(Into::into).collect(),
             album_sources: value.album_sources,
             artist_sources: value.artist_sources,
@@ -242,6 +246,9 @@ pub struct ApiLibraryTrack {
     pub contains_cover: bool,
     /// Whether artwork should be blurred
     pub blur: bool,
+    /// Whether the track is marked as explicit
+    #[serde(default)]
+    pub explicit: bool,
     /// File size in bytes
     pub bytes: u64,
     /// Audio format
@@ -291,6 +298,7 @@ impl From<ApiLibraryTrack> for LibraryTrack {
             file: None,
             artwork: None,
             blur: value.blur,
+            explicit: value.explicit,
             bytes: value.bytes,
             format: value.format,
             bit_depth: value.bit_depth,
@@ -326,7 +334,7 @@ impl From<ApiLibraryTrack> for Track {
             file: None,
             artwork: None,
             blur: value.blur,
-            explicit: false,
+            explicit: value.explicit,
             bytes: value.bytes,
             format: value.format,
             bit_depth: value.bit_depth,

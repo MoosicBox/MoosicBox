@@ -111,6 +111,8 @@ pub struct ScanTrack {
     pub sample_rate: Option<u32>,
     /// Number of audio channels.
     pub channels: Option<u8>,
+    /// Whether the track is marked as explicit.
+    pub explicit: bool,
     /// Track source (Local or remote API).
     pub source: TrackApiSource,
     /// Remote API track identifier.
@@ -135,6 +137,7 @@ impl ScanTrack {
         overall_bitrate: &Option<u32>,
         sample_rate: &Option<u32>,
         channels: &Option<u8>,
+        explicit: bool,
         source: TrackApiSource,
         id: &Option<&Id>,
         api_source: ApiSource,
@@ -151,6 +154,7 @@ impl ScanTrack {
             overall_bitrate: *overall_bitrate,
             sample_rate: *sample_rate,
             channels: *channels,
+            explicit,
             source,
             id: id.cloned(),
             api_source,
@@ -190,6 +194,8 @@ pub struct ScanAlbum {
     pub date_released: Option<String>,
     /// Album directory path for local albums.
     pub directory: Option<String>,
+    /// Whether any track in this album is marked as explicit.
+    pub explicit: bool,
     /// Collection of tracks in this album.
     pub tracks: Arc<RwLock<Vec<Arc<RwLock<ScanTrack>>>>>,
     /// Remote API album identifier.
@@ -217,6 +223,7 @@ impl ScanAlbum {
             searched_cover: false,
             date_released: date_released.clone(),
             directory: directory.map(ToString::to_string),
+            explicit: false,
             tracks: Arc::new(RwLock::new(Vec::new())),
             id: id.cloned(),
             api_source,
@@ -239,6 +246,7 @@ impl ScanAlbum {
         overall_bitrate: &Option<u32>,
         sample_rate: &Option<u32>,
         channels: &Option<u8>,
+        explicit: bool,
         source: TrackApiSource,
         id: &Option<&Id>,
         api_source: ApiSource,
@@ -277,11 +285,13 @@ impl ScanAlbum {
                 overall_bitrate,
                 sample_rate,
                 channels,
+                explicit,
                 source,
                 id,
                 api_source,
             )));
             self.tracks.write().await.push(track.clone());
+            self.explicit |= explicit;
 
             track
         }
@@ -348,6 +358,7 @@ impl ScanAlbum {
             ),
             ("artwork", DatabaseValue::StringOpt(self.cover)),
             ("directory", DatabaseValue::StringOpt(self.directory)),
+            ("explicit", DatabaseValue::Int64(i64::from(self.explicit))),
         ]
     }
 
@@ -754,6 +765,7 @@ impl ScanOutput {
                             title: track.name.clone(),
                             duration: track.duration,
                             format: Some(track.format),
+                            explicit: track.explicit,
                             source: track.source.clone(),
                             ..Default::default()
                         },
@@ -1319,6 +1331,7 @@ mod test {
                     &None,
                     &None,
                     &None,
+                    false,
                     api_source.clone().into(),
                     &Some(&id),
                     api_source.clone(),
@@ -1461,6 +1474,7 @@ mod test {
                 &None,
                 &None,
                 &None,
+                false,
                 api_source1.clone().into(),
                 &Some(&track_id),
                 api_source1.clone(),
@@ -1502,6 +1516,7 @@ mod test {
                 &None,
                 &None,
                 &None,
+                false,
                 api_source2.clone().into(),
                 &Some(&track_id),
                 api_source2.clone(),
@@ -1660,6 +1675,7 @@ mod test {
                 &None,
                 &None,
                 &None,
+                false,
                 api_source1.clone().into(),
                 &Some(&track_id),
                 api_source1.clone(),
@@ -1707,6 +1723,7 @@ mod test {
                 &None,
                 &None,
                 &None,
+                false,
                 api_source2.clone().into(),
                 &Some(&track_id),
                 api_source2.clone(),
@@ -1863,6 +1880,7 @@ mod test {
                 &None,
                 &None,
                 &None,
+                false,
                 api_source1.clone().into(),
                 &None,
                 api_source1.clone(),
@@ -1904,6 +1922,7 @@ mod test {
                 &None,
                 &None,
                 &None,
+                false,
                 api_source2.clone().into(),
                 &None,
                 api_source2.clone(),
@@ -2050,6 +2069,7 @@ mod test {
                 &None,
                 &None,
                 &None,
+                false,
                 api_source1.clone().into(),
                 &None,
                 api_source1.clone(),
@@ -2095,6 +2115,7 @@ mod test {
                 &None,
                 &None,
                 &None,
+                false,
                 api_source2.clone().into(),
                 &None,
                 api_source2.clone(),
@@ -2292,6 +2313,7 @@ mod test {
                 &None,
                 &None,
                 &None,
+                false,
                 TrackApiSource::Local,
                 &None,
                 api_source.clone(),
@@ -2310,6 +2332,7 @@ mod test {
                 &None,
                 &None,
                 &None,
+                false,
                 TrackApiSource::Local,
                 &None,
                 api_source.clone(),
@@ -2345,6 +2368,7 @@ mod test {
                 &None,
                 &None,
                 &None,
+                false,
                 api_source.clone().into(),
                 &None,
                 api_source.clone(),
@@ -2364,6 +2388,7 @@ mod test {
                 &None,
                 &None,
                 &None,
+                false,
                 api_source.clone().into(),
                 &None,
                 api_source.clone(),
@@ -2398,6 +2423,7 @@ mod test {
                 &None,
                 &None,
                 &None,
+                false,
                 api_source.clone().into(),
                 &None,
                 api_source.clone(),
@@ -2416,6 +2442,7 @@ mod test {
                 &None,
                 &None,
                 &None,
+                false,
                 api_source.clone().into(),
                 &None,
                 api_source.clone(),
@@ -2458,6 +2485,7 @@ mod test {
                 &None,
                 &None,
                 &None,
+                false,
                 api_source1.clone().into(),
                 &None,
                 api_source1.clone(),
@@ -2477,6 +2505,7 @@ mod test {
                 &None,
                 &None,
                 &None,
+                false,
                 api_source2.clone().into(),
                 &None,
                 api_source2.clone(),
@@ -2511,6 +2540,7 @@ mod test {
                 &None,
                 &None,
                 &None,
+                false,
                 api_source.clone().into(),
                 &None,
                 api_source.clone(),
@@ -2529,6 +2559,7 @@ mod test {
                 &None,
                 &None,
                 &None,
+                false,
                 api_source.clone().into(),
                 &None,
                 api_source.clone(),
@@ -2558,6 +2589,7 @@ mod test {
             &None,
             &None,
             &None,
+            false,
             TrackApiSource::Local,
             &None,
             ApiSource::library(),
@@ -2582,6 +2614,7 @@ mod test {
             &None,
             &None,
             &None,
+            false,
             api_source.clone().into(),
             &Some(&id),
             api_source.clone(),
@@ -2649,7 +2682,7 @@ mod test {
         let artist_id = 42u64;
         let values = album.to_sqlite_values(artist_id);
 
-        assert_eq!(values.len(), 5);
+        assert_eq!(values.len(), 6);
         assert_eq!(values[0], ("artist_id", DatabaseValue::Int64(42)));
         assert_eq!(
             values[1],
@@ -2670,6 +2703,41 @@ mod test {
                 DatabaseValue::StringOpt(Some("/path/to/album".to_string()))
             )
         );
+        assert_eq!(values[5], ("explicit", DatabaseValue::Int64(0)));
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_scan_album_is_explicit_when_any_track_is_explicit() {
+        let api_source = ApiSource::register("TestApi", "TestApi");
+        let artist = ScanArtist::new("Test Artist", &None, api_source.clone());
+        let mut album =
+            ScanAlbum::new(artist, "Test Album", &None, None, &None, api_source.clone());
+
+        for (number, explicit) in [(1, false), (2, true), (3, false)] {
+            let _ = album
+                .add_track(
+                    &None,
+                    number,
+                    &format!("Track {number}"),
+                    180.0,
+                    &None,
+                    AudioFormat::Source,
+                    &None,
+                    &None,
+                    &None,
+                    &None,
+                    &None,
+                    explicit,
+                    api_source.clone().into(),
+                    &None,
+                    api_source.clone(),
+                )
+                .await;
+        }
+
+        assert!(album.explicit);
+        let values = album.to_sqlite_values(1);
+        assert_eq!(values[5], ("explicit", DatabaseValue::Int64(1)));
     }
 
     #[test_log::test]
@@ -2722,6 +2790,7 @@ mod test {
             &None,
             &None,
             &None,
+            false,
             api_source.clone().into(),
             &None, // No ID
             api_source,

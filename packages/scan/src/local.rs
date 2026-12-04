@@ -8,7 +8,10 @@ use futures::Future;
 use moosicbox_audiotags::Tag;
 use moosicbox_files::{sanitize_filename, search_for_cover};
 use moosicbox_json_utils::database::DatabaseFetchError;
-use moosicbox_lofty::{AudioFile, ParseOptions};
+use moosicbox_lofty::{
+    AudioFile, FileType, ItemKey, ParseOptions, Probe, TaggedFile, TaggedFileExt,
+    mp4::{AdvisoryRating, Ilst, Mp4File},
+};
 use moosicbox_music_models::{Album, ApiSource, Artist, AudioFormat, Track, TrackApiSource};
 use regex::Regex;
 use std::{
@@ -196,6 +199,7 @@ fn scan_track(
             sample_rate,
             bit_depth,
             channels,
+            explicit,
         ) = switchy_async::runtime::Handle::current()
             .spawn_blocking_with_name("scan: scan_track", move || {
                 log::debug!("scan_track: path={}", path.display());
@@ -211,16 +215,12 @@ fn scan_track(
                     }
                     _ => None,
                 };
-                let moosicbox_lofty_tag = moosicbox_lofty::Probe::open(&path)
-                    .expect("ERROR: Bad path provided!")
-                    .options(ParseOptions::new().read_picture(false))
-                    .read()
-                    .map_err(|e| {
-                        moosicbox_assert::die_or_error!(
-                            "Failed to read lofty tags: path={path:?} ({e:?})"
-                        );
-                        e
-                    })?;
+                let (moosicbox_lofty_tag, explicit) = read_audio_file(&path).map_err(|e| {
+                    moosicbox_assert::die_or_error!(
+                        "Failed to read lofty tags: path={path:?} ({e:?})"
+                    );
+                    e
+                })?;
 
                 let duration = if std::path::Path::new(path.clone().to_str().unwrap())
                     .extension()
@@ -322,6 +322,7 @@ fn scan_track(
                 log::debug!("artist: {artist_name}");
                 log::debug!("album_artist: {album_artist}");
                 log::debug!("date_released: {date_released:?}");
+                log::debug!("explicit: {explicit}");
                 log::debug!(
                     "contains cover: {:?}",
                     tag.as_ref().is_some_and(|tag| tag.album_cover().is_some())
@@ -346,6 +347,7 @@ fn scan_track(
                     sample_rate,
                     bit_depth,
                     channels,
+                    explicit,
                 ))
             })
             .await??;
@@ -439,6 +441,7 @@ fn scan_track(
                 &overall_bitrate,
                 &sample_rate,
                 &channels,
+                explicit,
                 TrackApiSource::Local,
                 &None,
                 ApiSource::library(),
@@ -525,6 +528,67 @@ fn scan_artist_cover(
 static MUSIC_FILE_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r".+\.(flac|m4a|mp3|opus)").unwrap());
 static MULTI_ARTIST_PATTERN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\S,\S").unwrap());
+
+/// Reads an audio file's properties and tags, along with whether the tags
+/// mark it as explicit.
+///
+/// MP4 files carry the iTunes `rtng` atom, which only the MP4-specific reader
+/// exposes, so those are read as [`Mp4File`] before being turned into a
+/// [`TaggedFile`].
+///
+/// # Errors
+///
+/// * If the file can't be opened
+/// * If the file's format is unknown or its contents can't be parsed
+fn read_audio_file(path: &Path) -> Result<(TaggedFile, bool), moosicbox_lofty::LoftyError> {
+    let options = ParseOptions::new().read_picture(false);
+    let probe = Probe::open(path)?.options(options);
+
+    let (file, rtng_explicit) = if probe.file_type() == Some(FileType::Mp4) {
+        let file = Mp4File::read_from(&mut probe.into_inner(), options)?;
+        let explicit =
+            file.ilst().and_then(Ilst::advisory_rating) == Some(AdvisoryRating::Explicit);
+        (TaggedFile::from(file), explicit)
+    } else {
+        (probe.read()?, false)
+    };
+
+    let explicit = rtng_explicit || file.tags().iter().any(tag_marks_explicit);
+
+    Ok((file, explicit))
+}
+
+/// Whether a tag marks its track as explicit.
+///
+/// Recognizes the iTunes `ITUNESADVISORY` value (as an ID3 `TXXX` frame, a
+/// Vorbis comment, or an MP4 freeform atom) and a plain `EXPLICIT` field.
+fn tag_marks_explicit(tag: &moosicbox_lofty::Tag) -> bool {
+    tag.items().any(|item| {
+        let is_advisory_key = match item.key() {
+            ItemKey::ParentalAdvisory => true,
+            ItemKey::Unknown(key) => {
+                // MP4 freeform atoms are keyed "----:<mean>:<name>"
+                let name = key.rsplit(':').next().unwrap_or(key);
+                name.eq_ignore_ascii_case("ITUNESADVISORY") || name.eq_ignore_ascii_case("EXPLICIT")
+            }
+            _ => false,
+        };
+
+        is_advisory_key && item.value().text().is_some_and(advisory_value_is_explicit)
+    })
+}
+
+/// Whether an advisory tag value means explicit.
+///
+/// iTunes uses `1` (and historically `4`) for explicit, `2` for clean and `0`
+/// for no rating; other taggers write words like `true` or `explicit`.
+fn advisory_value_is_explicit(value: &str) -> bool {
+    let value = value.trim();
+
+    ["1", "4", "true", "yes", "explicit"]
+        .iter()
+        .any(|explicit| value.eq_ignore_ascii_case(explicit))
+}
 
 /// Returns the first artist of an album artist tag that lists several artists
 /// separated by bare commas (`"A,B"`).
@@ -628,6 +692,8 @@ async fn scan_dir(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use moosicbox_lofty::{TagExt as _, id3::v2::Id3v2Tag, ogg::VorbisComments};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test_log::test]
     fn test_extract_track_number_with_leading_digits() {
@@ -764,6 +830,133 @@ mod tests {
         assert!(!MULTI_ARTIST_PATTERN.is_match("Artist1, Artist2"));
         assert!(!MULTI_ARTIST_PATTERN.is_match("Artist1 ,Artist2"));
         assert!(!MULTI_ARTIST_PATTERN.is_match("Artist1 , Artist2"));
+    }
+
+    fn tag_with(key: ItemKey, value: &str) -> moosicbox_lofty::Tag {
+        let mut tag = moosicbox_lofty::Tag::new(moosicbox_lofty::TagType::VorbisComments);
+        tag.push_unchecked(moosicbox_lofty::TagItem::new(
+            key,
+            moosicbox_lofty::ItemValue::Text(value.to_string()),
+        ));
+        tag
+    }
+
+    #[test_log::test]
+    fn test_tag_marks_explicit_for_itunes_advisory() {
+        assert!(tag_marks_explicit(&tag_with(
+            ItemKey::Unknown("ITUNESADVISORY".to_string()),
+            "1"
+        )));
+        assert!(tag_marks_explicit(&tag_with(
+            ItemKey::Unknown("iTunesAdvisory".to_string()),
+            "4"
+        )));
+        assert!(tag_marks_explicit(&tag_with(
+            ItemKey::Unknown("----:com.apple.iTunes:ITUNESADVISORY".to_string()),
+            "1"
+        )));
+        assert!(tag_marks_explicit(&tag_with(
+            ItemKey::ParentalAdvisory,
+            "1"
+        )));
+    }
+
+    #[test_log::test]
+    fn test_tag_marks_explicit_for_explicit_field() {
+        assert!(tag_marks_explicit(&tag_with(
+            ItemKey::Unknown("EXPLICIT".to_string()),
+            "true"
+        )));
+        assert!(tag_marks_explicit(&tag_with(
+            ItemKey::Unknown("explicit".to_string()),
+            "Yes"
+        )));
+    }
+
+    #[test_log::test]
+    fn test_tag_does_not_mark_explicit_for_clean_or_unrated() {
+        assert!(!tag_marks_explicit(&tag_with(
+            ItemKey::Unknown("ITUNESADVISORY".to_string()),
+            "2"
+        )));
+        assert!(!tag_marks_explicit(&tag_with(
+            ItemKey::Unknown("ITUNESADVISORY".to_string()),
+            "0"
+        )));
+        assert!(!tag_marks_explicit(&tag_with(
+            ItemKey::Unknown("EXPLICIT".to_string()),
+            "false"
+        )));
+        assert!(!tag_marks_explicit(&tag_with(ItemKey::Comment, "1")));
+        assert!(!tag_marks_explicit(&moosicbox_lofty::Tag::new(
+            moosicbox_lofty::TagType::VorbisComments
+        )));
+    }
+
+    /// Copies an audio fixture to a fresh temporary file, applies `tag` to it,
+    /// and returns whether [`read_audio_file`] reads it as explicit.
+    fn read_explicit_from_fixture(fixture: &str, tag: impl FnOnce(&Path)) -> bool {
+        static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../audio_pipeline/test_fixtures")
+            .join(fixture);
+        let dir = std::env::temp_dir().join(format!(
+            "moosicbox_scan_explicit_{}_{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed),
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(fixture);
+        std::fs::copy(&source, &path).unwrap();
+
+        tag(&path);
+        let (_, explicit) = read_audio_file(&path).unwrap();
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        explicit
+    }
+
+    #[test_log::test]
+    fn test_read_audio_file_reads_mp4_advisory_rating() {
+        for (rating, expected) in [
+            (AdvisoryRating::Explicit, true),
+            (AdvisoryRating::Clean, false),
+            (AdvisoryRating::Inoffensive, false),
+        ] {
+            let explicit = read_explicit_from_fixture("sine_44100_stereo.m4a", |path| {
+                let mut ilst = Ilst::new();
+                ilst.set_advisory_rating(rating);
+                ilst.save_to_path(path).unwrap();
+            });
+            assert_eq!(explicit, expected, "{rating:?}");
+        }
+
+        assert!(!read_explicit_from_fixture("sine_44100_stereo.m4a", |_| {}));
+    }
+
+    #[test_log::test]
+    fn test_read_audio_file_reads_vorbis_advisory_comment() {
+        for (value, expected) in [("1", true), ("2", false)] {
+            let explicit = read_explicit_from_fixture("sine_s16_44100_stereo.flac", |path| {
+                let mut comments = VorbisComments::new();
+                comments.insert("ITUNESADVISORY".to_string(), value.to_string());
+                comments.save_to_path(path).unwrap();
+            });
+            assert_eq!(explicit, expected, "ITUNESADVISORY={value}");
+        }
+    }
+
+    #[test_log::test]
+    fn test_read_audio_file_reads_id3_advisory_frame() {
+        for (value, expected) in [("1", true), ("0", false)] {
+            let explicit = read_explicit_from_fixture("sine_44100_stereo_cbr320.mp3", |path| {
+                let mut tag = Id3v2Tag::default();
+                tag.insert_user_text("ITUNESADVISORY".to_string(), value.to_string());
+                tag.save_to_path(path).unwrap();
+            });
+            assert_eq!(explicit, expected, "TXXX:ITUNESADVISORY={value}");
+        }
     }
 
     #[test_log::test]

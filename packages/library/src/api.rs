@@ -158,7 +158,7 @@ impl From<LibraryTrack> for ApiTrack {
             artist_id: value.artist_id,
             contains_cover: value.artwork.is_some(),
             duration: value.duration,
-            explicit: false,
+            explicit: value.explicit,
             title: value.title,
         })
     }
