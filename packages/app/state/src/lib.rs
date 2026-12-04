@@ -1826,8 +1826,8 @@ impl AppState {
     /// Registers audio players with the `MoosicBox` server.
     ///
     /// Sends player information to the server to register them under the current
-    /// connection. If the connection doesn't exist on the server, it will be
-    /// created automatically.
+    /// connection. With a connection name, the connection is registered along
+    /// with them, creating it if the server doesn't have it yet.
     ///
     /// # Errors
     ///
@@ -1844,50 +1844,33 @@ impl AppState {
     ) -> Result<Vec<ApiPlayer>, AppStateError> {
         let connection_id = self.connection_id.read().await.clone().unwrap();
 
+        // Registering the connection with its players is an upsert, so it
+        // works whether or not the server knows this connection yet
+        let connection_name = self.connection_name.read().await.clone();
+        if let Some(name) = connection_name {
+            let response = self
+                .api_proxy_post(
+                    "session/register-connection".to_string(),
+                    Some(
+                        serde_json::to_value(RegisterConnection {
+                            connection_id,
+                            name,
+                            players: players.to_vec(),
+                        })
+                        .map_err(RegisterPlayersError::Serde)?,
+                    ),
+                    None,
+                )
+                .await?;
+            let connection: ApiConnection = serde_json::from_value(response).unwrap();
+            return Ok(connection.players);
+        }
+
         let url = format!("session/register-players?connectionId={connection_id}");
         let body = Some(serde_json::to_value(players).map_err(RegisterPlayersError::Serde)?);
+        let response = self.api_proxy_post(url, body, None).await?;
 
-        let response = match self.api_proxy_post(url.clone(), body.clone(), None).await {
-            Ok(value) => serde_json::from_value(value).unwrap(),
-            Err(e) => {
-                let AppStateError::ProxyRequest(ProxyRequestError::FailureResponse {
-                    status, ..
-                }) = e
-                else {
-                    return Err(e);
-                };
-                if status != 404 {
-                    return Err(e);
-                }
-
-                let Some(name) = self.connection_name.read().await.clone() else {
-                    return Err(AppStateError::unknown(
-                        "Connection name required to create a connection",
-                    ));
-                };
-
-                let response = self
-                    .api_proxy_post(
-                        "session/register-connection".to_string(),
-                        Some(
-                            serde_json::to_value(RegisterConnection {
-                                connection_id,
-                                name,
-                                players: players.to_vec(),
-                            })
-                            .map_err(RegisterPlayersError::Serde)?,
-                        ),
-                        None,
-                    )
-                    .await?;
-
-                let connection: ApiConnection = serde_json::from_value(response).unwrap();
-
-                connection.players
-            }
-        };
-
-        Ok(response)
+        Ok(serde_json::from_value(response).unwrap())
     }
 
     /// Makes a GET request to the `MoosicBox` API.
