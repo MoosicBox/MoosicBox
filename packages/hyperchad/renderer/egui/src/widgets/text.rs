@@ -6,8 +6,8 @@ use hyperchad_transformer::layout::font::{TextFontFamily, TextFontWeight, TextMe
 use hyperchad_transformer::{
     Container, Element,
     models::{
-        LayoutOverflow, TextAlign, TextDecorationLine, TextDecorationStyle, TextOverflow,
-        UserSelect, WhiteSpace,
+        LayoutOverflow, OverflowWrap, TextAlign, TextDecorationLine, TextDecorationStyle,
+        TextOverflow, UserSelect, WhiteSpace,
     },
 };
 
@@ -23,6 +23,7 @@ pub(super) struct TextStyle {
     text_decoration: Option<hyperchad_transformer::TextDecoration>,
     text_align: Option<TextAlign>,
     white_space: Option<WhiteSpace>,
+    overflow_wrap: Option<OverflowWrap>,
     /// Screen-space line end of the nearest block container that ellipsizes
     /// its inline content (`text-overflow: ellipsis`). Not inherited past
     /// block-level descendants, as `text-overflow` is not inherited in CSS.
@@ -50,6 +51,7 @@ impl TextStyle {
             text_decoration: node.text_decoration.clone().or(inherited.text_decoration),
             text_align: node.text_align.or(inherited.text_align),
             white_space: node.white_space.or(inherited.white_space),
+            overflow_wrap: node.overflow_wrap.or(inherited.overflow_wrap),
             unselectable: match node.user_select {
                 Some(UserSelect::None) => true,
                 Some(UserSelect::Text | UserSelect::All) => false,
@@ -205,6 +207,7 @@ pub(super) fn text_run(
             size,
             wrap_width,
             whitespace: style.white_space,
+            overflow_wrap: style.overflow_wrap,
         },
     )
     .map_err(|error| error.to_string())?;
@@ -236,7 +239,7 @@ pub(super) fn text_run(
             job.justify = false;
         })
         .is_some();
-    let galley = painter.layout_job(job);
+    let galley = crate::text_layout::shape(painter.ctx(), job, style.overflow_wrap);
     // Galley row positions already contain horizontal alignment offsets.
     let origin = egui::pos2(
         match style.text_align {
@@ -439,6 +442,7 @@ mod tests {
                                 size: 19.6,
                                 wrap_width: constraint,
                                 whitespace: None,
+                                overflow_wrap: None,
                             };
                             let measured = metrics.measure_text(&request).unwrap();
                             assert_eq!(measured.rows.len() > 1, expected_multiline);
@@ -612,6 +616,7 @@ mod tests {
                                     size: 17.375,
                                     wrap_width: width,
                                     whitespace: None,
+                                    overflow_wrap: None,
                                 })
                                 .unwrap(),
                         );
@@ -723,6 +728,71 @@ mod tests {
             FontRegistry::bundled().resolve(None, Some(400), 14.0),
             FontRegistry::bundled().resolve(None, None, 14.0)
         );
+    }
+
+    #[test]
+    fn painted_text_wraps_like_its_measurement_for_every_overflow_wrap() {
+        use crate::font_metrics::EguiFontMetrics;
+        use hyperchad_transformer::layout::font::FontMetrics;
+        let value = "a supercalifragilisticexpialidocious word";
+        for overflow_wrap in [
+            None,
+            Some(OverflowWrap::Normal),
+            Some(OverflowWrap::BreakWord),
+            Some(OverflowWrap::Anywhere),
+        ] {
+            let context = egui::Context::default();
+            let mut measured = None;
+            let mut output = context.run_pass(egui::RawInput::default(), |ctx| {
+                measured = Some(
+                    EguiFontMetrics::new(ctx.clone())
+                        .measure_text(&TextMeasureRequest {
+                            text: value,
+                            family: TextFontFamily::CompatibilityDefault,
+                            weight: TextFontWeight::CompatibilityDefault,
+                            size: 14.0,
+                            wrap_width: 80.0,
+                            whitespace: None,
+                            overflow_wrap,
+                        })
+                        .unwrap(),
+                );
+                let node = Container {
+                    calculated_font_size: Some(14.0),
+                    calculated_text_wrap_width: Some(80.0),
+                    overflow_wrap,
+                    ..Container::default()
+                };
+                paint_text(
+                    &ctx.layer_painter(egui::LayerId::background()),
+                    &node,
+                    &TextStyle::resolve(&node, None),
+                    value,
+                    egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(80.0, 200.0)),
+                    1.0,
+                )
+                .unwrap();
+            });
+            output.textures_delta.clear();
+            let painted = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(&text.galley),
+                    _ => None,
+                })
+                .unwrap();
+            let measured = measured.unwrap();
+            assert_eq!(painted.rows.len(), measured.rows.len(), "{overflow_wrap:?}");
+            for (row, measured) in painted.rows.iter().zip(&measured.rows) {
+                assert!(
+                    (row.size.x - measured.width).abs() < 1e-4,
+                    "{overflow_wrap:?}"
+                );
+            }
+            let normal = matches!(overflow_wrap, None | Some(OverflowWrap::Normal));
+            assert_eq!(painted.rows.len() == 3, normal, "{overflow_wrap:?}");
+        }
     }
 
     #[test]

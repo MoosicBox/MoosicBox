@@ -16,7 +16,7 @@ use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId,
 use hyperchad_transformer::{
     Container, Element,
     layout::font::{TextFontFamily, TextFontWeight, TextMeasureError, TextMeasureRequest},
-    models::{FontWeight, WhiteSpace},
+    models::{FontWeight, OverflowWrap, WhiteSpace},
 };
 
 /// CSS `font-weight: normal`, used when no weight is authored.
@@ -529,6 +529,95 @@ pub fn layout_job(
     );
     job.round_output_to_gui = false;
     Ok(job)
+}
+
+/// Shapes `job` with CSS `overflow-wrap`, for measurement and paint alike.
+///
+/// egui wraps at word boundaries and, when a word is wider than its row,
+/// breaks the word where it overflows: CSS `break-word` and `anywhere`.
+/// With `normal` (the CSS default, `None`) a word is never broken; it
+/// overflows its row instead. When egui broke a word, the text is shaped
+/// again with its line breaks placed greedily at the spaces of the unwrapped
+/// line, each as a newline in place of the space (so a copied selection of
+/// such text has newlines there). Single-row (ellipsized) jobs keep egui's
+/// wrapping.
+#[must_use]
+pub fn shape(
+    ctx: &egui::Context,
+    job: LayoutJob,
+    overflow_wrap: Option<OverflowWrap>,
+) -> Arc<egui::Galley> {
+    let wrap_width = job.wrap.max_width;
+    let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job.clone()));
+    if matches!(
+        overflow_wrap,
+        Some(OverflowWrap::BreakWord | OverflowWrap::Anywhere)
+    ) || !wrap_width.is_finite()
+        || job.wrap.max_rows != usize::MAX
+        || !breaks_a_word(&galley)
+    {
+        return galley;
+    }
+    let mut unwrapped = job.clone();
+    unwrapped.wrap.max_width = f32::INFINITY;
+    let line = ctx.fonts_mut(|fonts| fonts.layout_job(unwrapped.clone()));
+    let Some(breaks) = space_breaks(&job.text, &line, wrap_width) else {
+        return galley;
+    };
+    let mut text = job.text.into_bytes();
+    for index in breaks {
+        text[index] = b'\n';
+    }
+    let Ok(text) = String::from_utf8(text) else {
+        return galley;
+    };
+    unwrapped.text = text;
+    ctx.fonts_mut(|fonts| fonts.layout_job(unwrapped))
+}
+
+/// Whether egui ended a wrapped row inside a word: not after a space, a
+/// hyphen or an ideographic character, where CSS may break.
+fn breaks_a_word(galley: &egui::Galley) -> bool {
+    galley
+        .rows
+        .iter()
+        .zip(galley.rows.iter().skip(1))
+        .any(|(row, next)| {
+            !row.ends_with_newline
+                && !next.glyphs.is_empty()
+                && row.glyphs.last().is_some_and(|glyph| {
+                    !glyph.chr.is_whitespace() && glyph.chr != '-' && u32::from(glyph.chr) < 0x2E80
+                })
+        })
+}
+
+/// Byte offsets in `text` of the spaces to break at so that no line of the
+/// unwrapped `line` galley is wider than `wrap_width`, where possible:
+/// greedy, like a browser. A word wider than the line stays whole.
+/// `None` when the glyphs do not match the text.
+fn space_breaks(text: &str, line: &egui::Galley, wrap_width: f32) -> Option<Vec<usize>> {
+    let mut chars = text.char_indices().filter(|(_, c)| *c != '\n');
+    let mut breaks = Vec::new();
+    for row in &line.rows {
+        let mut start = row.glyphs.first().map_or(0.0, |glyph| glyph.pos.x);
+        // The latest space on this line, and where the next line would start.
+        let mut candidate: Option<(usize, f32)> = None;
+        for glyph in &row.glyphs {
+            let (index, character) = chars.next()?;
+            if character != glyph.chr {
+                return None;
+            }
+            if character == ' ' {
+                candidate = Some((index, glyph.max_x()));
+            } else if glyph.max_x() - start > wrap_width
+                && let Some((index, next)) = candidate.take()
+            {
+                breaks.push(index);
+                start = next;
+            }
+        }
+    }
+    Some(breaks)
 }
 
 /// Builds an intrinsic job from the shared checked measurement contract.

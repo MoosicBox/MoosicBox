@@ -40,6 +40,7 @@ impl EguiFontMetrics {
             size,
             wrap_width,
             whitespace: Some(hyperchad_transformer::models::WhiteSpace::PreserveWrap),
+            overflow_wrap: None,
         })
         .expect("compatibility text shaping failed")
     }
@@ -57,7 +58,11 @@ impl EguiFontMetrics {
     ) -> Result<Arc<egui::Galley>, TextMeasureError> {
         let registry = FontRegistry::for_context(&self.ctx);
         let job = request_job(&registry, request)?;
-        Ok(self.ctx.fonts_mut(|fonts| fonts.layout_job(job)))
+        Ok(crate::text_layout::shape(
+            &self.ctx,
+            job,
+            request.overflow_wrap,
+        ))
     }
 }
 
@@ -115,6 +120,7 @@ mod tests {
                 size,
                 wrap_width,
                 whitespace: Some(hyperchad_transformer::models::WhiteSpace::PreserveWrap),
+                overflow_wrap: None,
             })
             .unwrap()
     }
@@ -124,6 +130,52 @@ mod tests {
         context.begin_pass(egui::RawInput::default());
         test(EguiFontMetrics::new(context.clone()));
         context.end_pass().drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn overflow_wrap_normal_keeps_long_words_whole_and_break_word_splits_them() {
+        use hyperchad_transformer::models::OverflowWrap;
+        with_fonts(|metrics| {
+            let text = "a supercalifragilisticexpialidocious word";
+            let rows = |overflow_wrap| {
+                let galley = metrics
+                    .layout_request(&TextMeasureRequest {
+                        text,
+                        family: TextFontFamily::CompatibilityDefault,
+                        weight: TextFontWeight::CompatibilityDefault,
+                        size: 14.0,
+                        wrap_width: 80.0,
+                        whitespace: None,
+                        overflow_wrap,
+                    })
+                    .unwrap();
+                galley
+                    .rows
+                    .iter()
+                    .map(|row| {
+                        (
+                            row.glyphs.iter().map(|glyph| glyph.chr).collect::<String>(),
+                            row.size.x,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            for normal in [None, Some(OverflowWrap::Normal)] {
+                let rows = rows(normal);
+                let words: Vec<_> = rows.iter().map(|(text, _)| text.trim()).collect();
+                // The long word overflows its own line; others wrap at spaces.
+                assert_eq!(words, ["a", "supercalifragilisticexpialidocious", "word"]);
+                assert!(rows[1].1 > 80.0);
+            }
+            for breaking in [Some(OverflowWrap::BreakWord), Some(OverflowWrap::Anywhere)] {
+                let rows = rows(breaking);
+                assert!(rows.len() > 3, "{rows:?}");
+                assert!(rows.iter().all(|(_, width)| *width <= 80.0), "{rows:?}");
+            }
+            // Text that wraps at spaces alone is shaped by egui as is.
+            let fits = measure(&metrics, "short words wrap here", 14.0, 60.0);
+            assert!(fits.rows.len() > 1);
+        });
     }
 
     #[test]
@@ -137,6 +189,7 @@ mod tests {
                 size: 17.375,
                 wrap_width: 40.0,
                 whitespace: Some(hyperchad_transformer::models::WhiteSpace::PreserveWrap),
+                overflow_wrap: None,
             };
             let measured = metrics.measure_text(&request).unwrap();
             let registry = FontRegistry::for_context(&metrics.ctx);
@@ -166,6 +219,7 @@ mod tests {
                 size: 16.0,
                 wrap_width: f32::INFINITY,
                 whitespace: None,
+                overflow_wrap: None,
             };
             let fallback = metrics
                 .measure_text(&request(
@@ -196,6 +250,7 @@ mod tests {
                         size: 16.0,
                         wrap_width: f32::INFINITY,
                         whitespace: None,
+                        overflow_wrap: None,
                     })
                     .unwrap()
                     .width()

@@ -27,6 +27,7 @@ struct TextStyle {
     family: Option<std::rc::Rc<Vec<String>>>,
     weight: TextFontWeight,
     whitespace: Option<hyperchad_transformer_models::WhiteSpace>,
+    overflow_wrap: Option<hyperchad_transformer_models::OverflowWrap>,
     size: f32,
     path: Vec<usize>,
 }
@@ -50,6 +51,7 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
             family: None,
             weight: TextFontWeight::CompatibilityDefault,
             whitespace: None,
+            overflow_wrap: None,
             size: defaults.font_size,
             path: Vec::new(),
         };
@@ -73,6 +75,9 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
             }
             if let Some(whitespace) = node.white_space {
                 style.whitespace = Some(whitespace);
+            }
+            if let Some(overflow_wrap) = node.overflow_wrap {
+                style.overflow_wrap = Some(overflow_wrap);
             }
             if let Some(size) = &node.font_size {
                 style.size = size.calc(style.size, vw, vh);
@@ -119,6 +124,7 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
             size: style.size,
             wrap_width: width,
             whitespace: style.whitespace,
+            overflow_wrap: style.overflow_wrap,
         };
         let fail = |source| LayoutError {
             path: style.path.clone(),
@@ -707,6 +713,24 @@ mod table_layout {
                 let style = &measurements.styles[&std::ptr::from_ref(node).addr()];
                 if style.whitespace == Some(hyperchad_transformer_models::WhiteSpace::Preserve) {
                     width = measurements.measure(node, value, f32::INFINITY)?.width();
+                } else if style.overflow_wrap
+                    == Some(hyperchad_transformer_models::OverflowWrap::Anywhere)
+                {
+                    // `anywhere` may break between any two characters, so
+                    // its min-content size is the widest one. (`break-word`
+                    // breaks only overflowing lines and keeps the words.)
+                    let mut seen = std::collections::BTreeSet::new();
+                    for character in value.chars().filter(|c| !c.is_whitespace()) {
+                        if seen.insert(character) {
+                            let mut buffer = [0; 4];
+                            let character = character.encode_utf8(&mut buffer);
+                            width = width.max(
+                                measurements
+                                    .measure(node, character, f32::INFINITY)?
+                                    .width(),
+                            );
+                        }
+                    }
                 } else {
                     for word in value.split_whitespace() {
                         width = width.max(measurements.measure(node, word, f32::INFINITY)?.width());
@@ -9180,6 +9204,7 @@ mod test {
                 size: 14.0,
                 wrap_width: f32::INFINITY,
                 whitespace: None,
+                overflow_wrap: None,
             })
             .unwrap()
             .width();
@@ -13997,6 +14022,48 @@ mod test {
             pretty_assertions::assert_eq!(text.calculated_height, Some(42.0));
             pretty_assertions::assert_eq!(row.children[1].calculated_width, Some(23.4375));
             pretty_assertions::assert_eq!(row.children[1].calculated_x, Some(76.5625));
+        }
+
+        #[test_log::test]
+        fn overflow_wrap_anywhere_lets_text_items_shrink_below_their_longest_word() {
+            let widths = |overflow_wrap: Option<crate::models::OverflowWrap>| {
+                let mut container: Container = html! {
+                    div sx-dir=(LayoutDirection::Row) sx-width=(100) {
+                        "aaaa bbbb"
+                        div sx-width=(126) {}
+                    }
+                }
+                .into_string()
+                .try_into()
+                .unwrap();
+                container.children[0].overflow_wrap = overflow_wrap;
+                container.calculated_width = Some(400.0);
+                container.calculated_height = Some(400.0);
+                CALCULATOR.calc(&mut container);
+                let row = &container.children[0];
+                (
+                    row.children[0].calculated_width,
+                    row.children[0].calculated_text_wrap_width,
+                    row.children[1].calculated_width,
+                )
+            };
+            // Normal and break-word keep the longest word (56) whole.
+            for overflow_wrap in [
+                None,
+                Some(crate::models::OverflowWrap::Normal),
+                Some(crate::models::OverflowWrap::BreakWord),
+            ] {
+                pretty_assertions::assert_eq!(
+                    widths(overflow_wrap),
+                    (Some(56.0), Some(56.0), Some(44.0))
+                );
+            }
+            // Anywhere breaks between any two characters: its minimum is one
+            // character, so both items shrink in proportion.
+            pretty_assertions::assert_eq!(
+                widths(Some(crate::models::OverflowWrap::Anywhere)),
+                (Some(50.0), Some(50.0), Some(50.0))
+            );
         }
 
         #[test_log::test]

@@ -241,6 +241,7 @@ impl EditorStyle {
                 size,
                 wrap_width: width,
                 whitespace: Some(whitespace),
+                overflow_wrap: None,
             },
         )
         .map_err(|error| error.to_string())

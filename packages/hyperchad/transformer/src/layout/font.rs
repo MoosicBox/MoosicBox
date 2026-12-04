@@ -144,6 +144,10 @@ pub struct TextMeasureRequest<'a> {
     pub wrap_width: f32,
     /// Effective inherited whitespace policy; `None` retains compatibility.
     pub whitespace: Option<hyperchad_transformer_models::WhiteSpace>,
+    /// Effective inherited `overflow-wrap`; `None` is CSS `normal`: a word
+    /// longer than its line is not broken and overflows. `break-word` and
+    /// `anywhere` break it where it overflows.
+    pub overflow_wrap: Option<hyperchad_transformer_models::OverflowWrap>,
 }
 
 /// Explicit text measurement failures; never substitute fallback geometry.

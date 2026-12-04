@@ -143,6 +143,7 @@ fn assert_parity(context: &egui::Context, actual: &egui::Galley, family: &str, w
                         size: 30.0,
                         wrap_width: f32::INFINITY,
                         whitespace: Some(WhiteSpace::Normal),
+                        overflow_wrap: None,
                     })
                     .unwrap(),
             );
