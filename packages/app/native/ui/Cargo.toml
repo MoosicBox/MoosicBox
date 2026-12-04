@@ -107,4 +107,6 @@ opus = [
 ]
 
 [dev-dependencies]
-test-log = { workspace = true }
+# Headless egui layout snapshots of the real views (tests/egui_layout.rs).
+hyperchad_renderer_egui = { workspace = true, features = ["feedback", "x11"] }
+test-log                = { workspace = true }

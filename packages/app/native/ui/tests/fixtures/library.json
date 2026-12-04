@@ -1,0 +1,322 @@
+{
+ "albums": [
+  {
+   "albumId": 1,
+   "title": "Sine Waves Vol. 1",
+   "artist": "Aurora Fixture",
+   "artistId": 1,
+   "albumType": "LP",
+   "dateReleased": "2019-01-01T00:00:00+00:00",
+   "dateAdded": "2026-01-01T00:00:00.000+00:00",
+   "containsCover": true,
+   "blur": false,
+   "versions": [
+    {
+     "format": "FLAC",
+     "bitDepth": 16,
+     "sampleRate": 22050,
+     "channels": 1,
+     "source": "LOCAL"
+    }
+   ],
+   "albumSource": "Local",
+   "apiSource": "Library",
+   "artistSources": [
+    {
+     "source": "Library",
+     "id": 1
+    }
+   ],
+   "albumSources": [
+    {
+     "source": "Library",
+     "id": 1
+    }
+   ]
+  },
+  {
+   "albumId": 2,
+   "title": "Sine Waves Vol. 2",
+   "artist": "Aurora Fixture",
+   "artistId": 1,
+   "albumType": "LP",
+   "dateReleased": "2021-01-01T00:00:00+00:00",
+   "dateAdded": "2026-01-01T00:00:00.000+00:00",
+   "containsCover": true,
+   "blur": false,
+   "versions": [
+    {
+     "format": "FLAC",
+     "bitDepth": 16,
+     "sampleRate": 22050,
+     "channels": 1,
+     "source": "LOCAL"
+    }
+   ],
+   "albumSource": "Local",
+   "apiSource": "Library",
+   "artistSources": [
+    {
+     "source": "Library",
+     "id": 1
+    }
+   ],
+   "albumSources": [
+    {
+     "source": "Library",
+     "id": 2
+    }
+   ]
+  },
+  {
+   "albumId": 3,
+   "title": "Reproducible Builds",
+   "artist": "The Deterministic Ensemble",
+   "artistId": 2,
+   "albumType": "LP",
+   "dateReleased": "2023-01-01T00:00:00+00:00",
+   "dateAdded": "2026-01-01T00:00:00.000+00:00",
+   "containsCover": true,
+   "blur": false,
+   "versions": [
+    {
+     "format": "FLAC",
+     "bitDepth": 16,
+     "sampleRate": 22050,
+     "channels": 1,
+     "source": "LOCAL"
+    }
+   ],
+   "albumSource": "Local",
+   "apiSource": "Library",
+   "artistSources": [
+    {
+     "source": "Library",
+     "id": 2
+    }
+   ],
+   "albumSources": [
+    {
+     "source": "Library",
+     "id": 3
+    }
+   ]
+  },
+  {
+   "albumId": 4,
+   "title": "Zero Latitude",
+   "artist": "Null Island Quartet",
+   "artistId": 3,
+   "albumType": "LP",
+   "dateReleased": "2024-01-01T00:00:00+00:00",
+   "dateAdded": "2026-01-01T00:00:00.000+00:00",
+   "containsCover": true,
+   "blur": false,
+   "versions": [
+    {
+     "format": "FLAC",
+     "bitDepth": 16,
+     "sampleRate": 22050,
+     "channels": 1,
+     "source": "LOCAL"
+    }
+   ],
+   "albumSource": "Local",
+   "apiSource": "Library",
+   "artistSources": [
+    {
+     "source": "Library",
+     "id": 3
+    }
+   ],
+   "albumSources": [
+    {
+     "source": "Library",
+     "id": 4
+    }
+   ]
+  }
+ ],
+ "album": {
+  "albumId": 1,
+  "title": "Sine Waves Vol. 1",
+  "artist": "Aurora Fixture",
+  "artistId": 1,
+  "albumType": "LP",
+  "dateReleased": "2019-01-01T00:00:00+00:00",
+  "dateAdded": "2026-01-01T00:00:00.000+00:00",
+  "containsCover": true,
+  "blur": false,
+  "versions": [
+   {
+    "format": "FLAC",
+    "bitDepth": 16,
+    "sampleRate": 22050,
+    "channels": 1,
+    "source": "LOCAL"
+   }
+  ],
+  "albumSource": "Local",
+  "apiSource": "Library",
+  "artistSources": [
+   {
+    "source": "Library",
+    "id": 1
+   }
+  ],
+  "albumSources": [
+   {
+    "source": "Library",
+    "id": 1
+   }
+  ]
+ },
+ "versions": [
+  {
+   "tracks": [
+    {
+     "trackId": 1,
+     "number": 1,
+     "title": "Opening Tone",
+     "duration": 2.972154195011338,
+     "album": "Sine Waves Vol. 1",
+     "albumId": 1,
+     "albumType": "LP",
+     "dateReleased": "2019",
+     "dateAdded": "2026-01-01T00:00:00.000+00:00",
+     "artist": "Aurora Fixture",
+     "artistId": 1,
+     "containsCover": true,
+     "blur": false,
+     "format": "FLAC",
+     "bitDepth": 16,
+     "audioBitrate": 353,
+     "overallBitrate": 353,
+     "sampleRate": 22050,
+     "channels": 1,
+     "trackSource": "LOCAL",
+     "apiSource": "Library",
+     "sources": [
+      {
+       "source": "Library",
+       "id": 1
+      }
+     ]
+    },
+    {
+     "trackId": 3,
+     "number": 2,
+     "title": "Second Harmonic",
+     "duration": 2.972154195011338,
+     "album": "Sine Waves Vol. 1",
+     "albumId": 1,
+     "albumType": "LP",
+     "dateReleased": "2019",
+     "dateAdded": "2026-01-01T00:00:00.000+00:00",
+     "artist": "Aurora Fixture",
+     "artistId": 1,
+     "containsCover": true,
+     "blur": false,
+     "format": "FLAC",
+     "bitDepth": 16,
+     "audioBitrate": 353,
+     "overallBitrate": 353,
+     "sampleRate": 22050,
+     "channels": 1,
+     "trackSource": "LOCAL",
+     "apiSource": "Library",
+     "sources": [
+      {
+       "source": "Library",
+       "id": 3
+      }
+     ]
+    },
+    {
+     "trackId": 2,
+     "number": 3,
+     "title": "Low Hum",
+     "duration": 2.972154195011338,
+     "album": "Sine Waves Vol. 1",
+     "albumId": 1,
+     "albumType": "LP",
+     "dateReleased": "2019",
+     "dateAdded": "2026-01-01T00:00:00.000+00:00",
+     "artist": "Aurora Fixture",
+     "artistId": 1,
+     "containsCover": true,
+     "blur": false,
+     "format": "FLAC",
+     "bitDepth": 16,
+     "audioBitrate": 353,
+     "overallBitrate": 353,
+     "sampleRate": 22050,
+     "channels": 1,
+     "trackSource": "LOCAL",
+     "apiSource": "Library",
+     "sources": [
+      {
+       "source": "Library",
+       "id": 2
+      }
+     ]
+    }
+   ],
+   "format": "FLAC",
+   "bitDepth": 16,
+   "sampleRate": 22050,
+   "channels": 1,
+   "source": "LOCAL"
+  }
+ ],
+ "artists": [
+  {
+   "artistId": 1,
+   "title": "Aurora Fixture",
+   "containsCover": true,
+   "apiSource": "Library",
+   "apiSources": [
+    {
+     "source": "Library",
+     "id": 1
+    }
+   ]
+  },
+  {
+   "artistId": 2,
+   "title": "The Deterministic Ensemble",
+   "containsCover": true,
+   "apiSource": "Library",
+   "apiSources": [
+    {
+     "source": "Library",
+     "id": 2
+    }
+   ]
+  },
+  {
+   "artistId": 3,
+   "title": "Null Island Quartet",
+   "containsCover": true,
+   "apiSource": "Library",
+   "apiSources": [
+    {
+     "source": "Library",
+     "id": 3
+    }
+   ]
+  }
+ ],
+ "artist": {
+  "artistId": 1,
+  "title": "Aurora Fixture",
+  "containsCover": true,
+  "apiSource": "Library",
+  "apiSources": [
+   {
+    "source": "Library",
+    "id": 1
+   }
+  ]
+ }
+}

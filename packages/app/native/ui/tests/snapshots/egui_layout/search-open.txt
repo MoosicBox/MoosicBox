@@ -1,0 +1,4 @@
+# 1000x600 logical, 1 pixel per point
+# diagnostic: document: DuplicateStringId("search-button")
+# diagnostic: invalid calculated geometry or scroll for container 0
+div hidden

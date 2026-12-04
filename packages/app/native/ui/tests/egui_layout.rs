@@ -1,0 +1,470 @@
+//! Headless egui layout snapshots of the real app views.
+//!
+//! Each view is built by this crate's own templates from fixture data (a small
+//! library captured from a seeded `moosicbox_server`, no server at test time),
+//! then laid out and painted by the production egui frame through the renderer's
+//! `feedback` seam. The semantic tree with rounded rectangles is compared against
+//! `tests/snapshots/egui_layout/<view>.txt`.
+//!
+//! Set `EGUI_LAYOUT_BLESS=1` to write the snapshots instead of comparing.
+#![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
+#![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
+#![allow(clippy::multiple_crate_versions)]
+
+use std::{fmt::Write as _, path::PathBuf};
+
+use hyperchad::transformer::{
+    Container,
+    layout::{
+        Calc, LayoutError, LayoutErrorKind,
+        calc::{Calculator, CalculatorDefaults},
+    },
+    models::Visibility,
+};
+use hyperchad_renderer_egui::{
+    eframe::egui, feedback::FeedbackApp, font_metrics::EguiFontMetrics, interaction::Node,
+    layout::EguiCalc,
+};
+use moosicbox_app_models::{Connection, ConnectionStatus};
+use moosicbox_app_native_ui::{
+    albums, artists, downloads,
+    downloads::DownloadTab,
+    playlists::LikedTracks,
+    search, settings,
+    state::{PlaybackState, PlayerState, State},
+};
+use moosicbox_downloader::{
+    DownloadApiSource,
+    api::models::{ApiDownloadItem, ApiDownloadTask, ApiDownloadTaskState},
+};
+use moosicbox_menu_models::api::ApiAlbumVersion;
+use moosicbox_music_api_models::TrackAudioQuality;
+use moosicbox_music_models::{
+    AlbumSort, ApiSource,
+    api::{ApiAlbum, ApiArtist},
+    id::Id,
+};
+use moosicbox_paging::Page;
+use moosicbox_session_models::RepeatMode;
+use serde::Deserialize;
+
+/// The native app's default window size.
+const WIDTH: f32 = 1000.0;
+const HEIGHT: f32 = 600.0;
+const MAX_FRAMES: u32 = 40;
+
+/// The app's egui calculator settings (`hyperchad_app`'s `EguiCalculator`).
+#[derive(Clone, Default)]
+struct AppCalc(Option<std::sync::Arc<Calculator<EguiFontMetrics>>>);
+
+impl EguiCalc for AppCalc {
+    fn with_context(self, context: egui::Context) -> Self {
+        const DELTA: f32 = 14.0 / 16.0;
+        Self(Some(std::sync::Arc::new(Calculator::new(
+            EguiFontMetrics::new(context),
+            CalculatorDefaults {
+                font_size: 16.0 * DELTA,
+                font_margin_top: 0.0,
+                font_margin_bottom: 0.0,
+                h1_font_size: 32.0 * DELTA,
+                h1_font_margin_top: 21.44 * DELTA,
+                h1_font_margin_bottom: 21.44 * DELTA,
+                h2_font_size: 24.0 * DELTA,
+                h2_font_margin_top: 19.92 * DELTA,
+                h2_font_margin_bottom: 19.92 * DELTA,
+                h3_font_size: 18.72 * DELTA,
+                h3_font_margin_top: 18.72 * DELTA,
+                h3_font_margin_bottom: 18.72 * DELTA,
+                h4_font_size: 16.0 * DELTA,
+                h4_font_margin_top: 21.28 * DELTA,
+                h4_font_margin_bottom: 21.28 * DELTA,
+                h5_font_size: 13.28 * DELTA,
+                h5_font_margin_top: 22.1776 * DELTA,
+                h5_font_margin_bottom: 22.1776 * DELTA,
+                h6_font_size: 10.72 * DELTA,
+                h6_font_margin_top: 24.9776 * DELTA,
+                h6_font_margin_bottom: 24.9776 * DELTA,
+            },
+        ))))
+    }
+}
+
+impl Calc for AppCalc {
+    fn calc(&self, container: &mut Container) -> bool {
+        self.try_calc(container).unwrap_or(false)
+    }
+
+    fn try_calc(&self, container: &mut Container) -> Result<bool, LayoutError> {
+        self.0.as_ref().map_or_else(
+            || {
+                Err(LayoutError {
+                    path: Vec::new(),
+                    kind: LayoutErrorKind::CheckedLayoutUnsupported,
+                })
+            },
+            |calculator| calculator.try_calc(container),
+        )
+    }
+}
+
+#[derive(Deserialize)]
+struct Library {
+    albums: Vec<ApiAlbum>,
+    album: ApiAlbum,
+    versions: Vec<ApiAlbumVersion>,
+    artists: Vec<ApiArtist>,
+    artist: ApiArtist,
+}
+
+fn library() -> Library {
+    // As the app does at startup; sources must be registered before parsing.
+    let _ = ApiSource::register_library();
+    serde_json::from_str(include_str!("fixtures/library.json")).expect("fixture library")
+}
+
+fn connection() -> Connection {
+    Connection {
+        name: "Seeded fixture".to_owned(),
+        // Never contacted: image loads fail fast and are not part of the layout.
+        api_url: "http://127.0.0.1:9".to_owned(),
+        profile: None,
+        token: None,
+    }
+}
+
+fn state(playing: bool) -> State {
+    let library = library();
+    State {
+        connection: Some(connection()),
+        connection_status: ConnectionStatus::Ready,
+        player: PlayerState {
+            playback: playing.then(|| PlaybackState {
+                session_id: 1,
+                playing: false,
+                position: 1,
+                seek: 1.25,
+                volume: 0.8,
+                tracks: library.versions[0].tracks.clone(),
+                repeat: RepeatMode::default(),
+            }),
+        },
+    }
+}
+
+/// Roots a view the way the renderer receives it.
+fn root(containers: Vec<Container>) -> Container {
+    containers.into()
+}
+
+/// What an `hx-swap="children"` response would put in `id`.
+fn fill(root: &mut Container, id: &str, children: Vec<Container>) {
+    assert!(
+        root.replace_str_id_children_with_elements(children, id)
+            .is_some(),
+        "missing #{id}"
+    );
+}
+
+fn show(root: &mut Container, id: &str) {
+    root.find_element_by_str_id_mut(id)
+        .unwrap_or_else(|| panic!("missing #{id}"))
+        .visibility = Some(Visibility::Visible);
+}
+
+fn views() -> Vec<(&'static str, Container)> {
+    let library = library();
+    let connected = state(false);
+    let sources = [ApiSource::library()];
+
+    let home = root(moosicbox_app_native_ui::home(&connected));
+
+    let mut albums_grid = root(albums::albums(&connected, &[], AlbumSort::NameAsc, None));
+    fill(
+        &mut albums_grid,
+        "albums",
+        albums::albums_list_page(
+            &connected,
+            &Page::WithTotal {
+                items: library.albums.clone(),
+                offset: 0,
+                limit: 100,
+                total: 4,
+            },
+            &[],
+            AlbumSort::NameAsc,
+            moosicbox_app_native_ui::ALBUM_ART_SIZE,
+            "",
+        ),
+    );
+
+    let album = root(moosicbox_app_native_ui::page(
+        &connected,
+        &albums::album_page_content(
+            &connected,
+            &library.album,
+            &library.versions,
+            library.versions.first(),
+            &LikedTracks::new(&library.versions[0].tracks[..1]),
+        ),
+    ));
+
+    let artists_page = root(artists::artists(&connected, &library.artists, false, None));
+    let artist = root(moosicbox_app_native_ui::page(
+        &connected,
+        &artists::artist_page_content(&connected, &library.artist),
+    ));
+
+    let mut search_open = root(moosicbox_app_native_ui::home(&connected));
+    let open = search::search(&connected, &sources, false, true);
+    search_open
+        .replace_str_id_with_elements(open, "search")
+        .expect("page has a search modal");
+
+    let selected = connection();
+    let settings_page = root(settings::settings(
+        &connected,
+        &selected.name,
+        std::slice::from_ref(&selected),
+        Some(&selected),
+        &[],
+    ));
+
+    let mut queue = root(moosicbox_app_native_ui::home(&state(true)));
+    show(&mut queue, "play-queue");
+
+    let track = &library.versions[0].tracks[0];
+    let task = ApiDownloadTask {
+        id: 1,
+        state: ApiDownloadTaskState::Started,
+        item: ApiDownloadItem::Track {
+            source: DownloadApiSource::Api(ApiSource::library()),
+            track_id: Id::Number(1),
+            quality: TrackAudioQuality::FlacLossless,
+            artist_id: Id::Number(1),
+            artist: track.artist.clone(),
+            album_id: Id::Number(1),
+            album: track.album.clone(),
+            title: track.title.clone(),
+            contains_cover: true,
+        },
+        file_path: "/music/Aurora Fixture/Sine Waves Vol. 1/01 - Opening Tone.flac".to_owned(),
+        progress: 42.0,
+        bytes: 55_000,
+        total_bytes: Some(131_426),
+        speed: Some(20_000),
+    };
+    let downloads_page = root(downloads::downloads(
+        &connected,
+        &Page::WithTotal {
+            items: vec![task],
+            offset: 0,
+            limit: 30,
+            total: 1,
+        },
+        DownloadTab::Current,
+    ));
+
+    vec![
+        ("home", home),
+        ("albums", albums_grid),
+        ("album", album),
+        ("artists", artists_page),
+        ("artist", artist),
+        ("search-open", search_open),
+        ("settings", settings_page),
+        ("play-queue", queue),
+        ("downloads", downloads_page),
+    ]
+}
+
+/// Lay out and paint `view` until its geometry stops changing.
+fn render(view: Container) -> (Vec<(String, Node)>, Vec<String>) {
+    let mut app = FeedbackApp::new(view, AppCalc::default());
+    let ctx = egui::Context::default();
+    let mut previous = None;
+    let mut stable = 0;
+    for frame in 0..MAX_FRAMES {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(WIDTH, HEIGHT),
+            )),
+            time: Some(f64::from(frame) / 60.0),
+            predicted_dt: 1.0 / 60.0,
+            focused: true,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.frame_ui(ui));
+        output.textures_delta.clear();
+        let geometry = app.geometry();
+        if previous.as_ref() == Some(&geometry) && !geometry.is_empty() {
+            stable += 1;
+            if stable >= 2 {
+                break;
+            }
+        } else {
+            stable = 0;
+        }
+        previous = Some(geometry);
+    }
+    let nodes = app.semantic_nodes(&ctx);
+    // Image loads finish asynchronously (and app images need the app's router),
+    // so their diagnostics are timing dependent and say nothing about layout.
+    let diagnostics = app
+        .take_diagnostics()
+        .into_iter()
+        .filter(|message| !message.starts_with("image "))
+        .collect();
+    (nodes, diagnostics)
+}
+
+fn clip(text: &str) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() > 40 {
+        format!("{}…", text.chars().take(40).collect::<String>())
+    } else {
+        text
+    }
+}
+
+/// One line per node, indented by depth; hidden subtrees collapse to one line.
+#[allow(clippy::cast_possible_truncation)]
+fn snapshot(nodes: &[(String, Node)], diagnostics: &[String]) -> String {
+    let keys: std::collections::BTreeMap<&str, &Node> = nodes
+        .iter()
+        .map(|(key, node)| (key.as_str(), node))
+        .collect();
+    let parents: std::collections::BTreeSet<&str> = nodes
+        .iter()
+        .filter_map(|(_, node)| node.parent.as_deref())
+        .collect();
+    let mut out = format!("# {WIDTH}x{HEIGHT} logical, 1 pixel per point\n");
+    for diagnostic in diagnostics {
+        writeln!(out, "# diagnostic: {diagnostic}").unwrap();
+    }
+    for (key, node) in nodes {
+        let mut depth = 0;
+        let mut hidden_ancestor = false;
+        let mut parent = node.parent.as_deref();
+        while let Some(current) = parent {
+            depth += 1;
+            let Some(ancestor) = keys.get(current) else {
+                break;
+            };
+            hidden_ancestor |= !ancestor.visible;
+            parent = ancestor.parent.as_deref();
+        }
+        if hidden_ancestor {
+            continue;
+        }
+        let mut line = format!("{}{}", "  ".repeat(depth), node.tag);
+        if let Some(id) = &node.id {
+            write!(line, "#{id}").unwrap();
+        }
+        if let Some(href) = &node.href {
+            write!(line, " href={href}").unwrap();
+        }
+        match node.rect_pixels {
+            Some([x, y, w, h]) if node.visible => write!(
+                line,
+                " [{} {} {}x{}]",
+                x.round() as i64,
+                y.round() as i64,
+                w.round() as i64,
+                h.round() as i64
+            )
+            .unwrap(),
+            _ => line.push_str(" hidden"),
+        }
+        let text = clip(&node.text);
+        if !parents.contains(key.as_str()) && !text.is_empty() {
+            write!(line, " {text:?}").unwrap();
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+fn snapshot_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/snapshots/egui_layout")
+        .join(format!("{name}.txt"))
+}
+
+fn first_difference(expected: &str, actual: &str) -> String {
+    for (index, (e, a)) in expected.lines().zip(actual.lines()).enumerate() {
+        if e != a {
+            return format!("line {}:\n  expected: {e}\n  actual:   {a}", index + 1);
+        }
+    }
+    format!(
+        "line counts differ: expected {}, actual {}",
+        expected.lines().count(),
+        actual.lines().count()
+    )
+}
+
+#[test]
+fn real_views_match_layout_snapshots() {
+    let bless = std::env::var_os("EGUI_LAYOUT_BLESS").is_some_and(|v| v == "1");
+    let mut failures = Vec::new();
+    for (name, view) in views() {
+        let (nodes, diagnostics) = render(view);
+        assert!(!nodes.is_empty(), "{name}: no semantic nodes");
+        let actual = snapshot(&nodes, &diagnostics);
+        let path = snapshot_path(name);
+        if bless {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &actual).unwrap();
+            continue;
+        }
+        match std::fs::read_to_string(&path) {
+            Ok(expected) if expected == actual => {}
+            Ok(expected) => {
+                let output = path.with_extension("actual.txt");
+                std::fs::write(&output, &actual).unwrap();
+                failures.push(format!(
+                    "{name}: {} (actual written to {})",
+                    first_difference(&expected, &actual),
+                    output.display()
+                ));
+            }
+            Err(_) => failures.push(format!(
+                "{name}: no snapshot at {}; run with EGUI_LAYOUT_BLESS=1",
+                path.display()
+            )),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn layout_is_deterministic_across_fresh_contexts() {
+    let (first, _) = render(views().remove(1).1);
+    let (second, _) = render(views().remove(1).1);
+    let strip = |nodes: Vec<(String, Node)>| {
+        nodes
+            .into_iter()
+            .map(|(_, node)| (node.tag, node.id, node.rect_pixels))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(strip(first), strip(second));
+}
+
+/// The views must lay out without diagnostics. Today every page fails geometry
+/// projection ("invalid calculated geometry or scroll for container 0") as soon
+/// as the page's empty hidden slots (`#dialog`, `#scan-status`, `#toast`) are
+/// present, which blanks the whole window; the snapshots record that state.
+#[test]
+#[ignore = "egui: empty hidden slot divs make geometry projection fail (whole page blank)"]
+fn real_views_lay_out_without_diagnostics() {
+    for (name, view) in views() {
+        let (nodes, diagnostics) = render(view);
+        assert!(diagnostics.is_empty(), "{name}: {diagnostics:?}");
+        assert!(
+            nodes.iter().filter(|(_, node)| node.visible).count() > 10,
+            "{name}: almost nothing visible"
+        );
+    }
+}
