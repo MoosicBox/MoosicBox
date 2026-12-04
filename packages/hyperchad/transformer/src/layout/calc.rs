@@ -29,14 +29,22 @@ struct TextStyle {
     whitespace: Option<hyperchad_transformer_models::WhiteSpace>,
     overflow_wrap: Option<hyperchad_transformer_models::OverflowWrap>,
     size: f32,
-    path: Vec<usize>,
+    /// The parent's address and this node's index in it, from which
+    /// [`TextMeasurements::path`] rebuilds the node's path for errors.
+    parent: Option<(usize, usize)>,
 }
 
-// One style/path index per calculation; no Container cloning and no mutation of
-// authored styles. Node addresses are stable throughout these layout passes.
+/// A measurement's node address, its text's byte range in the node's text
+/// and the wrap width's bits.
+type MeasurementKey = (usize, usize, usize, u32);
+
+// One style index per calculation; no Container cloning and no mutation of
+// authored styles. Node addresses are stable throughout these layout passes,
+// and so is each node's text, so measurements of it are reused across passes.
 struct TextMeasurements<'a, F: FontMetrics> {
     metrics: &'a F,
     styles: std::collections::BTreeMap<usize, TextStyle>,
+    measured: std::cell::RefCell<std::collections::BTreeMap<MeasurementKey, FontMetricsBounds>>,
     failure: std::cell::RefCell<Option<LayoutError>>,
 }
 
@@ -126,12 +134,13 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
             whitespace: None,
             overflow_wrap: None,
             size: defaults.font_size,
-            path: Vec::new(),
+            parent: None,
         };
         let vw = root.calculated_width.unwrap_or_default();
         let vh = root.calculated_height.unwrap_or_default();
         let mut stack = vec![(root, initial)];
         while let Some((node, mut style)) = stack.pop() {
+            let addr = std::ptr::from_ref(node).addr();
             if let Some(family) = &node.font_family {
                 style.family = Some(std::rc::Rc::new(family.clone()));
             }
@@ -142,7 +151,7 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
                     metrics.compatibility_weight(),
                 )
                 .map_err(|source| LayoutError {
-                    path: style.path.clone(),
+                    path: Self::path_in(&styles, style.parent),
                     kind: LayoutErrorKind::TextMeasurement(source),
                 })?;
             }
@@ -166,15 +175,50 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
             }
             for (index, child) in node.children.iter().enumerate().rev() {
                 let mut inherited = style.clone();
-                inherited.path.push(index);
+                inherited.parent = Some((addr, index));
                 stack.push((child, inherited));
             }
-            styles.insert(std::ptr::from_ref(node).addr(), style);
+            styles.insert(addr, style);
         }
         Ok(Self {
             metrics,
             styles,
+            measured: std::cell::RefCell::default(),
             failure: std::cell::RefCell::new(None),
+        })
+    }
+
+    /// The child-index path of the node whose style has `parent`.
+    fn path_in(
+        styles: &std::collections::BTreeMap<usize, TextStyle>,
+        mut parent: Option<(usize, usize)>,
+    ) -> Vec<usize> {
+        let mut path = Vec::new();
+        while let Some((addr, index)) = parent {
+            path.push(index);
+            parent = styles.get(&addr).and_then(|style| style.parent);
+        }
+        path.reverse();
+        path
+    }
+
+    fn path(&self, style: &TextStyle) -> Vec<usize> {
+        Self::path_in(&self.styles, style.parent)
+    }
+
+    /// The cache key of measuring `text` when it is part of `node`'s own text.
+    fn key(node: &Container, text: &str, width: f32) -> Option<MeasurementKey> {
+        let (crate::Element::Raw { value } | crate::Element::Text { value }) = &node.element else {
+            return None;
+        };
+        let start = text.as_ptr().addr().checked_sub(value.as_ptr().addr())?;
+        (start + text.len() <= value.len()).then(|| {
+            (
+                std::ptr::from_ref(node).addr(),
+                start,
+                text.len(),
+                width.to_bits(),
+            )
         })
     }
 
@@ -200,7 +244,7 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
             overflow_wrap: style.overflow_wrap,
         };
         let fail = |source| LayoutError {
-            path: style.path.clone(),
+            path: self.path(style),
             kind: LayoutErrorKind::TextMeasurement(source),
         };
         if !request.size.is_finite()
@@ -213,6 +257,10 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
                     .into(),
             }));
         }
+        let key = Self::key(node, text, width);
+        if let Some(bounds) = key.and_then(|key| self.measured.borrow().get(&key).cloned()) {
+            return Ok(bounds);
+        }
         let bounds = self.metrics.measure_text(&request).map_err(fail)?;
         if bounds.rows.iter().any(|row| {
             !row.width.is_finite() || !row.height.is_finite() || row.width < 0.0 || row.height < 0.0
@@ -222,6 +270,9 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
                 message: "non-finite or negative logical text bounds".into(),
             }));
         }
+        if let Some(key) = key {
+            self.measured.borrow_mut().insert(key, bounds.clone());
+        }
         Ok(bounds)
     }
 
@@ -230,6 +281,12 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
     // Native chrome must fit the allocated box.
     fn control_size(&self, node: &Container) -> Result<Option<(f32, f32)>, LayoutError> {
         use crate::{Element, Input, Number};
+        if !matches!(
+            node.element,
+            Element::Input { .. } | Element::Textarea { .. }
+        ) {
+            return Ok(None);
+        }
         let style = &self.styles[&std::ptr::from_ref(node).addr()];
         let count = |value: Option<&Number>, default: f32| -> Result<f32, LayoutError> {
             let value = match value {
@@ -237,7 +294,7 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
                 Some(value @ (Number::Integer(_) | Number::Real(_))) => value.calc(0.0, 0.0, 0.0),
                 _ => {
                     return Err(LayoutError {
-                        path: style.path.clone(),
+                        path: self.path(style),
                         kind: LayoutErrorKind::TextMeasurement(TextMeasureError::InvalidRequest {
                             message:
                                 "control rows/columns must be positive integral unitless counts"
@@ -248,7 +305,7 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
             };
             if !value.is_finite() || value <= 0.0 || value.fract() != 0.0 {
                 return Err(LayoutError {
-                    path: style.path.clone(),
+                    path: self.path(style),
                     kind: LayoutErrorKind::TextMeasurement(TextMeasureError::InvalidRequest {
                         message: "control rows/columns must be positive integral unitless counts"
                             .into(),
@@ -312,7 +369,7 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
         let height = bounds.height().mul_add(rows, chrome_y);
         if !width.is_finite() || !height.is_finite() {
             return Err(LayoutError {
-                path: style.path.clone(),
+                path: self.path(style),
                 kind: LayoutErrorKind::InvalidGeometry,
             });
         }
@@ -665,17 +722,12 @@ mod table_layout {
         result
     }
 
-    pub(super) fn validate_geometry(root: &Container) -> Result<(), LayoutError> {
-        let mut stack = vec![(root, Vec::new())];
-        while let Some((node, path)) = stack.pop() {
-            if [node.calculated_width, node.calculated_height]
-                .into_iter()
-                .flatten()
-                .any(|value| value < 0.0)
-            {
-                return Err(error(&path, LayoutErrorKind::InvalidGeometry));
-            }
-            if [
+    fn invalid_geometry(node: &Container) -> bool {
+        [node.calculated_width, node.calculated_height]
+            .into_iter()
+            .flatten()
+            .any(|value| value < 0.0)
+            || [
                 node.calculated_width,
                 node.calculated_height,
                 node.calculated_x,
@@ -684,8 +736,25 @@ mod table_layout {
             .into_iter()
             .flatten()
             .any(|value| !value.is_finite())
-            {
-                return Err(error(&path, LayoutErrorKind::InvalidGeometry));
+    }
+
+    pub(super) fn validate_geometry(root: &Container) -> Result<(), LayoutError> {
+        // Paths are only built once an invalid node is known to exist.
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            if invalid_geometry(node) {
+                return Err(first_invalid_geometry(root));
+            }
+            stack.extend(node.children.iter());
+        }
+        Ok(())
+    }
+
+    fn first_invalid_geometry(root: &Container) -> LayoutError {
+        let mut stack = vec![(root, Vec::new())];
+        while let Some((node, path)) = stack.pop() {
+            if invalid_geometry(node) {
+                return error(&path, LayoutErrorKind::InvalidGeometry);
             }
             for (index, child) in node.children.iter().enumerate().rev() {
                 let mut path = path.clone();
@@ -693,7 +762,7 @@ mod table_layout {
                 stack.push((child, path));
             }
         }
-        Ok(())
+        error(&[], LayoutErrorKind::InvalidGeometry)
     }
 
     // Non-flex column flow keeps tables at measured row height and gives the
@@ -1100,6 +1169,19 @@ pub(super) mod flex_layout {
         }
     }
 
+    /// Whether resolving the line shrinks any of the `selected` items.
+    pub fn shrinks(items: &[Item], selected: &[bool], available: f32) -> bool {
+        if !selected
+            .iter()
+            .zip(items)
+            .any(|(selected, x)| *selected && x.shrink > 0.0)
+        {
+            return false;
+        }
+        let hypothetical: f32 = items.iter().map(|x| x.clamp(x.base) + x.extra).sum();
+        available - hypothetical < 0.0
+    }
+
     pub fn resolve(items: &mut [Item], available: f32) {
         if items.is_empty() || !available.is_finite() {
             return;
@@ -1478,6 +1560,8 @@ impl<F: FontMetrics> Calc for Calculator<F> {
         scrollbar_gutter::reset(container, scrollbar_size);
         inline_formatting::line_boxes(container);
 
+        // Passes change sizes, never the tree, so they share one traversal.
+        let bfs = container.bfs();
         let mut changed = false;
         for _ in 0..scrollbar_gutter::MAX_PASSES {
             container.calculated_width =
@@ -1485,7 +1569,7 @@ impl<F: FontMetrics> Calc for Calculator<F> {
             container.calculated_height =
                 Some((view_height - container.scrollbar_bottom.unwrap_or_default()).max(0.0));
             let columns = column_wrap::columns(container);
-            changed |= self.calc_pass(container, &measurements)?;
+            changed |= self.calc_pass(container, &bfs, &measurements)?;
             // Wrapping columns size their items from the previous pass's
             // columns, so a pass that changed them needs another one.
             let columns_changed = column_wrap::columns(container) != columns;
@@ -1526,6 +1610,7 @@ impl<F: FontMetrics> Calculator<F> {
     fn calc_pass(
         &self,
         container: &mut Container,
+        bfs: &crate::BfsPaths,
         measurements: &TextMeasurements<'_, F>,
     ) -> Result<bool, LayoutError> {
         table_layout::reset_table_measurements(container);
@@ -1535,39 +1620,38 @@ impl<F: FontMetrics> Calculator<F> {
         let changed = time!("calc", {
             let arena = time!("arena", Bump::new());
             let context = arena.alloc(Container::default());
-            let bfs = time!("bfs", container.bfs());
             time!(
                 "calc_widths",
-                self.calc_widths_measured(&bfs, container, measurements)
+                self.calc_widths_measured(bfs, container, measurements)
             );
             measurements.check()?;
             time!(
                 "calc_margin_and_padding",
-                self.calc_margin_and_padding(&bfs, container)
+                self.calc_margin_and_padding(bfs, container)
             );
             time!(
                 "flex_width",
-                Self::flex_width_measured(&bfs, container, measurements)
+                Self::flex_width_measured(bfs, container, measurements)
             );
             measurements.check()?;
             time!(
                 "wrap_horizontal",
-                Self::wrap_horizontal_measured(&bfs, container, measurements)
+                Self::wrap_horizontal_measured(bfs, container, measurements)
             );
             measurements.check()?;
             time!(
                 "calc_heights",
-                self.calc_heights_measured(&bfs, container, measurements)
+                self.calc_heights_measured(bfs, container, measurements)
             );
             measurements.check()?;
             time!(
                 "flex_height",
-                Self::flex_height_measured(&bfs, container, measurements)
+                Self::flex_height_measured(bfs, container, measurements)
             );
             measurements.check()?;
             time!(
                 "position_elements",
-                self.position_elements(&arena, &bfs, container, context)
+                self.position_elements(&arena, bfs, container, context)
             )
         });
         Ok(changed)
@@ -2401,6 +2485,18 @@ macro_rules! flex_on_axis {
                     let gaps = paste!(parent.[<calculated_ $cross_axis:lower _gap>]).unwrap_or_default()
                         * in_flow.saturating_sub(1) as f32;
                     let mut items = Vec::with_capacity(in_flow);
+                    // Items whose content minimum is measured only if the
+                    // line shrinks them.
+                    let mut deferred = Vec::with_capacity(in_flow);
+                    let content_minimum = |child: &Container, text: bool, extra: f32, current: f32| {
+                        $crate::layout::calc::table_layout::content_minimum_width(child, $measurements, view_width, view_height)
+                            .map(|content| if text {
+                                content.min(current)
+                            } else {
+                                // Only items with a specified size are deferred.
+                                (content - extra).max(0.0).min(current)
+                            })
+                    };
                     for child in parent.relative_positioned_elements() {
                         let extra = paste!(child.[<content_inset_ $unit>]()).unwrap_or_default()
                             + paste!(child.[<margin_ $unit>]()).unwrap_or_default();
@@ -2425,19 +2521,32 @@ macro_rules! flex_on_axis {
                         // its longest word; the wrap pass then wraps it at the
                         // width it got. Its height comes from that wrap.
                         let specified = child.$size.is_some().then_some(current);
-                        let min = if let Some(min) = paste!(child.[<calculated_min_ $size>]) {
+                        let max = paste!(child.[<calculated_max_ $size>]).unwrap_or(f32::INFINITY);
+                        let scroll_container = [child.overflow_x, child.overflow_y].iter().any(|overflow| matches!(
+                            overflow,
+                            LayoutOverflow::Auto | LayoutOverflow::Scroll | LayoutOverflow::Hidden
+                        ));
+                        // The minimum of an item sized by its text or its
+                        // specified width is at most that size, its base, so
+                        // it changes nothing unless the line shrinks it.
+                        let defer = stringify!($size) == "width"
+                            && child.flex.is_none()
+                            && paste!(child.[<calculated_min_ $size>]).is_none()
+                            && (text || (!scroll_container && specified.is_some()))
+                            && max >= current;
+                        deferred.push(defer);
+                        let min = if defer {
+                            0.0
+                        } else if let Some(min) = paste!(child.[<calculated_min_ $size>]) {
                             min
                         } else if text && stringify!($size) == "width" {
-                            match $crate::layout::calc::table_layout::content_minimum_width(child, $measurements, view_width, view_height) {
-                                Ok(min) => min.min(current),
+                            match content_minimum(child, true, extra, current) {
+                                Ok(min) => min,
                                 Err(error) => { $measurements.record(error); return; }
                             }
                         } else if text {
                             current
-                        } else if [child.overflow_x, child.overflow_y].iter().any(|overflow| matches!(
-                            overflow,
-                            LayoutOverflow::Auto | LayoutOverflow::Scroll | LayoutOverflow::Hidden
-                        )) {
+                        } else if scroll_container {
                             0.0
                         } else if stringify!($size) == "width" {
                             let content = match $crate::layout::calc::table_layout::content_minimum_width(child, $measurements, view_width, view_height) {
@@ -2455,14 +2564,29 @@ macro_rules! flex_on_axis {
                         items.push($crate::layout::calc::flex_layout::Item {
                             base,
                             min,
-                            max: paste!(child.[<calculated_max_ $size>]).unwrap_or(f32::INFINITY),
+                            max,
                             grow,
                             shrink: if wraps { 0.0 } else { shrink },
                             extra,
                             size: current,
                         });
                     }
-                    $crate::layout::calc::flex_layout::resolve(&mut items, container_size - gaps);
+                    let available = container_size - gaps;
+                    if $crate::layout::calc::flex_layout::shrinks(&items, &deferred, available) {
+                        for ((child, item), _) in parent
+                            .relative_positioned_elements()
+                            .zip(&mut items)
+                            .zip(&deferred)
+                            .filter(|(_, defer)| **defer)
+                        {
+                            let text = matches!(child.element, Element::Raw { .. } | Element::Text { .. });
+                            match content_minimum(child, text, item.extra, item.base) {
+                                Ok(min) => item.min = min,
+                                Err(error) => { $measurements.record(error); return; }
+                            }
+                        }
+                    }
+                    $crate::layout::calc::flex_layout::resolve(&mut items, available);
                     for (child, item) in parent.relative_positioned_elements_mut().zip(&items) {
                         log::trace!("{LABEL}: flex item base={} size={}", item.base, item.size);
                         set_float(&mut paste!(child.[<calculated_ $size>]), item.size);
