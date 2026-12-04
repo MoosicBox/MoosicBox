@@ -1,4 +1,4 @@
-//! Production-backed, window-independent frame feedback for the v2 renderer.
+//! The production frame host, and window-independent frame feedback built on it.
 //!
 //! This is an opt-in inspection seam, not a second renderer. Headless callers
 //! supply `RawInput` through `Context::run`; native callers can request a real
@@ -45,7 +45,7 @@ pub struct CaptureOptions {
     pub close: bool,
 }
 
-/// Owns the same frame construction used by the native v2 application.
+/// The native application's frame host: headless feedback runs this same frame.
 pub struct FeedbackApp<C: EguiCalc + Clone + Send + Sync> {
     handle: Option<crate::runtime::DocumentHandle>,
     pending_route_admission: Option<crate::runtime::DocumentCommand>,
@@ -188,7 +188,8 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
     /// Execute the production frame inside an active egui pass.
     ///
     /// Uses the same default bundled fonts, image loaders and calculator context
-    /// initialization as native v2. Does not start a window, worker, or runtime.
+    /// initialization as the native application. Does not start a window, worker,
+    /// or runtime.
     /// # Panics
     /// * The fixed file-service capacity is rejected during initialization.
     pub fn frame(&mut self, ctx: &egui::Context) {

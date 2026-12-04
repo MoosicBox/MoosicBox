@@ -32,7 +32,8 @@ The HyperChad Egui Renderer provides:
 - **Layout Systems**: Flexbox, positioning, margins, padding, borders
 - **Typography**: Font sizing, text alignment, headings (H1-H6)
 - **Styling**: Colors, backgrounds, borders, opacity, visibility
-- **Responsive Design**: Conditional styling and responsive breakpoints
+- **Responsive Design**: Not yet. `add_responsive_trigger` registrations are
+  accepted but not applied, so responsive overrides keep their base values.
 
 ### Interactive Features
 
@@ -46,7 +47,6 @@ The HyperChad Egui Renderer provides:
 ### Performance Features
 
 - **Efficient Rendering**: Immediate mode rendering with minimal overhead
-- **Layout Caching**: Cached layout calculations for performance
 - **Image Caching**: Smart image loading and caching system
 - **Viewport Culling**: Only render visible elements
 - **Profiling Support**: Optional `profiling` scopes (puffin, tracing or Tracy)
@@ -58,95 +58,70 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-hyperchad_renderer_egui = { path = "../hyperchad/renderer/egui" }
+# Wgpu, X11 and Wayland by default
+hyperchad_renderer_egui = "0.5.0"
 
-# Or with GPU acceleration
-# hyperchad_renderer_egui = { path = "../hyperchad/renderer/egui", features = ["wgpu"] }
+# Or Glow (OpenGL) on X11 only
+# hyperchad_renderer_egui = { version = "0.5.0", default-features = false, features = ["x11"] }
 
-# Or with profiling
-# hyperchad_renderer_egui = { path = "../hyperchad/renderer/egui", features = ["profiling", "profiling-puffin"] }
+# Or with puffin profiling
+# hyperchad_renderer_egui = { version = "0.5.0", features = ["profiling-puffin"] }
 ```
 
 ## Usage
 
 ### Basic Desktop Application
 
+Most applications use `hyperchad_app`'s `AppBuilder::build_default_egui()`, which
+wires actions, resizes, navigation and static assets. To drive the renderer
+directly (this is the crate-level doctest in `src/lib.rs`; it also needs
+`hyperchad_renderer`, `hyperchad_router`, `flume` and `switchy_async`):
+
 ```rust
-use hyperchad_renderer_egui::EguiRenderer;
-use hyperchad_renderer::{Handle, Renderer, ToRenderRunner};
-use hyperchad_router::Router;
-use hyperchad_actions::logic::Value;
-use flume::unbounded;
 use std::sync::Arc;
 
-// You need to implement a custom calculator that implements both
-// hyperchad_transformer::layout::Calc and hyperchad_renderer_egui::layout::EguiCalc
-// See packages/hyperchad/app/src/renderer.rs for a complete example
+use hyperchad_renderer::{Renderer as _, ToRenderRunner as _};
+use hyperchad_renderer_egui::{EguiRenderer, layout::EguiCalc};
+use hyperchad_router::{ClientInfo, Router};
 
-#[derive(Clone)]
-struct MyCalculator;
+type BoxError = Box<dyn std::error::Error + Send>;
 
-impl hyperchad_transformer::layout::Calc for MyCalculator {
-    fn calc(&self, container: &mut hyperchad_transformer::Container) -> bool {
-        // Your layout calculation logic
-        true
-    }
-}
+fn open_window<C: EguiCalc + Clone + Send + Sync + 'static>(
+    router: Router,
+    calculator: C,
+) -> Result<(), BoxError> {
+    let runtime = switchy_async::Builder::new()
+        .build()
+        .map_err(|error| Box::new(error) as BoxError)?;
+    let (action_tx, _action_rx) = flume::unbounded();
+    let (resize_tx, _resize_rx) = flume::unbounded();
 
-impl hyperchad_renderer_egui::layout::EguiCalc for MyCalculator {
-    fn with_context(self, context: eframe::egui::Context) -> Self {
-        // Initialize with egui context
-        self
-    }
-}
+    let mut renderer = EguiRenderer::new(
+        router,
+        action_tx,
+        resize_tx,
+        Arc::new(ClientInfo::default()),
+        calculator,
+    );
+    runtime.block_on(renderer.init(
+        800.0,
+        600.0,
+        None,
+        None,
+        None,
+        Some("My App"),
+        None,
+        None,
+    ))?;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Create async runtime
-    let runtime = switchy::unsync::runtime::Builder::new().build()?;
-
-    runtime.block_on(async {
-        // Create communication channels
-        let (action_tx, action_rx) = unbounded();
-        let (resize_tx, resize_rx) = unbounded();
-
-        // Create router
-        let router = Router::new();
-
-        // Create client info
-        let client_info = Arc::new(hyperchad_router::ClientInfo::default());
-
-        // Create layout calculator
-        let calculator = MyCalculator;
-
-        // Create renderer
-        let mut renderer = EguiRenderer::new(
-            router,
-            action_tx,
-            resize_tx,
-            client_info,
-            calculator,
-        );
-
-        // Initialize window
-        renderer.init(
-            800.0,    // width
-            600.0,    // height
-            None,     // x position
-            None,     // y position
-            None,     // background color
-            Some("My App"), // title
-            Some("My HyperChad App"), // description
-            None,     // viewport
-        ).await?;
-
-        // Create and run the application
-        let mut runner = renderer.to_runner(Handle::current())?;
-        runner.run()?;
-
-        Ok(())
-    })
+    // Blocks until the window closes.
+    renderer.to_runner(runtime.handle())?.run()
 }
 ```
+
+The calculator must implement checked layout (`Calc::try_calc`).
+`hyperchad_app::renderer::egui::EguiCalculator` is a ready-made one: the shared
+HyperChad calculator with egui font metrics.
 
 ### Navigation Events
 
@@ -428,12 +403,12 @@ Native acceptance to date is Linux/X11. Wayland native smoke has not run; the
 opt-in interaction protocol requires an actual X11 window ID and XTEST. A Wgpu
 application artifact has passed native interaction acceptance, but its adapter
 identity was not logged. These are not cross-platform or hardware-adapter claims.
-Post-cutover tests, strict lint and fresh-binary native reacceptance remain pending.
+The unit, feedback and doc tests and strict clippy run against the current
+renderer; native screenshot scenarios are tracked in `REBUILD_PLAN.md`.
 
 ## Performance Considerations
 
 - **Immediate Mode**: UI is rebuilt every frame for maximum flexibility
-- **Layout Caching**: Layout calculations are cached when possible
 - **Image Caching**: Images are cached to avoid repeated loading
 - **Viewport Culling**: Only visible elements are processed
 - **GPU Acceleration**: Use WGPU backend for better performance

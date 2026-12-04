@@ -685,8 +685,7 @@ cap-std = { version = "4.0.3", default-features = false }
 duckdb  = { version = "=1.4.2", default-features = false }
 eframe  = { version = "0.37.0", default-features = false }
 egui    = { version = "0.37.0", default-features = false }
-# Approved compatibility exception: crates.io latest stable is 0.37.0 (verified
-# 2026-10-17); match eframe 0.33.3's existing egui-wgpu/wgpu stack without upgrading it.
+# Keep in lockstep with eframe: egui-wgpu must match eframe's egui and wgpu versions.
 egui-wgpu = { version = "0.37.0", default-features = false }
 egui_extras = { version = "0.37.0", default-features = false }
 enum-as-inner = "0.7.0"

@@ -1,6 +1,6 @@
-//! Replacement frame core: UI-owned document, bounded mailbox and one geometry projection.
+//! The native frame core: UI-owned document, bounded mailbox and one geometry projection.
 //!
-//! Intentionally not exported until the native feedback checkpoint is accepted.
+//! [`EguiRenderer`] and [`EguiRenderRunner`] are re-exported from the crate root.
 
 use std::collections::BTreeMap;
 
@@ -611,9 +611,7 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> hyperchad_renderer::RenderRunn
             .map_err(|e| error(e.to_string()))?
             .clone()
             .ok_or_else(|| {
-                error(
-                    "replacement native WidgetPainter/event/resource host not installed".to_owned(),
-                )
+                error("native WidgetPainter/event/resource host not installed".to_owned())
             })?;
         let mut viewport =
             egui::ViewportBuilder::default().with_inner_size(egui::vec2(size.0, size.1));

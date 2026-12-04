@@ -20,28 +20,50 @@
 //!
 //! # Example
 //!
+//! Open a native window. Actions and resizes arrive on the receivers;
+//! `hyperchad_app`'s `AppBuilder::build_default_egui` wires all of this for you,
+//! and `hyperchad_app::renderer::egui::EguiCalculator` is a ready-made calculator.
+//!
 //! ```rust,no_run
-//! use hyperchad_renderer_egui::{EguiRenderer, layout::EguiCalc};
-//! use hyperchad_router::Router;
-//! use hyperchad_router::ClientInfo;
 //! use std::sync::Arc;
 //!
-//! # fn example<C: EguiCalc + Clone + Send + Sync + 'static>(
-//! #     router: Router,
-//! #     calculator: C,
-//! # ) {
-//! let (tx, _rx) = flume::unbounded();
-//! let (resize_tx, _resize_rx) = flume::unbounded();
-//! let client_info = Arc::new(ClientInfo::default());
+//! use hyperchad_renderer::{Renderer as _, ToRenderRunner as _};
+//! use hyperchad_renderer_egui::{EguiRenderer, layout::EguiCalc};
+//! use hyperchad_router::{ClientInfo, Router};
 //!
-//! let renderer = EguiRenderer::new(
-//!     router,
-//!     tx,
-//!     resize_tx,
-//!     client_info,
-//!     calculator,
-//! );
-//! # }
+//! type BoxError = Box<dyn std::error::Error + Send>;
+//!
+//! fn open_window<C: EguiCalc + Clone + Send + Sync + 'static>(
+//!     router: Router,
+//!     calculator: C,
+//! ) -> Result<(), BoxError> {
+//!     let runtime = switchy_async::Builder::new()
+//!         .build()
+//!         .map_err(|error| Box::new(error) as BoxError)?;
+//!     let (action_tx, _action_rx) = flume::unbounded();
+//!     let (resize_tx, _resize_rx) = flume::unbounded();
+//!
+//!     let mut renderer = EguiRenderer::new(
+//!         router,
+//!         action_tx,
+//!         resize_tx,
+//!         Arc::new(ClientInfo::default()),
+//!         calculator,
+//!     );
+//!     runtime.block_on(renderer.init(
+//!         800.0,
+//!         600.0,
+//!         None,
+//!         None,
+//!         None,
+//!         Some("My App"),
+//!         None,
+//!         None,
+//!     ))?;
+//!
+//!     // Blocks until the window closes.
+//!     renderer.to_runner(runtime.handle())?.run()
+//! }
 //! ```
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]

@@ -358,8 +358,9 @@ RUST_LOG=moosicbox_http=debug moosicbox_app_native
 ### Performance Issues
 
 ```bash
-# Disable GPU acceleration if issues occur
-cargo run --features "egui-glow" --no-default-features
+# Disable GPU acceleration (OpenGL via Glow) if issues occur; use wayland
+# instead of x11 on a Wayland session
+cargo run --no-default-features --features "dev,egui-glow,x11"
 
 # Use lightweight FLTK backend
 cargo run --features "fltk" --no-default-features
