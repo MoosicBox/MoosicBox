@@ -108,10 +108,6 @@ impl AudioFormatFormat for AudioFormat {
 /// Includes format, sample rate, and bit depth information.
 pub trait AlbumVersionQualityFormat {
     /// Converts the album version quality to a formatted string.
-    ///
-    /// # Panics
-    ///
-    /// * Panics if the source is local and no audio format is present
     fn into_formatted(self) -> String;
 }
 
@@ -119,7 +115,11 @@ impl AlbumVersionQualityFormat for AlbumVersionQuality {
     fn into_formatted(self) -> String {
         match self.source {
             TrackApiSource::Local => {
-                let mut formatted = self.format.expect("Missing format").into_formatted();
+                // A version whose format isn't known shows just its quality
+                let mut formatted = self
+                    .format
+                    .map(AudioFormatFormat::into_formatted)
+                    .unwrap_or_default();
 
                 if let Some(sample_rate) = self.sample_rate {
                     if !formatted.is_empty() {
@@ -273,6 +273,19 @@ pub fn classify_name<T: AsRef<str>>(class: T) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_log::test]
+    fn test_local_version_without_a_format_shows_its_quality() {
+        let quality = AlbumVersionQuality {
+            format: None,
+            bit_depth: Some(24),
+            sample_rate: Some(96_000),
+            channels: None,
+            source: TrackApiSource::Local,
+        };
+
+        assert_eq!(quality.into_formatted(), "96 kHz 24-bit");
+    }
 
     mod time_format {
         use super::*;
