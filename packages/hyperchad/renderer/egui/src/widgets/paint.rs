@@ -634,15 +634,44 @@ fn clipped_polygon(mut outline: Vec<Pos2>, fill: Color32, clips: &[RoundedClip])
     for clip in clips {
         outline = clip_points(outline, &clip.outline);
     }
+    let outline = distinct_points(outline);
     if outline.len() < 3 {
         return Shape::Noop;
     }
     Shape::convex_polygon(outline, fill, Stroke::NONE)
 }
 
+/// Drops repeated consecutive points (where two corner arcs meet, as on a
+/// pill or circle). egui's anti-aliasing feather takes a normal from each
+/// edge, and a zero-length edge sends it out as a spike past the shape.
+fn distinct_points(mut outline: Vec<Pos2>) -> Vec<Pos2> {
+    const EPSILON: f32 = 1e-3;
+    outline.dedup_by(|a, b| a.distance(*b) < EPSILON);
+    while outline.len() > 1 && outline[0].distance(outline[outline.len() - 1]) < EPSILON {
+        outline.pop();
+    }
+    outline
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn circles_have_no_repeated_outline_points() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(44.0, 44.0));
+        let outline: Vec<_> = corners(rect, normalize_radii([100.0; 4], 44.0, 44.0))
+            .iter()
+            .flatten()
+            .copied()
+            .collect();
+        let distinct = distinct_points(outline.clone());
+        assert!(distinct.len() < outline.len());
+        for (index, point) in distinct.iter().enumerate() {
+            let next = distinct[(index + 1) % distinct.len()];
+            assert!(point.distance(next) > 1e-3, "{index}");
+        }
+    }
 
     #[test]
     fn corner_normalization_preserves_independence_and_ratios() {
