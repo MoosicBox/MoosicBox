@@ -2483,6 +2483,11 @@ macro_rules! flex_on_axis {
                         let size = (size.calc(remaining_container_size, view_width, view_height) - inset).max(0.0);
                         log::trace!("{LABEL}: calculated absolute child size={size}");
                         paste!(child.[<calculated_ $size>]) = Some(size);
+                    } else if let (Some(start), Some(end)) = (&child.$x, &child.$y) {
+                        // Both insets and no size: the box spans between them
+                        let start = start.calc(*relative_size, view_width, view_height);
+                        let end = end.calc(*relative_size, view_width, view_height);
+                        paste!(child.[<calculated_ $size>]) = Some((remaining_container_size - start - end - inset).max(0.0));
                     } else {
                         paste!(child.[<calculated_ $size>]) = Some((remaining_container_size - inset).max(0.0));
                     }
@@ -2505,6 +2510,12 @@ macro_rules! flex_on_axis {
                         let size = (size.calc(remaining_container_size, view_width, view_height) - inset).max(0.0);
                         log::trace!("{LABEL}: calculated fixed child size={size}");
                         paste!(child.[<calculated_ $size>]) = Some(size);
+                    } else if let (Some(start), Some(end)) = (&child.$x, &child.$y) {
+                        // Both insets and no size: the box spans between them
+                        let view = paste!([<view_ $size>]);
+                        let start = start.calc(view, view_width, view_height);
+                        let end = end.calc(view, view_width, view_height);
+                        paste!(child.[<calculated_ $size>]) = Some((remaining_container_size - start - end - inset).max(0.0));
                     }
                 }
             });
@@ -3701,11 +3712,12 @@ mod pass_positioning {
                                 let mut x = 0.0;
                                 let mut y = 0.0;
 
+                                // With both insets the start one wins, as
+                                // CSS resolves an over-constrained box (ltr).
                                 if let Some(left) = &child.left {
                                     let left = left.calc(width, view_width, view_height);
                                     x = left;
-                                }
-                                if let Some(right) = &child.right {
+                                } else if let Some(right) = &child.right {
                                     let right = right.calc(width, view_width, view_height);
                                     let bounding_width = child.bounding_calculated_width().unwrap();
                                     let right = width - right - bounding_width;
@@ -3714,8 +3726,7 @@ mod pass_positioning {
                                 if let Some(top) = &child.top {
                                     let top = top.calc(height, view_width, view_height);
                                     y = top;
-                                }
-                                if let Some(bottom) = &child.bottom {
+                                } else if let Some(bottom) = &child.bottom {
                                     let bottom = bottom.calc(height, view_width, view_height);
                                     let bounding_height = child.bounding_calculated_height().unwrap();
                                     let bottom = height - bottom - bounding_height;
@@ -6719,6 +6730,47 @@ mod test {
                 calculated_height: Some(40.0),
                 ..container
             },
+        );
+    }
+
+    #[test_log::test]
+    fn a_box_with_opposite_insets_spans_between_them() {
+        // Like the search overlay: `position: fixed; inset: 0; padding: 20px`
+        let mut container: Container = html! {
+            div {
+                div sx-position="fixed" sx-top=(0) sx-left=(0) sx-right=(0) sx-bottom=(0) sx-padding=(20) {
+                    "search"
+                }
+                div sx-position="relative" sx-width=(100) sx-height=(100) {
+                    div sx-position="absolute" sx-left=(10) sx-right=(30) sx-top=(5) sx-bottom=(15) {}
+                }
+            }
+        }
+        .into_string()
+        .try_into()
+        .unwrap();
+        container.calculated_width = Some(400.0);
+        container.calculated_height = Some(300.0);
+
+        CALCULATOR.calc(&mut container);
+
+        let overlay = &container.children[0].children[0];
+        pretty_assertions::assert_eq!(
+            (overlay.calculated_x, overlay.calculated_y),
+            (Some(0.0), Some(0.0))
+        );
+        pretty_assertions::assert_eq!(
+            (overlay.calculated_width, overlay.calculated_height),
+            (Some(400.0 - 40.0), Some(300.0 - 40.0))
+        );
+        let inner = &container.children[0].children[1].children[0];
+        pretty_assertions::assert_eq!(
+            (inner.calculated_x, inner.calculated_y),
+            (Some(10.0), Some(5.0))
+        );
+        pretty_assertions::assert_eq!(
+            (inner.calculated_width, inner.calculated_height),
+            (Some(60.0), Some(80.0))
         );
     }
 
