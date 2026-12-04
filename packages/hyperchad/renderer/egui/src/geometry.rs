@@ -168,13 +168,29 @@ struct Placement {
     visible: bool,
     sticky_insets: Option<[Option<f32>; 4]>,
     view_size: Vec2,
+    layer: Layer,
+}
+
+/// How a node takes part in CSS stacking (there is no `z-index`).
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Layer {
+    /// In-flow and non-positioned: painted in tree order with its context.
+    #[default]
+    Flow,
+    /// Positioned (`relative`/`absolute`): painted after the in-flow content
+    /// of its stacking context, in tree order, with its in-flow descendants.
+    Positioned,
+    /// Creates a stacking context (`fixed`, `sticky`, opacity below 1):
+    /// positioned like `Positioned`, and painted atomically.
+    Context,
 }
 
 impl<K: Copy + Ord> GeometrySnapshot<K> {
     /// Projects already-calculated boxes. Never runs a second layout engine.
     ///
-    /// Paint order is DOM preorder, with sticky subtrees above ordinary sibling
-    /// subtrees. There is no authored z-index model. Fixed subtrees restart at the viewport
+    /// Paint order follows CSS stacking without `z-index` (see
+    /// `stacking_order`): positioned nodes paint above in-flow siblings, and
+    /// hit testing uses the same order. Fixed subtrees restart at the viewport
     /// clip and escape ancestor scrolling. Negative overflow is recorded but
     /// scrolling is intentionally nonnegative. Hidden subtrees need no identities.
     ///
@@ -235,6 +251,7 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
                     visible: true,
                     sticky_insets: None,
                     view_size: viewport.logical_size()?,
+                    layer: Layer::Flow,
                 },
                 &mut vec![root_index],
                 &resolve,
@@ -272,18 +289,7 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
             }
         }
         snapshot.project_nodes(&placements, &overflow, viewport)?;
-        // Sticky subtrees paint above ordinary sibling subtrees. There is no
-        // authored z-index model; preserve DOM order inside each group.
-        let mut ranks: Vec<Vec<(bool, usize)>> = Vec::with_capacity(placements.len());
-        for (index, placement) in placements.iter().enumerate() {
-            let mut rank = placement.parent.map_or_else(Vec::new, |p| ranks[p].clone());
-            rank.push((placement.sticky_insets.is_some(), index));
-            ranks.push(rank);
-        }
-        snapshot.paint_indices = (0..snapshot.nodes.len()).collect();
-        snapshot
-            .paint_indices
-            .sort_by(|&a, &b| ranks[a].cmp(&ranks[b]));
+        snapshot.paint_indices = stacking_order(&placements);
         Ok(snapshot)
     }
 
@@ -637,9 +643,19 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
         } else {
             None
         };
+        let layer = if matches!(tree.position, Some(Position::Fixed | Position::Sticky))
+            || tree.calculated_opacity.is_some_and(|opacity| opacity < 1.0)
+        {
+            Layer::Context
+        } else if matches!(tree.position, Some(Position::Relative | Position::Absolute)) {
+            Layer::Positioned
+        } else {
+            Layer::Flow
+        };
         placements.push(Placement {
             geometry_parent: containing,
             sticky_insets,
+            layer,
             ..placement
         });
         overflow.push((tree.overflow_x, tree.overflow_y));
@@ -660,6 +676,7 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
                     visible,
                     sticky_insets: None,
                     view_size,
+                    layer: Layer::Flow,
                 },
                 path,
                 resolve,
@@ -670,6 +687,86 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
         }
         Ok(())
     }
+}
+
+/// CSS painting order without `z-index` (CSS 2.2 Appendix E).
+///
+/// Each stacking context (a root, `fixed`, `sticky`, opacity below 1) paints
+/// itself, then its in-flow non-positioned descendants in tree order, then its
+/// positioned descendants and child contexts in tree order. A positioned node
+/// paints with its in-flow descendants; its own positioned descendants join
+/// the enclosing context's list. A child context paints atomically.
+/// `placements` must be in tree preorder.
+fn stacking_order(placements: &[Placement]) -> Vec<usize> {
+    /// Per stacking context: its in-flow nodes and its positioned/context
+    /// nodes; per positioned node: the in-flow nodes it paints with.
+    struct Lists<'a> {
+        placements: &'a [Placement],
+        flow: Vec<Vec<usize>>,
+        layered: Vec<Vec<usize>>,
+        members: Vec<Vec<usize>>,
+    }
+    impl Lists<'_> {
+        fn paint(&self, context: usize, order: &mut Vec<usize>) {
+            order.push(context);
+            order.extend(&self.flow[context]);
+            for &node in &self.layered[context] {
+                if self.placements[node].layer == Layer::Context {
+                    self.paint(node, order);
+                } else {
+                    order.push(node);
+                    order.extend(&self.members[node]);
+                }
+            }
+        }
+    }
+    let count = placements.len();
+    // Enclosing stacking context and the positioned/context owner of each node.
+    let mut context: Vec<Option<usize>> = vec![None; count];
+    let mut owner: Vec<Option<usize>> = vec![None; count];
+    let mut flow = vec![Vec::new(); count];
+    let mut layered = vec![Vec::new(); count];
+    let mut members = vec![Vec::new(); count];
+    let mut roots = Vec::new();
+    for (index, placement) in placements.iter().enumerate() {
+        let Some(parent) = placement.parent else {
+            roots.push(index);
+            continue;
+        };
+        let parent_is_context =
+            placements[parent].parent.is_none() || placements[parent].layer == Layer::Context;
+        context[index] = Some(if parent_is_context {
+            parent
+        } else {
+            context[parent].expect("non-root nodes have a context")
+        });
+        owner[index] = if placement.layer == Layer::Flow {
+            if parent_is_context {
+                None
+            } else {
+                owner[parent]
+            }
+        } else {
+            Some(index)
+        };
+        let enclosing = context[index].expect("assigned above");
+        match (placement.layer, owner[index]) {
+            (Layer::Flow, None) => flow[enclosing].push(index),
+            (Layer::Flow, Some(owner)) => members[owner].push(index),
+            (Layer::Positioned | Layer::Context, _) => layered[enclosing].push(index),
+        }
+    }
+    let lists = Lists {
+        placements,
+        flow,
+        layered,
+        members,
+    };
+    let mut order = Vec::with_capacity(count);
+    for root in roots {
+        lists.paint(root, &mut order);
+    }
+    order
 }
 
 const fn scrolls(overflow: LayoutOverflow) -> bool {
@@ -723,6 +820,81 @@ mod tests {
             |c| Some(c.id),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn stacking_paints_positioned_nodes_above_in_flow_siblings() {
+        let positioned = |mut node: Container, position| {
+            node.position = Some(position);
+            node
+        };
+        let with = |mut node: Container, children| {
+            node.children = children;
+            node
+        };
+        // 2 (relative) overlaps its later in-flow sibling 4.
+        let tree = with(
+            node(1, 0.0, 0.0, 100.0, 100.0),
+            vec![
+                with(
+                    positioned(node(2, 0.0, 0.0, 50.0, 50.0), Position::Relative),
+                    vec![node(3, 0.0, 0.0, 50.0, 50.0)],
+                ),
+                with(
+                    node(4, 0.0, 0.0, 50.0, 50.0),
+                    vec![node(5, 0.0, 0.0, 50.0, 50.0)],
+                ),
+            ],
+        );
+        let snapshot = build(&tree, &BTreeMap::new());
+        let order: Vec<_> = snapshot.paint_order().map(|node| node.key).collect();
+        assert_eq!(order, [1, 4, 5, 2, 3]);
+        let point = snapshot.node(3).unwrap().border_box.center();
+        assert_eq!(snapshot.hit_test(point, |_| true), Some(3));
+        assert_eq!(snapshot.hit_test(point, |key| key != 3), Some(2));
+    }
+
+    #[test]
+    fn nested_positioned_nodes_join_the_enclosing_stacking_context() {
+        let set = |mut node: Container, position: Option<Position>, opacity, children| {
+            node.position = position;
+            node.calculated_opacity = opacity;
+            node.children = children;
+            node
+        };
+        let leaf = |id| node(id, 0.0, 0.0, 10.0, 10.0);
+        // 2 relative > [3 absolute > [4], 5 flow]; 6 opacity > [7 relative > [8]];
+        // 9 flow last.
+        let tree = set(
+            node(1, 0.0, 0.0, 100.0, 100.0),
+            None,
+            None,
+            vec![
+                set(
+                    leaf(2),
+                    Some(Position::Relative),
+                    None,
+                    vec![
+                        set(leaf(3), Some(Position::Absolute), None, vec![leaf(4)]),
+                        leaf(5),
+                    ],
+                ),
+                set(
+                    leaf(6),
+                    None,
+                    Some(0.5),
+                    vec![set(leaf(7), Some(Position::Relative), None, vec![leaf(8)])],
+                ),
+                leaf(9),
+            ],
+        );
+        let order: Vec<_> = build(&tree, &BTreeMap::new())
+            .paint_order()
+            .map(|node| node.key)
+            .collect();
+        // In-flow 9 first; then 2 with its in-flow 5; its absolute 3 joins the
+        // root's list after it; the opacity context 6 paints atomically.
+        assert_eq!(order, [1, 9, 2, 5, 3, 4, 6, 7, 8]);
     }
 
     #[test]
