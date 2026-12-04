@@ -1500,8 +1500,9 @@ fn paint_text(
                     .password(password)
                     .interactive(!field.readonly)
                     .hint_text(placeholder)
-                    .frame(egui::Frame::NONE)
-                    .margin(margin)
+                    // (A custom frame carries the margin; `margin()` only
+                    // adjusts the theme's frame.)
+                    .frame(egui::Frame::NONE.inner_margin(margin))
                     .min_size(rect.size())
                     .desired_rows(1)
                     .desired_width(rect.width()),
