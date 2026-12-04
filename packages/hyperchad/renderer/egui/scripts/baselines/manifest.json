@@ -266,7 +266,7 @@
     "seeded-album": {
       "captures": {
         "album": {
-          "sha256": "87d5ed0c36ca3fa96768ce4fab119b5f00679566751c3d351789cddfbb0c55df",
+          "sha256": "0943cf81a1a220b8531c7ce6038916a9507d2db56c6ae08e0a5e5675328869a2",
           "size": [
             1000,
             600
@@ -278,14 +278,14 @@
     "seeded-album-menu": {
       "captures": {
         "menu": {
-          "sha256": "b93f9e604c6ae09580437ba705159d143a980687a4aa9cd887df4198e2cc64b4",
+          "sha256": "cdc611695dce7040ad1aa8feb927ff1bcc3618490923be4aa3c6ada0b18cb85e",
           "size": [
             1000,
             600
           ]
         },
         "queued": {
-          "sha256": "a979a015a87cc240d66cb8ebaa847bc6d7b3726f8065a60406f9a0ea448e4860",
+          "sha256": "2f25510373188dd38203b516cc72162e9f7576da22ca809b669b5908f34348a8",
           "size": [
             1000,
             600
@@ -297,7 +297,7 @@
     "seeded-albums": {
       "captures": {
         "albums": {
-          "sha256": "ec63155e84a5c780ef0e193dbd8207f9e7ae68e50c31f1cc8d04d272d4123745",
+          "sha256": "7cebd11e5581c93a356d05c7966f9ae2a158ab73f0d04782655b787180ece268",
           "size": [
             1000,
             600
@@ -309,7 +309,7 @@
     "seeded-artist": {
       "captures": {
         "artist": {
-          "sha256": "18dadc0fc7bf6b4ef9c646a4cb77f919a499547209c1f65433e4e84c83df4fbd",
+          "sha256": "29867eacbfe8e68c640151e51811f24bd343d86c021b4e77f7ac383590b24cf8",
           "size": [
             1000,
             600
@@ -321,7 +321,7 @@
     "seeded-artists": {
       "captures": {
         "artists": {
-          "sha256": "03cb927da889f5a7ecb56911f910e026082fda23fa3e63aec981acee76df3d6f",
+          "sha256": "2edb090ee66fef7c54340b9895c25fe03d16b585b5727fe0c7a582265b51f8d0",
           "size": [
             1000,
             600
@@ -333,7 +333,7 @@
     "seeded-audio-zones": {
       "captures": {
         "audio-zones": {
-          "sha256": "45f639a5be3185f49606af0fe5e107120d75e05d21ca89efa7401d9c02fa7a41",
+          "sha256": "cf719fa7767f765d069342647cd4fc61f5de3688f44aba9d80447c4034322c0e",
           "size": [
             1000,
             600
@@ -345,7 +345,7 @@
     "seeded-downloads": {
       "captures": {
         "downloads": {
-          "sha256": "019b0f5261a63fa08bc45ab28c9fe75b9b08b44f1c1b64b35c122600a48cce23",
+          "sha256": "fbce45f5e47583cfb93c8b591c49ad1b920397cf8bb4f80d426bbd93c0554c3d",
           "size": [
             1000,
             600
@@ -357,7 +357,7 @@
     "seeded-drag-seek": {
       "captures": {
         "seeked": {
-          "sha256": "248e2034cafdfaadebce33f6856ef9d5de402389056df06687d80baf03821d48",
+          "sha256": "85ce9192498d40e4ae15bbda052d4fc935e6971feb20bcc3b91f49554b63c057",
           "size": [
             1000,
             600
@@ -369,7 +369,7 @@
     "seeded-escape-closes-modals": {
       "captures": {
         "closed": {
-          "sha256": "7fab372cf9e3552ac39ec7dcf2316ca6bf9396ba4ca5df9f7481966a3848ca26",
+          "sha256": "31a74f7aa9fa212e2f1b99d058e489722ab19d1c8bbdd17f8c5a02b459847ad6",
           "size": [
             1000,
             600
@@ -381,7 +381,7 @@
     "seeded-external-link": {
       "captures": {
         "about": {
-          "sha256": "0ae6a21df6ce7a1c43c2a95594bb7177d594f64810dfd5f8193eea0394ea3b43",
+          "sha256": "09b763b482517d4509931dd8097163a617d6da5998a479f3f62b90f2e44141c2",
           "size": [
             1000,
             600
@@ -393,7 +393,7 @@
     "seeded-home": {
       "captures": {
         "home": {
-          "sha256": "7fab372cf9e3552ac39ec7dcf2316ca6bf9396ba4ca5df9f7481966a3848ca26",
+          "sha256": "31a74f7aa9fa212e2f1b99d058e489722ab19d1c8bbdd17f8c5a02b459847ad6",
           "size": [
             1000,
             600
@@ -405,14 +405,14 @@
     "seeded-ime-search": {
       "captures": {
         "preedit": {
-          "sha256": "87df968dd2222ed728c9c62c5dba63d4d3f95bbfcc09f9840fd9fba5a3a4b203",
+          "sha256": "90781585b5b6dcface9b6be7ac25963df1a8289a0c999ca037b95abba955ba56",
           "size": [
             1000,
             600
           ]
         },
         "results": {
-          "sha256": "0a528b5368d2dd85a1f111ed728c30817bb37f83d2eb3d887693b465f5906807",
+          "sha256": "2f313472505b31cefd954638090568adef90afad5f39cbf4305ef6687383cc20",
           "size": [
             1000,
             600
@@ -424,7 +424,7 @@
     "seeded-now-playing-scroll": {
       "captures": {
         "now-playing": {
-          "sha256": "02146f27e1e471ddc63825ce2e2034d4c7a6586c255fbe9829c249719e0ae024",
+          "sha256": "a9e8f9c2828528416961c4cf363e8f8d75896c89bc8a51f261c0c13a1ff678d4",
           "size": [
             1000,
             600
@@ -436,7 +436,7 @@
     "seeded-play-album": {
       "captures": {
         "playing": {
-          "sha256": "9111949ae298f12768203b1c3e7762c08dd8fec59bd4b11405c4251e9d5baa80",
+          "sha256": "95df048fbdd16d59d90d129e1ace02349c55a0419bc7ef7caf604c899d2c56c8",
           "size": [
             1000,
             600
@@ -448,7 +448,7 @@
     "seeded-play-from-grid": {
       "captures": {
         "playing": {
-          "sha256": "d3f3a81a7cf6e694b74d8fef6fadc277dd906ec862a1576762997c29ae47ea6f",
+          "sha256": "fc461dc85c7ff3716a11b94263d652c134ed5740c521e8ab980418a8b422835d",
           "size": [
             1000,
             600
@@ -460,7 +460,7 @@
     "seeded-playlists": {
       "captures": {
         "playlists": {
-          "sha256": "c8586a7088521eafff27e145f30382ea974acdbafc58ff5b31359512c067450f",
+          "sha256": "8e1f286ae1ad90724bc735be8c92f38e8c275248966741761c540ed27ba4a03a",
           "size": [
             1000,
             600
@@ -472,14 +472,14 @@
     "seeded-queue": {
       "captures": {
         "queue-closed": {
-          "sha256": "7fab372cf9e3552ac39ec7dcf2316ca6bf9396ba4ca5df9f7481966a3848ca26",
+          "sha256": "31a74f7aa9fa212e2f1b99d058e489722ab19d1c8bbdd17f8c5a02b459847ad6",
           "size": [
             1000,
             600
           ]
         },
         "queue-open": {
-          "sha256": "0cb8ce61e4ab6b85bf3625c0b4ceb49be3eed572e8e972aab3bed901ecb08b99",
+          "sha256": "983fd4bcf853f978cad04b8cd92dfbeb144ac24002a58960dcad6f57d7c79e18",
           "size": [
             1000,
             600
@@ -491,7 +491,7 @@
     "seeded-queue-reorder": {
       "captures": {
         "reordered": {
-          "sha256": "f19e2aca6d09c5e1f22edee3d5b8a57527f77bf35a59cf9bd5654b5aa8e23b74",
+          "sha256": "27e6b30903d8806ec02ff58fdf5b39b8cad4e918b8dec0165386ff078bbe8d70",
           "size": [
             1000,
             600
@@ -503,7 +503,7 @@
     "seeded-search": {
       "captures": {
         "search-open": {
-          "sha256": "357908cc248db74a938157bf487961ef9be660a560545998f860a07263b49ad7",
+          "sha256": "621f4d654493d04b8fe02f127bb69f42ddf2e5472df7d34e4622dff675e4d9e1",
           "size": [
             1000,
             600
@@ -515,7 +515,7 @@
     "seeded-search-as-you-type": {
       "captures": {
         "results": {
-          "sha256": "7707e4579497a3da2dcb902a023111b0c90ec6856845aa1df931e720d91045cf",
+          "sha256": "d0513744b5d2f6c3f67b83508d1f0c6313be2cc21982a590495ec6f72ddb9bdd",
           "size": [
             1000,
             600
@@ -527,7 +527,7 @@
     "seeded-sessions": {
       "captures": {
         "sessions": {
-          "sha256": "f919b9403f404306500a275fc35914897d64eec3a4f33723d7f58fff668177e7",
+          "sha256": "9aa19e325299d290b49810cac3cad40859e69fd8aec61d83aa7315b62ab55619",
           "size": [
             1000,
             600
@@ -539,7 +539,7 @@
     "seeded-settings": {
       "captures": {
         "settings": {
-          "sha256": "4d28050636ee53523a5864b14bee247ead1d40e8f126048ef34fbf29fe9801c7",
+          "sha256": "b0e2ea5e4ead466dc648cb3afe32a4a92576e2894b5233af410212289ddcf451",
           "size": [
             1000,
             600
@@ -551,7 +551,7 @@
     "seeded-shortcuts": {
       "captures": {
         "search": {
-          "sha256": "2cfd03e8f57f9a2967ad9d24623a9ff20e10cc0d1a807af8797e854d4b5e6f0c",
+          "sha256": "0f5da056a38d510ffe1574e1d2d6ae670993f45512c07203ff06de42d90c344b",
           "size": [
             1000,
             600
@@ -563,14 +563,14 @@
     "seeded-signal-path": {
       "captures": {
         "inspector": {
-          "sha256": "ce3b4b3c5e3721bb796ebae4525533c976dec69f67aa45da522141562bfb2fb5",
+          "sha256": "2d85c9d705e780f01be67bd81738753da25d1a72a2823b77d2d7b740ea247a48",
           "size": [
             1000,
             600
           ]
         },
         "popover": {
-          "sha256": "736fe79ffccb7e3601607f20a324e6f2952428e5f4eb69c9ff823c8067a4854e",
+          "sha256": "107669909aa9b31a80d7a45e9da31557e6499dd0e2854fcee5871323af1f5fc0",
           "size": [
             1000,
             600
@@ -582,14 +582,14 @@
     "seeded-track-menu": {
       "captures": {
         "menu": {
-          "sha256": "510777d5bcd382c1be55300556e12aa5c03631a3b322029ff60c47becbc181d3",
+          "sha256": "cfaf195a1f424512ccf47019e111c9fb0ccdef09bfaa267da6cf33d963f004ee",
           "size": [
             1000,
             600
           ]
         },
         "queued": {
-          "sha256": "ba8b6b9e59a2602a70ed173625a95444efd82af3bb2551ede6b192d801803675",
+          "sha256": "20c95b8e0b15bb5029b12667f20746e7533b421b68a492705fc449ae971eab91",
           "size": [
             1000,
             600
@@ -601,7 +601,7 @@
     "seeded-volume-drag": {
       "captures": {
         "lowered": {
-          "sha256": "9120cc5e3f547158670180704ffc4abaee3fba689ae171fa20a1bf4c05ffcca9",
+          "sha256": "487d64ace2bb31330508e7c25719efe432c3eae25f51f63b927b874b7083d8ad",
           "size": [
             1000,
             600
@@ -613,42 +613,42 @@
     "settings-disconnected": {
       "captures": {
         "home": {
-          "sha256": "1f7bdd0bde5d105ed8760a1b33da8c0a075966f98b5cd71b0ef4474edfa67e89",
+          "sha256": "8b14be2129d806977dfe7afb24e8eefaa9a05b9bce96bb7a84ab70b54e3c2652",
           "size": [
             1000,
             600
           ]
         },
         "home-again": {
-          "sha256": "1f7bdd0bde5d105ed8760a1b33da8c0a075966f98b5cd71b0ef4474edfa67e89",
+          "sha256": "8b14be2129d806977dfe7afb24e8eefaa9a05b9bce96bb7a84ab70b54e3c2652",
           "size": [
             1000,
             600
           ]
         },
         "name-blurred": {
-          "sha256": "d86f0ad0181dd062450570e0686c9b4a10e08bd06038de57b96c330976282707",
+          "sha256": "500a6873f887113ec6a059d91022a6a202121a1240656cf9196dcf7470697a9d",
           "size": [
             1000,
             600
           ]
         },
         "name-typed": {
-          "sha256": "36820f453fe8d7ce83f0891b588361b253e4690a73930d4ce51ea68f7efd3c29",
+          "sha256": "ba4f878e4715a9716c09f06db97b00274f115a39c1c59250596273eb218aff19",
           "size": [
             1000,
             600
           ]
         },
         "settings": {
-          "sha256": "5b1223d40b73efca79adc2a28db5c8dd1cf35754e8ce23118e23c5c9655eb78e",
+          "sha256": "2eb22b1887944051ee4409130aabee86718b599cee5652660b42bbe65c09642b",
           "size": [
             1000,
             600
           ]
         },
         "settings-reset": {
-          "sha256": "5b1223d40b73efca79adc2a28db5c8dd1cf35754e8ce23118e23c5c9655eb78e",
+          "sha256": "2eb22b1887944051ee4409130aabee86718b599cee5652660b42bbe65c09642b",
           "size": [
             1000,
             600
