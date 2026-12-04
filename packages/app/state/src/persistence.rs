@@ -161,7 +161,7 @@ impl AppState {
 
     #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     /// Loads the persisted settings that live in memory while the app runs.
-    async fn init_persistence(&self) -> Result<(), AppStateError> {
+    pub(crate) async fn init_persistence(&self) -> Result<(), AppStateError> {
         let persistence = self.persistence().await;
 
         let default_download_location: Option<String> = persistence
@@ -514,34 +514,56 @@ impl AppState {
         &self,
         playback_target: Option<PlaybackTarget>,
     ) -> Result<(), AppStateError> {
-        let persistence = self.persistence().await;
         let scope = self.connection_scope.read().await.clone();
         if let Some(scope) = scope {
-            let mut targets: BTreeMap<String, PlaybackTarget> = persistence
-                .get(PersistenceKey::PlaybackTargets)
-                .await?
-                .unwrap_or_default();
-            if let Some(target) = &playback_target {
-                targets.insert(scope, target.clone());
-            } else {
-                targets.remove(&scope);
-            }
-            persistence
-                .set(PersistenceKey::PlaybackTargets, &targets)
-                .await?;
-            // The single target from before this belonged to a server too;
-            // once any server has its own, it'd only be applied to the wrong one
-            persistence.remove(PersistenceKey::PlaybackTarget).await?;
-        } else if let Some(target) = &playback_target {
-            persistence
-                .set(PersistenceKey::PlaybackTarget, target)
+            self.remember_playback_target(&scope, playback_target.as_ref())
                 .await?;
         } else {
-            persistence.remove(PersistenceKey::PlaybackTarget).await?;
+            let persistence = self.persistence().await;
+            if let Some(target) = &playback_target {
+                persistence
+                    .set(PersistenceKey::PlaybackTarget, target)
+                    .await?;
+            } else {
+                persistence.remove(PersistenceKey::PlaybackTarget).await?;
+            }
         }
 
         *self.current_playback_target.write().await = playback_target;
 
+        Ok(())
+    }
+
+    /// Saves `playback_target` as the one to use on the server `scope`, or
+    /// forgets that server's target when it's `None`. Does nothing without
+    /// persistence.
+    ///
+    /// # Errors
+    ///
+    /// * If reading or writing the persisted targets fails
+    pub(crate) async fn remember_playback_target(
+        &self,
+        scope: &str,
+        playback_target: Option<&PlaybackTarget>,
+    ) -> Result<(), AppStateError> {
+        let Some(persistence) = self.persistence.read().await.clone() else {
+            return Ok(());
+        };
+        let mut targets: BTreeMap<String, PlaybackTarget> = persistence
+            .get(PersistenceKey::PlaybackTargets)
+            .await?
+            .unwrap_or_default();
+        if let Some(target) = playback_target {
+            targets.insert(scope.to_string(), target.clone());
+        } else {
+            targets.remove(scope);
+        }
+        persistence
+            .set(PersistenceKey::PlaybackTargets, &targets)
+            .await?;
+        // The single target from before this belonged to a server too; once
+        // any server has its own, it'd only be applied to the wrong one
+        persistence.remove(PersistenceKey::PlaybackTarget).await?;
         Ok(())
     }
 

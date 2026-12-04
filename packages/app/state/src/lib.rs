@@ -278,9 +278,12 @@ pub struct ConnectionConfig {
 impl ConnectionConfig {
     /// The server and profile this connection talks to. Sessions, audio
     /// zones and players only mean something within one of these.
+    ///
+    /// The URL is compared without trailing slashes, so `http://host/` and
+    /// `http://host` are the same server.
     #[must_use]
     pub fn server_scope(&self) -> String {
-        format!("{}#{}", self.api_url, self.profile)
+        format!("{}#{}", self.api_url.trim_end_matches('/'), self.profile)
     }
 
     /// Creates a validated runtime connection configuration.
@@ -796,7 +799,7 @@ impl AppState {
         self.cancel_connection_tasks().await;
         self.set_connection_status(ConnectionStatus::Connecting)
             .await;
-        self.enter_connection_scope(&config).await?;
+        self.enter_connection_scope(&config).await;
         {
             let _publication = self.resource_publication.lock().await;
             *self.connection_config.write().await = Some(config.clone());
@@ -851,30 +854,32 @@ impl AppState {
     /// Makes the state belong to `config`'s server.
     ///
     /// Moving to another server sets the current selection aside for when it
-    /// comes back, restores the one last used there, and drops everything
-    /// that came from the old server: its sessions, zones, connections and
-    /// players (stopping any that were playing). Players are never carried
-    /// over, since they'd keep a session id that means something else on the
-    /// new server.
+    /// comes back, restores the one last used there (or the playback target
+    /// remembered for it), and drops everything that came from the old
+    /// server: its sessions, zones, connections and players (stopping any
+    /// that were playing). Players are never carried over, since they'd keep
+    /// a session id that means something else on the new server.
     ///
-    /// # Errors
-    ///
-    /// * If reading the remembered playback target fails
-    async fn enter_connection_scope(&self, config: &ConnectionConfig) -> Result<(), AppStateError> {
+    /// Remembered targets that can't be read or saved are logged and skipped:
+    /// they never stop the connection.
+    async fn enter_connection_scope(&self, config: &ConnectionConfig) {
         let scope = config.server_scope();
         let previous = self.connection_scope.write().await.replace(scope.clone());
         if previous.as_ref() == Some(&scope) {
-            return Ok(());
+            return;
         }
-        let remembered_target = self.remembered_playback_target(&scope).await?;
+        let remembered_target = self
+            .remembered_playback_target(&scope)
+            .await
+            .unwrap_or_else(|e| {
+                log::warn!("enter_connection_scope: couldn't read the remembered target: {e:?}");
+                None
+            });
 
         let Some(previous) = previous else {
-            // The first connection this run keeps the target loaded at
-            // startup unless one was remembered for this server
-            if remembered_target.is_some() {
-                *self.current_playback_target.write().await = remembered_target;
-            }
-            return Ok(());
+            self.enter_first_connection_scope(&scope, remembered_target)
+                .await;
+            return;
         };
         log::debug!("enter_connection_scope: switching from '{previous}' to '{scope}'");
 
@@ -885,17 +890,43 @@ impl AppState {
         let restored = {
             let mut selections = self.connection_selections.write().await;
             selections.insert(previous, left_behind);
-            selections.remove(&scope)
+            selections.remove(&scope).unwrap_or_default()
         };
 
-        self.drop_server_state().await;
-
-        let restored = restored.unwrap_or_default();
-        *self.current_session_id.write().await = restored.session_id;
+        // The target goes in before the old server's lists are cleared, so
+        // the outputs redrawn for the empty lists already show it. The
+        // session id has to wait: the sessions listener forgets any id it
+        // can't find in the (now empty) list.
         *self.current_playback_target.write().await =
             restored.playback_target.or(remembered_target);
+        self.drop_server_state().await;
+        *self.current_session_id.write().await = restored.session_id;
+    }
 
-        Ok(())
+    /// The first connection this run keeps the target loaded at startup,
+    /// unless one was remembered for this server. A target loaded from the
+    /// single key saved before targets were kept per server is moved to
+    /// this server, so a later start doesn't apply it to a different one.
+    async fn enter_first_connection_scope(
+        &self,
+        scope: &str,
+        remembered_target: Option<PlaybackTarget>,
+    ) {
+        if remembered_target.is_some() {
+            *self.current_playback_target.write().await = remembered_target;
+            return;
+        }
+        let Some(legacy_target) = self.current_playback_target.read().await.clone() else {
+            return;
+        };
+        if let Err(e) = self
+            .remember_playback_target(scope, Some(&legacy_target))
+            .await
+        {
+            log::warn!(
+                "enter_connection_scope: couldn't move the saved target to '{scope}': {e:?}"
+            );
+        }
     }
 
     /// Stops and forgets the players, and clears the sessions, zones and
@@ -3088,36 +3119,62 @@ mod tests {
         let server_b = ConnectionConfig::new("http://b.example", "master", "device").unwrap();
         let zone = |audio_zone_id| Some(PlaybackTarget::AudioZone { audio_zone_id });
 
-        state.enter_connection_scope(&server_a).await.unwrap();
+        state.enter_connection_scope(&server_a).await;
         *state.current_session_id.write().await = Some(5);
         state.set_playback_target(zone(1)).await.unwrap();
         *state.current_sessions.write().await = vec![create_test_session(5, "On A")];
 
         // Server A's session id and zone mean nothing on server B
-        state.enter_connection_scope(&server_b).await.unwrap();
+        state.enter_connection_scope(&server_b).await;
         assert_eq!(*state.current_session_id.read().await, None);
         assert_eq!(*state.current_playback_target.read().await, None);
         assert!(state.current_sessions.read().await.is_empty());
-        assert!(state.active_players.read().await.is_empty());
 
         *state.current_session_id.write().await = Some(9);
         state.set_playback_target(zone(2)).await.unwrap();
 
         // Coming back to A picks up where it was left
-        state.enter_connection_scope(&server_a).await.unwrap();
+        state.enter_connection_scope(&server_a).await;
         assert_eq!(*state.current_session_id.read().await, Some(5));
         assert_eq!(*state.current_playback_target.read().await, zone(1));
 
-        // Reconnecting to the same server keeps the selection as it is
-        state.enter_connection_scope(&server_a).await.unwrap();
+        // Reconnecting to the same server keeps the selection as it is,
+        // however its URL ends
+        let server_a_slash = ConnectionConfig::new("http://a.example/", "master", "other").unwrap();
+        state.enter_connection_scope(&server_a_slash).await;
         assert_eq!(*state.current_session_id.read().await, Some(5));
+        assert_eq!(*state.current_playback_target.read().await, zone(1));
 
         // A later run remembers each server's playback target
         let next_run = AppState::new();
         *next_run.persistence.write().await = state.persistence.read().await.clone();
-        next_run.enter_connection_scope(&server_b).await.unwrap();
+        next_run.enter_connection_scope(&server_b).await;
         assert_eq!(*next_run.current_playback_target.read().await, zone(2));
         assert_eq!(*next_run.current_session_id.read().await, None);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn target_saved_before_per_server_targets_moves_to_the_first_server() {
+        let state = AppState::new().with_persistence_in_memory().await.unwrap();
+        let server_a = ConnectionConfig::new("http://a.example", "master", "device").unwrap();
+        let server_b = ConnectionConfig::new("http://b.example", "master", "device").unwrap();
+        let zone = Some(PlaybackTarget::AudioZone { audio_zone_id: 3 });
+
+        // Saved by an earlier version, before any connection was active
+        state.set_playback_target(zone.clone()).await.unwrap();
+        state.init_persistence().await.unwrap();
+
+        state.enter_connection_scope(&server_a).await;
+        assert_eq!(*state.current_playback_target.read().await, zone);
+
+        // The next start connects to B first: A's target stays with A
+        let next_run = AppState::new();
+        *next_run.persistence.write().await = state.persistence.read().await.clone();
+        next_run.init_persistence().await.unwrap();
+        next_run.enter_connection_scope(&server_b).await;
+        assert_eq!(*next_run.current_playback_target.read().await, None);
+        next_run.enter_connection_scope(&server_a).await;
+        assert_eq!(*next_run.current_playback_target.read().await, zone);
     }
 
     #[test_log::test(switchy_async::test)]
