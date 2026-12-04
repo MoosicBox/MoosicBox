@@ -12,7 +12,8 @@ use hyperchad::{
 };
 use moosicbox_app_native_ui::{Action, DialogChoice, TrackList, confirm_dialog, menus};
 use moosicbox_app_state::AppStateError;
-use moosicbox_music_api::{SourceToMusicApi as _, profiles::PROFILES};
+use moosicbox_app_state::REMOTE_MUSIC_APIS;
+use moosicbox_music_api::SourceToMusicApi as _;
 use moosicbox_music_models::api::{ApiAlbum, ApiTrack};
 use moosicbox_session_models::{PlaybackTarget, UpdateSession, UpdateSessionPlaylist};
 use moosicbox_ws::models::{InboundPayload, UpdateSessionPayload};
@@ -448,7 +449,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                     sample_rate,
                     bit_depth,
                 } => {
-                    let api = PROFILES
+                    let api = REMOTE_MUSIC_APIS
                         .get(&crate::profile().await)
                         .unwrap()
                         .get(api_source)
@@ -549,7 +550,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                     api_source,
                     next,
                 } => {
-                    let api = PROFILES
+                    let api = REMOTE_MUSIC_APIS
                         .get(&crate::profile().await)
                         .unwrap()
                         .get(api_source)
@@ -715,7 +716,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                     track_ids,
                     api_source,
                 } => {
-                    let api = PROFILES
+                    let api = REMOTE_MUSIC_APIS
                         .get(&crate::profile().await)
                         .unwrap()
                         .get(api_source)
@@ -755,7 +756,7 @@ async fn artist_tracks(
 ) -> Result<Vec<moosicbox_music_models::api::ApiTrack>, AppStateError> {
     use moosicbox_music_models::AlbumType;
 
-    let api = PROFILES
+    let api = REMOTE_MUSIC_APIS
         .get(&crate::profile().await)
         .and_then(|apis| apis.get(api_source))
         .ok_or_else(|| AppStateError::unknown("Invalid source"))?;

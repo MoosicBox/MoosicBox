@@ -27,9 +27,10 @@ use moosicbox_app_native_ui::{
     state::State,
 };
 use moosicbox_app_state::AppStateError;
+use moosicbox_app_state::REMOTE_MUSIC_APIS;
 use moosicbox_audio_zone_models::{ApiAudioZoneWithSession, UpdateAudioZone};
 use moosicbox_downloader::api::models::{ApiDownloadLocation, ApiDownloadTask};
-use moosicbox_music_api::{SourceToMusicApi as _, profiles::PROFILES};
+use moosicbox_music_api::SourceToMusicApi as _;
 use moosicbox_music_api_api::models::{ApiMusicApi, AuthValues};
 use moosicbox_music_api_models::search::api::ApiSearchResultsResponse;
 use moosicbox_music_models::{
@@ -1544,7 +1545,7 @@ async fn playback_sessions_content(host: &str) -> Result<Content, RouteError> {
 pub async fn album_music_api(
     source: &ApiSource,
 ) -> Result<std::sync::Arc<Box<dyn moosicbox_music_api::MusicApi>>, RouteError> {
-    PROFILES
+    REMOTE_MUSIC_APIS
         .get(&profile().await)
         .and_then(|apis| apis.get(source))
         .ok_or_else(|| {
