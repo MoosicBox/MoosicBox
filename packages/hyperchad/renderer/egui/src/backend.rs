@@ -1458,6 +1458,17 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 }
             }
         }
+        let scroll_targets: Vec<_> = self
+            .action_effects
+            .iter_mut()
+            .flat_map(|effects| std::mem::take(&mut effects.scroll_into_view))
+            .collect();
+        for key in scroll_targets {
+            if scroll_into_view(&self.document, snapshot, &mut self.scroll, key) {
+                // Project the new offsets on the next frame.
+                self.action_dirty = true;
+            }
+        }
         self.actions.sync_focus(
             self.interactions
                 .iter()
@@ -1577,6 +1588,59 @@ fn scroll_wheel(
         }
         if next != old {
             offsets.insert(key, next);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Scroll every scrollable ancestor so `key` comes into view, innermost first:
+/// its top aligns with the top of each scroll port (the browser's default
+/// `scrollIntoView()`), and horizontally it scrolls the least distance needed.
+/// Returns whether any offset changed.
+fn scroll_into_view(
+    document: &Document,
+    snapshot: &GeometrySnapshot<ElementKey>,
+    offsets: &mut BTreeMap<ElementKey, egui::Vec2>,
+    key: ElementKey,
+) -> bool {
+    use hyperchad_transformer::models::LayoutOverflow;
+    let scrolls = |overflow| matches!(overflow, LayoutOverflow::Auto | LayoutOverflow::Scroll);
+    let Some(node) = snapshot.node(key) else {
+        return false;
+    };
+    let mut target = node.border_box;
+    let mut current = node.parent;
+    let mut changed = false;
+    while let Some(ancestor) = current.and_then(|key| snapshot.node(key)) {
+        current = ancestor.parent;
+        let Some(authored) = document.get(ancestor.key) else {
+            continue;
+        };
+        let zoom = ancestor.transform.scale;
+        let port = ancestor.padding_box;
+        let old = offsets
+            .get(&ancestor.key)
+            .copied()
+            .unwrap_or(ancestor.scroll_offset)
+            .clamp(egui::Vec2::ZERO, ancestor.scroll_max);
+        let mut next = old;
+        if scrolls(authored.overflow_y) {
+            next.y = old.y + (target.top() - port.top()) / zoom;
+        }
+        if scrolls(authored.overflow_x) {
+            let before = target.left() - port.left();
+            let after = target.right() - port.right();
+            if before < 0.0 {
+                next.x = old.x + before / zoom;
+            } else if after > 0.0 {
+                next.x = old.x + after.min(before) / zoom;
+            }
+        }
+        let next = next.clamp(egui::Vec2::ZERO, ancestor.scroll_max);
+        if next != old {
+            offsets.insert(ancestor.key, next);
+            target = target.translate(-(next - old) * zoom);
             changed = true;
         }
     }

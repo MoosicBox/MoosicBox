@@ -335,6 +335,47 @@ fn held_mouse_down_follows_the_pointer_until_release() {
     assert!(xs(&mut driver).is_empty(), "repeated after release");
 }
 
+#[test]
+fn scroll_into_view_scrolls_the_container_to_the_element() {
+    let items = (0..12)
+        .map(|index| {
+            format!(r#"<div id="item-{index}" sx-width="200" sx-height="40">Item {index}</div>"#)
+        })
+        .collect::<String>();
+    let mut root = fixture::parse(&format!(
+        r#"
+        <div id="root" sx-width="640" sx-height="480" sx-padding="20" sx-gap="10">
+            <button id="now-playing" sx-width="160" sx-height="30">Now playing</button>
+            <div id="queue" sx-overflow-y="auto" sx-width="240" sx-height="120">{items}</div>
+        </div>
+        "#
+    ));
+    fixture::find_mut(&mut root, "now-playing")
+        .expect("button")
+        .actions
+        .push(Action {
+            trigger: ActionTrigger::Click,
+            effect: ActionType::scroll_into_view_by_id(hyperchad_actions::Target::literal(
+                "item-8",
+            ))
+            .into(),
+        });
+    let mut driver = Driver::new(root);
+    driver.settle_on(&["now-playing", "queue", "item-0"]);
+    assert!(!driver.app.geometry().contains_key("item-8"));
+
+    driver.click("now-playing");
+    driver.step(vec![]);
+    driver.step(vec![]);
+    let geometry = driver.app.geometry();
+    let (queue, item) = (geometry["queue"], geometry["item-8"]);
+    assert!(
+        (item.top() - queue.top()).abs() < 0.5,
+        "{item:?} in {queue:?}"
+    );
+    assert!(driver.app.take_diagnostics().is_empty());
+}
+
 fn reported(driver: &mut Driver, name: &str) -> Vec<String> {
     driver
         .app

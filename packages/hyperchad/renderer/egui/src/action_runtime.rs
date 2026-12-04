@@ -43,6 +43,8 @@ pub struct ActionEffects {
     pub focus: Vec<(ElementKey, bool)>,
     /// Native input select-all requests.
     pub select_input: Vec<ElementKey>,
+    /// Elements to scroll into view by scrolling their scroll containers.
+    pub scroll_into_view: Vec<ElementKey>,
     /// Explicit evaluator/host failures.
     pub diagnostics: Vec<String>,
     /// Requested logs with their original severity.
@@ -281,6 +283,16 @@ impl ActionContext for Host<'_> {
             .ok_or("input target is no longer live")?
             .key;
         self.effects.borrow_mut().select_input.push(key);
+        Ok(())
+    }
+    fn scroll_into_view(&self, id: usize) -> Result<(), String> {
+        let key = self
+            .finder
+            .nodes
+            .get(&id)
+            .ok_or("scroll target is no longer live")?
+            .key;
+        self.effects.borrow_mut().scroll_into_view.push(key);
         Ok(())
     }
 }
