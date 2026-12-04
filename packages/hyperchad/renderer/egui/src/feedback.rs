@@ -204,7 +204,10 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
                 8 * 1024 * 1024,
                 std::sync::Arc::new(move || wake_context.request_repaint()),
             ) {
-                Ok((routing, worker)) => {
+                Ok((mut routing, worker)) => {
+                    // Web links leave the app: they are handed to the host, which
+                    // opens them in the system browser instead of the App router.
+                    routing.external_policy = crate::routing::ExternalPolicy::HttpAndHttps;
                     self.routing = Some(routing);
                     std::thread::spawn(move || {
                         match switchy_async::runtime::Builder::new().build() {
@@ -812,7 +815,8 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
         std::mem::take(&mut self.action_outputs)
     }
 
-    /// Drain production navigation requests without following them in tests.
+    /// Drain validated external `http`/`https` URLs the user followed. Local
+    /// navigation goes through the route coordinator; the host opens these.
     #[must_use]
     pub fn drain_navigation(&mut self) -> Vec<String> {
         std::mem::take(&mut self.navigation_outputs)

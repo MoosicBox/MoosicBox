@@ -100,3 +100,41 @@ fn global_shortcuts_use_browser_key_names_and_skip_typing() {
         "{actions:?}"
     );
 }
+
+#[test]
+fn web_links_and_navigate_are_handed_to_the_host_browser() {
+    let mut root = fixture::parse(
+        r#"
+        <div id="root" sx-width="640" sx-height="480" sx-padding="20" sx-gap="10">
+            <a id="sign-in" href="https://example.com/sign-in" sx-width="200" sx-height="30">Sign in</a>
+            <button id="docs" sx-width="200" sx-height="30">Docs</button>
+            <a id="mail" href="mailto:someone@example.com" sx-width="200" sx-height="30">Mail</a>
+        </div>
+        "#,
+    );
+    fixture::find_mut(&mut root, "docs")
+        .expect("docs button")
+        .actions
+        .push(Action {
+            trigger: ActionTrigger::Click,
+            effect: ActionType::Navigate {
+                url: "https://example.com/docs".into(),
+            }
+            .into(),
+        });
+    let mut driver = Driver::with_router(root, hyperchad_router::Router::new());
+    driver.settle_on(&["sign-in", "docs", "mail"]);
+
+    driver.click("sign-in");
+    driver.click("docs");
+    assert_eq!(
+        driver.app.drain_navigation(),
+        ["https://example.com/sign-in", "https://example.com/docs"]
+    );
+    assert!(driver.app.take_diagnostics().is_empty());
+
+    // Other schemes could start any program: they are refused, not opened.
+    driver.click("mail");
+    assert!(driver.app.drain_navigation().is_empty());
+    assert!(!driver.app.take_diagnostics().is_empty());
+}

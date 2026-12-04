@@ -520,6 +520,8 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> EguiRenderer<C> {
         Ok(frame)
     }
 
+    /// Next external `http`/`https` link the user followed, for the host to open
+    /// in the system browser. `None` once the native window has closed.
     pub async fn wait_for_navigation(&self) -> Option<String> {
         use futures_util::future::{Either, select};
         match select(

@@ -1107,6 +1107,14 @@ mod egui {
                 let renderer = renderer.clone();
                 async move {
                     while let Some(path) = renderer.wait_for_navigation().await {
+                        // The renderer only hands over validated http/https links;
+                        // they open in the user's browser, not the App router.
+                        if is_web_link(&path) {
+                            if let Err(error) = open::that_detached(&path) {
+                                log::error!("Failed to open {path} in the browser: {error}");
+                            }
+                            continue;
+                        }
                         if let Err(error) = router
                             .navigate_send((
                                 &path,
@@ -1156,11 +1164,29 @@ mod egui {
         }
     }
 
+    /// Whether `path` is a web page to open in the browser rather than an App route.
+    fn is_web_link(path: &str) -> bool {
+        ["http://", "https://"].iter().any(|scheme| {
+            path.get(..scheme.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme))
+        })
+    }
+
     #[cfg(test)]
     mod checked_layout_tests {
         use hyperchad_renderer::transformer::layout::{Calc, LayoutErrorKind};
 
         use super::*;
+
+        #[test]
+        fn only_http_and_https_links_open_in_the_browser() {
+            assert!(is_web_link("https://example.com/sign-in"));
+            assert!(is_web_link("HTTP://example.com"));
+            assert!(!is_web_link("/settings"));
+            assert!(!is_web_link("mailto:someone@example.com"));
+            assert!(!is_web_link("file:///etc/passwd"));
+            assert!(!is_web_link("http:/"));
+        }
 
         #[test]
         fn uninitialized_calculator_rejects_checked_layout() {
