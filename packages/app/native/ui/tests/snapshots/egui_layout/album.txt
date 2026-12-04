@@ -81,32 +81,35 @@ div [0 0 1000x600]
             table [274 378 682x74]
               thead [274 378 682x50]
                 tr [274 378 682x50]
-                  th [274 378 97x50]
+                  th [274 378 92x50]
                     text [284 378 9x16] "#"
-                  th [371 378 174x50]
-                    text [381 378 28x16] "Title"
-                  th [545 378 155x50]
-                    text [555 378 34x16] "Artist"
-                  th [701 378 96x50]
-                    text [711 378 31x16] "Time"
-                  th [797 378 159x50]
+                  th [366 378 169x50]
+                    text [376 378 28x16] "Title"
+                  th [535 378 150x50]
+                    text [545 378 34x16] "Artist"
+                  th [685 378 91x50]
+                    text [695 378 31x16] "Time"
+                  th [776 378 180x50]
               tbody [274 428 682x24]
                 tr [274 428 682x24]
-                  td [274 428 97x24]
+                  td [274 428 92x24]
                     span [284 428 8x16]
                       text [284 428 8x16] "1"
                     span hidden
                     button hidden
-                  td [371 428 174x24]
-                    text [381 428 88x16] "Opening Tone"
-                  td [545 428 155x24]
-                    anchor href=/artists?artistId=1&source=Library [555 428 90x16]
-                      text [555 428 90x16] "Aurora Fixture"
-                  td [701 428 96x24]
-                    text [711 428 27x16] "0:03"
-                  td [797 428 159x24]
-                    div [807 428 139x16]
-                      button#like-Library-1 [852 428 16x16]
+                  td [366 428 169x24]
+                    div [376 428 149x16]
+                      text [376 428 88x16] "Opening Tone"
+                  td [535 428 150x24]
+                    anchor href=/artists?artistId=1&source=Library [545 428 90x16]
+                      text [545 428 90x16] "Aurora Fixture"
+                  td [685 428 91x24]
+                    text [695 428 27x16] "0:03"
+                  td [776 428 180x24]
+                    div [786 428 160x16]
+                      button#like-Library-1 [826 428 16x16]
+                        image [826 428 16x16]
+                      button [852 428 16x16]
                         image [852 428 16x16]
                       button [878 428 16x16]
                         image [878 428 16x16]
@@ -123,6 +126,9 @@ div [0 0 1000x600]
         div [0 490 1000x100]
           div [0 490 245x100]
             div#player-current-playing hidden
+            div#signal-path-dot [0 528 32x24]
+              button [8 528 24x24]
+                div [14 534 12x12]
           div [245 490 490x100]
             div [395 505 190x40]
               button [400 505 40x40]
@@ -152,6 +158,8 @@ div [0 0 1000x600]
     div#audio-zones hidden
     div#playback-sessions hidden
     div#playback-quality hidden
+    div#signal-path-popover hidden
+    div#signal-path-modal hidden
     div#dialog hidden
     div#scan-status hidden
     div#toast hidden

@@ -80,6 +80,9 @@ div [0 0 1000x600]
         div [0 490 1000x100]
           div [0 490 245x100]
             div#player-current-playing hidden
+            div#signal-path-dot [0 528 32x24]
+              button [8 528 24x24]
+                div [14 534 12x12]
           div [245 490 490x100]
             div [395 505 190x40]
               button [400 505 40x40]
@@ -109,6 +112,8 @@ div [0 0 1000x600]
     div#audio-zones hidden
     div#playback-sessions hidden
     div#playback-quality hidden
+    div#signal-path-popover hidden
+    div#signal-path-modal hidden
     div#dialog hidden
     div#scan-status hidden
     div#toast hidden

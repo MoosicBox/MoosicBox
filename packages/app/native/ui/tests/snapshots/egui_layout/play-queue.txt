@@ -53,38 +53,41 @@ div [0 0 1000x600]
         div [0 455 1000x35]
           canvas#visualization [0 460 1000x35]
         div [0 490 1000x100]
-          div [0 490 303x100]
-            div#player-current-playing [0 505 303x70]
+          div [0 490 335x100]
+            div#player-current-playing [0 505 263x70]
               div [0 505 70x70]
                 anchor href=/albums?albumId=1&source=Library [0 505 70x70]
                   image [0 505 70x70]
-              div [70 513 233x54]
-                div [70 513 233x16]
+              div [70 513 193x54]
+                div [70 513 193x16]
                   anchor href=/albums?albumId=1&source=Library [70 513 109x16]
                     text [70 513 109x16] "Second Harmonic"
-                div [70 532 233x16]
+                div [70 532 193x16]
                   anchor href=/artists?artistId=1&source=Library [70 532 90x16]
                     text [70 532 90x16] "Aurora Fixture"
-                div [70 551 233x16]
+                div [70 551 193x16]
                   text [70 551 85x16] "Playing from:"
                   anchor href=/albums?albumId=1&source=Library [155 551 107x16]
                     text [155 551 107x16] "Sine Waves Vol. 1"
-          div [303 490 452x100]
-            div [433 505 190x40]
-              button [438 505 40x40]
-                image [449 516 18x18]
-              button#player-play-button [488 505 40x40]
-                image [500 517 16x16]
-              button [538 505 40x40]
-                image [549 516 18x18]
-              button#repeat-button [588 505 30x30]
-                image [594 511 18x18]
-            div [496 555 66x20]
-              div#player-current-progress [496 555 66x16]
-                text [496 555 27x16] "0:01"
-                text [523 555 11x16] "/"
-                text [534 555 27x16] "0:03"
-          div [754 490 246x100]
+            div#signal-path-dot [263 528 32x24]
+              button [271 528 24x24]
+                div [277 534 12x12]
+          div [335 490 430x100]
+            div [455 505 190x40]
+              button [460 505 40x40]
+                image [471 516 18x18]
+              button#player-play-button [510 505 40x40]
+                image [522 517 16x16]
+              button [560 505 40x40]
+                image [571 516 18x18]
+              button#repeat-button [610 505 30x30]
+                image [616 511 18x18]
+            div [517 555 66x20]
+              div#player-current-progress [517 555 66x16]
+                text [517 555 27x16] "0:01"
+                text [544 555 11x16] "/"
+                text [556 555 27x16] "0:03"
+          div [765 490 235x100]
             div#volume-slider-container [810 528 25x25]
               button#mute-button [810 528 25x25]
                 image [810 528 25x25]
@@ -141,21 +144,24 @@ div [0 0 1000x600]
                 text [780 273 90x16] "Aurora Fixture"
           div [720 308 260x16]
             text [720 308 53x16] "Next up:"
-          div [720 334 260x50]
-            button [720 334 50x50]
-              image [720 334 50x50]
-            div [780 343 170x32]
-              anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [780 343 177x16]
-                text [780 343 59x16] "Low Hum"
-                text [839 343 10x16] "-"
-                text [849 343 107x16] "Sine Waves Vol. 1"
-              anchor href=/artists?artistId=1 [780 359 90x16]
-                text [780 359 90x16] "Aurora Fixture"
-            button [960 349 20x20]
-              image [960 349 20x20]
+          div#queue-item-2 [720 334 260x50]
+            div [720 334 260x50]
+              button [720 334 50x50]
+                image [720 334 50x50]
+              div [780 343 170x32]
+                anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [780 343 177x16]
+                  text [780 343 59x16] "Low Hum"
+                  text [839 343 10x16] "-"
+                  text [849 343 107x16] "Sine Waves Vol. 1"
+                anchor href=/artists?artistId=1 [780 359 90x16]
+                  text [780 359 90x16] "Aurora Fixture"
+              button [960 349 20x20]
+                image [960 349 20x20]
     div#audio-zones hidden
     div#playback-sessions hidden
     div#playback-quality hidden
+    div#signal-path-popover hidden
+    div#signal-path-modal hidden
     div#dialog hidden
     div#scan-status hidden
     div#toast hidden
