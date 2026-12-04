@@ -347,6 +347,15 @@ impl ActionContext for Host<'_> {
     }
 }
 
+/// The action style overrides in effect, split by what they can change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StyleOverrides {
+    /// Visibility and display overrides, which can change layout.
+    pub layout: BTreeMap<ElementKey, (Option<Option<Visibility>>, Option<bool>)>,
+    /// Background overrides, which only change paint.
+    pub backgrounds: BTreeMap<ElementKey, Option<Color>>,
+}
+
 /// UI-thread-owned persistent evaluator. Call `dispatch` in native event order.
 ///
 /// Drain host effects after dispatch/tick, project styles before layout, refresh
@@ -625,6 +634,24 @@ impl ActionRuntime {
     #[must_use]
     pub fn take_effects(&mut self) -> ActionEffects {
         self.effects.take()
+    }
+
+    /// The overrides [`Self::projected_roots`] applies, to tell a change that
+    /// needs a new layout from one that only needs a repaint.
+    #[must_use]
+    pub fn style_overrides(&self) -> StyleOverrides {
+        let mut overrides = StyleOverrides::default();
+        for (key, id) in &self.handles {
+            let visibility = self.handler.get_visibility_override(*id).copied();
+            let display = self.handler.get_display_override(*id).copied();
+            if visibility.is_some() || display.is_some() {
+                overrides.layout.insert(*key, (visibility, display));
+            }
+            if let Some(background) = self.handler.get_background_override(*id) {
+                overrides.backgrounds.insert(*key, *background);
+            }
+        }
+        overrides
     }
 
     /// Project overrides on a fresh document clone before layout. Traversal uses

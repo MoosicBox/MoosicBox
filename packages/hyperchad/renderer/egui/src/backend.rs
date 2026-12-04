@@ -844,6 +844,9 @@ pub struct BackendFrame<C> {
     projected_paths: BTreeMap<Vec<usize>, ElementKey>,
     /// `projected_paths` by key.
     projected_keys: BTreeMap<ElementKey, Vec<usize>>,
+    /// Action style overrides that `roots` carry: those that can change
+    /// layout, and backgrounds, which only need a repaint.
+    projected_overrides: crate::action_runtime::StyleOverrides,
     geometry: Option<GeometrySnapshot<ElementKey>>,
     stale_geometry: Option<GeometrySnapshot<ElementKey>>,
     scroll: BTreeMap<ElementKey, egui::Vec2>,
@@ -854,11 +857,16 @@ pub struct BackendFrame<C> {
     pub navigation_effects: Vec<(ElementStamp, String)>,
     pub action_effects: Vec<crate::action_runtime::ActionEffects>,
     action_dirty: bool,
+    /// Action styles changed; the next frame relayouts only if they can
+    /// change layout, and otherwise restyles the calculated roots in place.
+    style_dirty: bool,
     /// Scroll offsets changed outside a frame's own input; the next frame
     /// rebuilds the geometry (not the layout).
     scroll_dirty: bool,
-    /// Geometry identity `prepare_node` last ran for.
-    prepared: Option<u64>,
+    /// Geometry identity and style generation `prepare_node` last ran for.
+    prepared: Option<(u64, u64)>,
+    /// Bumped whenever `roots` are restyled in place.
+    style_generation: u64,
     pointer_gesture: u64,
     active_gestures: BTreeMap<u8, (u64, Option<ElementKey>)>,
     events: crate::events::EventRouter,
@@ -910,6 +918,7 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 roots: Vec::new(),
                 projected_paths: BTreeMap::new(),
                 projected_keys: BTreeMap::new(),
+                projected_overrides: crate::action_runtime::StyleOverrides::default(),
                 geometry: None,
                 stale_geometry: None,
                 scroll: BTreeMap::new(),
@@ -920,8 +929,10 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 navigation_effects: Vec::new(),
                 action_effects: Vec::new(),
                 action_dirty: false,
+                style_dirty: false,
                 scroll_dirty: false,
                 prepared: None,
+                style_generation: 0,
                 pointer_gesture: 0,
                 active_gestures: BTreeMap::new(),
                 events: crate::events::EventRouter::new(),
@@ -1023,12 +1034,12 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
             let mut effects = self.actions.take_effects();
             self.navigation_effects
                 .extend(effects.navigation.drain(..).map(|url| (event.source, url)));
-            self.action_dirty |= effects.rebuild;
+            self.style_dirty |= effects.rebuild;
             self.action_effects.push(effects);
             self.routed_events.push(event);
         }
         let effects = self.actions.take_effects();
-        self.action_dirty |= effects.rebuild;
+        self.style_dirty |= effects.rebuild;
         self.action_effects.push(effects);
         Ok(())
     }
@@ -1122,7 +1133,9 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
         let mut roots = self.actions.projected_roots_with(&self.document, |node| {
             node.apply_responsive(triggers, size.x, size.y);
         });
+        let overrides = self.actions.style_overrides();
         self.action_dirty = false;
+        self.style_dirty = false;
         if let Err(error) = painter.prepare_layout(&self.document, &mut roots) {
             self.diagnostics.push(error);
         }
@@ -1159,6 +1172,7 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                     .map(|(path, key)| (*key, path.clone()))
                     .collect();
                 self.projected_paths = paths;
+                self.projected_overrides = overrides;
             }
             Err(message) => {
                 if self.geometry.is_none() {
@@ -1207,6 +1221,39 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
             }
             Err(message) => self.diagnostics.push(message),
         }
+    }
+
+    /// Applies changed action backgrounds to the calculated roots in place:
+    /// a background never changes layout or geometry, only paint.
+    fn restyle(&mut self, overrides: crate::action_runtime::StyleOverrides) {
+        let size = self
+            .viewport
+            .and_then(|viewport| viewport.logical_size().ok())
+            .unwrap_or_default();
+        let previous = std::mem::take(&mut self.projected_overrides.backgrounds);
+        for key in previous.keys().chain(overrides.backgrounds.keys()) {
+            if previous.get(key) == overrides.backgrounds.get(key) {
+                continue;
+            }
+            let background = overrides.backgrounds.get(key).copied().or_else(|| {
+                // Without an override the node shows its own (responsive) style.
+                self.document.get(*key).map(|node| {
+                    let mut node = node.clone_without_children();
+                    node.apply_responsive(&self.triggers.1, size.x, size.y);
+                    node.background
+                })
+            });
+            if let (Some(background), Some(node)) = (
+                background,
+                self.projected_keys
+                    .get(key)
+                    .and_then(|path| at_path_mut(&mut self.roots, path)),
+            ) {
+                node.background = background;
+            }
+        }
+        self.projected_overrides = overrides;
+        self.style_generation = self.style_generation.wrapping_add(1);
     }
 
     /// Apply queued mutations, calculate owned clones and paint projected geometry.
@@ -1313,6 +1360,14 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
             .changed_since(self.triggers.0)
             .map(|triggers| self.triggers = triggers)
             .is_some();
+        if std::mem::take(&mut self.style_dirty) {
+            let overrides = self.actions.style_overrides();
+            if overrides.layout == self.projected_overrides.layout {
+                self.restyle(overrides);
+            } else {
+                self.action_dirty = true;
+            }
+        }
         let projection_dirty = triggers_changed
             || self.viewport.as_ref().is_none_or(|old| {
                 old.rect != viewport.rect || old.zoom.to_bits() != viewport.zoom.to_bits()
@@ -1408,9 +1463,8 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
         }
         let paths = &self.projected_paths;
         // Resolve inheritance in document preorder, independent of stacking.
-        // The result only changes with the geometry (and the calculated roots
-        // it was built from).
-        let prepared = snapshot.identity();
+        // The result only changes with the geometry or the calculated styles.
+        let prepared = (snapshot.identity(), self.style_generation);
         for (path, key) in paths.iter().filter(|_| self.prepared != Some(prepared)) {
             let (Some(geometry), Some(stamp), Some(authored), Some(calculated)) = (
                 snapshot.node(*key),
@@ -1717,14 +1771,14 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
             let mut effects = self.actions.take_effects();
             self.navigation_effects
                 .extend(effects.navigation.drain(..).map(|url| (event.source, url)));
-            self.action_dirty |= effects.rebuild;
+            self.style_dirty |= effects.rebuild;
             self.action_effects.push(effects);
         }
         if let Err(error) = self.actions.tick(now_ms) {
             self.diagnostics.push(error);
         }
         let effects = self.actions.take_effects();
-        self.action_dirty |= effects.rebuild;
+        self.style_dirty |= effects.rebuild;
         self.diagnostics.extend(effects.diagnostics.iter().cloned());
         self.action_effects.push(effects);
         for effects in &self.action_effects {
@@ -1766,7 +1820,7 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 .find(|interaction| interaction.output.response.has_focus())
                 .map(|interaction| interaction.stamp.key),
         );
-        if self.action_dirty || self.scroll_dirty {
+        if self.action_dirty || self.style_dirty || self.scroll_dirty {
             ctx.request_repaint();
         }
         if let Some(deadline) = self.actions.next_deadline() {
@@ -2040,6 +2094,15 @@ fn key_paths(document: &Document) -> BTreeMap<Vec<usize>, ElementKey> {
         collect(document, key, &[index], &mut paths);
     }
     paths
+}
+
+fn at_path_mut<'a>(roots: &'a mut [Container], path: &[usize]) -> Option<&'a mut Container> {
+    let (first, rest) = path.split_first()?;
+    let mut node = roots.get_mut(*first)?;
+    for index in rest {
+        node = node.children.get_mut(*index)?;
+    }
+    Some(node)
 }
 
 fn at_path<'a>(roots: &'a [Container], path: &[usize]) -> Option<&'a Container> {
@@ -3172,6 +3235,84 @@ mod tests {
             layouts,
             "scrolling ran no layout"
         );
+    }
+
+    #[test]
+    fn hover_backgrounds_restyle_without_layout_but_display_relayouts() {
+        use hyperchad_actions::{Action, ActionTrigger, ActionType, ElementTarget, StyleAction};
+        let hover = |action| Action {
+            trigger: ActionTrigger::Hover,
+            effect: ActionType::Style {
+                target: ElementTarget::SelfTarget,
+                action,
+            }
+            .into(),
+        };
+        let calc = CountingCalc::default();
+        let (handle, mut frame) = BackendFrame::new(calc.clone());
+        let mut view = sized_view(&[2, 3]);
+        let root = view.primary.as_mut().unwrap();
+        root.children[0].actions = vec![hover(StyleAction::SetBackground(Some("#ff0000".into())))];
+        root.children[1].calculated_x = Some(50.0);
+        root.children[1].actions = vec![hover(StyleAction::SetDisplay(false))];
+        handle
+            .submit(DocumentCommand::Apply {
+                view,
+                origin: ViewOrigin::Navigation,
+            })
+            .unwrap();
+        let ctx = egui::Context::default();
+        let mut painter = PrepareProbe::default();
+        let mut time = 0.0;
+        let mut run = |frame: &mut BackendFrame<CountingCalc>, events: Vec<egui::Event>| {
+            time += 0.1;
+            let mut output = ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(100.0, 100.0),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| frame.frame(ctx, &mut painter),
+            );
+            output.textures_delta.clear();
+        };
+        let layouts = || calc.0.load(std::sync::atomic::Ordering::SeqCst);
+        let background = |frame: &BackendFrame<CountingCalc>| frame.roots[0].children[0].background;
+
+        run(&mut frame, vec![]);
+        let settled = layouts();
+        run(
+            &mut frame,
+            vec![egui::Event::PointerMoved(egui::pos2(5.0, 5.0))],
+        );
+        run(&mut frame, vec![]);
+        assert_eq!(
+            background(&frame),
+            Some(hyperchad_color::Color::from_hex("#ff0000"))
+        );
+        run(
+            &mut frame,
+            vec![egui::Event::PointerMoved(egui::pos2(30.0, 80.0))],
+        );
+        run(&mut frame, vec![]);
+        assert_eq!(
+            background(&frame),
+            None,
+            "leaving restores the authored background"
+        );
+        assert_eq!(layouts(), settled, "background hovers ran no layout");
+
+        run(
+            &mut frame,
+            vec![egui::Event::PointerMoved(egui::pos2(55.0, 5.0))],
+        );
+        run(&mut frame, vec![]);
+        assert!(layouts() > settled, "a display change lays out again");
+        assert_eq!(frame.roots[0].children[1].hidden, Some(true));
     }
 
     #[test]
