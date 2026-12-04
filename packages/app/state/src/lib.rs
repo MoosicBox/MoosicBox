@@ -1537,7 +1537,8 @@ impl AppState {
     }
 
     /// Sets the audio format playback is transcoded to, applies it to every
-    /// active player, and remembers it for future application starts.
+    /// active player, and remembers it for future application starts. A track
+    /// that's playing restarts in the new format from where it is.
     ///
     /// # Errors
     ///
@@ -1556,10 +1557,11 @@ impl AppState {
         let profile = self.profile.read().await.clone();
         let mut players = self.active_players.write().await;
 
+        // A playing track switches to the new quality where it is
         for x in players.iter_mut() {
             x.player
                 .update_playback(
-                    false,
+                    true,
                     None,
                     None,
                     None,

@@ -22,7 +22,7 @@ use std::{
 use async_trait::async_trait;
 use moosicbox_audio_output::AudioOutputInfo;
 use moosicbox_audio_pipeline::models::{PipelineEvent, TrackTag};
-use moosicbox_music_models::id::Id;
+use moosicbox_music_models::{PlaybackQuality, id::Id};
 use moosicbox_session::models::UpdateSession;
 use switchy_async::{sync::watch, util::CancellationToken};
 
@@ -56,6 +56,7 @@ struct Queued {
     playback_id: u64,
     first: u16,
     track_ids: Vec<Id>,
+    quality: PlaybackQuality,
 }
 
 struct Shared {
@@ -135,8 +136,9 @@ impl Player for LocalPlayer {
         let seek = seek.and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
 
         let queued = lock(&self.shared.queued).clone();
+        // Queued at another quality, the tracks are streamed again at the new one
         let in_queue = queued.as_ref().is_some_and(|queued| {
-            queued.playback_id == playback.id
+            (queued.playback_id, queued.quality) == (playback.id, playback.quality)
                 && position >= queued.first
                 && playback.tracks[usize::from(position)..]
                     .iter()
@@ -513,6 +515,7 @@ impl LocalPlayer {
             playback_id: playback.id,
             first,
             track_ids: upcoming.iter().map(|track| track.id.clone()).collect(),
+            quality: playback.quality,
         });
         self.shared.status.send_modify(|status| {
             status.ended.clear();

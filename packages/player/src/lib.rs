@@ -1235,6 +1235,12 @@ impl PlaybackHandler {
         let is_playing = (playing || should_start) && !should_stop;
         let should_resume = same_track && !original.playing && playing && seek.is_none();
         let should_pause = same_track && original.playing && !playing;
+        // The current track only picks up a new quality when it's streamed again, so
+        // restart it where it is
+        let should_restart_for_quality = same_track
+            && original.playing
+            && playing
+            && quality.is_some_and(|quality| quality != original.quality);
 
         let playback = Playback {
             id: original.id,
@@ -1282,7 +1288,8 @@ impl PlaybackHandler {
             should_stop={should_stop}\n\t\
             should_resume={should_resume}\n\t\
             should_pause={should_pause}\n\t\
-            should_seek={should_seek}\
+            should_seek={should_seek}\n\t\
+            should_restart_for_quality={should_restart_for_quality}\
             "
         );
 
@@ -1309,7 +1316,7 @@ impl PlaybackHandler {
                 log::error!("Failed to resume playback: {e:?}");
                 self.play_playback(progress, retry_options).await?;
             }
-        } else if should_start {
+        } else if should_start || should_restart_for_quality {
             self.play_playback(progress, retry_options).await?;
         } else if should_pause {
             self.pause(retry_options).await?;
@@ -3114,6 +3121,98 @@ mod tests {
                 .cloned();
             let rollover = rollover.expect("expected rollover UpdateSession for position 1");
             assert_eq!(rollover.seek, Some(0.0));
+        }
+    }
+
+    #[cfg(feature = "format-flac")]
+    #[test_log::test(switchy_async::test)]
+    async fn changing_quality_while_playing_restarts_the_track_where_it_is() {
+        {
+            #[derive(Debug)]
+            struct RecordingPlayer {
+                plays: Arc<std::sync::Mutex<Vec<Option<f64>>>>,
+            }
+
+            #[async_trait]
+            impl Player for RecordingPlayer {
+                async fn trigger_play(&self, seek: Option<f64>) -> Result<(), PlayerError> {
+                    self.plays.lock().unwrap().push(seek);
+                    std::future::pending().await
+                }
+                async fn trigger_stop(&self) -> Result<(), PlayerError> {
+                    Ok(())
+                }
+                async fn trigger_seek(&self, _seek: f64) -> Result<(), PlayerError> {
+                    Ok(())
+                }
+                async fn trigger_pause(&self) -> Result<(), PlayerError> {
+                    Ok(())
+                }
+                async fn trigger_resume(&self) -> Result<(), PlayerError> {
+                    Ok(())
+                }
+                fn player_status(&self) -> Result<ApiPlaybackStatus, PlayerError> {
+                    Ok(ApiPlaybackStatus {
+                        active_playbacks: None,
+                    })
+                }
+                fn get_source(&self) -> &PlayerSource {
+                    &PlayerSource::Local
+                }
+            }
+
+            let plays = Arc::new(std::sync::Mutex::new(vec![]));
+            let mut handler = PlaybackHandler::new(RecordingPlayer {
+                plays: Arc::clone(&plays),
+            });
+
+            let mut playback = Playback::new(
+                vec![create_test_track(1), create_test_track(2)],
+                Some(0),
+                AtomicF64::new(1.0),
+                PlaybackQuality::default(),
+                1,
+                "test".to_string(),
+                None,
+            );
+            playback.playing = true;
+            playback.progress = 42.0;
+            handler.playback.write().unwrap().replace(playback);
+
+            let flac = PlaybackQuality {
+                format: moosicbox_music_models::AudioFormat::Flac,
+            };
+            let update = |handler: &mut PlaybackHandler, quality| {
+                let mut handler = handler.clone();
+                async move {
+                    handler
+                        .update_playback(
+                            true, None, None, None, None, None, None, None, quality, None, None,
+                            None, false, None,
+                        )
+                        .await
+                }
+            };
+
+            // The same quality again leaves the track alone
+            update(&mut handler, Some(PlaybackQuality::default()))
+                .await
+                .unwrap();
+            // A new quality plays the track again from where it was
+            update(&mut handler, Some(flac)).await.unwrap();
+
+            for _ in 0..100 {
+                if !plays.lock().unwrap().is_empty() {
+                    break;
+                }
+                switchy_async::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+
+            assert_eq!(*plays.lock().unwrap(), vec![Some(42.0)]);
+            let playback = handler.playback.read().unwrap().clone().unwrap();
+            assert_eq!(playback.quality, flac);
+            assert_eq!(playback.position, 0);
+            assert!(playback.playing);
         }
     }
 }
