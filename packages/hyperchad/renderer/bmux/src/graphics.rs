@@ -168,13 +168,28 @@ impl SourcePolicy {
 struct CanvasState {
     color: [u8; 4],
     stroke: f32,
+    /// Canvas pixels per unit of the coordinates actions are drawn in.
+    scale: (f32, f32),
 }
 impl Default for CanvasState {
     fn default() -> Self {
         Self {
             color: [0, 0, 0, 255],
             stroke: 1.0,
+            scale: (1.0, 1.0),
         }
+    }
+}
+
+/// `action` with its coordinates and stroke multiplied by `scale`.
+fn scaled(action: &CanvasAction, (x, y): (f32, f32)) -> CanvasAction {
+    let pos = |Pos(px, py): &Pos| Pos(px * x, py * y);
+    match action {
+        CanvasAction::StrokeSize(size) => CanvasAction::StrokeSize(size * f32::midpoint(x, y)),
+        CanvasAction::Line(a, b) => CanvasAction::Line(pos(a), pos(b)),
+        CanvasAction::FillRect(a, b) => CanvasAction::FillRect(pos(a), pos(b)),
+        CanvasAction::ClearRect(a, b) => CanvasAction::ClearRect(pos(a), pos(b)),
+        CanvasAction::StrokeColor(_) | CanvasAction::Clear => action.clone(),
     }
 }
 #[derive(Debug, Clone)]
@@ -697,6 +712,18 @@ impl GraphicsStore {
         );
         Ok(())
     }
+    /// Draw `key`'s later actions at `scale` canvas pixels per unit of their
+    /// coordinates, so a canvas can have more pixels than the units it's drawn
+    /// in. Does nothing to a resource that isn't a canvas.
+    pub fn set_canvas_scale(&mut self, key: &str, scale: (f32, f32)) {
+        if let Some(canvas) = self
+            .resources
+            .get_mut(key)
+            .and_then(|resource| resource.canvas.as_mut())
+        {
+            canvas.scale = scale;
+        }
+    }
     /// Apply every existing `HyperChad` canvas action atomically, preserving style.
     /// Rectangles normalize reversed corners, use half-open pixel-center coverage;
     /// lines use round caps. Drawing uses straight-alpha source-over compositing.
@@ -717,8 +744,19 @@ impl GraphicsStore {
         }
         // Preflight bounds/work before allocating or modifying the canvas.
         let mut state = original.canvas.clone().ok_or(GraphicsError::NotCanvas)?;
+        let actions = if state.scale == (1.0, 1.0) {
+            std::borrow::Cow::Borrowed(update.canvas_actions.as_slice())
+        } else {
+            std::borrow::Cow::Owned(
+                update
+                    .canvas_actions
+                    .iter()
+                    .map(|action| scaled(action, state.scale))
+                    .collect(),
+            )
+        };
         let mut work = 0u64;
-        for action in &update.canvas_actions {
+        for action in actions.iter() {
             let bounds = action_bounds(action, &mut state, original.width, original.height)?;
             let visits = u64::from(bounds.2 - bounds.0) * u64::from(bounds.3 - bounds.1);
             work = work.checked_add(visits).ok_or(GraphicsError::Limit)?;
@@ -731,7 +769,7 @@ impl GraphicsStore {
             .resources
             .get_mut(&update.target)
             .ok_or(GraphicsError::Missing)?;
-        for action in &update.canvas_actions {
+        for action in actions.iter() {
             raster(resource, action);
         }
         resource.touched = touched;
@@ -2280,6 +2318,25 @@ mod tests {
             .unwrap();
         assert_eq!(store.rgba("a").map(|(w, h, _)| (w, h)), Some((4, 4)));
         assert!(store.rgba("a").unwrap().2.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn scaled_canvas_draws_actions_at_its_pixel_density() {
+        let mut s = store();
+        s.create_canvas("canvas", 8, 8).unwrap();
+        s.set_canvas_scale("canvas", (2.0, 2.0));
+        update(
+            &mut s,
+            vec![
+                red(255),
+                CanvasAction::FillRect(Pos(0.0, 0.0), Pos(2.0, 1.0)),
+            ],
+        )
+        .unwrap();
+        // Two by one units cover four by two pixels
+        assert_eq!(pixel(&s, 3, 1), &[255, 0, 0, 255]);
+        assert_eq!(pixel(&s, 4, 1), &[0; 4]);
+        assert_eq!(pixel(&s, 3, 2), &[0; 4]);
     }
 
     #[test]

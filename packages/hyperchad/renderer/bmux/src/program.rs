@@ -422,6 +422,8 @@ pub struct BmuxProgram {
     graphics_available: bool,
     kitty_graphics_available: bool,
     cell_pixels: (f64, f64),
+    /// The terminal's actual cell size in pixels, which canvases are drawn at.
+    device_cell_pixels: (u16, u16),
 }
 
 impl BmuxProgram {
@@ -524,6 +526,7 @@ impl BmuxProgram {
             graphics_available: cfg!(feature = "images"),
             kitty_graphics_available: false,
             cell_pixels: (8.0, 16.0),
+            device_cell_pixels: (8, 16),
             namespace: format!(
                 "hyperchad-{}",
                 NEXT_SURFACE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -560,10 +563,24 @@ impl BmuxProgram {
     /// physical cell aspect ratio (`height / width`) on both 1x and `HiDPI` displays.
     pub fn set_cell_pixels(&mut self, cell_pixels: (u16, u16)) {
         if cell_pixels.0 > 0 && cell_pixels.1 > 0 {
+            self.device_cell_pixels = cell_pixels;
             let aspect = f64::from(cell_pixels.1) / f64::from(cell_pixels.0);
             let logical_h = (8.0 * aspect).clamp(8.0, 32.0);
             self.cell_pixels = (8.0, logical_h);
         }
+    }
+
+    /// The pixel size of a canvas `columns` by `rows` cells, and the scale
+    /// from the units it's drawn in (8 by 16 per cell) to its pixels. Canvases
+    /// have the terminal's own cell pixels, so painting one into its cells
+    /// needs no resampling.
+    fn canvas_surface(&self, columns: u64, rows: u64) -> Result<(u32, u32, (f32, f32)), Error> {
+        let (width, height) = self.device_cell_pixels;
+        Ok((
+            u32::try_from(columns.saturating_mul(u64::from(width)))?,
+            u32::try_from(rows.saturating_mul(u64::from(height)))?,
+            (f32::from(width) / 8.0, f32::from(height) / 16.0),
+        ))
     }
 
     fn prepared_source_is_current(&self) -> bool {
@@ -807,16 +824,23 @@ impl BmuxProgram {
                 at_path(self.state.root(), &node.path).map(|node| &node.element),
                 Some(Element::Canvas)
             ) {
-                let width = u32::try_from(node.content_bounds.width.saturating_mul(8))?;
-                let height = u32::try_from(node.content_bounds.height.saturating_mul(16))?;
+                let (width, height, scale) =
+                    self.canvas_surface(node.content_bounds.width, node.content_bounds.height)?;
                 if width > 0 && height > 0 {
-                    canvases.push((node.key.clone(), width, height));
+                    canvases.push((node.key.clone(), width, height, scale));
                 }
             }
         }
-        if let Err(error) = self.graphics.sync_canvases(&canvases) {
+        let sizes: Vec<_> = canvases
+            .iter()
+            .map(|(key, width, height, _)| (key.clone(), *width, *height))
+            .collect();
+        if let Err(error) = self.graphics.sync_canvases(&sizes) {
             self.discard_prepared();
             return Err(error.into());
+        }
+        for (key, _, _, scale) in &canvases {
+            self.graphics.set_canvas_scale(key, *scale);
         }
         self.performance.project_us = elapsed_us(layout_started);
         self.performance.project_visited += tree.nodes.len();
@@ -3700,11 +3724,9 @@ impl BmuxProgram {
                 return Ok(());
             };
             if self.graphics.rgba(&update.target).is_none() {
-                self.graphics.create_canvas(
-                    &update.target,
-                    u32::try_from(width.saturating_mul(8))?,
-                    u32::try_from(height.saturating_mul(16))?,
-                )?;
+                let (width, height, scale) = self.canvas_surface(width, height)?;
+                self.graphics.create_canvas(&update.target, width, height)?;
+                self.graphics.set_canvas_scale(&update.target, scale);
             }
         }
         self.graphics.update_canvas(update)?;
