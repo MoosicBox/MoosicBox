@@ -126,18 +126,28 @@ pub struct ApiSource {
 }
 
 impl ApiSource {
-    /// Registers a new API source and adds it to the global registry.
+    /// Registers a new API source and adds it to the global registry. If a
+    /// source with this `id` is already registered, that one is returned and
+    /// `display` is ignored.
     ///
     /// # Panics
     ///
     /// * If the `API_SOURCES` `RwLock` is poisoned
     pub fn register(id: impl Into<String>, display: impl Into<String>) -> Self {
         let id = id.into();
-        let display = display.into();
+        let mut sources = API_SOURCES.write().unwrap();
 
-        let api_source = Self { id, display };
+        // A source is identified by its ID; registering it again, even under
+        // another display name, gives back the one already registered
+        if let Some(existing) = sources.iter().find(|source| source.id == id) {
+            return existing.clone();
+        }
 
-        API_SOURCES.write().unwrap().insert(api_source.clone());
+        let api_source = Self {
+            id,
+            display: display.into(),
+        };
+        sources.insert(api_source.clone());
 
         api_source
     }
@@ -1068,4 +1078,26 @@ pub struct TrackSize {
     pub bytes: Option<u64>,
     /// Audio format identifier
     pub format: String,
+}
+
+#[cfg(test)]
+mod register_tests {
+    use super::{API_SOURCES, ApiSource};
+
+    #[test]
+    fn register_reuses_an_existing_id() {
+        let first = ApiSource::register("RegisterTest", "Register Test");
+        let again = ApiSource::register("RegisterTest", "`Register` Test");
+
+        assert_eq!(again, first);
+        assert_eq!(
+            API_SOURCES
+                .read()
+                .unwrap()
+                .iter()
+                .filter(|source| source.id == "RegisterTest")
+                .count(),
+            1
+        );
+    }
 }

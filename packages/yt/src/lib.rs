@@ -187,7 +187,7 @@ static YT_API_BASE_URL: &str = "https://music.youtube.com/youtubei/v1";
 
 /// The API source identifier for `YouTube` Music.
 pub static API_SOURCE: LazyLock<ApiSource> =
-    LazyLock::new(|| ApiSource::register("Yt", "`YouTube` Music"));
+    LazyLock::new(|| ApiSource::register("Yt", "YouTube Music"));
 
 impl ToUrl for YtApiEndpoint {
     fn to_url(&self) -> String {
