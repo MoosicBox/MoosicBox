@@ -5,15 +5,15 @@ div [0 0 1000x600]
       aside [0 0 240x452]
         div [0 0 240x334]
           div [20 20 200x36]
-            anchor href=/ [20 20 133x36]
+            anchor href=/ [20 20 129x36]
               image [20 20 36x36]
-              heading [56 33 97x23]
-                text [56 33 97x23] "MoosicBox"
-            div [153 27 64x22]
-              anchor href=/settings [153 27 32x22]
-                image [153 27 22x22]
-              div [185 27 32x22]
-                image [185 27 22x22]
+              heading [62 28 87x21]
+                text [62 28 87x21] "MoosicBox"
+            div [157 27 63x22]
+              anchor href=/settings [166 27 22x22]
+                image [166 27 22x22]
+              div [198 27 22x22]
+                image [198 27 22x22]
           unorderedlist [20 80 200x32]
             listitem [60 80 160x16]
               anchor href=/ [60 80 38x16]
@@ -40,11 +40,11 @@ div [0 0 1000x600]
             div [20 302 8x8]
             text [36 298 68x16] "Connected"
       main [240 0 760x452]
-        div [240 0 760x410]
-          div [260 20 720x314]
+        div [240 0 750x452]
+          div [260 20 710x298]
             div#profile-prompt hidden
-            section [260 20 720x314]
-              div [260 20 222x314]
+            section [260 20 710x298]
+              div [260 20 222x298]
                 form [260 20 222x57]
                   div [273 20 209x22]
                     text [273 23 43x16] "Name:"
@@ -54,37 +54,42 @@ div [0 0 1000x600]
                 div [260 87 222x59]
                   heading [260 104 222x24]
                     text [260 104 116x24] "Connections"
-                div#settings-connections [260 156 222x138]
-                  form [260 156 222x138]
+                div#settings-connections [260 156 222x122]
+                  form [260 156 222x122]
                     div [260 156 222x16]
                       text [260 156 62x16] "(Selected)"
-                    div [260 177 222x82]
+                    div [260 177 222x66]
                       div [260 177 222x22]
                         text [273 180 43x16] "Name:"
                         input#connection-name-5365656465642066697874757265 [316 177 166x22]
                       div [260 199 222x22]
                         text [260 202 56x16] "API URL:"
                         input#connection-api-url-5365656465642066697874757265 [316 199 166x22]
-                      div [260 221 222x38]
-                        text [434 221 48x16] "Profile:"
-                        div#connection-profile-field-5365656465642066697874757265 [260 237 222x22]
-                          input#connection-profile-5365656465642066697874757265 [316 237 166x22]
+                      div [260 221 222x22]
+                        text [266 224 45x16] "Profile:"
+                        div#connection-profile-field-5365656465642066697874757265 [316 221 166x22]
+                          input#connection-profile-5365656465642066697874757265 [316 221 166x22]
                       div#connection-sign-in-5365656465642066697874757265 hidden
-                    div [260 264 222x30]
-                      button [358 264 66x30]
-                        text [370 271 42x16] "Delete"
-                      button [429 264 53x30]
-                        text [441 271 29x16] "Save"
-                div [260 304 222x30]
-                  button [307 304 127x30]
-                    text [319 311 103x16] "New Connection"
+                    div [260 248 222x30]
+                      button [358 248 66x30]
+                        text [370 255 42x16] "Delete"
+                      button [429 248 53x30]
+                        text [441 255 29x16] "Save"
+                div [260 288 222x30]
+                  button [307 288 127x30]
+                    text [319 295 103x16] "New Connection"
           section hidden
           section hidden
           section hidden
-          section [260 374 720x16]
-            div#settings-music-api-settings-section [260 374 720x16]
-              div [260 374 720x16]
-                text [260 374 279x16] "This server has no music services to sig…"
+          section [260 358 710x16]
+            div#settings-music-api-settings-section [260 358 710x16]
+              div [260 358 710x16]
+                text [260 358 279x16] "This server has no music services to sig…"
+          section#settings-about [260 384 710x68]
+            heading [260 401 710x24]
+              text [260 401 58x24] "About"
+            div hidden
+            div hidden
     footer [0 452 1000x148]
       div [0 452 1000x148]
         div [0 455 1000x35]
@@ -116,9 +121,9 @@ div [0 0 1000x600]
               div#playing-on hidden
             button [885 528 25x25]
               image [885 528 25x25]
-            button [920 528 25x25]
+            button#playback-sessions-button [920 528 25x25]
               image [920 528 25x25]
-            button [955 528 25x25]
+            button#play-queue-button [955 528 25x25]
               image [955 528 25x25]
     div#play-queue hidden
     div#audio-zones hidden
