@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use hyperchad_actions::{ActionEffect, ActionTrigger, ActionType, ElementTarget, StyleAction};
-use hyperchad_renderer_egui::feedback::FeedbackApp;
-use hyperchad_transformer::Container;
+use hyperchad_renderer_egui::{feedback::FeedbackApp, layout::EguiCalc as _};
+use hyperchad_transformer::{Container, layout::Calc as _};
 
 use crate::driver::FixtureCalc;
 
@@ -126,11 +126,28 @@ fn album_grid_frame_times() {
         bench.step(vec![]);
     }
     let geometry = bench.app.geometry();
+    let card = geometry
+        .get("album-0")
+        .unwrap_or_else(|| panic!("grid never laid out: {:?}", bench.app.take_diagnostics()));
+    // A card holds its 160px cover, two gaps and two text lines.
     assert!(
-        geometry.contains_key("album-0"),
-        "grid never laid out: {:?}",
-        bench.app.take_diagnostics()
+        (160.0..=170.0).contains(&card.width()) && card.height() > 160.0 + 8.0 + 2.0 * 14.0,
+        "album card laid out as {card:?}"
     );
+
+    // A full relayout of the grid, as after a resize or a swapped view.
+    let calc = FixtureCalc::default().with_context(bench.ctx.clone());
+    let layout = (0..frames.clamp(1, 5))
+        .map(|_| {
+            let mut root = album_grid(cards);
+            root.calculated_width = Some(WIDTH);
+            root.calculated_height = Some(HEIGHT);
+            let start = Instant::now();
+            calc.calc(&mut root);
+            start.elapsed()
+        })
+        .collect::<Vec<_>>();
+    report("layout", &layout);
 
     let idle = (0..frames).map(|_| bench.step(vec![])).collect::<Vec<_>>();
     report("idle", &idle);
@@ -155,7 +172,7 @@ fn album_grid_frame_times() {
     let mut cards = geometry
         .iter()
         .filter(|(id, rect)| {
-            id.starts_with("album-") && rect.width() > 100.0 && rect.height() > 8.0
+            id.starts_with("album-") && rect.width() > 100.0 && rect.height() > 160.0
         })
         .map(|(_, rect)| rect.center());
     let first_card = cards.next().expect("a visible card");
