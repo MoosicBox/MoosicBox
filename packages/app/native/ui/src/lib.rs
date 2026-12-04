@@ -1513,6 +1513,9 @@ pub enum DialogChoice<'a> {
     Action(&'a str, Action),
     /// Sends a `DELETE` to a route, whose response closes the dialog.
     Delete(&'a str, String),
+    /// Sends a `DELETE` to a route, then goes to the page at the last path
+    /// once it succeeds.
+    DeleteThenGo(&'a str, String, &'a str),
     /// Closes the dialog without doing anything.
     Dismiss(&'a str),
 }
@@ -1522,12 +1525,34 @@ pub enum DialogChoice<'a> {
 pub fn confirm_dialog(message: &str, choices: Vec<DialogChoice<'_>>) -> Containers {
     dialog(&container! {
         h2 { (message) }
+        (dialog_choices(choices))
+    })
+}
+
+/// Renders a confirmation dialog into the dialog slot, already open: the
+/// `question`, with `details` explaining what each choice does.
+#[must_use]
+pub fn confirm_dialog_with_details(
+    question: &str,
+    details: &str,
+    choices: Vec<DialogChoice<'_>>,
+) -> Containers {
+    dialog(&container! {
+        h2 { (question) }
+        div color=#aaa max-width=450 { (details) }
+        (dialog_choices(choices))
+    })
+}
+
+/// Renders a dialog's choices in a row.
+fn dialog_choices(choices: Vec<DialogChoice<'_>>) -> Containers {
+    container! {
         div direction=row gap=10 justify-content=end {
             @for choice in choices {
                 (dialog_button(choice))
             }
         }
-    })
+    }
 }
 
 /// Renders a dialog with `content` into the dialog slot, already open. The
@@ -1594,6 +1619,19 @@ pub(crate) fn dialog_button(choice: DialogChoice<'_>) -> Containers {
                 padding-x=15
                 padding-y=8
                 hx-delete=(url)
+            {
+                (label)
+            }
+        },
+        DialogChoice::DeleteThenGo(label, url, then) => container! {
+            button
+                border-radius=5
+                background=#511
+                border="2, #722"
+                padding-x=15
+                padding-y=8
+                hx-delete=(url)
+                fx-http-success=fx { navigate(then) }
             {
                 (label)
             }

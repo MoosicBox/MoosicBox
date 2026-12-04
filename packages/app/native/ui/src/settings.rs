@@ -99,9 +99,53 @@ pub fn settings_page_content(
                 (music_api_settings_section(&music_api_settings, None))
             }
 
+            (reset())
             (about(version))
         }
     }
+}
+
+/// Where the settings ask to reset the app, and reset it.
+pub const RESET_ROUTE: &str = "/settings/reset";
+
+/// Renders a way to reset the app to how it was when first installed, which
+/// asks first.
+fn reset() -> Containers {
+    container! {
+        section #settings-reset gap=10 {
+            h2 { "Reset" }
+            div color=#aaa {
+                "Forget your server connections and this app's settings, and set the app up again. Nothing on your servers changes."
+            }
+            div direction=row {
+                button
+                    type=button
+                    hx-get=(RESET_ROUTE)
+                    border-radius=5
+                    background=#111
+                    border="2, #722"
+                    padding-x=10
+                    padding-y=5
+                {
+                    "Reset the app…"
+                }
+            }
+        }
+    }
+}
+
+/// Renders the dialog that asks whether to reset the app, which then starts
+/// setup again.
+#[must_use]
+pub fn confirm_reset() -> Containers {
+    crate::confirm_dialog_with_details(
+        "Reset the app?",
+        "This forgets your server connections and this app's settings, then starts setup again. Your servers, their music, and your music service sign-ins aren't affected.",
+        vec![
+            crate::DialogChoice::Dismiss("Cancel"),
+            crate::DialogChoice::DeleteThenGo("Reset", RESET_ROUTE.to_string(), "/setup"),
+        ],
+    )
 }
 
 /// `MoosicBox`'s website.
@@ -980,6 +1024,29 @@ mod tests {
         for child in &node.children {
             ids(child, found);
         }
+    }
+
+    #[test]
+    fn resetting_asks_first_then_starts_setup_again() {
+        let page = format!(
+            "{:?}",
+            Container {
+                children: settings_page_content("", &[], None, &[], "1.2.3"),
+                ..Container::default()
+            }
+        );
+        assert!(page.contains(RESET_ROUTE), "{page}");
+        assert!(page.contains("1.2.3"), "{page}");
+
+        let dialog = format!(
+            "{:?}",
+            Container {
+                children: confirm_reset(),
+                ..Container::default()
+            }
+        );
+        assert!(dialog.contains("Cancel"), "{dialog}");
+        assert!(dialog.contains("/setup"), "{dialog}");
     }
 
     #[test]

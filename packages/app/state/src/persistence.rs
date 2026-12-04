@@ -641,6 +641,41 @@ impl AppState {
         self.rescan_outputs().await
     }
 
+    /// Forgets everything the app saved: its connections and settings. The
+    /// settings it keeps in memory go back to their defaults. The app's
+    /// identity (see [`Self::get_or_init_connection_id`]) is kept, so a server
+    /// it connects to again still knows it.
+    ///
+    /// The active connection is left running; disconnect it as well to leave
+    /// the app as it was on first run.
+    ///
+    /// # Errors
+    ///
+    /// * If the persistence fails
+    /// * If registering this computer's audio outputs again fails
+    ///
+    /// # Panics
+    ///
+    /// * If the default download location's lock is poisoned
+    pub async fn forget_saved_state(&self) -> Result<(), AppStateError> {
+        let connection_id = self.get_or_init_connection_id().await?;
+        let persistence = self.persistence().await;
+        persistence.clear().await?;
+        persistence
+            .set(PersistenceKey::ConnectionId, &connection_id)
+            .await?;
+
+        *self.default_download_location.write().unwrap() = None;
+        *self.current_playback_target.write().await = None;
+        *self.playback_quality.write().await = None;
+        if moosicbox_audio_output::show_all_outputs() {
+            moosicbox_audio_output::set_show_all_outputs(false);
+            self.rescan_outputs().await?;
+        }
+
+        Ok(())
+    }
+
     pub(crate) async fn persist_playback_quality(
         &self,
         playback_quality: &PlaybackQuality,
@@ -973,6 +1008,49 @@ mod tests {
             .expect("Failed to create in-memory persistence");
 
         assert!(state.persistence.read().await.is_some());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn forgetting_saved_state_clears_connections_and_settings_but_keeps_the_identity() {
+        let state = AppState::new()
+            .with_persistence_in_memory()
+            .await
+            .expect("Failed to create in-memory persistence");
+        let connection_id = state
+            .get_or_init_connection_id()
+            .await
+            .expect("Failed to create the identity");
+        state
+            .add_connection(Connection {
+                name: "Test Server".to_string(),
+                api_url: "https://test.example.com".to_string(),
+                profile: None,
+                token: Some("token".to_string()),
+            })
+            .await
+            .expect("Failed to add connection");
+        state
+            .set_close_to_tray(true)
+            .await
+            .expect("Failed to save a setting");
+        state
+            .set_default_download_location("/music".to_string())
+            .await
+            .expect("Failed to save the download location");
+
+        state
+            .forget_saved_state()
+            .await
+            .expect("Failed to forget the saved state");
+
+        assert_eq!(state.get_connections().await.unwrap(), vec![]);
+        assert!(state.get_current_connection().await.unwrap().is_none());
+        assert!(!state.close_to_tray().await.unwrap());
+        assert!(state.get_default_download_location().is_none());
+        assert_eq!(
+            state.get_or_init_connection_id().await.unwrap(),
+            connection_id
+        );
     }
 
     #[test_log::test(switchy_async::test)]

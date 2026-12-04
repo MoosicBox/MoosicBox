@@ -325,6 +325,10 @@ impl AppRoutes for Router {
         self.with_route_result("/settings", |req| async {
             routes::answer(req, routes::settings_route).await
         })
+        .with_route_result(
+            moosicbox_app_native_ui::settings::RESET_ROUTE,
+            |req| async { routes::answer(req, routes::settings_reset_route).await },
+        )
         .with_route_result("/settings/connections", |req| async {
             routes::answer(req, routes::settings_connections_route).await
         })

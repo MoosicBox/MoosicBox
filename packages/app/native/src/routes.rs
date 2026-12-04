@@ -2049,6 +2049,35 @@ pub async fn settings_route(req: RouteRequest) -> Result<Content, RouteError> {
     Ok(titled(page, "Settings").into())
 }
 
+/// Handles resetting the app: `GET` asks whether to, and `DELETE` forgets
+/// the app's connections and settings and disconnects, so the app starts
+/// setup again. Nothing on the server changes.
+///
+/// A bundled app keeps running against its own server, which isn't a saved
+/// connection.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the method is not GET or DELETE
+/// * [`RouteError::AppState`] if forgetting the saved state or disconnecting fails
+pub async fn settings_reset_route(req: RouteRequest) -> Result<Content, RouteError> {
+    match req.method {
+        Method::Get => Ok(Content::builder()
+            .with_fragments(moosicbox_app_native_ui::settings::confirm_reset())
+            .build()),
+        Method::Delete => {
+            STATE.forget_saved_state().await?;
+            #[cfg(not(feature = "bundled"))]
+            STATE.disconnect().await?;
+
+            Ok(Content::builder()
+                .with_fragments(moosicbox_app_native_ui::dialog_slot())
+                .build())
+        }
+        _ => Err(RouteError::UnsupportedMethod),
+    }
+}
+
 #[derive(Deserialize)]
 struct ConnectionName {
     name: String,
