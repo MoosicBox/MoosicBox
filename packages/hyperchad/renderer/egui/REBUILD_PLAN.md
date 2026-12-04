@@ -42,9 +42,10 @@ implement or gets wrong. Audits on 2026-11-29 and 2026-12-04 found the gaps belo
 - [x] A real `moosicbox_server` seeded with 3 artists, 4 albums and 9 FLAC tones;
       23 scenarios cover every main page plus play, queue, search-as-you-type,
       Escape, hover reveal and drag seek. All pass.
-- [x] HTML parity report (`scripts/html_parity.py`, report-only): 58 of 212
-      rectangles within 4px; most gaps come from the app's 14px font against the
-      browser's 16px serif default, and from the HTML run's own state.
+- [x] HTML parity report (`scripts/html_parity.py`, report-only), measured in the
+      app's own font and scrollbar gutter: 178 rectangles match within 4px, 71
+      don't. The rest come from app state differing between the two runs and the
+      browser's 13.33px form-control font.
 - [ ] CI workflow `.github/workflows/egui-visual.yml` is written but has never
       run in Actions.
 - [x] The October scenarios re-run and pass on egui 0.37.
@@ -119,13 +120,13 @@ Submissions send the fields of enclosing parent forms, as vanilla-js does.
       measurement and paint), link `target`, `debug` outlines (egui-only).
 - [x] Flex text items shrink to their longest word; `overflow-y: wrap` columns
       share cross space like flex lines; `text-align` no longer moves row items.
-- [ ] In a wrapping row with spare height, a line of fixed-height items doesn't
-      grow by its share of the free space (no effect when the container fits
-      its content, as the app's grids do).
+- [x] Wrapping rows resolve each line on its own (items shrink to their line and
+      re-wrap their text) and share free height between lines (`align-content:
+      normal`). Unsized grid items fill their column; `space-evenly` spreads
+      what the gaps leave.
 - [x] Single-choice selects are dropdowns with browser field chrome; the
       "Profile:" label shares its row; the sidebar header is spaced.
-- [ ] In a row, a `flex=1` item's text doesn't wrap: play queue titles run under
-      the move/remove icons and past the panel edge.
+- [x] Play queue titles wrap inside their row instead of running past the panel.
 
 ## Phase 4 — Contract and performance
 
