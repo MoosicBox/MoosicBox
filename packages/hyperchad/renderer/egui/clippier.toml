@@ -4,6 +4,15 @@ os = "ubuntu"
 [[config.dependencies]]
 command = "sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev"
 
+# winit and wgpu/glow use the system frameworks (AppKit, Metal, Win32, DXGI) on
+# macOS and Windows, and the `x11`/`wayland` features only apply on Linux, so
+# neither needs system packages.
+[[config]]
+os = "macos"
+
+[[config]]
+os = "windows"
+
 # Clippier configuration for hyperchad_renderer_egui
 
 [machete]

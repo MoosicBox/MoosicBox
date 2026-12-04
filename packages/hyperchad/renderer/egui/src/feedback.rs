@@ -552,12 +552,15 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
         if self.interaction.is_none() {
             return Ok(());
         }
+        // An Xlib window is a C `unsigned long`: 32 bits on Windows, where the
+        // conversion is not a no-op.
+        #[allow(clippy::useless_conversion)]
         let window_id = match frame
             .window_handle()
             .map_err(|error| error.to_string())?
             .as_raw()
         {
-            RawWindowHandle::Xlib(handle) => handle.window,
+            RawWindowHandle::Xlib(handle) => u64::from(handle.window),
             RawWindowHandle::Xcb(handle) => u64::from(handle.window.get()),
             _ => return Err("native interaction requires an actual X11 window".into()),
         };

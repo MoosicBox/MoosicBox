@@ -5,11 +5,14 @@
 //! All strings must already be safe for diagnostics/export. Secret input values must
 //! be constructed with `ExportValue::read`, which never reads a secret field.
 
+// The I/O worker pins its directory through `/proc/self/fd`, so it only exists on
+// Linux; elsewhere `Interaction::from_env` refuses before anything is queued.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 const MAX_JSON: usize = 1024 * 1024;
@@ -742,7 +745,7 @@ fn worker(
                 .map_err(|_| "interaction event queue full")?;
             wake();
         }
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
     Ok(())
 }
@@ -1354,7 +1357,9 @@ mod tests {
             })
             .unwrap();
             assert!(matches!(
-                receive.recv_timeout(Duration::from_secs(5)).unwrap(),
+                receive
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap(),
                 Event::Written {
                     seq: 1,
                     finish: false
