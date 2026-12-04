@@ -125,6 +125,12 @@ pub enum RouteError {
 }
 
 /// Converts expected backend readiness errors into intentional non-error content.
+/// A page's view, titled after it for the window or browser tab.
+#[must_use]
+pub fn titled(page: impl Into<Container>, name: &str) -> View {
+    View::from(page.into()).with_title(format!("{name} - MoosicBox"))
+}
+
 pub fn handle_route_result<T: Into<Content>>(
     result: Result<T, RouteError>,
 ) -> Result<Content, RouteError> {
@@ -1692,7 +1698,7 @@ pub async fn album_transfer_route(req: RouteRequest) -> Result<Content, RouteErr
 /// * [`RouteError::MusicApi`] if the music API source is invalid or unavailable
 /// * [`RouteError::ParseInt`] if numeric query parameters are invalid
 /// * [`RouteError::RouteFailed`] if the server returns an error response or album not found
-pub async fn albums_route(req: RouteRequest) -> Result<Container, RouteError> {
+pub async fn albums_route(req: RouteRequest) -> Result<View, RouteError> {
     if !matches!(req.method, Method::Get) {
         return Err(RouteError::UnsupportedMethod);
     }
@@ -1751,7 +1757,7 @@ pub async fn albums_route(req: RouteRequest) -> Result<Container, RouteError> {
                     moosicbox_app_native_ui::playlists::LikedTracks::default()
                 });
 
-            let container: Container = moosicbox_app_native_ui::albums::album_page_content(
+            let content = moosicbox_app_native_ui::albums::album_page_content(
                 &state,
                 &album,
                 &versions,
@@ -1761,22 +1767,20 @@ pub async fn albums_route(req: RouteRequest) -> Result<Container, RouteError> {
                         && sample_rate.is_none_or(|x| v.sample_rate.is_some_and(|s| s == x))
                 }),
                 &liked,
-            )
-            .into();
-
-            container
+            );
+            titled(content, &album.title)
         } else {
-            let container: Container = moosicbox_app_native_ui::albums::album(
-                &convert_state(&STATE).await,
-                album_id,
-                Some(&source),
-                version_source.as_ref(),
-                sample_rate,
-                bit_depth,
+            titled(
+                moosicbox_app_native_ui::albums::album(
+                    &convert_state(&STATE).await,
+                    album_id,
+                    Some(&source),
+                    version_source.as_ref(),
+                    sample_rate,
+                    bit_depth,
+                ),
+                "Album",
             )
-            .into();
-
-            container
         }
     } else {
         let filtered_sources =
@@ -1796,13 +1800,15 @@ pub async fn albums_route(req: RouteRequest) -> Result<Container, RouteError> {
             .filter(|x| !x.is_empty())
             .map(String::as_str);
 
-        moosicbox_app_native_ui::albums::albums(
-            &convert_state(&STATE).await,
-            &filtered_sources,
-            sort,
-            search,
+        titled(
+            moosicbox_app_native_ui::albums::albums(
+                &convert_state(&STATE).await,
+                &filtered_sources,
+                sort,
+                search,
+            ),
+            "Albums",
         )
-        .into()
     })
 }
 
@@ -1817,7 +1823,7 @@ pub async fn albums_route(req: RouteRequest) -> Result<Container, RouteError> {
 /// * [`RouteError::MissingConnection`] if no server connection is configured
 /// * [`RouteError::Reqwest`] if the HTTP request to the server fails
 /// * [`RouteError::RouteFailed`] if the server returns an error response
-pub async fn artist_route(req: RouteRequest) -> Result<Container, RouteError> {
+pub async fn artist_route(req: RouteRequest) -> Result<View, RouteError> {
     if !matches!(req.method, Method::Get) {
         return Err(RouteError::UnsupportedMethod);
     }
@@ -1848,10 +1854,10 @@ pub async fn artist_route(req: RouteRequest) -> Result<Container, RouteError> {
 
         log::debug!("artist: {artist:?}");
 
-        let container: Container =
-            moosicbox_app_native_ui::artists::artist(&convert_state(&STATE).await, &artist).into();
-
-        container
+        titled(
+            moosicbox_app_native_ui::artists::artist(&convert_state(&STATE).await, &artist),
+            &artist.title,
+        )
     } else {
         let descending = req
             .query
@@ -1860,7 +1866,10 @@ pub async fn artist_route(req: RouteRequest) -> Result<Container, RouteError> {
         let search = req.query.get("search").map(String::as_str);
         let artists = fetch_artists(host, descending, search).await?;
 
-        moosicbox_app_native_ui::artists::artists(&state, &artists, descending, search).into()
+        titled(
+            moosicbox_app_native_ui::artists::artists(&state, &artists, descending, search),
+            "Artists",
+        )
     })
 }
 
@@ -1932,7 +1941,7 @@ async fn fetch_artists(
 /// * [`RouteError::ParseInt`] if numeric query parameters are invalid
 /// * [`RouteError::Reqwest`] if the HTTP request to the server fails
 /// * [`RouteError::RouteFailed`] if the server returns an error response
-pub async fn downloads_route(req: RouteRequest) -> Result<Container, RouteError> {
+pub async fn downloads_route(req: RouteRequest) -> Result<View, RouteError> {
     if !matches!(req.method, Method::Get) {
         return Err(RouteError::UnsupportedMethod);
     }
@@ -1963,7 +1972,10 @@ pub async fn downloads_route(req: RouteRequest) -> Result<Container, RouteError>
 
     crate::downloads::set_viewed(active_tab, limit);
 
-    Ok(moosicbox_app_native_ui::downloads::downloads(&state, &tasks, active_tab).into())
+    Ok(titled(
+        moosicbox_app_native_ui::downloads::downloads(&state, &tasks, active_tab),
+        "Downloads",
+    ))
 }
 
 /// Fetches a page of the download tasks shown in `tab`.
@@ -2023,15 +2035,14 @@ pub async fn settings_route(req: RouteRequest) -> Result<Content, RouteError> {
     let current_connection = STATE.get_current_connection().await?;
     let connection_name = STATE.get_connection_name().await?.unwrap_or_default();
 
-    let primary: Container = moosicbox_app_native_ui::settings::settings(
+    let page = moosicbox_app_native_ui::settings::settings(
         &state,
         &connection_name,
         &connections,
         current_connection.as_ref(),
         &[],
-    )
-    .into();
-    Ok(Content::builder().with_primary(primary).build())
+    );
+    Ok(titled(page, "Settings").into())
 }
 
 #[derive(Deserialize)]
@@ -2644,6 +2655,13 @@ mod tests {
         let html = markup(&answer(req, unavailable).await.unwrap());
 
         assert!(!html.contains("hx-get"), "{html}");
+    }
+
+    #[test]
+    fn pages_are_titled_after_themselves_and_the_app() {
+        let page = titled(Container::default(), "Albums");
+        assert_eq!(page.title.as_deref(), Some("Albums - MoosicBox"));
+        assert!(page.primary.is_some());
     }
 
     #[switchy::unsync::test]

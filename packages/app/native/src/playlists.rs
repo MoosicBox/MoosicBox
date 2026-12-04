@@ -7,10 +7,7 @@
 //! Routes that add tracks name them with query parameters: `queue=true` for
 //! the current play queue, or a `source` with an `albumId` or a `trackId`.
 
-use hyperchad::{
-    renderer::{Content, View},
-    router::RouteRequest,
-};
+use hyperchad::{renderer::Content, router::RouteRequest};
 use moosicbox_app_native_ui::{TrackList, dialog_slot, playlists as ui, toast};
 use moosicbox_music_models::{ApiSource, api::ApiTrack};
 use moosicbox_playlist_models::{AddPlaylistTracks, ApiPlaylist, CreatePlaylist, UpdatePlaylist};
@@ -19,7 +16,9 @@ use switchy::http::models::Method;
 
 use crate::{
     STATE, convert_state,
-    routes::{CLIENT, ForServer as _, RouteError, album_music_api, require_ready_connection},
+    routes::{
+        CLIENT, ForServer as _, RouteError, album_music_api, require_ready_connection, titled,
+    },
 };
 
 /// A form naming a playlist.
@@ -55,9 +54,17 @@ pub async fn playlists_route(req: RouteRequest) -> Result<Option<Content>, Route
             if req.query.contains_key("playlistId") {
                 let id = playlist_id(&req)?;
                 let (playlist, tracks) = fetch_playlist(&host, id).await?;
-                View::from(ui::playlist_page(&state, &host, &playlist, &tracks)).into()
+                titled(
+                    ui::playlist_page(&state, &host, &playlist, &tracks),
+                    &playlist.name,
+                )
+                .into()
             } else {
-                View::from(ui::playlists_page(&state, &fetch_playlists(&host).await?)).into()
+                titled(
+                    ui::playlists_page(&state, &fetch_playlists(&host).await?),
+                    "Playlists",
+                )
+                .into()
             }
         }
         Method::Post => {
@@ -218,7 +225,11 @@ pub async fn liked_tracks_route(req: RouteRequest) -> Result<Content, RouteError
         Method::Get => {
             let state = convert_state(&STATE).await;
             let tracks = fetch_liked(&host).await?;
-            return Ok(View::from(ui::liked_tracks_page(&state, &host, &tracks)).into());
+            return Ok(titled(
+                ui::liked_tracks_page(&state, &host, &tracks),
+                "Liked Tracks",
+            )
+            .into());
         }
         Method::Post => {
             let track = selected_tracks(&req)

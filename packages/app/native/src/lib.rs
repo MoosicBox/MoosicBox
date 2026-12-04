@@ -171,7 +171,10 @@ pub fn init() -> Router {
 
     let router = Router::new()
         .with_static_route(&["/", "/home"], |_| async {
-            moosicbox_app_native_ui::home(&convert_state(&STATE).await)
+            routes::titled(
+                moosicbox_app_native_ui::home(&convert_state(&STATE).await),
+                "Home",
+            )
         })
         .with_route_result("/setup", |req| async {
             routes::answer(req, routes::setup_route).await
