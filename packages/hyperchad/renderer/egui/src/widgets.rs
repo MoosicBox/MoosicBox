@@ -204,6 +204,14 @@ impl NativeWidgetPainter {
 /// `F` handles Input/Textarea/Select/Option, `R` handles Image, and `C` handles
 /// Canvas. Adapters are mandatory: missing resource support must be diagnosed,
 /// not silently replaced by a successful empty paint.
+/// A calculated node (without children) and its ancestors, root last: the
+/// style path an editor's text resolves through. Shared, so each node is
+/// copied once rather than once per descendant.
+pub(crate) struct TextPath {
+    node: Container,
+    parent: Option<std::sync::Arc<Self>>,
+}
+
 pub struct WidgetPainter<F, R, C> {
     forms: F,
     resources: R,
@@ -213,7 +221,7 @@ pub struct WidgetPainter<F, R, C> {
     suppressed: std::collections::BTreeSet<ElementKey>,
     native_children: std::collections::BTreeSet<ElementKey>,
     list_markers: std::collections::BTreeMap<ElementKey, String>,
-    calculated_text_paths: std::collections::BTreeMap<ElementKey, Vec<Container>>,
+    calculated_text_paths: std::collections::BTreeMap<ElementKey, std::sync::Arc<TextPath>>,
     text_styles: std::collections::BTreeMap<ElementKey, text::TextStyle>,
     opacity: std::collections::BTreeMap<ElementKey, f32>,
     /// Rounded overflow clips that apply to each node's descendants.

@@ -362,7 +362,10 @@ impl ActionRuntime {
             }
         }
         for key in document.keys() {
-            let container = document.get(key).ok_or("document key disappeared")?.clone();
+            let container = document
+                .get(key)
+                .ok_or("document key disappeared")?
+                .clone_without_children();
             let id = self.handles[&key];
             let dimensions = geometry
                 .and_then(|snapshot| snapshot.node(key))
@@ -570,7 +573,8 @@ impl ActionRuntime {
             key: ElementKey,
             prepare: &mut impl FnMut(&mut Container),
         ) -> Option<Container> {
-            let mut node = document.get(key)?.clone();
+            // Each node is copied once: its children are projected below.
+            let mut node = document.get(key)?.clone_without_children();
             prepare(&mut node);
             if let Some(id) = runtime.handles.get(&key) {
                 if let Some(value) = runtime.handler.get_visibility_override(*id) {

@@ -133,17 +133,19 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
         if geometry.key != stamp.key {
             return Err("widget identity does not match geometry".to_owned());
         }
-        let mut path = if let Some(parent) = geometry.parent {
-            self.calculated_text_paths
-                .get(&parent)
-                .cloned()
-                .ok_or("calculated editor ancestor was not prepared")?
-        } else {
-            Vec::new()
-        };
-        let mut style_node = calculated.clone();
-        style_node.children.clear();
-        path.push(style_node);
+        let parent = geometry
+            .parent
+            .map(|parent| {
+                self.calculated_text_paths
+                    .get(&parent)
+                    .cloned()
+                    .ok_or("calculated editor ancestor was not prepared")
+            })
+            .transpose()?;
+        let path = std::sync::Arc::new(super::TextPath {
+            node: calculated.clone_without_children(),
+            parent,
+        });
         if matches!(
             &calculated.element,
             Element::Input {
@@ -152,7 +154,13 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
                 ..
             } | Element::Textarea { .. }
         ) {
-            let references: Vec<_> = path.iter().collect();
+            let mut references = Vec::new();
+            let mut current = Some(&path);
+            while let Some(step) = current {
+                references.push(&step.node);
+                current = step.parent.as_ref();
+            }
+            references.reverse();
             self.forms.set_calculated_text_path(stamp, &references)?;
         }
         self.calculated_text_paths.insert(stamp.key, path);

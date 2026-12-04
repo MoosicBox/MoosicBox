@@ -811,6 +811,25 @@ mod test_container_methods {
     use hyperchad_transformer_models::{AlignItems, JustifyContent, LayoutDirection, Position};
 
     #[test_log::test]
+    fn clone_without_children_keeps_every_other_property() {
+        let container = Container {
+            id: 3,
+            str_id: Some("card".into()),
+            classes: vec!["album".into()],
+            width: Some(Number::Integer(160)),
+            calculated_width: Some(160.0),
+            children: vec![Container {
+                id: 4,
+                ..Container::default()
+            }],
+            ..Container::default()
+        };
+        let mut expected = container.clone();
+        expected.children.clear();
+        assert_eq!(container.clone_without_children(), expected);
+    }
+
+    #[test_log::test]
     fn container_is_fixed_returns_true_for_fixed_position() {
         let container = Container {
             position: Some(Position::Fixed),
@@ -3088,6 +3107,167 @@ impl AsRef<Self> for Container {
 }
 
 impl Container {
+    /// Clones this container's own properties without its children, which
+    /// are left empty: a constant-size copy instead of a subtree copy.
+    #[must_use]
+    #[allow(
+        clippy::clone_on_copy,
+        clippy::too_many_lines,
+        reason = "one uniform line per field"
+    )]
+    pub fn clone_without_children(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            str_id: self.str_id.clone(),
+            classes: self.classes.clone(),
+            data: self.data.clone(),
+            element: self.element.clone(),
+            children: Vec::new(),
+            direction: self.direction.clone(),
+            overflow_x: self.overflow_x.clone(),
+            overflow_y: self.overflow_y.clone(),
+            grid_cell_size: self.grid_cell_size.clone(),
+            justify_content: self.justify_content.clone(),
+            align_items: self.align_items.clone(),
+            text_align: self.text_align.clone(),
+            white_space: self.white_space.clone(),
+            text_decoration: self.text_decoration.clone(),
+            font_family: self.font_family.clone(),
+            font_weight: self.font_weight.clone(),
+            width: self.width.clone(),
+            min_width: self.min_width.clone(),
+            max_width: self.max_width.clone(),
+            height: self.height.clone(),
+            min_height: self.min_height.clone(),
+            max_height: self.max_height.clone(),
+            flex: self.flex.clone(),
+            column_gap: self.column_gap.clone(),
+            row_gap: self.row_gap.clone(),
+            opacity: self.opacity.clone(),
+            left: self.left.clone(),
+            right: self.right.clone(),
+            top: self.top.clone(),
+            bottom: self.bottom.clone(),
+            translate_x: self.translate_x.clone(),
+            translate_y: self.translate_y.clone(),
+            cursor: self.cursor.clone(),
+            user_select: self.user_select.clone(),
+            overflow_wrap: self.overflow_wrap.clone(),
+            text_overflow: self.text_overflow.clone(),
+            position: self.position.clone(),
+            background: self.background.clone(),
+            border_top: self.border_top.clone(),
+            border_right: self.border_right.clone(),
+            border_bottom: self.border_bottom.clone(),
+            border_left: self.border_left.clone(),
+            border_top_left_radius: self.border_top_left_radius.clone(),
+            border_top_right_radius: self.border_top_right_radius.clone(),
+            border_bottom_left_radius: self.border_bottom_left_radius.clone(),
+            border_bottom_right_radius: self.border_bottom_right_radius.clone(),
+            margin_left: self.margin_left.clone(),
+            margin_right: self.margin_right.clone(),
+            margin_top: self.margin_top.clone(),
+            margin_bottom: self.margin_bottom.clone(),
+            padding_left: self.padding_left.clone(),
+            padding_right: self.padding_right.clone(),
+            padding_top: self.padding_top.clone(),
+            padding_bottom: self.padding_bottom.clone(),
+            font_size: self.font_size.clone(),
+            color: self.color.clone(),
+            state: self.state.clone(),
+            hidden: self.hidden.clone(),
+            debug: self.debug.clone(),
+            visibility: self.visibility.clone(),
+            route: self.route.clone(),
+            actions: self.actions.clone(),
+            overrides: self.overrides.clone(),
+            #[cfg(feature = "layout")]
+            calculated_margin_left: self.calculated_margin_left.clone(),
+            #[cfg(feature = "layout")]
+            calculated_margin_right: self.calculated_margin_right.clone(),
+            #[cfg(feature = "layout")]
+            calculated_margin_top: self.calculated_margin_top.clone(),
+            #[cfg(feature = "layout")]
+            calculated_margin_bottom: self.calculated_margin_bottom.clone(),
+            #[cfg(feature = "layout")]
+            calculated_padding_left: self.calculated_padding_left.clone(),
+            #[cfg(feature = "layout")]
+            calculated_padding_right: self.calculated_padding_right.clone(),
+            #[cfg(feature = "layout")]
+            calculated_padding_top: self.calculated_padding_top.clone(),
+            #[cfg(feature = "layout")]
+            calculated_padding_bottom: self.calculated_padding_bottom.clone(),
+            #[cfg(feature = "layout")]
+            calculated_min_width: self.calculated_min_width.clone(),
+            #[cfg(feature = "layout")]
+            calculated_child_min_width: self.calculated_child_min_width.clone(),
+            #[cfg(feature = "layout")]
+            calculated_max_width: self.calculated_max_width.clone(),
+            #[cfg(feature = "layout")]
+            calculated_preferred_width: self.calculated_preferred_width.clone(),
+            #[cfg(feature = "layout")]
+            calculated_width: self.calculated_width.clone(),
+            #[cfg(feature = "layout")]
+            calculated_min_height: self.calculated_min_height.clone(),
+            #[cfg(feature = "layout")]
+            calculated_child_min_height: self.calculated_child_min_height.clone(),
+            #[cfg(feature = "layout")]
+            calculated_max_height: self.calculated_max_height.clone(),
+            #[cfg(feature = "layout")]
+            calculated_preferred_height: self.calculated_preferred_height.clone(),
+            #[cfg(feature = "layout")]
+            calculated_height: self.calculated_height.clone(),
+            #[cfg(feature = "layout")]
+            calculated_x: self.calculated_x.clone(),
+            #[cfg(feature = "layout")]
+            calculated_y: self.calculated_y.clone(),
+            #[cfg(feature = "layout")]
+            calculated_position: self.calculated_position.clone(),
+            #[cfg(feature = "layout")]
+            calculated_border_top: self.calculated_border_top.clone(),
+            #[cfg(feature = "layout")]
+            calculated_border_right: self.calculated_border_right.clone(),
+            #[cfg(feature = "layout")]
+            calculated_border_bottom: self.calculated_border_bottom.clone(),
+            #[cfg(feature = "layout")]
+            calculated_border_left: self.calculated_border_left.clone(),
+            #[cfg(feature = "layout")]
+            calculated_border_top_left_radius: self.calculated_border_top_left_radius.clone(),
+            #[cfg(feature = "layout")]
+            calculated_border_top_right_radius: self.calculated_border_top_right_radius.clone(),
+            #[cfg(feature = "layout")]
+            calculated_border_bottom_left_radius: self.calculated_border_bottom_left_radius.clone(),
+            #[cfg(feature = "layout")]
+            calculated_border_bottom_right_radius: self
+                .calculated_border_bottom_right_radius
+                .clone(),
+            #[cfg(feature = "layout")]
+            calculated_column_gap: self.calculated_column_gap.clone(),
+            #[cfg(feature = "layout")]
+            calculated_row_gap: self.calculated_row_gap.clone(),
+            #[cfg(feature = "layout")]
+            calculated_opacity: self.calculated_opacity.clone(),
+            #[cfg(feature = "layout")]
+            calculated_font_size: self.calculated_font_size.clone(),
+            #[cfg(feature = "layout")]
+            calculated_text_wrap_width: self.calculated_text_wrap_width.clone(),
+            #[cfg(feature = "layout")]
+            scrollbar_right: self.scrollbar_right.clone(),
+            #[cfg(feature = "layout")]
+            scrollbar_bottom: self.scrollbar_bottom.clone(),
+            #[cfg(feature = "layout-offset")]
+            calculated_offset_x: self.calculated_offset_x.clone(),
+            #[cfg(feature = "layout-offset")]
+            calculated_offset_y: self.calculated_offset_y.clone(),
+            #[cfg(feature = "layout")]
+            calculated_translate_x: self.calculated_translate_x.clone(),
+            #[cfg(feature = "layout")]
+            calculated_translate_y: self.calculated_translate_y.clone(),
+            #[cfg(feature = "layout")]
+            intrinsic_size: self.intrinsic_size.clone(),
+        }
+    }
+
     /// Sets the style property one override item carries.
     ///
     /// Identity items (`StrId`, `Classes`) are ignored: presentation may not
