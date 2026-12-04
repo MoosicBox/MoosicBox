@@ -1230,6 +1230,29 @@ pub(super) mod flex_layout {
         }
     }
 
+    /// Collects a wrapping container's items into flex lines
+    /// (css-flexbox-1 §9.3): each line takes items while their hypothetical
+    /// outer sizes and the gaps between them fit, and always at least one.
+    /// The wrap pass breaks the resolved sizes the same way.
+    pub fn lines(items: &[Item], gap: f32, available: f32) -> Vec<std::ops::Range<usize>> {
+        let mut lines = vec![];
+        let mut start = 0;
+        let mut used = 0.0;
+        for (index, item) in items.iter().enumerate() {
+            let size = item.clamp(item.base) + item.extra;
+            if index > start && crate::float_gt!(used + size, available) {
+                lines.push(start..index);
+                start = index;
+                used = 0.0;
+            }
+            used += size + gap;
+        }
+        if start < items.len() {
+            lines.push(start..items.len());
+        }
+        lines
+    }
+
     /// Whether resolving the line shrinks any of the `selected` items.
     pub fn shrinks(items: &[Item], selected: &[bool], available: f32) -> bool {
         if !selected
@@ -2543,10 +2566,9 @@ macro_rules! flex_on_axis {
                     // A wrapping container moves overflowing items to the
                     // next line instead of shrinking them.
                     let wraps = matches!(paste!(parent.[<overflow_ $unit>]), LayoutOverflow::Wrap { .. });
+                    let grid = matches!(paste!(parent.[<overflow_ $unit>]), LayoutOverflow::Wrap { grid: true });
                     let in_flow = parent.relative_positioned_elements().count();
-                    #[allow(clippy::cast_precision_loss)]
-                    let gaps = paste!(parent.[<calculated_ $cross_axis:lower _gap>]).unwrap_or_default()
-                        * in_flow.saturating_sub(1) as f32;
+                    let gap = paste!(parent.[<calculated_ $cross_axis:lower _gap>]).unwrap_or_default();
                     let mut items = Vec::with_capacity(in_flow);
                     // Items whose content minimum is measured only if the
                     // line shrinks them.
@@ -2629,27 +2651,38 @@ macro_rules! flex_on_axis {
                             min,
                             max,
                             grow,
-                            shrink: if wraps { 0.0 } else { shrink },
+                            // A grid's cells keep their size.
+                            shrink: if grid { 0.0 } else { shrink },
                             extra,
                             size: current,
                         });
                     }
-                    let available = container_size - gaps;
-                    if $crate::layout::calc::flex_layout::shrinks(&items, &deferred, available) {
-                        for ((child, item), _) in parent
-                            .relative_positioned_elements()
-                            .zip(&mut items)
-                            .zip(&deferred)
-                            .filter(|(_, defer)| **defer)
-                        {
-                            let text = matches!(child.element, Element::Raw { .. } | Element::Text { .. });
-                            match content_minimum(child, text, item.extra, item.base) {
-                                Ok(min) => item.min = min,
-                                Err(error) => { $measurements.record(error); return; }
+                    // A wrapping container resolves each of its lines on its
+                    // own (css-flexbox-1 §9.7), so an item alone on a line
+                    // shrinks to it, as a long title in line boxes wraps.
+                    let lines = if wraps {
+                        $crate::layout::calc::flex_layout::lines(&items, gap, container_size)
+                    } else {
+                        vec![0..items.len()]
+                    };
+                    for line in lines {
+                        #[allow(clippy::cast_precision_loss)]
+                        let available = gap.mul_add(-(line.len().saturating_sub(1) as f32), container_size);
+                        if $crate::layout::calc::flex_layout::shrinks(&items[line.clone()], &deferred[line.clone()], available) {
+                            for (index, child) in parent.relative_positioned_elements().enumerate() {
+                                if !line.contains(&index) || !deferred[index] {
+                                    continue;
+                                }
+                                let item = &mut items[index];
+                                let text = matches!(child.element, Element::Raw { .. } | Element::Text { .. });
+                                match content_minimum(child, text, item.extra, item.base) {
+                                    Ok(min) => item.min = min,
+                                    Err(error) => { $measurements.record(error); return; }
+                                }
                             }
                         }
+                        $crate::layout::calc::flex_layout::resolve(&mut items[line], available);
                     }
-                    $crate::layout::calc::flex_layout::resolve(&mut items, available);
                     for (child, item) in parent.relative_positioned_elements_mut().zip(&items) {
                         log::trace!("{LABEL}: flex item base={} size={}", item.base, item.size);
                         set_float(&mut paste!(child.[<calculated_ $size>]), item.size);
@@ -2770,7 +2803,9 @@ macro_rules! wrap_on_axis {
                     if direction == LayoutDirection::$axis {
                         pos += child_size;
 
-                        if pos > container_size {
+                        // A line always takes its first item, as the flex
+                        // pass's lines do.
+                        if col > 0 && crate::float_gt!(pos, container_size) {
                             log::trace!("{LABEL}: wrapping to next row");
                             pos = child_size + gap.unwrap_or_default();
                             col = 0;
@@ -15167,6 +15202,99 @@ mod test {
             pretty_assertions::assert_eq!(text.calculated_text_wrap_width, Some(56.0));
             pretty_assertions::assert_eq!(text.calculated_height, Some(42.0));
             pretty_assertions::assert_eq!(row.children[1].calculated_width, Some(44.0));
+        }
+
+        #[test_log::test]
+        fn text_in_a_growing_item_wraps_at_the_width_flex_gives_it() {
+            // Like a play queue track: a cover, the title and artist in a
+            // `flex: 1` column, and an icon, in a row narrower than the title.
+            let row = row_text(
+                html! {
+                    div sx-dir=(LayoutDirection::Row) sx-width=(200) sx-gap=(10) {
+                        div sx-width=(30) sx-height=(30) {}
+                        div sx-flex=(1) {
+                            a href="/" { "aaaa bbbb cccc dddd" }
+                            a href="/" { "eeee" }
+                        }
+                        div sx-width=(20) sx-height=(20) {}
+                    }
+                }
+                .into_string(),
+            );
+            let item = &row.children[1];
+            // 200 - 30 - 20 - two 10px gaps
+            pretty_assertions::assert_eq!(item.calculated_width, Some(130.0));
+            pretty_assertions::assert_eq!(item.calculated_x, Some(40.0));
+            pretty_assertions::assert_eq!(row.children[2].calculated_x, Some(180.0));
+            let title = &item.children[0];
+            pretty_assertions::assert_eq!(title.calculated_width, Some(130.0));
+            let text = &title.children[0];
+            assert!(
+                text.calculated_width.is_some_and(|x| x <= 130.0),
+                "{:?}",
+                text.calculated_width
+            );
+            assert!(
+                text.calculated_height.is_some_and(|x| x > 14.0),
+                "{:?}",
+                text.calculated_height
+            );
+            pretty_assertions::assert_eq!(item.children[1].calculated_y, title.calculated_height);
+        }
+
+        #[test_log::test]
+        fn each_line_of_a_wrapping_row_resolves_on_its_own() {
+            // The first item takes the first line alone and shrinks to it, no
+            // further than its content; the next two share the second line.
+            let row = row_text(
+                html! {
+                    div sx-dir=(LayoutDirection::Row) sx-width=(100) sx-overflow-x="wrap" sx-gap=(10) {
+                        div sx-width=(150) sx-height=(10) {}
+                        div sx-width=(40) sx-height=(10) {}
+                        div sx-width=(40) sx-height=(10) {}
+                        div sx-width=(150) sx-height=(10) { div sx-width=(120) {} }
+                    }
+                }
+                .into_string(),
+            );
+            let boxes: Vec<_> = row
+                .children
+                .iter()
+                .map(|x| (x.calculated_x, x.calculated_y, x.calculated_width))
+                .collect();
+            pretty_assertions::assert_eq!(
+                boxes,
+                vec![
+                    (Some(0.0), Some(0.0), Some(100.0)),
+                    (Some(0.0), Some(20.0), Some(40.0)),
+                    (Some(50.0), Some(20.0), Some(40.0)),
+                    (Some(0.0), Some(40.0), Some(120.0)),
+                ]
+            );
+        }
+
+        #[test_log::test]
+        fn an_inline_box_wider_than_its_line_wraps_its_text() {
+            // A block of two anchors lays them out in line boxes; the long one
+            // takes a line of its own and its text wraps in it.
+            let row = row_text(
+                html! {
+                    div sx-width=(100) {
+                        a href="/" { "aaaa bbbb cccc" }
+                        a href="/" { "dd" }
+                    }
+                }
+                .into_string(),
+            );
+            let (long, short) = (&row.children[0], &row.children[1]);
+            pretty_assertions::assert_eq!(
+                (long.calculated_y, long.calculated_width),
+                (Some(0.0), Some(100.0))
+            );
+            let text = &long.children[0];
+            assert!(text.calculated_height.is_some_and(|x| x > 14.0));
+            pretty_assertions::assert_eq!(long.calculated_height, text.calculated_height);
+            pretty_assertions::assert_eq!(short.calculated_y, long.calculated_height);
         }
 
         #[test_log::test]
