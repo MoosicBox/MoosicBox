@@ -2180,6 +2180,20 @@ impl BmuxProgram {
         };
         crate::admission::validate_tree(next.root(), &self.shared.config)?;
         phase.record("validate_tree", report.generation);
+        // Content identical to what's shown changes nothing when none of it has
+        // a lifecycle to restart: a playing track's progress text arrives
+        // several times for each second it shows. A press in progress must
+        // still be cancelled by replacing what it's on.
+        if next.root() == self.state.root()
+            && self.pressed.is_none()
+            && view.response.navigation.is_none()
+            && view.response.cookies.is_empty()
+            && self
+                .state
+                .all_nodes(&report.lifecycle_removed, has_no_lifecycle)
+        {
+            return Ok(());
+        }
         // Canonical keyed no-op transactions preserve their state generation.
         // A renderer replacement still starts new source lifetimes; give those
         // sources a fresh epoch so prior request completions cannot target them.
@@ -4555,6 +4569,25 @@ fn count_resource_scan(calls: usize, predicates: usize) {
     });
 }
 
+/// Whether replacing `node` with an identical copy has no effect: it has no
+/// actions or route, isn't a form control or link, and shows no image or
+/// canvas.
+const fn has_no_lifecycle(node: &Container) -> bool {
+    node.actions.is_empty()
+        && node.route.is_none()
+        && !matches!(
+            node.element,
+            Element::Input { .. }
+                | Element::Textarea { .. }
+                | Element::Select { .. }
+                | Element::Button { .. }
+                | Element::Anchor { .. }
+                | Element::Details { .. }
+                | Element::Image { .. }
+                | Element::Canvas
+        )
+}
+
 /// Whether `event` can change the page's geometry. Merely crossing a hit
 /// region is not a document mutation: hover actions and native controls mark
 /// geometry dirty when they actually change it. New canvas pixels only need
@@ -5849,7 +5882,9 @@ mod runtime_regressions {
     #[test]
     fn lifecycle_cleanup_indexes_live_tree_once() {
         let mut program = program();
-        let document = || Container {
+        // The second document differs, so it isn't skipped as identical
+        let document = |hidden| Container {
+            hidden,
             children: (0..64)
                 .map(|index| Container {
                     str_id: Some(format!("live-{index}")),
@@ -5858,9 +5893,13 @@ mod runtime_regressions {
                 .collect(),
             ..Default::default()
         };
-        program.apply_view(View::from(document()), None).unwrap();
+        program
+            .apply_view(View::from(document(None)), None)
+            .unwrap();
         LIFECYCLE_WORK.with(|work| work.set((0, 0)));
-        program.apply_view(View::from(document()), None).unwrap();
+        program
+            .apply_view(View::from(document(Some(false))), None)
+            .unwrap();
         let (visits, memberships) = LIFECYCLE_WORK.with(std::cell::Cell::get);
         assert_eq!(visits, 65, "one visit per live node including root");
         assert_eq!(
@@ -6992,6 +7031,59 @@ mod runtime_regressions {
             program.state.root().children[0].str_id.as_deref(),
             Some("replacement")
         );
+    }
+
+    #[test]
+    fn identical_content_without_a_lifecycle_changes_nothing() {
+        let text = |value: &str| Container {
+            element: Element::Raw {
+                value: value.into(),
+            },
+            ..Default::default()
+        };
+        let progress = |value: &str| Container {
+            str_id: Some("progress".into()),
+            children: vec![text(value)],
+            ..Default::default()
+        };
+        let play = |label: &str| Container {
+            str_id: Some("play".into()),
+            children: vec![Container {
+                element: Element::Button { r#type: None },
+                children: vec![text(label)],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut program = program();
+        program
+            .apply_view(
+                View::from(Container {
+                    children: vec![progress("0:01 / 0:03"), play("Play")],
+                    ..Default::default()
+                }),
+                None,
+            )
+            .unwrap();
+        program.prepare().unwrap();
+        program.commit_prepared();
+        let fragment = |container| View::builder().with_fragments(vec![container]).build();
+        let generation = program.state.generation();
+
+        program
+            .apply_view(fragment(progress("0:01 / 0:03")), None)
+            .unwrap();
+        assert_eq!(program.state.generation(), generation);
+        assert!(!program.geometry_dirty);
+
+        program.apply_view(fragment(play("Play")), None).unwrap();
+        assert_ne!(program.state.generation(), generation, "controls restart");
+
+        let generation = program.state.generation();
+        program
+            .apply_view(fragment(progress("0:02 / 0:03")), None)
+            .unwrap();
+        assert_ne!(program.state.generation(), generation, "new text shows");
     }
 
     #[test]

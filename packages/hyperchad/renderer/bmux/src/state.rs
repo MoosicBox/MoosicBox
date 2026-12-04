@@ -325,6 +325,24 @@ impl ViewState {
         at(&self.root, paths.get(key)?)
     }
 
+    /// Whether every node `keys` names satisfies `predicate`. Keys that name
+    /// no node pass.
+    pub(crate) fn all_nodes(
+        &self,
+        keys: &BTreeSet<String>,
+        predicate: impl Fn(&Container) -> bool,
+    ) -> bool {
+        let Ok(paths) = index(&self.root) else {
+            return false;
+        };
+        keys.iter().all(|key| {
+            paths
+                .get(key)
+                .and_then(|path| at(&self.root, path))
+                .is_none_or(&predicate)
+        })
+    }
+
     /// Find a mutable node without advancing the epoch merely for borrowing.
     /// Call [`Self::mark_changed`] after actual direct changes.
     pub fn find_node_mut(&mut self, key: &str) -> Option<&mut Container> {
