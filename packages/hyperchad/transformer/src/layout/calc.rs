@@ -2569,6 +2569,11 @@ macro_rules! flex_on_axis {
                     let grid = matches!(paste!(parent.[<overflow_ $unit>]), LayoutOverflow::Wrap { grid: true });
                     let in_flow = parent.relative_positioned_elements().count();
                     let gap = paste!(parent.[<calculated_ $cross_axis:lower _gap>]).unwrap_or_default();
+                    let cell_size = parent
+                        .grid_cell_size
+                        .as_ref()
+                        .filter(|_| grid && stringify!($size) == "width")
+                        .map(|size| size.calc(container_size, view_width, view_height));
                     let mut items = Vec::with_capacity(in_flow);
                     // Items whose content minimum is measured only if the
                     // line shrinks them.
@@ -2646,6 +2651,26 @@ macro_rules! flex_on_axis {
                                 (paste!(child.[<calculated_child_min_ $size>]).unwrap_or_default() - extra).max(0.0)
                             })
                         };
+                        // A grid item without a width fills its column
+                        // (`justify-items: normal` stretches; the HTML
+                        // renderer emits `repeat(auto-fill, <cell size>)`).
+                        if let Some(cell) = cell_size.filter(|_| child.$size.is_none() && !text) {
+                            let size = (cell - extra).max(0.0).min(max);
+                            let size = paste!(child.[<calculated_min_ $size>]).map_or(size, |min| size.max(min));
+                            if let Some(defer) = deferred.last_mut() {
+                                *defer = false;
+                            }
+                            items.push($crate::layout::calc::flex_layout::Item {
+                                base: size,
+                                min: size,
+                                max: size,
+                                grow: 0.0,
+                                shrink: 0.0,
+                                extra,
+                                size,
+                            });
+                            continue;
+                        }
                         items.push($crate::layout::calc::flex_layout::Item {
                             base,
                             min,
@@ -15326,6 +15351,36 @@ mod test {
                     (Some(0.0), Some(67.5)),
                 ]
             );
+        }
+
+        #[test_log::test]
+        fn unsized_grid_items_fill_their_column() {
+            // Like the home page's empty shelf message: a grid of 100px
+            // columns stretches an item without a width to its column, and
+            // its text wraps there. A sized item keeps its width.
+            let row = row_text(
+                html! {
+                    div
+                        sx-dir=(LayoutDirection::Row)
+                        sx-width=(300)
+                        sx-overflow-x="wrap-grid"
+                        sx-grid-cell-size=(100)
+                        sx-gap=(10)
+                    {
+                        div { "aaaa bbbb cccc" }
+                        div sx-width=(60) sx-height=(10) {}
+                    }
+                }
+                .into_string(),
+            );
+            let (message, sized) = (&row.children[0], &row.children[1]);
+            pretty_assertions::assert_eq!(message.calculated_width, Some(100.0));
+            let text = &message.children[0];
+            assert!(text.calculated_width.is_some_and(|x| x <= 100.0));
+            pretty_assertions::assert_eq!(message.calculated_height, text.calculated_height);
+            assert!(text.calculated_height.is_some_and(|x| x > 14.0));
+            pretty_assertions::assert_eq!(sized.calculated_width, Some(60.0));
+            pretty_assertions::assert_eq!(sized.calculated_x, Some(110.0));
         }
 
         #[test_log::test]
