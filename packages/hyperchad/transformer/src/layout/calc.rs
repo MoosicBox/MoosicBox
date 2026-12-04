@@ -1271,8 +1271,32 @@ impl<F: FontMetrics> Calc for Calculator<F> {
                 break;
             }
         }
+        resolve_translations(container, view_width, view_height);
         table_layout::validate_geometry(container)?;
         Ok(changed || before != table_layout::geometry(container))
+    }
+}
+
+// `translate` is a paint-time transform in CSS: it never moves layout, so it
+// is resolved last, against each element's own border box.
+fn resolve_translations(root: &mut Container, view_width: f32, view_height: f32) {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        node.calculated_translate_x = node.translate_x.as_ref().map(|x| {
+            x.calc(
+                node.border_box_calculated_width().unwrap_or_default(),
+                view_width,
+                view_height,
+            )
+        });
+        node.calculated_translate_y = node.translate_y.as_ref().map(|y| {
+            y.calc(
+                node.border_box_calculated_height().unwrap_or_default(),
+                view_width,
+                view_height,
+            )
+        });
+        stack.extend(node.children.iter_mut());
     }
 }
 
@@ -13811,6 +13835,55 @@ mod test {
             pretty_assertions::assert_eq!(parent.children[0].calculated_height, Some(200.0));
             pretty_assertions::assert_eq!(parent.children[1].calculated_height, Some(100.0));
             pretty_assertions::assert_eq!(parent.children[1].calculated_y, Some(200.0));
+        }
+    }
+
+    mod translate {
+        use super::*;
+
+        #[test_log::test]
+        fn translation_is_resolved_against_the_border_box_without_moving_layout() {
+            let mut container: Container = html! {
+                div sx-dir=(LayoutDirection::Row) {
+                    div
+                        sx-width=(100)
+                        sx-height=(40)
+                        sx-padding-x=(10)
+                        sx-translate-x="50%"
+                        sx-translate-y=(-5)
+                    {}
+                    div sx-width=(20) {}
+                }
+            }
+            .into_string()
+            .try_into()
+            .unwrap();
+            container.calculated_width = Some(400.0);
+            container.calculated_height = Some(100.0);
+            CALCULATOR.calc(&mut container);
+            let row = &container.children[0];
+            pretty_assertions::assert_eq!(row.children[0].calculated_translate_x, Some(50.0));
+            pretty_assertions::assert_eq!(row.children[0].calculated_translate_y, Some(-5.0));
+            pretty_assertions::assert_eq!(row.children[0].calculated_x, Some(0.0));
+            pretty_assertions::assert_eq!(row.children[1].calculated_x, Some(100.0));
+            pretty_assertions::assert_eq!(row.children[1].calculated_translate_x, None);
+        }
+
+        #[test_log::test]
+        fn removing_a_translation_clears_it() {
+            let mut container: Container = html! {
+                div sx-translate-x=(10) {}
+            }
+            .into_string()
+            .try_into()
+            .unwrap();
+            container.calculated_width = Some(400.0);
+            container.calculated_height = Some(100.0);
+            CALCULATOR.calc(&mut container);
+            pretty_assertions::assert_eq!(container.children[0].calculated_translate_x, Some(10.0));
+            container.children[0].translate_x = None;
+            CALCULATOR.calc(&mut container);
+            pretty_assertions::assert_eq!(container.children[0].calculated_translate_x, None);
         }
     }
 

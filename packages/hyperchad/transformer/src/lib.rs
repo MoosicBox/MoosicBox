@@ -3021,6 +3021,20 @@ pub struct Container {
     /// Calculated opacity value (requires `layout` feature).
     #[cfg(feature = "layout")]
     pub calculated_opacity: Option<f32>,
+    /// Resolved `translate_x` in pixels (requires `layout` feature).
+    ///
+    /// Like a CSS `translateX()` transform this is paint-only: layout,
+    /// `calculated_x` and sibling positions ignore it. Renderers offset the
+    /// painted border box, its descendants and hit testing by it.
+    /// Percentages resolve against the element's own border-box width.
+    #[cfg(feature = "layout")]
+    pub calculated_translate_x: Option<f32>,
+    /// Resolved `translate_y` in pixels (requires `layout` feature).
+    ///
+    /// Paint-only, like `calculated_translate_x`; percentages resolve against
+    /// the element's own border-box height.
+    #[cfg(feature = "layout")]
+    pub calculated_translate_y: Option<f32>,
     /// Calculated font size in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
     pub calculated_font_size: Option<f32>,
@@ -5012,6 +5026,16 @@ impl Container {
             attrs.add_opt_skip_default("calc-col-gap", self.calculated_column_gap, skip_default);
             attrs.add_opt_skip_default("calc-row-gap", self.calculated_row_gap, skip_default);
             attrs.add_opt_skip_default("calc-opacity", self.calculated_opacity, skip_default);
+            attrs.add_opt_skip_default(
+                "calc-translate-x",
+                self.calculated_translate_x,
+                skip_default,
+            );
+            attrs.add_opt_skip_default(
+                "calc-translate-y",
+                self.calculated_translate_y,
+                skip_default,
+            );
             attrs.add_opt_skip_default("calc-font-size", self.calculated_font_size, skip_default);
             attrs.add_opt_skip_default("calc-scrollbar-right", self.scrollbar_right, skip_default);
             attrs.add_opt_skip_default(

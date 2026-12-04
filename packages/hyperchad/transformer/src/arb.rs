@@ -884,6 +884,10 @@ fn container_fields_strategy() -> BoxedStrategy<Container> {
                 #[cfg(feature = "layout")]
                 calculated_opacity: None,
                 #[cfg(feature = "layout")]
+                calculated_translate_x: None,
+                #[cfg(feature = "layout")]
+                calculated_translate_y: None,
+                #[cfg(feature = "layout")]
                 calculated_font_size: None,
                 #[cfg(feature = "layout")]
                 calculated_text_wrap_width: None,
