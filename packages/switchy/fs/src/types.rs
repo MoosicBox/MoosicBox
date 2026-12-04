@@ -3,7 +3,7 @@
 //! These types are shared by the simulator, `std` and `tokio` backends so code written
 //! against one backend compiles and behaves the same against another.
 
-use std::{ffi::OsString, path::Path, time::SystemTime};
+use std::{ffi::OsString, time::SystemTime};
 
 /// The kind of a filesystem entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -386,8 +386,8 @@ impl OpenSpec {
 ///
 /// # Errors
 /// * Returns `InvalidInput` when `name` is empty or not a single normal component.
-#[cfg_attr(not(any(feature = "simulator", feature = "std")), allow(dead_code))]
-pub(crate) fn entry_name(name: &Path) -> std::io::Result<&std::ffi::OsStr> {
+#[cfg(any(test, feature = "simulator", all(unix, feature = "std")))]
+pub(crate) fn entry_name(name: &std::path::Path) -> std::io::Result<&std::ffi::OsStr> {
     let mut components = name.components();
     let bytes = name.as_os_str().as_encoded_bytes();
     let trailing_separator = bytes
@@ -408,6 +408,8 @@ pub(crate) fn entry_name(name: &Path) -> std::io::Result<&std::ffi::OsStr> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     #[test]
