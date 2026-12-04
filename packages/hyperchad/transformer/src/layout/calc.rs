@@ -40,6 +40,27 @@ struct TextMeasurements<'a, F: FontMetrics> {
     failure: std::cell::RefCell<Option<LayoutError>>,
 }
 
+/// Whether the HTML renderer emits this element as an inline-level box: an
+/// inline element that it doesn't make a flex or grid container.
+pub(crate) fn inline_level(node: &Container) -> bool {
+    use crate::Element;
+    matches!(
+        node.element,
+        Element::Anchor { .. }
+            | Element::Span
+            | Element::Button { .. }
+            | Element::Input { .. }
+            | Element::Textarea { .. }
+            | Element::Select { .. }
+            | Element::Image { .. }
+            | Element::Canvas
+    ) && !node.is_flex_container()
+        && !matches!(
+            node.overflow_x,
+            crate::models::LayoutOverflow::Wrap { grid: true }
+        )
+}
+
 /// A browser text field's default horizontal padding (`padding: 1px 2px`).
 const TEXT_FIELD_PADDING_X: f32 = 2.0;
 /// A browser text field's default vertical padding.
@@ -2145,8 +2166,8 @@ macro_rules! flex_on_axis {
                                     && $crate::layout::calc::column_wrap::is(parent))
                                 .then(|| parent.calculated_column_gap.unwrap_or_default());
 
-                                // Images are inline in a block column: they keep
-                                // their natural width; flex items stretch.
+                                // Inline-level boxes are inline in a block
+                                // column; flex items stretch.
                                 let block = !parent.is_flex_container();
 
                                 // A wrapping container's lines (css-flexbox-1
@@ -2205,6 +2226,31 @@ macro_rules! flex_on_axis {
                                             set_float(&mut paste!(child.[<calculated_ $size>]), size.max(0.0));
                                         }
                                         continue;
+                                    }
+
+                                    // An inline-level box (an anchor, a span, a
+                                    // button, a form control or an image that
+                                    // isn't a flex container itself) in a block
+                                    // container shrinks to fit its content
+                                    // instead of filling the line, as in CSS.
+                                    if block
+                                        && stringify!($size) == "width"
+                                        && child.$size.is_none()
+                                        && $crate::layout::calc::inline_level(child)
+                                    {
+                                        if let Some(preferred) = paste!(child.[<calculated_preferred_ $size>]) {
+                                            let outside = paste!(child.[<content_inset_ $unit>]()).unwrap_or_default()
+                                                + paste!(child.[<margin_ $unit>]()).unwrap_or_default();
+                                            let mut size = (preferred - outside).min(container_size - outside);
+                                            if let Some(max) = paste!(child.[<calculated_max_ $size>]) {
+                                                size = size.min(max);
+                                            }
+                                            if let Some(min) = paste!(child.[<calculated_min_ $size>]) {
+                                                size = size.max(min);
+                                            }
+                                            set_float(&mut paste!(child.[<calculated_ $size>]), size.max(0.0));
+                                            continue;
+                                        }
                                     }
 
                                     if float_gt!(paste!(child.[<calculated_ $size>]).expect("Missing calculated_size"), container_size) {
@@ -6544,6 +6590,42 @@ mod test {
                 ..container
             },
         );
+    }
+
+    #[test_log::test]
+    fn inline_level_boxes_in_a_block_container_shrink_to_fit() {
+        let mut container: Container = html! {
+            div sx-width=(300) {
+                a href="/" { "ab" }
+                button { "abc" }
+                a href="/" sx-dir="row" { "ab" }
+                div { "ab" }
+            }
+            div sx-width=(300) sx-justify-content="start" {
+                a href="/" { "ab" }
+            }
+        }
+        .into_string()
+        .try_into()
+        .unwrap();
+        container.calculated_width = Some(400.0);
+        container.calculated_height = Some(100.0);
+
+        CALCULATOR.calc(&mut container);
+
+        let widths = |node: &Container| {
+            node.children
+                .iter()
+                .map(|x| x.calculated_width)
+                .collect::<Vec<_>>()
+        };
+        // A flex anchor and a div are block-level and fill the line
+        pretty_assertions::assert_eq!(
+            widths(&container.children[0]),
+            vec![Some(28.0), Some(42.0), Some(300.0), Some(300.0)]
+        );
+        // In a flex container every item is stretched
+        pretty_assertions::assert_eq!(widths(&container.children[1]), vec![Some(300.0)]);
     }
 
     #[test_log::test]
