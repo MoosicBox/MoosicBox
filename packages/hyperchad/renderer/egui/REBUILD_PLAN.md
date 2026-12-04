@@ -136,8 +136,10 @@ Submissions send the fields of enclosing parent forms, as vanilla-js does.
       supersedes an older one; 30 s request timeout (`HttpRequestTimeout`); a
       shared CSS selector subset (`hyperchad_transformer::selector`). A bare
       identifier now means a tag, as in HTML and bmux.
-- [ ] Title updates: `View` has no title field, so the window title is the one
-      `init` sets. Needs a model change first.
+- [x] Page titles: `View.title` (None keeps the current one) sets the egui window
+      title, the HTML `<title>` and, for swapped responses, `document.title`
+      through `X-HyperChad-Title`; bmux documents a no-op. The app titles its
+      main pages ("Albums - MoosicBox").
 - [x] Route handlers run on the App runtime. `build_egui(custom)` gets assets and
       action wiring. The `egui` module in the app crate is public.
 - [x] Wheel/touch scroll rebuild only geometry; background-only hover styles
@@ -148,9 +150,12 @@ Submissions send the fields of enclosing parent forms, as vanilla-js does.
 - [x] Frame-time benchmark on a 2000-card album grid (`tests/feedback/perf.rs`,
       `--release -- --ignored`): idle 9 ms, wheel 42 ms, hover 42 ms, first
       frames 82 ms.
-- [ ] App navigations sent through `render` aren't correlated with internal
-      ones, so a late App response can still overwrite a newer internal page.
-- [ ] Wheel frames still rerun `prepare_node` (~15 ms at 2000 cards).
+- [x] The newest navigation wins across App renders and renderer navigations
+      (a shared `NavigationClock`; stale full pages are dropped, fragments still
+      apply), in egui and bmux.
+- [x] Scroll frames rerun only position-dependent node state (`place_node`):
+      wheel ~29 ms, hover ~16 ms at 2000 cards.
+- [ ] SSE pushes (`view`/`partial_view`) don't carry titles yet.
 - [x] The calculator caches text measurements across passes and measures flex
       min-content only when a line shrinks: a full relayout of 2000 cards takes
       ~22 ms (was ~43 ms). The second pass for the root's scrollbar gutter stays.
@@ -171,7 +176,10 @@ Submissions send the fields of enclosing parent forms, as vanilla-js does.
       ("Egui on macOS through Nix"), including a checklist only a Mac can verify.
 - [ ] IME: feasible under Xvfb with a private D-Bus, `ibus-daemon` with XIM and
       an m17n engine, but not built.
-- [ ] `switchy_fs` warns on Windows that `entry_name` is never used.
+- [x] `switchy_fs` builds warning-free on Windows.
+- [ ] `.#hyperchad-web`'s Playwright headless shell (1228) doesn't match the
+      lockfile's (1194), and the shell's `LD_LIBRARY_PATH` crashes Chrome, so
+      local browser tests need a wrapper. CI uses the runner's Chrome.
 
 ## Phase 6 — Cleanup
 
