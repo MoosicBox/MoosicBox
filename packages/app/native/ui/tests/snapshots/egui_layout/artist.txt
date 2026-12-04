@@ -68,9 +68,10 @@ div [0 0 1000x600]
         div [0 490 1000x100]
           div [0 490 245x100]
             div#player-current-playing hidden
-            div#signal-path-dot [0 528 32x24]
-              button [8 528 24x24]
-                div [14 534 12x12]
+            div [221 532 24x16]
+              div hidden
+              button#signal-path-trigger [229 532 16x16]
+                div#signal-path-dot [229 532 16x16]
           div [245 490 490x100]
             div [395 505 190x40]
               button [400 505 40x40]
