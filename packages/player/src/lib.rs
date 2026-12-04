@@ -1479,27 +1479,31 @@ fn next_position(playback: &Playback, repeat: RepeatMode) -> Option<u16> {
 }
 
 #[cfg_attr(feature = "profiling", profiling::function)]
+/// Whether an update that sets `position` and/or `tracks` keeps the queue entry that's
+/// playing now.
+///
+/// While the queue stays the same, an entry is its position, so a duplicate of the
+/// current track elsewhere in the queue is a different entry. When the queue itself
+/// changes, the playing entry may have moved (callers shift the position along with the
+/// edit), so it's the same entry when the same track is at the position it ends up at.
 fn same_active_track(position: Option<u16>, tracks: Option<&[Track]>, playback: &Playback) -> bool {
-    match (position, tracks) {
-        (None, None) => true,
-        (Some(position), None) => playback.position == position,
-        (None, Some(tracks)) => {
-            tracks
-                .get(playback.position as usize)
-                .map(|x: &Track| &x.id)
+    let position = position.unwrap_or(playback.position);
+
+    match tracks {
+        Some(tracks) if !same_queue(tracks, &playback.tracks) => {
+            tracks.get(usize::from(position)).map(|x| &x.id)
                 == playback
                     .tracks
-                    .get(playback.position as usize)
-                    .map(|x: &Track| &x.id)
+                    .get(usize::from(playback.position))
+                    .map(|x| &x.id)
         }
-        (Some(position), Some(tracks)) => {
-            tracks.get(position as usize).map(|x: &Track| &x.id)
-                == playback
-                    .tracks
-                    .get(playback.position as usize)
-                    .map(|x: &Track| &x.id)
-        }
+        _ => position == playback.position,
     }
+}
+
+/// Whether two queues hold the same tracks in the same order.
+fn same_queue(a: &[Track], b: &[Track]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.id == b.id)
 }
 
 /// Global service port configuration.
@@ -1880,6 +1884,59 @@ mod tests {
 
         // Position 2, different from playback position 1
         assert!(!same_active_track(Some(2), Some(&tracks), &playback));
+    }
+
+    #[test_log::test]
+    fn same_active_track_tells_duplicates_apart_by_position() {
+        // Track 1 is queued twice; the first one is playing.
+        let tracks = vec![
+            create_test_track(1),
+            create_test_track(2),
+            create_test_track(1),
+        ];
+        let playback = Playback::new(
+            tracks.clone(),
+            Some(0),
+            AtomicF64::new(1.0),
+            PlaybackQuality::default(),
+            1,
+            "test".to_string(),
+            None,
+        );
+
+        // Choosing the other copy, with or without the (unchanged) queue, is a new entry
+        assert!(!same_active_track(Some(2), None, &playback));
+        assert!(!same_active_track(Some(2), Some(&tracks), &playback));
+        assert!(same_active_track(Some(0), Some(&tracks), &playback));
+    }
+
+    #[test_log::test]
+    fn same_active_track_follows_the_playing_entry_through_queue_edits() {
+        let tracks = vec![
+            create_test_track(1),
+            create_test_track(2),
+            create_test_track(3),
+        ];
+        let playback = Playback::new(
+            tracks,
+            Some(1),
+            AtomicF64::new(1.0),
+            PlaybackQuality::default(),
+            1,
+            "test".to_string(),
+            None,
+        );
+
+        // The playing track moved to the front, with the position shifted along
+        let moved = vec![
+            create_test_track(2),
+            create_test_track(1),
+            create_test_track(3),
+        ];
+        assert!(same_active_track(Some(0), Some(&moved), &playback));
+
+        // A different track ended up at the position
+        assert!(!same_active_track(Some(1), Some(&moved), &playback));
     }
 
     #[test_log::test]
