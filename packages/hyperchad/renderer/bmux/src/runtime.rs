@@ -6,9 +6,9 @@ use std::{
     time::Instant,
 };
 
-#[cfg(any(test, not(all(target_os = "linux", feature = "images"))))]
+#[cfg(any(test, not(all(unix, feature = "images"))))]
 use crate::presentation::BmuxPresenter;
-#[cfg(any(test, not(all(target_os = "linux", feature = "images"))))]
+#[cfg(any(test, not(all(unix, feature = "images"))))]
 use bmux_tui::terminal::Terminal;
 use bmux_tui::{
     event::Event,
@@ -22,17 +22,17 @@ use crate::{
     renderer::{Error, Shared},
 };
 
-#[cfg(any(test, not(all(target_os = "linux", feature = "images"))))]
+#[cfg(any(test, not(all(unix, feature = "images"))))]
 use std::io::{BufWriter, Write};
 
 // Buffer protocol fragments, not whole frames. Unlike BufWriter's default Drop,
 // never retry a failed frame after protocol cleanup or terminal restoration.
-#[cfg(any(test, not(all(target_os = "linux", feature = "images"))))]
+#[cfg(any(test, not(all(unix, feature = "images"))))]
 struct FrameWriter<W: Write> {
     inner: Option<BufWriter<W>>,
 }
 
-#[cfg(any(test, not(all(target_os = "linux", feature = "images"))))]
+#[cfg(any(test, not(all(unix, feature = "images"))))]
 impl<W: Write> FrameWriter<W> {
     fn new(writer: W) -> Self {
         Self {
@@ -46,7 +46,7 @@ impl<W: Write> FrameWriter<W> {
     }
 }
 
-#[cfg(any(test, not(all(target_os = "linux", feature = "images"))))]
+#[cfg(any(test, not(all(unix, feature = "images"))))]
 impl<W: Write> Write for FrameWriter<W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let result = self
@@ -69,7 +69,7 @@ impl<W: Write> Write for FrameWriter<W> {
     }
 }
 
-#[cfg(any(test, not(all(target_os = "linux", feature = "images"))))]
+#[cfg(any(test, not(all(unix, feature = "images"))))]
 impl<W: Write> Drop for FrameWriter<W> {
     fn drop(&mut self) {
         if let Some(buffer) = self.inner.take() {
@@ -153,7 +153,7 @@ fn input_admission_spans(
 }
 
 /// Retrieve unchanged opaque input for one explicit raw terminal connection.
-#[cfg(all(target_os = "linux", feature = "image-kitty"))]
+#[cfg(all(unix, feature = "image-kitty"))]
 pub fn take_unmatched_terminal_input(connection: u64) -> Option<Vec<u8>> {
     unmatched_registry()
         .lock()
@@ -162,7 +162,7 @@ pub fn take_unmatched_terminal_input(connection: u64) -> Option<Vec<u8>> {
         .take()
 }
 /// Enumerate raw connections with retained opaque input handles.
-#[cfg(all(target_os = "linux", feature = "image-kitty"))]
+#[cfg(all(unix, feature = "image-kitty"))]
 #[must_use]
 pub fn unmatched_terminal_connections() -> Vec<u64> {
     unmatched_registry()
@@ -173,14 +173,14 @@ pub fn unmatched_terminal_connections() -> Vec<u64> {
         .collect()
 }
 /// Release a retained connection queue after the host has drained or explicitly discarded it.
-#[cfg(all(target_os = "linux", feature = "image-kitty"))]
+#[cfg(all(unix, feature = "image-kitty"))]
 pub fn release_unmatched_terminal_input(connection: u64) {
     unmatched_registry()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&connection);
 }
-#[cfg(all(target_os = "linux", feature = "image-kitty"))]
+#[cfg(all(unix, feature = "image-kitty"))]
 fn unmatched_registry()
 -> &'static Mutex<std::collections::BTreeMap<u64, bmux_tui_runtime::input::OpaqueInputQueue>> {
     static QUEUES: std::sync::OnceLock<
@@ -188,12 +188,12 @@ fn unmatched_registry()
     > = std::sync::OnceLock::new();
     QUEUES.get_or_init(Mutex::default)
 }
-#[cfg(all(test, target_os = "linux", feature = "image-kitty"))]
+#[cfg(all(test, unix, feature = "image-kitty"))]
 fn unmatched_terminal_input() -> io::Result<bmux_tui_runtime::input::OpaqueInputQueue> {
     let (_, queue) = register_unmatched_terminal_input()?;
     Ok(queue)
 }
-#[cfg(all(target_os = "linux", feature = "image-kitty"))]
+#[cfg(all(unix, feature = "image-kitty"))]
 fn register_unmatched_terminal_input()
 -> io::Result<(u64, bmux_tui_runtime::input::OpaqueInputQueue)> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -218,9 +218,9 @@ fn register_unmatched_terminal_input()
     Ok((connection, queue))
 }
 
-#[cfg(all(target_os = "linux", feature = "image-kitty"))]
+#[cfg(all(unix, feature = "image-kitty"))]
 struct OpaqueConnectionLease(u64);
-#[cfg(all(target_os = "linux", feature = "image-kitty"))]
+#[cfg(all(unix, feature = "image-kitty"))]
 impl Drop for OpaqueConnectionLease {
     fn drop(&mut self) {
         let mut queues = unmatched_registry()
@@ -235,8 +235,9 @@ impl Drop for OpaqueConnectionLease {
     }
 }
 
-#[cfg(all(target_os = "linux", feature = "image-kitty"))]
+#[cfg(all(unix, feature = "image-kitty"))]
 async fn forward_raw_input(
+    shared: Arc<Shared>,
     mut reader: bmux_tui_runtime::input::ManagedRawInput,
     replies: bmux_tui_runtime::input::OpaqueInputQueue,
     handle: bmux_tui_runtime::RuntimeHandle<Message>,
@@ -258,8 +259,13 @@ async fn forward_raw_input(
             // Repeats are delivered as key events; releases carry no TUI action.
             Some(Ok(packet)) => match packet.into_event() {
                 Some(event) if is_quit_event(&event) => {
-                    handle.send(Message::Quit).await.map_err(|_| ())
+                    shared
+                        .stopping
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    let _ = handle.send(Message::Quit).await;
+                    break;
                 }
+                Some(Event::Paste(text)) if text.len() > shared.config.max_event_bytes => Ok(()),
                 Some(event) => handle.send_terminal(event).await.map_err(|_| ()),
                 None => Ok(()),
             },
@@ -347,12 +353,12 @@ async fn forward_terminal_input(
     reader.shutdown().await;
 }
 
-#[cfg(all(target_os = "linux", feature = "images"))]
+#[cfg(all(unix, feature = "images"))]
 #[derive(Default)]
 struct RestorationWriter {
     bytes: Vec<u8>,
 }
-#[cfg(all(target_os = "linux", feature = "images"))]
+#[cfg(all(unix, feature = "images"))]
 impl std::io::Write for RestorationWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.bytes.extend_from_slice(bytes);
@@ -371,24 +377,24 @@ async fn run_terminal(
     shared: Arc<Shared>,
     receiver: flume::Receiver<Message>,
 ) -> Result<(), Error> {
-    #[cfg(all(target_os = "linux", feature = "images"))]
-    let output = bmux_tui::terminal::LinuxTerminalOutput::open()?;
+    #[cfg(all(unix, feature = "images"))]
+    let output = bmux_tui::terminal::TtyOutput::open()?;
     // Verify stdout output ownership before entering raw/alternate-screen mode.
     // Guard remains in this stack through every success, failure and unwinding path.
-    #[cfg(all(target_os = "linux", feature = "images"))]
+    #[cfg(all(unix, feature = "images"))]
     let mut guard = TerminalGuard::enter(RestorationWriter::default())?;
-    #[cfg(not(all(target_os = "linux", feature = "images")))]
+    #[cfg(not(all(unix, feature = "images")))]
     let guard = TerminalGuard::enter(io::stdout())?;
     let size = terminal_size()?;
     let mut program = BmuxProgram::from_shared(Arc::clone(&shared));
     program.resize(size);
-    #[cfg(all(target_os = "linux", feature = "images"))]
+    #[cfg(all(unix, feature = "images"))]
     let mut presenter = crate::presentation::AsyncBmuxPresenter::new(
         output,
         bmux_tui::geometry::Rect::new(0, 0, size.width, size.height),
         &shared.config,
     );
-    #[cfg(not(all(target_os = "linux", feature = "images")))]
+    #[cfg(not(all(unix, feature = "images")))]
     let presenter = {
         let (writer, timing) = crate::presentation::TimedWriter::new(io::stdout());
         let terminal = Terminal::new(
@@ -399,7 +405,7 @@ async fn run_terminal(
         presenter.set_writer_timing(timing);
         presenter
     };
-    #[cfg(all(target_os = "linux", feature = "images"))]
+    #[cfg(all(unix, feature = "images"))]
     presenter
         .deliver_control(std::mem::take(
             &mut guard
@@ -408,21 +414,33 @@ async fn run_terminal(
                 .bytes,
         ))
         .await?;
-    #[cfg(all(target_os = "linux", feature = "image-kitty"))]
+    #[cfg(all(unix, feature = "image-kitty"))]
     let opaque_lease;
-    #[cfg(all(target_os = "linux", feature = "image-kitty"))]
-    let raw = if std::env::var("HYPERCHAD_BMUX_LOCAL_SHM").as_deref() == Ok("1") {
-        let reader = ManagedTerminalInput::start_raw_packets(64)?;
-        let replies = bmux_tui_runtime::input::OpaqueInputQueue::default();
-        let (connection, unmatched) = register_unmatched_terminal_input()?;
-        opaque_lease = Some(OpaqueConnectionLease(connection));
-        presenter
-            .enable_local_probe(replies.clone(), unmatched.clone())
-            .await?;
-        Some((reader, replies, unmatched))
-    } else {
+    #[cfg(all(unix, feature = "image-kitty"))]
+    // Ask the terminal whether it can read images from shared memory, which
+    // spares sending every image through the terminal as base64. Terminals
+    // that can't, or that are on another computer, fail the probe and get
+    // images the usual way. `HYPERCHAD_BMUX_LOCAL_SHM=0` skips the probe.
+    let raw = if std::env::var("HYPERCHAD_BMUX_LOCAL_SHM").as_deref() == Ok("0") {
         opaque_lease = None;
         None
+    } else {
+        match ManagedTerminalInput::start_raw_packets(64) {
+            Ok(reader) => {
+                let replies = bmux_tui_runtime::input::OpaqueInputQueue::default();
+                let (connection, unmatched) = register_unmatched_terminal_input()?;
+                opaque_lease = Some(OpaqueConnectionLease(connection));
+                presenter
+                    .enable_local_probe(replies.clone(), unmatched.clone())
+                    .await?;
+                Some((reader, replies, unmatched))
+            }
+            Err(error) => {
+                log::debug!("bmux shared memory probe unavailable: {error}");
+                opaque_lease = None;
+                None
+            }
+        }
     };
     let (runtime, handle) = Runtime::new(program, presenter, shared.config.runtime);
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
@@ -444,14 +462,14 @@ async fn run_terminal(
             }
         }
     });
-    #[cfg(all(target_os = "linux", feature = "image-kitty"))]
+    #[cfg(all(unix, feature = "image-kitty"))]
     let input = match raw {
         Some((reader, replies, _unmatched)) => {
-            tokio::spawn(forward_raw_input(reader, replies, handle, stop_rx))
+            tokio::spawn(forward_raw_input(shared, reader, replies, handle, stop_rx))
         }
         None => tokio::spawn(forward_terminal_input(shared, handle, stop_rx)),
     };
-    #[cfg(not(all(target_os = "linux", feature = "image-kitty")))]
+    #[cfg(not(all(unix, feature = "image-kitty")))]
     let input = tokio::spawn(forward_terminal_input(shared, handle, stop_rx));
     let result = Box::pin(runtime.run()).await;
     let _ = stop_tx.send(true);
@@ -478,11 +496,11 @@ async fn run_terminal(
             (*output, Some(error))
         }
     };
-    #[cfg(all(target_os = "linux", feature = "images"))]
+    #[cfg(all(unix, feature = "images"))]
     let cleanup = output.presenter.cleanup().await;
-    #[cfg(not(all(target_os = "linux", feature = "images")))]
+    #[cfg(not(all(unix, feature = "images")))]
     let cleanup = output.presenter.cleanup();
-    #[cfg(all(target_os = "linux", feature = "images"))]
+    #[cfg(all(unix, feature = "images"))]
     let leave = match guard.leave() {
         Ok(writer) if cleanup.is_ok() => output.presenter.deliver_control(writer.bytes).await,
         Ok(_) => Err(Box::new(io::Error::other(
@@ -490,9 +508,9 @@ async fn run_terminal(
         )) as Error),
         Err(error) => Err(Box::new(error) as Error),
     };
-    #[cfg(not(all(target_os = "linux", feature = "images")))]
+    #[cfg(not(all(unix, feature = "images")))]
     let leave = guard.leave();
-    #[cfg(all(target_os = "linux", feature = "image-kitty"))]
+    #[cfg(all(unix, feature = "image-kitty"))]
     drop(opaque_lease);
     if let Some(error) = primary {
         if let Err(cleanup_error) = cleanup {
@@ -512,7 +530,7 @@ async fn run_terminal(
 
 #[cfg(test)]
 mod tests {
-    #[cfg(all(target_os = "linux", feature = "image-kitty"))]
+    #[cfg(all(unix, feature = "image-kitty"))]
     #[test]
     fn opaque_connection_retrieval_is_exact_and_isolated() {
         let before = unmatched_terminal_connections();
@@ -540,7 +558,7 @@ mod tests {
         assert!(!unmatched_terminal_connections().contains(&first_id));
     }
 
-    #[cfg(all(target_os = "linux", feature = "images"))]
+    #[cfg(all(unix, feature = "images"))]
     #[tokio::test]
     async fn actual_bmux_runtime_quits_before_delayed_flush_without_publishing_frame() {
         use bmux_tui::geometry::Rect;
@@ -609,7 +627,7 @@ mod tests {
         assert_eq!(active.load(Ordering::SeqCst), 0, "no worker survives exit");
     }
 
-    #[cfg(all(target_os = "linux", feature = "images"))]
+    #[cfg(all(unix, feature = "images"))]
     #[test]
     fn restoration_writer_captures_bytes_without_resolving_stdout() {
         use std::io::Write;

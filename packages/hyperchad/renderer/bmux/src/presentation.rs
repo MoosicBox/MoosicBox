@@ -32,12 +32,12 @@ pub(crate) struct WriterTiming {
 }
 
 /// Transparent writer instrumentation, active only during a debug presentation.
-#[cfg(any(test, not(all(target_os = "linux", feature = "images"))))]
+#[cfg(any(test, not(all(unix, feature = "images"))))]
 pub(crate) struct TimedWriter<W> {
     inner: W,
     timing: TimingHandle,
 }
-#[cfg(any(test, not(all(target_os = "linux", feature = "images"))))]
+#[cfg(any(test, not(all(unix, feature = "images"))))]
 impl<W> TimedWriter<W> {
     pub(crate) fn new(inner: W) -> (Self, TimingHandle) {
         let timing = Arc::new(Mutex::new(None));
@@ -50,7 +50,7 @@ impl<W> TimedWriter<W> {
         )
     }
 }
-#[cfg(any(test, not(all(target_os = "linux", feature = "images"))))]
+#[cfg(any(test, not(all(unix, feature = "images"))))]
 impl<W: Write> Write for TimedWriter<W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if !log::log_enabled!(log::Level::Debug) {
@@ -156,7 +156,7 @@ impl<W: Write> BmuxPresenter<W> {
         }
     }
 
-    #[cfg(not(all(target_os = "linux", feature = "images")))]
+    #[cfg(not(all(unix, feature = "images")))]
     pub(crate) fn set_writer_timing(&mut self, timing: TimingHandle) {
         self.timing = Some(timing);
     }
@@ -255,7 +255,7 @@ impl<W: Write> Presenter<BmuxProgram> for BmuxPresenter<W> {
     }
 }
 
-#[cfg(all(target_os = "linux", feature = "images"))]
+#[cfg(all(unix, feature = "images"))]
 type AsyncInner<O> = bmux_tui_runtime::AsyncImageTerminalPresenter<
     fn(&mut BmuxProgram, &mut PaintCx<'_, '_>),
     bmux_tui_runtime::image_terminal_presenter::NoopPreparedConfiguration,
@@ -272,7 +272,7 @@ type AsyncInner<O> = bmux_tui_runtime::AsyncImageTerminalPresenter<
 
 /// Standalone Linux presenter: staging stays on the update loop; owned tty output
 /// runs independently. Application authority advances only with the exact token.
-#[cfg(all(target_os = "linux", feature = "images"))]
+#[cfg(all(unix, feature = "images"))]
 pub(crate) struct AsyncBmuxPresenter<O: bmux_tui_runtime::CancellableOutput> {
     graphics_available: bool,
     kitty_graphics_available: bool,
@@ -282,7 +282,7 @@ pub(crate) struct AsyncBmuxPresenter<O: bmux_tui_runtime::CancellableOutput> {
     unmatched: bmux_tui_runtime::input::OpaqueInputQueue,
 }
 
-#[cfg(all(target_os = "linux", feature = "images"))]
+#[cfg(all(unix, feature = "images"))]
 impl<O: bmux_tui_runtime::CancellableOutput> AsyncBmuxPresenter<O> {
     pub(crate) fn new(
         output: O,
@@ -354,7 +354,7 @@ impl<O: bmux_tui_runtime::CancellableOutput> AsyncBmuxPresenter<O> {
     }
 }
 
-#[cfg(all(target_os = "linux", feature = "images"))]
+#[cfg(all(unix, feature = "images"))]
 fn acknowledge_candidate(
     program: &mut BmuxProgram,
     token: Option<crate::program::PreparedCandidate>,
@@ -366,7 +366,7 @@ fn acknowledge_candidate(
     }
 }
 
-#[cfg(all(target_os = "linux", feature = "images"))]
+#[cfg(all(unix, feature = "images"))]
 impl<O: bmux_tui_runtime::CancellableOutput> Presenter<BmuxProgram> for AsyncBmuxPresenter<O> {
     type Error = Error;
     fn resize(&mut self, size: Size) {
@@ -867,7 +867,7 @@ mod writer_tests {
         assert!(log::log_enabled!(log::Level::Debug));
     }
 
-    #[cfg(all(target_os = "linux", feature = "images"))]
+    #[cfg(all(unix, feature = "images"))]
     #[tokio::test]
     async fn async_bmux_actual_path_defers_authority_and_keeps_exact_frame_under_slow_flush() {
         use bmux_tui::geometry::Rect;
