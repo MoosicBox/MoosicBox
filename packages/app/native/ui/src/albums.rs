@@ -298,6 +298,7 @@ pub fn album_page_content(
                                 width=130
                                 height=40
                                 background=#fff
+                                color=#000
                                 border-radius=5
                                 justify-content=center
                                 align-items=center
@@ -693,6 +694,7 @@ pub fn library_button(api_source: &ApiSource, album_id: &str, in_library: bool) 
                 width=130
                 height=40
                 background=#fff
+                color=#000
                 border-radius=5
                 justify-content=center
                 align-items=center
@@ -707,6 +709,7 @@ pub fn library_button(api_source: &ApiSource, album_id: &str, in_library: bool) 
                 width=130
                 height=40
                 background=#fff
+                color=#000
                 border-radius=5
                 justify-content=center
                 align-items=center

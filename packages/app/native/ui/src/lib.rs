@@ -1245,6 +1245,7 @@ pub fn action_button(label: &str, icon: &str, on_click: impl Into<OnClick>) -> C
                 width=130
                 height=40
                 background=#fff
+                color=#000
                 border-radius=5
                 justify-content=center
                 align-items=center
@@ -1260,6 +1261,7 @@ pub fn action_button(label: &str, icon: &str, on_click: impl Into<OnClick>) -> C
                 width=130
                 height=40
                 background=#fff
+                color=#000
                 border-radius=5
                 justify-content=center
                 align-items=center
