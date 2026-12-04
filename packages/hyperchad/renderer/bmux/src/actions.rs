@@ -652,6 +652,16 @@ impl ActionEngine {
         Ok(effects)
     }
 
+    /// The `Immediate` actions that have run, by source key and action index.
+    /// They run once per node, so dispatching them again does nothing.
+    pub(crate) fn ran_immediate(&self) -> BTreeSet<(&str, usize)> {
+        self.timing
+            .iter()
+            .filter(|(_, timing)| timing.immediate_definition.is_some())
+            .filter_map(|(owner, _)| Some((owner.source.key.as_str(), *owner.action.first()?)))
+            .collect()
+    }
+
     /// Earliest released-effect or delayed-load deadline in the caller's clock units.
     #[must_use]
     pub fn next_deadline(&self) -> Option<u64> {

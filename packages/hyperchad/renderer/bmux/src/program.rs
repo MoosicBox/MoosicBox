@@ -57,6 +57,8 @@ thread_local! {
     static CONTROL_GEOMETRY_WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     // (image-index node visits, lifecycle set checks), local to each test.
     static LIFECYCLE_WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    // Layouts done to run immediate actions, local to each test.
+    static IMMEDIATE_LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -2253,37 +2255,46 @@ impl BmuxProgram {
     }
 
     fn broadcast(&mut self, kind: &EventKind, value: Option<&str>) -> Result<(), Error> {
+        let immediate = matches!(kind, EventKind::Immediate);
         let mut keys = Vec::new();
-        let mut has_immediate = false;
-        visit(self.state.root(), &mut Vec::new(), &mut |node, path| {
-            has_immediate |= crate::actions::has_load_route(node)
-                || node.actions.iter().any(|action| {
-                    matches!(action.trigger, hyperchad_actions::ActionTrigger::Immediate)
-                });
-            if accepts_event(node, kind)
-                && !(matches!(kind, EventKind::Immediate)
-                    && self
-                        .restored_immediate
-                        .contains(&layout::node_key(node, path)))
-                && !(matches!(kind, EventKind::Immediate)
-                    && !node.actions.iter().any(|action| {
+        {
+            // Immediate actions and loads run once per node, so after every
+            // update only new nodes have any left to run
+            let ran = if immediate {
+                self.actions.ran_immediate()
+            } else {
+                BTreeSet::new()
+            };
+            visit(self.state.root(), &mut Vec::new(), &mut |node, path| {
+                if !accepts_event(node, kind) {
+                    return;
+                }
+                let key = layout::node_key(node, path);
+                if immediate {
+                    let actions_left = node.actions.iter().enumerate().any(|(index, action)| {
                         matches!(action.trigger, hyperchad_actions::ActionTrigger::Immediate)
-                    })
-                    && node.route.as_ref().is_some_and(|route| {
-                        self.loaded_routes.get(&layout::node_key(node, path)) == Some(route)
-                    }))
-            {
-                keys.push(layout::node_key(node, path));
-            }
-        });
+                            && !ran.contains(&(key.as_str(), index))
+                    });
+                    let load_left = crate::actions::has_load_route(node)
+                        && node
+                            .route
+                            .as_ref()
+                            .is_some_and(|route| self.loaded_routes.get(&key) != Some(route));
+                    if self.restored_immediate.contains(&key) || !(actions_left || load_left) {
+                        return;
+                    }
+                }
+                keys.push(key);
+            });
+        }
         // Lifecycle actions run before presentation, but still require current
         // document geometry. This layout is not published for pointer hit testing.
         if keys.is_empty() {
             return Ok(());
         }
-        let lifecycle_tree = if (has_immediate && matches!(kind, EventKind::Immediate))
-            || matches!(kind, EventKind::Resize)
-        {
+        let lifecycle_tree = if immediate || matches!(kind, EventKind::Resize) {
+            #[cfg(test)]
+            IMMEDIATE_LAYOUTS.with(|count| count.set(count.get() + 1));
             let mut options = self.options.clone();
             options.open_details = self.controls.details_open();
             let mut effective = self.state.root().clone();
@@ -6903,6 +6914,61 @@ mod runtime_regressions {
             program.state.root().children[0].str_id.as_deref(),
             Some("replacement")
         );
+    }
+
+    #[test]
+    fn updates_after_immediate_actions_ran_skip_their_layout() {
+        use hyperchad_actions::{Action, ActionTrigger, ActionType};
+
+        let mut program = program();
+        program
+            .apply_view(
+                View::from(Container {
+                    children: vec![
+                        Container {
+                            str_id: Some("visualization".into()),
+                            actions: vec![Action {
+                                trigger: ActionTrigger::Immediate,
+                                effect: ActionType::Custom {
+                                    action: "refresh".into(),
+                                }
+                                .into(),
+                            }],
+                            ..Default::default()
+                        },
+                        Container {
+                            str_id: Some("position".into()),
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                }),
+                None,
+            )
+            .unwrap();
+        assert_eq!(IMMEDIATE_LAYOUTS.with(std::cell::Cell::get), 1);
+
+        for second in 0..3 {
+            program
+                .apply_view(
+                    View::builder()
+                        .with_fragments(vec![Container {
+                            str_id: Some("position".into()),
+                            children: vec![Container {
+                                element: Element::Raw {
+                                    value: format!("0:0{second}"),
+                                },
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        }])
+                        .build(),
+                    None,
+                )
+                .unwrap();
+        }
+
+        assert_eq!(IMMEDIATE_LAYOUTS.with(std::cell::Cell::get), 1);
     }
 
     #[test]
