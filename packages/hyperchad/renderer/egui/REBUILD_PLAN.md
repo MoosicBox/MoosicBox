@@ -83,28 +83,34 @@ send fields of enclosing parent forms, as vanilla-js does.
 
 - [x] A layout or font error no longer blanks the whole window
       (`backend.rs:1057-1083`). Report it and keep painting what works.
-- [ ] `text-align: justify` no longer panics (`calc.rs:2663`).
+- [x] `text-align: justify` no longer panics (`calc.rs:2663`).
 - [x] Bundle Inter with real weights, add a fallback, and make headings bold by
       default.
 
 ## Phase 3 — Visual parity with HTML
 
-- [ ] Borders are part of the box model (shared calculator).
-- [ ] Scrollbars: painted, draggable and keyboard scrolling done
-      (`src/scrollbar.rs`). Still to do: touch scrolling, a gutter reserved in
-      layout (wire `scrollbar::SCROLLBAR_GUTTER_WIDTH` to the calculator), and a
-      bar for `overflow: scroll` without overflow. Un-ignore `calc.rs:3021`/`3083` and the gap tests at
+- [x] Borders are part of the box model (shared calculator, border-box like
+      the HTML renderer's `* { box-sizing: border-box }`).
+- [x] Scrollbars painted in a gutter the calculator reserves
+      (`with_scrollbar_size(SCROLLBAR_GUTTER_WIDTH)`), draggable, keyboard
+      scrolling; the previously ignored calculator tests now run.
+- [ ] Touch scrolling; a bar for `overflow: scroll` without overflow. Un-ignore `calc.rs:3021`/`3083` and the gap tests at
       `13858`/`13934`.
 - [x] `text-overflow: ellipsis` inherited from a container.
 - [x] Rounded clipping for images and content.
 - [x] `cursor` honoured. The window background from `init` is applied.
 - [x] Stacking of positioned elements (CSS Appendix E, no z-index).
-- [ ] Flex grow/shrink/basis; `text-align` with mixed inline content; `translate`.
+- [x] Flex grow/shrink/basis; `text-align` with mixed inline content; `translate`
+      (paint-only, its own stacking context).
 - [ ] Rounded clipping for text and native form widgets.
 - [ ] Decide `ImageFit::Default`: HTML emits `object-fit: unset` (fill), egui
       uses contain.
-- [ ] A malformed table degrades instead of failing. `user-select`,
-      `overflow-wrap`, link `target` and `debug` outlines are honoured.
+- [x] A malformed table degrades like the CSS table model instead of failing.
+- [ ] `user-select`, `overflow-wrap`, link `target` and `debug` outlines are
+      honoured.
+- [ ] Calculator approximations: flex text items don't shrink to their longest
+      word; `overflow-y: wrap` columns don't share cross space like
+      `align-content`; `text-align` still moves items of a flex row.
 
 ## Phase 4 — Contract and performance
 
