@@ -175,8 +175,14 @@ Submissions send the fields of enclosing parent forms, as vanilla-js does.
 - [x] `.github/workflows/egui-visual.yml` passes `actionlint`; still never run.
 - [ ] macOS run on real hardware: steps in `packages/app/native/README.md`
       ("Egui on macOS through Nix"), including a checklist only a Mac can verify.
-- [ ] IME: feasible under Xvfb with a private D-Bus, `ibus-daemon` with XIM and
-      an m17n engine, but not built.
+- [x] IME: scenarios run under a real input method (private D-Bus, `ibus-daemon
+      --xim`, the m17n `latn-post` engine; `scripts/native-ime.py`).
+      `acceptance-ime`, `acceptance-ime-control` and `seeded-ime-search` cover
+      preedit, commit, cancel, focus loss mid-composition, and shortcuts not
+      firing while composing. Fixed: a composition left open by focus loss kept
+      swallowing global keys.
+- [ ] winit 0.30 on X11 drops XIM preedit updates after a mid-composition commit
+      until the next preedit start (commits still arrive).
 - [x] `switchy_fs` builds warning-free on Windows.
 - [ ] `.#hyperchad-web`'s Playwright headless shell (1228) doesn't match the
       lockfile's (1194), and the shell's `LD_LIBRARY_PATH` crashes Chrome, so
