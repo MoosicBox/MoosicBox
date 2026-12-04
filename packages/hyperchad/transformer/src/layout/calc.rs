@@ -2339,6 +2339,9 @@ macro_rules! flex_on_axis {
                                                 new_size = min;
                                             }
                                         } else if let Some(min) = paste!(child.[<calculated_child_min_ $size>]) {
+                                            // The minimum includes the item's own
+                                            // margins and insets; the size doesn't.
+                                            let min = (min - (remaining_size - remaining_container_size)).max(0.0);
                                             // A flex line along this axis shrinks its
                                             // items to fit instead of growing past
                                             // the space it is stretched to.
@@ -6685,6 +6688,27 @@ mod test {
     }
 
     #[test_log::test]
+    fn stretched_row_items_keep_their_padding_outside_the_content() {
+        // Like the settings page's padded buttons in a `justify-content` row
+        let mut container: Container = html! {
+            div sx-dir="row" sx-justify-content="center" sx-width=(200) {
+                div sx-padding-x=(10) sx-padding-y=(5) { "ab" }
+            }
+        }
+        .into_string()
+        .try_into()
+        .unwrap();
+        container.calculated_width = Some(400.0);
+        container.calculated_height = Some(100.0);
+
+        CALCULATOR.calc(&mut container);
+
+        let row = &container.children[0];
+        pretty_assertions::assert_eq!(row.calculated_height, Some(24.0));
+        pretty_assertions::assert_eq!(row.children[0].calculated_height, Some(14.0));
+    }
+
+    #[test_log::test]
     fn inline_content_of_a_block_container_shares_line_boxes() {
         // Like the settings page's `div { "Name: " input }`
         let mut container: Container = html! {
@@ -9627,7 +9651,8 @@ mod test {
                 children: vec![
                     Container {
                         children: vec![Container {
-                            calculated_width: Some(20.0),
+                            // Its 20px padding fills the parent; no content
+                            calculated_width: Some(0.0),
                             calculated_padding_right: Some(20.0),
                             calculated_x: Some(0.0),
                             ..container.children[0].children[0].clone()
