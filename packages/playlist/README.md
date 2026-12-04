@@ -18,6 +18,7 @@ With the `api` feature, `api::bind_services` serves:
 - `GET`, `PATCH`, `DELETE /playlist?playlistId=`: get, rename and delete one
 - `GET`, `POST /playlist-tracks?playlistId=`: list and append tracks
 - `DELETE /playlist-tracks?playlistId=&position=`: remove a track
+- `POST /playlist-tracks/move?playlistId=&from=&to=`: move a track to another position
 - `GET`, `POST`, `DELETE /liked-tracks`: list, like and unlike tracks
 
 ## Features

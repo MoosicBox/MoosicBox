@@ -245,6 +245,79 @@ pub async fn remove_playlist_track(
     Ok(true)
 }
 
+/// Moves the track at position `from` (counting from zero) in the playlist
+/// with `id` to position `to`, shifting the tracks between them by one.
+/// Returns whether both positions are in the playlist.
+///
+/// A playlist's order is the order of its entries' IDs, so the move keeps
+/// the IDs where they are and shifts the tracks across them, all in one
+/// transaction.
+///
+/// # Errors
+///
+/// * If a database error occurs
+pub async fn move_playlist_track(
+    db: &LibraryDatabase,
+    id: u64,
+    from: usize,
+    to: usize,
+) -> Result<bool, DatabaseFetchError> {
+    let entries = db
+        .select("playlist_tracks")
+        .where_eq("playlist_id", id)
+        .sort("id", SortDirection::Asc)
+        .execute(&**db)
+        .await?;
+    if from >= entries.len() || to >= entries.len() {
+        return Ok(false);
+    }
+    if from == to {
+        return Ok(true);
+    }
+
+    // Read every row before writing, so nothing can fail half way through
+    // the transaction except the writes themselves
+    let ids = entries
+        .iter()
+        .map(|entry| entry.to_value::<u64>("id"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut moved = entries
+        .iter()
+        .map(|entry| {
+            Ok::<_, DatabaseFetchError>((
+                entry.to_value::<String>("track_id")?,
+                entry.to_value::<String>("type")?,
+                entry.to_value::<f64>("duration")?,
+                entry.to_value::<String>("data")?,
+            ))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let entry = moved.remove(from);
+    moved.insert(to, entry);
+
+    let tx = db.begin_transaction().await?;
+    for index in from.min(to)..=from.max(to) {
+        let (track_id, track_type, duration, data) = &moved[index];
+        let result = tx
+            .update("playlist_tracks")
+            .where_eq("id", ids[index])
+            .value("track_id", track_id.as_str())
+            .value("type", track_type.as_str())
+            .value("duration", *duration)
+            .value("data", data.as_str())
+            .execute(&*tx)
+            .await;
+        if let Err(e) = result {
+            tx.rollback().await?;
+            return Err(e.into());
+        }
+    }
+    tx.commit().await?;
+    touch(db, id).await?;
+
+    Ok(true)
+}
+
 /// Returns the liked tracks, most recently liked first.
 ///
 /// # Errors
@@ -387,6 +460,15 @@ mod tests {
         tracks.iter().map(|track| track.title.as_str()).collect()
     }
 
+    async fn playlist_titles(db: &LibraryDatabase, id: u64) -> Vec<String> {
+        get_playlist_tracks(db, id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|track| track.title)
+            .collect()
+    }
+
     #[test_log::test(switchy_async::test)]
     async fn test_playlist_lifecycle() {
         let db = library().await;
@@ -431,6 +513,80 @@ mod tests {
         assert_eq!(get_playlist(&db, created.id).await.unwrap(), None);
         assert_eq!(get_playlists(&db).await.unwrap(), []);
         assert_eq!(get_playlist_tracks(&db, created.id).await.unwrap(), []);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_moving_a_playlist_track_shifts_the_ones_between() {
+        let db = library().await;
+        let tracks = [10.0, 20.0, 30.0, 40.0, 50.0]
+            .into_iter()
+            .zip(1..)
+            .map(|(duration, id)| track(id, duration))
+            .collect();
+        let playlist = create_playlist(
+            &db,
+            &CreatePlaylist {
+                name: "Mix".into(),
+                tracks,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(move_playlist_track(&db, playlist.id, 0, 3).await.unwrap());
+        assert_eq!(
+            playlist_titles(&db, playlist.id).await,
+            ["Track 2", "Track 3", "Track 4", "Track 1", "Track 5"]
+        );
+
+        assert!(move_playlist_track(&db, playlist.id, 4, 1).await.unwrap());
+        assert_eq!(
+            playlist_titles(&db, playlist.id).await,
+            ["Track 2", "Track 5", "Track 3", "Track 4", "Track 1"]
+        );
+
+        assert!(move_playlist_track(&db, playlist.id, 2, 2).await.unwrap());
+        assert!(!move_playlist_track(&db, playlist.id, 0, 5).await.unwrap());
+        assert!(!move_playlist_track(&db, playlist.id, 5, 0).await.unwrap());
+        assert!(
+            !move_playlist_track(&db, playlist.id + 1, 0, 1)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            playlist_titles(&db, playlist.id).await,
+            ["Track 2", "Track 5", "Track 3", "Track 4", "Track 1"]
+        );
+
+        // Each track keeps its own details, and the playlist its totals
+        let moved = get_playlist_tracks(&db, playlist.id).await.unwrap();
+        assert!((moved[1].duration - 50.0).abs() < f64::EPSILON);
+        assert_eq!(moved[1].track_id, Id::Number(5));
+        let summary = get_playlist(&db, playlist.id).await.unwrap().unwrap();
+        assert_eq!(summary.track_count, 5);
+        assert!((summary.duration - 150.0).abs() < f64::EPSILON);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_moving_tracks_leaves_other_playlists_alone() {
+        let db = library().await;
+        let create = |name: &str, ids: [u64; 2]| CreatePlaylist {
+            name: name.into(),
+            tracks: ids.map(|id| track(id, 1.0)).to_vec(),
+        };
+        let first = create_playlist(&db, &create("First", [1, 2]))
+            .await
+            .unwrap();
+        let second = create_playlist(&db, &create("Second", [3, 4]))
+            .await
+            .unwrap();
+
+        assert!(move_playlist_track(&db, first.id, 1, 0).await.unwrap());
+        assert_eq!(playlist_titles(&db, first.id).await, ["Track 2", "Track 1"]);
+        assert_eq!(
+            playlist_titles(&db, second.id).await,
+            ["Track 3", "Track 4"]
+        );
     }
 
     #[test_log::test(switchy_async::test)]

@@ -8,6 +8,7 @@
 //! * GET `/playlist-tracks` - A playlist's tracks
 //! * POST `/playlist-tracks` - Add tracks to the end of a playlist
 //! * DELETE `/playlist-tracks` - Remove a track from a playlist
+//! * POST `/playlist-tracks/move` - Move a track to another position
 //! * GET `/liked-tracks` - The liked tracks, most recently liked first
 //! * POST `/liked-tracks` - Like a track
 //! * DELETE `/liked-tracks` - Unlike a track
@@ -49,6 +50,7 @@ pub fn bind_services<
         .service(playlist_tracks_endpoint)
         .service(add_playlist_tracks_endpoint)
         .service(remove_playlist_track_endpoint)
+        .service(move_playlist_track_endpoint)
         .service(liked_tracks_endpoint)
         .service(like_track_endpoint)
         .service(unlike_track_endpoint)
@@ -68,6 +70,7 @@ pub fn bind_services<
         playlist_tracks_endpoint,
         add_playlist_tracks_endpoint,
         remove_playlist_track_endpoint,
+        move_playlist_track_endpoint,
         liked_tracks_endpoint,
         like_track_endpoint,
         unlike_track_endpoint,
@@ -92,6 +95,18 @@ pub struct PlaylistTrackQuery {
     playlist_id: u64,
     /// The track's position in the playlist, counting from zero.
     position: usize,
+}
+
+/// Query parameters moving a track within a playlist.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovePlaylistTrackQuery {
+    /// The playlist's ID.
+    playlist_id: u64,
+    /// The track's position, counting from zero.
+    from: usize,
+    /// The position it moves to.
+    to: usize,
 }
 
 /// Lists every playlist, most recently changed first.
@@ -356,6 +371,46 @@ pub async fn remove_playlist_track_endpoint(
     db: LibraryDatabase,
 ) -> Result<HttpResponse> {
     if crate::remove_playlist_track(&db, query.playlist_id, query.position)
+        .await
+        .map_err(ErrorInternalServerError)?
+    {
+        Ok(HttpResponse::NoContent().finish())
+    } else {
+        Err(ErrorNotFound("Track not found"))
+    }
+}
+
+/// Moves a track to another position in its playlist, shifting the tracks
+/// between by one.
+///
+/// # Errors
+///
+/// * If the playlist has no track at either position
+/// * If writing the new order to the database fails
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Playlist"],
+        post,
+        path = "/playlist-tracks/move",
+        description = "Move a track to another position in its playlist",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("playlistId" = u64, Query, description = "The playlist's ID"),
+            ("from" = usize, Query, description = "The track's position, counting from zero"),
+            ("to" = usize, Query, description = "The position it moves to"),
+        ),
+        responses(
+            (status = 204, description = "The track moved"),
+            (status = 404, description = "The playlist has no track at one of the positions"),
+        )
+    )
+)]
+#[route("/playlist-tracks/move", method = "POST")]
+pub async fn move_playlist_track_endpoint(
+    query: web::Query<MovePlaylistTrackQuery>,
+    db: LibraryDatabase,
+) -> Result<HttpResponse> {
+    if crate::move_playlist_track(&db, query.playlist_id, query.from, query.to)
         .await
         .map_err(ErrorInternalServerError)?
     {
