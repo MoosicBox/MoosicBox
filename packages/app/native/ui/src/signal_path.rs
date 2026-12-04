@@ -53,19 +53,20 @@ pub fn signal_path_dot_slot(playing: bool) -> Containers {
         SignalQuality::Idle
     };
     container! {
-        div
-            #signal-path-trigger
-            width=24
-            height=24
-            margin-left=8
-            direction=row
-            align-items=center
-            justify-content=center
-            cursor=pointer
-            hx-get="/signal-path"
-            fx-click=fx { element_by_id(SIGNAL_PATH_POPOVER_ID).toggle_visibility() }
-        {
-            div hx-get="/signal-path-dot" hx-trigger="load" {
+        div direction=row align-items=center {
+            div width=0 height=0 hx-get="/signal-path-dot" hx-trigger="load" {}
+            button
+                #signal-path-trigger
+                width=24
+                height=24
+                margin-left=8
+                direction=row
+                align-items=center
+                justify-content=center
+                cursor=pointer
+                hx-get="/signal-path"
+                fx-click=fx { element_by_id(SIGNAL_PATH_POPOVER_ID).toggle_visibility() }
+            {
                 (signal_path_dot(playing, quality))
             }
         }
