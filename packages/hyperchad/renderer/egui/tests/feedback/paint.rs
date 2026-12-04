@@ -140,3 +140,56 @@ fn unknown_family_and_weight_render_with_fallback_faces() {
             .unwrap()
     );
 }
+
+fn ends_with_ellipsis(text: &egui::epaint::TextShape) -> bool {
+    text.galley
+        .rows
+        .last()
+        .and_then(|row| row.glyphs.last())
+        .is_some_and(|glyph| glyph.chr == '…')
+}
+
+#[test]
+fn text_overflow_ellipsis_comes_from_the_block_container_like_css() {
+    const LONG: &str = "A very long album title that cannot fit in the box";
+    let (mut driver, output) = render(&format!(
+        r##"
+        <div sx-dir="col" sx-width="600" sx-height="400" sx-color="#000000">
+            <div id="ellipsis" sx-max-width="200" sx-overflow-x="hidden" sx-white-space="preserve" sx-text-overflow="ellipsis">{LONG} 1</div>
+            <div sx-max-width="200" sx-overflow-x="hidden" sx-white-space="preserve" sx-text-overflow="ellipsis"><a href="/a">{LONG} 2</a></div>
+            <div sx-max-width="200" sx-overflow-x="hidden" sx-white-space="preserve" sx-text-overflow="ellipsis"><div>{LONG} 3</div></div>
+            <div sx-max-width="200" sx-overflow-x="hidden" sx-white-space="preserve">{LONG} 4</div>
+            <div sx-max-width="200" sx-white-space="preserve" sx-text-overflow="ellipsis">{LONG} 5</div>
+            <div sx-max-width="200" sx-overflow-x="hidden" sx-text-overflow="ellipsis">{LONG} 6</div>
+            <div sx-max-width="200" sx-overflow-x="hidden" sx-white-space="preserve" sx-text-overflow="ellipsis">Short 7</div>
+        </div>
+        "##
+    ));
+    assert!(driver.app.take_diagnostics().is_empty());
+    let painted = texts(&output);
+    let find = |suffix: &str| {
+        painted
+            .iter()
+            .find(|text| text.galley.job.text.ends_with(suffix))
+            .unwrap_or_else(|| panic!("no painted text ending {suffix:?}: {painted:?}"))
+    };
+    let block = driver.app.geometry()["ellipsis"];
+    for case in [" 1", " 2"] {
+        let text = find(case);
+        assert!(ends_with_ellipsis(text), "case{case} is ellipsized");
+        assert_eq!(text.galley.rows.len(), 1);
+        assert!(
+            text.pos.x + text.galley.size().x <= block.right() + 0.5,
+            "case{case} ends inside the block: {} > {}",
+            text.pos.x + text.galley.size().x,
+            block.right()
+        );
+    }
+    // Not inherited by a block child, and only with clipped, unwrapped lines.
+    for case in [" 3", " 4", " 5", " 6", " 7"] {
+        assert!(
+            !ends_with_ellipsis(find(case)),
+            "case{case} is not ellipsized"
+        );
+    }
+}

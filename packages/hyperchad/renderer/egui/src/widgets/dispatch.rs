@@ -154,10 +154,11 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
             .copied()
             .unwrap_or(1.0);
         self.opacity.insert(stamp.key, parent * own.clamp(0.0, 1.0));
-        let style = text::TextStyle::resolve(
+        let mut style = text::TextStyle::resolve(
             calculated,
             geometry.parent.and_then(|key| self.text_styles.get(&key)),
         );
+        style.establish_ellipsis(calculated, geometry.content_box);
         self.text_styles.insert(stamp.key, style);
         Ok(())
     }
@@ -187,10 +188,11 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
         }
         let opacity = parent_opacity * own_opacity.clamp(0.0, 1.0);
         self.opacity.insert(stamp.key, opacity);
-        let text_style = text::TextStyle::resolve(
+        let mut text_style = text::TextStyle::resolve(
             calculated,
             geometry.parent.and_then(|key| self.text_styles.get(&key)),
         );
+        text_style.establish_ellipsis(calculated, geometry.content_box);
         self.text_styles.insert(stamp.key, text_style.clone());
         // Even fully clipped ancestors prepare inherited state for escaping children.
         if geometry.visible_bounds().is_none() {

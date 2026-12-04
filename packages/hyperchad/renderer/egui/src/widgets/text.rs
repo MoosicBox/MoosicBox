@@ -4,8 +4,11 @@ use crate::text_layout::{FontRegistry, request_job};
 use eframe::egui::{self, Align, Color32, Stroke};
 use hyperchad_transformer::layout::font::{TextFontFamily, TextFontWeight, TextMeasureRequest};
 use hyperchad_transformer::{
-    Container,
-    models::{TextAlign, TextDecorationLine, TextDecorationStyle, TextOverflow, WhiteSpace},
+    Container, Element,
+    models::{
+        LayoutOverflow, TextAlign, TextDecorationLine, TextDecorationStyle, TextOverflow,
+        WhiteSpace,
+    },
 };
 
 use super::paint::color;
@@ -20,12 +23,17 @@ pub(super) struct TextStyle {
     text_decoration: Option<hyperchad_transformer::TextDecoration>,
     text_align: Option<TextAlign>,
     white_space: Option<WhiteSpace>,
+    /// Screen-space line end of the nearest block container that ellipsizes
+    /// its inline content (`text-overflow: ellipsis`). Not inherited past
+    /// block-level descendants, as `text-overflow` is not inherited in CSS.
+    ellipsis_edge: Option<f32>,
 }
 
 impl TextStyle {
     pub(super) fn resolve(node: &Container, parent: Option<&Self>) -> Self {
         let inherited = parent.cloned().unwrap_or_default();
         Self {
+            ellipsis_edge: inherited.ellipsis_edge.filter(|_| is_inline(node)),
             size: node.calculated_font_size.or(inherited.size),
             color: node.color.or(inherited.color),
             font_family: node.font_family.clone().or(inherited.font_family),
@@ -41,6 +49,36 @@ impl TextStyle {
             white_space: node.white_space.or(inherited.white_space),
         }
     }
+
+    /// Makes `node` the ellipsis block for its inline content when CSS would:
+    /// `text-overflow: ellipsis` on a block container (not a flex container)
+    /// whose inline overflow is clipped (`overflow-x` hidden, auto or scroll)
+    /// and whose lines do not wrap (`white-space: pre`).
+    pub(super) fn establish_ellipsis(&mut self, node: &Container, content_box: egui::Rect) {
+        if node.text_overflow == Some(TextOverflow::Ellipsis)
+            && !is_text(node)
+            && !node.is_flex_container()
+            && matches!(
+                node.overflow_x,
+                LayoutOverflow::Hidden | LayoutOverflow::Auto | LayoutOverflow::Scroll
+            )
+            && self.white_space == Some(WhiteSpace::Preserve)
+        {
+            self.ellipsis_edge = Some(content_box.right());
+        }
+    }
+}
+
+const fn is_text(node: &Container) -> bool {
+    matches!(node.element, Element::Text { .. } | Element::Raw { .. })
+}
+
+/// Inline-level in the HTML renderer: text runs, and spans/anchors that are not
+/// flex containers. Their text shares the line boxes of the enclosing block.
+fn is_inline(node: &Container) -> bool {
+    is_text(node)
+        || (matches!(node.element, Element::Span | Element::Anchor { .. })
+            && !node.is_flex_container())
 }
 
 fn resolved_weight(style: &TextStyle, baseline: Option<u16>) -> Result<TextFontWeight, String> {
@@ -104,16 +142,29 @@ pub(super) fn paint_text(
         Some(TextAlign::End) => Align::RIGHT,
     };
     job.justify = matches!(style.text_align, Some(TextAlign::Justify));
-    if matches!(node.text_overflow, Some(TextOverflow::Ellipsis)) {
-        job.wrap.max_width = rect.width().max(0.0);
-        job.wrap.max_rows = 1;
-        job.wrap.break_anywhere = true;
-        job.wrap.overflow_character = Some('…');
-    }
+    let ellipsis_edge = if matches!(node.text_overflow, Some(TextOverflow::Ellipsis)) {
+        Some(rect.right())
+    } else {
+        style.ellipsis_edge
+    };
+    // Only a single overflowing line is ellipsized; an overflowing line aligns
+    // to the start, as in CSS.
+    let ellipsized = ellipsis_edge
+        .filter(|edge| rect.right() > edge + 0.01 && !job.text.contains('\n'))
+        .map(|edge| {
+            job.wrap.max_width = (edge - rect.left()).max(0.0);
+            job.wrap.max_rows = 1;
+            job.wrap.break_anywhere = true;
+            job.wrap.overflow_character = Some('…');
+            job.halign = Align::LEFT;
+            job.justify = false;
+        })
+        .is_some();
     let galley = painter.layout_job(job);
     // Galley row positions already contain horizontal alignment offsets.
     let origin = egui::pos2(
         match style.text_align {
+            _ if ellipsized => rect.left(),
             Some(TextAlign::Center) => rect.center().x,
             Some(TextAlign::End) => rect.right(),
             None | Some(TextAlign::Start | TextAlign::Justify) => rect.left(),
