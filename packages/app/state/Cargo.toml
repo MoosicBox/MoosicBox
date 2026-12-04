@@ -20,7 +20,7 @@ hyperchad                = { workspace = true, features = ["state-sqlite"] }
 moosicbox_app_models     = { workspace = true }
 moosicbox_assert         = { workspace = true }
 moosicbox_audio_output   = { workspace = true }
-moosicbox_audio_pipeline_models = { workspace = true }
+moosicbox_audio_pipeline_models = { workspace = true, features = ["serde"] }
 moosicbox_audio_zone     = { workspace = true }
 moosicbox_logging        = { workspace = true }
 moosicbox_music_api      = { workspace = true }
