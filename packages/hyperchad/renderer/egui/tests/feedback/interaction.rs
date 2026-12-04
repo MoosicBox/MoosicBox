@@ -498,3 +498,44 @@ fn web_links_and_navigate_are_handed_to_the_host_browser() {
     assert!(driver.app.drain_navigation().is_empty());
     assert!(!driver.app.take_diagnostics().is_empty());
 }
+
+/// Like the album grid's cover: hovering it shows its hidden play overlay
+/// (`fx-hover=fx { show_last_child() }`), whose button can then be clicked.
+#[test]
+fn hovering_a_cover_reveals_its_overlay() {
+    let mut root = fixture::parse(
+        r##"
+        <div id="root" sx-width="640" sx-height="480" sx-padding="20">
+            <a id="card" href="/album" sx-width="200">
+                <div id="cover" sx-width="200" sx-height="200" sx-position="relative">
+                    <div id="art" sx-width="200" sx-height="200" sx-background="#444"></div>
+                    <div id="overlay" sx-width="200" sx-height="200" sx-position="absolute" sx-visibility="hidden">
+                        <button id="play" sx-position="absolute" sx-bottom="5%" sx-left="5%" sx-width="50" sx-height="50" sx-background="#fff"></button>
+                    </div>
+                </div>
+            </a>
+        </div>
+        "##,
+    );
+    fixture::find_mut(&mut root, "cover")
+        .expect("cover")
+        .actions
+        .push(Action {
+            trigger: ActionTrigger::Hover,
+            effect: ActionType::show_last_child().into(),
+        });
+    let mut driver = Driver::new(root);
+    driver.settle_on(&["card", "cover", "art"]);
+    assert!(!driver.app.geometry().contains_key("play"));
+
+    let center = driver.app.geometry()["art"].center();
+    driver.step(vec![egui::Event::PointerMoved(center)]);
+    driver.step(vec![]);
+    driver.step(vec![]);
+    assert!(
+        driver.app.geometry().contains_key("play"),
+        "{:?} {:?}",
+        driver.app.geometry().keys().collect::<Vec<_>>(),
+        driver.app.take_diagnostics()
+    );
+}
