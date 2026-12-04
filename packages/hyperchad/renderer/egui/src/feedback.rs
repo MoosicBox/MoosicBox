@@ -874,6 +874,13 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
                         self.app.response_effects.push(metadata);
                     }
                     Ok(crate::routing::NativeOutcome::NoContent) => {}
+                    // A request cancelled or superseded (its source left the
+                    // page, or a newer one replaced it) is dropped, as htmx
+                    // and vanilla-js abort it silently.
+                    Err(
+                        error @ (crate::routing::RoutingError::Cancelled
+                        | crate::routing::RoutingError::Stale),
+                    ) => log::debug!("route {}: dropped ({error})", completion.context.path),
                     Err(error) => self.app.diagnostics.push(error.to_string()),
                 }
             }
