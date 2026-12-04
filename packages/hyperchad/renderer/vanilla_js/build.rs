@@ -82,6 +82,10 @@ fn main() {
         "actions-immediate",
         #[cfg(feature = "plugin-actions-mouse-down")]
         "actions-mouse-down",
+        #[cfg(feature = "plugin-actions-context-menu")]
+        "actions-context-menu",
+        #[cfg(feature = "plugin-actions-drop")]
+        "actions-drop",
         #[cfg(feature = "plugin-actions-mouse-over")]
         "actions-mouse-over",
         #[cfg(feature = "plugin-actions-key-down")]

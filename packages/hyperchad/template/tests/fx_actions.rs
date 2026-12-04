@@ -2239,3 +2239,23 @@ fn test_toggle_display_class_selector() {
         other => panic!("toggle_display on class selector should work, got: {other:?}"),
     }
 }
+
+#[test]
+fn test_fx_context_menu_and_drop_triggers() {
+    let containers = container! {
+        div
+            id="row"
+            fx-context-menu=(ActionType::show_by_id(Target::literal("menu")))
+            fx-drop=(ActionType::hide_by_id(Target::literal("menu")))
+        {
+            "Row"
+        }
+    };
+
+    let triggers = containers[0]
+        .actions
+        .iter()
+        .map(|action| action.trigger.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(triggers, [ActionTrigger::ContextMenu, ActionTrigger::Drop]);
+}

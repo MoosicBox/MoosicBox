@@ -766,6 +766,18 @@ fn get_actions(tag: &HTMLTag) -> Vec<Action> {
             effect: parse_effect(action),
         });
     }
+    if let Some(action) = get_tag_attr_value_owned(tag, "fx-context-menu") {
+        actions.push(Action {
+            trigger: ActionTrigger::ContextMenu,
+            effect: parse_effect(action),
+        });
+    }
+    if let Some(action) = get_tag_attr_value_owned(tag, "fx-drop") {
+        actions.push(Action {
+            trigger: ActionTrigger::Drop,
+            effect: parse_effect(action),
+        });
+    }
     if let Some(action) = get_tag_attr_value_owned(tag, "fx-hover") {
         actions.push(Action {
             trigger: ActionTrigger::Hover,

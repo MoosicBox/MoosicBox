@@ -1663,6 +1663,8 @@ impl Generator {
             "hover" => quote! { hyperchad_actions::ActionTrigger::Hover },
             "change" => quote! { hyperchad_actions::ActionTrigger::Change },
             "mouse-down" => quote! { hyperchad_actions::ActionTrigger::MouseDown },
+            "context-menu" => quote! { hyperchad_actions::ActionTrigger::ContextMenu },
+            "drop" => quote! { hyperchad_actions::ActionTrigger::Drop },
             "key-down" => quote! { hyperchad_actions::ActionTrigger::KeyDown },
             "http-before-request" => quote! { hyperchad_actions::ActionTrigger::HttpBeforeRequest },
             "http-after-request" => quote! { hyperchad_actions::ActionTrigger::HttpAfterRequest },

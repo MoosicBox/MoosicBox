@@ -1318,6 +1318,8 @@ pub fn should_trigger_action(trigger: &ActionTrigger, event_type: &str) -> bool 
         ActionTrigger::Click => event_type == "click",
         ActionTrigger::ClickOutside => event_type == "click_outside",
         ActionTrigger::MouseDown => event_type == "mouse_down",
+        ActionTrigger::ContextMenu => event_type == "context_menu",
+        ActionTrigger::Drop => event_type == "drop",
         ActionTrigger::KeyDown => event_type == "key_down",
         ActionTrigger::Hover => event_type == "hover",
         ActionTrigger::Change => event_type == "change",

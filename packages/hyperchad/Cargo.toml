@@ -325,6 +325,14 @@ renderer-vanilla-js-plugin-actions-click-outside = [
     "hyperchad_app?/plugin-actions-click-outside",
     "hyperchad_renderer_vanilla_js?/plugin-actions-click-outside",
 ]
+renderer-vanilla-js-plugin-actions-context-menu = [
+    "hyperchad_app?/plugin-actions-context-menu",
+    "hyperchad_renderer_vanilla_js?/plugin-actions-context-menu",
+]
+renderer-vanilla-js-plugin-actions-drop = [
+    "hyperchad_app?/plugin-actions-drop",
+    "hyperchad_renderer_vanilla_js?/plugin-actions-drop",
+]
 renderer-vanilla-js-plugin-actions-event = [
     "hyperchad_app?/plugin-actions-event",
     "hyperchad_renderer_vanilla_js?/plugin-actions-event",

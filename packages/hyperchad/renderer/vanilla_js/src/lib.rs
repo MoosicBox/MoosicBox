@@ -169,6 +169,10 @@ pub static SCRIPT_NAME_HASHED: std::sync::LazyLock<String> = std::sync::LazyLock
     bytes.extend(b"actions-immediate");
     #[cfg(feature = "plugin-actions-mouse-down")]
     bytes.extend(b"actions-mouse-down");
+    #[cfg(feature = "plugin-actions-context-menu")]
+    bytes.extend(b"actions-context-menu");
+    #[cfg(feature = "plugin-actions-drop")]
+    bytes.extend(b"actions-drop");
     #[cfg(feature = "plugin-actions-mouse-over")]
     bytes.extend(b"actions-mouse-over");
     #[cfg(feature = "plugin-actions-key-down")]
@@ -919,6 +923,20 @@ impl HtmlTagRenderer for VanillaJsTagRenderer {
                     write_attr(
                         f,
                         b"v-onmousedown",
+                        action_effect_to_js_attr(&action.effect).as_bytes(),
+                    )?;
+                }
+                ActionTrigger::ContextMenu => {
+                    write_attr(
+                        f,
+                        b"v-oncontextmenu",
+                        action_effect_to_js_attr(&action.effect).as_bytes(),
+                    )?;
+                }
+                ActionTrigger::Drop => {
+                    write_attr(
+                        f,
+                        b"v-ondrop",
                         action_effect_to_js_attr(&action.effect).as_bytes(),
                     )?;
                 }
@@ -2823,6 +2841,29 @@ mod tests {
             };
             let result = render_attrs(&container);
             assert!(result.contains("v-onclickoutside="));
+        }
+
+        #[test_log::test]
+        fn test_action_context_menu_and_drop_triggers() {
+            let action = |trigger| Action {
+                trigger,
+                effect: ActionEffect {
+                    action: ActionType::NoOp,
+                    throttle: None,
+                    delay_off: None,
+                    unique: None,
+                },
+            };
+            let container = Container {
+                actions: vec![
+                    action(ActionTrigger::ContextMenu),
+                    action(ActionTrigger::Drop),
+                ],
+                ..Default::default()
+            };
+            let result = render_attrs(&container);
+            assert!(result.contains("v-oncontextmenu="));
+            assert!(result.contains("v-ondrop="));
         }
 
         #[test_log::test]

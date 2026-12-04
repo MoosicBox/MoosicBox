@@ -169,6 +169,10 @@ plugin-actions-click = ["hyperchad_renderer_vanilla_js?/plugin-actions-click"]
 plugin-actions-click-outside = [
     "hyperchad_renderer_vanilla_js?/plugin-actions-click-outside",
 ]
+plugin-actions-context-menu = [
+    "hyperchad_renderer_vanilla_js?/plugin-actions-context-menu",
+]
+plugin-actions-drop = ["hyperchad_renderer_vanilla_js?/plugin-actions-drop"]
 plugin-actions-event = ["hyperchad_renderer_vanilla_js?/plugin-actions-event"]
 plugin-actions-immediate = [
     "hyperchad_renderer_vanilla_js?/plugin-actions-immediate",

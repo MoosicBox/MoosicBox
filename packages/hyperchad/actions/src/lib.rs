@@ -353,6 +353,13 @@ pub enum ActionTrigger {
     ClickOutside,
     /// Triggered on mouse button down
     MouseDown,
+    /// Triggered on a right-click (a long press on touch screens), in place
+    /// of the platform's own menu
+    ContextMenu,
+    /// Makes the element draggable, and triggered when another element with
+    /// this trigger is dropped on it. The event value is the dropped
+    /// element's ID.
+    Drop,
     /// Triggered on key down event
     KeyDown,
     /// Triggered when mouse hovers over element
@@ -388,6 +395,8 @@ impl ActionTrigger {
             Self::Click => "Click",
             Self::ClickOutside => "ClickOutside",
             Self::MouseDown => "MouseDown",
+            Self::ContextMenu => "ContextMenu",
+            Self::Drop => "Drop",
             Self::KeyDown => "KeyDown",
             Self::Hover => "Hover",
             Self::Change => "Change",

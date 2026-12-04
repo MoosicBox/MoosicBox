@@ -76,6 +76,8 @@ plugin-actions = [
     "plugin-actions-change",
     "plugin-actions-click",
     "plugin-actions-click-outside",
+    "plugin-actions-context-menu",
+    "plugin-actions-drop",
     "plugin-actions-event",
     "plugin-actions-event-key-down",
     "plugin-actions-event-key-up",
@@ -97,6 +99,14 @@ plugin-actions-click = [
 plugin-actions-click-outside = [
     "_actions",
     "hyperchad_renderer_vanilla_js_hash/plugin-actions-click-outside",
+]
+plugin-actions-context-menu = [
+    "_actions",
+    "hyperchad_renderer_vanilla_js_hash/plugin-actions-context-menu",
+]
+plugin-actions-drop = [
+    "_actions",
+    "hyperchad_renderer_vanilla_js_hash/plugin-actions-drop",
 ]
 plugin-actions-event = [
     "_actions",

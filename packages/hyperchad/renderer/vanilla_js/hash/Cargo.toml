@@ -50,6 +50,8 @@ plugin-actions = [
     "plugin-actions-change",
     "plugin-actions-click",
     "plugin-actions-click-outside",
+    "plugin-actions-context-menu",
+    "plugin-actions-drop",
     "plugin-actions-event",
     "plugin-actions-event-key-down",
     "plugin-actions-event-key-up",
@@ -63,6 +65,8 @@ plugin-actions = [
 plugin-actions-change = ["_actions"]
 plugin-actions-click = ["_actions"]
 plugin-actions-click-outside = ["_actions"]
+plugin-actions-context-menu = ["_actions"]
+plugin-actions-drop = ["_actions"]
 plugin-actions-event = ["_actions"]
 plugin-actions-event-key-down = ["_actions"]
 plugin-actions-event-key-up = ["_actions"]
