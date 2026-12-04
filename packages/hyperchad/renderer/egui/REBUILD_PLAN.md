@@ -81,23 +81,28 @@ send fields of enclosing parent forms, as vanilla-js does.
 
 ## Phase 2 — Resilience and fonts
 
-- [ ] A layout or font error no longer blanks the whole window
+- [x] A layout or font error no longer blanks the whole window
       (`backend.rs:1057-1083`). Report it and keep painting what works.
 - [ ] `text-align: justify` no longer panics (`calc.rs:2663`).
-- [ ] Bundle Inter with real weights, add a fallback, and make headings bold by
+- [x] Bundle Inter with real weights, add a fallback, and make headings bold by
       default.
 
 ## Phase 3 — Visual parity with HTML
 
 - [ ] Borders are part of the box model (shared calculator).
-- [ ] Scrollbars: painted, draggable, keyboard and touch scrolling, gutter
-      reserved in layout. Un-ignore `calc.rs:3021`/`3083` and the gap tests at
+- [ ] Scrollbars: painted, draggable and keyboard scrolling done
+      (`src/scrollbar.rs`). Still to do: touch scrolling, a gutter reserved in
+      layout (wire `scrollbar::SCROLLBAR_GUTTER_WIDTH` to the calculator), and a
+      bar for `overflow: scroll` without overflow. Un-ignore `calc.rs:3021`/`3083` and the gap tests at
       `13858`/`13934`.
-- [ ] `text-overflow: ellipsis` inherited from a container.
-- [ ] Rounded clipping for images and content.
-- [ ] `cursor` honoured. The window background from `init` is applied.
-- [ ] Flex grow/shrink/basis; `text-align` with mixed inline content; stacking of
-      positioned elements; `translate`.
+- [x] `text-overflow: ellipsis` inherited from a container.
+- [x] Rounded clipping for images and content.
+- [x] `cursor` honoured. The window background from `init` is applied.
+- [x] Stacking of positioned elements (CSS Appendix E, no z-index).
+- [ ] Flex grow/shrink/basis; `text-align` with mixed inline content; `translate`.
+- [ ] Rounded clipping for text and native form widgets.
+- [ ] Decide `ImageFit::Default`: HTML emits `object-fit: unset` (fill), egui
+      uses contain.
 - [ ] A malformed table degrades instead of failing. `user-select`,
       `overflow-wrap`, link `target` and `debug` outlines are honoured.
 
