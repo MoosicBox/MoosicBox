@@ -5,7 +5,7 @@
 #![allow(clippy::multiple_crate_versions)]
 
 use hyperchad::{
-    actions::{Action, ActionTrigger, ActionType},
+    actions::{Action, ActionTrigger, ActionType, Key},
     renderer::{
         Content, Renderer, ToRenderRunner, View,
         canvas::{CanvasAction, CanvasUpdate, Pos},
@@ -132,6 +132,54 @@ fn page() -> Container {
         );
     }
     root
+}
+
+/// The input-method page (`egui_acceptance ime`): one text field and global
+/// key listeners whose markers appear when a key press reaches them. Keys an
+/// input method consumes while composing must reach none of them.
+fn ime_page() -> Container {
+    Container::from(container! {
+        div id="ime-root" width=100% height=100% background=#181a1b color=#ffffff padding=24 gap=12 {
+            h1 { "Input method fixture — not connected App" }
+            div id="ime-hint" { "Type into the field through the input method." }
+            input id="ime-input" type=text name="ime" width=400 height=32;
+            div id="ime-markers" direction=row gap=12 height=24 {
+                div
+                    id="key-down-slash"
+                    visibility=hidden
+                    fx-global-key-down=fx {
+                        if get_event_value() == Key::Slash {
+                            show_self();
+                        }
+                    }
+                {
+                    "key-down /"
+                }
+                div
+                    id="key-down-escape"
+                    visibility=hidden
+                    fx-global-key-down=fx {
+                        if get_event_value() == Key::Escape {
+                            show_self();
+                        }
+                    }
+                {
+                    "key-down Escape"
+                }
+                div
+                    id="shortcut-slash"
+                    visibility=hidden
+                    fx-global-shortcut=fx {
+                        if get_event_value() == Key::Slash {
+                            show_self();
+                        }
+                    }
+                {
+                    "shortcut /"
+                }
+            }
+        }
+    })
 }
 
 fn registry() -> Result<Arc<FontRegistry>, Box<dyn std::error::Error>> {
@@ -262,6 +310,22 @@ mod tests {
         ));
         assert_eq!(drawing(false).canvas_actions.len(), 5);
     }
+
+    #[test]
+    fn ime_page_has_a_field_and_hidden_key_markers() {
+        let mut root = ime_page();
+        assert!(root.find_element_by_str_id_mut("ime-input").is_some());
+        for id in ["key-down-slash", "key-down-escape", "shortcut-slash"] {
+            let marker = root
+                .find_element_by_str_id_mut(id)
+                .unwrap_or_else(|| panic!("missing {id}"));
+            assert_eq!(
+                marker.visibility,
+                Some(hyperchad::transformer::models::Visibility::Hidden)
+            );
+            assert!(!marker.actions.is_empty(), "{id} has no listener");
+        }
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send>> {
@@ -272,8 +336,14 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send>> {
         .max_blocking_threads(2_u16)
         .build()
         .map_err(|e| error(e.to_string()))?;
+    // `egui_acceptance ime` serves the input-method page instead.
+    let page: fn() -> Container = if std::env::args().nth(1).as_deref() == Some("ime") {
+        ime_page
+    } else {
+        page
+    };
     let router = Router::new()
-        .with_route("/acceptance", |_| async { View::from(page()) })
+        .with_route("/acceptance", move |_| async move { View::from(page()) })
         .with_route("/public/img/cross-white.svg", |_| async {
             Content::Raw {
                 data: include_bytes!("../public/img/cross-white.svg")
