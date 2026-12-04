@@ -75,8 +75,33 @@ def arguments():
         parser.add_argument(f"--font-{weight}", type=Path)
         parser.add_argument(f"--font-{weight}-sha256")
     parser.add_argument("--interaction-plan", type=Path)
-    parser.add_argument("--x11-library", type=Path)
-    parser.add_argument("--xtst-library", type=Path)
+    # The egui-visual-test shell exports both library paths; explicit flags win.
+    parser.add_argument(
+        "--x11-library",
+        type=Path,
+        default=env_path("HYPERCHAD_EGUI_X11_LIBRARY"),
+        help="libX11.so.6 (default: $HYPERCHAD_EGUI_X11_LIBRARY)",
+    )
+    parser.add_argument(
+        "--xtst-library",
+        type=Path,
+        default=env_path("HYPERCHAD_EGUI_XTST_LIBRARY"),
+        help="libXtst.so.6 (default: $HYPERCHAD_EGUI_XTST_LIBRARY)",
+    )
+    parser.add_argument(
+        "--tolerate-diagnostic",
+        action="append",
+        default=[],
+        metavar="MESSAGE",
+        help="Interaction mode: a known host diagnostic (exact message) that does not "
+        "block settling. The host reports it as tolerated_diagnostics and every one "
+        "seen is recorded in metadata.json. Repeatable.",
+    )
+    parser.add_argument(
+        "--connection",
+        help="Seeded mode: persist this loopback moosicbox_server URL as the app's "
+        "only connection and allow the full interaction vocabulary",
+    )
     parser.add_argument(
         "args",
         nargs=argparse.REMAINDER,
@@ -106,9 +131,54 @@ def arguments():
         or options.variant
     ):
         parser.error(
-            "interaction requires explicit X11/Xtst libraries and excludes comparator/variant"
+            "interaction requires X11/Xtst libraries (enter nix develop "
+            ".#egui-visual-test) and excludes comparator/variant"
         )
+    if options.connection is not None:
+        if options.kind != "moosicbox" or not options.interaction_plan:
+            parser.error(
+                "--connection requires --kind moosicbox and an interaction plan"
+            )
+        if not loopback_url(options.connection):
+            parser.error("--connection must be an http://127.0.0.1:<port> URL")
     return options
+
+
+def env_path(name):
+    value = os.environ.get(name)
+    return Path(value) if value else None
+
+
+def loopback_url(url):
+    """Seeded scenarios only ever talk to a local fixture server."""
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url)
+        return (
+            parts.scheme == "http"
+            and parts.hostname == "127.0.0.1"
+            and parts.port is not None
+            and parts.path in ("", "/")
+            and not parts.query
+        )
+    except ValueError:
+        return False
+
+
+def persist_connection(config_root, url):
+    """Write the app's persisted connection, as the app itself stores it."""
+    import sqlite3
+
+    database = config_root / "app" / "profiles" / "master" / "persistence.db"
+    database.parent.mkdir(parents=True, mode=0o700)
+    connection = {"name": "Seeded fixture", "api_url": url.rstrip("/")}
+    with sqlite3.connect(database) as db:
+        db.execute("CREATE TABLE state (key TEXT NOT NULL UNIQUE, value TEXT NOT NULL)")
+        for key, value in (("CONNECTION", connection), ("CONNECTIONS", [connection])):
+            db.execute("INSERT INTO state VALUES (?, ?)", (key, json.dumps(value)))
+    db.close()
+    return database
 
 
 def stop(process):
@@ -152,6 +222,10 @@ def image_info(path):
 
 
 JSON_LIMIT = 1_048_576
+# Known diagnostics a scenario explicitly accepts (--tolerate-diagnostic).
+# Empty by default: any host diagnostic fails closed.
+TOLERATED_DIAGNOSTICS = []
+OBSERVED_TOLERATED = set()
 
 
 def bounded_json(path):
@@ -221,6 +295,12 @@ def validate_state(state, nonce, pid):
         raise ValueError("missing diagnostics")
     if state["diagnostics"]:
         raise ValueError(f"host diagnostics: {state['diagnostics']}")
+    tolerated = state.get("tolerated_diagnostics", [])
+    if not isinstance(tolerated, list) or any(
+        message not in TOLERATED_DIAGNOSTICS for message in tolerated
+    ):
+        raise ValueError(f"host tolerated undeclared diagnostics: {tolerated}")
+    OBSERVED_TOLERATED.update(tolerated)
     pending = state.get("pending")
     if not isinstance(pending, dict) or not all(
         integer(pending.get(k)) for k in ("routes", "resources")
@@ -293,8 +373,20 @@ def selector_valid(selector, depth=0):
         return False
     if set(selector) in ({"scroll_ancestor"}, {"button_within"}):
         return selector_valid(next(iter(selector.values())), depth + 1)
-    return selector.keys() <= {"id", "tag", "name", "href", "text", "parent"} and all(
-        value is None or isinstance(value, str) for value in selector.values()
+    for scope in ("inside", "containing"):
+        if scope in selector and (
+            len(selector) < 2 or not selector_valid(selector[scope], depth + 1)
+        ):
+            return False
+    if "nth" in selector and (type(selector["nth"]) is not int or len(selector) < 2):
+        return False
+    plain = {
+        key: value
+        for key, value in selector.items()
+        if key not in ("inside", "containing", "nth")
+    }
+    return plain.keys() <= {"id", "tag", "name", "href", "text", "parent"} and all(
+        value is None or isinstance(value, str) for value in plain.values()
     )
 
 
@@ -327,11 +419,37 @@ def select_node(state, selector, actionable=False):
             if node["tag"] == "button" and root in ancestors(state, key)
         ]
     else:
+        # `inside` keeps descendants of one unique node, `containing` keeps its
+        # ancestors, and `nth` picks one match in reading order (top to bottom,
+        # then left to right; negative counts from the end) among visible ones.
+        root = (
+            select_node(state, selector["inside"])[0] if "inside" in selector else None
+        )
+        inner = (
+            select_node(state, selector["containing"])[0]
+            if "containing" in selector
+            else None
+        )
+        structural = ("inside", "containing", "nth")
         matches = [
             (key, node)
             for key, node in state["nodes"].items()
-            if all(node.get(k) == v for k, v in selector.items())
+            if all(node.get(k) == v for k, v in selector.items() if k not in structural)
+            and (root is None or root in ancestors(state, key))
+            and (inner is None or key in ancestors(state, inner))
         ]
+        if "nth" in selector:
+            ordered = sorted(
+                (match for match in matches if match[1]["visible"]),
+                key=lambda match: (
+                    match[1]["rect_pixels"][1],
+                    match[1]["rect_pixels"][0],
+                ),
+            )
+            try:
+                matches = [ordered[selector["nth"]]]
+            except IndexError:
+                matches = []
     if len(matches) != 1:
         raise ValueError(
             f"semantic selector must resolve once, got {len(matches)}: {selector}"
@@ -506,11 +624,13 @@ def verified_fonts(options):
     return fonts
 
 
-def open_owned_native(display, pid, x11_library, xtst_library, authority):
+def open_owned_native(display, pid, x11_library, xtst_library, authority, seeded=False):
     """Use the fresh child authority for XOpenDisplay, restoring caller state."""
     previous_authority = os.environ.get("XAUTHORITY")
     os.environ["XAUTHORITY"] = authority
     try:
+        if seeded:
+            return NativeXTest(display, pid, x11_library, xtst_library, seeded=True)
         return NativeXTest(display, pid, x11_library, xtst_library)
     finally:
         if previous_authority is None:
@@ -522,7 +642,12 @@ def open_owned_native(display, pid, x11_library, xtst_library, authority):
 class NativeXTest:
     """Explicit native libraries and private display only; no PATH/tool fallback."""
 
-    def __init__(self, display, pid, x11_path, xtst_path):
+    seeded = False
+
+    def __init__(self, display, pid, x11_path, xtst_path, seeded=False):
+        # Seeded mode talks to a disposable fixture server, so actions that
+        # write (Save, Play, Connect...) and navigation anywhere are allowed.
+        self.seeded = seeded
         if (
             not display.startswith(":")
             or not display[1:].isdigit()
@@ -703,10 +828,51 @@ class NativeXTest:
         if not self.t.XTestFakeKeyEvent(self.display, code, int(pressed), 0):
             raise ValueError("XTEST key failed")
 
+    def move(self, x, y):
+        if not self.t.XTestFakeMotionEvent(
+            self.display, -1, int(self.origin[0] + x), int(self.origin[1] + y), 0
+        ):
+            raise ValueError("XTEST motion failed")
+
+    def button(self, button, pressed):
+        if not self.t.XTestFakeButtonEvent(self.display, button, pressed, 0):
+            raise ValueError("XTEST button failed")
+
+    def flush_pause(self, seconds=0.05):
+        # Give the app a frame to observe pointer state between drag steps.
+        self.x.XFlush(self.display)
+        self.checked_sync()
+        time.sleep(seconds)
+
     def input(self, state, phase):
         self.verify(state)
         op = phase["op"]
-        if op == "outside":
+        if op == "hover":
+            _, node = select_node(state, phase["selector"], True)
+            x, y, w, h = node["rect_pixels"]
+            fx, fy = phase.get("at", (0.5, 0.5))
+            self.move(x + w * fx, y + h * fy)
+        elif op == "drag":
+            _, node = select_node(state, phase["selector"], True)
+            x, y, w, h = node["rect_pixels"]
+            point = lambda f: (x + w * f[0], y + h * f[1])  # noqa: E731
+            start, end = point(phase["from"]), point(phase["to"])
+            steps = phase.get("steps", 8)
+            self.move(*start)
+            self.flush_pause()
+            self.button(1, 1)
+            try:
+                for step in range(1, steps + 1):
+                    self.flush_pause()
+                    t = step / steps
+                    self.move(
+                        start[0] + (end[0] - start[0]) * t,
+                        start[1] + (end[1] - start[1]) * t,
+                    )
+                self.flush_pause()
+            finally:
+                self.button(1, 0)
+        elif op == "outside":
             x, y = outside_point(state, phase["selector"], phase["content"])
             if not self.t.XTestFakeMotionEvent(
                 self.display, -1, self.origin[0] + x, self.origin[1] + y, 0
@@ -717,26 +883,36 @@ class NativeXTest:
                     raise ValueError("XTEST outside click failed")
         elif op in ("click", "wheel"):
             _, node = select_node(state, phase["selector"], True)
-            if op == "click" and node["text"].strip().lower() in (
-                "save",
-                "new",
-                "connect",
-                "select",
-                "play",
+            if (
+                not self.seeded
+                and op == "click"
+                and node["text"].strip().lower()
+                in (
+                    "save",
+                    "new",
+                    "connect",
+                    "select",
+                    "play",
+                )
             ):
                 raise ValueError("unsafe action forbidden in disconnected acceptance")
             if op == "wheel" and node["scroll_max_pixels"][1] <= 0:
                 raise ValueError("no-overflow: cannot validate scrolling")
-            if op == "click" and node["href"] not in (None, "/", "/settings"):
+            if (
+                not self.seeded
+                and op == "click"
+                and node["href"] not in (None, "/", "/settings")
+            ):
                 raise ValueError(
                     "navigation outside disconnected Home/Settings forbidden"
                 )
             x, y, w, h = node["rect_pixels"]
+            fx, fy = phase.get("at", (0.5, 0.5))
             if not self.t.XTestFakeMotionEvent(
                 self.display,
                 -1,
-                int(self.origin[0] + x + w / 2),
-                int(self.origin[1] + y + h / 2),
+                int(self.origin[0] + x + w * fx),
+                int(self.origin[1] + y + h * fy),
                 0,
             ):
                 raise ValueError("XTEST motion failed")
@@ -758,6 +934,12 @@ class NativeXTest:
                 "Escape": ["Escape"],
                 "Left": ["Left"],
                 "Right": ["Right"],
+                # Seeded mode only (validate_plan rejects them otherwise).
+                "Return": ["Return"],
+                "Space": ["space"],
+                "Slash": ["slash"],
+                "Up": ["Up"],
+                "Down": ["Down"],
             }[phase["key"]]
             try:
                 for key in names:
@@ -797,7 +979,17 @@ class NativeXTest:
         self.checked_sync()
 
 
-def validate_plan(plan):
+SAFE_KEYS = ("Tab", "Shift+Tab", "Ctrl+A", "BackSpace", "Escape", "Left", "Right")
+SEEDED_KEYS = SAFE_KEYS + ("Return", "Space", "Slash", "Up", "Down")
+CAPTURE_NAME = __import__("re").compile(r"[a-z0-9][a-z0-9-]{0,63}")
+
+
+def fraction_point(value):
+    return vector(value, 2) and all(0 <= v <= 1 for v in value)
+
+
+def validate_plan(plan, seeded=False):
+    """Validate a plan; `seeded` admits the write/submit vocabulary."""
     if (
         not isinstance(plan, dict)
         or set(plan) != {"version", "phases"}
@@ -817,12 +1009,24 @@ def validate_plan(plan):
         "sticky": {"before", "after", "header", "content"},
         "pixels": {"before", "after", "selector", "equal"},
         "scale": {"logical_client"},
+        "drag": {"selector", "from", "to"},
+        "hover": {"selector"},
     }
+    optional = {
+        "wheel": {"settle_frames"},
+        "capture": {"name"},
+        "click": {"at"},
+        "hover": {"at"},
+        "drag": {"steps"},
+    }
+    names = set()
     for phase_index, phase in enumerate(plan["phases"]):
         if not isinstance(phase, dict) or phase.get("op") not in allowed:
             raise ValueError("unsupported interaction operation")
+        if phase["op"] == "drag" and not seeded:
+            raise ValueError("drag requires seeded mode")
         required_fields = {"op"} | allowed[phase["op"]]
-        optional_fields = {"settle_frames"} if phase["op"] == "wheel" else set()
+        optional_fields = optional.get(phase["op"], set())
         if (
             not required_fields <= set(phase)
             or not set(phase) <= required_fields | optional_fields
@@ -834,6 +1038,21 @@ def validate_plan(plan):
             raise ValueError("wheel requires exactly two settled effect frames")
         if "selector" in phase and not selector_valid(phase["selector"]):
             raise ValueError("invalid semantic selector")
+        if "name" in phase:
+            if (
+                not isinstance(phase["name"], str)
+                or not CAPTURE_NAME.fullmatch(phase["name"])
+                or phase["name"] in names
+            ):
+                raise ValueError("capture names must be unique [a-z0-9-] slugs")
+            names.add(phase["name"])
+        for field in ("at", "from", "to"):
+            if field in phase and not fraction_point(phase[field]):
+                raise ValueError(f"{field} must be a fractional [x, y] in 0..1")
+        if "steps" in phase and (
+            type(phase["steps"]) is not int or not 1 <= phase["steps"] <= 20
+        ):
+            raise ValueError("drag steps must be 1..20")
         for field in ("header", "content"):
             if field in phase and not selector_valid(phase[field]):
                 raise ValueError("invalid structural comparison selector")
@@ -857,13 +1076,7 @@ def validate_plan(plan):
         ):
             raise ValueError("wheel ticks must be signed nonzero integer <=20")
         if phase["op"] == "key" and phase["key"] not in (
-            "Tab",
-            "Shift+Tab",
-            "Ctrl+A",
-            "BackSpace",
-            "Escape",
-            "Left",
-            "Right",
+            SEEDED_KEYS if seeded else SAFE_KEYS
         ):
             raise ValueError("unsupported/unsafe key")
         if phase["op"] == "text" and (
@@ -886,6 +1099,7 @@ def validate_plan(plan):
                     "value",
                     "scroll_y_min",
                     "scroll_max_y_min",
+                    "text_matches",
                 }
             ):
                 raise ValueError("unsupported assertion")
@@ -894,9 +1108,11 @@ def validate_plan(plan):
             for key in ("visible", "focused"):
                 if key in expect and type(expect[key]) is not bool:
                     raise ValueError("assertion booleans must be explicit")
-            for key in ("route", "value"):
+            for key in ("route", "value", "text_matches"):
                 if key in expect and not isinstance(expect[key], str):
-                    raise ValueError("assertion route/value must be text")
+                    raise ValueError("assertion route/value/text_matches must be text")
+            if "text_matches" in expect:
+                __import__("re").compile(expect["text_matches"])
             for key in ("scroll_y_min", "scroll_max_y_min"):
                 if key in expect and (
                     type(expect[key]) not in (int, float)
@@ -1075,12 +1291,21 @@ class InteractionConsumer:
             elif phase["op"] == "assert":
                 expect = phase["expect"]
 
+                unresolved = []
+
                 def matches(value):
                     if "route" in expect and value["route"] != expect["route"]:
                         return False
                     if "selector" not in expect:
                         return True
-                    key, node = select_node(value, expect["selector"])
+                    # Content may still be loading: an unresolved selector keeps
+                    # the assertion waiting, and is the reported cause on timeout.
+                    try:
+                        key, node = select_node(value, expect["selector"])
+                    except ValueError as error:
+                        unresolved[:] = [str(error)]
+                        return False
+                    unresolved.clear()
                     return (
                         all(
                             (node[k] == expect[k])
@@ -1100,9 +1325,22 @@ class InteractionConsumer:
                             or node["scroll_max_pixels"][1]
                             >= expect["scroll_max_y_min"]
                         )
+                        and (
+                            "text_matches" not in expect
+                            or __import__("re").fullmatch(
+                                expect["text_matches"], node["text"]
+                            )
+                            is not None
+                        )
                     )
 
-                state = self.wait(matches)
+                try:
+                    state = self.wait(matches)
+                except TimeoutError as error:
+                    detail = f"; last: {unresolved[0]}" if unresolved else ""
+                    raise TimeoutError(
+                        f"assertion not met: {json.dumps(expect)}{detail}"
+                    ) from error
             else:
                 self.native.input(state, phase)
                 if phase["op"] == "wheel":
@@ -1125,9 +1363,15 @@ class InteractionConsumer:
 
 def main():
     options = arguments()
+    if any("\n" in message or not message for message in options.tolerate_diagnostic):
+        raise ValueError("--tolerate-diagnostic messages must be single nonempty lines")
+    if options.tolerate_diagnostic and not options.interaction_plan:
+        raise ValueError("--tolerate-diagnostic applies to interaction mode only")
+    TOLERATED_DIAGNOSTICS[:] = options.tolerate_diagnostic
     fonts = verified_fonts(options)
+    seeded = options.connection is not None
     plan = (
-        validate_plan(bounded_json(options.interaction_plan))
+        validate_plan(bounded_json(options.interaction_plan), seeded=seeded)
         if options.interaction_plan
         else None
     )
@@ -1166,6 +1410,8 @@ def main():
             "LIBGL_DRIVERS_PATH",
             "FONTCONFIG_FILE",
             "VK_ICD_FILENAMES",
+            # Pins EGL (wgpu GL backend) to the shell Mesa, not the host driver.
+            "__EGL_VENDOR_LIBRARY_FILENAMES",
         )
         if key in os.environ
     }
@@ -1199,6 +1445,13 @@ def main():
     config_root = state / "moosicbox"
     config_root.mkdir(mode=0o700)
     env["MOOSICBOX_CONFIG_DIR"] = str(config_root)
+    if seeded:
+        persist_connection(config_root, options.connection)
+        # Seeded scenarios really play. Route ALSA's default device to a null sink
+        # so playback runs in real time without reaching the host's speakers.
+        alsa = state / "alsa.conf"
+        alsa.write_text("pcm.!default { type null }\nctl.!default { type hw card 0 }\n")
+        env["ALSA_CONFIG_PATH"] = str(alsa)
     env["MOOSICBOX_STATE_DIR"] = env["XDG_STATE_HOME"]
     log_root = state / "logs"
     log_root.mkdir(mode=0o700)
@@ -1249,6 +1502,10 @@ def main():
             env.pop(key, None)
         env["HYPERCHAD_EGUI_INTERACTION_DIR"] = str(interaction_dir)
         env["HYPERCHAD_EGUI_INTERACTION_NONCE"] = nonce
+        if options.tolerate_diagnostic:
+            env["HYPERCHAD_EGUI_INTERACTION_TOLERATE"] = "\n".join(
+                options.tolerate_diagnostic
+            )
     with executable.open("rb") as executable_file:
         executable_hash = hashlib.file_digest(executable_file, "sha256").hexdigest()
     metadata = {
@@ -1267,6 +1524,7 @@ def main():
         "argv": options.args,
         "feedback_example_comparator": options.feedback_example,
         "required_ids": options.required_id,
+        "connection": options.connection,
         "variant": options.variant,
         "baseline_sha256_before": baseline_hash,
         "baseline": str(options.baseline.resolve()) if options.baseline else None,
@@ -1348,6 +1606,7 @@ def main():
                 options.x11_library,
                 options.xtst_library,
                 env["XAUTHORITY"],
+                seeded=seeded,
             )
             try:
                 metadata.update(
@@ -1361,6 +1620,9 @@ def main():
             return
         last_image_error = "no screenshot written"
         while time.monotonic() < deadline:
+            # Sample exit status before reading the PNG: an app that exits right
+            # after writing must get one more read, not a partial-file failure.
+            exited = app.poll() is not None
             if png.is_file():
                 try:
                     metadata["image"] = image_info(png)
@@ -1419,7 +1681,7 @@ def main():
                     break
                 except (OSError, ValueError) as error:
                     last_image_error = str(error)
-            if app.poll() is not None:
+            if exited:
                 raise RuntimeError(
                     f"application exited ({app.returncode}): {last_image_error}"
                 )
@@ -1448,6 +1710,7 @@ def main():
             metadata["baseline_sha256_after"] = hashlib.sha256(
                 options.baseline.read_bytes()
             ).hexdigest()
+        metadata["tolerated_diagnostics"] = sorted(OBSERVED_TOLERATED)
         metadata["elapsed_seconds"] = round(time.monotonic() - start, 3)
         metadata["cleanup"] = "owned process groups terminated; isolated state retained"
         (artifacts / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
