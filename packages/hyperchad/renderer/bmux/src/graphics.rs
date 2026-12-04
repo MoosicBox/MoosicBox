@@ -1581,7 +1581,8 @@ fn action_bounds(
             if state.stroke == 0.0 {
                 return Ok(empty);
             }
-            (*a, *b, f64::from(state.stroke) / 2.0)
+            let aa_pad = if state.scale == (1.0, 1.0) { 0.0 } else { 0.5 };
+            (*a, *b, f64::from(state.stroke) / 2.0 + aa_pad)
         }
         CanvasAction::FillRect(a, b) | CanvasAction::ClearRect(a, b) => (*a, *b, 0.0),
     };
@@ -1602,19 +1603,21 @@ fn action_bounds(
         .clamp(0.0, f64::from(height)) as u32;
     Ok((x0, y0, x1, y1))
 }
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn raster(resource: &mut Resource, action: &CanvasAction) {
     let state = resource.canvas.as_mut().expect("canvas checked");
     let pixels = Arc::make_mut(&mut resource.rgba);
     let (x0, y0, x1, y1) =
         action_bounds(action, state, resource.width, resource.height).expect("preflight checked");
+    let antialias = state.scale != (1.0, 1.0);
     for y in y0..y1 {
         for x in x0..x1 {
             let px = f64::from(x) + 0.5;
             let py = f64::from(y) + 0.5;
-            let covered = match action {
+            let coverage = match action {
                 CanvasAction::Line(a, b) => {
                     if state.stroke == 0.0 {
-                        false
+                        0.0
                     } else {
                         let dx = f64::from(b.0) - f64::from(a.0);
                         let dy = f64::from(b.1) - f64::from(a.1);
@@ -1633,26 +1636,62 @@ fn raster(resource: &mut Resource, action: &CanvasAction) {
                                 ((qy.mul_add(uy, qx * ux)).abs() - length / 2.0).max(0.0);
                             perpendicular.hypot(beyond_cap)
                         };
-                        distance <= f64::from(state.stroke) / 2.0
+                        let half = f64::from(state.stroke) / 2.0;
+                        if antialias {
+                            (half + 0.5 - distance).clamp(0.0, 1.0)
+                        } else if distance <= half {
+                            1.0
+                        } else {
+                            0.0
+                        }
                     }
                 }
-                CanvasAction::FillRect(Pos(ax, ay), Pos(bx, by))
-                | CanvasAction::ClearRect(Pos(ax, ay), Pos(bx, by)) => {
-                    px >= f64::from(ax.min(*bx))
-                        && px < f64::from(ax.max(*bx))
-                        && py >= f64::from(ay.min(*by))
-                        && py < f64::from(ay.max(*by))
+                CanvasAction::FillRect(Pos(ax, ay), Pos(bx, by)) => {
+                    let rx0 = f64::from(ax.min(*bx));
+                    let rx1 = f64::from(ax.max(*bx));
+                    let ry0 = f64::from(ay.min(*by));
+                    let ry1 = f64::from(ay.max(*by));
+                    if antialias {
+                        let cov_x = (f64::from(x + 1).min(rx1) - f64::from(x).max(rx0)).max(0.0);
+                        let cov_y = (f64::from(y + 1).min(ry1) - f64::from(y).max(ry0)).max(0.0);
+                        (cov_x * cov_y).clamp(0.0, 1.0)
+                    } else if px >= rx0 && px < rx1 && py >= ry0 && py < ry1 {
+                        1.0
+                    } else {
+                        0.0
+                    }
                 }
-                CanvasAction::Clear => true,
-                _ => false,
+                CanvasAction::ClearRect(Pos(ax, ay), Pos(bx, by)) => {
+                    let rx0 = f64::from(ax.min(*bx));
+                    let rx1 = f64::from(ax.max(*bx));
+                    let ry0 = f64::from(ay.min(*by));
+                    let ry1 = f64::from(ay.max(*by));
+                    if antialias {
+                        let cov_x = (f64::from(x + 1).min(rx1) - f64::from(x).max(rx0)).max(0.0);
+                        let cov_y = (f64::from(y + 1).min(ry1) - f64::from(y).max(ry0)).max(0.0);
+                        if cov_x > 0.0 && cov_y > 0.0 { 1.0 } else { 0.0 }
+                    } else if px >= rx0 && px < rx1 && py >= ry0 && py < ry1 {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+                CanvasAction::Clear => 1.0,
+                _ => 0.0,
             };
-            if covered {
+            if coverage > 0.0 {
                 let i = (y as usize * resource.width as usize + x as usize) * 4;
                 let pixel = &mut pixels[i..i + 4];
                 if matches!(action, CanvasAction::Clear | CanvasAction::ClearRect(..)) {
                     pixel.fill(0);
                 } else {
-                    blend(pixel, state.color);
+                    let mut src = state.color;
+                    if coverage < 1.0 {
+                        src[3] = (f64::from(src[3]) * coverage).round() as u8;
+                    }
+                    if src[3] > 0 {
+                        blend(pixel, src);
+                    }
                 }
             }
         }
@@ -2343,6 +2382,31 @@ mod tests {
         assert_eq!(pixel(&s, 3, 1), &[255, 0, 0, 255]);
         assert_eq!(pixel(&s, 4, 1), &[0; 4]);
         assert_eq!(pixel(&s, 3, 2), &[0; 4]);
+    }
+
+    #[test]
+    fn fractional_scaled_fill_rect_has_uniform_subpixel_coverage() {
+        let mut s = store();
+        s.create_canvas("canvas", 32, 4).unwrap();
+        // Fractional Retina scale (2.25x): two 1-unit bars at x=0 and x=3 land on
+        // different sub-pixel phases (0.0..2.25 and 6.75..9.0), yet must have the
+        // same total horizontal alpha coverage (no 2px vs 3px moiré beating).
+        s.set_canvas_scale("canvas", (2.25, 1.0));
+        update(
+            &mut s,
+            vec![
+                red(255),
+                CanvasAction::FillRect(Pos(0.0, 0.0), Pos(1.0, 1.0)),
+                CanvasAction::FillRect(Pos(3.0, 0.0), Pos(4.0, 1.0)),
+            ],
+        )
+        .unwrap();
+        let bar1_alpha: u32 = (0..4).map(|x| u32::from(pixel(&s, x, 0)[3])).sum();
+        let bar2_alpha: u32 = (6..10).map(|x| u32::from(pixel(&s, x, 0)[3])).sum();
+        assert_eq!(bar1_alpha, bar2_alpha);
+        // Partial edge pixels are anti-aliased (neither 0 nor 255).
+        assert!(pixel(&s, 2, 0)[3] > 0 && pixel(&s, 2, 0)[3] < 255);
+        assert!(pixel(&s, 6, 0)[3] > 0 && pixel(&s, 6, 0)[3] < 255);
     }
 
     #[test]
