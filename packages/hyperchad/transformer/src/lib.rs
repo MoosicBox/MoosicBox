@@ -2722,7 +2722,7 @@ impl OverrideItem {
 ///
 /// # Examples
 ///
-/// ```rust,ignore
+/// ```rust
 /// use hyperchad_transformer::{OverrideItem, Number, override_item};
 /// let item = OverrideItem::Width(Number::from(100));
 /// let result: String = override_item!(&item, val, {
@@ -2735,7 +2735,6 @@ macro_rules! override_item {
     ($val:expr, $name:ident, $action:expr) => {{
         match $val {
             OverrideItem::StrId($name) => $action,
-            OverrideItem::Data($name) => $action,
             OverrideItem::Direction($name) => $action,
             OverrideItem::OverflowX($name) | OverrideItem::OverflowY($name) => $action,
             OverrideItem::JustifyContent($name) => $action,
@@ -2785,7 +2784,7 @@ macro_rules! override_item {
             | OverrideItem::BorderBottom($name)
             | OverrideItem::BorderLeft($name) => $action,
             OverrideItem::Background($name) | OverrideItem::Color($name) => $action,
-            OverrideItem::Hidden($name) | OverrideItem::Debug($name) => $action,
+            OverrideItem::Hidden($name) => $action,
             OverrideItem::Visibility($name) => $action,
         }
     }};
