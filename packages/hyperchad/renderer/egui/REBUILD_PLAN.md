@@ -31,23 +31,25 @@ implement or gets wrong. Audits on 2026-11-29 and 2026-12-04 found the gaps belo
 
 ## Phase 0 — Feedback loop (everything else is verified through this)
 
-- [ ] Put `git-lfs`, `libXtst` and the Rust toolchain in `.#egui-visual-test`, so
-      nothing needs hand-supplied library paths.
-- [ ] One command that builds the binaries and runs every scenario plan.
-- [ ] Stored LFS reference screenshots per scenario, with a `--bless` flag to update
-      them. Use a pixel-count/perceptual budget instead of exact matching, and
-      record an environment manifest (Mesa, fonts, egui).
-- [ ] Headless layout snapshots of the real `packages/app/native/ui` views through
-      the feedback driver. These are fast enough for CI.
-- [ ] A seeded `moosicbox_server` fixture: albums, artists, tracks, a queue and
-      audio files. Lift the launcher's refusal list (it won't click Play, Save or
-      Connect) and add scenarios for every page.
-- [ ] Compare against the HTML renderer: render the same views in Chromium
-      (Playwright) and diff element rectangles against egui's `state.json`
-      geometry.
-- [ ] A Linux CI job that runs the unit tests, layout snapshots and native plans,
-      and uploads the screenshots.
-- [ ] Re-run the Settings and production-template scenarios on egui 0.37.
+- [x] `.#egui-visual-test` carries the Rust toolchain, `libX11`/`libXtst` (paths
+      exported for the launcher) and `git-lfs`; the shells export the LFS filter.
+- [x] `scripts/run-visual-suite` builds the binaries and runs every scenario in
+      `scripts/scenarios/` (`--list`, patterns, `--bless`, `--skip-build`).
+- [x] LFS reference screenshots in `scripts/baselines/` with a per-channel
+      tolerance plus pixel budget and an environment manifest.
+- [x] Headless layout snapshots of the real app views
+      (`cargo test -p moosicbox_app_native_ui --test egui_layout`).
+- [x] A real `moosicbox_server` seeded with 3 artists, 4 albums and 9 FLAC tones;
+      23 scenarios cover every main page plus play, queue, search-as-you-type,
+      Escape, hover reveal and drag seek. All pass.
+- [x] HTML parity report (`scripts/html_parity.py`, report-only): 58 of 212
+      rectangles within 4px; most gaps come from the app's 14px font against the
+      browser's 16px serif default, and from the HTML run's own state.
+- [ ] CI workflow `.github/workflows/egui-visual.yml` is written but has never
+      run in Actions.
+- [x] The October scenarios re-run and pass on egui 0.37.
+- [ ] Rare flake: "interaction I/O worker disconnected" (`interaction.rs`), seen
+      once during blessing.
 
 ## Phase 1 — Broken interactions (MoosicBox flows)
 
@@ -75,8 +77,9 @@ implement or gets wrong. Audits on 2026-11-29 and 2026-12-04 found the gaps belo
 - [x] Diagnostics and `Log` actions are written to `log` and the buffer is
       bounded (`backend.rs:890`, `action_runtime.rs:244`).
 
-Still to do for Phase 1: confirm drag seek/volume, Space, `/`, Escape,
-the browser opening and "Now playing" scrolling in real native scenarios.
+Confirmed in native scenarios: drag seek, Escape closing modals,
+search-as-you-type and hover reveal. Still to confirm natively: volume drag,
+Space, `/`, the browser opening and "Now playing" scrolling.
 Submissions send the fields of enclosing parent forms, as vanilla-js does.
 
 ## Phase 2 — Resilience and fonts
@@ -110,6 +113,9 @@ Submissions send the fields of enclosing parent forms, as vanilla-js does.
       measurement and paint), link `target`, `debug` outlines (egui-only).
 - [x] Flex text items shrink to their longest word; `overflow-y: wrap` columns
       share cross space like flex lines; `text-align` no longer moves row items.
+- [ ] The profile `select` on Settings has no browser field chrome; the
+      "Profile:" label sits apart from its field; the logo text nearly touches
+      the settings icon.
 
 ## Phase 4 — Contract and performance
 
