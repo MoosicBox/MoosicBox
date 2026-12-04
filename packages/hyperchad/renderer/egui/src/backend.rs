@@ -1321,7 +1321,14 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
             match result {
                 crate::runtime::CommandOutcome::Document(Ok(mutation)) => {
                     for diagnostic in &mutation.diagnostics {
-                        self.diagnostics.push(format!("document: {diagnostic:?}"));
+                        // Pushed updates are asynchronous: they can arrive before
+                        // the page that holds their target, or after it changed.
+                        // Like vanilla-js and bmux, such a part is skipped.
+                        if *diagnostic == crate::document::Diagnostic::MissingTarget {
+                            log::debug!("document: skipped an update whose target is absent");
+                        } else {
+                            self.diagnostics.push(format!("document: {diagnostic:?}"));
+                        }
                     }
                     if !mutation.response.cookies.is_empty() {
                         self.diagnostics.push(

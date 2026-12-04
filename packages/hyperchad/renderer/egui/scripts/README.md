@@ -50,7 +50,7 @@ Each `scenarios/<name>.json` is one registry entry:
   "fonts": "dejavu",
   "expect": "fail",
   "reason": "why it fails today",
-  "tolerate_diagnostics": [{"message": "document: MissingTarget", "reason": "..."}],
+  "tolerate_diagnostics": [{"message": "...", "reason": "..."}],
   "tolerance": {"channel": 2, "pixels": 0.0005},
   "plan": {"version": 1, "phases": [{"op": "capture", "name": "home"}]}
 }
