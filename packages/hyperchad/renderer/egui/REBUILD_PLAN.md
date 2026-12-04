@@ -51,29 +51,33 @@ implement or gets wrong. Audits on 2026-11-29 and 2026-12-04 found the gaps belo
 
 ## Phase 1 — Broken interactions (MoosicBox flows)
 
-- [ ] Forms use their own `hx-post`/`hx-delete`/`hx-patch` and `hx-target`
+- [x] Forms use their own `hx-post`/`hx-delete`/`hx-patch` and `hx-target`
       (`feedback.rs:734`, `forms.rs:541`). This breaks search, setup, settings,
       playlist creation and profile pick. Reference: `bmux/actions/forms.rs:559`.
-- [ ] A routed button inside a form must not also submit the form
+- [x] A routed button inside a form must not also submit the form
       (`feedback.rs:705-729`).
-- [ ] `hx-trigger="change"`/`"input"` routes fire, honour `delay:` and include
+- [x] `hx-trigger="change"`/`"input"` routes fire, honour `delay:` and include
       the control's value. This breaks search-as-you-type, filters, rename and
       select routes. Reference: `bmux/actions/forms.rs:284-296`.
-- [ ] `hx-trigger="load delay:Ns"` waits, and keeps polling when the response
+- [x] `hx-trigger="load delay:Ns"` waits, and keeps polling when the response
       re-inserts the loader (`routing.rs:467-526`).
-- [ ] `fx-mouse-down` repeats while held with the live pointer position, so drag
+- [x] `fx-mouse-down` repeats while held with the live pointer position, so drag
       seek and volume work. Reference: `bmux/program.rs:3320`.
-- [ ] Global key events: `fx-global-key-down` and `fx-global-shortcut` (no
+- [x] Global key events: `fx-global-key-down` and `fx-global-shortcut` (no
       modifiers, not while typing). This breaks Space, `/` and Escape.
-- [ ] Key names match the actions crate: Slash is `/`, letters are lowercase
+- [x] Key names match the actions crate: Slash is `/`, letters are lowercase
       (`backend.rs:74-75`).
-- [ ] `get_event_value() == Key::X` compares equal: normalise Key to String in
+- [x] `get_event_value() == Key::X` compares equal: normalise Key to String in
       the shared handler (`actions/src/handler.rs`), with tests in vanilla-js.
-- [ ] `scroll_into_view` scrolls (egui `Host` override in `action_runtime.rs`).
-- [ ] External links and `navigate` to http/https open in the system browser.
+- [x] `scroll_into_view` scrolls (egui `Host` override in `action_runtime.rs`).
+- [x] External links and `navigate` to http/https open in the system browser.
       Reference: `app/native/src/renderer_bmux.rs:50-75`.
-- [ ] Diagnostics and `Log` actions are written to `log` and the buffer is
+- [x] Diagnostics and `Log` actions are written to `log` and the buffer is
       bounded (`backend.rs:890`, `action_runtime.rs:244`).
+
+Still to do for Phase 1: confirm drag seek/volume, Space, `/`, Escape,
+the browser opening and "Now playing" scrolling in real native scenarios;
+send fields of enclosing parent forms, as vanilla-js does.
 
 ## Phase 2 — Resilience and fonts
 
