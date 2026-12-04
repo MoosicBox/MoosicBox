@@ -247,14 +247,14 @@
     "seeded-album-menu": {
       "captures": {
         "menu": {
-          "sha256": "e99d7e80c7c99f4bcfabf453bf5a3ba0c39f4bddf9bb6465d3061fefd0eb3cb4",
+          "sha256": "d6f05e9ba231cf7464a43bd8a0c8743691704e6234d375fb0655160f65f91a21",
           "size": [
             1000,
             600
           ]
         },
         "queued": {
-          "sha256": "bd4f43ac2b08b82255256ec1c5a5939dff1c5d3cef6111d1e727ba51f652e3f9",
+          "sha256": "99a921362a444a8dab8378a5b31e2544df943221fcce89844c5cdf7aa714a003",
           "size": [
             1000,
             600
@@ -266,7 +266,7 @@
     "seeded-albums": {
       "captures": {
         "albums": {
-          "sha256": "79b409633c3550f3311dd72ce6416da336ed996c6d0ba73b41420d81383abd8f",
+          "sha256": "c8a56b43103294f673fc0e6758001cd3f3477bb537c28fe5e339e4f6d3b38965",
           "size": [
             1000,
             600
@@ -278,7 +278,7 @@
     "seeded-artist": {
       "captures": {
         "artist": {
-          "sha256": "787965ddd79473c3db99ad7142607f7b50b032c966b3c1a346de401f44e93a5c",
+          "sha256": "49e0edfe188e5abb83e0114d568fd87023cde4f306c31b42e344571d986099ac",
           "size": [
             1000,
             600
@@ -290,7 +290,7 @@
     "seeded-artists": {
       "captures": {
         "artists": {
-          "sha256": "203789d037403c53e37ce865ef61bdc2eda2305e11d3938a9b11f56590e271d3",
+          "sha256": "eac6f559235bd54bfa845ea7c531c27f58d7d5f0962042978be27793249076cd",
           "size": [
             1000,
             600
@@ -374,7 +374,7 @@
     "seeded-now-playing-scroll": {
       "captures": {
         "now-playing": {
-          "sha256": "dbc7a8a9e909ad694437691c2fe18a3b4f6a672b739d3fd9d976a91de4ffa469",
+          "sha256": "c29b5eaaa2b5a137ea4d1bd580635b7047e3e7a98bb855f9cd25e9c7dffa8ea0",
           "size": [
             1000,
             600
@@ -398,7 +398,7 @@
     "seeded-play-from-grid": {
       "captures": {
         "playing": {
-          "sha256": "3044bbc335755be523c727f7dd5b5fc4e50518aa4a702bd7e1f4f82d7c7f2c05",
+          "sha256": "ac3c404afc7dda927ae4882976473600246f4129ebfdb206e7d6140e860e4936",
           "size": [
             1000,
             600
