@@ -186,6 +186,12 @@ impl PlaybackSession {
         self.clocks[0].is_paused()
     }
 
+    /// Whether the session's underlying pipeline has failed and stopped.
+    #[must_use]
+    pub fn is_failed(&self) -> bool {
+        self.handle.failure().is_some()
+    }
+
     /// Overlaps consecutive tracks by `duration` (zero for gapless), from the next track
     /// boundary on. Consecutive tracks of one album are never crossfaded.
     pub fn set_crossfade(&self, duration: Duration) {

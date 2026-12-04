@@ -224,7 +224,12 @@ impl Player for LocalPlayer {
         let to = Duration::try_from_secs_f64(seek).map_err(playback_error)?;
         if let Some(session) = self.current_session() {
             // Heard at once; the handler keeps waiting for the same track to end.
-            session.seek(to).await.map_err(playback_error)?;
+            if let Err(err) = session.seek(to).await {
+                if session.is_failed() {
+                    self.clear_session_if(&session);
+                }
+                return Err(playback_error(err));
+            }
         }
         if let Some(playback) = self
             .playback
@@ -398,11 +403,37 @@ impl LocalPlayer {
         Err(PlayerError::NoAudioOutputs)
     }
 
-    /// The session, started (with its event listener) on first use.
+    /// Evicts `failed` from `self.shared.session` (and clears `queued`) if it
+    /// is still the installed session, so the next `play()` starts a fresh
+    /// pipeline instead of hitting `ErrorKind::Closed` forever.
+    fn clear_session_if(&self, failed: &Arc<PlaybackSession>) {
+        let cleared = {
+            let mut slot = lock(&self.shared.session);
+            if slot
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, failed))
+            {
+                slot.take();
+                true
+            } else {
+                false
+            }
+        };
+        if cleared {
+            lock(&self.shared.queued).take();
+        }
+    }
+
+    /// The session, started (with its event listener) on first use or restarted
+    /// if the previous session's pipeline failed.
     fn session(&self) -> Result<Arc<PlaybackSession>, PlayerError> {
         let mut slot = lock(&self.shared.session);
         if let Some(session) = slot.as_ref() {
-            return Ok(Arc::clone(session));
+            if !session.is_failed() {
+                return Ok(Arc::clone(session));
+            }
+            slot.take();
+            lock(&self.shared.queued).take();
         }
         let session = Arc::new(
             PlaybackSession::start_labelled(
@@ -475,9 +506,10 @@ impl LocalPlayer {
     }
 
     /// Turns the session's events into progress and track state.
-    fn listen(&self, session: &PlaybackSession) {
+    fn listen(&self, session: &Arc<PlaybackSession>) {
         let mut events = session.events();
         let player = self.clone();
+        let watched = Arc::clone(session);
         switchy_async::runtime::Handle::current().spawn_with_name(
             "player: session events",
             async move {
@@ -509,13 +541,16 @@ impl LocalPlayer {
                         }
                         PipelineEvent::Failed { message, .. } => {
                             log::error!("LocalPlayer {}: playback failed: {message}", player.id);
+                            player.clear_session_if(&watched);
                             player.shared.status.send_modify(|status| {
+                                status.current = None;
                                 status.failed = Some(message);
                             });
                         }
                         _ => {}
                     }
                 }
+                player.clear_session_if(&watched);
             },
         );
     }
