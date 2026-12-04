@@ -3576,22 +3576,36 @@ mod pass_positioning {
                             JustifyContent::SpaceEvenly => gap,
                         };
 
-                        // Items align inside their line (`align-items`) in
-                        // a wrapping row of inline content.
+                        // Each line is as tall as its tallest item. Items
+                        // align inside their line (`align-items`) in a
+                        // wrapping row of inline content.
                         let mut line_heights: Vec<f32> = Vec::new();
                         let align_factor = match align_items {
                             AlignItems::Center if !grid => Some(0.5),
                             AlignItems::End if !grid => Some(1.0),
                             _ => None,
                         };
-                        if align_factor.is_some() || button {
-                            for child in parent.relative_positioned_elements() {
-                                if let Some(LayoutPosition::Wrap { row, .. }) = child.calculated_position {
-                                    let row = row as usize;
-                                    if line_heights.len() <= row {
-                                        line_heights.resize(row + 1, 0.0);
-                                    }
-                                    line_heights[row] = line_heights[row].max(child.bounding_calculated_height().unwrap_or_default());
+                        for child in parent.relative_positioned_elements() {
+                            if let Some(LayoutPosition::Wrap { row, .. }) = child.calculated_position {
+                                let row = row as usize;
+                                if line_heights.len() <= row {
+                                    line_heights.resize(row + 1, 0.0);
+                                }
+                                line_heights[row] = line_heights[row].max(child.bounding_calculated_height().unwrap_or_default());
+                            }
+                        }
+                        // The lines of a wrapping flex container share the
+                        // free height (`align-content: normal` stretches,
+                        // css-flexbox-1 §9.4), as the flex pass sized them.
+                        // Line boxes and a button's lines don't stretch.
+                        if !parent.calculated_line_boxes && !button && !line_heights.is_empty() {
+                            #[allow(clippy::cast_precision_loss)]
+                            let count = line_heights.len() as f32;
+                            let free = row_gap.mul_add(-(count - 1.0), container_height)
+                                - line_heights.iter().sum::<f32>();
+                            if free > 0.0 {
+                                for line in &mut line_heights {
+                                    *line += free / count;
                                 }
                             }
                         }
@@ -3609,7 +3623,6 @@ mod pass_positioning {
                             0.0
                         };
 
-                        let mut max_height = 0.0;
                         last_row = 0;
 
                         for child in parent.relative_positioned_elements_mut() {
@@ -3630,8 +3643,7 @@ mod pass_positioning {
                                 }
 
                                 x = first_gap(gap) + line_offset(row);
-                                y += max_height + row_gap;
-                                max_height = 0.0;
+                                y += line_heights.get(last_row as usize).copied().unwrap_or_default() + row_gap;
                                 last_row = row;
                                 #[cfg(feature = "layout-offset")]
                                 {
@@ -3643,10 +3655,6 @@ mod pass_positioning {
                             {
                                 child.calculated_offset_x = Some(if col > 0 { gap } else { x });
                                 child.calculated_offset_y = Some(if row > 0 { row_gap } else { 0.0 });
-                            }
-
-                            if child_height > max_height {
-                                max_height = child_height;
                             }
 
                             let y = align_factor.map_or(y, |factor| {
@@ -15271,6 +15279,69 @@ mod test {
                     (Some(0.0), Some(40.0), Some(120.0)),
                 ]
             );
+        }
+
+        #[test_log::test]
+        fn lines_of_a_wrapping_row_share_its_free_height() {
+            // `align-content: normal` stretches the lines (css-flexbox-1
+            // §9.4): two 20px lines and a 10px gap leave 50 of 100, so each
+            // line is 45 tall. Fixed-height items stay at their line's start;
+            // centered ones center in it.
+            let positions = |align: Option<&str>| {
+                let row = row_text(
+                    html! {
+                        div
+                            sx-dir=(LayoutDirection::Row)
+                            sx-width=(100)
+                            sx-height=(100)
+                            sx-overflow-x="wrap"
+                            sx-gap=(10)
+                            sx-align-items=[align]
+                        {
+                            @for _ in 0..3 {
+                                div sx-width=(40) sx-height=(20) {}
+                            }
+                        }
+                    }
+                    .into_string(),
+                );
+                row.children
+                    .iter()
+                    .map(|x| (x.calculated_x, x.calculated_y))
+                    .collect::<Vec<_>>()
+            };
+            pretty_assertions::assert_eq!(
+                positions(None),
+                vec![
+                    (Some(0.0), Some(0.0)),
+                    (Some(50.0), Some(0.0)),
+                    (Some(0.0), Some(55.0)),
+                ]
+            );
+            pretty_assertions::assert_eq!(
+                positions(Some("center")),
+                vec![
+                    (Some(0.0), Some(12.5)),
+                    (Some(50.0), Some(12.5)),
+                    (Some(0.0), Some(67.5)),
+                ]
+            );
+        }
+
+        #[test_log::test]
+        fn line_boxes_do_not_stretch() {
+            // A block of inline content is not a flex container: its lines
+            // keep their height however tall the block is.
+            let row = row_text(
+                html! {
+                    div sx-width=(30) sx-height=(100) {
+                        a href="/" { "aa" }
+                        a href="/" { "bb" }
+                    }
+                }
+                .into_string(),
+            );
+            pretty_assertions::assert_eq!(row.children[1].calculated_y, Some(14.0));
         }
 
         #[test_log::test]
