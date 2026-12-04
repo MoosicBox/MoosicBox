@@ -51,18 +51,18 @@ div [0 0 1000x600]
               image [462 44 12x12]
           input#artists-filter [270 95 700x22]
         div#artists [240 132 760x246]
-          anchor href=/artists?artistId=1 [295 147 200x216]
-            div [295 147 200x216]
-              image [295 147 200x200]
-              text [295 347 90x16] "Aurora Fixture"
+          anchor href=/artists?artistId=1 [288 147 200x216]
+            div [288 147 200x216]
+              image [288 147 200x200]
+              text [288 347 90x16] "Aurora Fixture"
           anchor href=/artists?artistId=2 [520 147 200x216]
             div [520 147 200x216]
               image [520 147 200x200]
               text [520 347 174x16] "The Deterministic Ensemble"
-          anchor href=/artists?artistId=3 [745 147 200x216]
-            div [745 147 200x216]
-              image [745 147 200x200]
-              text [745 347 117x16] "Null Island Quartet"
+          anchor href=/artists?artistId=3 [753 147 200x216]
+            div [753 147 200x216]
+              image [753 147 200x200]
+              text [753 347 117x16] "Null Island Quartet"
     footer [0 452 1000x148]
       div [0 452 1000x148]
         div [0 455 1000x35]

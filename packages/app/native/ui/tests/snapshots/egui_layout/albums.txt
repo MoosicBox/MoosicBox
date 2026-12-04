@@ -52,22 +52,22 @@ div [0 0 1000x600]
                 div#albums-menu hidden
             input#albums-filter [270 85 166x22]
         div#albums [240 122 750x330]
-          div [293 137 200x269]
-            anchor href=/albums?albumId=1&source=Library [293 137 200x200]
-              div [293 137 200x200]
-                image [293 137 200x200]
+          div [285 137 200x269]
+            anchor href=/albums?albumId=1&source=Library [285 137 200x200]
+              div [285 137 200x200]
+                image [285 137 200x200]
                 div hidden
-            div [293 342 200x64]
-              div [339 342 107x16]
-                anchor href=/albums?albumId=1&source=Library [339 342 107x16]
-                  text [339 342 107x16] "Sine Waves Vol. 1"
-              div [348 358 90x16]
-                anchor href=/artists?artistId=1&source=Library [348 358 90x16]
-                  text [348 358 90x16] "Aurora Fixture"
-              div [377 374 32x16]
-                text [377 374 32x16] "2019"
-              div [324 390 136x16]
-                text [324 390 136x16] "FLAC 22.05 kHz 16-bit"
+            div [285 342 200x64]
+              div [331 342 107x16]
+                anchor href=/albums?albumId=1&source=Library [331 342 107x16]
+                  text [331 342 107x16] "Sine Waves Vol. 1"
+              div [340 358 90x16]
+                anchor href=/artists?artistId=1&source=Library [340 358 90x16]
+                  text [340 358 90x16] "Aurora Fixture"
+              div [369 374 32x16]
+                text [369 374 32x16] "2019"
+              div [317 390 136x16]
+                text [317 390 136x16] "FLAC 22.05 kHz 16-bit"
           div [515 137 200x269]
             anchor href=/albums?albumId=2&source=Library [515 137 200x200]
               div [515 137 200x200]
@@ -84,26 +84,26 @@ div [0 0 1000x600]
                 text [599 374 32x16] "2021"
               div [547 390 136x16]
                 text [547 390 136x16] "FLAC 22.05 kHz 16-bit"
-          div [738 137 200x269]
-            anchor href=/albums?albumId=3&source=Library [738 137 200x200]
-              div [738 137 200x200]
-                image [738 137 200x200]
+          div [745 137 200x269]
+            anchor href=/albums?albumId=3&source=Library [745 137 200x200]
+              div [745 137 200x200]
+                image [745 137 200x200]
                 div hidden
-            div [738 342 200x64]
-              div [775 342 124x16]
-                anchor href=/albums?albumId=3&source=Library [775 342 124x16]
-                  text [775 342 124x16] "Reproducible Builds"
-              div [750 358 174x16]
-                anchor href=/artists?artistId=2&source=Library [750 358 174x16]
-                  text [750 358 174x16] "The Deterministic Ensemble"
-              div [822 374 32x16]
-                text [822 374 32x16] "2023"
-              div [769 390 136x16]
-                text [769 390 136x16] "FLAC 22.05 kHz 16-bit"
-          div [293 421 200x31]
-            anchor href=/albums?albumId=4&source=Library [293 421 200x31]
-              div [293 421 200x31]
-                image [293 421 200x31]
+            div [745 342 200x64]
+              div [783 342 124x16]
+                anchor href=/albums?albumId=3&source=Library [783 342 124x16]
+                  text [783 342 124x16] "Reproducible Builds"
+              div [758 358 174x16]
+                anchor href=/artists?artistId=2&source=Library [758 358 174x16]
+                  text [758 358 174x16] "The Deterministic Ensemble"
+              div [829 374 32x16]
+                text [829 374 32x16] "2023"
+              div [777 390 136x16]
+                text [777 390 136x16] "FLAC 22.05 kHz 16-bit"
+          div [285 421 200x31]
+            anchor href=/albums?albumId=4&source=Library [285 421 200x31]
+              div [285 421 200x31]
+                image [285 421 200x31]
                 div hidden
             div hidden
     footer [0 452 1000x148]

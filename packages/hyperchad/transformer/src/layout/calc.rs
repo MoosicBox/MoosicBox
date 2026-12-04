@@ -3511,8 +3511,14 @@ mod pass_positioning {
                                 JustifyContent::SpaceBetween => {
                                     remainder / ((col_count - 1) as f32)
                                 }
+                                // The column gaps come off the free space
+                                // first; the even spacing adds to them
+                                // between items (css-align-3 §8.1).
                                 JustifyContent::SpaceEvenly => {
-                                    remainder / ((col_count + 1) as f32)
+                                    (column_gap.mul_add(-((col_count.max(1) - 1) as f32), remainder)
+                                        / ((col_count + 1) as f32))
+                                        .max(0.0)
+                                        + column_gap
                                 }
                             };
 
@@ -3598,7 +3604,7 @@ mod pass_positioning {
                             | JustifyContent::Center
                             | JustifyContent::End
                             | JustifyContent::SpaceBetween => 0.0,
-                            JustifyContent::SpaceEvenly => gap,
+                            JustifyContent::SpaceEvenly => gap - column_gap,
                         };
 
                         // Each line is as tall as its tallest item. Items
@@ -8119,7 +8125,9 @@ mod test {
 
     #[test_log::test]
     fn handles_justify_content_space_evenly_with_gap_and_wraps_elements_properly() {
-        // Three lines share what the two 10px row gaps leave of 40px.
+        // Three lines share what the two 10px row gaps leave of 40px. Two
+        // 20px items and their 10px gap leave 25 of 75: a third before,
+        // between (on top of the gap) and after them.
         let row_height = (40.0 - 20.0) / 3.0;
 
         let mut container = Container {
@@ -8176,7 +8184,7 @@ mod test {
                     Container {
                         calculated_width: Some(20.0),
                         calculated_height: Some(row_height),
-                        calculated_x: Some(11.666_667),
+                        calculated_x: Some(8.333_332),
                         calculated_y: Some(0.0),
                         calculated_position: Some(LayoutPosition::Wrap { row: 0, col: 0 }),
                         ..container.children[0].clone()
@@ -8184,7 +8192,7 @@ mod test {
                     Container {
                         calculated_width: Some(20.0),
                         calculated_height: Some(row_height),
-                        calculated_x: Some(43.333_336),
+                        calculated_x: Some(46.666_664),
                         calculated_y: Some(0.0),
                         calculated_position: Some(LayoutPosition::Wrap { row: 0, col: 1 }),
                         ..container.children[1].clone()
@@ -8192,7 +8200,7 @@ mod test {
                     Container {
                         calculated_width: Some(20.0),
                         calculated_height: Some(row_height),
-                        calculated_x: Some(11.666_667),
+                        calculated_x: Some(8.333_332),
                         calculated_y: Some(row_height + 10.0),
                         calculated_position: Some(LayoutPosition::Wrap { row: 1, col: 0 }),
                         ..container.children[2].clone()
@@ -8200,7 +8208,7 @@ mod test {
                     Container {
                         calculated_width: Some(20.0),
                         calculated_height: Some(row_height),
-                        calculated_x: Some(43.333_336),
+                        calculated_x: Some(46.666_664),
                         calculated_y: Some(row_height + 10.0),
                         calculated_position: Some(LayoutPosition::Wrap { row: 1, col: 1 }),
                         ..container.children[3].clone()
@@ -8208,7 +8216,7 @@ mod test {
                     Container {
                         calculated_width: Some(20.0),
                         calculated_height: Some(row_height),
-                        calculated_x: Some(11.666_667),
+                        calculated_x: Some(8.333_332),
                         calculated_y: Some(row_height.mul_add(2.0, 10.0 + 10.0)),
                         calculated_position: Some(LayoutPosition::Wrap { row: 2, col: 0 }),
                         ..container.children[4].clone()
@@ -8279,7 +8287,7 @@ mod test {
                 Container {
                     calculated_width: Some(20.0),
                     calculated_height: Some(row_height),
-                    calculated_x: Some(11.666_667),
+                    calculated_x: Some(8.333_332),
                     calculated_y: Some(0.0),
                     calculated_position: Some(LayoutPosition::Wrap { row: 0, col: 0 }),
                     ..container.children[0].clone()
@@ -8287,7 +8295,7 @@ mod test {
                 Container {
                     calculated_width: Some(20.0),
                     calculated_height: Some(row_height),
-                    calculated_x: Some(43.333_336),
+                    calculated_x: Some(46.666_664),
                     calculated_y: Some(0.0),
                     calculated_position: Some(LayoutPosition::Wrap { row: 0, col: 1 }),
                     ..container.children[1].clone()
@@ -8295,7 +8303,7 @@ mod test {
                 Container {
                     calculated_width: Some(20.0),
                     calculated_height: Some(row_height),
-                    calculated_x: Some(11.666_667),
+                    calculated_x: Some(8.333_332),
                     calculated_y: Some(row_height + 10.0),
                     calculated_position: Some(LayoutPosition::Wrap { row: 1, col: 0 }),
                     ..container.children[2].clone()
@@ -8303,7 +8311,7 @@ mod test {
                 Container {
                     calculated_width: Some(20.0),
                     calculated_height: Some(row_height),
-                    calculated_x: Some(43.333_336),
+                    calculated_x: Some(46.666_664),
                     calculated_y: Some(row_height + 10.0),
                     calculated_position: Some(LayoutPosition::Wrap { row: 1, col: 1 }),
                     ..container.children[3].clone()
@@ -8311,7 +8319,7 @@ mod test {
                 Container {
                     calculated_width: Some(20.0),
                     calculated_height: Some(row_height),
-                    calculated_x: Some(11.666_667),
+                    calculated_x: Some(8.333_332),
                     calculated_y: Some(row_height.mul_add(2.0, 10.0 + 10.0)),
                     calculated_position: Some(LayoutPosition::Wrap { row: 2, col: 0 }),
                     ..container.children[4].clone()
@@ -15381,6 +15389,31 @@ mod test {
             assert!(text.calculated_height.is_some_and(|x| x > 14.0));
             pretty_assertions::assert_eq!(sized.calculated_width, Some(60.0));
             pretty_assertions::assert_eq!(sized.calculated_x, Some(110.0));
+        }
+
+        #[test_log::test]
+        fn space_evenly_spreads_what_the_column_gaps_leave() {
+            // Like the artists grid: three 200px columns and two 15px gaps
+            // leave 70 of 700, a quarter of it at each edge and in each gap.
+            let row = row_text(
+                html! {
+                    div
+                        sx-dir=(LayoutDirection::Row)
+                        sx-width=(700)
+                        sx-overflow-x="wrap-grid"
+                        sx-grid-cell-size=(200)
+                        sx-justify-content="space-evenly"
+                        sx-gap=(15)
+                    {
+                        @for _ in 0..3 {
+                            div sx-width=(200) sx-height=(10) {}
+                        }
+                    }
+                }
+                .into_string(),
+            );
+            let x: Vec<_> = row.children.iter().map(|x| x.calculated_x).collect();
+            pretty_assertions::assert_eq!(x, vec![Some(17.5), Some(250.0), Some(482.5)]);
         }
 
         #[test_log::test]
