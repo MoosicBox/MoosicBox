@@ -207,6 +207,41 @@ fn input_and_change_routes_send_the_value_and_honour_delay() {
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }
 
+#[test]
+fn releasing_a_control_a_response_replaced_mid_click_is_not_a_failure() {
+    let html = r#"
+        <div id="root" sx-width="640" sx-height="480" sx-padding="20">
+            <input id="enabled" type="checkbox" name="enabled" sx-width="24" sx-height="24" />
+        </div>
+    "#;
+    let mut driver = Driver::new(fixture::parse(html));
+    driver.settle_on(&["enabled"]);
+    let pos = driver.app.geometry()["enabled"].center();
+    driver.step(vec![egui::Event::PointerMoved(pos)]);
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    driver.step(vec![button(true)]);
+    // A response re-renders the page while the button is held.
+    driver
+        .app
+        .submit(hyperchad_renderer_egui::runtime::DocumentCommand::Apply {
+            view: hyperchad_renderer::View {
+                primary: Some(fixture::parse(html)),
+                ..Default::default()
+            },
+            origin: hyperchad_renderer_egui::document::ViewOrigin::Navigation,
+        })
+        .unwrap();
+    driver.step(vec![]);
+    driver.step(vec![button(false)]);
+    driver.step(vec![]);
+    assert_eq!(driver.app.take_diagnostics(), Vec::<String>::new());
+}
+
 fn reported(driver: &mut Driver, name: &str) -> Vec<String> {
     driver
         .app

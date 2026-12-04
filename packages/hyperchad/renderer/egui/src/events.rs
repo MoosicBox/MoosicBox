@@ -10,7 +10,7 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::{Modifiers, PointerButton, Pos2, Vec2};
 use hyperchad_actions::{Action, ActionTrigger};
@@ -211,6 +211,9 @@ impl std::fmt::Display for EventError {
 }
 impl std::error::Error for EventError {}
 
+/// Abandoned presses remembered until their release.
+const MAX_ABANDONED_GESTURES: usize = 16;
+
 #[derive(Clone, Debug)]
 struct Mounted {
     stamp: ElementStamp,
@@ -237,6 +240,9 @@ pub struct EventRouter {
     editing: bool,
     capture: Option<ElementKey>,
     gestures: BTreeMap<u64, Gesture>,
+    /// Presses whose target a document or layout change removed mid-gesture.
+    /// Their release is expected and routes no click.
+    abandoned: BTreeSet<u64>,
     last_gesture: Option<u64>,
     sizes: BTreeMap<ElementKey, Vec2>,
 }
@@ -390,7 +396,7 @@ impl EventRouter {
         if self.capture.is_some_and(|key| !next.contains_key(&key)) {
             self.capture = None;
         }
-        self.gestures.retain(|_, gesture| {
+        self.drop_gestures(|gesture| {
             gesture.path.iter().all(|key| next.contains_key(key))
                 && gesture
                     .pointer
@@ -439,7 +445,7 @@ impl EventRouter {
         {
             self.capture = None;
         }
-        self.gestures.retain(|_, gesture| {
+        self.drop_gestures(|gesture| {
             // visibility:hidden is inherited but explicitly visible descendants
             // remain targets. Ancestors need geometry, not their own visibility.
             let target = gesture
@@ -714,6 +720,12 @@ impl EventRouter {
             }
             return Ok(out);
         }
+        if self.abandoned.remove(&pointer.gesture) {
+            // The pressed element was replaced (say, by a route response): no click.
+            self.capture = None;
+            self.position = Some(pointer.position);
+            return Ok(self.hover(geometry, Some(pointer.position)));
+        }
         let gesture = self
             .gestures
             .get(&pointer.gesture)
@@ -768,6 +780,23 @@ impl EventRouter {
             event.pointer = Some(pointer);
         }
         Ok(out)
+    }
+
+    /// Drop gestures whose targets no longer exist. An unreleased press is
+    /// remembered so its release, still to come, is not a contract violation.
+    fn drop_gestures(&mut self, mut keep: impl FnMut(&Gesture) -> bool) {
+        let abandoned = &mut self.abandoned;
+        self.gestures.retain(|id, gesture| {
+            let kept = keep(gesture);
+            if !kept && !gesture.released {
+                abandoned.insert(*id);
+            }
+            kept
+        });
+        // A release can only be lost with the window's focus; never grow unbounded.
+        while abandoned.len() > MAX_ABANDONED_GESTURES {
+            abandoned.pop_first();
+        }
     }
 
     /// Discard completed native gestures after all widget facts for an input batch.
@@ -2212,6 +2241,54 @@ mod tests {
     }
 
     #[test]
+    fn release_after_a_response_replaced_the_pressed_element_is_not_an_error() {
+        let pressed = |name: &str| {
+            node(
+                "root",
+                0.0,
+                0.0,
+                100.0,
+                100.0,
+                vec![],
+                vec![node(
+                    name,
+                    0.0,
+                    0.0,
+                    50.0,
+                    50.0,
+                    vec![ActionTrigger::Click],
+                    vec![],
+                )],
+            )
+        };
+        let mut document = document(pressed("old"));
+        let (mut router, geometry) = setup(&document);
+        router
+            .route(&document, &geometry, pointer(1, true, 10.0, 10.0, None))
+            .unwrap();
+        document
+            .apply_view(
+                View {
+                    primary: Some(pressed("new")),
+                    ..View::default()
+                },
+                ViewOrigin::Navigation,
+            )
+            .unwrap();
+        router.reconcile(&document).unwrap();
+        let geometry = geometry_roots(&document, document.roots(), &BTreeMap::new());
+        router.refresh_geometry(&document, &geometry).unwrap();
+        let events = router
+            .route(&document, &geometry, pointer(1, false, 10.0, 10.0, None))
+            .unwrap();
+        assert!(
+            events
+                .iter()
+                .all(|event| event.trigger != ActionTrigger::Click)
+        );
+    }
+
+    #[test]
     fn hidden_subtree_or_inherited_visibility_still_cancels_multiframe_gesture() {
         let document = hidden_parent_fixture();
         let owner = key(&document, "button");
@@ -2237,14 +2314,17 @@ mod tests {
             assert!(!suppressed.node(owner).is_some_and(|node| node.visible));
             router.refresh_geometry(&document, &suppressed).unwrap();
             assert!(router.gestures.is_empty());
-            assert_eq!(
+            // The cancelled press's release is expected: it routes no click.
+            let release = pointer(1, false, 10.0, 10.0, Some(owner));
+            assert!(
                 router
-                    .route(
-                        &document,
-                        &suppressed,
-                        pointer(1, false, 10.0, 10.0, Some(owner))
-                    )
-                    .unwrap_err(),
+                    .route(&document, &suppressed, release.clone())
+                    .unwrap()
+                    .iter()
+                    .all(|event| event.trigger != ActionTrigger::Click)
+            );
+            assert_eq!(
+                router.route(&document, &suppressed, release).unwrap_err(),
                 EventError::InvalidGesture
             );
         }
