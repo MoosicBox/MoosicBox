@@ -327,10 +327,7 @@ fn scan_track(
                     tag.as_ref().is_some_and(|tag| tag.album_cover().is_some())
                 );
 
-                let album_artist = match MULTI_ARTIST_PATTERN.find(album_artist.as_str()) {
-                    Some(comma) => album_artist[..=comma.start()].to_string(),
-                    None => album_artist,
-                };
+                let album_artist = primary_album_artist(&album_artist).to_string();
 
                 Ok::<_, ScanError>((
                     path.clone(),
@@ -528,6 +525,18 @@ fn scan_artist_cover(
 static MUSIC_FILE_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r".+\.(flac|m4a|mp3|opus)").unwrap());
 static MULTI_ARTIST_PATTERN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\S,\S").unwrap());
+
+/// Returns the first artist of an album artist tag that lists several artists
+/// separated by bare commas (`"A,B"`).
+///
+/// A comma followed or preceded by whitespace is treated as part of the name,
+/// so names like `"Earth, Wind & Fire"` are kept whole.
+fn primary_album_artist(album_artist: &str) -> &str {
+    MULTI_ARTIST_PATTERN
+        .find(album_artist)
+        .and_then(|m| m.as_str().find(',').map(|offset| m.start() + offset))
+        .map_or(album_artist, |comma| &album_artist[..comma])
+}
 
 /// Represents an item discovered during filesystem scanning.
 ///
@@ -758,28 +767,34 @@ mod tests {
     }
 
     #[test_log::test]
-    fn test_multi_artist_pattern_truncation_logic() {
-        // Test the actual truncation logic used in scan_track
-        // Pattern "\S,\S" matches char + comma + char, so for "Artist1,Artist2"
-        // it matches "1,A" starting at position 6 (the '1' char).
-        // The slice [..=comma.start()] gives up to and including position 6, which is "Artist1"
+    fn test_primary_album_artist() {
         let test_cases = [
-            // (input, expected output after truncation)
+            // (input, expected primary artist)
             ("Artist1,Artist2", "Artist1"),
+            ("A,B", "A"),
             ("John Doe,Jane Doe", "John Doe"),
             ("Band1,Band2,Band3", "Band1"),
-            // No match cases - should return unchanged
+            // Multi-byte character right before the comma
+            ("Beyoncé,Jay-Z", "Beyoncé"),
+            ("Sigur Rós,Jónsi", "Sigur Rós"),
+            // Commas with surrounding whitespace are part of the name
+            ("Earth, Wind & Fire", "Earth, Wind & Fire"),
+            (
+                "Crosby, Stills, Nash & Young",
+                "Crosby, Stills, Nash & Young",
+            ),
+            ("Peter, Paul and Mary", "Peter, Paul and Mary"),
+            ("Artist1 ,Artist2", "Artist1 ,Artist2"),
             ("Single Artist", "Single Artist"),
-            ("Artist1, Artist2", "Artist1, Artist2"), // Space after comma
             ("Artist1 & Artist2", "Artist1 & Artist2"),
         ];
 
         for (input, expected) in test_cases {
-            let result = MULTI_ARTIST_PATTERN.find(input).map_or_else(
-                || input.to_string(),
-                |comma| input[..=comma.start()].to_string(),
+            assert_eq!(
+                primary_album_artist(input),
+                expected,
+                "Failed for input: {input}"
             );
-            assert_eq!(result, expected, "Failed for input: {input}");
         }
     }
 }
