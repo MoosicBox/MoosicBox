@@ -150,9 +150,22 @@ Submissions send the fields of enclosing parent forms, as vanilla-js does.
 
 ## Phase 5 — Platforms
 
-- [ ] Wayland smoke test with headless Weston from Nix.
-- [ ] macOS run through `.#egui-native` (needs the user's Mac).
-- [ ] Windows in the CI compile matrix. Real IME input test.
+- [x] Wayland smoke: the real app under a private headless Weston
+      (`scripts/native-wayland.py`, scenario `wayland-seeded-home`). winit logs
+      `window=Ok("Wayland")`, and the frame is bit-identical to X11's.
+- [ ] Wayland input: Weston has no input-injection protocol here, so Wayland
+      plans can only capture and assert. Clicks need a wlroots compositor (sway
+      or cage headless) with virtual pointer/keyboard, or Weston's test plugin.
+- [x] Window resize scenario (`acceptance-resize`): responsive overrides and the
+      scrollbar gutter follow the window.
+- [x] macOS and Windows in the clippier matrix; the crate and the app
+      cross-check clean for `x86_64-pc-windows-gnu` and `aarch64-apple-darwin`.
+- [x] `.github/workflows/egui-visual.yml` passes `actionlint`; still never run.
+- [ ] macOS run on real hardware: steps in `packages/app/native/README.md`
+      ("Egui on macOS through Nix"), including a checklist only a Mac can verify.
+- [ ] IME: feasible under Xvfb with a private D-Bus, `ibus-daemon` with XIM and
+      an m17n engine, but not built.
+- [ ] `switchy_fs` warns on Windows that `entry_name` is never used.
 
 ## Phase 6 — Cleanup
 
