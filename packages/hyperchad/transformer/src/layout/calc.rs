@@ -1143,6 +1143,56 @@ impl<F: FontMetrics> Calculator<F> {
 // Scrollbar gutters, like a browser's classic scrollbars: `overflow: scroll`
 // always reserves one and `overflow: auto` reserves one once its content
 // overflows. The gutter sits inside the border box, so it narrows the content.
+/// Wrapping columns (`overflow-y: wrap` in a column): a flex column with
+/// `flex-wrap: wrap`, whose items fill one column (flex line) after another.
+mod column_wrap {
+    use hyperchad_transformer_models::{LayoutDirection, LayoutOverflow, LayoutPosition};
+
+    use crate::Container;
+
+    pub(super) fn is(node: &Container) -> bool {
+        node.direction == LayoutDirection::Column
+            && matches!(node.overflow_y, LayoutOverflow::Wrap { .. })
+    }
+
+    /// The column of every item of every wrapping column, in tree order.
+    pub(super) fn columns(root: &Container) -> Vec<Option<u32>> {
+        let mut columns = Vec::new();
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            if is(node) {
+                columns.extend(node.relative_positioned_elements().map(|child| {
+                    match child.calculated_position {
+                        Some(LayoutPosition::Wrap { col, .. }) => Some(col),
+                        _ => None,
+                    }
+                }));
+            }
+            stack.extend(node.children.iter().rev());
+        }
+        columns
+    }
+
+    /// The width of each column: its widest item.
+    pub(super) fn widths(
+        parent: &Container,
+        width: impl Fn(&Container) -> Option<f32>,
+    ) -> Vec<f32> {
+        let mut widths: Vec<f32> = Vec::new();
+        for child in parent.relative_positioned_elements() {
+            let Some(LayoutPosition::Wrap { col, .. }) = child.calculated_position else {
+                continue;
+            };
+            let col = col as usize;
+            if widths.len() <= col {
+                widths.resize(col + 1, 0.0);
+            }
+            widths[col] = widths[col].max(width(child).unwrap_or_default());
+        }
+        widths
+    }
+}
+
 mod scrollbar_gutter {
     use hyperchad_transformer_models::{LayoutOverflow, Visibility};
 
@@ -1266,8 +1316,12 @@ impl<F: FontMetrics> Calc for Calculator<F> {
                 Some((view_width - container.scrollbar_right.unwrap_or_default()).max(0.0));
             container.calculated_height =
                 Some((view_height - container.scrollbar_bottom.unwrap_or_default()).max(0.0));
+            let columns = column_wrap::columns(container);
             changed |= self.calc_pass(container, &measurements)?;
-            if !scrollbar_gutter::add_overflowing(container, scrollbar_size) {
+            // Wrapping columns size their items from the previous pass's
+            // columns, so a pass that changed them needs another one.
+            let columns_changed = column_wrap::columns(container) != columns;
+            if !scrollbar_gutter::add_overflowing(container, scrollbar_size) && !columns_changed {
                 break;
             }
         }
@@ -1660,6 +1714,18 @@ macro_rules! calc_size_on_axis {
                     }
                 }
 
+                // A wrapping column puts its columns side by side, so its
+                // content width is the sum of the column widths plus the
+                // column gaps between them.
+                if stringify!($size) == "width" && $crate::layout::calc::column_wrap::is(parent) {
+                    let widths = $crate::layout::calc::column_wrap::widths(parent, |child| child.calculated_preferred_width);
+                    if widths.len() > 1 {
+                        #[allow(clippy::cast_precision_loss)]
+                        let gaps = parent.calculated_column_gap.unwrap_or_default() * (widths.len() - 1) as f32;
+                        preferred_size = widths.iter().sum::<f32>() + gaps;
+                    }
+                }
+
                 // A wrapping row stacks its lines, so its content height is
                 // the sum of the line heights plus the row gaps between them.
                 if stringify!($size) == "height"
@@ -1946,6 +2012,12 @@ macro_rules! flex_on_axis {
                                 log::trace!("{LABEL}: size_cross_axis\n{parent}");
 
                                 let align_items = parent.align_items;
+                                // The columns of a wrapping column share its
+                                // width like `align-content: normal` shares a
+                                // flex container's cross space between lines.
+                                let column_gap = (stringify!($size) == "width"
+                                    && $crate::layout::calc::column_wrap::is(parent))
+                                .then(|| parent.calculated_column_gap.unwrap_or_default());
 
                                 for child in parent.relative_positioned_elements_mut() {
                                     if matches!(child.element, Element::Raw { .. } | Element::Text { .. }) {
@@ -1979,7 +2051,14 @@ macro_rules! flex_on_axis {
                                         }
 
                                         #[allow(clippy::cast_precision_loss)]
-                                        let mut new_size = remaining_container_size / (cell_count as f32);
+                                        let mut new_size = if let Some(gap) = column_gap {
+                                            // The item's margins and padding.
+                                            let inset = remaining_size - remaining_container_size;
+                                            let lines = cell_count as f32;
+                                            gap.mul_add(-(lines - 1.0), container_size) / lines - inset
+                                        } else {
+                                            remaining_container_size / (cell_count as f32)
+                                        };
 
                                         if let Some(max) = paste!(child.[<calculated_max_ $size>]) {
                                             if new_size > max {
@@ -2054,11 +2133,17 @@ macro_rules! flex_on_axis {
                         );
                         // The automatic minimum size (css-flexbox-1 §4.5): none
                         // for scroll containers, otherwise the min-content size,
-                        // capped by the specified size. Text keeps its measured
-                        // size; wrapping is decided by the wrap pass.
+                        // capped by the specified size. A text item shrinks to
+                        // its longest word; the wrap pass then wraps it at the
+                        // width it got. Its height comes from that wrap.
                         let specified = child.$size.is_some().then_some(current);
                         let min = if let Some(min) = paste!(child.[<calculated_min_ $size>]) {
                             min
+                        } else if text && stringify!($size) == "width" {
+                            match $crate::layout::calc::table_layout::content_minimum_width(child, $measurements, view_width, view_height) {
+                                Ok(min) => min.min(current),
+                                Err(error) => { $measurements.record(error); return; }
+                            }
                         } else if text {
                             current
                         } else if [child.overflow_x, child.overflow_y].iter().any(|overflow| matches!(
@@ -2526,7 +2611,7 @@ mod pass_flex_width {
 
 mod pass_wrap_horizontal {
     use crate::{
-        BfsPaths, Container, Element, float_lte,
+        BfsPaths, Container, Element, float_gt, float_lte,
         layout::{calc::Calculator, font::FontMetrics, set_value},
     };
 
@@ -2563,19 +2648,25 @@ mod pass_wrap_horizontal {
                     else {
                         return;
                     };
-                    if float_lte!(
-                        container
-                            .calculated_width
-                            .expect("Missing calculated_width"),
-                        container_width
-                    ) {
+                    let width = container
+                        .calculated_width
+                        .expect("Missing calculated_width");
+                    // A flex item shrunk below its single-line width wraps at
+                    // the width it got and keeps that width.
+                    let shrunk = container
+                        .calculated_preferred_width
+                        .is_some_and(|natural| float_gt!(natural, width));
+                    if !shrunk && float_lte!(width, container_width) {
                         return;
                     }
+                    let wrap_width = if shrunk {
+                        width.min(container_width)
+                    } else {
+                        container_width
+                    };
 
-                    log::trace!(
-                        "wrap_horizontal: measuring text={value} container_width={container_width}"
-                    );
-                    let bounds = match measurements.measure(container, value, container_width) {
+                    log::trace!("wrap_horizontal: measuring text={value} wrap_width={wrap_width}");
+                    let bounds = match measurements.measure(container, value, wrap_width) {
                         Ok(bounds) => bounds,
                         Err(error) => {
                             measurements.record(error);
@@ -2587,11 +2678,13 @@ mod pass_wrap_horizontal {
                     let new_height = bounds.height();
                     log::trace!("wrap_horizontal: measured width={new_width} height={new_height}");
 
-                    container.calculated_preferred_width = Some(new_width);
-                    container.calculated_width = Some(new_width);
+                    if !shrunk {
+                        container.calculated_preferred_width = Some(new_width);
+                        container.calculated_width = Some(new_width);
+                    }
                     container.calculated_preferred_height = Some(new_height);
                     container.calculated_height = Some(new_height);
-                    container.calculated_text_wrap_width = Some(container_width);
+                    container.calculated_text_wrap_width = Some(wrap_width);
                 };
 
             wrap_on_axis!(
@@ -2953,23 +3046,23 @@ mod pass_positioning {
                         // A wrapping column fills each column top to bottom and
                         // starts the next one, a column gap to the right, once
                         // the next child would overflow the container height.
+                        // The columns are flex lines: they share the free
+                        // width equally (`align-content: normal`), and items
+                        // align inside their column with `align-items`.
                         let row_gap = parent.calculated_row_gap.unwrap_or_default();
                         let column_gap = parent.calculated_column_gap.unwrap_or_default();
-                        let mut x = 0.0;
                         let mut y = 0.0;
                         let mut column = 0_u32;
-                        let mut column_width = 0.0_f32;
+                        let mut row = 0_u32;
                         let mut first_in_column = true;
 
                         for child in parent.relative_positioned_elements_mut().filter(|x| x.visibility != Some(Visibility::Hidden)) {
-                            let child_width = child.bounding_calculated_width().unwrap_or_default();
                             let child_height = child.bounding_calculated_height().unwrap_or_default();
 
                             if !first_in_column && crate::float_gt!(y + row_gap + child_height, container_height) {
-                                x += column_width + column_gap;
                                 y = 0.0;
                                 column += 1;
-                                column_width = 0.0;
+                                row = 0;
                                 first_in_column = true;
                             }
                             if !first_in_column {
@@ -2982,17 +3075,48 @@ mod pass_positioning {
                                 child.calculated_offset_y = Some(if first_in_column { 0.0 } else { row_gap });
                             }
 
-                            log::trace!("position_elements: column-wrapped position ({x}, {y}) column={column}");
-                            if set_float(&mut child.calculated_x, x).is_some() && is_top_level {
-                                update_changed!(changed, "column-wrapped calculated_x changed to {x}");
-                            }
+                            crate::layout::set_value(&mut child.calculated_position, LayoutPosition::Wrap { row, col: column });
+                            log::trace!("position_elements: column-wrapped position y={y} column={column}");
                             if set_float(&mut child.calculated_y, y).is_some() && is_top_level {
                                 update_changed!(changed, "column-wrapped calculated_y changed to {y}");
                             }
 
                             y += child_height;
-                            column_width = column_width.max(child_width);
+                            row += 1;
                             first_in_column = false;
+                        }
+
+                        let mut widths = crate::layout::calc::column_wrap::widths(parent, Container::bounding_calculated_width);
+                        #[allow(clippy::cast_precision_loss)]
+                        let lines = widths.len() as f32;
+                        let free = column_gap.mul_add(-(lines - 1.0).max(0.0), container_width) - widths.iter().sum::<f32>();
+                        if free > 0.0 {
+                            for width in &mut widths {
+                                *width += free / lines;
+                            }
+                        }
+                        let mut starts = Vec::with_capacity(widths.len());
+                        let mut x = 0.0;
+                        for width in &widths {
+                            starts.push(x);
+                            x += width + column_gap;
+                        }
+                        let factor = match align_items {
+                            AlignItems::Start => 0.0,
+                            AlignItems::Center => 0.5,
+                            AlignItems::End => 1.0,
+                        };
+                        for child in parent.relative_positioned_elements_mut().filter(|x| x.visibility != Some(Visibility::Hidden)) {
+                            let Some(LayoutPosition::Wrap { col, .. }) = child.calculated_position else {
+                                continue;
+                            };
+                            let col = col as usize;
+                            let child_width = child.bounding_calculated_width().unwrap_or_default();
+                            let x = (widths[col] - child_width).max(0.0).mul_add(factor, starts[col]);
+                            log::trace!("position_elements: column-wrapped x={x} column={col}");
+                            if set_float(&mut child.calculated_x, x).is_some() && is_top_level {
+                                update_changed!(changed, "column-wrapped calculated_x changed to {x}");
+                            }
                         }
                     } else {
                         let mut x = 0.0;
@@ -3087,38 +3211,28 @@ mod pass_positioning {
 
                         // `text-align` positions inline-level boxes (text,
                         // spans, anchors, buttons, images, inputs) inside their
-                        // line. A row of inline boxes is one line; in a column
-                        // every inline child sits on its own line while block
-                        // children keep their position. Justification stretches word spacing
-                        // inside wrapped text, which is a paint concern, and a
-                        // browser never justifies the last (or only) line, so
-                        // it positions boxes like start alignment.
-                        let text_align_factor = relative_container
+                        // line box, so only an inline formatting context
+                        // aligns: in a column every inline child sits on its
+                        // own line while block children keep their position.
+                        // A row is a flex container (`display: flex`), whose
+                        // items are blockified: `text-align` only aligns the
+                        // text inside each item (a paint concern), never the
+                        // items. A stretched column item is as wide as its
+                        // line, so aligning the item aligns its text.
+                        // Justification stretches word spacing inside wrapped
+                        // text, which is a paint concern, and a browser never
+                        // justifies the last (or only) line, so it positions
+                        // boxes like start alignment.
+                        let column_text_align_factor = relative_container
                             .text_align
                             .and_then(|text_align| match text_align {
                                 TextAlign::Start | TextAlign::Justify => None,
                                 TextAlign::Center => Some(0.5),
                                 TextAlign::End => Some(1.0),
+                            })
+                            .filter(|_| {
+                                direction == LayoutDirection::Column && parent.align_items.is_none()
                             });
-                        // Explicit main-axis justification or cross-axis
-                        // alignment already decides where the boxes go.
-                        let row_text_align_factor = text_align_factor.filter(|_| {
-                            direction == LayoutDirection::Row
-                                && justify_content == JustifyContent::Start
-                                && visible_elements!().all(Container::is_span)
-                        });
-                        let column_text_align_factor = text_align_factor.filter(|_| {
-                            direction == LayoutDirection::Column && parent.align_items.is_none()
-                        });
-
-                        if let Some(factor) = row_text_align_factor {
-                            let count = visible_elements!().count();
-                            let size: f32 = sizes_on_axis!(LayoutDirection::Row).sum();
-                            #[allow(clippy::cast_precision_loss)]
-                            let gaps = count.saturating_sub(1) as f32 * col_gap;
-                            log::trace!("position_elements: text-align factor={factor} container_width={container_width} size={size} gaps={gaps}");
-                            x = (container_width - size - gaps).mul_add(factor, x);
-                        }
 
                         for (i, child) in visible_elements_mut!().enumerate()
                         {
@@ -13788,6 +13902,122 @@ mod test {
         }
 
         #[test_log::test]
+        fn wrapping_columns_share_the_width_like_flex_lines() {
+            let wrap = row_text(
+                html! {
+                    div sx-height=(50) sx-overflow-y=(LayoutOverflow::Wrap { grid: false }) sx-gap=(10) {
+                        div sx-height=(50) {}
+                        div sx-height=(50) {}
+                    }
+                }
+                .into_string(),
+            );
+            let geometry: Vec<_> = wrap
+                .children
+                .iter()
+                .map(|child| (child.calculated_x, child.calculated_width))
+                .collect();
+            pretty_assertions::assert_eq!(
+                geometry,
+                vec![(Some(0.0), Some(195.0)), (Some(205.0), Some(195.0))]
+            );
+        }
+
+        #[test_log::test]
+        fn wrapping_columns_align_sized_items_inside_their_column() {
+            let wrap = row_text(
+                html! {
+                    div
+                        sx-height=(50)
+                        sx-overflow-y=(LayoutOverflow::Wrap { grid: false })
+                        sx-gap=(10)
+                        sx-align-items=(AlignItems::Center)
+                    {
+                        div sx-width=(40) sx-height=(50) {}
+                        div sx-width=(40) sx-height=(50) {}
+                    }
+                }
+                .into_string(),
+            );
+            let x: Vec<_> = wrap
+                .children
+                .iter()
+                .map(|child| child.calculated_x)
+                .collect();
+            pretty_assertions::assert_eq!(x, vec![Some(77.5), Some(282.5)]);
+        }
+
+        #[test_log::test]
+        fn wrapping_columns_widen_their_container_for_each_column() {
+            let row = row_text(
+                html! {
+                    div sx-dir=(LayoutDirection::Row) {
+                        div sx-height=(50) sx-overflow-y=(LayoutOverflow::Wrap { grid: false }) sx-gap=(10) {
+                            div sx-width=(40) sx-height=(50) {}
+                            div sx-width=(40) sx-height=(50) {}
+                            div sx-width=(40) sx-height=(50) {}
+                        }
+                    }
+                }
+                .into_string(),
+            );
+            let wrap = &row.children[0];
+            pretty_assertions::assert_eq!(wrap.calculated_width, Some(140.0));
+            let x: Vec<_> = wrap
+                .children
+                .iter()
+                .map(|child| child.calculated_x)
+                .collect();
+            pretty_assertions::assert_eq!(x, vec![Some(0.0), Some(50.0), Some(100.0)]);
+        }
+
+        fn row_text(markup: String) -> Container {
+            let mut container: Container = markup.try_into().unwrap();
+            container.calculated_width = Some(400.0);
+            container.calculated_height = Some(400.0);
+            CALCULATOR.calc(&mut container);
+            container.children.remove(0)
+        }
+
+        #[test_log::test]
+        fn text_items_shrink_with_their_siblings_and_wrap_at_their_width() {
+            let row = row_text(
+                html! {
+                    div sx-dir=(LayoutDirection::Row) sx-width=(100) {
+                        "aaaa bbbb cccc"
+                        div sx-width=(60) {}
+                    }
+                }
+                .into_string(),
+            );
+            let text = &row.children[0];
+            // 256 into 100: each item gives up 156 in proportion to its size.
+            pretty_assertions::assert_eq!(text.calculated_width, Some(76.5625));
+            pretty_assertions::assert_eq!(text.calculated_text_wrap_width, Some(76.5625));
+            pretty_assertions::assert_eq!(text.calculated_height, Some(42.0));
+            pretty_assertions::assert_eq!(row.children[1].calculated_width, Some(23.4375));
+            pretty_assertions::assert_eq!(row.children[1].calculated_x, Some(76.5625));
+        }
+
+        #[test_log::test]
+        fn text_items_shrink_no_further_than_their_longest_word() {
+            let row = row_text(
+                html! {
+                    div sx-dir=(LayoutDirection::Row) sx-width=(100) {
+                        "aaaa bbbb"
+                        div sx-width=(300) {}
+                    }
+                }
+                .into_string(),
+            );
+            let text = &row.children[0];
+            pretty_assertions::assert_eq!(text.calculated_width, Some(56.0));
+            pretty_assertions::assert_eq!(text.calculated_text_wrap_width, Some(56.0));
+            pretty_assertions::assert_eq!(text.calculated_height, Some(42.0));
+            pretty_assertions::assert_eq!(row.children[1].calculated_width, Some(44.0));
+        }
+
+        #[test_log::test]
         fn zero_shrink_keeps_the_basis() {
             let widths = widths(
                 html! {
@@ -14214,7 +14444,7 @@ mod test {
         }
 
         #[test_log::test]
-        fn does_center_row_text_when_text_align_is_center_and_container_direction_is_row() {
+        fn text_align_does_not_move_the_text_item_of_a_flex_row() {
             let mut container: Container = html! {
                 div
                     sx-dir=(LayoutDirection::Row)
@@ -14241,7 +14471,7 @@ mod test {
                 &container,
                 &Container {
                     children: vec![Container {
-                        calculated_x: Some(22.0),
+                        calculated_x: Some(0.0),
                         ..container.children[0].clone()
                     }],
                     ..container.clone()
@@ -14276,7 +14506,7 @@ mod test {
         }
 
         #[test_log::test]
-        fn text_align_center_centers_mixed_inline_row_content_as_one_line() {
+        fn text_align_center_does_not_move_mixed_flex_row_items() {
             let mut container: Container = html! {
                 div
                     sx-dir=(LayoutDirection::Row)
@@ -14298,12 +14528,13 @@ mod test {
             CALCULATOR.calc(&mut container);
             let parent = &container.children[0];
 
-            pretty_assertions::assert_eq!(parent.children[0].calculated_x, Some(22.0));
-            pretty_assertions::assert_eq!(parent.children[1].calculated_x, Some(50.0));
+            // `display: flex`: each item is blockified and keeps its place.
+            pretty_assertions::assert_eq!(parent.children[0].calculated_x, Some(0.0));
+            pretty_assertions::assert_eq!(parent.children[1].calculated_x, Some(28.0));
         }
 
         #[test_log::test]
-        fn text_align_end_includes_gaps_in_mixed_inline_row_content() {
+        fn text_align_end_does_not_move_flex_row_items_with_gaps() {
             let mut container: Container = html! {
                 div
                     sx-dir=(LayoutDirection::Row)
@@ -14326,8 +14557,8 @@ mod test {
             CALCULATOR.calc(&mut container);
             let parent = &container.children[0];
 
-            pretty_assertions::assert_eq!(parent.children[0].calculated_x, Some(34.0));
-            pretty_assertions::assert_eq!(parent.children[1].calculated_x, Some(72.0));
+            pretty_assertions::assert_eq!(parent.children[0].calculated_x, Some(0.0));
+            pretty_assertions::assert_eq!(parent.children[1].calculated_x, Some(38.0));
         }
 
         #[test_log::test]
