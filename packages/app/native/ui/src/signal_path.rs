@@ -53,7 +53,7 @@ pub fn signal_path_dot_slot(playing: bool) -> Containers {
         SignalQuality::Idle
     };
     container! {
-        div direction=row align-items=center {
+        div width=24 height=16 direction=row align-items=center {
             div width=0 height=0 hx-get="/signal-path-dot" hx-trigger="load" {}
             button
                 #signal-path-trigger

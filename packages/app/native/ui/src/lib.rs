@@ -789,7 +789,7 @@ fn player_play_button_from_state(state: &State) -> Containers {
 /// Displays album cover, track title, artist name, and album name with clickable links.
 fn player_current_album(host: &str, track: &ApiTrack, size: u16) -> Containers {
     container! {
-        div #player-current-playing direction=row align-items=center overflow-x=hidden overflow-y=hidden {
+        div #player-current-playing flex=1 direction=row align-items=center overflow-x=hidden overflow-y=hidden {
             div width=(size) padding-x=20 align-items=center justify-content=center {
                 anchor href=(format!("/albums?albumId={}&source={}", track.album_id, track.api_source)) width=(size) height=(size) {
                     (album_cover_img_from_album(host, &track.into(), size))
@@ -825,7 +825,7 @@ fn player_current_album_from_state(state: &State, size: u16) -> Containers {
     }
 
     container! {
-        div #player-current-playing direction=row {}
+        div #player-current-playing flex=1 direction=row {}
     }
 }
 
