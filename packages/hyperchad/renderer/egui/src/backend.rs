@@ -769,7 +769,10 @@ pub struct BackendFrame<C> {
     initialized: bool,
     revision: u64,
     roots: Vec<Container>,
+    /// Document paths of `roots`, from the same successful projection.
+    projected_paths: BTreeMap<Vec<usize>, ElementKey>,
     geometry: Option<GeometrySnapshot<ElementKey>>,
+    stale_geometry: Option<GeometrySnapshot<ElementKey>>,
     scroll: BTreeMap<ElementKey, egui::Vec2>,
     viewport: Option<GeometryViewport>,
     backlog: bool,
@@ -815,7 +818,9 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 initialized: false,
                 revision: 0,
                 roots: Vec::new(),
+                projected_paths: BTreeMap::new(),
                 geometry: None,
+                stale_geometry: None,
                 scroll: BTreeMap::new(),
                 viewport: None,
                 backlog: false,
@@ -889,7 +894,10 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
     /// Invalidate after a ticket completion applied authored changes.
     pub fn invalidate_document(&mut self) {
         self.viewport = None;
-        self.geometry = None;
+        // Kept only to paint if the next projection fails; never used for routing.
+        if let Some(geometry) = self.geometry.take() {
+            self.stale_geometry = Some(geometry);
+        }
     }
 
     /// Dispatch lifecycle before/terminal events synchronously before host I/O or swaps.
@@ -963,9 +971,10 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
         if !painter.allows_node(key) {
             return false;
         }
-        let Some(path) = key_paths(&self.document)
-            .into_iter()
-            .find_map(|(path, current)| (current == key).then_some(path))
+        let Some(path) = self
+            .projected_paths
+            .iter()
+            .find_map(|(path, current)| (*current == key).then_some(path))
         else {
             return false;
         };
@@ -981,6 +990,70 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
 
     pub const fn geometry(&self) -> Option<&GeometrySnapshot<ElementKey>> {
         self.geometry.as_ref()
+    }
+
+    /// Calculates and projects the current document.
+    ///
+    /// A layout or projection error never blanks the window: it is logged and
+    /// reported, and the last good roots and geometry stay on screen. Nodes the
+    /// document has since removed are dropped from that geometry so routing never
+    /// targets them. The next document, action or viewport change retries.
+    fn project(&mut self, painter: &mut impl FramePainter, viewport: GeometryViewport) {
+        let mut roots = self.actions.projected_roots(&self.document);
+        self.action_dirty = false;
+        if let Err(error) = painter.prepare_layout(&self.document, &mut roots) {
+            self.diagnostics.push(error);
+        }
+        let paths = key_paths(&self.document);
+        let projected = roots
+            .iter_mut()
+            .try_for_each(|root| {
+                calculate_layout(&self.calculator, root, viewport)
+                    .map(|_| ())
+                    .map_err(|error| format!("layout failed: {error}"))
+            })
+            .and_then(|()| {
+                let revision = self
+                    .revision
+                    .checked_add(1)
+                    .ok_or_else(|| "frame revision exhausted".to_owned())?;
+                GeometrySnapshot::build_roots(
+                    &roots,
+                    viewport,
+                    revision,
+                    &self.scroll,
+                    |path, _| paths.get(path).copied(),
+                )
+                .map_err(|error| format!("geometry projection failed: {error}"))
+            });
+        match projected {
+            Ok(snapshot) => {
+                self.revision = snapshot.revision;
+                self.geometry = Some(snapshot);
+                self.stale_geometry = None;
+                self.roots = roots;
+                self.projected_paths = paths;
+            }
+            Err(message) => {
+                if self.geometry.is_none() {
+                    self.geometry = self.stale_geometry.take();
+                }
+                let retained = self.geometry.is_some();
+                log::error!(
+                    "HyperChad egui: {message}; {}",
+                    if retained {
+                        "keeping the last good frame"
+                    } else {
+                        "nothing to paint yet"
+                    }
+                );
+                if let Some(snapshot) = &mut self.geometry {
+                    snapshot.retain(|key| self.document.get(key).is_some());
+                }
+                self.diagnostics.push(message);
+            }
+        }
+        self.viewport = Some(viewport);
     }
 
     /// Apply queued mutations, calculate owned clones and paint projected geometry.
@@ -1103,38 +1176,7 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
         }
         let dirty = wheel_changed || projection_dirty;
         if dirty {
-            self.geometry = None;
-            self.roots = self.actions.projected_roots(&self.document);
-            self.action_dirty = false;
-            if let Err(error) = painter.prepare_layout(&self.document, &mut self.roots) {
-                self.diagnostics.push(error);
-            }
-            let mut failed = false;
-            for root in &mut self.roots {
-                if let Err(error) = calculate_layout(&self.calculator, root, viewport) {
-                    self.diagnostics.push(error.to_string());
-                    failed = true;
-                }
-            }
-            let paths = key_paths(&self.document);
-            if !failed {
-                let Some(revision) = self.revision.checked_add(1) else {
-                    self.diagnostics.push("frame revision exhausted".to_owned());
-                    return;
-                };
-                self.revision = revision;
-                match GeometrySnapshot::build_roots(
-                    &self.roots,
-                    viewport,
-                    self.revision,
-                    &self.scroll,
-                    |path, _| paths.get(path).copied(),
-                ) {
-                    Ok(snapshot) => self.geometry = Some(snapshot),
-                    Err(error) => self.diagnostics.push(error.to_string()),
-                }
-            }
-            self.viewport = Some(viewport);
+            self.project(painter, viewport);
         }
         let Some(snapshot) = &self.geometry else {
             return;
@@ -1146,9 +1188,9 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
             Ok(events) => self.routed_events.extend(events),
             Err(error) => self.diagnostics.push(error.to_string()),
         }
-        let paths = key_paths(&self.document);
+        let paths = &self.projected_paths;
         // Resolve inheritance in document preorder, independent of stacking.
-        for (path, key) in &paths {
+        for (path, key) in paths {
             let (Some(geometry), Some(stamp), Some(authored), Some(calculated)) = (
                 snapshot.node(*key),
                 self.document.stamp(*key),
@@ -1491,8 +1533,7 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
         let Some(snapshot) = &self.geometry else {
             return Vec::new();
         };
-        let paths = key_paths(&self.document);
-        paths
+        self.projected_paths
             .iter()
             .filter_map(|(path, key)| {
                 let node = at_path(&self.roots, path)?;
@@ -2396,5 +2437,198 @@ mod tests {
         let paths = key_paths(&frame.document);
         assert_eq!(paths.len(), 2);
         assert_ne!(paths[&vec![0]], paths[&vec![0, 0]]);
+    }
+
+    /// Fails every calculation while its flag is set.
+    #[derive(Clone)]
+    struct FlakyCalc(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl hyperchad_transformer::layout::Calc for FlakyCalc {
+        fn try_calc(
+            &self,
+            _: &mut Container,
+        ) -> Result<bool, hyperchad_transformer::layout::LayoutError> {
+            if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+                Err(hyperchad_transformer::layout::LayoutError {
+                    path: vec![0],
+                    kind: hyperchad_transformer::layout::LayoutErrorKind::InvalidGeometry,
+                })
+            } else {
+                Ok(false)
+            }
+        }
+        fn calc(&self, _: &mut Container) -> bool {
+            false
+        }
+    }
+    impl EguiCalc for FlakyCalc {
+        fn with_context(self, _: egui::Context) -> Self {
+            self
+        }
+    }
+
+    #[derive(Default)]
+    struct CountingProbe(Vec<usize>);
+    impl FramePainter for CountingProbe {
+        fn reconcile(&mut self, _: &Document, _: &[MutationSummary]) -> Result<(), String> {
+            Ok(())
+        }
+        fn pending_resources(&self) -> usize {
+            0
+        }
+        fn paint_node(
+            &mut self,
+            _: &mut egui::Ui,
+            _: ElementStamp,
+            _: &Container,
+            calculated: &Container,
+            _: &NodeGeometry<ElementKey>,
+        ) -> Result<Option<NodeOutput>, String> {
+            self.0.push(calculated.id);
+            Ok(None)
+        }
+    }
+
+    fn sized_view(ids: &[usize]) -> hyperchad_renderer::View {
+        hyperchad_renderer::View {
+            primary: Some(Container {
+                id: 1,
+                calculated_width: Some(100.0),
+                calculated_height: Some(100.0),
+                children: ids
+                    .iter()
+                    .map(|&id| Container {
+                        id,
+                        calculated_x: Some(0.0),
+                        calculated_y: Some(0.0),
+                        calculated_width: Some(10.0),
+                        calculated_height: Some(10.0),
+                        ..Container::default()
+                    })
+                    .collect(),
+                ..Container::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn run_frame(
+        ctx: &egui::Context,
+        frame: &mut BackendFrame<FlakyCalc>,
+        painter: &mut CountingProbe,
+    ) {
+        painter.0.clear();
+        let mut output = ctx.run_pass(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(100.0, 100.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| frame.frame(ctx, painter),
+        );
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn layout_failure_keeps_painting_the_last_good_frame() {
+        let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (handle, mut frame) = BackendFrame::new(FlakyCalc(fail.clone()));
+        handle
+            .submit(DocumentCommand::Apply {
+                view: sized_view(&[2, 3]),
+                origin: ViewOrigin::Navigation,
+            })
+            .unwrap();
+        let ctx = egui::Context::default();
+        let mut painter = CountingProbe::default();
+        run_frame(&ctx, &mut frame, &mut painter);
+        assert_eq!(painter.0, vec![1, 2, 3]);
+        let revision = frame.revision;
+
+        fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        frame.action_dirty = true;
+        run_frame(&ctx, &mut frame, &mut painter);
+        assert_eq!(
+            painter.0,
+            vec![1, 2, 3],
+            "the last good frame is still painted"
+        );
+        assert_eq!(frame.revision, revision);
+        assert!(frame.geometry.is_some());
+        assert!(
+            frame
+                .take_diagnostics()
+                .iter()
+                .any(|message| message.starts_with("layout failed"))
+        );
+        // The failure is reported once, not recalculated and repeated every frame.
+        run_frame(&ctx, &mut frame, &mut painter);
+        assert_eq!(painter.0, vec![1, 2, 3]);
+        assert_eq!(frame.take_diagnostics(), Vec::<String>::new());
+
+        fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        frame.action_dirty = true;
+        run_frame(&ctx, &mut frame, &mut painter);
+        assert_eq!(painter.0, vec![1, 2, 3]);
+        assert!(frame.revision > revision);
+    }
+
+    #[test]
+    fn layout_failure_after_a_document_change_drops_removed_nodes() {
+        let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (handle, mut frame) = BackendFrame::new(FlakyCalc(fail.clone()));
+        handle
+            .submit(DocumentCommand::Apply {
+                view: sized_view(&[2, 3]),
+                origin: ViewOrigin::Navigation,
+            })
+            .unwrap();
+        let ctx = egui::Context::default();
+        let mut painter = CountingProbe::default();
+        run_frame(&ctx, &mut frame, &mut painter);
+        assert_eq!(painter.0, vec![1, 2, 3]);
+
+        fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        handle
+            .submit(DocumentCommand::Apply {
+                view: sized_view(&[4]),
+                origin: ViewOrigin::Navigation,
+            })
+            .unwrap();
+        frame.invalidate_document();
+        run_frame(&ctx, &mut frame, &mut painter);
+        let geometry = frame.geometry.as_ref().expect("last good geometry is kept");
+        assert!(
+            geometry
+                .paint_order()
+                .all(|node| frame.document.get(node.key).is_some()),
+            "no removed node stays routable"
+        );
+        assert!(!painter.0.contains(&4), "nothing is painted without layout");
+        assert!(
+            frame
+                .take_diagnostics()
+                .iter()
+                .any(|message| message.starts_with("layout failed"))
+        );
+    }
+
+    #[test]
+    fn first_layout_failure_reports_and_paints_nothing() {
+        let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (handle, mut frame) = BackendFrame::new(FlakyCalc(fail));
+        handle
+            .submit(DocumentCommand::Apply {
+                view: sized_view(&[2]),
+                origin: ViewOrigin::Navigation,
+            })
+            .unwrap();
+        let ctx = egui::Context::default();
+        let mut painter = CountingProbe::default();
+        run_frame(&ctx, &mut frame, &mut painter);
+        assert_eq!(painter.0, Vec::<usize>::new());
+        assert!(frame.geometry.is_none());
+        assert_eq!(frame.take_diagnostics().len(), 1);
     }
 }

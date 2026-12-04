@@ -446,6 +446,33 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
         Ok(displacement)
     }
 
+    /// Drops nodes whose key is rejected, keeping the paint order of the rest.
+    ///
+    /// Used to keep painting a last good projection after the document removed
+    /// some of its nodes, without ever routing input to those removed nodes.
+    pub fn retain(&mut self, keep: impl Fn(K) -> bool) {
+        let mut remap = vec![None; self.nodes.len()];
+        let mut nodes = Vec::with_capacity(self.nodes.len());
+        for (index, node) in std::mem::take(&mut self.nodes).into_iter().enumerate() {
+            if keep(node.key) {
+                remap[index] = Some(nodes.len());
+                nodes.push(node);
+            }
+        }
+        self.nodes = nodes;
+        self.indices = self
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| (node.key, index))
+            .collect();
+        self.paint_indices = self
+            .paint_indices
+            .iter()
+            .filter_map(|&index| remap[index])
+            .collect();
+    }
+
     /// Looks up geometry without consulting mutable document state.
     pub fn node(&self, key: K) -> Option<&NodeGeometry<K>> {
         self.indices.get(&key).map(|&i| &self.nodes[i])
