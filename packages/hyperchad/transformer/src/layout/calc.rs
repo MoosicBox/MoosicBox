@@ -1618,7 +1618,13 @@ macro_rules! calc_size_on_axis {
                         (Some(if stringify!($size) == "width" { 0.0 } else { size }), size)
                     } else if let Some(size) = paste!(child.[<calculated_preferred_ $size>]) {
                         paste!(child.[<calculated_ $size>]) = Some(size);
-                        (paste!(child.[<calculated_child_min_ $size>]), size)
+                        // Laid-out text can't be shorter than its lines.
+                        let text = matches!(child.element, crate::Element::Raw { .. } | crate::Element::Text { .. });
+                        if text && stringify!($size) == "height" {
+                            (Some(size), size)
+                        } else {
+                            (paste!(child.[<calculated_child_min_ $size>]), size)
+                        }
                     } else if let Some(size) = paste!(child.[<calculated_child_min_ $size>]) {
                         paste!(child.[<calculated_ $size>]) = Some(size);
                         (Some(size), size)
@@ -1655,10 +1661,18 @@ macro_rules! calc_size_on_axis {
                         paste!(child.[<calculated_margin_ $x>]) = Some(size);
                         preferred += size;
                         crate::layout::increase_opt(&mut min, size);
+                    } else if let (None, Some(size)) = (paste!(child.[<margin_ $x>]).as_ref(), paste!(child.[<calculated_margin_ $x>])) {
+                        // A browser default (see `calculate_font_size`)
+                        preferred += size;
+                        crate::layout::increase_opt(&mut min, size);
                     }
                     if let Some(margin) = paste!(child.[<margin_ $y>]).as_ref().and_then(crate::Number::as_fixed) {
                         let size = margin.calc(0.0, view_width, view_height);
                         paste!(child.[<calculated_margin_ $y>]) = Some(size);
+                        preferred += size;
+                        crate::layout::increase_opt(&mut min, size);
+                    } else if let (None, Some(size)) = (paste!(child.[<margin_ $y>]).as_ref(), paste!(child.[<calculated_margin_ $y>])) {
+                        // A browser default (see `calculate_font_size`)
                         preferred += size;
                         crate::layout::increase_opt(&mut min, size);
                     }
@@ -1667,10 +1681,18 @@ macro_rules! calc_size_on_axis {
                         paste!(child.[<calculated_padding_ $x>]) = Some(size);
                         preferred += size;
                         crate::layout::increase_opt(&mut min, size);
+                    } else if let (None, Some(size)) = (paste!(child.[<padding_ $x>]).as_ref(), paste!(child.[<calculated_padding_ $x>])) {
+                        // A browser default (see `calculate_font_size`)
+                        preferred += size;
+                        crate::layout::increase_opt(&mut min, size);
                     }
                     if let Some(padding) = paste!(child.[<padding_ $y>]).as_ref().and_then(crate::Number::as_fixed) {
                         let size = padding.calc(0.0, view_width, view_height);
                         paste!(child.[<calculated_padding_ $y>]) = Some(size);
+                        preferred += size;
+                        crate::layout::increase_opt(&mut min, size);
+                    } else if let (None, Some(size)) = (paste!(child.[<padding_ $y>]).as_ref(), paste!(child.[<calculated_padding_ $y>])) {
+                        // A browser default (see `calculate_font_size`)
                         preferred += size;
                         crate::layout::increase_opt(&mut min, size);
                     }
@@ -2450,6 +2472,9 @@ mod pass_widths {
         },
     };
 
+    /// A list's indent in the browser's default stylesheet.
+    const LIST_PADDING_LEFT: f32 = 40.0;
+
     #[cfg_attr(feature = "profiling", profiling::all_functions)]
     impl Container {
         fn calculate_font_size(
@@ -2501,17 +2526,42 @@ mod pass_widths {
                 },
             );
 
+            // The browser defaults the HTML renderer keeps (it only resets
+            // `body`, buttons and tables). Heading margins are em-based
+            // (`h1 { margin: 0.67em 0 }`), so the configured margins scale
+            // with an authored font size; lists get `margin: 1em 0` and
+            // `padding-left: 40px`.
+            let font_size = self.calculated_font_size.unwrap_or_default();
+            let (margin_top, margin_bottom) = match self.element {
+                Element::Heading { size } => {
+                    let default_size = default_heading_prop!(size, font_size);
+                    let scale = if default_size > 0.0 && self.font_size.is_some() {
+                        font_size / default_size
+                    } else {
+                        1.0
+                    };
+                    (
+                        Some(default_heading_prop!(size, font_margin_top) * scale),
+                        Some(default_heading_prop!(size, font_margin_bottom) * scale),
+                    )
+                }
+                Element::UnorderedList | Element::OrderedList => {
+                    if self.padding_left.is_none() {
+                        self.calculated_padding_left = Some(LIST_PADDING_LEFT);
+                    }
+                    (Some(font_size), Some(font_size))
+                }
+                _ => (None, None),
+            };
             if self.margin_top.is_none()
-                && let Element::Heading { size } = self.element
+                && let Some(margin) = margin_top
             {
-                self.calculated_margin_top = Some(default_heading_prop!(size, font_margin_top));
+                self.calculated_margin_top = Some(margin);
             }
-
             if self.margin_bottom.is_none()
-                && let Element::Heading { size } = self.element
+                && let Some(margin) = margin_bottom
             {
-                self.calculated_margin_bottom =
-                    Some(default_heading_prop!(size, font_margin_bottom));
+                self.calculated_margin_bottom = Some(margin);
             }
         }
 
@@ -6457,6 +6507,38 @@ mod test {
                 calculated_height: Some(40.0),
                 ..container
             },
+        );
+    }
+
+    #[test_log::test]
+    fn flex_column_items_do_not_shrink_below_their_text_or_default_margins() {
+        // `min-height: auto`: an item's content (its text, and the browser
+        // default margins of a list) is its minimum; the column overflows.
+        let mut container: Container = html! {
+            div sx-height=(30) sx-gap=(2) {
+                div { "a" }
+                ul { li { "b" } }
+                div { "c" }
+            }
+        }
+        .into_string()
+        .try_into()
+        .unwrap();
+        container.calculated_width = Some(100.0);
+        container.calculated_height = Some(100.0);
+
+        CALCULATOR.calc(&mut container);
+
+        let column = &container.children[0];
+        let heights = column
+            .children
+            .iter()
+            .map(|x| x.calculated_height)
+            .collect::<Vec<_>>();
+        pretty_assertions::assert_eq!(heights, vec![Some(14.0), Some(14.0), Some(14.0)]);
+        pretty_assertions::assert_eq!(
+            column.children[2].calculated_y,
+            Some(14.0 + 2.0 + 14.0 + 14.0 + 14.0 + 2.0)
         );
     }
 
@@ -12095,6 +12177,61 @@ mod test {
         test_heading!(h4, h4_font_size, h4_font_margin_top, h4_font_margin_bottom);
         test_heading!(h5, h5_font_size, h5_font_margin_top, h5_font_margin_bottom);
         test_heading!(h6, h6_font_size, h6_font_margin_top, h6_font_margin_bottom);
+
+        #[test_log::test]
+        fn heading_margins_scale_with_an_authored_font_size() {
+            let mut container: Container = html! {
+                h1 sx-font-size=(15) { "aoeu" }
+            }
+            .into_string()
+            .try_into()
+            .unwrap();
+            container.calculated_width = Some(400.0);
+            container.calculated_height = Some(100.0);
+
+            Calculator::new(
+                DefaultFontMetrics,
+                CalculatorDefaults {
+                    font_size: 20.0,
+                    h1_font_size: 30.0,
+                    h1_font_margin_top: 20.0,
+                    h1_font_margin_bottom: 10.0,
+                    ..Default::default()
+                },
+            )
+            .calc(&mut container);
+
+            let heading = &container.children[0];
+            pretty_assertions::assert_eq!(heading.calculated_margin_top, Some(10.0));
+            pretty_assertions::assert_eq!(heading.calculated_margin_bottom, Some(5.0));
+        }
+
+        #[test_log::test]
+        fn lists_get_the_browser_default_margins_and_indent() {
+            let mut container: Container = html! {
+                ul { li { "a" } li { "b" } }
+                ul sx-padding-left=(5) sx-margin-top=(2) { li { "c" } }
+            }
+            .into_string()
+            .try_into()
+            .unwrap();
+            container.calculated_width = Some(400.0);
+            container.calculated_height = Some(100.0);
+
+            CALCULATOR.calc(&mut container);
+
+            let list = &container.children[0];
+            pretty_assertions::assert_eq!(list.calculated_padding_left, Some(40.0));
+            pretty_assertions::assert_eq!(list.calculated_margin_top, Some(14.0));
+            pretty_assertions::assert_eq!(list.calculated_margin_bottom, Some(14.0));
+            pretty_assertions::assert_eq!(list.calculated_width, Some(400.0 - 40.0));
+            pretty_assertions::assert_eq!(list.children[0].calculated_x, Some(0.0));
+            let authored = &container.children[1];
+            pretty_assertions::assert_eq!(authored.calculated_padding_left, Some(5.0));
+            pretty_assertions::assert_eq!(authored.calculated_margin_top, Some(2.0));
+            pretty_assertions::assert_eq!(authored.calculated_margin_bottom, Some(14.0));
+            pretty_assertions::assert_eq!(authored.calculated_y, Some(14.0 + 28.0 + 14.0));
+        }
     }
 
     mod sizing {
