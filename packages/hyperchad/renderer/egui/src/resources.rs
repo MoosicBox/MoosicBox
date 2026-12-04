@@ -645,7 +645,7 @@ impl WidgetAdapter for ImageResources {
                 .unwrap_or_default();
             clips.extend(RoundedClip::inner(
                 calculated,
-                geometry.padding_box,
+                geometry.border_box,
                 geometry.transform.scale,
             ));
             paint_entry(

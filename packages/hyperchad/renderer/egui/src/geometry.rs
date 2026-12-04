@@ -1,7 +1,9 @@
 //! Geometry projected from HyperChad's calculated tree, never from egui layout.
 //!
-//! Coordinates are egui logical points. Borders overlay the padding box, matching
-//! the calculator's bounding helpers (which do not reserve border widths).
+//! Coordinates are egui logical points. Boxes follow the calculator's border-box
+//! model: the border box holds borders, the scrollbar gutter, padding and content.
+//! The padding box is inside the borders and before the gutter, which sits at its
+//! right/bottom edge as in CSS. Children are positioned from the content box.
 //! Only `Relative` establishes an absolute containing block in the current
 //! calculator. Fixed coordinates resolve and project relative to the viewport.
 //! Sticky uses the shared axis constraint solver without altering normal flow.
@@ -79,15 +81,17 @@ pub struct NodeGeometry<K> {
     pub containing_block: Option<K>,
     /// Screen-space outer layout slot, including margins.
     pub margin_box: Rect,
-    /// Screen-space padding/background box; borders overlay this box.
+    /// Screen-space padding box: inside the borders, excluding the scrollbar
+    /// gutter. Overflow clips descendants to this box.
     pub padding_box: Rect,
     /// Screen-space content box, excluding padding and reserved scrollbars.
     pub content_box: Rect,
-    /// Screen-space box including reserved scrollbars, excluding margins.
+    /// Screen-space border box: borders, reserved scrollbars, padding and
+    /// content, excluding margins. Backgrounds and borders paint here.
     pub border_box: Rect,
     /// Ancestor clip used for this node's own paint and hit testing.
     pub paint_clip: Rect,
-    /// Clip inherited by ordinary descendants.
+    /// Clip inherited by ordinary descendants: the padding box on clipping axes.
     pub descendant_clip: Rect,
     /// Unscrolled content-local transform. Descendant scrolling is separate.
     pub transform: GeometryTransform,
@@ -532,6 +536,11 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
         let pr = tree.calculated_padding_right.unwrap_or_default();
         let pt = tree.calculated_padding_top.unwrap_or_default();
         let pb = tree.calculated_padding_bottom.unwrap_or_default();
+        let border = |side: Option<(_, f32)>| side.map_or(0.0, |(_, width)| width);
+        let bl = border(tree.calculated_border_left);
+        let br = border(tree.calculated_border_right);
+        let bt = border(tree.calculated_border_top);
+        let bb = border(tree.calculated_border_bottom);
         let sx = tree.scrollbar_right.unwrap_or_default();
         let sy = tree.scrollbar_bottom.unwrap_or_default();
         let position = if placement.parent.is_none() {
@@ -558,18 +567,26 @@ impl<K: Copy + Ord> GeometrySnapshot<K> {
             placement.origin
         };
         let slot = origin + position;
+        // The calculator's border box: content, padding, gutter and borders.
         let border_box = Rect::from_min_size(
             slot + vec2(ml, mt),
-            vec2(width + pl + pr + sx, height + pt + pb + sy),
+            vec2(
+                tree.border_box_calculated_width().ok_or_else(invalid)?,
+                tree.border_box_calculated_height().ok_or_else(invalid)?,
+            ),
         );
-        let padding_box =
-            Rect::from_min_size(border_box.min, vec2(width + pl + pr, height + pt + pb));
+        let padding_box = Rect::from_min_size(
+            border_box.min + vec2(bl, bt),
+            vec2(width + pl + pr, height + pt + pb),
+        );
         let content_box = Rect::from_min_size(padding_box.min + vec2(pl, pt), vec2(width, height));
         let margin_box = Rect::from_min_size(slot, border_box.size() + vec2(ml + mr, mt + mb));
-        if ![width, height, ml, mr, mt, mb, pl, pr, pt, pb, sx, sy]
-            .iter()
-            .all(|v| v.is_finite())
-            || [width, height, pl, pr, pt, pb, sx, sy]
+        if ![
+            width, height, ml, mr, mt, mb, pl, pr, pt, pb, bl, br, bt, bb, sx, sy,
+        ]
+        .iter()
+        .all(|v| v.is_finite())
+            || [width, height, pl, pr, pt, pb, bl, br, bt, bb, sx, sy]
                 .iter()
                 .any(|&v| v < 0.0)
             || !margin_box.is_finite()
@@ -914,6 +931,51 @@ mod tests {
             local
         );
         assert_eq!(snapshot.revision, 7);
+    }
+
+    #[test]
+    fn borders_inset_the_padding_box_child_origin_and_clip() {
+        let black = hyperchad_color::Color::BLACK;
+        let mut root = node(1, 0.0, 0.0, 100.0, 50.0);
+        root.calculated_border_left = Some((black, 4.0));
+        root.calculated_border_top = Some((black, 2.0));
+        root.calculated_border_right = Some((black, 6.0));
+        root.calculated_border_bottom = Some((black, 8.0));
+        for padding in [
+            &mut root.calculated_padding_left,
+            &mut root.calculated_padding_right,
+            &mut root.calculated_padding_top,
+            &mut root.calculated_padding_bottom,
+        ] {
+            *padding = Some(3.0);
+        }
+        root.overflow_x = LayoutOverflow::Hidden;
+        root.overflow_y = LayoutOverflow::Hidden;
+        root.children.push(node(2, 0.0, 0.0, 200.0, 200.0));
+        let snapshot = build(&root, &BTreeMap::new());
+        let bordered = snapshot.node(1).unwrap();
+        // Viewport origin (10, 20), zoom 2: 100 + 6 padding + 10 borders wide.
+        assert_eq!(
+            bordered.border_box,
+            Rect::from_min_max(pos2(10.0, 20.0), pos2(242.0, 152.0))
+        );
+        assert_eq!(
+            bordered.padding_box,
+            Rect::from_min_max(pos2(18.0, 24.0), pos2(230.0, 136.0))
+        );
+        assert_eq!(
+            bordered.content_box,
+            Rect::from_min_size(pos2(24.0, 30.0), vec2(200.0, 100.0))
+        );
+        // The child's calculated position is relative to the content box.
+        assert_eq!(snapshot.node(2).unwrap().border_box.min, pos2(24.0, 30.0));
+        // Overflow clips to the padding box, so borders cover nothing.
+        assert_eq!(bordered.descendant_clip, bordered.padding_box);
+        // The overflowing child shows through the right padding, not the border.
+        assert_eq!(snapshot.hit_test(pos2(228.0, 60.0), |k| k == 2), Some(2));
+        assert_eq!(snapshot.hit_test(pos2(235.0, 60.0), |k| k == 2), None);
+        assert_eq!(snapshot.hit_test(pos2(235.0, 60.0), |_| true), Some(1));
+        assert_eq!(snapshot.hit_test(pos2(14.0, 60.0), |_| true), Some(1));
     }
 
     #[test]

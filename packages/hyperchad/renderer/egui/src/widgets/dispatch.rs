@@ -213,7 +213,7 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
         paint::box_paint(
             &painter,
             calculated,
-            geometry.padding_box,
+            geometry.border_box,
             geometry.transform.scale,
             &clips,
         );
@@ -369,7 +369,7 @@ impl<F, R, C> WidgetPainter<F, R, C> {
             .unwrap_or_default();
         let mut descendants = inherited.clone();
         if let Some(clip) =
-            paint::RoundedClip::overflow(calculated, geometry.padding_box, geometry.transform.scale)
+            paint::RoundedClip::overflow(calculated, geometry.border_box, geometry.transform.scale)
         {
             descendants.push(clip);
         }

@@ -85,7 +85,9 @@ fn corners(rect: Rect, radii: [f32; 4]) -> [Vec<Pos2>; 4] {
     ]
 }
 
-/// Background and independent colored/weighted borders with rounded corners.
+/// Background and independent colored/weighted borders with rounded corners,
+/// painted over the border box `rect` (CSS `background-clip: border-box`): the
+/// borders sit inside it, around the padding box.
 /// Border tessellation splits each corner between its two adjacent sides; there
 /// are no full-rect strokes that would overwrite differently colored neighbors.
 ///
@@ -217,14 +219,14 @@ pub struct RoundedClip {
 }
 
 impl RoundedClip {
-    /// The rounded inner border edge of `node` (padding box `padding_box`);
+    /// The rounded inner border edge of `node` (border box `border_box`);
     /// `None` when it has no corner radius.
     #[must_use]
-    pub fn inner(node: &Container, padding_box: Rect, scale: f32) -> Option<Self> {
-        if !padding_box.is_positive() {
+    pub fn inner(node: &Container, border_box: Rect, scale: f32) -> Option<Self> {
+        if !border_box.is_positive() {
             return None;
         }
-        let outer = radii(node, padding_box, scale);
+        let outer = radii(node, border_box, scale);
         if outer.iter().all(|radius| *radius <= 0.0) {
             return None;
         }
@@ -238,8 +240,8 @@ impl RoundedClip {
             width(node.calculated_border_left),
         ];
         let rect = Rect::from_min_max(
-            pos2(padding_box.left() + left, padding_box.top() + top),
-            pos2(padding_box.right() - right, padding_box.bottom() - bottom),
+            pos2(border_box.left() + left, border_box.top() + top),
+            pos2(border_box.right() - right, border_box.bottom() - bottom),
         );
         if !rect.is_positive() {
             return None;
@@ -267,7 +269,7 @@ impl RoundedClip {
     /// The clip `node` imposes on its descendants: its rounded inner border
     /// edge, when it clips overflow on either axis.
     #[must_use]
-    pub fn overflow(node: &Container, padding_box: Rect, scale: f32) -> Option<Self> {
+    pub fn overflow(node: &Container, border_box: Rect, scale: f32) -> Option<Self> {
         let clips = |overflow| {
             matches!(
                 overflow,
@@ -275,7 +277,7 @@ impl RoundedClip {
             )
         };
         if clips(node.overflow_x) || clips(node.overflow_y) {
-            Self::inner(node, padding_box, scale)
+            Self::inner(node, border_box, scale)
         } else {
             None
         }
