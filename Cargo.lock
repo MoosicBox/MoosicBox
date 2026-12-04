@@ -11075,6 +11075,7 @@ dependencies = [
  "futures-core",
  "futures-util",
  "moosicbox_audio_pipeline_models",
+ "moosicbox_fft",
  "pretty_assertions",
  "rubato",
  "serde",

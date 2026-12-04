@@ -3,6 +3,7 @@
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use moosicbox_audio_pipeline_models::{NodeDescriptor, PortKind};
+use moosicbox_fft::{Complex, FftError, RealFft, Window, spectrum as fft_spectrum};
 use switchy_thread::sync::{Arc, Mutex, PoisonError};
 
 use crate::{
@@ -395,25 +396,15 @@ pub fn spectrum(samples: &[f32], rate: u32, bands: usize) -> Vec<f32> {
         return out;
     }
     let n = (samples.len().min(4096) + 1).next_power_of_two() / 2;
-    let samples = &samples[samples.len() - n..];
-    #[allow(clippy::cast_precision_loss)]
-    let window = |i: usize| {
-        let x = std::f64::consts::TAU * i as f64 / n as f64;
-        (-0.5f64).mul_add(x.cos(), 0.5)
+    // n is an even power of two, which a real FFT always accepts.
+    let Ok(magnitudes) = hann_magnitudes(&samples[samples.len() - n..]) else {
+        return out;
     };
-    let mut re: Vec<f64> = samples
-        .iter()
-        .enumerate()
-        .map(|(i, sample)| f64::from(*sample) * window(i))
-        .collect();
-    let mut im = vec![0.0; n];
-    fft(&mut re, &mut im);
-    // A full scale sine reaches n/4 through a Hann window (its coherent gain is 0.5).
+    // A full scale sine's bin reaches n/2 times the window's coherent gain.
     #[allow(clippy::cast_precision_loss)]
-    let full_scale = n as f64 / 4.0;
+    let full_scale = n as f64 * Window::Hann.coherent_gain() / 2.0;
     let nyquist = f64::from(rate) / 2.0;
-    #[allow(clippy::cast_precision_loss)]
-    let hz_per_bin = f64::from(rate) / n as f64;
+    let hz_per_bin = fft_spectrum::bin_frequency(1, n, f64::from(rate));
     let ratio = (nyquist / SPECTRUM_MIN_HZ).max(1.0);
     for (band, slot) in out.iter_mut().enumerate() {
         #[allow(clippy::cast_precision_loss)]
@@ -426,8 +417,9 @@ pub fn spectrum(samples: &[f32], rate: u32, bands: usize) -> Vec<f32> {
             ((lo / hz_per_bin).floor() as usize).max(1),
             ((hi / hz_per_bin).ceil() as usize).min(n / 2),
         );
-        let peak = (first..last.max(first + 1).min(n / 2 + 1))
-            .map(|bin| re[bin].hypot(im[bin]))
+        let peak = magnitudes[first..last.max(first + 1).min(n / 2 + 1)]
+            .iter()
+            .copied()
             .fold(0.0f64, f64::max);
         let db = 20.0 * (peak / full_scale).max(1e-12).log10();
         #[allow(clippy::cast_possible_truncation)]
@@ -437,44 +429,14 @@ pub fn spectrum(samples: &[f32], rate: u32, bands: usize) -> Vec<f32> {
     out
 }
 
-/// An in-place radix-2 FFT (`re.len()` a power of two).
-fn fft(re: &mut [f64], im: &mut [f64]) {
-    let n = re.len();
-    let mut j = 0;
-    for i in 1..n {
-        let mut bit = n >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j |= bit;
-        if i < j {
-            re.swap(i, j);
-            im.swap(i, j);
-        }
-    }
-    let mut len = 2;
-    while len <= n {
-        #[allow(clippy::cast_precision_loss)]
-        let angle = -std::f64::consts::TAU / len as f64;
-        let (w_im, w_re) = angle.sin_cos();
-        for start in (0..n).step_by(len) {
-            let (mut cur_re, mut cur_im) = (1.0f64, 0.0f64);
-            for k in 0..len / 2 {
-                let (a, b) = (start + k, start + k + len / 2);
-                let t_re = re[b].mul_add(cur_re, -(im[b] * cur_im));
-                let t_im = re[b].mul_add(cur_im, im[b] * cur_re);
-                re[b] = re[a] - t_re;
-                im[b] = im[a] - t_im;
-                re[a] += t_re;
-                im[a] += t_im;
-                let next_re = cur_re.mul_add(w_re, -(cur_im * w_im));
-                cur_im = cur_re.mul_add(w_im, cur_im * w_re);
-                cur_re = next_re;
-            }
-        }
-        len <<= 1;
-    }
+/// The magnitudes of the non-negative-frequency bins of `samples` through a Hann window.
+fn hann_magnitudes(samples: &[f32]) -> Result<Vec<f64>, FftError> {
+    let mut signal: Vec<f64> = samples.iter().copied().map(f64::from).collect();
+    Window::Hann.apply(&mut signal);
+    let fft = RealFft::new(signal.len())?;
+    let mut bins = vec![Complex::ZERO; fft.spectrum_len()];
+    fft.forward(&signal, &mut bins)?;
+    Ok(fft_spectrum::magnitudes(&bins))
 }
 
 #[cfg(test)]
@@ -511,5 +473,147 @@ mod spectrum_tests {
                 .iter()
                 .all(|band| *band == 0.0)
         );
+    }
+
+    /// The spectrum as computed before `moosicbox_fft`: the same bands over a hand-written
+    /// radix-2 complex FFT, kept to check the switch changed nothing.
+    fn legacy_spectrum(samples: &[f32], rate: u32, bands: usize) -> Vec<f32> {
+        let mut out = vec![0.0; bands];
+        if samples.len() < 16 || bands == 0 || rate == 0 {
+            return out;
+        }
+        let n = (samples.len().min(4096) + 1).next_power_of_two() / 2;
+        let samples = &samples[samples.len() - n..];
+        #[allow(clippy::cast_precision_loss)]
+        let window = |i: usize| {
+            let x = std::f64::consts::TAU * i as f64 / n as f64;
+            (-0.5f64).mul_add(x.cos(), 0.5)
+        };
+        let mut re: Vec<f64> = samples
+            .iter()
+            .enumerate()
+            .map(|(i, sample)| f64::from(*sample) * window(i))
+            .collect();
+        let mut im = vec![0.0; n];
+        legacy_fft(&mut re, &mut im);
+        #[allow(clippy::cast_precision_loss)]
+        let full_scale = n as f64 / 4.0;
+        let nyquist = f64::from(rate) / 2.0;
+        #[allow(clippy::cast_precision_loss)]
+        let hz_per_bin = f64::from(rate) / n as f64;
+        let ratio = (nyquist / SPECTRUM_MIN_HZ).max(1.0);
+        for (band, slot) in out.iter_mut().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let (lo, hi) = (
+                SPECTRUM_MIN_HZ * ratio.powf(band as f64 / bands as f64),
+                SPECTRUM_MIN_HZ * ratio.powf((band + 1) as f64 / bands as f64),
+            );
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let (first, last) = (
+                ((lo / hz_per_bin).floor() as usize).max(1),
+                ((hi / hz_per_bin).ceil() as usize).min(n / 2),
+            );
+            let peak = (first..last.max(first + 1).min(n / 2 + 1))
+                .map(|bin| re[bin].hypot(im[bin]))
+                .fold(0.0f64, f64::max);
+            let db = 20.0 * (peak / full_scale).max(1e-12).log10();
+            #[allow(clippy::cast_possible_truncation)]
+            let level = ((db - SPECTRUM_FLOOR_DB) / -SPECTRUM_FLOOR_DB).clamp(0.0, 1.0) as f32;
+            *slot = level;
+        }
+        out
+    }
+
+    fn legacy_fft(re: &mut [f64], im: &mut [f64]) {
+        let n = re.len();
+        let mut j = 0;
+        for i in 1..n {
+            let mut bit = n >> 1;
+            while j & bit != 0 {
+                j ^= bit;
+                bit >>= 1;
+            }
+            j |= bit;
+            if i < j {
+                re.swap(i, j);
+                im.swap(i, j);
+            }
+        }
+        let mut len = 2;
+        while len <= n {
+            #[allow(clippy::cast_precision_loss)]
+            let angle = -std::f64::consts::TAU / len as f64;
+            let (w_im, w_re) = angle.sin_cos();
+            for start in (0..n).step_by(len) {
+                let (mut cur_re, mut cur_im) = (1.0f64, 0.0f64);
+                for k in 0..len / 2 {
+                    let (a, b) = (start + k, start + k + len / 2);
+                    let t_re = re[b].mul_add(cur_re, -(im[b] * cur_im));
+                    let t_im = re[b].mul_add(cur_im, im[b] * cur_re);
+                    re[b] = re[a] - t_re;
+                    im[b] = im[a] - t_im;
+                    re[a] += t_re;
+                    im[a] += t_im;
+                    let next_re = cur_re.mul_add(w_re, -(cur_im * w_im));
+                    cur_im = cur_re.mul_add(w_im, cur_im * w_re);
+                    cur_re = next_re;
+                }
+            }
+            len <<= 1;
+        }
+    }
+
+    #[test]
+    fn matches_the_legacy_spectrum() {
+        #[allow(clippy::cast_possible_truncation)]
+        let tones = |len: usize, rate: u32, tones: &[(f64, f64)]| -> Vec<f32> {
+            (0..len)
+                .map(|i| {
+                    #[allow(clippy::cast_precision_loss)]
+                    let t = i as f64 / f64::from(rate);
+                    tones
+                        .iter()
+                        .map(|(hz, amplitude)| amplitude * (std::f64::consts::TAU * hz * t).sin())
+                        .sum::<f64>() as f32
+                })
+                .collect()
+        };
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+        let noise: Vec<f32> = (0..5_000)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                ((state >> 40) as f64 / f64::from(1u32 << 24)).mul_add(0.5, -0.25) as f32
+            })
+            .collect();
+        let signals = [
+            (tones(4_096, 48_000, &[(1_000.0, 1.0)]), 48_000),
+            (
+                tones(
+                    5_000,
+                    44_100,
+                    &[(60.0, 0.5), (3_000.0, 0.1), (15_000.0, 0.01)],
+                ),
+                44_100,
+            ),
+            (tones(17, 8_000, &[(440.0, 0.8)]), 8_000),
+            (tones(1_500, 22_050, &[(5_512.5, 0.3)]), 22_050),
+            (noise, 48_000),
+        ];
+        for (samples, rate) in &signals {
+            for bands in [1, 8, 32, 64] {
+                let (new, old) = (
+                    spectrum(samples, *rate, bands),
+                    legacy_spectrum(samples, *rate, bands),
+                );
+                assert!(
+                    new.iter().zip(&old).all(|(a, b)| (a - b).abs() < 1e-6),
+                    "{} samples at {rate} Hz in {bands} bands:\n{new:?}\n{old:?}",
+                    samples.len()
+                );
+            }
+        }
     }
 }
