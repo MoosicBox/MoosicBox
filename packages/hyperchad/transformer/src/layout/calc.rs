@@ -964,16 +964,105 @@ pub struct CalculatorDefaults {
 pub struct Calculator<F: FontMetrics> {
     font_metrics: F,
     defaults: CalculatorDefaults,
+    scrollbar_size: Option<f32>,
 }
 
 impl<F: FontMetrics> Calculator<F> {
     /// Creates a new calculator with the given font metrics and defaults.
+    ///
+    /// Scrollbar gutters use the global [`crate::layout::get_scrollbar_size`]
+    /// (16 by default) unless [`Self::with_scrollbar_size`] overrides it.
     #[must_use]
     pub const fn new(font_metrics: F, defaults: CalculatorDefaults) -> Self {
         Self {
             font_metrics,
             defaults,
+            scrollbar_size: None,
         }
+    }
+
+    /// Sets the width, in logical pixels, of the scrollbar gutter reserved
+    /// inside `overflow: scroll` boxes and overflowing `overflow: auto` boxes.
+    ///
+    /// Use `0.0` for overlay scrollbars that take no layout space.
+    #[must_use]
+    pub const fn with_scrollbar_size(mut self, size: f32) -> Self {
+        self.scrollbar_size = Some(size);
+        self
+    }
+
+    /// The scrollbar gutter width this calculator reserves.
+    #[must_use]
+    pub fn scrollbar_size(&self) -> f32 {
+        self.scrollbar_size
+            .unwrap_or_else(|| f32::from(crate::layout::get_scrollbar_size()))
+    }
+}
+
+// Scrollbar gutters, like a browser's classic scrollbars: `overflow: scroll`
+// always reserves one and `overflow: auto` reserves one once its content
+// overflows. The gutter sits inside the border box, so it narrows the content.
+mod scrollbar_gutter {
+    use hyperchad_transformer_models::{LayoutOverflow, Visibility};
+
+    use crate::Container;
+
+    // Each pass can only add gutters, so layout settles; nested `auto` boxes
+    // that start overflowing because an ancestor's gutter narrowed them need
+    // another pass, bounded here.
+    pub(super) const MAX_PASSES: usize = 4;
+
+    pub(super) fn reset(root: &mut Container, size: f32) {
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            node.scrollbar_right = (node.overflow_y == LayoutOverflow::Scroll).then_some(size);
+            node.scrollbar_bottom = (node.overflow_x == LayoutOverflow::Scroll).then_some(size);
+            stack.extend(node.children.iter_mut());
+        }
+    }
+
+    fn overflows(node: &Container) -> (bool, bool) {
+        let mut right = 0.0_f32;
+        let mut bottom = 0.0_f32;
+        for child in node
+            .relative_positioned_elements()
+            .filter(|child| child.visibility != Some(Visibility::Hidden))
+        {
+            right = right.max(
+                child.calculated_x.unwrap_or_default()
+                    + child.bounding_calculated_width().unwrap_or_default(),
+            );
+            bottom = bottom.max(
+                child.calculated_y.unwrap_or_default()
+                    + child.bounding_calculated_height().unwrap_or_default(),
+            );
+        }
+        (
+            crate::float_gt!(right, node.calculated_width.unwrap_or_default()),
+            crate::float_gt!(bottom, node.calculated_height.unwrap_or_default()),
+        )
+    }
+
+    /// Adds gutters to `auto` boxes whose content overflows. Returns whether
+    /// any gutter was added.
+    pub(super) fn add_overflowing(root: &mut Container, size: f32) -> bool {
+        let mut added = false;
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            if !node.is_hidden() {
+                let (x, y) = overflows(node);
+                if y && node.overflow_y == LayoutOverflow::Auto && node.scrollbar_right.is_none() {
+                    node.scrollbar_right = Some(size);
+                    added = true;
+                }
+                if x && node.overflow_x == LayoutOverflow::Auto && node.scrollbar_bottom.is_none() {
+                    node.scrollbar_bottom = Some(size);
+                    added = true;
+                }
+            }
+            stack.extend(node.children.iter_mut());
+        }
+        added
     }
 }
 
@@ -1024,6 +1113,34 @@ impl<F: FontMetrics> Calc for Calculator<F> {
         table_layout::validate_geometry(container)?;
         let before = table_layout::geometry(container);
         let measurements = TextMeasurements::new(&self.font_metrics, container, self.defaults)?;
+        // The seeded root size is the viewport: the root's border box.
+        let view_width = container.calculated_width.unwrap_or_default();
+        let view_height = container.calculated_height.unwrap_or_default();
+        let scrollbar_size = self.scrollbar_size();
+        scrollbar_gutter::reset(container, scrollbar_size);
+
+        let mut changed = false;
+        for _ in 0..scrollbar_gutter::MAX_PASSES {
+            container.calculated_width =
+                Some((view_width - container.scrollbar_right.unwrap_or_default()).max(0.0));
+            container.calculated_height =
+                Some((view_height - container.scrollbar_bottom.unwrap_or_default()).max(0.0));
+            changed |= self.calc_pass(container, &measurements)?;
+            if !scrollbar_gutter::add_overflowing(container, scrollbar_size) {
+                break;
+            }
+        }
+        table_layout::validate_geometry(container)?;
+        Ok(changed || before != table_layout::geometry(container))
+    }
+}
+
+impl<F: FontMetrics> Calculator<F> {
+    fn calc_pass(
+        &self,
+        container: &mut Container,
+        measurements: &TextMeasurements<'_, F>,
+    ) -> Result<bool, LayoutError> {
         table_layout::reset_table_measurements(container);
         reset_text_wrap_metadata(container);
         log::trace!("calc: container={container}");
@@ -1034,7 +1151,7 @@ impl<F: FontMetrics> Calc for Calculator<F> {
             let bfs = time!("bfs", container.bfs());
             time!(
                 "calc_widths",
-                self.calc_widths_measured(&bfs, container, &measurements)
+                self.calc_widths_measured(&bfs, container, measurements)
             );
             measurements.check()?;
             time!(
@@ -1043,22 +1160,22 @@ impl<F: FontMetrics> Calc for Calculator<F> {
             );
             time!(
                 "flex_width",
-                Self::flex_width_measured(&bfs, container, &measurements)
+                Self::flex_width_measured(&bfs, container, measurements)
             );
             measurements.check()?;
             time!(
                 "wrap_horizontal",
-                Self::wrap_horizontal_measured(&bfs, container, &measurements)
+                Self::wrap_horizontal_measured(&bfs, container, measurements)
             );
             measurements.check()?;
             time!(
                 "calc_heights",
-                self.calc_heights_measured(&bfs, container, &measurements)
+                self.calc_heights_measured(&bfs, container, measurements)
             );
             measurements.check()?;
             time!(
                 "flex_height",
-                Self::flex_height_measured(&bfs, container, &measurements)
+                Self::flex_height_measured(&bfs, container, measurements)
             );
             measurements.check()?;
             time!(
@@ -1066,8 +1183,7 @@ impl<F: FontMetrics> Calc for Calculator<F> {
                 self.position_elements(&arena, &bfs, container, context)
             )
         });
-        table_layout::validate_geometry(container)?;
-        Ok(changed || before != table_layout::geometry(container))
+        Ok(changed)
     }
 }
 
@@ -1151,15 +1267,23 @@ macro_rules! calc_size_on_axis {
 
                     // Authored sizes are border-box sizes (the HTML renderer
                     // emits `box-sizing: border-box`); calculated sizes are
-                    // content sizes, so the fixed padding and borders on this
-                    // axis come off. Dynamic insets are handled in the flex pass.
+                    // content sizes, so the fixed padding, borders and
+                    // scrollbar gutter on this axis come off. Dynamic insets
+                    // are handled in the flex pass.
+                    let gutter = if stringify!($size) == "width" {
+                        child.scrollbar_right
+                    } else {
+                        child.scrollbar_bottom
+                    }
+                    .unwrap_or_default();
                     let fixed_inset = [paste!(child.[<padding_ $x>]).as_ref(), paste!(child.[<padding_ $y>]).as_ref()]
                         .into_iter()
                         .chain([paste!(child.[<border_ $x>]).as_ref(), paste!(child.[<border_ $y>]).as_ref()].map(|border| border.map(|(_, size)| size)))
                         .flatten()
                         .filter_map(crate::Number::as_fixed)
                         .map(|size| size.calc(0.0, view_width, view_height))
-                        .sum::<f32>();
+                        .sum::<f32>()
+                        + gutter;
 
                     if let Some(max) = paste!(child.[<max_ $size>]).as_ref().and_then(crate::Number::as_fixed) {
                         let size = (max.calc(0.0, view_width, view_height) - fixed_inset).max(0.0);
@@ -1299,6 +1423,11 @@ macro_rules! calc_size_on_axis {
                         crate::layout::increase_opt(&mut min, size);
                     }
 
+                    preferred += gutter;
+                    if gutter > 0.0 {
+                        crate::layout::increase_opt(&mut min, gutter);
+                    }
+
                     macro_rules! handle_auto_sizing {
                         ($value:ident, $output:ident) => {{
                             match child.position.unwrap_or_default() {
@@ -1332,6 +1461,55 @@ macro_rules! calc_size_on_axis {
                     if let Some(size) = min {
                         paste!(child.[<calculated_child_min_ $size>]) = Some(size);
                         handle_auto_sizing!(size, min_size);
+                    }
+                }
+
+                // Gaps between in-flow children are part of the content size
+                // along the main axis. A column that may wrap but has no
+                // definite height lays out as a single column, like a flex
+                // column with an indefinite height.
+                let in_flow = parent.relative_positioned_elements().count();
+                #[allow(clippy::cast_precision_loss)]
+                let gaps = paste!(parent.[<calculated_ $cross_axis:lower _gap>]).unwrap_or_default()
+                    * in_flow.saturating_sub(1) as f32;
+                if direction == LayoutDirection::$axis {
+                    match overflow {
+                        LayoutOverflow::Auto
+                        | LayoutOverflow::Scroll
+                        | LayoutOverflow::Expand
+                        | LayoutOverflow::Squash => {
+                            preferred_size += gaps;
+                            min_size += gaps;
+                        }
+                        LayoutOverflow::Wrap { .. } if stringify!($size) == "height" => {
+                            preferred_size = parent
+                                .relative_positioned_elements()
+                                .filter_map(|child| child.calculated_preferred_height)
+                                .sum::<f32>()
+                                + gaps;
+                        }
+                        LayoutOverflow::Wrap { .. } | LayoutOverflow::Hidden => {}
+                    }
+                }
+
+                // A wrapping row stacks its lines, so its content height is
+                // the sum of the line heights plus the row gaps between them.
+                if stringify!($size) == "height"
+                    && direction == LayoutDirection::Row
+                    && matches!(parent.overflow_x, LayoutOverflow::Wrap { .. })
+                {
+                    let mut lines = std::collections::BTreeMap::<u32, f32>::new();
+                    for child in parent.relative_positioned_elements() {
+                        if let Some(crate::models::LayoutPosition::Wrap { row, .. }) = child.calculated_position {
+                            let height = child.calculated_preferred_height.unwrap_or_default();
+                            let line = lines.entry(row).or_default();
+                            *line = line.max(height);
+                        }
+                    }
+                    if !lines.is_empty() {
+                        #[allow(clippy::cast_precision_loss)]
+                        let gaps = parent.calculated_row_gap.unwrap_or_default() * (lines.len() - 1) as f32;
+                        preferred_size = lines.values().sum::<f32>() + gaps;
                     }
                 }
 
@@ -1417,7 +1595,7 @@ macro_rules! flex_on_axis {
                 for child in &mut parent.children {
                     log::trace!("{LABEL}: processing child\n{child}");
                     // Authored sizes are border-box sizes; see calc_size_on_axis.
-                    let inset = paste!(child.[<padding_border_ $unit>]()).unwrap_or_default();
+                    let inset = paste!(child.[<content_inset_ $unit>]()).unwrap_or_default();
                     let has_dynamic_inset = [paste!(child.[<padding_ $x>]).as_ref(), paste!(child.[<padding_ $y>]).as_ref()]
                         .into_iter()
                         .chain([paste!(child.[<border_ $x>]).as_ref(), paste!(child.[<border_ $y>]).as_ref()].map(|border| border.map(|(_, size)| size)))
@@ -1458,7 +1636,7 @@ macro_rules! flex_on_axis {
                             log::trace!("{LABEL}: checking if min={min} > container_size={container_size}");
                             if *min > container_size {
                                 *min = container_size;
-                                paste!(child.[<calculated_ $size>]) = Some(container_size);
+                                paste!(child.[<calculated_ $size>]) = Some((container_size - inset).max(0.0));
                             }
                         }
                     }
@@ -1511,7 +1689,7 @@ macro_rules! flex_on_axis {
                                     );
                                     remaining_container_size -= size;
                                 }
-                                if let Some(size) = paste!(child.[<padding_border_ $unit>]()) {
+                                if let Some(size) = paste!(child.[<content_inset_ $unit>]()) {
                                     log::trace!(
                                         "{LABEL}: removing padding size={size} from remaining_container_size={remaining_container_size} ({})",
                                         remaining_container_size - size
@@ -1542,7 +1720,7 @@ macro_rules! flex_on_axis {
                             };
                             log::trace!("{LABEL}: calculating dynamic size={size:?}");
                             let size = (size.calc(basis, view_width, view_height)
-                                - paste!(child.[<padding_border_ $unit>]()).unwrap_or_default())
+                                - paste!(child.[<content_inset_ $unit>]()).unwrap_or_default())
                             .max(0.0);
                             log::trace!("{LABEL}: calculated dynamic size={size}");
                             paste!(child.[<calculated_ $size>]) = Some(size);
@@ -1675,7 +1853,7 @@ macro_rules! flex_on_axis {
                                                 if direction == LayoutDirection::Row && child.is_raw() {
                                                     if let Some(preferred) = paste!(child.[<calculated_preferred_ $size>]) {
                                                         log::trace!("{LABEL}: calculated_preferred={preferred}");
-                                                        let preferred = preferred - paste!(child.[<padding_border_ $unit>]()).unwrap_or_default() - paste!(child.[<margin_ $unit>]()).unwrap_or_default();
+                                                        let preferred = preferred - paste!(child.[<content_inset_ $unit>]()).unwrap_or_default() - paste!(child.[<margin_ $unit>]()).unwrap_or_default();
                                                         log::trace!("{LABEL}: calculated_preferred={preferred} without padding/margins");
                                                         if target > preferred {
                                                             remaining_size += target - preferred;
@@ -1729,7 +1907,7 @@ macro_rules! flex_on_axis {
                                             );
                                             remaining_container_size -= size;
                                         }
-                                        if let Some(size) = paste!(child.[<padding_border_ $unit>]()) {
+                                        if let Some(size) = paste!(child.[<content_inset_ $unit>]()) {
                                             log::trace!(
                                                 "{LABEL}: removing padding size={size} from remaining_container_size={remaining_container_size} ({})",
                                                 remaining_container_size - size
@@ -1791,7 +1969,7 @@ macro_rules! flex_on_axis {
                         );
                         remaining_container_size -= size;
                     }
-                    let inset = paste!(child.[<padding_border_ $unit>]()).unwrap_or_default();
+                    let inset = paste!(child.[<content_inset_ $unit>]()).unwrap_or_default();
 
                     if let Some(size) = &child.$size {
                         log::trace!("{LABEL}: calculating absolute child size={size:?}");
@@ -1813,7 +1991,7 @@ macro_rules! flex_on_axis {
                         );
                         remaining_container_size -= size;
                     }
-                    let inset = paste!(child.[<padding_border_ $unit>]()).unwrap_or_default();
+                    let inset = paste!(child.[<content_inset_ $unit>]()).unwrap_or_default();
 
                     if let Some(size) = &child.$size {
                         log::trace!("{LABEL}: calculating fixed child size={size:?}");
@@ -2628,6 +2806,53 @@ mod pass_positioning {
 
                             x += child_width + gap;
                         }
+                    } else if direction == LayoutDirection::Column
+                        && matches!(parent.overflow_y, LayoutOverflow::Wrap { .. })
+                    {
+                        // A wrapping column fills each column top to bottom and
+                        // starts the next one, a column gap to the right, once
+                        // the next child would overflow the container height.
+                        let row_gap = parent.calculated_row_gap.unwrap_or_default();
+                        let column_gap = parent.calculated_column_gap.unwrap_or_default();
+                        let mut x = 0.0;
+                        let mut y = 0.0;
+                        let mut column = 0_u32;
+                        let mut column_width = 0.0_f32;
+                        let mut first_in_column = true;
+
+                        for child in parent.relative_positioned_elements_mut().filter(|x| x.visibility != Some(Visibility::Hidden)) {
+                            let child_width = child.bounding_calculated_width().unwrap_or_default();
+                            let child_height = child.bounding_calculated_height().unwrap_or_default();
+
+                            if !first_in_column && crate::float_gt!(y + row_gap + child_height, container_height) {
+                                x += column_width + column_gap;
+                                y = 0.0;
+                                column += 1;
+                                column_width = 0.0;
+                                first_in_column = true;
+                            }
+                            if !first_in_column {
+                                y += row_gap;
+                            }
+
+                            #[cfg(feature = "layout-offset")]
+                            {
+                                child.calculated_offset_x = Some(if first_in_column && column > 0 { column_gap } else { 0.0 });
+                                child.calculated_offset_y = Some(if first_in_column { 0.0 } else { row_gap });
+                            }
+
+                            log::trace!("position_elements: column-wrapped position ({x}, {y}) column={column}");
+                            if set_float(&mut child.calculated_x, x).is_some() && is_top_level {
+                                update_changed!(changed, "column-wrapped calculated_x changed to {x}");
+                            }
+                            if set_float(&mut child.calculated_y, y).is_some() && is_top_level {
+                                update_changed!(changed, "column-wrapped calculated_y changed to {y}");
+                            }
+
+                            y += child_height;
+                            column_width = column_width.max(child_width);
+                            first_in_column = false;
+                        }
                     } else {
                         let mut x = 0.0;
                         let mut y = 0.0;
@@ -2965,15 +3190,38 @@ impl Container {
         }
     }
 
+    /// Returns everything between the content box and the border-box edge on
+    /// the horizontal axis: padding, borders and the right scrollbar gutter.
+    ///
+    /// Returns `None` if none of them is set.
+    #[must_use]
+    pub fn content_inset_x(&self) -> Option<f32> {
+        match (self.padding_border_x(), self.scrollbar_right) {
+            (None, None) => None,
+            (inset, gutter) => Some(inset.unwrap_or(0.0) + gutter.unwrap_or(0.0)),
+        }
+    }
+
+    /// Returns everything between the content box and the border-box edge on
+    /// the vertical axis: padding, borders and the bottom scrollbar gutter.
+    ///
+    /// Returns `None` if none of them is set.
+    #[must_use]
+    pub fn content_inset_y(&self) -> Option<f32> {
+        match (self.padding_border_y(), self.scrollbar_bottom) {
+            (None, None) => None,
+            (inset, gutter) => Some(inset.unwrap_or(0.0) + gutter.unwrap_or(0.0)),
+        }
+    }
+
     /// Returns the calculated border-box width: content, padding, scrollbar
     /// gutter and borders.
     ///
     /// Returns `None` if calculated width is not set.
     #[must_use]
     pub fn border_box_calculated_width(&self) -> Option<f32> {
-        self.calculated_width.map(|width| {
-            width + self.padding_border_x().unwrap_or(0.0) + self.scrollbar_right.unwrap_or(0.0)
-        })
+        self.calculated_width
+            .map(|width| width + self.content_inset_x().unwrap_or(0.0))
     }
 
     /// Returns the calculated border-box height: content, padding, scrollbar
@@ -2982,9 +3230,8 @@ impl Container {
     /// Returns `None` if calculated height is not set.
     #[must_use]
     pub fn border_box_calculated_height(&self) -> Option<f32> {
-        self.calculated_height.map(|height| {
-            height + self.padding_border_y().unwrap_or(0.0) + self.scrollbar_bottom.unwrap_or(0.0)
-        })
+        self.calculated_height
+            .map(|height| height + self.content_inset_y().unwrap_or(0.0))
     }
 
     /// Returns the total bounding width including content, padding, scrollbar,
@@ -3020,7 +3267,6 @@ mod test {
         layout::{
             Calc as _,
             font::{FontMetrics, FontMetricsBounds, FontMetricsRow},
-            get_scrollbar_size,
         },
         models::{JustifyContent, LayoutDirection, LayoutOverflow, LayoutPosition},
     };
@@ -3119,6 +3365,9 @@ mod test {
         }
     }
 
+    // Independent of the global default, which another test mutates.
+    const SCROLLBAR_SIZE: f32 = 16.0;
+
     static CALCULATOR: Calculator<DefaultFontMetrics> = Calculator::new(
         DefaultFontMetrics,
         CalculatorDefaults {
@@ -3144,19 +3393,19 @@ mod test {
             h6_font_margin_top: 0.0,
             h6_font_margin_bottom: 0.0,
         },
-    );
+    )
+    .with_scrollbar_size(SCROLLBAR_SIZE);
 
     mod scrollbar {
         use super::*;
 
         #[test_log::test]
-        #[ignore = "Unimplemented"]
         fn calc_calculates_resized_wrapped_content_with_scrollbar_and_padding_correctly() {
             let mut container: Container = html! {
                 div sx-width="100%" sx-height="100%" sx-position="relative" {
                     section sx-dir="row" sx-height=("calc(100% - 140px)") {
                         aside sx-width="calc(max(240, min(280, 15%)))" {}
-                        main sx-overflow-y="auto" {
+                        main sx-overflow-y="auto" sx-flex=(1) {
                             div
                                 sx-dir="row"
                                 sx-overflow-x="wrap"
@@ -3198,8 +3447,9 @@ mod test {
             compare_containers(
                 &container.clone(),
                 &Container {
-                    calculated_width: Some(1360.0 - 30.0 - 30.0 - f32::from(get_scrollbar_size())),
-                    calculated_height: Some(920.0),
+                    calculated_width: Some(1360.0 - 30.0 - 30.0 - SCROLLBAR_SIZE),
+                    // Four lines of 230 with three 15px row gaps between them.
+                    calculated_height: Some(4.0f32.mul_add(230.0, 3.0 * 15.0)),
                     calculated_x: Some(0.0),
                     calculated_y: Some(0.0),
                     calculated_padding_left: Some(30.0),
@@ -3211,30 +3461,106 @@ mod test {
             );
         }
 
+        fn scrolled(overflow_y: LayoutOverflow, child_height: i64, size: f32) -> Container {
+            let mut container = Container {
+                children: vec![Container {
+                    width: Some(Number::Integer(200)),
+                    height: Some(Number::Integer(100)),
+                    padding_left: Some(Number::Integer(10)),
+                    overflow_y,
+                    children: vec![Container {
+                        height: Some(Number::Integer(child_height)),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                calculated_width: Some(400.0),
+                calculated_height: Some(400.0),
+                ..Default::default()
+            };
+            Calculator::new(DefaultFontMetrics, CALCULATOR.defaults)
+                .with_scrollbar_size(size)
+                .calc(&mut container);
+            container.children.remove(0)
+        }
+
         #[test_log::test]
-        #[ignore = "Unimplemented"]
+        fn overflow_scroll_always_reserves_a_gutter_inside_the_border_box() {
+            let scroller = scrolled(LayoutOverflow::Scroll, 10, 12.0);
+            pretty_assertions::assert_eq!(scroller.scrollbar_right, Some(12.0));
+            pretty_assertions::assert_eq!(scroller.calculated_width, Some(178.0));
+            pretty_assertions::assert_eq!(scroller.border_box_calculated_width(), Some(200.0));
+            pretty_assertions::assert_eq!(scroller.children[0].calculated_width, Some(178.0));
+        }
+
+        #[test_log::test]
+        fn overflow_auto_reserves_a_gutter_only_when_content_overflows() {
+            let fits = scrolled(LayoutOverflow::Auto, 100, 12.0);
+            pretty_assertions::assert_eq!(fits.scrollbar_right, None);
+            pretty_assertions::assert_eq!(fits.calculated_width, Some(190.0));
+
+            let overflows = scrolled(LayoutOverflow::Auto, 101, 12.0);
+            pretty_assertions::assert_eq!(overflows.scrollbar_right, Some(12.0));
+            pretty_assertions::assert_eq!(overflows.calculated_width, Some(178.0));
+            pretty_assertions::assert_eq!(overflows.children[0].calculated_width, Some(178.0));
+        }
+
+        #[test_log::test]
+        fn zero_width_scrollbars_take_no_layout_space() {
+            let scroller = scrolled(LayoutOverflow::Scroll, 500, 0.0);
+            pretty_assertions::assert_eq!(scroller.calculated_width, Some(190.0));
+        }
+
+        #[test_log::test]
+        fn recalculating_a_reseeded_root_with_a_gutter_is_stable() {
+            let mut container = Container {
+                children: vec![Container {
+                    height: Some(Number::Integer(500)),
+                    ..Default::default()
+                }],
+                overflow_y: LayoutOverflow::Auto,
+                ..Default::default()
+            };
+            for _ in 0..2 {
+                container.calculated_width = Some(100.0);
+                container.calculated_height = Some(50.0);
+                CALCULATOR.calc(&mut container);
+                pretty_assertions::assert_eq!(container.scrollbar_right, Some(SCROLLBAR_SIZE));
+                pretty_assertions::assert_eq!(
+                    container.calculated_width,
+                    Some(100.0 - SCROLLBAR_SIZE)
+                );
+            }
+        }
+
+        #[test_log::test]
         fn calc_auto_y_wraps_nested_elements_properly_by_taking_into_account_scrollbar_size() {
             let mut container = Container {
                 children: vec![Container {
                     children: vec![
                         Container {
                             width: Some(Number::Integer(25)),
+                            height: Some(Number::Integer(40)),
                             ..Default::default()
                         },
                         Container {
                             width: Some(Number::Integer(25)),
+                            height: Some(Number::Integer(40)),
                             ..Default::default()
                         },
                         Container {
                             width: Some(Number::Integer(25)),
+                            height: Some(Number::Integer(40)),
                             ..Default::default()
                         },
                         Container {
                             width: Some(Number::Integer(25)),
+                            height: Some(Number::Integer(40)),
                             ..Default::default()
                         },
                         Container {
                             width: Some(Number::Integer(25)),
+                            height: Some(Number::Integer(40)),
                             ..Default::default()
                         },
                     ],
@@ -3303,7 +3629,7 @@ mod test {
                         ..container.children[0].clone()
                     }],
 
-                    calculated_width: Some(75.0 - f32::from(get_scrollbar_size())),
+                    calculated_width: Some(75.0 - SCROLLBAR_SIZE),
                     calculated_height: Some(40.0),
                     ..container
                 },
@@ -6950,7 +7276,7 @@ mod test {
                     ..Default::default()
                 },
             ],
-            calculated_width: Some(50.0 + f32::from(get_scrollbar_size())),
+            calculated_width: Some(50.0 + SCROLLBAR_SIZE),
             calculated_height: Some(40.0),
             direction: LayoutDirection::Row,
             overflow_x: LayoutOverflow::Wrap { grid: true },
@@ -7161,7 +7487,7 @@ mod test {
                     ..Default::default()
                 },
             ],
-            calculated_width: Some(50.0 + f32::from(get_scrollbar_size())),
+            calculated_width: Some(50.0 + SCROLLBAR_SIZE),
             calculated_height: Some(80.0),
             direction: LayoutDirection::Row,
             overflow_x: LayoutOverflow::Wrap { grid: true },
@@ -13183,6 +13509,26 @@ mod test {
         }
     }
 
+    #[test_log::test]
+    fn gaps_are_part_of_the_content_size() {
+        let mut container: Container = html! {
+            div {
+                div sx-gap=(10) { div sx-height=(50) {} div sx-height=(50) {} }
+                div sx-height=(5) {}
+            }
+        }
+        .into_string()
+        .try_into()
+        .unwrap();
+        container.calculated_width = Some(400.0);
+        container.calculated_height = Some(400.0);
+        CALCULATOR.calc(&mut container);
+        let parent = &container.children[0];
+        pretty_assertions::assert_eq!(parent.children[0].calculated_height, Some(110.0));
+        pretty_assertions::assert_eq!(parent.children[1].calculated_y, Some(110.0));
+        pretty_assertions::assert_eq!(parent.calculated_height, Some(115.0));
+    }
+
     mod borders {
         use super::*;
 
@@ -14266,7 +14612,6 @@ mod test {
             }
 
             #[test_log::test]
-            #[ignore = "Unimplemented"]
             fn does_include_gap_in_offset_y_overflow_y_wrap() {
                 let mut container: Container = html! {
                     div sx-overflow-y=(LayoutOverflow::Wrap { grid: false }) sx-gap=(10) {
@@ -14342,7 +14687,6 @@ mod test {
             }
 
             #[test_log::test]
-            #[ignore = "Unimplemented"]
             fn does_include_gap_in_offset_x_overflow_y_wrap() {
                 let mut container: Container = html! {
                     div sx-height=(50) sx-overflow-y=(LayoutOverflow::Wrap { grid: false }) sx-gap=(10) {
