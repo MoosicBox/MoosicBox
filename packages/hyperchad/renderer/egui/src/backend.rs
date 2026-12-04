@@ -824,6 +824,10 @@ impl ResponsiveTriggers {
 pub const MAX_RETAINED_DIAGNOSTICS: usize = 128;
 
 /// UI-thread-only state; no document or calculated tree is shared with producers.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent invalidation flags, each cleared by its own pass"
+)]
 pub struct BackendFrame<C> {
     terminal_error: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     command_handle: DocumentHandle,
@@ -850,6 +854,9 @@ pub struct BackendFrame<C> {
     pub navigation_effects: Vec<(ElementStamp, String)>,
     pub action_effects: Vec<crate::action_runtime::ActionEffects>,
     action_dirty: bool,
+    /// Scroll offsets changed outside a frame's own input; the next frame
+    /// rebuilds the geometry (not the layout).
+    scroll_dirty: bool,
     /// Geometry identity `prepare_node` last ran for.
     prepared: Option<u64>,
     pointer_gesture: u64,
@@ -913,6 +920,7 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 navigation_effects: Vec::new(),
                 action_effects: Vec::new(),
                 action_dirty: false,
+                scroll_dirty: false,
                 prepared: None,
                 pointer_gesture: 0,
                 active_gestures: BTreeMap::new(),
@@ -1174,6 +1182,33 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
         self.viewport = Some(viewport);
     }
 
+    /// Rebuilds the geometry of the current calculated roots, for new scroll
+    /// offsets: scrolling moves boxes but never changes the layout.
+    fn rebuild_geometry(&mut self, viewport: GeometryViewport) {
+        let paths = &self.projected_paths;
+        let rebuilt = self
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| "frame revision exhausted".to_owned())
+            .and_then(|revision| {
+                GeometrySnapshot::build_roots(
+                    &self.roots,
+                    viewport,
+                    revision,
+                    &self.scroll,
+                    |path, _| paths.get(path).copied(),
+                )
+                .map_err(|error| format!("geometry projection failed: {error}"))
+            });
+        match rebuilt {
+            Ok(snapshot) => {
+                self.revision = snapshot.revision;
+                self.geometry = Some(snapshot);
+            }
+            Err(message) => self.diagnostics.push(message),
+        }
+    }
+
     /// Apply queued mutations, calculate owned clones and paint projected geometry.
     /// No network operation, blocking receive, or callback-side document mutation.
     /// # Panics
@@ -1355,10 +1390,12 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 }
             }
         }
-        let dirty = wheel_changed || projection_dirty;
-        if dirty {
+        if projection_dirty {
             self.project(painter, viewport);
+        } else if wheel_changed || self.scroll_dirty {
+            self.rebuild_geometry(viewport);
         }
+        self.scroll_dirty = false;
         let Some(snapshot) = &self.geometry else {
             return;
         };
@@ -1719,8 +1756,8 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
             .collect();
         for key in scroll_targets {
             if scroll_into_view(&self.document, snapshot, &mut self.scroll, key) {
-                // Project the new offsets on the next frame.
-                self.action_dirty = true;
+                // Rebuild the geometry with the new offsets on the next frame.
+                self.scroll_dirty = true;
             }
         }
         self.actions.sync_focus(
@@ -1729,7 +1766,7 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 .find(|interaction| interaction.output.response.has_focus())
                 .map(|interaction| interaction.stamp.key),
         );
-        if self.action_dirty {
+        if self.action_dirty || self.scroll_dirty {
             ctx.request_repaint();
         }
         if let Some(deadline) = self.actions.next_deadline() {
@@ -3047,6 +3084,94 @@ mod tests {
             .unwrap();
         assert_eq!(run(&mut frame, &mut painter), 2);
         assert_eq!(run(&mut frame, &mut painter), 0);
+    }
+
+    /// Counts layout passes.
+    #[derive(Clone, Default)]
+    struct CountingCalc(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+    impl hyperchad_transformer::layout::Calc for CountingCalc {
+        fn try_calc(
+            &self,
+            _: &mut Container,
+        ) -> Result<bool, hyperchad_transformer::layout::LayoutError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(false)
+        }
+        fn calc(&self, _: &mut Container) -> bool {
+            false
+        }
+    }
+    impl EguiCalc for CountingCalc {
+        fn with_context(self, _: egui::Context) -> Self {
+            self
+        }
+    }
+
+    #[test]
+    fn wheel_scrolling_rebuilds_geometry_without_layout() {
+        use hyperchad_transformer::models::LayoutOverflow;
+        let calc = CountingCalc::default();
+        let (handle, mut frame) = BackendFrame::new(calc.clone());
+        let mut view = sized_view(&[2]);
+        let root = view.primary.as_mut().unwrap();
+        root.overflow_y = LayoutOverflow::Scroll;
+        root.children[0].calculated_height = Some(300.0);
+        handle
+            .submit(DocumentCommand::Apply {
+                view,
+                origin: ViewOrigin::Navigation,
+            })
+            .unwrap();
+        let ctx = egui::Context::default();
+        let mut painter = PrepareProbe::default();
+        let mut run = |frame: &mut BackendFrame<CountingCalc>, events: Vec<egui::Event>| {
+            let mut output = ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(100.0, 100.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| frame.frame(ctx, &mut painter),
+            );
+            output.textures_delta.clear();
+        };
+        let point = egui::pos2(50.0, 50.0);
+        run(&mut frame, vec![egui::Event::PointerMoved(point)]);
+        let layouts = calc.0.load(std::sync::atomic::Ordering::SeqCst);
+        let child = frame.document.keys()[1];
+        let top = |frame: &BackendFrame<CountingCalc>| {
+            frame
+                .geometry
+                .as_ref()
+                .unwrap()
+                .node(child)
+                .unwrap()
+                .border_box
+                .top()
+        };
+        let before = top(&frame);
+        run(
+            &mut frame,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                delta: egui::vec2(0.0, -40.0),
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(
+            (before - top(&frame) - 40.0).abs() < 0.01,
+            "the content scrolled"
+        );
+        assert_eq!(
+            calc.0.load(std::sync::atomic::Ordering::SeqCst),
+            layouts,
+            "scrolling ran no layout"
+        );
     }
 
     #[test]
