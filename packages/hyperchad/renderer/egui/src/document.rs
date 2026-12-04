@@ -1157,7 +1157,7 @@ mod tests {
             primary: Some(Container::from(vec![node(5, Some("last"), vec![])])),
             primary_is_fragment: false,
             response: response.clone(),
-            sequence: None,
+            ..View::default()
         };
         let summary = document
             .apply_view(

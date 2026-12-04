@@ -330,6 +330,10 @@ pub struct View {
     /// When the navigation that produced this view started, if it came from one.
     /// `None` always applies. See [`NavigationSequence`].
     pub sequence: Option<NavigationSequence>,
+
+    /// Page title to show once this view applies (the document or window
+    /// title). `None` leaves the current title unchanged.
+    pub title: Option<String>,
 }
 
 impl View {
@@ -337,6 +341,13 @@ impl View {
     #[must_use]
     pub fn builder() -> ViewBuilder {
         ViewBuilder::default()
+    }
+
+    /// Set the page title shown once this view applies.
+    #[must_use]
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
     }
 }
 
@@ -348,6 +359,7 @@ pub struct ViewBuilder {
     fragments: Vec<ReplaceContainer>,
     delete_selectors: Vec<Selector>,
     response: ResponseMetadata,
+    title: Option<String>,
 }
 
 impl ViewBuilder {
@@ -455,6 +467,19 @@ impl ViewBuilder {
         self
     }
 
+    /// Set the page title shown once the view applies.
+    #[must_use]
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Set the page title shown once the view applies, in place.
+    pub fn title(&mut self, title: impl Into<String>) -> &mut Self {
+        self.title = Some(title.into());
+        self
+    }
+
     /// Build the View
     #[must_use]
     pub fn build(self) -> View {
@@ -465,6 +490,7 @@ impl ViewBuilder {
             delete_selectors: self.delete_selectors,
             response: self.response,
             sequence: None,
+            title: self.title,
         }
     }
 }
@@ -574,6 +600,19 @@ impl ContentBuilder {
     /// Attach renderer-neutral response metadata in place.
     pub fn response(&mut self, response: ResponseMetadata) -> &mut Self {
         self.builder.response(response);
+        self
+    }
+
+    /// Set the page title shown once the view applies.
+    #[must_use]
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.builder = self.builder.with_title(title);
+        self
+    }
+
+    /// Set the page title shown once the view applies, in place.
+    pub fn title(&mut self, title: impl Into<String>) -> &mut Self {
+        self.builder.title(title);
         self
     }
 
@@ -830,6 +869,34 @@ pub trait HtmlTagRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_log::test]
+    fn views_carry_an_optional_title_through_every_builder() {
+        assert_eq!(View::default().title, None);
+        assert_eq!(View::from(Container::default()).title, None);
+        assert_eq!(
+            View::builder()
+                .with_title("Albums")
+                .build()
+                .title
+                .as_deref(),
+            Some("Albums")
+        );
+        let mut builder = View::builder();
+        builder.title("Artists");
+        assert_eq!(builder.build().title.as_deref(), Some("Artists"));
+        assert_eq!(
+            View::from(Container::default())
+                .with_title("Home")
+                .title
+                .as_deref(),
+            Some("Home")
+        );
+        let Content::View(view) = Content::builder().with_title("Settings").build() else {
+            panic!("expected a view");
+        };
+        assert_eq!(view.title.as_deref(), Some("Settings"));
+    }
 
     #[test_log::test]
     fn navigation_clocks_order_navigations_across_clones() {
