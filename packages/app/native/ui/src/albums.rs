@@ -27,7 +27,7 @@ use crate::{
         AlbumVersionQualityFormat as _, TimeFormat as _, display_album_version_qualities,
         format_date_string, tracks_summary,
     },
-    page,
+    menus, page,
     playlists::{LikedTracks, like_button},
     public_img,
     state::State,
@@ -432,6 +432,7 @@ pub fn album_page_tracks_table_body(
             tr
                 border-radius=5
                 data-track-id=(track.track_id)
+                fx-context-menu=(menus::show_track_menu(track))
                 fx-hover=fx {
                     set_background_self("#444");
                     set_visibility_child_class(Visibility::Hidden, "track-number");
@@ -547,6 +548,9 @@ fn track_actions(track: &ApiTrack, liked: bool) -> Containers {
                 {
                     image width=(icon_size) height=(icon_size) src=(public_img!("download-white.svg"));
                 }
+            }
+            button width=(icon_size) height=(icon_size) fx-click=(menus::show_track_menu(track)) {
+                image width=(icon_size) height=(icon_size) src=(public_img!("more-options-white.svg"));
             }
         }
     }
@@ -821,13 +825,7 @@ pub fn album_display(
                         align-items=center
                         background=#fff
                         border-radius=(button_size)
-                        fx-click=(Action::AddAlbumToQueue {
-                            album_id: album.album_id.clone(),
-                            api_source: album.api_source.clone(),
-                            version_source: None,
-                            sample_rate: None,
-                            bit_depth: None,
-                        })
+                        fx-click=(menus::show_album_menu(album))
                     {
                         image
                             width=(icon_size)
@@ -842,7 +840,7 @@ pub fn album_display(
     };
 
     container! {
-        div width=(size) gap=5 {
+        div width=(size) gap=5 fx-context-menu=(menus::show_album_menu(album)) {
             anchor href=(album_page_url) width=(size) {
                 (album_cover)
             }

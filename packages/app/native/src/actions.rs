@@ -10,9 +10,10 @@ use hyperchad::{
     renderer::View,
     template::Containers,
 };
-use moosicbox_app_native_ui::{Action, DialogChoice, TrackList, confirm_dialog};
+use moosicbox_app_native_ui::{Action, DialogChoice, TrackList, confirm_dialog, menus};
 use moosicbox_app_state::AppStateError;
 use moosicbox_music_api::{SourceToMusicApi as _, profiles::PROFILES};
+use moosicbox_music_models::api::{ApiAlbum, ApiTrack};
 use moosicbox_session_models::{PlaybackTarget, UpdateSession, UpdateSessionPlaylist};
 use moosicbox_ws::models::{InboundPayload, UpdateSessionPayload};
 use switchy::random::seq::SliceRandom as _;
@@ -103,18 +104,6 @@ fn enqueue_seek(update: UpdateSession) {
 /// * If the active profile has no music APIs
 #[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
 pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), AppStateError> {
-    // A queue track dropped onto another moves there; the event value names it
-    let (action, value) = match action {
-        Action::DropInQueue { to } => {
-            let from = value
-                .as_ref()
-                .and_then(Value::as_str)
-                .and_then(moosicbox_app_native_ui::play_queue::queue_item_position)
-                .ok_or(AppStateError::ActionInvalidParam)?;
-            (Action::MoveInQueue { from, to }, None)
-        }
-        action => (action, value),
-    };
     let result = run_action(action, value).await;
 
     if let Err(e) = &result {
@@ -135,6 +124,19 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
 #[allow(clippy::too_many_lines)]
 async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppStateError> {
     log::debug!("handle_action: action={action:?} value={value:?}");
+
+    // A queue track dropped onto another moves there; the event value names it
+    let (action, value) = match action {
+        Action::DropInQueue { to } => {
+            let from = value
+                .as_ref()
+                .and_then(Value::as_str)
+                .and_then(moosicbox_app_native_ui::play_queue::queue_item_position)
+                .ok_or(AppStateError::ActionInvalidParam)?;
+            (Action::MoveInQueue { from, to }, None)
+        }
+        action => (action, value),
+    };
 
     match &action {
         Action::RefreshVisualization => {
@@ -166,6 +168,41 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                 crate::visualization::check_visualization_update().await;
             }
 
+            Ok(())
+        }
+        Action::ShowTrackMenu {
+            track_id,
+            api_source,
+        } => {
+            let api = crate::routes::album_music_api(api_source)
+                .await
+                .map_err(|e| AppStateError::unknown(e.to_string()))?;
+            let track: ApiTrack = api
+                .track(track_id)
+                .await
+                .map_err(|e| AppStateError::unknown(e.to_string()))?
+                .ok_or_else(|| AppStateError::unknown("that track no longer exists"))?
+                .into();
+            let liked = crate::playlists::fetch_liked_tracks()
+                .await
+                .is_ok_and(|liked| liked.contains(&track));
+            show(menus::track_menu(&track, liked)).await;
+            Ok(())
+        }
+        Action::ShowAlbumMenu {
+            album_id,
+            api_source,
+        } => {
+            let api = crate::routes::album_music_api(api_source)
+                .await
+                .map_err(|e| AppStateError::unknown(e.to_string()))?;
+            let album: ApiAlbum = api
+                .album(album_id)
+                .await
+                .map_err(|e| AppStateError::unknown(e.to_string()))?
+                .ok_or_else(|| AppStateError::unknown("that album no longer exists"))?
+                .into();
+            show(menus::album_menu(&album)).await;
             Ok(())
         }
         Action::TogglePlayback
@@ -230,7 +267,9 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
             };
 
             match &action {
-                Action::RefreshVisualization => unreachable!(),
+                Action::RefreshVisualization
+                | Action::ShowTrackMenu { .. }
+                | Action::ShowAlbumMenu { .. } => unreachable!(),
                 // `handle_action` turns it into `MoveInQueue`
                 Action::DropInQueue { .. } => Err(AppStateError::ActionInvalidParam),
                 Action::TogglePlayback => {

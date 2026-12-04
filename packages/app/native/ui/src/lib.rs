@@ -13,6 +13,7 @@ pub mod artists;
 pub mod audio_zones;
 pub mod downloads;
 pub mod formatting;
+pub mod menus;
 pub mod play_queue;
 pub mod playback_quality;
 pub mod playback_sessions;
@@ -208,6 +209,20 @@ pub enum Action {
         list: TrackList,
         /// Whether to queue them right after the current track.
         next: bool,
+    },
+    /// Opens a track's menu.
+    ShowTrackMenu {
+        /// The track's ID.
+        track_id: Id,
+        /// The track's source.
+        api_source: ApiSource,
+    },
+    /// Opens an album's menu.
+    ShowAlbumMenu {
+        /// The album's ID.
+        album_id: Id,
+        /// The album's source.
+        api_source: ApiSource,
     },
     /// Moves the queue track that was dropped here, named by the event value
     /// (its [`play_queue::queue_item_id`]), to `to`.

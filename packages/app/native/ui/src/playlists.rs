@@ -19,7 +19,7 @@ use crate::{
     Action, DialogChoice, OnClick, TrackList, action_button, albums, back_link, confirm_delete_url,
     dialog, dialog_button,
     formatting::{TimeFormat as _, tracks_summary},
-    page, public_img,
+    menus, page, public_img,
     state::State,
 };
 
@@ -223,7 +223,7 @@ fn track_row(
     );
 
     container! {
-        div direction=row gap=10 align-items=center {
+        div direction=row gap=10 align-items=center fx-context-menu=(menus::show_track_menu(track)) {
             (icon_button(
                 public_img!("play-button-white.svg"),
                 Action::PlayTrackList {
@@ -242,6 +242,7 @@ fn track_row(
                 div color=#888 { (track.artist) " - " (track.album) }
             }
             div color=#888 { (track.duration.into_formatted()) }
+            (icon_button(public_img!("more-options-white.svg"), menus::show_track_menu(track)))
             button width=(ICON_SIZE) height=(ICON_SIZE) hx-delete=(remove_url) {
                 image width=(ICON_SIZE) height=(ICON_SIZE) src=(public_img!("cross-white.svg"));
             }
