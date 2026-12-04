@@ -1425,7 +1425,7 @@ fn paint_text(
     let editor = if field.spec.kind == ControlKind::Textarea {
         egui::TextEdit::multiline(&mut *value)
     } else {
-        egui::TextEdit::singleline(&mut *value).vertical_align(egui::Align::Center)
+        egui::TextEdit::singleline(&mut *value).align(egui::Align2::LEFT_CENTER)
     };
     let response = ui
         .add_enabled_ui(!field.disabled, |ui| {
