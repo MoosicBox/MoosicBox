@@ -430,3 +430,53 @@ fn production_html_raw_labels_emit_visible_white_glyph_meshes() {
         "actual clipped glyph meshes must contain opaque white vertices, not just semantic nodes"
     );
 }
+
+fn paint_once(
+    painter: &mut WidgetPainter<Adapter, Adapter, Adapter>,
+    context: &egui::Context,
+    stamp: ElementStamp,
+    node: &Container,
+) -> egui::FullOutput {
+    let mut output = context.run_pass(egui::RawInput::default(), |ctx| {
+        ctx.root_ui(|ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                painter
+                    .paint_node(ui, stamp, node, node, &geometry(stamp))
+                    .unwrap();
+            })
+        });
+    });
+    output.textures_delta.clear();
+    output
+}
+
+#[test]
+fn debug_elements_get_an_outline_over_their_border_box() {
+    let outlines = |debug| {
+        let node = Container {
+            debug,
+            ..Default::default()
+        };
+        let (document, stamp) = document(node.clone());
+        let mut painter =
+            WidgetPainter::new(Adapter::default(), Adapter::default(), Adapter::default());
+        painter.reconcile(&document, &[]).unwrap();
+        let output = paint_once(&mut painter, &egui::Context::default(), stamp, &node);
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.stroke.color == dispatch::DEBUG_OUTLINE => {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        outlines(Some(true)),
+        [Rect::from_min_size(pos2(10.0, 20.0), vec2(120.0, 40.0))]
+    );
+    assert_eq!(outlines(None), []);
+    assert_eq!(outlines(Some(false)), []);
+}

@@ -196,6 +196,8 @@ pub struct WidgetPainter<F, R, C> {
     rounded_clips: std::collections::BTreeMap<ElementKey, Vec<paint::RoundedClip>>,
     /// Computed (inherited) `cursor` of each node that has one.
     cursors: std::collections::BTreeMap<ElementKey, hyperchad_transformer::models::Cursor>,
+    /// Generation of each `debug` element already logged.
+    debug_logged: std::collections::BTreeMap<ElementKey, u64>,
 }
 
 impl<F: WidgetAdapter, R, C> WidgetPainter<F, R, C> {
@@ -260,6 +262,7 @@ impl<F, R, C> WidgetPainter<F, R, C> {
             opacity: std::collections::BTreeMap::new(),
             rounded_clips: std::collections::BTreeMap::new(),
             cursors: std::collections::BTreeMap::new(),
+            debug_logged: std::collections::BTreeMap::new(),
         }
     }
 }

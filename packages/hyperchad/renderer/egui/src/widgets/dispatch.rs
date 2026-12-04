@@ -24,6 +24,8 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
         self.rounded_clips
             .retain(|key, _| document.get(*key).is_some());
         self.cursors.retain(|key, _| document.get(*key).is_some());
+        self.debug_logged
+            .retain(|key, _| document.get(*key).is_some());
         for key in document.keys() {
             let mut ancestor = document.parent(key);
             while let Some(parent) = ancestor {
@@ -256,6 +258,9 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
                 (output, true)
             }
         };
+        if authored.debug == Some(true) {
+            self.debug_outline(ui, stamp, calculated, geometry);
+        }
         apply_cursor(ui, geometry, cursor, structural.then_some(&output.response));
         Ok(Some(output))
     }
@@ -326,7 +331,45 @@ const fn cursor_icon(cursor: Cursor) -> Option<egui::CursorIcon> {
     })
 }
 
+/// The layer debug outlines paint in: above the document (which paints in the
+/// background layer), below popups.
+fn debug_layer() -> egui::LayerId {
+    egui::LayerId::new(
+        egui::Order::Middle,
+        egui::Id::unique("hyperchad-debug-outlines"),
+    )
+}
+
+/// Outline color of `debug` elements.
+pub(super) const DEBUG_OUTLINE: egui::Color32 = egui::Color32::from_rgb(255, 0, 255);
+
 impl<F, R, C> WidgetPainter<F, R, C> {
+    /// A `debug` element: the HTML renderer logs it whenever it renders it
+    /// (`element_to_html: DEBUG`); this logs it once per generation and draws
+    /// a one-point outline over its border box, above all document content
+    /// like a CSS `outline`, so it can be found on screen. Neither changes
+    /// layout.
+    fn debug_outline(
+        &mut self,
+        ui: &egui::Ui,
+        stamp: ElementStamp,
+        calculated: &Container,
+        geometry: &NodeGeometry<ElementKey>,
+    ) {
+        if self.debug_logged.insert(stamp.key, stamp.generation) != Some(stamp.generation) {
+            log::info!("HyperChad egui: DEBUG {calculated}");
+        }
+        ui.ctx()
+            .layer_painter(debug_layer())
+            .with_clip_rect(geometry.paint_clip)
+            .rect_stroke(
+                geometry.border_box,
+                0.0,
+                egui::Stroke::new(1.0, DEBUG_OUTLINE),
+                egui::StrokeKind::Inside,
+            );
+    }
+
     /// The node's computed `cursor` (inherited through the DOM, as in CSS).
     fn inherit_cursor(
         &mut self,
