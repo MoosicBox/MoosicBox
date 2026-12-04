@@ -462,6 +462,7 @@ fn web_links_and_navigate_are_handed_to_the_host_browser() {
             <a id="sign-in" href="https://example.com/sign-in" sx-width="200" sx-height="30">Sign in</a>
             <button id="docs" sx-width="200" sx-height="30">Docs</button>
             <a id="mail" href="mailto:someone@example.com" sx-width="200" sx-height="30">Mail</a>
+            <a id="new-tab" href="https://example.com/new" target="_blank" sx-width="200" sx-height="30">New tab</a>
         </div>
         "#,
     );
@@ -476,13 +477,19 @@ fn web_links_and_navigate_are_handed_to_the_host_browser() {
             .into(),
         });
     let mut driver = Driver::with_router(root, hyperchad_router::Router::new());
-    driver.settle_on(&["sign-in", "docs", "mail"]);
+    driver.settle_on(&["sign-in", "docs", "mail", "new-tab"]);
 
     driver.click("sign-in");
     driver.click("docs");
+    // `target="_blank"` opens a new browsing context: the system browser.
+    driver.click("new-tab");
     assert_eq!(
         driver.app.drain_navigation(),
-        ["https://example.com/sign-in", "https://example.com/docs"]
+        [
+            "https://example.com/sign-in",
+            "https://example.com/docs",
+            "https://example.com/new"
+        ]
     );
     assert!(driver.app.take_diagnostics().is_empty());
 

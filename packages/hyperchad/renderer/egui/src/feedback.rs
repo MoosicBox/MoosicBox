@@ -277,14 +277,15 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
                 }
                 match &self.app.document().get(interaction.stamp.key)?.element {
                     hyperchad_transformer::Element::Anchor {
-                        href: Some(href), ..
-                    } => Some((interaction.stamp, href.clone())),
+                        href: Some(href),
+                        target,
+                    } => Some((interaction.stamp, href.clone(), target.clone())),
                     _ => None,
                 }
             })
             .collect();
-        for (source, href) in links {
-            self.navigate(ctx, source, &href);
+        for (source, href, target) in links {
+            self.follow(ctx, source, &href, target.as_ref());
         }
         let scene_stable = self.update_scene_readiness();
         service_resource_requests(
@@ -579,13 +580,24 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
     }
 
     fn navigate(&mut self, ctx: &egui::Context, source: crate::document::ElementStamp, url: &str) {
+        self.follow(ctx, source, url, None);
+    }
+
+    /// Follows a link with its `target` ([`crate::routing::Routing::follow`]).
+    fn follow(
+        &mut self,
+        ctx: &egui::Context,
+        source: crate::document::ElementStamp,
+        url: &str,
+        target: Option<&hyperchad_transformer::models::LinkTarget>,
+    ) {
         let Some(routing) = &self.routing else {
             self.app
                 .diagnostics
                 .push("navigation requires installed router".to_owned());
             return;
         };
-        match routing.link(url) {
+        match routing.follow(url, target) {
             Ok(crate::routing::Link::Local(url)) => match crate::routing::RequestContext::get(
                 source,
                 &url,

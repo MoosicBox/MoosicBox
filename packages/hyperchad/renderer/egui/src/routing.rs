@@ -751,6 +751,41 @@ impl Routing {
         Ok(Link::External(url.into()))
     }
 
+    /// Classify an anchor the user followed, with its `target`.
+    ///
+    /// The native app is one window without frames, so the target never
+    /// changes where a link goes; it decides only how a browser would open
+    /// it, and this picks the native equivalent:
+    /// * An `http`/`https` URL opens in the system browser for every target.
+    ///   `_blank` and named targets open a new browsing context, and the
+    ///   system browser is the only one; `_self`, `_parent` and `_top` would
+    ///   navigate the app's own window away to a page it cannot show.
+    /// * A same-app route navigates in the app for every target. `_blank` and
+    ///   named targets would open the route in a new window of the same app,
+    ///   and the app's one window is that window; `_parent` and `_top` are
+    ///   `_self` without frames.
+    ///
+    /// # Errors
+    /// * Like [`Self::link`].
+    pub fn follow(
+        &self,
+        url: &str,
+        target: Option<&hyperchad_transformer::models::LinkTarget>,
+    ) -> Result<Link, RoutingError> {
+        use hyperchad_transformer::models::LinkTarget;
+        let link = self.link(url)?;
+        match (target.unwrap_or(&LinkTarget::SelfTarget), &link) {
+            (
+                LinkTarget::SelfTarget
+                | LinkTarget::Parent
+                | LinkTarget::Top
+                | LinkTarget::Blank
+                | LinkTarget::Custom(_),
+                Link::Local(_) | Link::External(_),
+            ) => Ok(link),
+        }
+    }
+
     /// Admit a captured request after traversal. Forms reject duplicate pending
     /// submissions; other same-source/scope requests replace older work. A single
     /// FIFO worker preserves draft-change -> submit execution order across scopes.
@@ -2799,6 +2834,44 @@ mod tests {
             Err(RoutingError::Cancelled)
         ));
         assert_eq!(routing.loaded, BTreeMap::new());
+    }
+
+    #[test]
+    fn link_targets_open_web_links_in_the_browser_and_routes_in_app() {
+        use hyperchad_transformer::models::LinkTarget;
+        let (mut routing, _) = coordinator();
+        routing.external_policy = ExternalPolicy::HttpAndHttps;
+        for target in [
+            None,
+            Some(LinkTarget::SelfTarget),
+            Some(LinkTarget::Blank),
+            Some(LinkTarget::Parent),
+            Some(LinkTarget::Top),
+            Some(LinkTarget::Custom("player".into())),
+        ] {
+            assert_eq!(
+                routing.follow("https://example.test/a", target.as_ref()),
+                Ok(Link::External("https://example.test/a".into())),
+                "{target:?}"
+            );
+            assert_eq!(
+                routing.follow("/albums?id=1", target.as_ref()),
+                Ok(Link::Local("/albums?id=1".into())),
+                "{target:?}"
+            );
+            assert!(
+                routing
+                    .follow("javascript:alert(1)", target.as_ref())
+                    .is_err()
+            );
+        }
+        // External links stay opt-in whatever the target.
+        routing.external_policy = ExternalPolicy::Reject;
+        assert!(
+            routing
+                .follow("https://example.test/a", Some(&LinkTarget::Blank))
+                .is_err()
+        );
     }
 
     #[test]
