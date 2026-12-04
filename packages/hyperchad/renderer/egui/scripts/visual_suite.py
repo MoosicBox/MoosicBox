@@ -210,8 +210,14 @@ def build(targets, log):
         with log.open("a") as stream:
             stream.write(f"$ {' '.join(command)}\n")
             stream.flush()
+            # Settings shows the app's commit; a fixed one keeps its
+            # screenshots the same from commit to commit
             result = subprocess.run(
-                command, cwd=REPOSITORY, stdout=stream, stderr=subprocess.STDOUT
+                command,
+                cwd=REPOSITORY,
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+                env={**os.environ, "MOOSICBOX_GIT_HASH": "0000000000000000000000000000000000000000"},
             )
         if result.returncode:
             raise RuntimeError(f"building {name} failed; see {log}")
