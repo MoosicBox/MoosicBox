@@ -73,7 +73,11 @@ diagnostic still fails the scenario.
 
 `baselines/<scenario>/<capture>.png` are stored in Git LFS (`.gitattributes`
 covers only that directory; `git-lfs` comes from the egui shells in
-`flake.nix`). A capture matches when the size is equal and at most the pixel
+`flake.nix`). Setup: the repository's `.git/config` needs the LFS filter
+(`filter.lfs.*`, as `git lfs install` writes it); do not install LFS hooks if
+`core.hooksPath` points at a shared hooks directory. Without the `pre-push`
+hook, upload the objects before pushing a branch with new baselines:
+`git lfs push origin <branch>` from inside a Nix shell that has `git-lfs`. A capture matches when the size is equal and at most the pixel
 budget of pixels differ by more than the per-channel tolerance (defaults: 2 and
 0.05% of the image, per scenario `tolerance` overrides; a budget of 1 or more
 is an absolute pixel count). On the pinned software renderer captures are
