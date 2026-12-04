@@ -369,6 +369,10 @@ impl AppRoutes for Router {
                 .await
             },
         )
+        .with_route_result(
+            moosicbox_app_native_ui::settings::DOWNLOAD_COVERS_ROUTE,
+            |req| async move { routes::answer(req, routes::settings_downloads_covers_route).await },
+        )
         .with_route_result("/settings/scan-settings", |req| async {
             routes::answer(req, routes::settings_scan_settings_route).await
         })

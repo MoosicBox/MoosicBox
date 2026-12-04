@@ -11,7 +11,7 @@ use switchy_database::{
 
 pub mod models;
 
-use self::models::{CreateDownloadTask, DownloadLocation, DownloadTask};
+use self::models::{CreateDownloadTask, DownloadLocation, DownloadTask, DownloaderSettings};
 
 /// Creates or updates a download location in the database.
 ///
@@ -80,6 +80,44 @@ pub async fn get_download_locations(
         .execute(&**db)
         .await?
         .to_value_type()?)
+}
+
+/// Retrieves what downloads include when a request doesn't say, which is
+/// everything until they're changed.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn get_downloader_settings(
+    db: &LibraryDatabase,
+) -> Result<DownloaderSettings, DatabaseFetchError> {
+    Ok(db
+        .select("downloader_settings")
+        .execute_first(&**db)
+        .await?
+        .as_ref()
+        .map(ToValueType::to_value_type)
+        .transpose()?
+        .unwrap_or_default())
+}
+
+/// Saves what downloads include when a request doesn't say.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn set_downloader_settings(
+    db: &LibraryDatabase,
+    settings: DownloaderSettings,
+) -> Result<(), DatabaseFetchError> {
+    db.delete("downloader_settings").execute(&**db).await?;
+    db.insert("downloader_settings")
+        .value("download_album_cover", settings.download_album_cover)
+        .value("download_artist_cover", settings.download_artist_cover)
+        .execute(&**db)
+        .await?;
+
+    Ok(())
 }
 
 /// Creates or updates a download task in the database.
@@ -170,4 +208,44 @@ pub async fn delete_download_task(
         .await?
         .as_ref()
         .to_value_type()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use moosicbox_schema::get_sqlite_library_migrations;
+    use switchy_schema_test_utils::MigrationTestBuilder;
+
+    use super::*;
+
+    #[test_log::test(switchy_async::test)]
+    async fn downloads_include_covers_until_the_settings_say_otherwise() {
+        let db = LibraryDatabase {
+            database: Arc::new(
+                switchy::database_connection::init_sqlite_sqlx(None)
+                    .await
+                    .unwrap(),
+            ),
+        };
+        MigrationTestBuilder::new(get_sqlite_library_migrations().await.unwrap())
+            .with_table_name("__moosicbox_schema_migrations")
+            .run(&*db)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            get_downloader_settings(&db).await.unwrap(),
+            DownloaderSettings::default()
+        );
+
+        let settings = DownloaderSettings {
+            download_album_cover: false,
+            download_artist_cover: true,
+        };
+        set_downloader_settings(&db, settings).await.unwrap();
+        set_downloader_settings(&db, settings).await.unwrap();
+
+        assert_eq!(get_downloader_settings(&db).await.unwrap(), settings);
+    }
 }

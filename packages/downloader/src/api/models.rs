@@ -14,7 +14,9 @@ use strum_macros::{AsRefStr, EnumString};
 
 use crate::{
     DownloadApiSource,
-    db::models::{DownloadItem, DownloadLocation, DownloadTask, DownloadTaskState},
+    db::models::{
+        DownloadItem, DownloadLocation, DownloadTask, DownloadTaskState, DownloaderSettings,
+    },
     queue::ProgressEvent,
 };
 
@@ -116,6 +118,42 @@ impl From<DownloadLocation> for ApiDownloadLocation {
         Self {
             id: value.id,
             path: value.path,
+        }
+    }
+}
+
+/// What downloads include when a request doesn't say, for HTTP API
+/// responses.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ApiDownloaderSettings {
+    /// Whether to download the album's cover with its tracks
+    pub download_album_cover: bool,
+    /// Whether to download the artist's picture with their tracks
+    pub download_artist_cover: bool,
+}
+
+impl Default for ApiDownloaderSettings {
+    fn default() -> Self {
+        DownloaderSettings::default().into()
+    }
+}
+
+impl From<DownloaderSettings> for ApiDownloaderSettings {
+    fn from(value: DownloaderSettings) -> Self {
+        Self {
+            download_album_cover: value.download_album_cover,
+            download_artist_cover: value.download_artist_cover,
+        }
+    }
+}
+
+impl From<ApiDownloaderSettings> for DownloaderSettings {
+    fn from(value: ApiDownloaderSettings) -> Self {
+        Self {
+            download_album_cover: value.download_album_cover,
+            download_artist_cover: value.download_artist_cover,
         }
     }
 }

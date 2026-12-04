@@ -667,6 +667,8 @@ fn actual_named_producer_containers_preserve_shell_and_untouched_siblings() {
             &moosicbox_app_models::DownloadSettings {
                 download_locations: vec![],
                 default_download_location: None,
+                download_album_cover: Some(true),
+                download_artist_cover: None,
             },
             false,
         ),

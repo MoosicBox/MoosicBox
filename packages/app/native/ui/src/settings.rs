@@ -205,12 +205,14 @@ pub fn app_settings_content(
             @if let Some(close_to_tray) = close_to_tray {
                 (setting_switch(
                     "Keep running in the system tray when the window closes",
+                    APP_SETTINGS_ROUTE,
                     "closeToTray",
                     close_to_tray,
                 ))
             }
             (setting_switch(
                 "Show all of this computer's audio outputs, including aliases of the same device",
+                APP_SETTINGS_ROUTE,
                 "showAllAudioOutputs",
                 show_all_audio_outputs,
             ))
@@ -218,13 +220,17 @@ pub fn app_settings_content(
     }
 }
 
-/// Renders an on/off switch for the app setting `name`.
-fn setting_switch(label: &str, name: &str, on: bool) -> Containers {
+/// Where the app's own settings are shown and changed.
+const APP_SETTINGS_ROUTE: &str = "/settings/app";
+
+/// Renders an on/off switch for the setting `name`, which posts the other
+/// value to `route` as `name`.
+fn setting_switch(label: &str, route: &str, name: &str, on: bool) -> Containers {
     container! {
         div direction=row gap=10 align-items=center {
             div { (label) }
             button
-                hx-post={"/settings/app?"(name)"="(!on)}
+                hx-post={(route)"?"(name)"="(!on)}
                 border-radius=5
                 background=(if on { "#2a5" } else { "#111" })
                 border="2, #222"
@@ -433,9 +439,28 @@ pub fn download_settings_content(
                 placeholder: "/path/to/downloads",
                 label: "Add location",
             }))
+            @if let Some(on) = download_settings.download_album_cover {
+                (setting_switch(
+                    "Download album covers",
+                    DOWNLOAD_COVERS_ROUTE,
+                    "downloadAlbumCover",
+                    on,
+                ))
+            }
+            @if let Some(on) = download_settings.download_artist_cover {
+                (setting_switch(
+                    "Download artist pictures",
+                    DOWNLOAD_COVERS_ROUTE,
+                    "downloadArtistCover",
+                    on,
+                ))
+            }
         }
     }
 }
+
+/// Where whether downloads include covers is changed.
+pub const DOWNLOAD_COVERS_ROUTE: &str = "/settings/downloads/covers";
 
 /// Renders the music API settings section.
 ///
@@ -1058,6 +1083,40 @@ mod tests {
         for child in &node.children {
             ids(child, found);
         }
+    }
+
+    #[test]
+    fn cover_downloads_switch_where_the_server_has_the_setting() {
+        let markup = |album, artist| {
+            format!(
+                "{:?}",
+                Container {
+                    children: download_settings_content(
+                        &DownloadSettings {
+                            download_locations: vec![],
+                            default_download_location: None,
+                            download_album_cover: album,
+                            download_artist_cover: artist,
+                        },
+                        false,
+                    ),
+                    ..Container::default()
+                }
+            )
+        };
+
+        let with = markup(Some(true), Some(false));
+        assert!(
+            with.contains("/settings/downloads/covers?downloadAlbumCover=false"),
+            "{with}"
+        );
+        assert!(
+            with.contains("/settings/downloads/covers?downloadArtistCover=true"),
+            "{with}"
+        );
+
+        let without = markup(None, None);
+        assert!(!without.contains(DOWNLOAD_COVERS_ROUTE), "{without}");
     }
 
     #[test]

@@ -50,11 +50,14 @@ tokio               = { workspace = true }
 
 [dev-dependencies]
 # Keep the mock's trait surface aligned when workspace tests unify raw SQL support.
-moosicbox_downloader = { workspace = true, features = ["raw-sql"] }
-pretty_assertions    = { workspace = true }
-switchy_database     = { workspace = true, features = ["schema"] }
-test-log             = { workspace = true }
-tokio                = { workspace = true, features = ["macros", "rt", "tracing"] }
+moosicbox_downloader      = { workspace = true, features = ["raw-sql"] }
+moosicbox_schema          = { workspace = true, features = ["sqlite"] }
+pretty_assertions         = { workspace = true }
+switchy                   = { workspace = true, features = ["database-connection-sqlite-sqlx"] }
+switchy_database          = { workspace = true, features = ["schema"] }
+switchy_schema_test_utils = { workspace = true, features = ["sqlite"] }
+test-log                  = { workspace = true }
+tokio                     = { workspace = true, features = ["macros", "rt", "tracing"] }
 
 [features]
 default = ["all-formats", "api", "openapi"]

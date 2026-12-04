@@ -168,6 +168,12 @@ pub struct DownloadSettings {
     pub download_locations: Vec<(u64, String)>,
     /// Default path for new downloads
     pub default_download_location: Option<String>,
+    /// Whether downloads include the album's cover, or `None` where the
+    /// server doesn't have the setting
+    pub download_album_cover: Option<bool>,
+    /// Whether downloads include the artist's picture, or `None` where the
+    /// server doesn't have the setting
+    pub download_artist_cover: Option<bool>,
 }
 
 impl AsRef<Self> for DownloadSettings {

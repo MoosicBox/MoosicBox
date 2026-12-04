@@ -60,6 +60,34 @@ impl AsId for DownloadLocation {
     }
 }
 
+/// What downloads include when a request doesn't say.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloaderSettings {
+    /// Whether to download the album's cover with its tracks
+    pub download_album_cover: bool,
+    /// Whether to download the artist's picture with their tracks
+    pub download_artist_cover: bool,
+}
+
+impl Default for DownloaderSettings {
+    fn default() -> Self {
+        Self {
+            download_album_cover: true,
+            download_artist_cover: true,
+        }
+    }
+}
+
+impl ToValueType<DownloaderSettings> for &switchy_database::Row {
+    fn to_value_type(self) -> Result<DownloaderSettings, ParseError> {
+        Ok(DownloaderSettings {
+            download_album_cover: self.to_value("download_album_cover")?,
+            download_artist_cover: self.to_value("download_artist_cover")?,
+        })
+    }
+}
+
 /// State of a download task in the queue.
 #[derive(
     Debug, Serialize, Deserialize, EnumString, AsRefStr, Clone, Copy, PartialEq, Eq, Default,

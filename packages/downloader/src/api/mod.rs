@@ -10,10 +10,13 @@ use std::{path::PathBuf, str::FromStr as _, sync::LazyLock};
 use crate::{
     CreateDownloadTasksError, DOWNLOAD_QUEUE, DownloadApiSource, DownloadError, DownloadRequest,
     GetCreateDownloadTasksError, GetDownloadPathError, MoosicboxDownloader,
-    api::models::{ApiDownloadLocation, ApiDownloadTask, ApiDownloadTaskState},
+    api::models::{
+        ApiDownloadLocation, ApiDownloadTask, ApiDownloadTaskState, ApiDownloaderSettings,
+    },
     db::{
         create_download_location, delete_download_location, delete_download_task,
-        get_download_locations, get_download_tasks, models::DownloadTaskState,
+        get_download_locations, get_download_tasks, get_downloader_settings,
+        models::DownloadTaskState, set_downloader_settings,
     },
     download, get_download_path,
     queue::{DownloadQueue, ProcessDownloadQueueError, ProgressListenerRef},
@@ -55,6 +58,8 @@ pub fn bind_services<
         .service(get_download_locations_endpoint)
         .service(add_download_location_endpoint)
         .service(remove_download_location_endpoint)
+        .service(get_downloader_settings_endpoint)
+        .service(update_downloader_settings_endpoint)
 }
 
 /// `OpenAPI` specification for the downloader API endpoints.
@@ -70,7 +75,9 @@ pub fn bind_services<
         download_tasks_endpoint,
         get_download_locations_endpoint,
         add_download_location_endpoint,
-        remove_download_location_endpoint
+        remove_download_location_endpoint,
+        get_downloader_settings_endpoint,
+        update_downloader_settings_endpoint
     ),
     components(schemas(
         DownloadApiSource,
@@ -160,8 +167,8 @@ impl From<DownloadError> for actix_web::Error {
             ("trackIds" = Option<String>, Query, description = "A comma-separated list of trackIds to download"),
             ("albumId" = Option<String>, Query, description = "A albumId to download"),
             ("albumIds" = Option<String>, Query, description = "A comma-separated list of albumIds to download"),
-            ("downloadAlbumCover" = Option<bool>, Query, description = "Whether or not to download the album cover, if available"),
-            ("downloadArtistCover" = Option<bool>, Query, description = "Whether or not to download the artist cover, if available"),
+            ("downloadAlbumCover" = Option<bool>, Query, description = "Whether or not to download the album cover, if available. Defaults to the downloader settings"),
+            ("downloadArtistCover" = Option<bool>, Query, description = "Whether or not to download the artist cover, if available. Defaults to the downloader settings"),
             ("quality" = Option<TrackAudioQuality>, Query, description = "The track audio quality to download the tracks at"),
             ("source" = String, Query, description = "The API source to download the track from"),
             ("url" = Option<String>, Query, description = "The MoosicBox URL to download the audio from"),
@@ -736,4 +743,99 @@ pub async fn remove_download_location_endpoint(
     .map_err(ErrorInternalServerError)?;
 
     Ok(Json(location.map(Into::into)))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Downloader"],
+        get,
+        path = "/settings",
+        description = "Get what downloads include when a request doesn't say",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "What downloads include when a request doesn't say",
+                body = ApiDownloaderSettings,
+            )
+        )
+    )
+)]
+#[route("/settings", method = "GET")]
+#[allow(clippy::future_not_send)]
+/// Retrieves what downloads include when a request doesn't say.
+///
+/// # Errors
+///
+/// * If reading the settings from the database fails
+pub async fn get_downloader_settings_endpoint(
+    db: LibraryDatabase,
+) -> Result<Json<ApiDownloaderSettings>> {
+    let settings = get_downloader_settings(&db)
+        .await
+        .map_err(ErrorInternalServerError)?;
+
+    Ok(Json(settings.into()))
+}
+
+/// Query parameters for the update downloader settings endpoint. Settings
+/// left out are kept.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDownloaderSettingsQuery {
+    /// Whether to download the album's cover with its tracks
+    download_album_cover: Option<bool>,
+    /// Whether to download the artist's picture with their tracks
+    download_artist_cover: Option<bool>,
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Downloader"],
+        post,
+        path = "/settings",
+        description = "Change what downloads include when a request doesn't say",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("downloadAlbumCover" = Option<bool>, Query, description = "Whether to download the album's cover with its tracks"),
+            ("downloadArtistCover" = Option<bool>, Query, description = "Whether to download the artist's picture with their tracks"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "The settings, changed",
+                body = ApiDownloaderSettings,
+            )
+        )
+    )
+)]
+#[route("/settings", method = "POST")]
+#[allow(clippy::future_not_send)]
+/// Changes what downloads include when a request doesn't say. Settings left
+/// out of the query are kept.
+///
+/// # Errors
+///
+/// * If reading or saving the settings in the database fails
+pub async fn update_downloader_settings_endpoint(
+    query: web::Query<UpdateDownloaderSettingsQuery>,
+    db: LibraryDatabase,
+    _: NonTunnelRequestAuthorized,
+) -> Result<Json<ApiDownloaderSettings>> {
+    let mut settings = get_downloader_settings(&db)
+        .await
+        .map_err(ErrorInternalServerError)?;
+    if let Some(download_album_cover) = query.download_album_cover {
+        settings.download_album_cover = download_album_cover;
+    }
+    if let Some(download_artist_cover) = query.download_artist_cover {
+        settings.download_artist_cover = download_artist_cover;
+    }
+    set_downloader_settings(&db, settings)
+        .await
+        .map_err(ErrorInternalServerError)?;
+
+    Ok(Json(settings.into()))
 }

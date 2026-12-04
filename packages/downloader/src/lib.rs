@@ -23,7 +23,7 @@ use async_trait::async_trait;
 use atomic_float::AtomicF64;
 use db::{
     create_download_task,
-    models::{CreateDownloadTask, DownloadItem, DownloadTask},
+    models::{CreateDownloadTask, DownloadItem, DownloadTask, DownloaderSettings},
 };
 use futures::StreamExt;
 use id3::Timestamp;
@@ -175,9 +175,11 @@ pub struct DownloadRequest {
     pub album_id: Option<Id>,
     /// Multiple album IDs to download
     pub album_ids: Option<Vec<Id>>,
-    /// Whether to download album cover art
+    /// Whether to download album cover art, else what the saved
+    /// [`DownloaderSettings`] say
     pub download_album_cover: Option<bool>,
-    /// Whether to download artist cover art
+    /// Whether to download artist cover art, else what the saved
+    /// [`DownloaderSettings`] say
     pub download_artist_cover: Option<bool>,
     /// Audio quality for downloaded tracks
     pub quality: Option<TrackAudioQuality>,
@@ -250,6 +252,14 @@ pub async fn download(
     db: LibraryDatabase,
     music_apis: MusicApis,
 ) -> Result<(), DownloadError> {
+    // Covers the request doesn't mention follow the saved settings
+    let settings =
+        if request.download_album_cover.is_none() || request.download_artist_cover.is_none() {
+            db::get_downloader_settings(&db).await?
+        } else {
+            DownloaderSettings::default()
+        };
+
     let tasks = get_create_download_tasks(
         &**music_api_from_source(&music_apis, request.source.clone())?,
         &request.directory,
@@ -257,8 +267,12 @@ pub async fn download(
         request.track_ids,
         request.album_id,
         request.album_ids,
-        request.download_album_cover.unwrap_or(true),
-        request.download_artist_cover.unwrap_or(true),
+        request
+            .download_album_cover
+            .unwrap_or(settings.download_album_cover),
+        request
+            .download_artist_cover
+            .unwrap_or(settings.download_artist_cover),
         request.quality,
         Some(request.source),
     )

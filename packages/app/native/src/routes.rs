@@ -32,7 +32,9 @@ use moosicbox_app_native_ui::{
 use moosicbox_app_state::AppStateError;
 use moosicbox_app_state::REMOTE_MUSIC_APIS;
 use moosicbox_audio_zone_models::{ApiAudioZoneWithSession, UpdateAudioZone};
-use moosicbox_downloader::api::models::{ApiDownloadLocation, ApiDownloadTask};
+use moosicbox_downloader::api::models::{
+    ApiDownloadLocation, ApiDownloadTask, ApiDownloaderSettings,
+};
 use moosicbox_music_api::SourceToMusicApi as _;
 use moosicbox_music_api_api::models::{ApiMusicApi, AuthValues};
 use moosicbox_music_api_models::search::api::ApiSearchResultsResponse;
@@ -3528,11 +3530,39 @@ async fn fetch_download_locations(host: &str) -> Result<Vec<(u64, String)>, Rout
         .collect())
 }
 
-/// Renders the download settings section from the server's download locations.
+/// Fetches what the server's downloads include when a request doesn't say,
+/// or `None` where the server doesn't have the settings, such as an older
+/// one.
+async fn fetch_downloader_settings(host: &str) -> Option<ApiDownloaderSettings> {
+    let response = CLIENT
+        .get(&format!("{host}/downloader/settings"))
+        .for_server()
+        .send()
+        .await
+        .inspect_err(|e| log::debug!("fetch_downloader_settings: {e:?}"))
+        .ok()?;
+
+    if !response.status().is_success() {
+        log::debug!("fetch_downloader_settings: {}", response.status());
+        return None;
+    }
+
+    response
+        .json()
+        .await
+        .inspect_err(|e| log::debug!("fetch_downloader_settings: invalid settings: {e:?}"))
+        .ok()
+}
+
+/// Renders the download settings section from the server's download
+/// locations and settings.
 async fn download_settings(host: &str) -> Result<Content, RouteError> {
+    let covers = fetch_downloader_settings(host).await;
     let settings = DownloadSettings {
         download_locations: fetch_download_locations(host).await?,
         default_download_location: STATE.get_default_download_location(),
+        download_album_cover: covers.map(|x| x.download_album_cover),
+        download_artist_cover: covers.map(|x| x.download_artist_cover),
     };
 
     Ok(Content::builder()
@@ -3623,6 +3653,50 @@ pub async fn settings_downloads_default_download_location_route(
     let connection = require_ready_connection(&state)?;
 
     download_settings(&connection.api_url).await
+}
+
+/// Handles changing whether downloads include covers: the server's
+/// `downloadAlbumCover` or `downloadArtistCover` setting, given in the query.
+/// Answers with the refreshed download settings.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not POST
+/// * [`RouteError::MissingQueryParam`] if neither setting is given
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if the HTTP request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn settings_downloads_covers_route(req: RouteRequest) -> Result<Content, RouteError> {
+    const SETTINGS: [&str; 2] = ["downloadAlbumCover", "downloadArtistCover"];
+
+    if !matches!(req.method, Method::Post) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+
+    let state = convert_state(&STATE).await;
+    let connection = require_ready_connection(&state)?;
+    let host = &connection.api_url;
+
+    let mut request = CLIENT.post(&format!("{host}/downloader/settings"));
+    let mut given = false;
+    for name in SETTINGS {
+        if let Some(value) = req.query.get(name) {
+            request = request.query_param(name, value);
+            given = true;
+        }
+    }
+    if !given {
+        return Err(RouteError::MissingQueryParam(SETTINGS[0]));
+    }
+
+    let response = request.for_server().send().await?;
+    if !response.status().is_success() {
+        let message = format!("Error: {} {}", response.status(), response.text().await?);
+        log::error!("{message}");
+        return Err(RouteError::RouteFailed(message.into()));
+    }
+
+    download_settings(host).await
 }
 
 /// Handles loading the scan settings section.
