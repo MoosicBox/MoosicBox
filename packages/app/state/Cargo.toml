@@ -20,6 +20,7 @@ hyperchad                = { workspace = true, features = ["state-sqlite"] }
 moosicbox_app_models     = { workspace = true }
 moosicbox_assert         = { workspace = true }
 moosicbox_audio_output   = { workspace = true }
+moosicbox_audio_pipeline_models = { workspace = true }
 moosicbox_audio_zone     = { workspace = true }
 moosicbox_logging        = { workspace = true }
 moosicbox_music_api      = { workspace = true }
@@ -60,6 +61,7 @@ fail-on-warnings = [
     "moosicbox_app_ws/fail-on-warnings",
     "moosicbox_assert/fail-on-warnings",
     "moosicbox_audio_output/fail-on-warnings",
+    "moosicbox_audio_pipeline_models/fail-on-warnings",
     "moosicbox_audio_zone/fail-on-warnings",
     "moosicbox_logging/fail-on-warnings",
     "moosicbox_music_api/fail-on-warnings",

@@ -57,6 +57,7 @@ pub fn bind_services<
         .service(stop_track_endpoint)
         .service(seek_track_endpoint)
         .service(player_status_endpoint)
+        .service(signal_path_endpoint)
 }
 
 #[cfg(feature = "openapi")]
@@ -978,6 +979,27 @@ pub async fn player_status_endpoint(
             .await?
             .player
             .player_status()?,
+    ))
+}
+
+#[get("/signal-path")]
+/// Returns the live tip-to-tail audio signal path for the requested playback target.
+///
+/// # Errors
+///
+/// * If a player instance cannot be created for the requested host
+pub async fn signal_path_endpoint(
+    query: web::Query<PlayerStatusQuery>,
+) -> Result<Json<moosicbox_audio_pipeline::models::SignalPath>> {
+    let target = query
+        .host
+        .as_deref()
+        .map_or_else(|| "MoosicBox Server".to_string(), ToString::to_string);
+    Ok(Json(
+        get_player(query.host.as_deref())
+            .await?
+            .player
+            .signal_path(&target),
     ))
 }
 

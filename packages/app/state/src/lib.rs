@@ -2772,6 +2772,70 @@ impl AppState {
 
         Ok(())
     }
+
+    /// Returns the live tip-to-tail audio [`moosicbox_audio_pipeline_models::SignalPath`]
+    /// for the currently active playback target (reading in-process from the bundled
+    /// `LocalPlayer` when playing locally, or querying `GET /player/signal-path` on the
+    /// connected server when playing on a remote server audio zone).
+    pub async fn current_signal_path(
+        &self,
+        target_label: &str,
+    ) -> moosicbox_audio_pipeline_models::SignalPath {
+        let current_session = self.get_current_session().await;
+        let current_target = self.current_playback_target.read().await.clone();
+        let target = current_session
+            .as_ref()
+            .and_then(|s| s.playback_target.clone())
+            .or(current_target);
+
+        if let (Some(session), Some(target)) = (current_session.as_ref(), target.as_ref()) {
+            let api_target: ApiPlaybackTarget = target.clone().into();
+            let local = {
+                let players = self.active_players.read().await;
+                players
+                    .iter()
+                    .find(|p| p.session_id == session.session_id && p.playback_target == api_target)
+                    .map(|p| p.player.clone())
+            };
+            if let Some(handler) = local {
+                return handler.player.signal_path(target_label);
+            }
+        }
+
+        // Playing on a remote server target: ask the server for its live signal path.
+        if let Ok(value) = self
+            .api_proxy_get("player/signal-path".to_string(), None)
+            .await
+            && let Ok(mut path) =
+                serde_json::from_value::<moosicbox_audio_pipeline_models::SignalPath>(value)
+        {
+            if !target_label.is_empty() {
+                path.playback_target = target_label.to_string();
+            }
+            return path;
+        }
+
+        // Fallback summary from session metadata when no live pipeline is reachable.
+        let live = current_session.as_ref().is_some_and(|s| s.playing);
+        let track_summary = current_session.as_ref().and_then(|s| {
+            let pos = usize::from(s.position.unwrap_or(0));
+            s.playlist
+                .tracks
+                .get(pos)
+                .map(|t| format!("{} — {}", t.title, t.artist))
+        });
+        moosicbox_audio_pipeline_models::SignalPath {
+            live,
+            quality: if live {
+                moosicbox_audio_pipeline_models::SignalQuality::Enhanced
+            } else {
+                moosicbox_audio_pipeline_models::SignalQuality::Idle
+            },
+            playback_target: target_label.to_string(),
+            track_summary,
+            stages: Vec::new(),
+        }
+    }
 }
 
 #[cfg(test)]

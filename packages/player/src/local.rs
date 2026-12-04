@@ -64,6 +64,7 @@ struct Shared {
     generation: AtomicU64,
     queued: Mutex<Option<Queued>>,
     status: watch::Sender<Status>,
+    http_telemetry: Arc<Mutex<moosicbox_stream_utils::http_range_source::HttpSourceTelemetry>>,
 }
 
 /// Local audio player implementation on a [`PlaybackSession`].
@@ -256,6 +257,10 @@ impl Player for LocalPlayer {
     fn get_source(&self) -> &PlayerSource {
         &self.source
     }
+
+    fn signal_path(&self, playback_target: &str) -> moosicbox_audio_pipeline::models::SignalPath {
+        Self::signal_path(self, playback_target)
+    }
 }
 
 impl LocalPlayer {
@@ -293,6 +298,9 @@ impl LocalPlayer {
                 generation: AtomicU64::new(0),
                 queued: Mutex::new(None),
                 status: watch::Sender::new(Status::default()),
+                http_telemetry: Arc::new(Mutex::new(
+                    moosicbox_stream_utils::http_range_source::HttpSourceTelemetry::default(),
+                )),
             }),
         })
     }
@@ -349,6 +357,28 @@ impl LocalPlayer {
     #[must_use]
     pub fn current_session(&self) -> Option<Arc<PlaybackSession>> {
         lock(&self.shared.session).clone()
+    }
+
+    /// Assembles the live tip-to-tail [`moosicbox_audio_pipeline::models::SignalPath`]
+    /// for this player's current playback state and running audio pipeline.
+    #[must_use]
+    pub fn signal_path(
+        &self,
+        playback_target: impl Into<String>,
+    ) -> moosicbox_audio_pipeline::models::SignalPath {
+        let playback = self
+            .playback
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let session = self.current_session();
+        let telemetry = lock(&self.shared.http_telemetry).clone();
+        crate::signal_path::build_signal_path(
+            playback.as_ref(),
+            session.as_deref(),
+            Some(&telemetry),
+            playback_target,
+        )
     }
 
     fn volume(&self) -> f64 {
@@ -465,6 +495,7 @@ impl LocalPlayer {
             quality: playback.quality,
             decode: self.decode_options,
             runtime: switchy_async::runtime::Handle::current(),
+            telemetry: Some(Arc::clone(&self.shared.http_telemetry)),
         };
         let upcoming = &playback.tracks[usize::from(first)..];
         let tracks = upcoming

@@ -1,7 +1,10 @@
 //! Device sinks (spec/audio-pipeline Phase 8): the output segment's end of an
 //! [`rt_ring`](crate::rt_ring), and a simulated device that plays it on `switchy_time`.
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use moosicbox_audio_pipeline_models::{MediaPos, NodeDescriptor, PortKind, StreamSpec};
 use switchy_thread::sync::{Arc, Mutex, PoisonError};
@@ -28,6 +31,7 @@ pub struct RtRingSink {
     spec: StreamSpec,
     interleaved: Vec<f32>,
     poll: Duration,
+    extra_config: BTreeMap<String, String>,
 }
 
 impl RtRingSink {
@@ -41,6 +45,7 @@ impl RtRingSink {
             spec,
             interleaved: Vec::new(),
             poll: Duration::from_millis(2),
+            extra_config: BTreeMap::new(),
         }
     }
 
@@ -48,6 +53,14 @@ impl RtRingSink {
     #[must_use]
     pub const fn with_name(mut self, name: &'static str) -> Self {
         self.name = name;
+        self
+    }
+
+    /// Attaches a human-readable configuration entry to the sink's descriptor
+    /// (for example the output device name, audio backend, or hardware sample format).
+    #[must_use]
+    pub fn with_config(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.extra_config.insert(key.into(), value.into());
         self
     }
 
@@ -116,10 +129,14 @@ fn advance(pts: MediaPos, device_frames: usize, device_rate: u32) -> MediaPos {
 
 impl Sink for RtRingSink {
     fn descriptor(&self) -> NodeDescriptor {
-        sink_descriptor(self.name, PortKind::Pcm)
+        let mut desc = sink_descriptor(self.name, PortKind::Pcm)
             .with_config("rate", &self.spec.sample_rate)
             .with_config("channels", &self.spec.channels.count())
-            .with_config("ring_frames", &self.producer.capacity_frames())
+            .with_config("ring_frames", &self.producer.capacity_frames());
+        for (key, value) in &self.extra_config {
+            desc = desc.with_config(key, value);
+        }
+        desc
     }
 
     fn negotiate(&mut self, input: &FormatInfo) -> Result<Negotiated> {

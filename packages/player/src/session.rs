@@ -266,6 +266,21 @@ impl PlaybackSession {
         &self.handle
     }
 
+    /// The session's sequencer handle (for queue and active track feed inspection).
+    #[must_use]
+    pub const fn sequencer(&self) -> &SequencerHandle {
+        &self.sequencer
+    }
+
+    /// The current session volume multiplier (`1.0` = unity).
+    #[must_use]
+    pub fn volume(&self) -> f64 {
+        self.levels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .1
+    }
+
     /// Ends the session and its device.
     pub async fn close(&self) {
         self.handle.stop().await;
@@ -350,8 +365,33 @@ pub fn open_track(
     decode: DecodeOptions,
     start: Duration,
 ) -> Result<TrackFeed, PipelineError> {
+    open_track_with_telemetry(location, source_format, quality, decode, start, None)
+}
+
+/// Opens `location` from `start` as a track pipeline, optionally publishing live HTTP
+/// provenance headers and byte-cache stats into `telemetry`.
+///
+/// # Errors
+///
+/// * If the file cannot be opened, the stream cannot be started, or the quality's encoder
+///   is not in this build
+pub fn open_track_with_telemetry(
+    location: &TrackLocation,
+    source_format: Option<AudioFormat>,
+    quality: PlaybackQuality,
+    decode: DecodeOptions,
+    start: Duration,
+    telemetry: Option<
+        Arc<std::sync::Mutex<moosicbox_stream_utils::http_range_source::HttpSourceTelemetry>>,
+    >,
+) -> Result<TrackFeed, PipelineError> {
     match location {
         TrackLocation::File(path) => {
+            if let Some(telemetry) = &telemetry
+                && let Ok(mut guard) = telemetry.lock()
+            {
+                *guard = moosicbox_stream_utils::http_range_source::HttpSourceTelemetry::default();
+            }
             let mut builder =
                 PipelineBuilder::new(StartAt::new(SymphoniaDemuxer::open(path)?, start));
             builder.push(SymphoniaDecoder::new(decode));
@@ -377,17 +417,28 @@ pub fn open_track(
         TrackLocation::Stream { url, headers } => {
             use moosicbox_stream_utils::http_range_source::{HeaderHttpFetcher, HttpRangeSource};
 
+            if let Some(telemetry) = &telemetry
+                && let Ok(mut guard) = telemetry.lock()
+            {
+                *guard = moosicbox_stream_utils::http_range_source::HttpSourceTelemetry::default();
+            }
             // A position is a server time seek; the stream then starts there.
             let url = if start.is_zero() {
                 url.clone()
             } else {
                 format!("{url}&seek={:.3}", start.as_secs_f64())
             };
-            let mut builder = PipelineBuilder::new_async(
-                HttpRangeSource::with_fetcher(url, None, HeaderHttpFetcher::new(headers.clone()))
-                    .with_max_reconnects(3)
-                    .with_cache_limit(64 * 1024 * 1024),
-            );
+            let mut fetcher = HeaderHttpFetcher::new(headers.clone());
+            if let Some(telemetry) = &telemetry {
+                fetcher = fetcher.with_telemetry(Arc::clone(telemetry));
+            }
+            let mut source = HttpRangeSource::with_fetcher(url, None, fetcher)
+                .with_max_reconnects(3)
+                .with_cache_limit(64 * 1024 * 1024);
+            if let Some(telemetry) = telemetry {
+                source = source.with_telemetry(telemetry);
+            }
+            let mut builder = PipelineBuilder::new_async(source);
             let format = if quality.format == AudioFormat::Source {
                 source_format
             } else {
@@ -416,6 +467,10 @@ pub struct TrackContext {
     pub decode: DecodeOptions,
     /// The async runtime remote tracks are fetched on.
     pub runtime: switchy_async::runtime::Handle,
+    /// Optional live HTTP provenance/cache telemetry sink for signal-path inspection.
+    pub telemetry: Option<
+        Arc<std::sync::Mutex<moosicbox_stream_utils::http_range_source::HttpSourceTelemetry>>,
+    >,
 }
 
 /// The sequencer entry for `track` (tagged `tag`, starting at `start`).
@@ -469,12 +524,13 @@ pub fn track_opener(track: Track, context: TrackContext) -> TrackOpener {
             }
         };
         let _runtime = context.runtime.enter();
-        open_track(
+        open_track_with_telemetry(
             &location,
             track.format,
             context.quality,
             context.decode,
             start,
+            context.telemetry.clone(),
         )
     })
 }

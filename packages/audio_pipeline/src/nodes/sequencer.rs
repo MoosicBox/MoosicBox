@@ -18,7 +18,8 @@
 use std::{collections::VecDeque, num::NonZeroU32, sync::Arc as StdArc, time::Duration};
 
 use moosicbox_audio_pipeline_models::{
-    CostUnit, Epoch, Format, MediaPos, NodeDescriptor, PortKind, QueueId, StreamSpec, TrackTag,
+    CostUnit, Epoch, Format, MediaPos, NodeDescriptor, PipelineDescription, PipelineSnapshot,
+    PortKind, QueueId, StreamSpec, TrackTag,
 };
 use switchy_thread::sync::{Arc, Mutex, PoisonError};
 
@@ -232,6 +233,8 @@ struct Control {
     replaced: bool,
     /// How long consecutive tracks overlap (zero: gapless).
     crossfade: Duration,
+    /// The currently active track's inner decode pipeline, for live inspection.
+    active_feed: Option<PipelineHandle>,
 }
 
 /// Controls a [`Sequencer`]'s queue from outside the pipeline.
@@ -270,6 +273,18 @@ impl SequencerHandle {
     #[must_use]
     pub fn queued(&self) -> Vec<TrackTag> {
         self.lock().queue.iter().map(|track| track.tag).collect()
+    }
+
+    /// Live description and snapshot of the currently playing track's inner pipeline
+    /// (source, demuxer, decoder, optional transcode), when a track is open.
+    #[must_use]
+    pub fn active_feed_detail(&self) -> Option<(PipelineDescription, PipelineSnapshot)> {
+        let handle = self.lock().active_feed.clone()?;
+        Some((handle.describe(), handle.snapshot()))
+    }
+
+    fn set_active_feed(&self, handle: Option<PipelineHandle>) {
+        self.lock().active_feed = handle;
     }
 
     fn lock(&self) -> switchy_thread::sync::MutexGuard<'_, Control> {
@@ -353,6 +368,12 @@ impl Sequencer {
         })
     }
 
+    fn set_current(&mut self, active: Option<Active>) {
+        self.handle
+            .set_active_feed(active.as_ref().and_then(|a| a.feed.handle.clone()));
+        self.current = active;
+    }
+
     /// Makes the head of the queue current (from `from`, or its own start).
     fn advance(&mut self, from: Option<Duration>) -> Result<bool> {
         // One look at the queue, so a replacement made meanwhile cannot split it: the
@@ -369,18 +390,21 @@ impl Sequencer {
                 Some(track)
             } else {
                 drop(control);
-                self.current = None;
+                self.set_current(None);
                 self.next = None;
                 return Ok(false);
             };
             (head, control.queue.pop_front())
         };
         match head {
-            None => self.current = self.next.take(),
+            None => {
+                let next = self.next.take();
+                self.set_current(next);
+            }
             Some(track) => {
                 self.next = None;
                 let start = from.unwrap_or(track.start);
-                self.current = Some(Self::open(track, start)?);
+                self.set_current(Some(Self::open(track, start)?));
             }
         }
         // Open the following track now, so it is ready when this one ends (gapless).
@@ -577,9 +601,15 @@ impl Sequencer {
         self.mix_into(pool, tag, opening, collected);
         if ended {
             // The incoming track was shorter than the overlap; it has ended too.
-            self.current = None;
+            self.set_current(None);
         }
         Ok(())
+    }
+}
+
+impl Drop for Sequencer {
+    fn drop(&mut self) {
+        self.handle.set_active_feed(None);
     }
 }
 
@@ -645,7 +675,7 @@ impl Source for Sequencer {
                 Some(Item::Event(StreamEvent::EndOfStream)) | None => {
                     // The track ended: on to the next, in the same stream (gapless, or
                     // crossfaded).
-                    self.current = None;
+                    self.set_current(None);
                     self.end_of_track(out.pool())?;
                 }
                 Some(_) => {}
@@ -669,18 +699,19 @@ impl Source for Sequencer {
         let replaced = self.handle.lock().replaced;
         if replaced {
             // Play the new queue's head from `time`.
-            self.current = None;
+            self.set_current(None);
             self.next = None;
             self.advance(Some(time))?;
         } else if let Some(mut current) = self.current.take() {
             if current.feed.try_seek(time) {
                 current.pending.clear();
-                self.current = Some(current);
+                self.set_current(Some(current));
             } else {
                 // Reopen the current track at `time` (the following one stays ready).
                 let track = current.track.clone();
+                self.handle.set_active_feed(None);
                 drop(current);
-                self.current = Some(Self::open(track, time)?);
+                self.set_current(Some(Self::open(track, time)?));
             }
         } else {
             self.advance(Some(time))?;

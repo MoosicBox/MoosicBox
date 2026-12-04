@@ -259,6 +259,26 @@ async fn handle_session_update(state: &State, update: &ApiUpdateSession, session
         log::error!("Failed to render: {e:?}");
     }
 
+    if update.playing.is_some()
+        || update.position.is_some()
+        || update.playlist.is_some()
+        || update.volume.is_some()
+        || update.quality.is_some()
+    {
+        let path = crate::routes::current_signal_path_snapshot().await;
+        let dot = moosicbox_app_native_ui::signal_path::signal_path_dot(path.live, path.quality);
+        let popover = moosicbox_app_native_ui::signal_path::signal_path_popover_content(&path);
+        let modal = moosicbox_app_native_ui::signal_path::signal_path_modal_content(&path);
+        let view = View::builder()
+            .with_fragments(dot)
+            .with_fragments(popover)
+            .with_fragments(modal)
+            .build();
+        if let Err(e) = renderer.render(view).await {
+            log::error!("Failed to render signal path update: {e:?}");
+        }
+    }
+
     if update.position.is_some() || update.playlist.is_some() {
         log::debug!("session_updated: rendering playlist session");
         update_playlist_sessions().await;

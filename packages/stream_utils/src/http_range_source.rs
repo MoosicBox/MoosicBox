@@ -11,6 +11,7 @@ use std::{
     collections::BTreeMap,
     future::Future,
     pin::Pin,
+    sync::{Arc, Mutex},
     task::{Context, Poll},
     time::Duration,
 };
@@ -38,6 +39,19 @@ fn io_error(message: impl std::fmt::Display) -> PipelineError {
     PipelineError::new(ErrorKind::Io, message.to_string())
 }
 
+/// Live telemetry captured from an HTTP track stream (response provenance headers
+/// and in-memory byte cache fill).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HttpSourceTelemetry {
+    /// Selected response headers (`x-moosicbox-transcode-tier`, `x-moosicbox-source-origin`,
+    /// `x-moosicbox-source-format`, `x-moosicbox-served-format`, `content-type`).
+    pub headers: BTreeMap<String, String>,
+    /// Bytes currently held in `HttpRangeSource`'s active-track memory cache.
+    pub cached_bytes: usize,
+    /// Total length of the HTTP body in bytes, once known (from header or clean EOF).
+    pub total_bytes: Option<u64>,
+}
+
 /// Fetches ranges with the given request headers (authentication, profiles).
 ///
 /// It refuses a server that ignores a range: a `200` with the whole body for a request
@@ -45,6 +59,7 @@ fn io_error(message: impl std::fmt::Display) -> PipelineError {
 #[derive(Debug, Clone, Default)]
 pub struct HeaderHttpFetcher {
     headers: Vec<(String, String)>,
+    telemetry: Option<Arc<Mutex<HttpSourceTelemetry>>>,
 }
 
 impl HeaderHttpFetcher {
@@ -53,9 +68,25 @@ impl HeaderHttpFetcher {
     pub fn new(headers: impl IntoIterator<Item = (String, String)>) -> Self {
         Self {
             headers: headers.into_iter().collect(),
+            telemetry: None,
         }
     }
+
+    /// Records server provenance headers into `telemetry` when responses arrive.
+    #[must_use]
+    pub fn with_telemetry(mut self, telemetry: Arc<Mutex<HttpSourceTelemetry>>) -> Self {
+        self.telemetry = Some(telemetry);
+        self
+    }
 }
+
+const PROVENANCE_HEADERS: &[&str] = &[
+    "x-moosicbox-transcode-tier",
+    "x-moosicbox-source-origin",
+    "x-moosicbox-source-format",
+    "x-moosicbox-served-format",
+    "content-type",
+];
 
 #[async_trait::async_trait]
 impl HttpFetcher for HeaderHttpFetcher {
@@ -73,7 +104,7 @@ impl HttpFetcher for HeaderHttpFetcher {
             let last = end.map_or_else(String::new, |end| end.saturating_sub(1).to_string());
             request = request.header("Range", &format!("bytes={start}-{last}"));
         }
-        let response = request.send().await?;
+        let mut response = request.send().await?;
         match response.status() {
             switchy_http::models::StatusCode::PartialContent => {}
             switchy_http::models::StatusCode::Ok if start == 0 => {}
@@ -82,6 +113,24 @@ impl HttpFetcher for HeaderHttpFetcher {
                     "{url} answered a request for bytes from {start} with {status}"
                 )
                 .into());
+            }
+        }
+        if let Some(telemetry) = &self.telemetry {
+            let resp_headers = response.headers();
+            if let Ok(mut guard) = telemetry.lock() {
+                for &key in PROVENANCE_HEADERS {
+                    if let Some(value) = resp_headers.get(key) {
+                        guard.headers.insert(key.to_string(), value.clone());
+                    }
+                }
+                if guard.total_bytes.is_none()
+                    && let Some(len) = resp_headers
+                        .get("content-length")
+                        .and_then(|v| v.parse::<u64>().ok())
+                    && start == 0
+                {
+                    guard.total_bytes = Some(len);
+                }
             }
         }
         Ok(Box::new(Box::pin(response.bytes_stream().map(|item| {
@@ -106,6 +155,7 @@ pub struct HttpRangeSource<F: HttpFetcher = DefaultHttpFetcher> {
     cache_limit: usize,
     cached_bytes: usize,
     cache: BTreeMap<u64, Bytes>,
+    telemetry: Option<Arc<Mutex<HttpSourceTelemetry>>>,
     fetch: Option<Fetch>,
     body: Option<MonitoredBody>,
     finished: bool,
@@ -137,6 +187,7 @@ impl<F: HttpFetcher> HttpRangeSource<F> {
             cache_limit: 0,
             cached_bytes: 0,
             cache: BTreeMap::new(),
+            telemetry: None,
             fetch: None,
             body: None,
             finished: false,
@@ -149,6 +200,13 @@ impl<F: HttpFetcher> HttpRangeSource<F> {
     #[must_use]
     pub const fn with_cache_limit(mut self, max_bytes: usize) -> Self {
         self.cache_limit = max_bytes;
+        self
+    }
+
+    /// Publishes live byte-cache fill and total length into `telemetry`.
+    #[must_use]
+    pub fn with_telemetry(mut self, telemetry: Arc<Mutex<HttpSourceTelemetry>>) -> Self {
+        self.telemetry = Some(telemetry);
         self
     }
 
@@ -202,6 +260,7 @@ impl<F: HttpFetcher> HttpRangeSource<F> {
                     if self.cached_bytes.saturating_add(tail.len()) <= self.cache_limit {
                         self.cached_bytes += tail.len();
                         self.cache.insert(existing_end, tail);
+                        self.sync_telemetry();
                     }
                 }
                 return;
@@ -210,6 +269,18 @@ impl<F: HttpFetcher> HttpRangeSource<F> {
         if self.cached_bytes.saturating_add(data.len()) <= self.cache_limit {
             self.cached_bytes += data.len();
             self.cache.insert(offset, data.clone());
+            self.sync_telemetry();
+        }
+    }
+
+    fn sync_telemetry(&self) {
+        if let Some(telemetry) = &self.telemetry
+            && let Ok(mut guard) = telemetry.lock()
+        {
+            guard.cached_bytes = self.cached_bytes;
+            if self.format.len.is_some() {
+                guard.total_bytes = self.format.len;
+            }
         }
     }
 
@@ -261,6 +332,7 @@ impl<F: HttpFetcher> HttpRangeSource<F> {
         }
         if self.format.len.is_none() && self.position > 0 {
             self.format.len = Some(self.position);
+            self.sync_telemetry();
         }
         self.finished = true;
         Ok(Some(Pull::End))

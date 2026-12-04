@@ -197,6 +197,11 @@ mod cpal_device {
     /// * If the device has no output format for `spec`, or its stream cannot be built or
     ///   started
     pub fn cpal_sink(device: cpal::Device, spec: StreamSpec) -> Result<RtRingSink, PipelineError> {
+        let device_name = device.description().map_or_else(
+            |_| "Audio Output".to_string(),
+            |desc| desc.name().to_string(),
+        );
+        let backend_name = cpal::default_host().id().name().to_string();
         let channels = spec.channels.count();
         let format = device
             .supported_output_configs()
@@ -253,7 +258,12 @@ mod cpal_device {
         ready
             .recv()
             .map_err(|_| device_error("the device thread exited before starting"))??;
-        Ok(RtRingSink::new(producer, clock, spec).with_name("cpal_sink"))
+        Ok(RtRingSink::new(producer, clock, spec)
+            .with_name("cpal_sink")
+            .with_config("device", device_name)
+            .with_config("backend", backend_name)
+            .with_config("device_format", format!("{format:?}"))
+            .with_config("buffer_ms", RING.as_millis().to_string()))
     }
 
     fn switchy_thread_spawn(f: impl FnOnce() + Send + 'static) -> Result<(), PipelineError> {

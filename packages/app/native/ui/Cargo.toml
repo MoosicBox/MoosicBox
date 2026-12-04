@@ -25,6 +25,7 @@ hyperchad = { workspace = true, features = [
     "transformer",
 ] }
 moosicbox_app_models = { workspace = true, features = ["music-api-api"] }
+moosicbox_audio_pipeline_models = { workspace = true }
 moosicbox_audio_zone_models = { workspace = true }
 moosicbox_date_utils = { workspace = true, features = ["chrono"] }
 moosicbox_downloader = { workspace = true, features = ["api"] }
@@ -49,6 +50,7 @@ default = ["all-formats"]
 fail-on-warnings = [
     "hyperchad/fail-on-warnings",
     "moosicbox_app_models/fail-on-warnings",
+    "moosicbox_audio_pipeline_models/fail-on-warnings",
     "moosicbox_audio_zone_models/fail-on-warnings",
     "moosicbox_date_utils/fail-on-warnings",
     "moosicbox_downloader/fail-on-warnings",

@@ -118,6 +118,12 @@ impl TrackHttp {
 
 /// The response header naming how a track response was produced (D8).
 pub const TIER_HEADER: &str = "x-moosicbox-transcode-tier";
+/// The response header naming the track's origin source (`Library`, `Tidal`, `Qobuz`, ...).
+pub const SOURCE_ORIGIN_HEADER: &str = "x-moosicbox-source-origin";
+/// The response header naming the track's original audio format before any server transcode.
+pub const SOURCE_FORMAT_HEADER: &str = "x-moosicbox-source-format";
+/// The response header naming the wire audio format served in the response body.
+pub const SERVED_FORMAT_HEADER: &str = "x-moosicbox-served-format";
 
 const fn tier_name(tier: TranscodeTier) -> &'static str {
     match tier {
@@ -267,8 +273,9 @@ pub async fn serve_track_request(
 
     let mut response = serve_track(&source, format, seek, range, size).await?;
 
-    // DLNA: the transfer mode, the features of this response, and the served time range.
+    // DLNA and signal-path provenance headers.
     if (200..300).contains(&response.status) {
+        set_provenance_headers(&mut response, &request.source, &source, format);
         if (request.header)(dlna::TRANSFER_MODE).is_some() {
             response.set_header(dlna::TRANSFER_MODE, "Streaming");
         }
@@ -299,6 +306,22 @@ pub async fn serve_track_request(
         }
     }
     Ok(response)
+}
+
+fn set_provenance_headers(
+    response: &mut TrackHttp,
+    api_source: &ApiSource,
+    source: &TrackSource,
+    format: AudioFormat,
+) {
+    response.set_header(SOURCE_ORIGIN_HEADER, api_source.to_string());
+    response.set_header(SOURCE_FORMAT_HEADER, source.format().to_string());
+    let served = if format == AudioFormat::Source {
+        source.format()
+    } else {
+        format
+    };
+    response.set_header(SERVED_FORMAT_HEADER, served.to_string());
 }
 
 fn is_passthrough(source: &TrackSource, format: AudioFormat) -> bool {

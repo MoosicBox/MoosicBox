@@ -295,6 +295,12 @@ impl AppRoutes for Router {
         .with_route_result("/playback-quality", |req| async {
             routes::handle_route_result(routes::playback_quality_route(req).await)
         })
+        .with_route_result("/signal-path-dot", |req| async {
+            routes::handle_route_result(routes::signal_path_dot_route(req).await)
+        })
+        .with_route_result("/signal-path", |req| async {
+            routes::handle_route_result(routes::signal_path_route(req).await)
+        })
     }
 
     fn with_settings_routes(self) -> Self {

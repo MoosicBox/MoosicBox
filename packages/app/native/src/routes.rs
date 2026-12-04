@@ -1097,10 +1097,10 @@ pub async fn refresh_zones_and_sessions_from_server() {
 }
 
 /// Renders where Play would go now, by the same choice Play makes.
-async fn playing_on_markup(
+async fn current_target_label(
     zones: &[ApiAudioZoneWithSession],
     connections: &[ApiConnection],
-) -> Containers {
+) -> Option<String> {
     let session_target = STATE
         .get_current_session()
         .await
@@ -1114,7 +1114,7 @@ async fn playing_on_markup(
         zones,
         connections,
     );
-    let label = target.map(|target| match target {
+    target.map(|target| match target {
         PlaybackTarget::AudioZone { audio_zone_id } => zones
             .iter()
             .find(|zone| zone.id == audio_zone_id)
@@ -1133,9 +1133,67 @@ async fn playing_on_markup(
                     .map(|player| format!("{} - {}", connection.name, player.name))
             })
             .unwrap_or(output_id),
-    });
+    })
+}
 
+async fn playing_on_markup(
+    zones: &[ApiAudioZoneWithSession],
+    connections: &[ApiConnection],
+) -> Containers {
+    let label = current_target_label(zones, connections).await;
     moosicbox_app_native_ui::playing_on(label.as_deref())
+}
+
+/// Computes the live [`moosicbox_audio_pipeline_models::SignalPath`] for the current
+/// playback target using cached audio zone / connection names.
+pub async fn current_signal_path_snapshot() -> moosicbox_audio_pipeline_models::SignalPath {
+    let zones = STATE.current_audio_zones.read().await.clone();
+    let connections = STATE.current_connections.read().await.clone();
+    let label = current_target_label(&zones, &connections)
+        .await
+        .unwrap_or_else(|| "This device".to_string());
+    STATE.current_signal_path(&label).await
+}
+
+/// Handles `GET /signal-path-dot`: returns the live signal-path footer dot fragment.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+pub async fn signal_path_dot_route(req: RouteRequest) -> Result<Content, RouteError> {
+    if !matches!(req.method, Method::Get) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+    let path = current_signal_path_snapshot().await;
+    let markup = moosicbox_app_native_ui::signal_path::signal_path_dot(path.live, path.quality);
+    Ok(Content::builder().with_fragments(markup).build())
+}
+
+/// Handles `GET /signal-path` (`?full=true` for the expanded scrollable modal, otherwise
+/// the compact anchored popover).
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+pub async fn signal_path_route(req: RouteRequest) -> Result<Content, RouteError> {
+    if !matches!(req.method, Method::Get) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+    let full = req
+        .query
+        .get("full")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+    let path = current_signal_path_snapshot().await;
+    let dot = moosicbox_app_native_ui::signal_path::signal_path_dot(path.live, path.quality);
+    let panel = if full {
+        moosicbox_app_native_ui::signal_path::signal_path_modal_content(&path)
+    } else {
+        moosicbox_app_native_ui::signal_path::signal_path_popover_content(&path)
+    };
+    Ok(Content::builder()
+        .with_fragments(dot)
+        .with_fragments(panel)
+        .build())
 }
 
 /// Handles the player bar's "playing on" label.

@@ -25,6 +25,7 @@ pub mod codec;
 pub mod event;
 pub mod graph;
 pub mod live;
+pub mod signal_path;
 pub mod spec;
 pub mod stats;
 pub mod time;
@@ -41,6 +42,7 @@ pub use graph::{
 pub use live::{
     ChannelLevel, LivePipeline, LivePipelineDetail, MonitorFrame, MonitorMessage, PipelineId,
 };
+pub use signal_path::{SignalPath, SignalQuality, SignalStage, SignalStageKind};
 pub use spec::{ChannelLayout, SampleFormat, StreamSpec};
 pub use stats::{
     NodeSnapshot, NodeStats, PipelineSnapshot, PipelineState, QueueStats, SinkClockStats,

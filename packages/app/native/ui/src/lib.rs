@@ -23,6 +23,7 @@ pub mod search;
 pub mod server;
 pub mod settings;
 pub mod setup;
+pub mod signal_path;
 pub mod state;
 
 use albums::album_cover_img_from_album;
@@ -477,8 +478,11 @@ pub fn player(state: &State) -> Containers {
                 {}
             }
             div height=100 direction=row {
-                div flex=1 justify-content=center {
+                div flex=1 direction=row align-items=center {
                     (player_current_album_from_state(state, CURRENT_ALBUM_SIZE))
+                    (signal_path::signal_path_dot_slot(
+                        state.player.playback.as_ref().is_some_and(|p| p.playing),
+                    ))
                 }
                 div flex=2 align-items=center justify-content=center {
                     @let button_size = 40;
@@ -1117,6 +1121,8 @@ pub fn page(state: &State, slot: &Containers) -> Containers {
             (audio_zones())
             (playback_sessions())
             (playback_quality::playback_quality_modal())
+            (signal_path::signal_path_popover_shell())
+            (signal_path::signal_path_modal())
             (dialog_slot())
             (scan_status(None))
             (toast_slot())

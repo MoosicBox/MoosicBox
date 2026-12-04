@@ -62,6 +62,7 @@ moosicbox_app_models = { workspace = true, features = ["music-api-api"] }
 moosicbox_app_native_ui = { workspace = true }
 moosicbox_app_state = { workspace = true }
 moosicbox_assert = { workspace = true }
+moosicbox_audio_pipeline_models = { workspace = true }
 moosicbox_audio_zone_models = { workspace = true }
 moosicbox_config = { workspace = true }
 moosicbox_downloader = { workspace = true, features = ["api"] }
@@ -141,6 +142,7 @@ fail-on-warnings = [
     "moosicbox_app_native_ui/fail-on-warnings",
     "moosicbox_app_state/fail-on-warnings",
     "moosicbox_assert/fail-on-warnings",
+    "moosicbox_audio_pipeline_models/fail-on-warnings",
     "moosicbox_audio_zone_models/fail-on-warnings",
     "moosicbox_config/fail-on-warnings",
     "moosicbox_downloader/fail-on-warnings",

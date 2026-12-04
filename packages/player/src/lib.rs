@@ -113,6 +113,7 @@ pub mod api;
 /// seeking, pausing, volume, gapless playlists, and crossfades act on it directly.
 pub mod local;
 pub mod session;
+pub mod signal_path;
 
 /// Default retry options for seek operations.
 ///
@@ -1449,6 +1450,14 @@ pub trait Player: std::fmt::Debug + Send {
     ///
     /// * If failed to access the player status
     fn player_status(&self) -> Result<ApiPlaybackStatus, PlayerError>;
+
+    /// Returns the live tip-to-tail audio signal path for this player.
+    fn signal_path(&self, playback_target: &str) -> moosicbox_audio_pipeline::models::SignalPath {
+        moosicbox_audio_pipeline::models::SignalPath {
+            playback_target: playback_target.to_string(),
+            ..moosicbox_audio_pipeline::models::SignalPath::default()
+        }
+    }
 
     /// Returns the player's source configuration.
     #[must_use]
