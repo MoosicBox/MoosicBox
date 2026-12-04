@@ -567,3 +567,54 @@ fn a_failing_track_reports_why_it_failed() {
         });
     }
 }
+
+#[test]
+fn seeking_a_seekable_track_reuses_feed_in_place() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    for seed in 0..SEEDS {
+        simulate(seed, || {
+            let opens = Arc::new(AtomicUsize::new(0));
+            let opens_clone = Arc::clone(&opens);
+            let track = SequencedTrack {
+                tag: TrackTag(1),
+                start: Duration::ZERO,
+                open: Arc::new(move |start| {
+                    opens_clone.fetch_add(1, Ordering::SeqCst);
+                    let frames = 10 * DEVICE_RATE as usize;
+                    let plane: Vec<f32> = (0..frames)
+                        .map(|i| 0.01 + i as f32 / (10 * DEVICE_RATE) as f32)
+                        .collect();
+                    let source =
+                        MemorySource::new(stereo(DEVICE_RATE), vec![plane.clone(), plane])?
+                            .with_block_frames(480);
+                    TrackFeed::start(PipelineBuilder::new(StartAt::new(source, start)), 24_000)
+                }),
+                crossfade_into: true,
+            };
+            let session = session(vec![track]);
+            thread::sleep(Duration::from_millis(100));
+            assert_eq!(opens.load(Ordering::SeqCst), 1, "seed {seed}: initial open");
+
+            session
+                .handle
+                .blocking()
+                .seek(Duration::from_millis(1_500))
+                .unwrap();
+            thread::sleep(Duration::from_millis(100));
+            session
+                .handle
+                .blocking()
+                .seek(Duration::from_millis(500))
+                .unwrap();
+            thread::sleep(Duration::from_millis(100));
+
+            assert_eq!(
+                opens.load(Ordering::SeqCst),
+                1,
+                "seed {seed}: in-place seeks must not reopen a seekable track feed"
+            );
+            session.handle.blocking().stop();
+        });
+    }
+}

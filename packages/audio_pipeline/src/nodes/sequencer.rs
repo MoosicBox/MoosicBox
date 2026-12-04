@@ -34,7 +34,8 @@ use crate::{
 /// sequencer, costed in frames.
 pub struct PcmFeedSink {
     queue: StdArc<BoundedQueue>,
-    ended: bool,
+    epoch: Epoch,
+    ended: StdArc<std::sync::atomic::AtomicBool>,
 }
 
 impl Sink for PcmFeedSink {
@@ -53,11 +54,16 @@ impl Sink for PcmFeedSink {
 
     fn consume(&mut self, item: Item) -> Result<()> {
         match item {
-            Item::Data(Data::Pcm(_)) => self.queue.push_blocking(Epoch::INITIAL, item),
+            Item::Data(Data::Pcm(_)) => self.queue.push_blocking(self.epoch, item),
+            Item::Event(StreamEvent::Discontinuity { epoch, .. }) => {
+                self.epoch = epoch;
+                self.queue.flush_before(epoch);
+                Ok(())
+            }
             Item::Event(StreamEvent::EndOfStream) => {
-                self.ended = true;
+                self.ended.store(true, std::sync::atomic::Ordering::Release);
                 self.queue
-                    .push_blocking(Epoch::INITIAL, Item::Event(StreamEvent::EndOfStream))?;
+                    .push_blocking(self.epoch, Item::Event(StreamEvent::EndOfStream))?;
                 self.queue.close();
                 Ok(())
             }
@@ -68,7 +74,7 @@ impl Sink for PcmFeedSink {
 
 impl Drop for PcmFeedSink {
     fn drop(&mut self) {
-        if !self.ended {
+        if !self.ended.load(std::sync::atomic::Ordering::Acquire) {
             self.queue.fail(PipelineError::new(
                 ErrorKind::Cancelled,
                 "the track's pipeline stopped before the end of the track",
@@ -81,6 +87,8 @@ impl Drop for PcmFeedSink {
 pub struct TrackFeed {
     handle: Option<PipelineHandle>,
     queue: StdArc<BoundedQueue>,
+    epoch: Epoch,
+    ended: StdArc<std::sync::atomic::AtomicBool>,
     /// Added to every block's position (a stream that starts mid-track at 0).
     offset: Duration,
 }
@@ -98,13 +106,17 @@ impl TrackFeed {
             CostUnit::Frames,
             frames.max(1),
         ));
+        let ended = StdArc::new(std::sync::atomic::AtomicBool::new(false));
         let handle = builder.start(PcmFeedSink {
             queue: StdArc::clone(&queue),
-            ended: false,
+            epoch: Epoch::INITIAL,
+            ended: StdArc::clone(&ended),
         })?;
         Ok(Self {
             handle: Some(handle),
             queue,
+            epoch: Epoch::INITIAL,
+            ended,
             offset: Duration::ZERO,
         })
     }
@@ -132,7 +144,34 @@ impl TrackFeed {
         Self {
             handle: None,
             queue,
+            epoch: Epoch::INITIAL,
+            ended: StdArc::new(std::sync::atomic::AtomicBool::new(true)),
             offset: Duration::ZERO,
+        }
+    }
+
+    /// Seeks the running track pipeline in place when possible, avoiding a full
+    /// reopen/re-probe/server-transcode roundtrip. Returns `false` when the
+    /// feed cannot seek in place (for example, offset streams, non-seekable
+    /// sources, or already-ended pipelines), in which case the caller reopens.
+    fn try_seek(&mut self, time: Duration) -> bool {
+        if !self.offset.is_zero() || self.ended.load(std::sync::atomic::Ordering::Acquire) {
+            return false;
+        }
+        let Some(handle) = &self.handle else {
+            return false;
+        };
+        let next_epoch = Epoch(self.epoch.0 + 1);
+        // Drop stale pre-seek PCM and wake PcmFeedSink if blocked on a full queue
+        // so the track pipeline reaches its seek control point immediately.
+        self.queue.flush_before(next_epoch);
+        if handle.blocking().seek(time).is_ok()
+            && !self.ended.load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.epoch = next_epoch;
+            true
+        } else {
+            false
         }
     }
 
@@ -633,11 +672,16 @@ impl Source for Sequencer {
             self.current = None;
             self.next = None;
             self.advance(Some(time))?;
-        } else if let Some(current) = self.current.take() {
-            // Reopen the current track at `time` (the following one stays ready).
-            let track = current.track.clone();
-            drop(current);
-            self.current = Some(Self::open(track, time)?);
+        } else if let Some(mut current) = self.current.take() {
+            if current.feed.try_seek(time) {
+                current.pending.clear();
+                self.current = Some(current);
+            } else {
+                // Reopen the current track at `time` (the following one stays ready).
+                let track = current.track.clone();
+                drop(current);
+                self.current = Some(Self::open(track, time)?);
+            }
         } else {
             self.advance(Some(time))?;
         }
