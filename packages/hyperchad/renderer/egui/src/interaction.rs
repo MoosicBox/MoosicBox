@@ -371,9 +371,13 @@ enum Write {
 }
 enum Event {
     Request(Request),
-    Error(String),
     Written { seq: u64, finish: bool },
 }
+
+/// Why the I/O worker stopped. The worker records it before its event sender
+/// drops, so every later `poll` reports this cause rather than a bare
+/// disconnection, however full the event queue was when it failed.
+type Failure = Arc<std::sync::OnceLock<String>>;
 
 /// UI-facing bounded producer. One capture may be outstanding; no worker joins or
 /// filesystem operations run in `poll`/`complete_screenshot`. Drop requests worker shutdown.
@@ -384,6 +388,7 @@ pub struct Interaction {
     state: Arc<Mutex<Option<State>>>,
     writes: flume::Sender<Write>,
     events: flume::Receiver<Event>,
+    failure: Failure,
     stop: Arc<std::sync::atomic::AtomicBool>,
     awaiting: Option<u64>,
     capture_state: Option<State>,
@@ -425,26 +430,35 @@ impl Interaction {
                     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
                     let (writes, incoming) = flume::bounded(2);
                     let (outgoing, events) = flume::bounded(4);
+                    let failure = Failure::default();
                     let worker_state = state.clone();
                     let worker_stop = stop.clone();
+                    let worker_failure = failure.clone();
                     std::thread::Builder::new()
                         .name("egui-interaction-io".into())
                         .spawn(move || {
-                            let result = io::Directory::open(std::path::Path::new(&directory))
-                                .and_then(|directory| {
-                                    worker(
-                                        &directory,
-                                        &worker_state,
-                                        &incoming,
-                                        &outgoing,
-                                        &worker_stop,
-                                        &wake,
+                            let result =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    io::Directory::open(std::path::Path::new(&directory)).and_then(
+                                        |directory| {
+                                            worker(
+                                                &directory,
+                                                &worker_state,
+                                                &incoming,
+                                                &outgoing,
+                                                &worker_stop,
+                                                &wake,
+                                            )
+                                        },
                                     )
-                                });
+                                }))
+                                .unwrap_or_else(|_| Err("interaction I/O worker panicked".into()));
                             if let Err(error) = result {
-                                let _ = outgoing.try_send(Event::Error(error));
-                                wake();
+                                let _ = worker_failure.set(error);
                             }
+                            // The sender drops only after the cause is recorded.
+                            drop(outgoing);
+                            wake();
                         })
                         .map_err(|_| "cannot spawn interaction I/O worker")?;
                     let tolerated = std::env::var("HYPERCHAD_EGUI_INTERACTION_TOLERATE")
@@ -460,6 +474,7 @@ impl Interaction {
                         state,
                         writes,
                         events,
+                        failure,
                         stop,
                         awaiting: None,
                         capture_state: None,
@@ -508,7 +523,6 @@ impl Interaction {
         }
         for _ in 0..4 {
             match self.events.try_recv() {
-                Ok(Event::Error(error)) => return Err(error),
                 Ok(Event::Written { seq, finish }) => {
                     if self.awaiting == Some(seq) {
                         self.awaiting = None;
@@ -533,7 +547,9 @@ impl Interaction {
                 }
                 Err(flume::TryRecvError::Empty) => break,
                 Err(flume::TryRecvError::Disconnected) => {
-                    return Err("interaction I/O worker disconnected".into());
+                    return Err(self.failure.get().cloned().unwrap_or_else(|| {
+                        "interaction I/O worker stopped without a recorded cause".into()
+                    }));
                 }
             }
         }
@@ -829,29 +845,11 @@ mod io {
                 .read(true)
                 .custom_flags(NOFOLLOW | 0x800)
                 .open(self.path().join("request.json"));
-            let file = match file {
-                Ok(file) => file,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                Err(_) => return Err("cannot open interaction request safely".into()),
-            };
-            let metadata = file.metadata().map_err(|_| "cannot inspect request")?;
-            if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > MAX_REQUEST as u64 {
-                return Err("unsafe/oversized interaction request".into());
+            match file {
+                Ok(file) => read_request(file),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(_) => Err("cannot open interaction request safely".into()),
             }
-            let mut bytes = Vec::new();
-            file.take(MAX_REQUEST as u64 + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|_| "cannot read interaction request")?;
-            if bytes.len() > MAX_REQUEST {
-                return Err("interaction request exceeds budget".into());
-            }
-            Ok(Some(RequestFile {
-                bytes,
-                inode: metadata.ino(),
-                modified: metadata
-                    .modified()
-                    .map_err(|_| "cannot inspect request timestamp")?,
-            }))
         }
         pub(super) fn json(&self, name: &str, value: &impl serde::Serialize) -> Result<(), String> {
             self.serialized(name, value, true)
@@ -912,6 +910,36 @@ mod io {
             }
             Ok(())
         }
+    }
+
+    /// Read an opened `request.json`. The consumer publishes each request by
+    /// atomically renaming a new file over the old one, so the file opened here
+    /// may already have been replaced (unlinked: no links left) before it is
+    /// inspected. That is not an attack but a request still being published:
+    /// it is skipped, and the next poll opens the new file. Any other link count
+    /// means the file is reachable elsewhere and is refused.
+    pub(super) fn read_request(file: File) -> Result<Option<RequestFile>, String> {
+        let metadata = file.metadata().map_err(|_| "cannot inspect request")?;
+        if metadata.is_file() && metadata.nlink() == 0 {
+            return Ok(None);
+        }
+        if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > MAX_REQUEST as u64 {
+            return Err("unsafe/oversized interaction request".into());
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_REQUEST as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "cannot read interaction request")?;
+        if bytes.len() > MAX_REQUEST {
+            return Err("interaction request exceeds budget".into());
+        }
+        Ok(Some(RequestFile {
+            bytes,
+            inode: metadata.ino(),
+            modified: metadata
+                .modified()
+                .map_err(|_| "cannot inspect request timestamp")?,
+        }))
     }
 }
 
@@ -976,6 +1004,7 @@ mod tests {
                 state: Arc::new(Mutex::new(None)),
                 writes,
                 events,
+                failure: Failure::default(),
                 stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 awaiting: None,
                 capture_state: None,
@@ -1153,6 +1182,30 @@ mod tests {
     }
 
     #[test]
+    fn given_worker_failure_then_every_later_poll_reports_its_cause() {
+        let (mut interaction, _writes, events) = harness();
+        interaction.poll(state(10)).unwrap();
+        // A full event queue when the worker fails, and polls after the first
+        // report, used to surface only as "worker disconnected".
+        for seq in 1..=4 {
+            events.send(Event::Written { seq, finish: false }).unwrap();
+        }
+        interaction
+            .failure
+            .set("cannot write interaction artifact".into())
+            .unwrap();
+        drop(events);
+        // Queued events are still delivered first.
+        interaction.poll(state(11)).unwrap();
+        for frame in 12..15 {
+            assert_eq!(
+                interaction.poll(state(frame)).unwrap_err(),
+                "cannot write interaction artifact"
+            );
+        }
+    }
+
+    #[test]
     fn given_capture_then_wrong_frame_duplicate_delivery_and_queue_overflow_reject() {
         let (mut interaction, writes, events) = harness();
         interaction.poll(state(10)).unwrap();
@@ -1315,6 +1368,60 @@ mod tests {
             assert!(directory.json_new("reply-0001.json", &state(12)).is_err());
             assert!(directory.atomic("../escape", b"", false).is_err());
         }
+        /// The consumer's atomic `os.replace`, as `native-screenshot.py` does it.
+        fn publish_request(directory: &std::path::Path, bytes: &[u8]) {
+            let temporary = directory.join("request.consumer-tmp");
+            std::fs::write(&temporary, bytes).unwrap();
+            std::fs::rename(&temporary, directory.join("request.json")).unwrap();
+        }
+
+        #[test]
+        fn given_request_replaced_between_open_and_inspection_then_it_is_skipped_not_refused() {
+            let temporary = Temporary::new();
+            let directory = io::Directory::open(&temporary.0).unwrap();
+            publish_request(&temporary.0, b"{\"seq\":1}");
+            let opened = std::fs::File::open(temporary.0.join("request.json")).unwrap();
+            publish_request(&temporary.0, b"{\"seq\":2}");
+            // The opened file is the replaced one: no links remain. This used to
+            // fail the worker ("unsafe/oversized interaction request").
+            assert!(io::read_request(opened).unwrap().is_none());
+            assert_eq!(directory.request().unwrap().unwrap().bytes, b"{\"seq\":2}");
+            // A request reachable through another link is still refused.
+            std::fs::hard_link(
+                temporary.0.join("request.json"),
+                temporary.0.join("request-alias"),
+            )
+            .unwrap();
+            assert!(directory.request().is_err());
+        }
+
+        #[test]
+        fn given_requests_replaced_while_polled_then_reads_never_fail() {
+            let temporary = Temporary::new();
+            let directory = io::Directory::open(&temporary.0).unwrap();
+            publish_request(&temporary.0, b"{\"seq\":0}");
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let publisher = {
+                let (path, stop) = (temporary.0.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    let mut seq = 0u64;
+                    while !stop.load(std::sync::atomic::Ordering::Acquire) {
+                        seq += 1;
+                        publish_request(&path, format!("{{\"seq\":{seq}}}").as_bytes());
+                    }
+                })
+            };
+            let mut read = 0;
+            for _ in 0..20_000 {
+                if directory.request().unwrap().is_some() {
+                    read += 1;
+                }
+            }
+            stop.store(true, std::sync::atomic::Ordering::Release);
+            publisher.join().unwrap();
+            assert!(read > 0);
+        }
+
         #[test]
         fn given_directory_path_replaced_after_open_then_writes_stay_on_pinned_directory() {
             let temporary = Temporary::new();
