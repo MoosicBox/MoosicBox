@@ -149,6 +149,21 @@ impl Driver {
         }
     }
 
+    /// Step frames, giving background route handlers real time, until `done`.
+    pub fn step_until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+        for _ in 0..400 {
+            self.step(vec![]);
+            if done(self) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!(
+            "timed out waiting for {what}; diagnostics: {:?}",
+            self.app.take_diagnostics()
+        );
+    }
+
     pub fn click(&mut self, id: &str) {
         let rect = self
             .app

@@ -20,6 +20,9 @@ use crate::{
 
 type ProductionPainter = WidgetPainter<FormsAdapter, ImageResources, CanvasAdapter>;
 
+/// Largest request body and query a route, form or control value may send.
+const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+
 #[cfg(feature = "feedback")]
 #[derive(PartialEq, Eq)]
 enum ObservationBootstrap {
@@ -201,7 +204,7 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
             let wake_context = ctx.clone();
             match crate::routing::Routing::new(
                 64,
-                8 * 1024 * 1024,
+                MAX_REQUEST_BYTES,
                 std::sync::Arc::new(move || wake_context.request_repaint()),
             ) {
                 Ok((mut routing, worker)) => {
@@ -714,7 +717,10 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
         let mut requests = Vec::new();
         for source in clicked {
             if let Some(node) = self.app.document().get(source.key).cloned() {
-                if matches!(node.element, hyperchad_transformer::Element::Button { .. })
+                // A routed button sends only its own route, never also its form,
+                // like vanilla-js's preventDefault on hx-* buttons.
+                if node.route.is_none()
+                    && matches!(node.element, hyperchad_transformer::Element::Button { .. })
                     && let Err(error) = self
                         .painter
                         .forms_mut()
@@ -744,14 +750,12 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
         for action in self.painter.forms_mut().take_actions() {
             match action {
                 crate::widgets::forms::FormAction::Submit(submission) => {
-                    match crate::routing::RequestContext::form(
+                    match crate::routing::RequestContext::form_submission(
                         submission,
                         &self.current_url,
-                        hyperchad_transformer::models::Selector::SelfTarget,
-                        hyperchad_transformer::models::SwapStrategy::This,
-                        8 * 1024 * 1024,
+                        MAX_REQUEST_BYTES,
                     ) {
-                        Ok(request) => requests.push(request),
+                        Ok(submitted) => requests.extend(submitted),
                         Err(error) => self.app.diagnostics.push(error.to_string()),
                     }
                 }

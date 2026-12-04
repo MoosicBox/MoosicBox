@@ -28,7 +28,7 @@ use eframe::egui::{self, Id, Key, Role, Sense, WidgetInfo};
 use hyperchad_transformer::layout::font::{
     TextFontFamily, TextFontWeight, TextMeasureRequest, resolve_text_weight,
 };
-use hyperchad_transformer::models::{FontWeight, WhiteSpace};
+use hyperchad_transformer::models::{FontWeight, Route, WhiteSpace};
 use hyperchad_transformer::{Container, Element, Input};
 
 use super::WidgetAdapter;
@@ -69,7 +69,19 @@ pub struct FormSubmission {
     pub action: Option<String>,
     pub method: Option<String>,
     pub multipart: bool,
+    /// The form's own `hx-post`/`hx-get`/... route, with its target and swap.
+    pub route: Option<Route>,
     pub entries: Vec<FormEntry>,
+}
+
+/// A live form's authored submission attributes.
+#[derive(Clone)]
+struct FormSpec {
+    stamp: ElementStamp,
+    action: Option<String>,
+    method: Option<String>,
+    multipart: bool,
+    route: Option<Route>,
 }
 
 /// Structured changes that cannot fit `NodeOutput::value` without loss.
@@ -268,6 +280,51 @@ impl Field {
     fn id(&self) -> Id {
         Id::unique(("hyperchad-form", self.stamp.key))
     }
+
+    /// Append this control's successful entries: none when disabled or unnamed.
+    fn entries(&self, entries: &mut Vec<FormEntry>) {
+        if self.disabled {
+            return;
+        }
+        let Some(name) = &self.name else {
+            return;
+        };
+        let mut push = |value| {
+            entries.push(FormEntry {
+                name: name.clone(),
+                value,
+            });
+        };
+        match &self.value {
+            Value::Text(value) => push(FormValue::Text(value.clone())),
+            Value::Checked(true) => push(FormValue::Text("on".into())),
+            Value::Checked(false) => {}
+            Value::Selected(selected) => {
+                for index in selected {
+                    if let Some(choice) = self
+                        .spec
+                        .choices
+                        .get(*index)
+                        .filter(|choice| !choice.disabled)
+                    {
+                        push(FormValue::Text(choice.value.clone()));
+                    }
+                }
+            }
+            Value::Files => {
+                if self.files.is_empty() {
+                    push(FormValue::File(FormFile {
+                        name: String::new(),
+                        media_type: Some("application/octet-stream".into()),
+                        bytes: Arc::from([]),
+                    }));
+                }
+                for file in &self.files {
+                    push(FormValue::File(file.clone()));
+                }
+            }
+        }
+    }
 }
 
 /// UI-owned form state. Never use Debug on form state or submission values.
@@ -275,7 +332,7 @@ impl Field {
 pub struct FormsAdapter {
     fields: BTreeMap<ElementKey, Field>,
     order: Vec<ElementKey>,
-    forms: BTreeMap<ElementKey, (ElementStamp, Option<String>, Option<String>, bool)>,
+    forms: BTreeMap<ElementKey, FormSpec>,
     submitters: BTreeMap<ElementKey, (ElementStamp, ElementKey)>,
     changes: Vec<FormChange>,
     actions: Vec<FormAction>,
@@ -543,8 +600,7 @@ impl FormsAdapter {
         form: ElementKey,
         submitter: Option<ElementStamp>,
     ) -> Result<FormSubmission, String> {
-        let (stamp, action, method, multipart) =
-            self.forms.get(&form).ok_or("form is no longer live")?;
+        let spec = self.forms.get(&form).ok_or("form is no longer live")?;
         // Full submitter membership is checked by activate_button, which has the document.
         if let Some(submitter) = submitter
             && self.submitters.get(&submitter.key) != Some(&(submitter, form))
@@ -554,63 +610,17 @@ impl FormsAdapter {
         let mut entries = Vec::new();
         for key in &self.order {
             let field = &self.fields[key];
-            if field.form != Some(form) || field.disabled {
-                continue;
-            }
-            let Some(name) = &field.name else {
-                continue;
-            };
-            match &field.value {
-                Value::Text(value) => entries.push(FormEntry {
-                    name: name.clone(),
-                    value: FormValue::Text(value.clone()),
-                }),
-                Value::Checked(true) => entries.push(FormEntry {
-                    name: name.clone(),
-                    value: FormValue::Text("on".into()),
-                }),
-                Value::Checked(false) => {}
-                Value::Selected(selected) => {
-                    for index in selected {
-                        if let Some(choice) = field
-                            .spec
-                            .choices
-                            .get(*index)
-                            .filter(|choice| !choice.disabled)
-                        {
-                            entries.push(FormEntry {
-                                name: name.clone(),
-                                value: FormValue::Text(choice.value.clone()),
-                            });
-                        }
-                    }
-                }
-                Value::Files => {
-                    if field.files.is_empty() {
-                        entries.push(FormEntry {
-                            name: name.clone(),
-                            value: FormValue::File(FormFile {
-                                name: String::new(),
-                                media_type: Some("application/octet-stream".into()),
-                                bytes: Arc::from([]),
-                            }),
-                        });
-                    }
-                    for file in &field.files {
-                        entries.push(FormEntry {
-                            name: name.clone(),
-                            value: FormValue::File(file.clone()),
-                        });
-                    }
-                }
+            if field.form == Some(form) {
+                field.entries(&mut entries);
             }
         }
         Ok(FormSubmission {
-            form: *stamp,
+            form: spec.stamp,
             submitter,
-            action: action.clone(),
-            method: method.clone(),
-            multipart: *multipart,
+            action: spec.action.clone(),
+            method: spec.method.clone(),
+            multipart: spec.multipart,
+            route: spec.route.clone(),
             entries,
         })
     }
@@ -695,7 +705,7 @@ impl FormsAdapter {
             "reset" => {
                 self.reset_form(form)?;
                 self.actions.push(FormAction::Reset {
-                    form: self.forms[&form].0,
+                    form: self.forms[&form].stamp,
                     submitter: Some(submitter),
                 });
             }
@@ -1501,8 +1511,16 @@ impl FormsAdapter {
             multipart,
         } = &container.element
         {
-            self.forms
-                .insert(key, (stamp, action.clone(), method.clone(), *multipart));
+            self.forms.insert(
+                key,
+                FormSpec {
+                    stamp,
+                    action: action.clone(),
+                    method: method.clone(),
+                    multipart: *multipart,
+                    route: container.route.clone(),
+                },
+            );
         }
         if let Element::Button { r#type } = &container.element
             && !flag(container, "disabled")

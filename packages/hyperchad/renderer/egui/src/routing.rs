@@ -144,39 +144,7 @@ impl RequestContext {
         route: &hyperchad_transformer::models::Route,
         event: &str,
     ) -> Result<Option<Self>, RoutingError> {
-        use hyperchad_transformer::models::Route;
-        let (url, target, strategy, method) = match route {
-            Route::Get {
-                route,
-                target,
-                strategy,
-                ..
-            } => (route, target, strategy, Method::Get),
-            Route::Post {
-                route,
-                target,
-                strategy,
-                ..
-            } => (route, target, strategy, Method::Post),
-            Route::Put {
-                route,
-                target,
-                strategy,
-                ..
-            } => (route, target, strategy, Method::Put),
-            Route::Delete {
-                route,
-                target,
-                strategy,
-                ..
-            } => (route, target, strategy, Method::Delete),
-            Route::Patch {
-                route,
-                target,
-                strategy,
-                ..
-            } => (route, target, strategy, Method::Patch),
-        };
+        let (method, url, target, strategy) = route_parts(route);
         let trigger = route.trigger_event().unwrap_or("click");
         if !matches!(
             trigger,
@@ -196,6 +164,56 @@ impl RequestContext {
             request.scope = "revealed".into();
         }
         Ok(Some(request))
+    }
+
+    /// Every request one form submission makes, in order, as vanilla-js sends them.
+    ///
+    /// A form with its own route (`hx-post`, `hx-get`, ...) sends its controls to
+    /// that route, swapping the response into its `hx-target` with its `hx-swap`;
+    /// GET appends them to the route's query. A form `action` is then submitted
+    /// as well. A form with neither submits to `current_url`, like a browser.
+    /// # Errors
+    /// * Any error from [`Self::form`] for one of the requests.
+    pub fn form_submission(
+        submission: FormSubmission,
+        current_url: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<Self>, RoutingError> {
+        let mut requests = Vec::new();
+        if let Some(route) = &submission.route {
+            let (method, url, target, swap) = route_parts(route);
+            let route_query = Self::get(submission.form, url, target.clone(), swap.clone())?.query;
+            let mut routed = submission.clone();
+            routed.action = Some(url.to_owned());
+            routed.method = Some(method.to_string());
+            routed.multipart |= routed
+                .entries
+                .iter()
+                .any(|entry| matches!(entry.value, FormValue::File(_)));
+            let mut request =
+                Self::form(routed, current_url, target.clone(), swap.clone(), max_bytes)?;
+            if method == Method::Get {
+                request.query = route_query.into_iter().chain(request.query).collect();
+            }
+            requests.push(request);
+        }
+        if submission.action.is_some() || submission.route.is_none() {
+            let routed = submission.route.is_some();
+            let mut request = Self::form(
+                submission,
+                current_url,
+                Selector::SelfTarget,
+                SwapStrategy::This,
+                max_bytes,
+            )?;
+            if routed {
+                // Its own scope, so it neither replaces nor duplicates the route.
+                request.trigger = Trigger::Route;
+                "form-action".clone_into(&mut request.scope);
+            }
+            requests.push(request);
+        }
+        Ok(requests)
     }
 
     /// Apply J's captured successful controls, including only the selected submitter.
@@ -1112,6 +1130,45 @@ impl RouteWorker {
     }
 }
 
+/// An authored route's method, URL, target and swap.
+const fn route_parts(
+    route: &hyperchad_transformer::models::Route,
+) -> (Method, &String, &Selector, &SwapStrategy) {
+    use hyperchad_transformer::models::Route;
+    match route {
+        Route::Get {
+            route,
+            target,
+            strategy,
+            ..
+        } => (Method::Get, route, target, strategy),
+        Route::Post {
+            route,
+            target,
+            strategy,
+            ..
+        } => (Method::Post, route, target, strategy),
+        Route::Put {
+            route,
+            target,
+            strategy,
+            ..
+        } => (Method::Put, route, target, strategy),
+        Route::Delete {
+            route,
+            target,
+            strategy,
+            ..
+        } => (Method::Delete, route, target, strategy),
+        Route::Patch {
+            route,
+            target,
+            strategy,
+            ..
+        } => (Method::Patch, route, target, strategy),
+    }
+}
+
 fn lifecycle_event(
     id: RequestId,
     context: &RequestContext,
@@ -1454,6 +1511,7 @@ mod tests {
             action: Some("/local?action=yes".into()),
             method: Some(method.into()),
             multipart,
+            route: None,
             entries: vec![
                 entry("tag", "a b"),
                 entry("tag", "c&d"),
@@ -1570,6 +1628,62 @@ mod tests {
             route_request(&get, 4096),
             Err(RoutingError::RepeatedQueryKey)
         ));
+    }
+
+    #[test]
+    fn form_route_sets_method_url_target_and_swap_before_action() {
+        use hyperchad_transformer::models::Route;
+        let (_, source) = fixture();
+        let mut submission = form(source, "post", false);
+        submission.entries.truncate(1);
+        submission.route = Some(Route::Get {
+            route: "/search?page=2".into(),
+            trigger: None,
+            target: Selector::Id("results".into()),
+            strategy: SwapStrategy::Children,
+        });
+        let requests =
+            RequestContext::form_submission(submission.clone(), "/current", 4096).unwrap();
+        assert_eq!(requests.len(), 2);
+        let (route, action) = (&requests[0], &requests[1]);
+        assert_eq!(route.method, Method::Get);
+        assert_eq!(route.path, "/search");
+        assert_eq!(
+            route.query,
+            [
+                ("page".to_owned(), "2".to_owned()),
+                ("tag".to_owned(), "a b".to_owned())
+            ]
+        );
+        assert_eq!(route.target, Selector::Id("results".into()));
+        assert_eq!(route.swap, SwapStrategy::Children);
+        assert_eq!(route.trigger, Trigger::Form);
+        // The action still submits, in its own scope so neither cancels the other.
+        assert_eq!(action.method, Method::Post);
+        assert_eq!(action.path, "/local");
+        assert_eq!(action.target, Selector::SelfTarget);
+        assert_ne!(action.scope, route.scope);
+
+        submission.action = None;
+        submission.route = Some(Route::Delete {
+            route: "/playlists/1".into(),
+            trigger: None,
+            target: Selector::SelfTarget,
+            strategy: SwapStrategy::This,
+        });
+        let requests =
+            RequestContext::form_submission(submission.clone(), "/current", 4096).unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, Method::Delete);
+        assert_eq!(requests[0].path, "/playlists/1");
+        assert_eq!(requests[0].body.as_deref().unwrap(), b"tag=a+b");
+
+        // Without a route or action, the browser default: the current URL.
+        submission.route = None;
+        let requests = RequestContext::form_submission(submission, "/current", 4096).unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, "/current");
+        assert_eq!(requests[0].method, Method::Post);
     }
 
     #[test]

@@ -23,6 +23,130 @@ fn report(root: &mut Container, id: &str, trigger: ActionTrigger, name: &str) {
         });
 }
 
+/// One request as the application router received it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Received {
+    method: String,
+    path: String,
+    query: Vec<(String, String)>,
+    body: String,
+}
+
+type Log = std::sync::Arc<std::sync::Mutex<Vec<Received>>>;
+
+/// A router answering every `paths` request with `html`, recording each request.
+fn recording_router(paths: &[&str], html: &'static str) -> (hyperchad_router::Router, Log) {
+    let log = Log::default();
+    let mut router = hyperchad_router::Router::new();
+    for path in paths {
+        let log = log.clone();
+        router = router.with_route(*path, move |request: hyperchad_router::RouteRequest| {
+            log.lock().unwrap().push(Received {
+                method: request.method.to_string(),
+                path: request.path.clone(),
+                query: request.query.clone().into_iter().collect(),
+                body: request
+                    .body
+                    .as_ref()
+                    .map(|body| String::from_utf8_lossy(body).into_owned())
+                    .unwrap_or_default(),
+            });
+            async move {
+                hyperchad_renderer::View {
+                    primary: Some(fixture::parse(html)),
+                    ..Default::default()
+                }
+            }
+        });
+    }
+    (router, log)
+}
+
+fn take(log: &Log) -> Vec<Received> {
+    std::mem::take(&mut *log.lock().unwrap())
+}
+
+fn received(method: &str, path: &str, query: &[(&str, &str)], body: &str) -> Received {
+    Received {
+        method: method.into(),
+        path: path.into(),
+        query: query
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+        body: body.into(),
+    }
+}
+
+fn type_text(driver: &mut Driver, id: &str, text: &str) {
+    driver.click(id);
+    driver.step(vec![egui::Event::Key {
+        key: egui::Key::A,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    }]);
+    driver.step(vec![egui::Event::Text(text.to_owned())]);
+}
+
+#[test]
+fn form_submits_to_its_own_route_target_and_swap() {
+    let (router, log) = recording_router(
+        &["/search", "/clear"],
+        r#"<div id="hit" sx-width="100" sx-height="20">found</div>"#,
+    );
+    let root = fixture::parse(
+        r##"
+        <div id="root" sx-width="640" sx-height="480" sx-padding="20" sx-gap="10">
+            <div id="results" sx-width="200" sx-height="30"></div>
+            <form id="search" hx-post="/search?page=1" hx-target="#results" hx-swap="children" sx-gap="10">
+                <input id="query" type="text" name="query" value="abc" sx-width="200" sx-height="30" />
+                <button id="go" sx-width="100" sx-height="30">Go</button>
+                <button id="clear" hx-get="/clear" hx-target="#results" hx-swap="children" sx-width="100" sx-height="30">Clear</button>
+            </form>
+        </div>
+        "##,
+    );
+    let mut driver = Driver::with_router(root, router);
+    driver.settle_on(&["query", "go", "clear"]);
+
+    driver.click("go");
+    driver.step_until("search response", |driver| {
+        driver.app.geometry().contains_key("hit")
+    });
+    assert_eq!(
+        take(&log),
+        [received("POST", "/search", &[("page", "1")], "query=abc")]
+    );
+    // The response went into the form's target, leaving the form in place.
+    assert!(driver.app.geometry().contains_key("search"));
+
+    // A routed button in the form sends only its own route.
+    driver.click("clear");
+    driver.step_until("clear request", |_| !log.lock().unwrap().is_empty());
+    for _ in 0..10 {
+        driver.step(vec![]);
+    }
+    assert_eq!(take(&log), [received("GET", "/clear", &[], "")]);
+
+    // Enter in the field submits through the form's route too.
+    type_text(&mut driver, "query", "xyz");
+    driver.step(vec![egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    driver.step_until("submit on enter", |_| !log.lock().unwrap().is_empty());
+    assert_eq!(
+        take(&log),
+        [received("POST", "/search", &[("page", "1")], "query=xyz")]
+    );
+    assert!(driver.app.take_diagnostics().is_empty());
+}
+
 fn reported(driver: &mut Driver, name: &str) -> Vec<String> {
     driver
         .app
