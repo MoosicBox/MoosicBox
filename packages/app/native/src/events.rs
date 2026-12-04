@@ -222,8 +222,8 @@ pub async fn set_current_session(session: ApiSession) {
             tracks: session.playlist.tracks.clone(),
         }),
         quality: None,
-        repeat: None,
-        shuffle: None,
+        repeat: Some(session.repeat),
+        shuffle: Some(session.shuffle.clone()),
     };
 
     let state = convert_state(&STATE).await;
