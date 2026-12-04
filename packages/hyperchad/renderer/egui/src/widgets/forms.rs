@@ -1352,6 +1352,51 @@ fn prepare_editor(context: &egui::Context, id: Id, revision: u64) {
     }
 }
 
+/// A browser's default text-field text color (`fieldtext`).
+const FIELD_TEXT: egui::Color32 = egui::Color32::BLACK;
+/// A browser's default text-field border color.
+const FIELD_BORDER: egui::Color32 = egui::Color32::from_rgb(0x76, 0x76, 0x76);
+/// A browser's focus ring color.
+const FIELD_FOCUS: egui::Color32 = egui::Color32::from_rgb(0x00, 0x5f, 0xcc);
+const FIELD_RADIUS: f32 = 2.0;
+/// The browser's default text-field border and padding on each side.
+const FIELD_INSET_X: f32 = 4.0;
+const FIELD_INSET_Y: f32 = 3.0;
+
+/// Whether a text field keeps the browser's own chrome: a white field with a
+/// thin gray border, black text (`field`/`fieldtext`, which an input doesn't
+/// inherit) and the default padding the calculator reserved inside its box.
+/// Authored padding or borders replace it.
+fn default_field_chrome(authored: &Container) -> bool {
+    [
+        &authored.padding_left,
+        &authored.padding_right,
+        &authored.padding_top,
+        &authored.padding_bottom,
+    ]
+    .iter()
+    .all(|x| x.is_none())
+        && [
+            &authored.border_left,
+            &authored.border_right,
+            &authored.border_top,
+            &authored.border_bottom,
+        ]
+        .iter()
+        .all(|x| x.is_none())
+}
+
+fn paint_default_field(painter: &egui::Painter, rect: egui::Rect, scale: f32) {
+    painter.rect(
+        rect,
+        FIELD_RADIUS * scale,
+        egui::Color32::WHITE,
+        egui::Stroke::new(scale, FIELD_BORDER),
+        egui::StrokeKind::Inside,
+    );
+}
+
+#[allow(clippy::too_many_lines)]
 fn paint_text(
     ui: &mut egui::Ui,
     field: &mut Field,
@@ -1392,9 +1437,15 @@ fn paint_text(
         whitespace,
     )?;
     let font = template.sections[0].format.font_id.clone();
-    let foreground = style
-        .color
-        .map_or_else(|| ui.visuals().text_color(), super::paint::color);
+    let default_chrome = default_field_chrome(authored);
+    let default_field = default_chrome && authored.background.is_none();
+    let foreground = if default_field && authored.color.is_none() {
+        FIELD_TEXT
+    } else {
+        style
+            .color
+            .map_or_else(|| ui.visuals().text_color(), super::paint::color)
+    };
     template.sections[0].format.color = foreground;
     let password = field.spec.kind == ControlKind::Password;
     let mut layouter = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, width: f32| {
@@ -1427,6 +1478,16 @@ fn paint_text(
     } else {
         egui::TextEdit::singleline(&mut *value).align(egui::Align2::LEFT_CENTER)
     };
+    let scale = geometry.transform.scale;
+    if default_field {
+        paint_default_field(ui.painter(), rect, scale);
+    }
+    let margin = if default_chrome {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        egui::Margin::symmetric((FIELD_INSET_X * scale) as i8, (FIELD_INSET_Y * scale) as i8)
+    } else {
+        egui::Margin::ZERO
+    };
     let response = ui
         .add_enabled_ui(!field.disabled, |ui| {
             ui.put(
@@ -1439,13 +1500,22 @@ fn paint_text(
                     .password(password)
                     .interactive(!field.readonly)
                     .hint_text(placeholder)
-                    .margin(egui::Margin::ZERO)
+                    .frame(egui::Frame::NONE)
+                    .margin(margin)
                     .min_size(rect.size())
                     .desired_rows(1)
                     .desired_width(rect.width()),
             )
         })
         .inner;
+    if default_field && response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            FIELD_RADIUS * scale,
+            egui::Stroke::new(2.0 * scale, FIELD_FOCUS),
+            egui::StrokeKind::Inside,
+        );
+    }
     // Password values are emitted only as event payloads, never WidgetInfo text.
     if response.changed() {
         changed_value = Some(value.clone());
