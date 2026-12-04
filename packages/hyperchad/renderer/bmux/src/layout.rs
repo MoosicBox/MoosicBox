@@ -1455,6 +1455,11 @@ impl<M: LeafMeasure> Engine<'_, M> {
 
     /// Builds `node`, recording what nodes with an ID were built from for
     /// [`relayout`].
+    ///
+    /// A build must depend only on its arguments, the node's subtree, the
+    /// options and the measurer, and a parent may read only the parts of a
+    /// child's build in [`incremental::Geometry`]: [`relayout`] reuses a
+    /// subtree whenever those are unchanged.
     #[allow(clippy::too_many_arguments)]
     fn node<'a>(
         &self,
@@ -1673,6 +1678,8 @@ impl<M: LeafMeasure> Engine<'_, M> {
         style: &TextStyle,
         depth: usize,
     ) -> Result<u64, LayoutError> {
+        // Like a build, this may depend only on its arguments and the
+        // subtree; `relayout` replays the queries made of nodes with an ID
         let width = self.intrinsic_inner(node, path, available, style, depth)?;
         if node.str_id.is_some() {
             self.recorder.borrow_mut().intrinsic(
@@ -2389,6 +2396,8 @@ impl<M: LeafMeasure> Engine<'_, M> {
     ) -> Result<(), LayoutError> {
         #[cfg(test)]
         positioned_work::resolve();
+        // Placement may depend only on these arguments and the draft, which
+        // `relayout` records for nodes with an ID to place them again
         if draft.source.str_id.is_some() {
             self.recorder.borrow_mut().placed(
                 &draft.key,

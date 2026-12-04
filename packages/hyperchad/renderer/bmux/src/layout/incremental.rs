@@ -35,7 +35,9 @@ pub(super) struct BuildInputs {
     pub depth: usize,
 }
 
-/// The sizes a build gave its parent.
+/// Everything a parent reads of its child's build. A parent that reads more
+/// of a child (its text, for baseline alignment, say) must add it here, or a
+/// changed child may be reused where its parent would lay out differently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Geometry {
     width: u64,
@@ -206,7 +208,26 @@ pub fn relayout(
     }
     tree.scroll_index = Arc::new(ScrollIndex::build(new_root, &tree));
     tree.records = Arc::new(records);
+    #[cfg(test)]
+    assert_matches_full_layout(&tree, new_root, options, measurer);
     Ok(Some(tree))
+}
+
+/// In tests, every incremental layout, wherever it comes from, must equal a
+/// full layout of the same document.
+#[cfg(test)]
+fn assert_matches_full_layout(
+    tree: &LayoutTree,
+    root: &Container,
+    options: &LayoutOptions,
+    measurer: &impl LeafMeasure,
+) {
+    let full = super::layout(root, options, measurer).expect("laid out incrementally, so in full");
+    assert_eq!(
+        format!("{tree:?}"),
+        format!("{full:?}"),
+        "an incremental layout differs from a full one",
+    );
 }
 
 /// Appends the paths where `new` differs from `old`, each with whether the
@@ -499,8 +520,10 @@ fn overflow(source: &Container, node: &super::ResolvedNode) -> CellRect {
 
 #[cfg(test)]
 mod tests {
-    use hyperchad_transformer::Number;
-    use hyperchad_transformer_models::{LayoutDirection, LayoutOverflow};
+    use hyperchad_transformer::{HeaderSize, Number};
+    use hyperchad_transformer_models::{
+        AlignItems, JustifyContent, LayoutDirection, LayoutOverflow, TextAlign,
+    };
 
     use super::super::{DefaultLeafMeasure, ScrollOffset, layout};
     use super::*;
@@ -699,6 +722,50 @@ mod tests {
             self.chance(20)
                 .then(|| Number::Integer(i64::try_from(self.below(3) * 8).unwrap()))
         }
+        fn element(&mut self) -> Element {
+            match self.below(12) {
+                0 => Element::Span,
+                1 => Element::Heading {
+                    size: HeaderSize::H2,
+                },
+                2 => Element::Button { r#type: None },
+                3 => Element::Anchor {
+                    target: None,
+                    href: Some("/x".into()),
+                },
+                4 => Element::Details {
+                    open: Some(self.chance(50)),
+                },
+                5 => Element::Section,
+                6 => Element::ListItem,
+                _ => Element::Div,
+            }
+        }
+        fn justify(&mut self) -> Option<JustifyContent> {
+            match self.below(6) {
+                0 => Some(JustifyContent::Start),
+                1 => Some(JustifyContent::Center),
+                2 => Some(JustifyContent::End),
+                3 => Some(JustifyContent::SpaceBetween),
+                _ => None,
+            }
+        }
+        fn align(&mut self) -> Option<AlignItems> {
+            match self.below(5) {
+                0 => Some(AlignItems::Start),
+                1 => Some(AlignItems::Center),
+                2 => Some(AlignItems::End),
+                _ => None,
+            }
+        }
+        fn text_align(&mut self) -> Option<TextAlign> {
+            match self.below(5) {
+                0 => Some(TextAlign::Start),
+                1 => Some(TextAlign::Center),
+                2 => Some(TextAlign::End),
+                _ => None,
+            }
+        }
         fn words(&mut self) -> String {
             (0..=self.below(12))
                 .map(|_| ["a", "song", "album", "0:01", "longer-word", "x"][self.index(6)])
@@ -712,6 +779,20 @@ mod tests {
             return text(&random.words());
         }
         let mut node = Container {
+            element: random.element(),
+            justify_content: random.justify(),
+            align_items: random.align(),
+            text_align: random.text_align(),
+            column_gap: random.edge(),
+            row_gap: random.edge(),
+            min_width: random.chance(15).then(|| random.length()).flatten(),
+            max_width: random.chance(15).then(|| random.length()).flatten(),
+            min_height: random.chance(10).then(|| random.length()).flatten(),
+            max_height: random.chance(10).then(|| random.length()).flatten(),
+            padding_right: random.edge(),
+            padding_bottom: random.edge(),
+            margin_top: random.edge(),
+            margin_right: random.edge(),
             direction: if random.chance(50) {
                 LayoutDirection::Row
             } else {
@@ -756,8 +837,12 @@ mod tests {
             let index = random.index(node.children.len());
             return random_edit(random, &mut node.children[index]);
         }
-        match random.below(6) {
+        match random.below(10) {
             0 if matches!(node.element, Element::Text { .. }) => *node = text(&random.words()),
+            6 => node.justify_content = random.justify(),
+            7 => node.align_items = random.align(),
+            8 => node.column_gap = random.edge(),
+            9 => node.min_width = random.length(),
             1 => node.children.push(text(&random.words())),
             2 if !node.children.is_empty() => {
                 node.children.pop();
