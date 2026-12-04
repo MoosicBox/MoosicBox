@@ -3044,6 +3044,15 @@ pub struct Container {
     /// layout metadata, not an authored attribute.
     #[cfg(feature = "layout")]
     pub calculated_text_wrap_width: Option<f32>,
+    /// Natural size (width, height) of replaced content, such as a decoded
+    /// image, in logical pixels.
+    ///
+    /// Supplied by a renderer before layout once it knows it; an image with
+    /// one or no authored dimension takes the other from it, keeping the
+    /// intrinsic aspect ratio, like an HTML `<img>`. This is transient layout
+    /// input, not an authored attribute.
+    #[cfg(feature = "layout")]
+    pub intrinsic_size: Option<(f32, f32)>,
     /// Right scrollbar offset in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
     pub scrollbar_right: Option<f32>,

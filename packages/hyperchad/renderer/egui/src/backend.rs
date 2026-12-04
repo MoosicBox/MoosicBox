@@ -315,6 +315,12 @@ pub trait FramePainter {
     fn take_changes(&mut self) -> Vec<(ElementStamp, crate::events::EventValue)> {
         Vec::new()
     }
+    /// Whether layout input supplied by [`Self::prepare_layout`] changed since
+    /// the last call (say, a decoded image's natural size): the document must
+    /// be laid out again.
+    fn take_layout_invalidation(&mut self) -> bool {
+        false
+    }
 }
 
 /// Interaction evidence retained until the event lane consumes this frame.
@@ -1179,9 +1185,11 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
             rect: ctx.content_rect(),
             zoom: 1.0,
         };
+        let layout_input_changed = painter.take_layout_invalidation();
         let projection_dirty = self.viewport.as_ref().is_none_or(|old| {
             old.rect != viewport.rect || old.zoom.to_bits() != viewport.zoom.to_bits()
         }) || self.action_dirty
+            || layout_input_changed
             || mutations.iter().any(|mutation| mutation.layout_dirty);
         let mut wheel_changed = false;
         // A mailbox/action/viewport change invalidates the old hit targets and

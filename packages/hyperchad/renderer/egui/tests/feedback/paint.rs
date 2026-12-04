@@ -250,6 +250,62 @@ fn textured(shape: &Shape) -> bool {
 }
 
 #[test]
+fn images_lay_out_from_their_natural_aspect_ratio_and_fill_their_box() {
+    let directory = std::env::temp_dir().join(format!(
+        "hyperchad-egui-paint-{}-natural",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("wide.png");
+    image::RgbaImage::from_pixel(32, 16, image::Rgba([40, 40, 200, 255]))
+        .save(&path)
+        .unwrap();
+    let source = format!("file://{}", path.display());
+    let mut driver = Driver::new(view(&format!(
+        r##"
+        <div sx-dir="col" sx-width="600" sx-height="400">
+            <img id="by-width" src="{source}" sx-width="120" />
+            <img id="by-height" src="{source}" sx-height="30" />
+            <img id="natural" src="{source}" />
+            <img id="authored" src="{source}" sx-width="50" sx-height="50" />
+        </div>
+        "##
+    )));
+    step_until(&mut driver, |shapes| {
+        shapes.iter().filter(|shape| textured(shape)).count() == 4
+    });
+    // The natural size arrives with the decoded image and lays it out again.
+    for _ in 0..4 {
+        driver.step(vec![]);
+    }
+    let geometry = driver.app.geometry();
+    assert_eq!(geometry["by-width"].size(), egui::vec2(120.0, 60.0));
+    assert_eq!(geometry["by-height"].size(), egui::vec2(60.0, 30.0));
+    assert_eq!(geometry["natural"].size(), egui::vec2(32.0, 16.0));
+    assert_eq!(geometry["authored"].size(), egui::vec2(50.0, 50.0));
+    // `object-fit` unset is fill: the texture covers the whole box, also the
+    // square one, with the whole image.
+    let painted = shapes(&driver.step(vec![]));
+    let authored = geometry["authored"];
+    assert!(
+        painted.iter().any(|shape| match shape {
+            Shape::Rect(rect) => rect.brush.is_some() && rect.rect == authored,
+            Shape::Mesh(mesh) =>
+                mesh.texture_id != egui::TextureId::default()
+                    && egui::Rect::from_points(
+                        &mesh
+                            .vertices
+                            .iter()
+                            .map(|vertex| vertex.pos)
+                            .collect::<Vec<_>>()
+                    ) == authored,
+            _ => false,
+        }),
+        "{painted:?}"
+    );
+}
+
+#[test]
 fn image_with_border_radius_paints_as_a_rounded_texture() {
     let source = png_source("own");
     let mut driver = Driver::new(view(&format!(

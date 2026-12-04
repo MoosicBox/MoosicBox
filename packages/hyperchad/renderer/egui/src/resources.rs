@@ -190,7 +190,14 @@ impl LoadRequest {
 /// Decoded CPU data only; the private ticket cannot be forged by the resolver.
 pub struct LoadCompletion {
     request: LoadRequest,
-    result: Result<ColorImage, String>,
+    result: Result<Decoded, String>,
+}
+
+/// A decoded image.
+struct Decoded {
+    image: ColorImage,
+    /// Rasterized from a vector image (SVG) at the requested target size.
+    vector: bool,
 }
 
 /// Backend-owned receiver/sender; clone for an existing async execution facility.
@@ -236,6 +243,14 @@ struct Entry {
     cancelled: Option<Arc<AtomicBool>>,
     texture: Option<TextureHandle>,
     bytes: usize,
+    /// Natural size of the decoded image in logical pixels: its pixel size
+    /// for a raster, its own width and height for an SVG.
+    natural: Option<Vec2>,
+    /// Raster size the texture was made for; a vector image is rasterized
+    /// again when its box needs another.
+    target: [u32; 2],
+    /// Whether the texture is a rasterized vector image (SVG).
+    vector: bool,
 }
 
 impl Entry {
@@ -266,6 +281,11 @@ pub struct ImageResources {
     diagnostic: Option<String>,
     /// Ancestor rounded clips for the next paint of this image.
     clips: Option<(ElementStamp, Vec<RoundedClip>)>,
+    /// A natural size changed since layout last asked.
+    natural_changed: bool,
+    /// Display density and viewport size of the last paint.
+    density: f32,
+    viewport: Vec2,
 }
 
 impl ImageResources {
@@ -284,6 +304,9 @@ impl ImageResources {
                 next_ticket: 0,
                 diagnostic: None,
                 clips: None,
+                natural_changed: false,
+                density: 1.0,
+                viewport: Vec2::ZERO,
             },
             ResourceWorker {
                 requests: receiver,
@@ -438,7 +461,7 @@ impl ImageResources {
             }
             entry.cancelled = None;
             match completion.result {
-                Ok(image) => {
+                Ok(Decoded { image, vector }) => {
                     let bytes = image.pixels.len().saturating_mul(4);
                     let max_side = context.input(|input| input.max_texture_side);
                     if image.size.iter().any(|side| *side > max_side) {
@@ -448,6 +471,13 @@ impl ImageResources {
                         entry.status =
                             ResourceStatus::Failed("image texture budget exhausted".into());
                     } else {
+                        let natural = image.source_size;
+                        if natural.x > 0.0 && natural.y > 0.0 && entry.natural != Some(natural) {
+                            entry.natural = Some(natural);
+                            self.natural_changed = true;
+                        }
+                        entry.vector = vector;
+                        entry.target = request.target;
                         entry.texture = Some(context.load_texture(
                             format!("hyperchad-image-{}", request.ticket),
                             image,
@@ -463,6 +493,87 @@ impl ImageResources {
         }
         self.permits.retain(|permit| permit.strong_count() > 0);
         accepted
+    }
+
+    /// Selects the responsive source for the box in `geometry` and queues
+    /// its load when the image is eager or `visible`.
+    fn select_and_queue(
+        &mut self,
+        stamp: ElementStamp,
+        element: &Element,
+        geometry: &NodeGeometry<ElementKey>,
+        visible: bool,
+    ) -> Result<(), String> {
+        let Element::Image {
+            source,
+            source_set,
+            sizes,
+            loading,
+            ..
+        } = element
+        else {
+            return Err("image adapter received a non-image node".into());
+        };
+        let rect = geometry.content_box;
+        let (density, viewport) = (self.density, self.viewport);
+        let slot = sizes.as_ref().map_or_else(
+            || rect.width(),
+            |size| size.calc(rect.width(), viewport.x, viewport.y),
+        );
+        let selected = select_source(source.as_deref(), source_set.as_deref(), slot, density);
+        let entry = self
+            .entries
+            .get_mut(&stamp.key)
+            .ok_or("image adapter must reconcile before painting")?;
+        if entry.stamp != stamp || geometry.key != stamp.key {
+            return Err("image stamp/geometry mismatch".into());
+        }
+        match selected {
+            Ok(source) => {
+                if entry.source.as_deref() != Some(&source) {
+                    entry.cancel();
+                    entry.source = Some(source);
+                    entry.natural = None;
+                    entry.status = ResourceStatus::Deferred;
+                }
+            }
+            Err(error) => {
+                entry.cancel();
+                entry.source = None;
+                entry.status = ResourceStatus::Failed(error);
+            }
+        }
+        let lazy = *loading == Some(ImageLoading::Lazy);
+        if !lazy || visible {
+            let target = raster_target(rect.size(), density, self.limits.max_dimension);
+            match target {
+                Ok(target) => {
+                    let entry = self
+                        .entries
+                        .get_mut(&stamp.key)
+                        .ok_or("image state missing")?;
+                    // A vector image rasterizes again for a new box size (say,
+                    // once its natural size laid it out), keeping the old
+                    // texture until the new one is installed.
+                    if entry.vector
+                        && entry.status == ResourceStatus::Ready
+                        && entry.target != target
+                    {
+                        entry.status = ResourceStatus::Deferred;
+                    }
+                    self.queue(stamp.key, target)?;
+                }
+                Err(error) => {
+                    let entry = self
+                        .entries
+                        .get_mut(&stamp.key)
+                        .ok_or("image state missing")?;
+                    entry.cancel();
+                    entry.status = ResourceStatus::Failed(error);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn queue(&mut self, key: ElementKey, target: [u32; 2]) -> Result<(), String> {
@@ -554,6 +665,9 @@ impl WidgetAdapter for ImageResources {
                 cancelled: None,
                 texture: None,
                 bytes: 0,
+                natural: None,
+                target: [0, 0],
+                vector: false,
             });
         }
         Ok(())
@@ -567,62 +681,14 @@ impl WidgetAdapter for ImageResources {
         calculated: &Container,
         geometry: &NodeGeometry<ElementKey>,
     ) -> Result<NodeOutput, String> {
-        let Element::Image {
-            source,
-            source_set,
-            sizes,
-            loading,
-            fit,
-            alt,
-        } = &authored.element
-        else {
+        let Element::Image { fit, alt, .. } = &authored.element else {
             return Err("image adapter received a non-image node".into());
         };
         let rect = geometry.content_box;
-        let density = ui.ctx().pixels_per_point();
-        let viewport = ui.ctx().content_rect().size();
-        let slot = sizes.as_ref().map_or_else(
-            || rect.width(),
-            |size| size.calc(rect.width(), viewport.x, viewport.y),
-        );
-        let selected = select_source(source.as_deref(), source_set.as_deref(), slot, density);
-        let entry = self
-            .entries
-            .get_mut(&stamp.key)
-            .ok_or("image adapter must reconcile before painting")?;
-        if entry.stamp != stamp || geometry.key != stamp.key {
-            return Err("image stamp/geometry mismatch".into());
-        }
-        match selected {
-            Ok(source) => {
-                if entry.source.as_deref() != Some(&source) {
-                    entry.cancel();
-                    entry.source = Some(source);
-                    entry.status = ResourceStatus::Deferred;
-                }
-            }
-            Err(error) => {
-                entry.cancel();
-                entry.source = None;
-                entry.status = ResourceStatus::Failed(error);
-            }
-        }
         let visible = geometry.visible_bounds().is_some() && rect.intersects(ui.clip_rect());
-        let lazy = *loading == Some(ImageLoading::Lazy);
-        if !lazy || visible {
-            let target = raster_target(rect.size(), density, self.limits.max_dimension);
-            match target {
-                Ok(target) => self.queue(stamp.key, target)?,
-                Err(error) => {
-                    let entry = self
-                        .entries
-                        .get_mut(&stamp.key)
-                        .ok_or("image state missing")?;
-                    entry.cancel();
-                    entry.status = ResourceStatus::Failed(error);
-                }
-            }
-        }
+        self.density = ui.ctx().pixels_per_point();
+        self.viewport = ui.ctx().content_rect().size();
+        self.select_and_queue(stamp, &authored.element, geometry, visible)?;
         let entry = self.entries.get(&stamp.key).ok_or("image state missing")?;
         let response = ui.interact(
             rect,
@@ -652,7 +718,6 @@ impl WidgetAdapter for ImageResources {
                 &painter,
                 entry,
                 rect,
-                density,
                 fit.unwrap_or_default(),
                 alt.as_deref(),
                 &clips,
@@ -670,6 +735,28 @@ impl WidgetAdapter for ImageResources {
 
     fn set_rounded_clips(&mut self, source: ElementStamp, clips: &[RoundedClip]) {
         self.clips = Some((source, clips.to_vec()));
+    }
+
+    /// An eager image loads whatever its box: one without an authored size
+    /// is empty, so never painted, until its natural size lays it out.
+    fn prepare_node(
+        &mut self,
+        stamp: ElementStamp,
+        authored: &Container,
+        geometry: &NodeGeometry<ElementKey>,
+    ) -> Result<(), String> {
+        if geometry.visible_bounds().is_some() || !self.entries.contains_key(&stamp.key) {
+            return Ok(());
+        }
+        self.select_and_queue(stamp, &authored.element, geometry, false)
+    }
+
+    fn intrinsic_size(&self, key: ElementKey) -> Option<Vec2> {
+        self.entries.get(&key).and_then(|entry| entry.natural)
+    }
+
+    fn take_layout_invalidation(&mut self) -> bool {
+        std::mem::take(&mut self.natural_changed)
     }
 
     fn pending_resources(&self) -> usize {
@@ -690,13 +777,13 @@ fn paint_entry(
     painter: &egui::Painter,
     entry: &Entry,
     rect: Rect,
-    density: f32,
     fit: ImageFit,
     alt: Option<&str>,
     clips: &[RoundedClip],
 ) {
     if let Some(texture) = &entry.texture {
-        let (destination, uv) = fitted(rect, texture.size_vec2() / density, fit);
+        let natural = entry.natural.unwrap_or_else(|| texture.size_vec2());
+        let (destination, uv) = fitted(rect, natural, fit);
         painter.add(clipped_image(
             texture.id(),
             destination,
@@ -816,27 +903,35 @@ fn raster_target(size: Vec2, density: f32, maximum: u32) -> Result<[u32; 2], Str
     Ok([dimension(size.x)?, dimension(size.y)?])
 }
 
+/// Where an image with the natural size `intrinsic` (logical pixels) draws
+/// in its content box `rect`, with which texture coordinates, like CSS
+/// `object-fit`.
+///
+/// [`ImageFit::Default`] is what the HTML renderer emits as `object-fit:
+/// unset`: the initial `fill`. An image keeps its aspect ratio through its
+/// box instead: one with one or no authored dimension is laid out from its
+/// natural size (`Container::intrinsic_size`).
 fn fitted(rect: Rect, intrinsic: Vec2, fit: ImageFit) -> (Rect, Rect) {
     let uv = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
     if !intrinsic.x.is_finite() || !intrinsic.y.is_finite() || intrinsic.min_elem() <= 0.0 {
         return (rect, uv);
     }
     match fit {
-        ImageFit::Fill => (rect, uv),
+        ImageFit::Default | ImageFit::Fill => (rect, uv),
         ImageFit::Cover => {
             let scale = (rect.size() / intrinsic).max_elem();
             let fraction = rect.size() / (intrinsic * scale);
             (rect, Rect::from_center_size(egui::pos2(0.5, 0.5), fraction))
         }
         ImageFit::None => (Rect::from_center_size(rect.center(), intrinsic), uv),
-        ImageFit::Default | ImageFit::Contain => {
+        ImageFit::Contain => {
             let scale = (rect.size() / intrinsic).min_elem();
             (Rect::from_center_size(rect.center(), intrinsic * scale), uv)
         }
     }
 }
 
-fn decode(bytes: &[u8], target: [u32; 2], limits: ResourceLimits) -> Result<ColorImage, String> {
+fn decode(bytes: &[u8], target: [u32; 2], limits: ResourceLimits) -> Result<Decoded, String> {
     if bytes.len() > limits.max_encoded_bytes {
         return Err("encoded image budget exceeded".into());
     }
@@ -889,7 +984,7 @@ fn decode(bytes: &[u8], target: [u32; 2], limits: ResourceLimits) -> Result<Colo
     if image.pixels.len().saturating_mul(4) > limits.max_decoded_bytes {
         return Err("decoded image budget exceeded".into());
     }
-    Ok(image)
+    Ok(Decoded { image, vector: svg })
 }
 
 // Infer the transitive SVG options type through its public loader signature.
@@ -1494,7 +1589,10 @@ mod tests {
             max_dimension: 8,
             ..ResourceLimits::default()
         };
-        assert_eq!(decode(SVG, [u32::MAX; 2], limits).unwrap().size, [8, 4]);
+        assert_eq!(
+            decode(SVG, [u32::MAX; 2], limits).unwrap().image.size,
+            [8, 4]
+        );
         assert!(
             decode(
                 SVG,
@@ -1542,5 +1640,33 @@ mod tests {
         let (covered, uv) = fitted(rect, intrinsic, ImageFit::Cover);
         assert_eq!(covered, rect);
         assert_eq!(uv.size(), egui::vec2(0.5, 1.0));
+        // `object-fit: unset` (Default) is the initial `fill`, like `fill`.
+        for fit in [ImageFit::Default, ImageFit::Fill] {
+            let (filled, uv) = fitted(rect, intrinsic, fit);
+            assert_eq!(filled, rect);
+            assert_eq!(
+                uv,
+                Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0))
+            );
+        }
+        let (unscaled, _) = fitted(rect, intrinsic, ImageFit::None);
+        assert_eq!(unscaled.size(), intrinsic);
+    }
+
+    #[test]
+    fn decoded_natural_size_is_layout_input_and_invalidates_layout_once() {
+        let (document, key, mut resources, worker) = fixture(ResourceLimits::default());
+        let context = egui::Context::default();
+        assert_eq!(resources.intrinsic_size(key), None);
+        assert!(!resources.take_layout_invalidation());
+        resources.queue(key, [16, 8]).unwrap();
+        let request = worker.try_request().unwrap();
+        submit(&worker, request.decode(SVG), &context);
+        assert_eq!(resources.install_completions(&document, &context), 1);
+        // The SVG's own width and height, whatever it was rasterized at.
+        assert_eq!(resources.intrinsic_size(key), Some(egui::vec2(8.0, 4.0)));
+        assert!(resources.take_layout_invalidation());
+        assert!(!resources.take_layout_invalidation());
+        assert!(resources.entries[&key].vector);
     }
 }

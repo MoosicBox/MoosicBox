@@ -117,6 +117,30 @@ pub trait WidgetAdapter {
     fn pending_resources(&self) -> usize {
         0
     }
+
+    /// Prepare one node, visible or not, before painting; never paints.
+    ///
+    /// # Errors
+    /// * Returns a diagnostic for unsupported data.
+    fn prepare_node(
+        &mut self,
+        _stamp: ElementStamp,
+        _authored: &Container,
+        _geometry: &NodeGeometry<ElementKey>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Natural size of the replaced content of `key` (a decoded image), in
+    /// logical pixels, for layout.
+    fn intrinsic_size(&self, _key: ElementKey) -> Option<egui::Vec2> {
+        None
+    }
+
+    /// Whether an [`Self::intrinsic_size`] changed since the last call.
+    fn take_layout_invalidation(&mut self) -> bool {
+        false
+    }
 }
 
 /// Fully installed production widget stack. The resource worker must be serviced

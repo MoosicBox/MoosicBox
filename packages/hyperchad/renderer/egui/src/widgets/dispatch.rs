@@ -110,7 +110,13 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
     ) -> Result<(), String> {
         self.calculated_text_paths.clear();
         crate::text_layout::apply_user_agent_weights(roots);
-        Self::prepare_layout(self, document, roots)
+        Self::prepare_layout(self, document, roots)?;
+        apply_intrinsic_sizes(document, &document.root_keys(), roots, &self.resources);
+        Ok(())
+    }
+
+    fn take_layout_invalidation(&mut self) -> bool {
+        self.resources.take_layout_invalidation()
     }
 
     fn allows_node(&self, key: ElementKey) -> bool {
@@ -120,7 +126,7 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
     fn prepare_node(
         &mut self,
         stamp: ElementStamp,
-        _authored: &Container,
+        authored: &Container,
         calculated: &Container,
         geometry: &NodeGeometry<ElementKey>,
     ) -> Result<(), String> {
@@ -168,6 +174,9 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
         self.text_styles.insert(stamp.key, style);
         self.rounded_clips(calculated, geometry);
         self.inherit_cursor(calculated, geometry);
+        if matches!(calculated.element, Element::Image { .. }) {
+            self.resources.prepare_node(stamp, authored, geometry)?;
+        }
         Ok(())
     }
 
@@ -268,6 +277,27 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
         }
         apply_cursor(ui, geometry, cursor, structural.then_some(&output.response));
         Ok(Some(output))
+    }
+}
+
+/// Gives each image of the fresh calculated forest the natural size of its
+/// decoded resource, for the calculator to size it like an HTML `<img>`.
+fn apply_intrinsic_sizes(
+    document: &Document,
+    keys: &[ElementKey],
+    nodes: &mut [Container],
+    resources: &impl WidgetAdapter,
+) {
+    for (&key, node) in keys.iter().zip(nodes) {
+        if matches!(node.element, Element::Image { .. }) {
+            node.intrinsic_size = resources.intrinsic_size(key).map(|size| (size.x, size.y));
+        }
+        apply_intrinsic_sizes(
+            document,
+            &document.children(key),
+            &mut node.children,
+            resources,
+        );
     }
 }
 

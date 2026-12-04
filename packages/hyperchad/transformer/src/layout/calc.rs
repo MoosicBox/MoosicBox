@@ -1167,6 +1167,51 @@ impl<F: FontMetrics> Calculator<F> {
 // Scrollbar gutters, like a browser's classic scrollbars: `overflow: scroll`
 // always reserves one and `overflow: auto` reserves one once its content
 // overflows. The gutter sits inside the border box, so it narrows the content.
+/// Replaced content (images) with a renderer-supplied natural size.
+mod replaced {
+    use crate::{Container, Number};
+
+    /// The content size on one axis of an image whose size on that axis is
+    /// not authored, like an HTML `<img>`: from the other axis's size through
+    /// the natural aspect ratio when that is known (an authored height for
+    /// the width, the laid-out width for the height), else its natural size.
+    pub(super) fn natural_size(
+        node: &Container,
+        width_axis: bool,
+        view_width: f32,
+        view_height: f32,
+    ) -> Option<f32> {
+        if !matches!(node.element, crate::Element::Image { .. }) {
+            return None;
+        }
+        let (width, height) = node.intrinsic_size?;
+        if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+            return None;
+        }
+        if width_axis {
+            let authored_height = node.height.as_ref().and_then(Number::as_fixed).map(|size| {
+                (size.calc(0.0, view_width, view_height)
+                    - node.content_inset_y().unwrap_or_default())
+                .max(0.0)
+            });
+            Some(authored_height.map_or(width, |authored| authored * width / height))
+        } else {
+            Some(
+                node.calculated_width
+                    .map_or(height, |laid_out| laid_out * height / width),
+            )
+        }
+    }
+
+    /// Whether `node` keeps its natural width instead of stretching across
+    /// a block (non-flex) column, as an inline `<img>` does.
+    pub(super) const fn keeps_natural_width(node: &Container) -> bool {
+        matches!(node.element, crate::Element::Image { .. })
+            && node.width.is_none()
+            && node.intrinsic_size.is_some()
+    }
+}
+
 /// Wrapping columns (`overflow-y: wrap` in a column): a flex column with
 /// `flex-wrap: wrap`, whose items fill one column (flex line) after another.
 mod column_wrap {
@@ -1564,6 +1609,9 @@ macro_rules! calc_size_on_axis {
                         child.calculated_text_wrap_width = Some(f32::INFINITY);
 
                         (None, width)
+                    } else if let Some(size) = $crate::layout::calc::replaced::natural_size(child, stringify!($size) == "width", view_width, view_height) {
+                        paste!(child.[<calculated_ $size>]) = Some(size);
+                        (None, size)
                     } else if child.$size.is_none() && intrinsic_control.is_some() {
                         let (width, height) = intrinsic_control.expect("checked control intrinsic size");
                         let size = if stringify!($size) == "width" { width } else { height };
@@ -2043,8 +2091,14 @@ macro_rules! flex_on_axis {
                                     && $crate::layout::calc::column_wrap::is(parent))
                                 .then(|| parent.calculated_column_gap.unwrap_or_default());
 
+                                // Images are inline in a block column: they keep
+                                // their natural width; flex items stretch.
+                                let block = !parent.is_flex_container();
                                 for child in parent.relative_positioned_elements_mut() {
-                                    if matches!(child.element, Element::Raw { .. } | Element::Text { .. }) {
+                                    if matches!(child.element, Element::Raw { .. } | Element::Text { .. })
+                                        || (block && stringify!($size) == "width"
+                                            && $crate::layout::calc::replaced::keeps_natural_width(child))
+                                    {
                                         continue;
                                     }
 
@@ -13924,6 +13978,61 @@ mod test {
                 100.0,
             );
             pretty_assertions::assert_eq!(widths, vec![56.0, 44.0]);
+        }
+
+        /// The (width, height) of the image child of `markup`'s root, laid
+        /// out with a 200×100 natural size.
+        fn image_size(markup: String, natural: Option<(f32, f32)>) -> (f32, f32) {
+            let mut container: Container = markup.try_into().unwrap();
+            container.children[0].children[0].intrinsic_size = natural;
+            container.calculated_width = Some(400.0);
+            container.calculated_height = Some(400.0);
+            CALCULATOR.calc(&mut container);
+            let image = &container.children[0].children[0];
+            (
+                image.calculated_width.unwrap(),
+                image.calculated_height.unwrap(),
+            )
+        }
+
+        #[test_log::test]
+        fn images_take_a_missing_dimension_from_their_aspect_ratio() {
+            let natural = Some((200.0, 100.0));
+            let size = |markup: maud::Markup| image_size(markup.into_string(), natural);
+            // One authored dimension: the other keeps the aspect ratio.
+            pretty_assertions::assert_eq!(
+                size(html! { div { img src="/a.png" sx-width=(100); } }),
+                (100.0, 50.0)
+            );
+            pretty_assertions::assert_eq!(
+                size(html! { div { img src="/a.png" sx-height=(50); } }),
+                (100.0, 50.0)
+            );
+            // None: the natural size, not stretched across a block column.
+            pretty_assertions::assert_eq!(
+                size(html! { div { img src="/a.png"; } }),
+                (200.0, 100.0)
+            );
+            // A stretched flex item takes its height from the stretched width.
+            pretty_assertions::assert_eq!(
+                size(
+                    html! { div sx-justify-content=(JustifyContent::Start) { img src="/a.png"; } }
+                ),
+                (400.0, 200.0)
+            );
+            // Both authored: the box is as authored (object-fit draws into it).
+            pretty_assertions::assert_eq!(
+                size(html! { div { img src="/a.png" sx-width=(30) sx-height=(30); } }),
+                (30.0, 30.0)
+            );
+            // Until the image is decoded nothing is known.
+            pretty_assertions::assert_eq!(
+                image_size(
+                    html! { div { img src="/a.png" sx-width=(100); } }.into_string(),
+                    None
+                ),
+                (100.0, 0.0)
+            );
         }
 
         #[test_log::test]
