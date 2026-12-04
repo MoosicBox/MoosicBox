@@ -5,6 +5,7 @@ mod fixture;
 mod interaction;
 mod navigation;
 mod paint;
+mod perf;
 mod screenshot;
 
 use driver::Driver;
