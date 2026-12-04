@@ -11626,6 +11626,7 @@ version = "0.5.0"
 dependencies = [
  "actix-web",
  "futures",
+ "log 0.4.34",
  "moosicbox_music_api",
  "moosicbox_music_models",
  "moosicbox_paging",

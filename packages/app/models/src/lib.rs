@@ -101,6 +101,9 @@ pub struct MusicApiSettings {
     pub name: String,
     /// Whether the user is currently logged in to the API
     pub logged_in: bool,
+    /// Which account is signed in, such as its user name or email address,
+    /// where the API says
+    pub account: Option<String>,
     /// Observable authentication lifecycle state.
     #[cfg(feature = "music-api-api")]
     pub auth_state: AuthState,
@@ -144,6 +147,7 @@ pub mod music_api_api {
         fn from(value: ApiMusicApi) -> Self {
             Self {
                 logged_in: value.logged_in,
+                account: value.account,
                 auth_state: value.auth_state,
                 supports_scan: value.supports_scan,
                 scan_enabled: value.scan_enabled,

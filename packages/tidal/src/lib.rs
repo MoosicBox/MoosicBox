@@ -2590,6 +2590,21 @@ pub enum TidalConfigError {
     GetTidalConfig(#[from] db::GetTidalConfigError),
 }
 
+/// The name to show for the signed-in account, from the user Tidal returned
+/// at sign-in (stored as JSON): its user name, else its email address, else
+/// its name. `None` where the sign-in returned none of them.
+#[cfg_attr(not(feature = "db"), allow(dead_code))]
+fn account_name(user: &str) -> Option<String> {
+    let user: serde_json::Value = serde_json::from_str(user).ok()?;
+
+    ["username", "email", "fullName", "nickname"]
+        .into_iter()
+        .filter_map(|field| user.get(field).and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .find(|name| !name.is_empty())
+        .map(ToString::to_string)
+}
+
 /// Builder for configuring and constructing a [`TidalMusicApi`] instance.
 #[derive(Default)]
 pub struct TidalMusicApiBuilder {
@@ -2664,6 +2679,19 @@ impl TidalMusicApiBuilder {
                     crate::db::delete_tidal_configs(&db)
                         .await
                         .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)
+                }
+            }
+        });
+        #[cfg(feature = "db")]
+        let auth = auth.with_account({
+            let db = db.clone();
+            move || {
+                let db = db.clone();
+                async move {
+                    let config = crate::db::get_tidal_config(&db)
+                        .await
+                        .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)?;
+                    Ok(config.and_then(|config| account_name(&config.user)))
                 }
             }
         });
@@ -3522,6 +3550,22 @@ mod tests {
 
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn the_account_is_the_sign_in_user_s_name_or_email() {
+        assert_eq!(
+            account_name(r#"{"userId":1,"username":"me@example.com","email":"other@example.com"}"#)
+                .as_deref(),
+            Some("me@example.com")
+        );
+        assert_eq!(
+            account_name(r#"{"userId":1,"username":" ","email":"me@example.com"}"#).as_deref(),
+            Some("me@example.com")
+        );
+        // A sign-in that didn't return the user stores an empty object
+        assert_eq!(account_name("{}"), None);
+        assert_eq!(account_name(""), None);
+    }
 
     fn playback_info(
         mime_type: &str,

@@ -2384,6 +2384,22 @@ impl QobuzMusicApiBuilder {
                 }
             }
         });
+        // Signing in saves the account's email address
+        #[cfg(feature = "db")]
+        let auth = auth.with_account({
+            let db = db.clone();
+            move || {
+                let db = db.clone();
+                async move {
+                    let config = crate::db::get_qobuz_config(&db)
+                        .await
+                        .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)?;
+                    Ok(config
+                        .map(|config| config.user_email)
+                        .filter(|email| !email.trim().is_empty()))
+                }
+            }
+        });
         let auth = auth.build();
 
         if logged_in {

@@ -508,13 +508,17 @@ fn auth_state_status(settings: &MusicApiSettings, id: &str) -> Containers {
     }
 }
 
-/// Renders that a music service is signed in, with a way to sign out of
-/// services that have a sign-in. The sign-out answers with the settings in
-/// `id`.
+/// Renders that a music service is signed in, and as whom where it says,
+/// with a way to sign out of services that have a sign-in. The sign-out
+/// answers with the settings in `id`.
 fn signed_in(settings: &MusicApiSettings, id: &str) -> Containers {
     container! {
         div direction=row gap=10 align-items=center {
-            div { "Logged in!" }
+            @if let Some(account) = &settings.account {
+                div { "Signed in as " (account) }
+            } @else {
+                div { "Signed in" }
+            }
             @if settings.auth_method.is_some() {
                 button
                     type=button
@@ -1086,6 +1090,38 @@ mod tests {
     }
 
     #[test]
+    fn a_signed_in_music_service_says_which_account() {
+        let settings = |account: Option<&str>| MusicApiSettings {
+            id: "Qobuz".to_string(),
+            name: "Qobuz".to_string(),
+            logged_in: true,
+            account: account.map(ToString::to_string),
+            auth_state: moosicbox_app_models::AuthState::Authenticated,
+            supports_scan: false,
+            scan_enabled: false,
+            run_scan_endpoint: None,
+            auth_method: Some(AuthMethod::UsernamePassword),
+            settings: vec![],
+        };
+        let markup = |settings| {
+            format!(
+                "{:?}",
+                Container {
+                    children: music_api_settings_content(&settings, None),
+                    ..Container::default()
+                }
+            )
+        };
+
+        let known = markup(settings(Some("me@example.com")));
+        assert!(known.contains("me@example.com"), "{known}");
+        assert!(known.contains("Sign out"), "{known}");
+
+        let unknown = markup(settings(None));
+        assert!(unknown.contains("Signed in"), "{unknown}");
+    }
+
+    #[test]
     fn cover_downloads_switch_where_the_server_has_the_setting() {
         let markup = |album, artist| {
             format!(
@@ -1173,6 +1209,7 @@ mod tests {
             id: "Tidal".to_string(),
             name: "Tidal".to_string(),
             logged_in: false,
+            account: None,
             auth_state: moosicbox_app_models::AuthState::AwaitingAuthorization {
                 url: "https://example.com/sign-in".to_string(),
                 needs_pasted_url: true,
@@ -1213,6 +1250,7 @@ mod tests {
             id: "Tidal".to_string(),
             name: "Tidal".to_string(),
             logged_in: true,
+            account: None,
             auth_state: moosicbox_app_models::AuthState::Authenticated,
             supports_scan: false,
             scan_enabled: false,
@@ -1260,6 +1298,7 @@ mod tests {
             id: id.to_string(),
             name: id.to_string(),
             logged_in: false,
+            account: None,
             auth_state: moosicbox_app_models::AuthState::NotConfigured,
             supports_scan: true,
             scan_enabled,

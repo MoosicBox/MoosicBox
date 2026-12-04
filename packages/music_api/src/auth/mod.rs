@@ -166,6 +166,17 @@ type LogoutHook = Arc<
         + Sync,
 >;
 
+/// A source's hook that answers which account is signed in, if it knows.
+type AccountHook = Arc<
+    dyn Fn() -> Pin<
+            Box<
+                dyn Future<Output = Result<Option<String>, Box<dyn std::error::Error + Send>>>
+                    + Send,
+            >,
+        > + Send
+        + Sync,
+>;
+
 /// Builder for constructing `ApiAuth` instances.
 #[derive(Clone)]
 pub struct ApiAuthBuilder {
@@ -183,6 +194,7 @@ pub struct ApiAuthBuilder {
         >,
     >,
     logout: Option<LogoutHook>,
+    account: Option<AccountHook>,
 }
 
 impl std::fmt::Debug for ApiAuthBuilder {
@@ -210,6 +222,7 @@ impl ApiAuthBuilder {
             configured: None,
             validate_credentials: None,
             logout: None,
+            account: None,
         }
     }
 
@@ -274,6 +287,20 @@ impl ApiAuthBuilder {
         self
     }
 
+    /// Sets a function that answers which account is signed in, such as its
+    /// user name or email address, or `None` if the source doesn't know.
+    #[must_use]
+    pub fn with_account<
+        Fut: Future<Output = Result<Option<String>, Box<dyn std::error::Error + Send>>> + Send + 'static,
+        Func: Fn() -> Fut + Send + Sync + 'static,
+    >(
+        mut self,
+        account: Func,
+    ) -> Self {
+        self.account = Some(Arc::new(move || Box::pin(account())));
+        self
+    }
+
     /// Builds the `ApiAuth` instance.
     ///
     /// # Panics
@@ -298,6 +325,7 @@ impl ApiAuthBuilder {
             auth,
             validate_credentials: self.validate_credentials,
             logout: self.logout,
+            account: self.account,
             #[cfg(feature = "auth-poll")]
             pending_authorization: Arc::new(RwLock::new(None)),
         }
@@ -321,6 +349,7 @@ pub struct ApiAuth {
         >,
     >,
     logout: Option<LogoutHook>,
+    account: Option<AccountHook>,
     /// The device code of the poll login in progress.
     #[cfg(feature = "auth-poll")]
     pending_authorization: Arc<RwLock<Option<String>>>,
@@ -408,6 +437,22 @@ impl ApiAuth {
         }
 
         Ok(self.logged_in.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Which account is signed in, such as its user name or email address.
+    /// `None` when signed out, or when the source doesn't say.
+    ///
+    /// # Errors
+    ///
+    /// * If the source fails to look up the account
+    pub async fn account(&self) -> Result<Option<String>, Box<dyn std::error::Error + Send>> {
+        if !self.logged_in.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(None);
+        }
+        match &self.account {
+            Some(account) => account().await,
+            None => Ok(None),
+        }
     }
 
     /// Whether the source can sign out.
@@ -661,6 +706,33 @@ mod test {
         assert!(forgotten.load(Ordering::SeqCst));
         assert!(!auth.is_logged_in().await.unwrap());
         assert_eq!(auth.state(), AuthState::NotConfigured);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn the_signed_in_account_comes_from_the_source_hook_only_while_signed_in() {
+        let auth = ApiAuth::builder()
+            .without_auth()
+            .with_logged_in(true)
+            .with_account(|| async { Ok(Some("me@example.com".to_string())) })
+            .build();
+
+        assert_eq!(
+            auth.account().await.unwrap().as_deref(),
+            Some("me@example.com")
+        );
+
+        auth.set_logged_in(false);
+        assert_eq!(auth.account().await.unwrap(), None);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_source_without_an_account_hook_has_no_account() {
+        let auth = ApiAuth::builder()
+            .without_auth()
+            .with_logged_in(true)
+            .build();
+
+        assert_eq!(auth.account().await.unwrap(), None);
     }
 
     #[test_log::test(switchy_async::test)]

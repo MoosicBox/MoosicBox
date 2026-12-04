@@ -76,6 +76,10 @@ pub struct ApiMusicApi {
     pub name: String,
     /// Whether the user is currently authenticated with this API
     pub logged_in: bool,
+    /// Which account is signed in, such as its user name or email address,
+    /// where the API says
+    #[serde(default)]
+    pub account: Option<String>,
     /// Observable authentication lifecycle state.
     pub auth_state: AuthState,
     /// Whether this API supports library scanning
@@ -114,6 +118,14 @@ pub async fn convert_to_api_music_api(
     api: &dyn MusicApi,
 ) -> Result<ApiMusicApi, moosicbox_music_api::Error> {
     let auth = api.auth();
+    let account = match auth {
+        // Not knowing who's signed in only leaves the account unshown
+        Some(auth) => auth.account().await.unwrap_or_else(|e| {
+            log::warn!("Failed to get the {} account: {e}", api.source());
+            None
+        }),
+        None => None,
+    };
     Ok(ApiMusicApi {
         id: api.source().to_string(),
         name: api.source().to_string_display(),
@@ -124,6 +136,7 @@ pub async fn convert_to_api_music_api(
         } else {
             false
         },
+        account,
         supports_scan: api.supports_scan(),
         scan_enabled: if api.supports_scan() {
             api.scan_enabled().await?
@@ -199,6 +212,7 @@ mod tests {
             id: "qobuz".to_string(),
             name: "Qobuz".to_string(),
             logged_in: true,
+            account: Some("me@example.com".to_string()),
             auth_state: AuthState::Authenticated,
             supports_scan: true,
             scan_enabled: false,
@@ -225,6 +239,7 @@ mod tests {
             id: "tidal".to_string(),
             name: "Tidal".to_string(),
             logged_in: false,
+            account: None,
             auth_state: AuthState::NotConfigured,
             supports_scan: true,
             scan_enabled: true,

@@ -197,6 +197,7 @@ fn a_waiting_sign_in_s_check_replaces_the_music_services_section() {
             id: "Tidal".to_string(),
             name: "Tidal".to_string(),
             logged_in: false,
+            account: None,
             auth_state,
             supports_scan: true,
             scan_enabled: false,
