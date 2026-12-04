@@ -336,6 +336,20 @@
           GIT_CONFIG_VALUE_3 = "true";
         };
 
+        # Input-method stack for the egui IME scenarios (scripts/native-ime.py):
+        # a private D-Bus session, ibus with its XIM bridge and the m17n engines.
+        # The launcher reads the component and schema paths from these variables.
+        eguiVisualIme = {
+          packages = with pkgs; [
+            dbus
+            ibus
+          ];
+          env = {
+            HYPERCHAD_EGUI_IBUS_COMPONENT_PATH = "${pkgs.ibus-engines.m17n}/share/ibus/component:${pkgs.ibus}/share/ibus/component";
+            HYPERCHAD_EGUI_IBUS_SCHEMAS = "${pkgs.ibus}/share/gsettings-schemas/${pkgs.ibus.name}/glib-2.0/schemas";
+          };
+        };
+
         # Egui-based GUI shell
         mkEguiShell =
           {
@@ -691,7 +705,7 @@
           # the virtual pointer/keyboard protocols, and git-lfs for the stored
           # reference screenshots.
           egui-visual-test = pkgs.mkShell {
-            env = gitLfsEnv;
+            env = gitLfsEnv // eguiVisualIme.env;
             packages = with pkgs; [
               (python3.withPackages (python: [
                 python.pillow
@@ -707,7 +721,8 @@
               # Headless wlroots compositor for the Wayland scenarios.
               # Unwrapped: the wrapper would start a D-Bus session and fork sway.
               sway-unwrapped
-            ];
+            ]
+            ++ eguiVisualIme.packages;
             buildInputs = [
               rustToolchain
               pkgs.libx11
