@@ -134,11 +134,14 @@ Submissions send the fields of enclosing parent forms, as vanilla-js does.
 
 ## Phase 6 — Cleanup
 
-- [ ] Remove or implement the dead features (`debug`, `glow`, `profiling`).
-- [ ] Remove stale "v2"/"replacement"/"not exported" comments, stale README
+- [x] Remove or implement the dead features (`debug`, `glow`, `profiling`).
+- [x] Remove stale "v2"/"replacement"/"not exported" comments, stale README
       claims and the workspace `Cargo.toml` comment.
-- [ ] HyperChad examples get an egui feature. Fill in the simulator egui stub.
+- [x] HyperChad examples get an egui feature. Fill in the simulator egui stub.
       Delete the stray `scripts/__pycache__/`.
+
+The simulator's egui feature was removed rather than filled in: every simulator
+renderer is still a placeholder. The examples are compiled, not yet run natively.
 
 ## Done when
 
