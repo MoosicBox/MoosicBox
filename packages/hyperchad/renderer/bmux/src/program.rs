@@ -399,6 +399,9 @@ pub struct BmuxProgram {
     resource_paint_only: bool,
     fixed_image_geometry: bool,
     geometry_dirty: bool,
+    /// A native control changed only how it looks, such as its hover state, so
+    /// the committed layout can be painted again as it is.
+    paint_dirty: bool,
     presentation_started: Option<Instant>,
     clock: Instant,
     location: String,
@@ -501,6 +504,7 @@ impl BmuxProgram {
             resource_paint_only: false,
             fixed_image_geometry: false,
             geometry_dirty: true,
+            paint_dirty: false,
             presentation_started: None,
             clock: Instant::now(),
             location: String::new(),
@@ -638,11 +642,17 @@ impl BmuxProgram {
         Ok(())
     }
 
+    /// Whether something changed that the terminal should show.
+    const fn needs_presentation(&self) -> bool {
+        self.geometry_dirty || self.paint_dirty
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "prepare admission and full baseline publication share transactional state"
     )]
     fn prepare_inner(&mut self) -> Result<(), Error> {
+        let paint_only = std::mem::take(&mut self.paint_dirty);
         self.performance = PerformanceSnapshot {
             sequence: self.performance.sequence.wrapping_add(1),
             ..PerformanceSnapshot::default()
@@ -725,6 +735,35 @@ impl BmuxProgram {
             self.schedule_resources()?;
             log::debug!(
                 "bmux prepare resource-only elapsed_us={}",
+                started.elapsed().as_micros()
+            );
+            self.performance.prepare_us = elapsed_us(started);
+            return Ok(());
+        }
+        // Only a native control's look changed: paint the committed layout again
+        if paint_only
+            && !self.baseline_pending
+            && self.prepared_source_is_current()
+            && !self.geometry_dirty
+            && self.options.open_details == self.controls.details_open()
+            && let Some((generation, tree)) = &self.committed
+            && *generation == self.state.generation()
+            && tree.viewport == self.options.viewport
+        {
+            self.candidate = Some(Arc::clone(tree));
+            self.candidate_projection = self.committed_projection.clone();
+            self.performance.retained_nodes = self
+                .candidate_projection
+                .as_ref()
+                .map_or(tree.nodes.len(), |projection| {
+                    projection.visible_nodes().len()
+                });
+            self.performance.projection_used = self.candidate_projection.is_some();
+            self.retained_layout = self.committed_retained.clone();
+            self.schedule_revealed();
+            self.schedule_resources()?;
+            log::debug!(
+                "bmux prepare paint-only elapsed_us={}",
                 started.elapsed().as_micros()
             );
             self.performance.prepare_us = elapsed_us(started);
@@ -3913,7 +3952,9 @@ impl BmuxProgram {
                 result.events.len()
             );
         }
-        self.geometry_dirty |= result.redraw || result.relayout || !result.events.is_empty();
+        // A repaint alone (hover) keeps the committed layout; see `prepare_inner`
+        self.geometry_dirty |= result.relayout || !result.events.is_empty();
+        self.paint_dirty |= result.redraw;
         // Revalidate each native outcome immediately before dispatch; earlier
         // outcomes may have changed the source/owner of subsequent events.
         self.control_events_admitted(result.events, true)?;
@@ -4579,7 +4620,7 @@ impl Program for BmuxProgram {
                 &BTreeSet::new(),
             )?;
         }
-        Ok(self.drive(if pointer_move && !self.geometry_dirty {
+        Ok(self.drive(if pointer_move && !self.needs_presentation() {
             Update::none()
         } else {
             Update::redraw()
@@ -6862,6 +6903,63 @@ mod runtime_regressions {
             program.state.root().children[0].str_id.as_deref(),
             Some("replacement")
         );
+    }
+
+    #[test]
+    fn native_control_hover_repaints_without_layout() {
+        use bmux_tui::{event::MouseEvent, geometry::Point};
+        use bmux_tui_runtime::Invalidation;
+
+        let mut program = program();
+        program
+            .apply_view(
+                View::from(Container {
+                    children: vec![Container {
+                        str_id: Some("play".into()),
+                        element: Element::Button { r#type: None },
+                        width: Some(hyperchad_transformer::Number::Integer(80)),
+                        height: Some(hyperchad_transformer::Number::Integer(32)),
+                        children: vec![Container {
+                            element: Element::Raw {
+                                value: "Play".into(),
+                            },
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                None,
+            )
+            .unwrap();
+        program.prepare().unwrap();
+        program.commit_prepared();
+        let bounds = program
+            .committed
+            .as_ref()
+            .unwrap()
+            .1
+            .get("play")
+            .unwrap()
+            .bounds;
+        let inside = Point::new(
+            u16::try_from(bounds.x).unwrap(),
+            u16::try_from(bounds.y).unwrap(),
+        );
+
+        let update = program
+            .update(RuntimeEvent::Terminal(Event::Mouse(MouseEvent::new(
+                MouseEventKind::Move,
+                inside,
+            ))))
+            .unwrap();
+
+        assert_ne!(update.invalidation, Invalidation::None, "hover repaints");
+        assert!(!program.geometry_dirty);
+        program.prepare().unwrap();
+        assert_eq!(program.performance.full_layouts, 0);
+        program.commit_prepared();
+        assert!(!program.paint_dirty);
     }
 
     #[test]
