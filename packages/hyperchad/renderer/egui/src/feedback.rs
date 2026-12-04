@@ -339,6 +339,7 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
                 && !ctx.has_pending_images()
                 && self.pending_route_admission.is_none(),
             diagnostics: self.app.diagnostics.clone(),
+            tolerated_diagnostics: Vec::new(),
             pending: Pending {
                 routes: document.pending_requests()
                     + usize::from(self.pending_route_admission.is_some()),
@@ -350,6 +351,29 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
             focused_key,
             nodes,
         }
+    }
+
+    /// The semantic tree the interaction protocol publishes, in document order.
+    ///
+    /// Headless layout snapshots use this; keys and parents are the protocol's
+    /// generation-qualified keys and rectangles are clipped physical pixels.
+    #[cfg(feature = "feedback")]
+    #[must_use]
+    pub fn semantic_nodes(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> Vec<(String, crate::interaction::Node)> {
+        let (mut nodes, _) = self.observation_nodes(ctx);
+        let document = self.app.document();
+        document
+            .keys()
+            .into_iter()
+            .filter_map(|key| {
+                let stamp = document.stamp(key)?;
+                let node_key = format!("{:?}:{}", stamp.key, stamp.generation);
+                nodes.remove(&node_key).map(|node| (node_key, node))
+            })
+            .collect()
     }
 
     #[cfg(feature = "feedback")]

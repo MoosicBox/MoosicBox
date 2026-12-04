@@ -69,6 +69,11 @@ pub struct State {
     pub route: String,
     pub ready: bool,
     pub diagnostics: Vec<String>,
+    /// Diagnostics the consumer declared as known through
+    /// `HYPERCHAD_EGUI_INTERACTION_TOLERATE` (newline-separated exact messages).
+    /// They are reported here instead of in `diagnostics`, so they do not block
+    /// settling; anything else still fails closed.
+    pub tolerated_diagnostics: Vec<String>,
     pub pending: Pending,
     pub client_pixels: [u32; 2],
     pub focused_key: Option<String>,
@@ -368,6 +373,7 @@ enum Event {
 /// filesystem operations run in `poll`/`complete_screenshot`. Drop requests worker shutdown.
 pub struct Interaction {
     nonce: String,
+    tolerated: Vec<String>,
     protocol: Protocol,
     state: Arc<Mutex<Option<State>>>,
     writes: flume::Sender<Write>,
@@ -435,9 +441,16 @@ impl Interaction {
                             }
                         })
                         .map_err(|_| "cannot spawn interaction I/O worker")?;
+                    let tolerated = std::env::var("HYPERCHAD_EGUI_INTERACTION_TOLERATE")
+                        .unwrap_or_default()
+                        .lines()
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_owned)
+                        .collect();
                     Ok(Some(Self {
                         protocol: Protocol::new(nonce.clone()),
                         nonce,
+                        tolerated,
                         state,
                         writes,
                         events,
@@ -461,6 +474,11 @@ impl Interaction {
     /// * Invalid/oversized snapshot, worker/path failure, or capture acknowledgement
     ///   failure. Such errors must fail the host interaction run, not be ignored.
     pub fn poll(&mut self, mut state: State) -> Result<Option<CaptureRequest>, String> {
+        let (tolerated, diagnostics) = std::mem::take(&mut state.diagnostics)
+            .into_iter()
+            .partition(|message| self.tolerated.contains(message));
+        state.tolerated_diagnostics = tolerated;
+        state.diagnostics = diagnostics;
         state.version = 1;
         state.nonce.clone_from(&self.nonce);
         state.pid = std::process::id();
@@ -906,6 +924,7 @@ mod tests {
             route: "/test".into(),
             ready: true,
             diagnostics: Vec::new(),
+            tolerated_diagnostics: Vec::new(),
             pending: Pending::default(),
             client_pixels: [2, 2],
             focused_key: Some("epoch:1/node:1/generation:0".into()),
@@ -945,6 +964,7 @@ mod tests {
         (
             Interaction {
                 nonce: "a".repeat(64),
+                tolerated: vec!["known diagnostic".into()],
                 protocol: Protocol::new("a".repeat(64)),
                 state: Arc::new(Mutex::new(None)),
                 writes,
@@ -1032,6 +1052,24 @@ mod tests {
         assert!(protocol.observe(moving).is_none());
         assert!(protocol.observe(state(14)).is_none());
         assert_eq!(protocol.observe(state(15)).unwrap().1.state.frame, 15);
+    }
+
+    #[test]
+    fn given_declared_diagnostic_then_it_is_reported_as_tolerated_and_others_still_block() {
+        let (mut interaction, _writes, _events) = harness();
+        let mut observed = state(10);
+        observed.diagnostics = vec!["known diagnostic".into(), "other".into()];
+        interaction.poll(observed).unwrap();
+        let published = interaction.state.lock().unwrap().clone().unwrap();
+        assert_eq!(published.tolerated_diagnostics, vec!["known diagnostic"]);
+        assert_eq!(published.diagnostics, vec!["other"]);
+        assert!(!published.settled());
+        let mut known_only = state(11);
+        known_only.diagnostics = vec!["known diagnostic".into()];
+        interaction.poll(known_only).unwrap();
+        let published = interaction.state.lock().unwrap().clone().unwrap();
+        assert_eq!(published.diagnostics, Vec::<String>::new());
+        assert!(published.settled());
     }
 
     #[test]
