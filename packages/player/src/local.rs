@@ -87,7 +87,17 @@ pub struct LocalPlayer {
     pub playback: Arc<RwLock<Option<Playback>>>,
     /// Playback handler for this player
     pub playback_handler: Arc<RwLock<Option<PlaybackHandler>>>,
+    /// What this player's pipelines are listed as among the live pipelines
+    pipeline_label: Option<String>,
     shared: Arc<Shared>,
+}
+
+/// What a player playing session `session_id` lists its pipelines as among
+/// the live pipelines (see [`LocalPlayer::with_pipeline_label`]), so a client
+/// can find the pipeline playing a session to monitor it.
+#[must_use]
+pub fn session_pipeline_label(session_id: u64) -> String {
+    format!("playback: session {session_id}")
 }
 
 impl std::fmt::Debug for LocalPlayer {
@@ -267,6 +277,12 @@ impl Player for LocalPlayer {
     fn signal_path(&self, playback_target: &str) -> moosicbox_audio_pipeline::models::SignalPath {
         Self::signal_path(self, playback_target)
     }
+
+    fn pipeline(&self) -> Option<moosicbox_audio_pipeline::PipelineHandle> {
+        self.current_session()
+            .filter(|session| !session.is_failed())
+            .map(|session| session.handle().clone())
+    }
 }
 
 impl LocalPlayer {
@@ -298,6 +314,7 @@ impl LocalPlayer {
             sinks: vec![],
             playback: Arc::new(RwLock::new(None)),
             playback_handler: Arc::new(RwLock::new(None)),
+            pipeline_label: None,
             shared: Arc::new(Shared {
                 session: Mutex::new(None),
                 crossfade: Mutex::new(Duration::ZERO),
@@ -316,6 +333,14 @@ impl LocalPlayer {
     #[must_use]
     pub const fn with_decode_options(mut self, options: crate::DecodeOptions) -> Self {
         self.decode_options = options;
+        self
+    }
+
+    /// Lists this player's pipelines as `label` among the live pipelines,
+    /// instead of after the player's ID.
+    #[must_use]
+    pub fn with_pipeline_label(mut self, label: impl Into<String>) -> Self {
+        self.pipeline_label = Some(label.into());
         self
     }
 
@@ -475,7 +500,10 @@ impl LocalPlayer {
         let session = Arc::new(
             PlaybackSession::start_labelled(
                 &self.sink_factories()?,
-                &format!("playback: player {}", self.id),
+                &self
+                    .pipeline_label
+                    .clone()
+                    .unwrap_or_else(|| format!("playback: player {}", self.id)),
             )
             .map_err(playback_error)?,
         );

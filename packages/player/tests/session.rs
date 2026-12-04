@@ -55,6 +55,11 @@ struct Rig {
 }
 
 async fn rig(tracks: Vec<Track>) -> Rig {
+    rig_labelled(tracks, None).await
+}
+
+/// A rig whose pipelines are listed as `label`, if given.
+async fn rig_labelled(tracks: Vec<Track>, label: Option<&str>) -> Rig {
     let capture = Arc::new(std::sync::Mutex::new(None));
     let device = {
         let capture = Arc::clone(&capture);
@@ -75,6 +80,10 @@ async fn rig(tracks: Vec<Track>) -> Rig {
         .await
         .unwrap()
         .with_sink_factory(device);
+    let player = match label {
+        Some(label) => player.with_pipeline_label(label),
+        None => player,
+    };
     player.playback.write().unwrap().replace(Playback::new(
         tracks,
         Some(0),
@@ -339,6 +348,52 @@ async fn a_lossless_file_plays_at_a_compressed_quality_and_seeks() {
     let source = decoded("sine_s16_44100_stereo.flac");
     let correlation = best_correlation(&played, &source, 4_000);
     assert!(correlation > 0.9, "correlation {correlation}");
+    if let Some(session) = rig.player.current_session() {
+        session.close().await;
+    }
+}
+
+#[test_log::test(switchy_async::test(real_fs, real_time))]
+async fn the_playing_pipeline_is_listed_by_session_and_can_be_monitored() {
+    use moosicbox_audio_pipeline::{
+        Monitor, MonitorOptions, PipelineRegistry, models::MonitorMessage,
+    };
+    use moosicbox_player::Player as _;
+
+    let label = moosicbox_player::local::session_pipeline_label(7);
+    let mut rig = rig_labelled(
+        vec![track(1, "chirp_s24_96000_stereo.flac", 1.0)],
+        Some(&label),
+    )
+    .await;
+    assert!(rig.player.pipeline().is_none(), "nothing plays yet");
+
+    rig.handler.play_playback(None, None).await.unwrap();
+    rig.wait_until("playback started", |rig| rig.state().1 > 0.1)
+        .await;
+
+    let handle = rig.player.pipeline().expect("the playing pipeline");
+    let id = handle.live_id().expect("listed among the live pipelines");
+    assert!(
+        PipelineRegistry::global()
+            .list()
+            .iter()
+            .any(|x| x.id == id && x.label == label),
+        "listed as {label}"
+    );
+
+    let mut monitor = Monitor::new(&handle, MonitorOptions::default());
+    drop(handle);
+    let spectrum = loop {
+        match monitor.next().await {
+            Some(MonitorMessage::Monitor(frame)) => break frame.spectrum,
+            Some(_) => {}
+            None => panic!("the pipeline closed before a frame was measured"),
+        }
+    };
+    assert_eq!(spectrum.len(), MonitorOptions::default().bands);
+    assert!(spectrum.iter().any(|band| *band > 0.0), "{spectrum:?}");
+
     if let Some(session) = rig.player.current_session() {
         session.close().await;
     }

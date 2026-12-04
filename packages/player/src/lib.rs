@@ -1466,6 +1466,13 @@ pub trait Player: std::fmt::Debug + Send {
         }
     }
 
+    /// The audio pipeline playing right now, if this player runs one, for
+    /// monitoring it. Holding the handle keeps the pipeline alive, so hold
+    /// it only as long as needed.
+    fn pipeline(&self) -> Option<moosicbox_audio_pipeline::PipelineHandle> {
+        None
+    }
+
     /// Returns the player's source configuration.
     #[must_use]
     fn get_source(&self) -> &PlayerSource;

@@ -164,7 +164,12 @@ fn handle_server_playback_update(
                             moosicbox_assert::die_or_panic!("Failed to create new player: {e:?}")
                         }
                     }
-                    .with_outputs(zone_outputs);
+                    .with_outputs(zone_outputs)
+                    // Listed by session, so clients can find the pipeline
+                    // playing their session to monitor it
+                    .with_pipeline_label(
+                        moosicbox_player::local::session_pipeline_label(update.session_id),
+                    );
 
                     let playback = local_player.playback.clone();
                     let output = local_player.output.clone();
