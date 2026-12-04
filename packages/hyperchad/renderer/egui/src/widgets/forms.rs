@@ -1421,10 +1421,11 @@ fn paint_text(
         | Element::Textarea { placeholder, .. } => placeholder.as_deref().unwrap_or_default(),
         _ => "",
     };
+    // A browser centers a single-line input's text vertically in its box.
     let editor = if field.spec.kind == ControlKind::Textarea {
         egui::TextEdit::multiline(&mut *value)
     } else {
-        egui::TextEdit::singleline(&mut *value)
+        egui::TextEdit::singleline(&mut *value).vertical_align(egui::Align::Center)
     };
     let response = ui
         .add_enabled_ui(!field.disabled, |ui| {
