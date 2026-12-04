@@ -3086,6 +3086,12 @@ pub struct Container {
     /// input, not an authored attribute.
     #[cfg(feature = "layout")]
     pub intrinsic_size: Option<(f32, f32)>,
+    /// Whether the calculator lays out this block container's inline content
+    /// in line boxes, as a wrapping row (see the calculator's inline
+    /// formatting). The authored element is still a block container. This
+    /// is transient layout metadata, not an authored attribute.
+    #[cfg(feature = "layout")]
+    pub calculated_line_boxes: bool,
     /// Right scrollbar offset in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
     pub scrollbar_right: Option<f32>,
@@ -3265,6 +3271,8 @@ impl Container {
             calculated_translate_y: self.calculated_translate_y.clone(),
             #[cfg(feature = "layout")]
             intrinsic_size: self.intrinsic_size.clone(),
+            #[cfg(feature = "layout")]
+            calculated_line_boxes: self.calculated_line_boxes,
         }
     }
 

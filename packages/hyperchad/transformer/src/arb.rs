@@ -894,6 +894,8 @@ fn container_fields_strategy() -> BoxedStrategy<Container> {
                 #[cfg(feature = "layout")]
                 intrinsic_size: None,
                 #[cfg(feature = "layout")]
+                calculated_line_boxes: false,
+                #[cfg(feature = "layout")]
                 scrollbar_right: None,
                 #[cfg(feature = "layout")]
                 scrollbar_bottom: None,

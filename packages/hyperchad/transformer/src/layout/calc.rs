@@ -40,9 +40,16 @@ struct TextMeasurements<'a, F: FontMetrics> {
     failure: std::cell::RefCell<Option<LayoutError>>,
 }
 
+/// Whether the HTML renderer emits this element as a block (or inline)
+/// container rather than a flex container. Line boxes keep that.
+pub(crate) fn authored_block_flow(node: &Container) -> bool {
+    node.calculated_line_boxes || !node.is_flex_container()
+}
+
 /// Whether the HTML renderer emits this element as an inline-level box: an
 /// inline element that it doesn't make a flex or grid container.
 pub(crate) fn inline_level(node: &Container) -> bool {
+    // (The calculator's line boxes don't make the element a flex container.)
     use crate::Element;
     matches!(
         node.element,
@@ -54,7 +61,7 @@ pub(crate) fn inline_level(node: &Container) -> bool {
             | Element::Select { .. }
             | Element::Image { .. }
             | Element::Canvas
-    ) && !node.is_flex_container()
+    ) && authored_block_flow(node)
         && !matches!(
             node.overflow_x,
             crate::models::LayoutOverflow::Wrap { grid: true }
@@ -92,6 +99,7 @@ mod inline_formatting {
                 node.direction = LayoutDirection::Row;
                 node.overflow_x = LayoutOverflow::Wrap { grid: false };
                 node.align_items = Some(AlignItems::Center);
+                node.calculated_line_boxes = true;
             }
             stack.extend(node.children.iter_mut());
         }
@@ -3179,8 +3187,16 @@ mod pass_positioning {
                     if crate::layout::calc::table_layout::structural(parent) { return; }
                     let is_top_level = std::ptr::eq(std::ptr::from_ref(parent), root_ptr);
                     let direction = parent.direction;
-                    let justify_content = parent.justify_content.unwrap_or_default();
-                    let align_items = parent.align_items.unwrap_or_default();
+                    // A button that isn't a flex container centers its
+                    // content both ways (the browser's button layout).
+                    let button = matches!(parent.element, crate::Element::Button { .. })
+                        && crate::layout::calc::authored_block_flow(parent);
+                    let justify_content = parent.justify_content.unwrap_or_else(|| {
+                        if button { JustifyContent::Center } else { JustifyContent::default() }
+                    });
+                    let align_items = parent.align_items.unwrap_or_else(|| {
+                        if button { AlignItems::Center } else { AlignItems::default() }
+                    });
                     let container_width = parent
                         .calculated_width
                         .expect("Missing parent calculated_width");
@@ -3275,20 +3291,26 @@ mod pass_positioning {
 
                         // `text-align` places each line of inline content
                         // (see `inline_formatting`) inside the container.
-                        let line_factor = relative_container
-                            .text_align
-                            .and_then(|text_align| match text_align {
-                                TextAlign::Start | TextAlign::Justify => None,
-                                TextAlign::Center => Some(0.5),
-                                TextAlign::End => Some(1.0),
-                            })
-                            .filter(|_| {
-                                !grid
-                                    && justify_content == JustifyContent::Start
-                                    && parent.relative_positioned_elements().all(|x| {
-                                        x.is_span() || crate::layout::calc::inline_level(x)
-                                    })
-                            });
+                        // `justify-content: center`/`end` place each line of
+                        // a wrapping row the same way.
+                        let line_factor = match justify_content {
+                            JustifyContent::Center if !grid => Some(0.5),
+                            JustifyContent::End if !grid => Some(1.0),
+                            _ => relative_container
+                                .text_align
+                                .and_then(|text_align| match text_align {
+                                    TextAlign::Start | TextAlign::Justify => None,
+                                    TextAlign::Center => Some(0.5),
+                                    TextAlign::End => Some(1.0),
+                                })
+                                .filter(|_| {
+                                    !grid
+                                        && justify_content == JustifyContent::Start
+                                        && parent.relative_positioned_elements().all(|x| {
+                                            x.is_span() || crate::layout::calc::inline_level(x)
+                                        })
+                                }),
+                        };
                         let line_offset = |row: u32| {
                             line_factor.map_or(0.0, |factor| {
                                 let width = line_widths.get(row as usize).copied().unwrap_or_default();
@@ -3319,7 +3341,7 @@ mod pass_positioning {
                             AlignItems::End if !grid => Some(1.0),
                             _ => None,
                         };
-                        if align_factor.is_some() {
+                        if align_factor.is_some() || button {
                             for child in parent.relative_positioned_elements() {
                                 if let Some(LayoutPosition::Wrap { row, .. }) = child.calculated_position {
                                     let row = row as usize;
@@ -3332,7 +3354,17 @@ mod pass_positioning {
                         }
 
                         let mut x = first_gap(gap) + line_offset(0);
-                        let mut y = 0.0;
+                        // A button centers its lines vertically too.
+                        #[allow(clippy::cast_precision_loss)]
+                        let mut y = if button && !line_heights.is_empty() {
+                            let lines = row_gap.mul_add(
+                                (line_heights.len() - 1) as f32,
+                                line_heights.iter().sum::<f32>(),
+                            );
+                            ((container_height - lines) / 2.0).max(0.0)
+                        } else {
+                            0.0
+                        };
 
                         let mut max_height = 0.0;
                         last_row = 0;
@@ -6685,6 +6717,38 @@ mod test {
                 ..container
             },
         );
+    }
+
+    #[test_log::test]
+    fn a_button_centers_its_content() {
+        let mut container: Container = html! {
+            div sx-dir="row" {
+                button sx-width=(100) sx-height=(40) { "ab" }
+                h1 { "x" }
+                button sx-width=(100) sx-height=(40) { img sx-width=(10) sx-height=(10); "ab" }
+            }
+        }
+        .into_string()
+        .try_into()
+        .unwrap();
+        container.calculated_width = Some(400.0);
+        container.calculated_height = Some(100.0);
+
+        CALCULATOR.calc(&mut container);
+
+        let row = &container.children[0];
+        let text = &row.children[0].children[0];
+        pretty_assertions::assert_eq!(
+            (text.calculated_x, text.calculated_y),
+            (Some(36.0), Some(13.0))
+        );
+        // A line of inline content is centered the same way
+        let line = &row.children[2].children;
+        pretty_assertions::assert_eq!(
+            (line[0].calculated_x, line[1].calculated_x),
+            (Some(31.0), Some(41.0))
+        );
+        pretty_assertions::assert_eq!(line[1].calculated_y, Some(13.0));
     }
 
     #[test_log::test]
