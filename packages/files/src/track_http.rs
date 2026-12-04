@@ -307,12 +307,41 @@ fn is_passthrough(source: &TrackSource, format: AudioFormat) -> bool {
         && (format == AudioFormat::Source || source.format() == format)
 }
 
-/// The format to produce `source` in, when it's served in `format`: its own
-/// format, for a segmented source asked for as it is, since its bytes can't be
-/// passed on as they are.
-fn served_format(source: &TrackSource, format: AudioFormat) -> AudioFormat {
-    if format == AudioFormat::Source && matches!(source, TrackSource::Segmented { .. }) {
-        source.format()
+/// A compiled-in transcode format to fall back to when a track must go through
+/// the pipeline (for example, a server-side `seek` or a segmented source) and
+/// the caller asked for [`AudioFormat::Source`] on a source whose own format
+/// has no encoder in this build.
+fn fallback_transcode_format() -> Option<AudioFormat> {
+    let candidates: &[AudioFormat] = &[
+        #[cfg(feature = "format-flac")]
+        AudioFormat::Flac,
+        #[cfg(feature = "format-mp3")]
+        AudioFormat::Mp3,
+        #[cfg(feature = "format-opus")]
+        AudioFormat::Opus,
+        #[cfg(feature = "format-aac")]
+        AudioFormat::Aac,
+    ];
+    candidates
+        .iter()
+        .copied()
+        .find(|&candidate| track_stream::output_format(candidate).is_some())
+}
+
+/// The format to produce `source` in, when it's served in `format`: for a
+/// segmented source or a server-side time seek asked for as
+/// [`AudioFormat::Source`], resolve to the source's own format when an encoder
+/// is available, or fall back to an available compiled-in encoder.
+fn served_format(source: &TrackSource, format: AudioFormat, seek: Option<Duration>) -> AudioFormat {
+    if format == AudioFormat::Source
+        && (matches!(source, TrackSource::Segmented { .. }) || seek.is_some())
+    {
+        let native = source.format();
+        if track_stream::output_format(native).is_some() {
+            native
+        } else {
+            fallback_transcode_format().unwrap_or(native)
+        }
     } else {
         format
     }
@@ -335,7 +364,7 @@ pub async fn serve_track(
         TrackSource::LocalFilePath { path, .. } => filename_from_path_str(path),
         TrackSource::RemoteUrl { .. } | TrackSource::Segmented { .. } => None,
     };
-    let format = served_format(source, format);
+    let format = served_format(source, format, seek);
     let mut response = if seek.is_none() && is_passthrough(source, format) {
         let mut response = passthrough(source, format, range, size).await?;
         if response.status < 300
@@ -629,6 +658,41 @@ mod tests {
             matches!(&items[1], Err(error) if error.to_string().contains("decode failed")),
             "{items:?}"
         );
+    }
+
+    #[test]
+    fn served_format_resolves_source_format_for_time_seek() {
+        let mp3_local = TrackSource::LocalFilePath {
+            format: AudioFormat::Mp3,
+            path: "/tmp/track.mp3".to_string(),
+            track_id: None,
+            source: moosicbox_music_models::TrackApiSource::Local,
+        };
+        let unknown_remote = TrackSource::RemoteUrl {
+            format: AudioFormat::Source,
+            url: "https://example.com/track".to_string(),
+            track_id: None,
+            source: moosicbox_music_models::TrackApiSource::Local,
+            headers: None,
+        };
+
+        // Without seek, non-segmented Source stays passthrough.
+        assert_eq!(
+            served_format(&mp3_local, AudioFormat::Source, None),
+            AudioFormat::Source
+        );
+
+        // With seek, Source resolves to a concrete encodable format (never Source
+        // when any encoder is compiled in).
+        let seek = Some(Duration::from_secs(18));
+        let resolved_mp3 = served_format(&mp3_local, AudioFormat::Source, seek);
+        let resolved_unknown = served_format(&unknown_remote, AudioFormat::Source, seek);
+        if fallback_transcode_format().is_some() {
+            assert_ne!(resolved_mp3, AudioFormat::Source);
+            assert_ne!(resolved_unknown, AudioFormat::Source);
+            assert!(track_stream::output_format(resolved_mp3).is_some());
+            assert!(track_stream::output_format(resolved_unknown).is_some());
+        }
     }
 
     fn assert_send<T: Send>(_: &T) {}
