@@ -910,6 +910,8 @@ pub struct BackendFrame<C> {
     prepared: Option<u64>,
     /// Geometry identity `place_node` last ran for.
     placed: Option<u64>,
+    /// The page title last sent to the window, from an applied view.
+    title: Option<String>,
     /// Bumped whenever `roots` are laid out again.
     layout_generation: u64,
     pointer_gesture: u64,
@@ -981,6 +983,7 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 scroll_dirty: false,
                 prepared: None,
                 placed: None,
+                title: None,
                 layout_generation: 0,
                 pointer_gesture: 0,
                 active_gestures: BTreeMap::new(),
@@ -1127,6 +1130,12 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 color.a.unwrap_or(u8::MAX),
             )
         });
+    }
+
+    /// The page title the applied views last set, if any.
+    #[must_use]
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
     }
 
     #[must_use]
@@ -1404,6 +1413,17 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 crate::runtime::CommandOutcome::Canvas(Ok(_)) => {}
                 crate::runtime::CommandOutcome::Canvas(Err(error)) => self.diagnostics.push(error),
             }
+        }
+        // The latest applied view that names a title sets the window's.
+        let title = mutations
+            .iter()
+            .rev()
+            .find_map(|mutation| mutation.title.as_ref());
+        if let Some(title) = title
+            && self.title.as_ref() != Some(title)
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = Some(title.clone());
         }
         match self.events.reconcile(&self.document) {
             Ok(events) => self.routed_events.extend(events),
@@ -3357,7 +3377,11 @@ mod tests {
             output.textures_delta.clear();
         };
         let point = egui::pos2(50.0, 50.0);
-        run(&mut frame, vec![egui::Event::PointerMoved(point)], &mut painter);
+        run(
+            &mut frame,
+            vec![egui::Event::PointerMoved(point)],
+            &mut painter,
+        );
         let layouts = calc.0.load(std::sync::atomic::Ordering::SeqCst);
         let child = frame.document.keys()[1];
         let top = |frame: &BackendFrame<CountingCalc>| {
@@ -3475,6 +3499,59 @@ mod tests {
         run(&mut frame, vec![]);
         assert!(layouts() > settled, "a display change lays out again");
         assert_eq!(frame.roots[0].children[1].hidden, Some(true));
+    }
+
+    #[test]
+    fn applied_view_titles_set_the_window_title_and_none_keeps_it() {
+        let (handle, mut frame) = BackendFrame::new(Calc);
+        let ctx = egui::Context::default();
+        let mut painter = PrepareProbe::default();
+        let mut apply = |frame: &mut BackendFrame<Calc>, view: hyperchad_renderer::View| {
+            handle
+                .submit(DocumentCommand::Apply {
+                    view,
+                    origin: ViewOrigin::Navigation,
+                })
+                .unwrap();
+            let mut output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+                frame.frame(ctx, &mut painter);
+            });
+            output.textures_delta.clear();
+            output
+                .viewport_output
+                .remove(&egui::ViewportId::ROOT)
+                .map(|output| output.commands)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|command| match command {
+                    egui::ViewportCommand::Title(title) => Some(title),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let titled = |ids: &[usize], title: &str| sized_view(ids).with_title(title);
+        assert_eq!(apply(&mut frame, titled(&[2], "Albums")), ["Albums"]);
+        assert_eq!(frame.title(), Some("Albums"));
+        // No title, or the same one, leaves the window alone.
+        assert_eq!(apply(&mut frame, sized_view(&[3])), Vec::<String>::new());
+        assert_eq!(
+            apply(&mut frame, titled(&[4], "Albums")),
+            Vec::<String>::new()
+        );
+        assert_eq!(frame.title(), Some("Albums"));
+        // A partial update may retitle the page as well.
+        let partial = hyperchad_renderer::View::builder()
+            .with_title("Album")
+            .build();
+        assert_eq!(apply(&mut frame, partial), ["Album"]);
+        // A page the document drops does not retitle the window.
+        let mut newer = titled(&[5], "Artists");
+        newer.sequence = Some(hyperchad_renderer::NavigationSequence(2));
+        assert_eq!(apply(&mut frame, newer), ["Artists"]);
+        let mut stale = titled(&[6], "Settings");
+        stale.sequence = Some(hyperchad_renderer::NavigationSequence(1));
+        assert_eq!(apply(&mut frame, stale), Vec::<String>::new());
+        assert_eq!(frame.title(), Some("Artists"));
     }
 
     #[test]

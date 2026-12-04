@@ -77,6 +77,33 @@ pub struct MutationSummary {
     pub diagnostics: Vec<Diagnostic>,
     /// Returned to the host, not executed here. Cookies/navigation never cause I/O here.
     pub response: ResponseMetadata,
+    /// The applied view's page title, for the host to show; `None` keeps it.
+    pub title: Option<String>,
+}
+
+impl MutationSummary {
+    /// The elements inserted, removed and changed from `before` to `after`.
+    fn between(
+        before: &BTreeMap<ElementKey, ElementStamp>,
+        after: &BTreeMap<ElementKey, ElementStamp>,
+    ) -> Self {
+        let stamps = |stamps: &BTreeMap<_, _>,
+                      keep: &dyn Fn(&ElementKey, &ElementStamp) -> bool| {
+            stamps
+                .iter()
+                .filter(|(key, stamp)| keep(key, stamp))
+                .map(|(_, stamp)| *stamp)
+                .collect()
+        };
+        Self {
+            inserted: stamps(after, &|key, _| !before.contains_key(key)),
+            removed: stamps(before, &|key, _| !after.contains_key(key)),
+            changed: stamps(after, &|key, stamp| {
+                before.get(key).is_some_and(|old| old != stamp)
+            }),
+            ..Self::default()
+        }
+    }
 }
 
 /// Failure leaves authored content unchanged. A terminal completion also releases
@@ -424,26 +451,11 @@ impl Document {
         )?;
         staged.prune_requests();
         diagnostics.extend(staged.duplicate_diagnostics());
-        let after = staged.stamps();
         let mut summary = MutationSummary {
-            inserted: after
-                .iter()
-                .filter(|(key, _)| !before.contains_key(*key))
-                .map(|(_, stamp)| *stamp)
-                .collect(),
-            removed: before
-                .iter()
-                .filter(|(key, _)| !after.contains_key(*key))
-                .map(|(_, stamp)| *stamp)
-                .collect(),
-            changed: after
-                .iter()
-                .filter(|(key, stamp)| before.get(*key).is_some_and(|old| old != *stamp))
-                .map(|(_, stamp)| *stamp)
-                .collect(),
-            layout_dirty: false,
             diagnostics,
             response: view.response,
+            title: view.title,
+            ..MutationSummary::between(&before, &staged.stamps())
         };
         // Every content change changes a generation (or the keys), so the
         // tree changed exactly when some key is new, gone or changed, or the
