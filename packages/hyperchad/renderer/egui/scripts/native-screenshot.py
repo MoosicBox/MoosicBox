@@ -1598,7 +1598,11 @@ class InteractionConsumer:
         return dict(status="interacted", phases=len(evidence), captures=self.seq - 1)
 
 
-def main():
+def main(prepare=None):
+    """`prepare(env, artifacts, deadline, processes, logs)`, when given, runs on
+    the ready private display just before the app starts: it may start owned
+    services (appended to `processes`, stopped with the rest) and add to the
+    app's environment. It returns metadata to record (see native-ime.py)."""
     options = arguments()
     if any("\n" in message or not message for message in options.tolerate_diagnostic):
         raise ValueError("--tolerate-diagnostic messages must be single nonempty lines")
@@ -1824,6 +1828,8 @@ def main():
         (artifacts / "fonts.txt").write_text(run(["fc-list"], env))
         if time.monotonic() >= deadline:
             raise TimeoutError("display setup exhausted capture deadline")
+        if prepare is not None:
+            metadata.update(prepare(env, artifacts, deadline, processes, logs))
         app_log = (artifacts / "app.log").open("wb")
         logs.append(app_log)
         app_args = options.args[1:] if options.args[:1] == ["--"] else options.args

@@ -117,6 +117,9 @@ jobs:
                       target/egui-visual/ci/*/native/metadata.json
                       target/egui-visual/ci/*/native/app.log
                       target/egui-visual/ci/*/native/sway.log
+                      # The `ime` scenarios' ibus (XIM) and private D-Bus logs.
+                      target/egui-visual/ci/*/native/ime.log
+                      target/egui-visual/ci/*/native/dbus.log
                       target/egui-visual/ci/*/native/interaction/*.png
                       target/egui-visual/ci/*/native/interaction/state.json
                       target/egui-visual/ci/*/native/screenshot.png

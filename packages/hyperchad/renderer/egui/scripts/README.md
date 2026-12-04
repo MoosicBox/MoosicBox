@@ -54,6 +54,7 @@ Each `scenarios/<name>.json` is one registry entry:
   "reason": "why it fails today",
   "tolerate_diagnostics": [{"message": "...", "reason": "..."}],
   "tolerance": {"channel": 2, "pixels": 0.0005},
+  "ime": {"engine": "m17n:t:latn-post"},
   "plan": {"version": 1, "phases": [{"op": "capture", "name": "home"}]}
 }
 ```
@@ -121,6 +122,56 @@ and an llvmpipe adapter (the renderer's `feedback` feature logs both at
 startup); `metadata.json` records them under `platform`. Artifacts add
 `sway.log` and, when `eglinfo` is available, `graphics.txt`. Seeded scenarios
 get the X11 launcher's paced audio sink and URL-opener stubs.
+
+## Input method (ibus over XIM)
+
+`"ime": {"engine": "<ibus engine>"}` runs an X11 interaction scenario through
+`native-ime.py`, which wraps the X11 launcher (through its `prepare` hook) and,
+on the launcher's private Xvfb before the app starts:
+
+* starts a private D-Bus session (`dbus-daemon --nofork` with a generated config
+  that only listens in a short private directory, as a Unix socket path is
+  limited to 108 bytes);
+* starts `ibus-daemon --xim` on it with no panel, config or emoji processes,
+  its own bus address in the same directory and in-memory GSettings;
+* selects the engine and reads it back (`ibus engine NAME` exits 1 even when it
+  succeeds, so only the read-back counts);
+* waits until ibus's XIM bridge is listed in the display's `XIM_SERVERS`, then
+  launches the app with `XMODIFIERS=@im=ibus` (winit's X11 IME is XIM only).
+
+The plan's `text` phases type physical keys through XTEST and the engine
+composes them; assertions read the field's value, which includes the preedit
+while composing. ibus handles keys asynchronously, and at XTEST speed commits
+arrive late, out of order or not at all, so the IME launcher types one key at a
+time with a 0.2 s pause after each key (and after `key` phases).
+`ime.log`/`dbus.log` are kept with the artifacts and `metadata.json` records
+the engine under `ime`. The `egui-visual-test` shell carries `dbus`, `ibus` and
+the m17n engines (`HYPERCHAD_EGUI_IBUS_COMPONENT_PATH`,
+`HYPERCHAD_EGUI_IBUS_SCHEMAS`); without `ibus-daemon` the scenarios are skipped.
+
+The scenarios use m17n's `latn-post` (`m17n:t:latn-post`): a letter starts a
+composition and a following accent key composes it (`a` `'` gives `á`, `a` `/`
+gives `å`), so the keys are plain ASCII.
+
+* `acceptance-ime`: the fixture's `egui_acceptance ime` page. The preedit shows
+  in the field and its commit replaces it; `/` and BackSpace consumed while
+  composing reach neither the field nor a global `key-down`/`shortcut`
+  listener; a field that loses focus mid-composition keeps the composed text
+  once; Escape, which the engine passes on, still reaches global listeners.
+* `acceptance-ime-control`: the same keys without an input method type `a/`
+  and the `/` reaches the global `key-down` listener, so the markers work.
+* `seeded-ime-search`: with playback paused, composing `É` into the search
+  field runs search-as-you-type with the preedit (as browsers fire `input`
+  during composition), `/` and BackSpace while composing don't reselect the
+  field, and `Équator ` (Space commits the composition) finds the Equator track
+  while playback stays paused.
+
+Known limitation (winit 0.30, X11): after a commit in the middle of a
+composition (each letter commits the previous one in `latn-post`), ibus keeps
+composing without a new preedit start, and winit drops those preedit updates
+until the next start. The field then doesn't show that preedit, though the
+commits arrive intact, so plans assert values only where the preedit is
+visible: at the start of a composition and after its commit.
 
 ## Reference screenshots (Git LFS)
 

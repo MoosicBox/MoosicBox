@@ -8,6 +8,9 @@ is compared against `baselines/<scenario>/<capture>.png` (Git LFS) and
 `--bless` writes or replaces those baselines and the environment manifest.
 Scenarios with `"display": "wayland"` run through `native-wayland.py` on a
 private headless sway instead, and are skipped when `sway` is missing.
+Scenarios with `"ime"` run through `native-ime.py`, which adds a private D-Bus
+and ibus (XIM) with the named engine to the X11 launcher; they are skipped when
+`ibus-daemon` is missing.
 
 Artifacts go to `target/egui-visual/<run>/`; `summary.json` and `summary.md`
 list each scenario's outcome. The exit status is nonzero when a scenario that
@@ -33,6 +36,8 @@ BASELINES = SCRIPTS / "baselines"
 MANIFEST = BASELINES / "manifest.json"
 LAUNCHER = SCRIPTS / "native-screenshot.py"
 WAYLAND_LAUNCHER = SCRIPTS / "native-wayland.py"
+# X11 with a real input method (ibus over XIM) for scenarios with `ime`.
+IME_LAUNCHER = SCRIPTS / "native-ime.py"
 
 sys.path.insert(0, str(SCRIPTS))
 import seeded_server  # noqa: E402
@@ -110,6 +115,7 @@ SCENARIO_FIELDS = {
     "baseline_from",
     "display",
     "same_as",
+    "ime",
 }
 # What a `same_as` scenario takes from the scenario it repeats.
 INHERITED_FIELDS = (
@@ -167,6 +173,17 @@ def load_scenarios():
             raise ValueError(
                 f"{path.name}: Wayland scenarios are interaction plans at scale 1 "
                 "with the renderer's own fonts"
+            )
+        if "ime" in scenario and (
+            not isinstance(scenario["ime"], dict)
+            or set(scenario["ime"]) != {"engine"}
+            or not isinstance(scenario["ime"]["engine"], str)
+            or scenario["display"] != "x11"
+            or scenario["mode"] != "interaction"
+        ):
+            raise ValueError(
+                f'{path.name}: ime is {{"engine": "<ibus engine>"}} on an '
+                "X11 interaction scenario"
             )
         for entry in scenario.get("tolerate_diagnostics", []):
             if set(entry) != {"message", "reason"}:
@@ -253,7 +270,7 @@ def launcher_command(scenario, directory, connection, baseline):
     command = [
         sys.executable,
         "-B",
-        str(LAUNCHER),
+        str(IME_LAUNCHER if "ime" in scenario else LAUNCHER),
         "--kind",
         target["kind"],
         "--executable",
@@ -291,6 +308,8 @@ def launcher_command(scenario, directory, connection, baseline):
             command.append("--expect-mismatch")
     if connection:
         command += ["--connection", connection]
+    if "ime" in scenario:
+        command += ["--ime-engine", scenario["ime"]["engine"]]
     args = scenario.get("args", target["args"])
     if args:
         command += ["--", *args]
@@ -327,6 +346,9 @@ def run_scenario(name, scenario, run_directory, template, options):
     baseline = None
     if scenario["display"] == "wayland" and not shutil.which("sway"):
         result.update(status="skipped", error="sway is not available")
+        return result
+    if "ime" in scenario and not shutil.which("ibus-daemon"):
+        result.update(status="skipped", error="ibus-daemon is not available")
         return result
     if scenario.get("baseline_from"):
         source, capture = scenario["baseline_from"].split("/")
