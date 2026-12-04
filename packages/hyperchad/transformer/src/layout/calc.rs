@@ -2359,8 +2359,15 @@ macro_rules! flex_on_axis {
                                             let shrinks_items = child.direction == LayoutDirection::$axis
                                                 && child.is_flex_container()
                                                 && !matches!(paste!(child.[<overflow_ $unit>]), LayoutOverflow::Wrap { .. });
+                                            // A scroll container's content
+                                            // scrolls instead of growing it.
+                                            let scrolls = matches!(
+                                                paste!(child.[<overflow_ $unit>]),
+                                                LayoutOverflow::Auto | LayoutOverflow::Scroll | LayoutOverflow::Hidden
+                                            );
                                             if new_size < min
                                                 && !shrinks_items
+                                                && !scrolls
                                                 && !(child.element == crate::Element::Table && stringify!($size) == "width")
                                                 && paste!(child.[<calculated_max_ $size>]).is_none_or(|x| min < x)
                                                 && paste!(child.[<calculated_min_ $size>]).is_none_or(|x| min > x)
@@ -6731,6 +6738,31 @@ mod test {
                 ..container
             },
         );
+    }
+
+    #[test_log::test]
+    fn a_stretched_scroll_container_keeps_its_line_height() {
+        // Like the app's `main` beside the sidebar: tall content scrolls
+        let mut container: Container = html! {
+            section sx-dir="row" sx-height=(100) {
+                aside sx-width=(50) {}
+                main sx-overflow-y="auto" sx-flex-grow=(1) {
+                    @for line in 0..20 {
+                        div { "line " (line) }
+                    }
+                }
+            }
+        }
+        .into_string()
+        .try_into()
+        .unwrap();
+        container.calculated_width = Some(400.0);
+        container.calculated_height = Some(300.0);
+
+        CALCULATOR.calc(&mut container);
+
+        let main = &container.children[0].children[1];
+        pretty_assertions::assert_eq!(main.calculated_height, Some(100.0));
     }
 
     #[test_log::test]
