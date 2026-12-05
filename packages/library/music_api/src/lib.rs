@@ -48,7 +48,7 @@ use moosicbox_music_api::{
 };
 use moosicbox_music_models::{
     Album, AlbumType, ApiSource, Artist, AudioFormat, LIBRARY_API_SOURCE, PlaybackQuality, Track,
-    id::Id,
+    id::Id, lyrics::Lyrics,
 };
 use moosicbox_os_interop::path::to_native_path;
 use moosicbox_paging::{Page, PagingResponse, PagingResult};
@@ -719,6 +719,35 @@ impl MusicApi for LibraryMusicApi {
         .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))?;
 
         Ok(Some(bytes))
+    }
+
+    /// Reads a track's lyrics from an `.lrc` file next to its audio file, or
+    /// from the file's tags.
+    ///
+    /// # Errors
+    ///
+    /// * If database query fails
+    /// * If reading the lyrics stops unexpectedly
+    async fn track_lyrics(
+        &self,
+        track_id: &Id,
+    ) -> Result<Option<Lyrics>, moosicbox_music_api::Error> {
+        let source = self
+            .track_source(
+                TrackOrId::Id(track_id.clone()),
+                TrackAudioQuality::default(),
+            )
+            .await?;
+        let Some(TrackSource::LocalFilePath { path, .. }) = source else {
+            return Ok(None);
+        };
+
+        switchy_async::runtime::Handle::current()
+            .spawn_blocking_with_name("library: track_lyrics", move || {
+                moosicbox_scan::lyrics::read_lyrics(std::path::Path::new(&path))
+            })
+            .await
+            .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))
     }
 
     /// Indicates whether this API implementation supports search functionality.

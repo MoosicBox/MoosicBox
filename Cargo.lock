@@ -11709,8 +11709,10 @@ name = "moosicbox_music_api_api"
 version = "0.5.0"
 dependencies = [
  "actix-web",
+ "async-trait",
  "futures",
  "log 0.4.34",
+ "moosicbox_menu_models",
  "moosicbox_music_api",
  "moosicbox_music_models",
  "moosicbox_paging",

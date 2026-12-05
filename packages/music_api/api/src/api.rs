@@ -16,7 +16,9 @@ use actix_web::{
 use moosicbox_music_api::{
     MusicApis, SourceToMusicApi as _, models::search::api::ApiSearchResultsResponse,
 };
-use moosicbox_music_models::{ApiSource, api::ApiAlbum};
+#[cfg(feature = "openapi")]
+use moosicbox_music_models::lyrics::{LyricsLine, LyricsSource};
+use moosicbox_music_models::{ApiSource, api::ApiAlbum, id::Id, lyrics::Lyrics};
 use moosicbox_paging::Page;
 use moosicbox_profiles::api::ProfileName;
 use serde::Deserialize;
@@ -53,6 +55,7 @@ pub fn bind_services<
         .service(enable_scan_origin_music_api_endpoint)
         .service(search_music_apis_endpoint)
         .service(new_releases_music_api_endpoint)
+        .service(track_lyrics_endpoint)
 }
 
 /// `OpenAPI` specification for music API endpoints.
@@ -71,9 +74,13 @@ pub fn bind_services<
         enable_scan_origin_music_api_endpoint,
         search_music_apis_endpoint,
         new_releases_music_api_endpoint,
+        track_lyrics_endpoint,
     ),
     components(schemas(
         ApiMusicApi,
+        Lyrics,
+        LyricsLine,
+        LyricsSource,
     ))
 )]
 pub struct Api;
@@ -693,4 +700,89 @@ pub async fn new_releases_music_api_endpoint(
         .map_err(|e| ErrorInternalServerError(format!("Failed to fetch new releases: {e}")))?;
 
     Ok(Json(albums.page.map(Into::into)))
+}
+
+/// Query parameters for retrieving a track's lyrics.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetTrackLyrics {
+    /// The track's ID on its source
+    track_id: String,
+    /// Where the track is from (default: the library). Read as text so an
+    /// unknown source is a bad request rather than a failure.
+    source: Option<String>,
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["MusicApi"],
+        get,
+        path = "/lyrics",
+        description = "Get a track's lyrics, plain or time-synced",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("trackId" = String, Query, description = "The track's ID"),
+            ("source" = Option<ApiSource>, Query, description = "Where the track is from"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "The track's lyrics",
+                body = Lyrics,
+            ),
+            (
+                status = 404,
+                description = "The track has no lyrics",
+            )
+        )
+    )
+)]
+#[route("/lyrics", method = "GET")]
+/// Retrieves a track's lyrics, plain or time-synced.
+///
+/// Library tracks' lyrics come from an `.lrc` file next to the audio file or
+/// from its tags; other sources' from the service, where it has them.
+///
+/// # Errors
+///
+/// * Returns a 404 error if the profile or source is not found, or the track
+///   has no lyrics
+/// * Returns a 400 error if the source is unknown, or the track ID isn't
+///   valid for the source
+/// * Returns a 500 error if reading the lyrics fails
+///
+/// # Examples
+///
+/// ```text
+/// GET /music-api/lyrics?trackId=123&source=Library
+/// moosicbox-profile: default
+/// ```
+pub async fn track_lyrics_endpoint(
+    query: web::Query<GetTrackLyrics>,
+    profile_name: ProfileName,
+) -> Result<Json<Lyrics>> {
+    let source = query
+        .source
+        .as_deref()
+        .map_or_else(|| Ok(ApiSource::library()), ApiSource::try_from)
+        .map_err(|e| ErrorBadRequest(format!("Invalid source: {e:?}")))?;
+    let track_id = Id::try_from_str(&query.track_id, &source)
+        .map_err(|e| ErrorBadRequest(format!("Invalid trackId: {e:?}")))?;
+    let profile_name: String = profile_name.into();
+    let music_apis = moosicbox_music_api::profiles::PROFILES
+        .get(&profile_name)
+        .ok_or_else(|| ErrorNotFound(format!("Missing profile '{profile_name}'")))?;
+    let music_api = music_apis
+        .get(&source)
+        .ok_or_else(|| ErrorNotFound(format!("Missing music api for source '{source}'")))?;
+
+    music_api
+        .track_lyrics(&track_id)
+        .await
+        .map_err(|e| {
+            log::error!("Failed to get lyrics for track {track_id} from {source}: {e:?}");
+            ErrorInternalServerError("Failed to get the track's lyrics")
+        })?
+        .map(Json)
+        .ok_or_else(|| ErrorNotFound("The track has no lyrics"))
 }

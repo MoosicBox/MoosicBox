@@ -42,6 +42,9 @@ use strum::{AsRefStr, EnumString};
 /// across different API sources.
 pub mod id;
 
+/// Song lyrics, plain or time-synced, and the LRC format they're often in.
+pub mod lyrics;
+
 /// API-specific model types for serialization and network transfer.
 ///
 /// Provides lightweight versions of core types optimized for API responses,

@@ -43,7 +43,9 @@ use models::{
     TrackSource, search::api::ApiSearchResultsResponse,
 };
 use moosicbox_menu_models::AlbumVersion;
-use moosicbox_music_models::{Album, AlbumType, ApiSource, Artist, PlaybackQuality, Track, id::Id};
+use moosicbox_music_models::{
+    Album, AlbumType, ApiSource, Artist, PlaybackQuality, Track, id::Id, lyrics::Lyrics,
+};
 use moosicbox_paging::PagingResult;
 use switchy_async::sync::{Mutex, RwLock};
 
@@ -446,6 +448,16 @@ pub trait MusicApi: Send + Sync {
         source: &TrackSource,
         quality: PlaybackQuality,
     ) -> Result<Option<u64>, Error>;
+
+    /// Retrieves a track's lyrics, if it has any this source can find.
+    ///
+    /// # Errors
+    ///
+    /// * If the track or its lyrics could not be retrieved
+    async fn track_lyrics(&self, track_id: &Id) -> Result<Option<Lyrics>, Error> {
+        let _ = track_id;
+        Ok(None)
+    }
 
     /// Enables scanning for new media.
     ///
@@ -1094,6 +1106,10 @@ impl<T: MusicApi> MusicApi for CachedMusicApi<T> {
         quality: PlaybackQuality,
     ) -> Result<Option<u64>, Error> {
         self.inner.track_size(track, source, quality).await
+    }
+
+    async fn track_lyrics(&self, track_id: &Id) -> Result<Option<Lyrics>, Error> {
+        self.inner.track_lyrics(track_id).await
     }
 
     async fn enable_scan(&self) -> Result<(), Error> {

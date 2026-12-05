@@ -84,7 +84,9 @@ use moosicbox_music_api::{
     },
 };
 use moosicbox_music_models::{
-    Album, AlbumSort, AlbumType, ApiSource, Artist, AudioFormat, PlaybackQuality, Track, id::Id,
+    Album, AlbumSort, AlbumType, ApiSource, Artist, AudioFormat, PlaybackQuality, Track,
+    id::Id,
+    lyrics::{Lyrics, LyricsSource},
 };
 use moosicbox_paging::{Page, PagingResponse, PagingResult};
 use serde::{Deserialize, Serialize};
@@ -182,6 +184,7 @@ enum TidalApiEndpoint {
     AlbumTracks,
     TrackUrl,
     TrackPlaybackInfo,
+    TrackLyrics,
     Search,
     NewReleases,
 }
@@ -232,6 +235,7 @@ impl ToUrl for TidalApiEndpoint {
             Self::TrackPlaybackInfo => {
                 format!("{TIDAL_API_BASE_URL}/tracks/:trackId/playbackinfopostpaywall")
             }
+            Self::TrackLyrics => format!("{TIDAL_API_BASE_URL}/tracks/:trackId/lyrics"),
             Self::Search => format!("{TIDAL_API_BASE_URL}/search/top-hits"),
             Self::NewReleases => format!("{TIDAL_API_BASE_URL}/featured/new/albums"),
         }
@@ -2162,6 +2166,90 @@ pub async fn track(
     Ok(value.as_model()?)
 }
 
+/// A track's lyrics on Tidal.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct TidalLyrics {
+    /// The plain lyrics.
+    #[serde(default)]
+    pub lyrics: Option<String>,
+    /// The time-synced lyrics, in the LRC format.
+    #[serde(default)]
+    pub subtitles: Option<String>,
+    /// Who provides the lyrics, like `MUSIXMATCH`.
+    #[serde(default)]
+    pub lyrics_provider: Option<String>,
+}
+
+impl TidalLyrics {
+    /// The lyrics, synced if Tidal has them synced.
+    #[must_use]
+    pub fn into_lyrics(self) -> Option<Lyrics> {
+        let source = || LyricsSource::Service {
+            name: "Tidal".to_string(),
+        };
+        self.subtitles
+            .and_then(|subtitles| Lyrics::parse(&subtitles, source()))
+            .or_else(|| {
+                self.lyrics
+                    .and_then(|lyrics| Lyrics::parse(&lyrics, source()))
+            })
+    }
+}
+
+/// Retrieves a track's lyrics from Tidal.
+///
+/// Returns `None` when Tidal has no lyrics for the track.
+///
+/// # Errors
+///
+/// * If the HTTP request failed
+/// * If the JSON response failed to parse
+/// * If a database error occurred
+pub async fn track_lyrics(
+    #[cfg(feature = "db")] db: &LibraryDatabase,
+    track_id: &Id,
+    country_code: Option<String>,
+    locale: Option<String>,
+    device_type: Option<TidalDeviceType>,
+    access_token: Option<String>,
+) -> Result<Option<TidalLyrics>, Error> {
+    let url = tidal_api_endpoint!(
+        TrackLyrics,
+        &[(":trackId", &track_id.to_string())],
+        &[
+            (
+                "countryCode",
+                &country_code.clone().unwrap_or_else(|| "US".into())
+            ),
+            ("locale", &locale.clone().unwrap_or_else(|| "en_US".into())),
+            (
+                "deviceType",
+                device_type.unwrap_or(TidalDeviceType::Browser).as_ref(),
+            ),
+        ]
+    );
+
+    let value = match authenticated_request(
+        #[cfg(feature = "db")]
+        db,
+        &url,
+        access_token,
+    )
+    .await
+    {
+        Ok(value) => value,
+        // Tidal answers "not found" for a track without lyrics
+        Err(Error::HttpRequestFailed(404, _)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+
+    log::trace!("Received track lyrics response: {value:?}");
+
+    Ok(Some(serde_json::from_value(value)?))
+}
+
 /// Content types that can be searched on Tidal.
 #[derive(Debug, Copy, Clone, Serialize, Deserialize, EnumString, AsRefStr)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -3470,6 +3558,23 @@ impl MusicApi for TidalMusicApi {
         ))
     }
 
+    async fn track_lyrics(
+        &self,
+        track_id: &Id,
+    ) -> Result<Option<Lyrics>, moosicbox_music_api::Error> {
+        Ok(track_lyrics(
+            #[cfg(feature = "db")]
+            &self.db,
+            track_id,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await?
+        .and_then(TidalLyrics::into_lyrics))
+    }
+
     async fn add_track(&self, track_id: &Id) -> Result<(), moosicbox_music_api::Error> {
         Ok(add_favorite_track(
             #[cfg(feature = "db")]
@@ -3669,6 +3774,44 @@ mod tests {
 
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn lyrics_are_synced_when_tidal_has_them_synced() {
+        let lyrics: TidalLyrics = serde_json::from_value(serde_json::json!({
+            "trackId": 1,
+            "lyricsProvider": "MUSIXMATCH",
+            "lyrics": "One\nTwo",
+            "subtitles": "[00:01.00] One\n[00:02.50] Two",
+            "isRightToLeft": false,
+        }))
+        .unwrap();
+        let lyrics = lyrics.into_lyrics().unwrap();
+
+        assert!(lyrics.synced);
+        assert_eq!(lyrics.line_at(2.6), Some(1));
+        assert_eq!(
+            lyrics.source,
+            LyricsSource::Service {
+                name: "Tidal".into()
+            }
+        );
+    }
+
+    #[test]
+    fn lyrics_are_plain_without_synced_ones() {
+        let lyrics: TidalLyrics = serde_json::from_value(serde_json::json!({
+            "lyrics": "One\nTwo",
+            "subtitles": "",
+        }))
+        .unwrap();
+        let lyrics = lyrics.into_lyrics().unwrap();
+
+        assert!(!lyrics.synced);
+        assert_eq!(lyrics.lines.len(), 2);
+
+        let none: TidalLyrics = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(none.into_lyrics(), None);
+    }
 
     #[test]
     fn the_account_is_the_sign_in_user_s_name_or_email() {

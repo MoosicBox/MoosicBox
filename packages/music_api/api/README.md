@@ -42,6 +42,7 @@ The MoosicBox Music API API package provides:
 - **POST /scan**: Trigger a scan for a specific music API
 - **POST /scan-origins**: Enable scan origin for a music API
 - **GET /search**: Search across music APIs
+- **GET /lyrics**: A track's lyrics, plain or time-synced (404 when it has none)
 
 ### Authentication Support
 
@@ -147,6 +148,7 @@ Available endpoints:
 - `POST /music-apis/scan?apiSource=<source>` - Scan a music API
 - `POST /music-apis/scan-origins?apiSource=<source>` - Enable scan origin
 - `GET /music-apis/search?query=<query>&apiSource=<source>` - Search APIs
+- `GET /music-apis/lyrics?trackId=<id>&source=<source>` - A track's lyrics
 
 ## Feature Flags
 
