@@ -7,8 +7,9 @@
 //! This module provides `DatabaseTransaction` support for Turso connections,
 //! including `BEGIN`, `COMMIT`, and `ROLLBACK` lifecycle management.
 
-// The operation guard intentionally remains held for the full transaction lifetime so regular
-// operations and graceful close serialize behind the transaction.
+// The pooled connection intentionally remains leased for the full transaction lifetime so
+// graceful close waits for the transaction, and with a single-connection pool regular
+// operations serialize behind it.
 #![allow(clippy::significant_drop_tightening)]
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +21,7 @@ use crate::DatabaseValue;
 use crate::{DatabaseError, Row};
 
 use super::TursoDatabaseError;
+use super::pool::TursoPooledConnection;
 #[cfg(feature = "raw-sql")]
 use super::turso_transform_query_for_params;
 #[cfg(feature = "raw-sql")]
@@ -27,8 +29,7 @@ use super::{from_turso_row, to_turso_params};
 
 /// Turso database transaction with commit/rollback capabilities
 pub struct TursoTransaction {
-    connection: turso::Connection,
-    operation_guard: tokio::sync::OwnedMutexGuard<Option<turso::Connection>>,
+    connection: TursoPooledConnection,
     committed: AtomicBool,
     rolled_back: AtomicBool,
 }
@@ -36,15 +37,7 @@ pub struct TursoTransaction {
 impl std::fmt::Debug for TursoTransaction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TursoTransaction")
-            .field("connection", &"<turso::Connection>")
-            .field(
-                "operation_guard",
-                &if self.operation_guard.is_some() {
-                    "<open Turso connection guard>"
-                } else {
-                    "<closed Turso connection guard>"
-                },
-            )
+            .field("connection", &self.connection)
             .field("committed", &self.committed.load(Ordering::SeqCst))
             .field("rolled_back", &self.rolled_back.load(Ordering::SeqCst))
             .finish()
@@ -57,10 +50,7 @@ impl TursoTransaction {
     /// # Errors
     ///
     /// * Returns error if transaction cannot be started
-    pub async fn new(
-        connection: turso::Connection,
-        operation_guard: tokio::sync::OwnedMutexGuard<Option<turso::Connection>>,
-    ) -> Result<Self, TursoDatabaseError> {
+    pub(crate) async fn new(connection: TursoPooledConnection) -> Result<Self, TursoDatabaseError> {
         connection
             .execute("BEGIN DEFERRED", ())
             .await
@@ -70,7 +60,6 @@ impl TursoTransaction {
 
         Ok(Self {
             connection,
-            operation_guard,
             committed: AtomicBool::new(false),
             rolled_back: AtomicBool::new(false),
         })

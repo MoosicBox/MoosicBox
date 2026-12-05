@@ -417,6 +417,15 @@ let db = init_turso_local(Some(db_path)).await?;
 
 // In-memory Turso database
 let db = init_turso_local(None).await?;
+
+// A pool of up to four connections (the default is one, which runs
+// operations one at a time)
+let db = switchy_database_connection::builder()
+    .turso()
+    .with_path("./app.db")
+    .with_max_connections(std::num::NonZeroUsize::new(4).unwrap())
+    .build()
+    .await?;
 ```
 
 ### DuckDB Database

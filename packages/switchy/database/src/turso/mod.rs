@@ -24,6 +24,11 @@
 //! * **Native async I/O** with `io_uring` support (Linux)
 //! * **SQLite-compatible** file format and SQL dialect
 //! * **Full transaction support** (begin, commit, rollback, savepoints)
+//! * **Connection pooling**: connections are opened lazily up to
+//!   [`TursoDatabaseConfig::max_connections`] (default 1). With one
+//!   connection, operations and transactions run one at a time. With more,
+//!   each transaction keeps its own connection until it finishes, so other
+//!   work runs beside it without seeing its uncommitted changes
 //! * **Schema introspection** including bulletproof foreign key parsing
 //! * **Experimental features** (not exposed):
 //!   - Concurrent writes (MVCC via `BEGIN CONCURRENT`)
@@ -88,6 +93,24 @@
 //! }
 //! ```
 //!
+//! ## Connection Pool
+//!
+//! ```ignore
+//! use std::num::NonZeroUsize;
+//! use switchy_database::turso::TursoDatabase;
+//!
+//! #[tokio::main]
+//! async fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     // Up to four connections, opened as they are needed
+//!     let db = TursoDatabase::builder()
+//!         .with_path("database.db")
+//!         .with_max_connections(NonZeroUsize::new(4).unwrap())
+//!         .build()
+//!         .await?;
+//!     Ok(())
+//! }
+//! ```
+//!
 //! ## In-Memory Database
 //!
 //! ```ignore
@@ -113,6 +136,7 @@
 
 #[cfg(any(feature = "raw-sql", feature = "schema"))]
 mod introspection;
+mod pool;
 /// Transaction support for Turso database
 pub mod transaction;
 
@@ -124,7 +148,10 @@ use crate::DatabaseValue;
 #[cfg(any(feature = "raw-sql", feature = "schema"))]
 use crate::query_transform::{QuestionMarkHandler, transform_query_for_params};
 
+pub use pool::DEFAULT_POOLED_BUSY_TIMEOUT;
 pub use transaction::TursoTransaction;
+
+use pool::{TursoConnectionPool, TursoPooledConnection};
 
 #[cfg(feature = "schema")]
 use std::sync::LazyLock;
@@ -178,9 +205,20 @@ impl From<turso::Error> for crate::DatabaseError {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TursoDatabaseConfig {
     /// Maximum accumulated time a connection waits while an operation is busy.
+    ///
+    /// When unset and the pool holds more than one connection,
+    /// [`DEFAULT_POOLED_BUSY_TIMEOUT`] is used so pooled connections wait for
+    /// each other's writes instead of failing straight away.
     pub busy_timeout: Option<std::time::Duration>,
     /// Enable Turso's experimental multi-process WAL support.
     pub multiprocess_wal: bool,
+    /// Maximum number of pooled connections (defaults to 1).
+    ///
+    /// With one connection, operations and transactions run one at a time.
+    /// With more, reads and writes run on separate connections, and a
+    /// transaction keeps its own connection until it commits or rolls back,
+    /// so other work does not see its uncommitted changes.
+    pub max_connections: Option<std::num::NonZeroUsize>,
 }
 
 /// Builder for constructing a local Turso database.
@@ -199,6 +237,7 @@ impl TursoDatabaseBuilder {
             config: TursoDatabaseConfig {
                 busy_timeout: None,
                 multiprocess_wal: false,
+                max_connections: None,
             },
         }
     }
@@ -242,6 +281,19 @@ impl TursoDatabaseBuilder {
         self
     }
 
+    /// Set the maximum number of pooled connections.
+    #[must_use]
+    pub const fn with_max_connections(mut self, max: std::num::NonZeroUsize) -> Self {
+        self.config.max_connections = Some(max);
+        self
+    }
+
+    /// Set the maximum number of pooled connections.
+    pub const fn max_connections(&mut self, max: std::num::NonZeroUsize) -> &mut Self {
+        self.config.max_connections = Some(max);
+        self
+    }
+
     /// Build the configured Turso database.
     ///
     /// # Errors
@@ -253,23 +305,13 @@ impl TursoDatabaseBuilder {
     }
 }
 
-struct TursoConnectionGuard<'a>(tokio::sync::MutexGuard<'a, Option<turso::Connection>>);
-
-impl std::ops::Deref for TursoConnectionGuard<'_> {
-    type Target = turso::Connection;
-
-    fn deref(&self) -> &Self::Target {
-        self.0
-            .as_ref()
-            .expect("Turso connection guard must contain an open connection")
-    }
-}
-
 /// Turso Database implementation providing `SQLite`-compatible API
+///
+/// Connections come from a lazily filled pool; see
+/// [`TursoDatabaseConfig::max_connections`].
 #[derive(Debug)]
 pub struct TursoDatabase {
-    database: turso::Database,
-    connection: std::sync::Arc<tokio::sync::Mutex<Option<turso::Connection>>>,
+    pool: std::sync::Arc<TursoConnectionPool>,
 }
 
 impl TursoDatabase {
@@ -279,10 +321,7 @@ impl TursoDatabase {
         TursoDatabaseBuilder::new()
     }
 
-    /// Create a new Turso database instance.
-    ///
-    /// Creates a single shared connection for regular database operations. Transactions
-    /// will create separate connections as needed.
+    /// Create a new Turso database instance with a single pooled connection.
     ///
     /// # Errors
     ///
@@ -314,25 +353,26 @@ impl TursoDatabase {
             .await
             .map_err(|e| TursoDatabaseError::Connection(e.to_string()))?;
 
-        log::debug!("Opening Turso connection: path={path}");
-        let connection = database.connect().map_err(TursoDatabaseError::Turso)?;
-        if let Some(timeout) = config.busy_timeout {
-            connection.busy_timeout(timeout)?;
-        }
+        let max_connections = config
+            .max_connections
+            .unwrap_or(std::num::NonZeroUsize::MIN);
+        log::debug!(
+            "Opening Turso connection pool: path={path}, max_connections={max_connections}"
+        );
+        let pool = TursoConnectionPool::new(database, max_connections, config.busy_timeout)?;
 
         log::debug!("Turso database initialized: path={path}");
-        Ok(Self {
-            database,
-            connection: std::sync::Arc::new(tokio::sync::Mutex::new(Some(connection))),
-        })
+        Ok(Self { pool })
     }
 
-    async fn connection(&self) -> Result<TursoConnectionGuard<'_>, crate::DatabaseError> {
-        let connection = self.connection.lock().await;
-        if connection.is_none() {
-            return Err(crate::DatabaseError::ConnectionClosed);
-        }
-        Ok(TursoConnectionGuard(connection))
+    /// The maximum number of connections this database opens at once.
+    #[must_use]
+    pub fn max_connections(&self) -> std::num::NonZeroUsize {
+        self.pool.max_connections()
+    }
+
+    async fn connection(&self) -> Result<TursoPooledConnection, crate::DatabaseError> {
+        self.pool.acquire().await
     }
 }
 
@@ -1559,10 +1599,11 @@ impl crate::Database for TursoDatabase {
 
     #[allow(clippy::significant_drop_tightening)]
     async fn close(&self) -> Result<(), crate::DatabaseError> {
-        let mut connection = self.connection.lock().await;
-        let Some(open_connection) = connection.as_ref() else {
+        // Waits for every leased connection, including open transactions.
+        let Some(pool) = self.pool.acquire_all().await else {
             return Ok(());
         };
+        let open_connection = pool.connection()?;
 
         let mut statement = open_connection
             .prepare("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -1594,7 +1635,8 @@ impl crate::Database for TursoDatabase {
         {}
         drop(rows);
         drop(statement);
-        connection.take();
+        drop(open_connection);
+        pool.close();
         Ok(())
     }
 
@@ -1611,15 +1653,11 @@ impl crate::Database for TursoDatabase {
     async fn begin_transaction(
         &self,
     ) -> Result<Box<dyn crate::DatabaseTransaction>, crate::DatabaseError> {
-        log::debug!("begin_transaction: creating new connection for transaction");
+        log::debug!("begin_transaction: leasing a pooled connection for the transaction");
 
-        let operation_guard = self.connection.clone().lock_owned().await;
-        if operation_guard.is_none() {
-            return Err(crate::DatabaseError::ConnectionClosed);
-        }
-        let connection = self.database.connect()?;
+        let connection = self.connection().await?;
 
-        let tx = TursoTransaction::new(connection, operation_guard)
+        let tx = TursoTransaction::new(connection)
             .await
             .map_err(crate::DatabaseError::Turso)?;
 
@@ -3238,15 +3276,18 @@ pub(crate) fn strip_identifier_quotes(identifier: &str) -> String {
 }
 
 impl TursoDatabase {
+    // The connection lease must outlive the statement prepared on it.
+    #[allow(clippy::significant_drop_tightening)]
     pub(crate) async fn query_raw_internal(
         &self,
         query: &str,
     ) -> Result<Vec<crate::Row>, crate::DatabaseError> {
         log::trace!("query_raw: query:\n{query}");
 
-        let mut stmt = self
-            .connection()
-            .await?
+        // Keep the lease until the statement finishes, so the connection is
+        // not handed to other work (or a transaction) while it still runs.
+        let connection = self.connection().await?;
+        let mut stmt = connection
             .prepare(query)
             .await
             .map_err(|e| crate::DatabaseError::QueryFailed(e.to_string()))?;
@@ -3275,6 +3316,8 @@ impl TursoDatabase {
 
 impl TursoDatabase {
     #[cfg(feature = "raw-sql")]
+    // The connection lease must outlive the statement prepared on it.
+    #[allow(clippy::significant_drop_tightening)]
     pub(crate) async fn query_raw_params_internal(
         &self,
         query: &str,
@@ -3284,9 +3327,10 @@ impl TursoDatabase {
 
         let (transformed_query, filtered_params) = turso_transform_query_for_params(query, params)?;
 
-        let mut stmt = self
-            .connection()
-            .await?
+        // Keep the lease until the statement finishes, so the connection is
+        // not handed to other work (or a transaction) while it still runs.
+        let connection = self.connection().await?;
+        let mut stmt = connection
             .prepare(&transformed_query)
             .await
             .map_err(|e| crate::DatabaseError::Turso(e.into()))?;
@@ -3336,6 +3380,8 @@ impl TursoDatabase {
 
 impl TursoDatabase {
     #[cfg(feature = "raw-sql")]
+    // The connection lease must outlive the statement prepared on it.
+    #[allow(clippy::significant_drop_tightening)]
     pub(crate) async fn exec_raw_params_internal(
         &self,
         query: &str,
@@ -3348,9 +3394,10 @@ impl TursoDatabase {
         let turso_params =
             to_turso_params(&filtered_params).map_err(crate::DatabaseError::Turso)?;
 
-        let mut stmt = self
-            .connection()
-            .await?
+        // Keep the lease until the statement finishes, so the connection is
+        // not handed to other work (or a transaction) while it still runs.
+        let connection = self.connection().await?;
+        let mut stmt = connection
             .prepare(&transformed_query)
             .await
             .map_err(|e| crate::DatabaseError::Turso(e.into()))?;
@@ -3893,6 +3940,328 @@ mod tests {
         let (reader, commit) = futures::join!(reader, commit);
         commit.expect("transaction commits");
         assert_eq!(reader.expect("reader queries").len(), 1);
+    }
+
+    #[cfg(feature = "raw-sql")]
+    async fn create_pooled_test_db(max_connections: usize) -> TursoDatabase {
+        TursoDatabase::builder()
+            .with_max_connections(
+                std::num::NonZeroUsize::new(max_connections).expect("pool size is nonzero"),
+            )
+            .build()
+            .await
+            .expect("Failed to create pooled in-memory Turso database")
+    }
+
+    #[cfg(feature = "raw-sql")]
+    #[switchy_async::test]
+    async fn pool_defaults_to_one_connection() {
+        let db = create_test_db().await;
+        assert_eq!(db.max_connections().get(), 1);
+        assert_eq!(db.pool.idle_count(), 1);
+    }
+
+    #[cfg(feature = "raw-sql")]
+    #[allow(clippy::significant_drop_tightening)]
+    #[switchy_async::test]
+    async fn pool_opens_connections_lazily_and_reuses_them() {
+        let db = create_pooled_test_db(3).await;
+        assert_eq!(db.max_connections().get(), 3);
+        assert_eq!(db.pool.idle_count(), 1);
+
+        for _ in 0..4 {
+            db.query_raw("SELECT 1").await.expect("query runs");
+        }
+        assert_eq!(
+            db.pool.idle_count(),
+            1,
+            "sequential work reuses one connection"
+        );
+
+        let transaction = db.begin_transaction().await.expect("transaction begins");
+        assert_eq!(db.pool.idle_count(), 0);
+        db.query_raw("SELECT 1")
+            .await
+            .expect("query runs beside the transaction");
+        transaction.commit().await.expect("transaction commits");
+        assert_eq!(db.pool.idle_count(), 2);
+    }
+
+    #[cfg(feature = "raw-sql")]
+    #[allow(clippy::significant_drop_tightening)]
+    #[switchy_async::test(real_time)]
+    async fn pool_waits_for_a_free_connection_when_exhausted() {
+        use std::future::Future as _;
+
+        let db = create_pooled_test_db(2).await;
+        let first = db
+            .begin_transaction()
+            .await
+            .expect("first transaction begins");
+        let second = db
+            .begin_transaction()
+            .await
+            .expect("second transaction begins");
+
+        let mut third = std::pin::pin!(db.begin_transaction());
+        std::future::poll_fn(|cx| {
+            assert!(
+                third.as_mut().poll(cx).is_pending(),
+                "a third lease waits while both connections are in use"
+            );
+            std::task::Poll::Ready(())
+        })
+        .await;
+
+        first
+            .rollback()
+            .await
+            .expect("first transaction rolls back");
+        let third = switchy_async::time::timeout(std::time::Duration::from_secs(1), third)
+            .await
+            .expect("third transaction got the released connection")
+            .expect("third transaction begins");
+        third.commit().await.expect("third transaction commits");
+        second.commit().await.expect("second transaction commits");
+    }
+
+    #[cfg(feature = "raw-sql")]
+    #[allow(clippy::significant_drop_tightening)]
+    #[switchy_async::test]
+    async fn pooled_transaction_is_isolated_until_commit() {
+        let db = create_pooled_test_db(2).await;
+        db.exec_raw("CREATE TABLE values_table (value INTEGER NOT NULL)")
+            .await
+            .expect("table creates");
+
+        let transaction = db.begin_transaction().await.expect("transaction begins");
+        transaction
+            .exec_raw("INSERT INTO values_table (value) VALUES (1)")
+            .await
+            .expect("transaction inserts");
+        assert_eq!(
+            transaction
+                .query_raw("SELECT value FROM values_table")
+                .await
+                .expect("transaction reads its own write")
+                .len(),
+            1
+        );
+        assert!(
+            db.query_raw("SELECT value FROM values_table")
+                .await
+                .expect("regular query runs during the transaction")
+                .is_empty(),
+            "uncommitted rows are not visible outside the transaction"
+        );
+
+        transaction.commit().await.expect("transaction commits");
+        assert_eq!(
+            db.query_raw("SELECT value FROM values_table")
+                .await
+                .expect("regular query runs after commit")
+                .len(),
+            1
+        );
+    }
+
+    #[cfg(feature = "raw-sql")]
+    #[allow(clippy::significant_drop_tightening)]
+    #[switchy_async::test]
+    async fn dropped_pooled_transaction_is_rolled_back_and_not_reused() {
+        let db = create_pooled_test_db(2).await;
+        db.exec_raw("CREATE TABLE values_table (value INTEGER NOT NULL)")
+            .await
+            .expect("table creates");
+
+        let transaction = db.begin_transaction().await.expect("transaction begins");
+        transaction
+            .exec_raw("INSERT INTO values_table (value) VALUES (1)")
+            .await
+            .expect("transaction inserts");
+        drop(transaction);
+        assert_eq!(
+            db.pool.idle_count(),
+            0,
+            "a connection left inside a transaction is discarded"
+        );
+
+        for _ in 0..3 {
+            assert!(
+                db.query_raw("SELECT value FROM values_table")
+                    .await
+                    .expect("query runs after the dropped transaction")
+                    .is_empty(),
+                "the dropped transaction's row was rolled back"
+            );
+        }
+        db.exec_raw("INSERT INTO values_table (value) VALUES (2)")
+            .await
+            .expect("write runs after the dropped transaction");
+        assert_eq!(
+            db.query_raw("SELECT value FROM values_table")
+                .await
+                .expect("query runs")
+                .len(),
+            1
+        );
+    }
+
+    #[cfg(feature = "raw-sql")]
+    #[allow(clippy::significant_drop_tightening)]
+    #[switchy_async::test(real_time)]
+    async fn pooled_write_waits_for_open_write_transaction() {
+        let db_path = unique_test_database_path("pooled-busy");
+        let db = TursoDatabase::builder()
+            .with_path(db_path.to_string_lossy())
+            .with_max_connections(std::num::NonZeroUsize::new(2).expect("nonzero"))
+            .build()
+            .await
+            .expect("file database opens");
+        db.exec_raw("CREATE TABLE values_table (value INTEGER NOT NULL)")
+            .await
+            .expect("table creates");
+
+        let transaction = db.begin_transaction().await.expect("transaction begins");
+        transaction
+            .exec_raw("INSERT INTO values_table (value) VALUES (1)")
+            .await
+            .expect("transaction inserts");
+        let writer = db.exec_raw("INSERT INTO values_table (value) VALUES (2)");
+        let commit = async {
+            switchy_async::time::sleep(std::time::Duration::from_millis(50)).await;
+            transaction.commit().await
+        };
+        let (writer, commit) = futures::join!(writer, commit);
+        commit.expect("transaction commits");
+        writer.expect("regular write waits for the transaction instead of failing");
+        assert_eq!(
+            db.query_raw("SELECT value FROM values_table")
+                .await
+                .expect("query runs")
+                .len(),
+            2
+        );
+
+        db.close().await.expect("database closes");
+        let _ = std::fs::remove_file(db_path);
+    }
+
+    #[cfg(feature = "raw-sql")]
+    #[allow(clippy::significant_drop_tightening)]
+    #[switchy_async::test(real_time)]
+    async fn statement_keeps_its_connection_until_it_finishes() {
+        use std::future::Future as _;
+
+        let db_path = unique_test_database_path("statement-lease");
+        let db = TursoDatabase::builder()
+            .with_path(db_path.to_string_lossy())
+            .with_max_connections(std::num::NonZeroUsize::new(2).expect("nonzero"))
+            .build()
+            .await
+            .expect("file database opens");
+        db.exec_raw("CREATE TABLE values_table (value INTEGER NOT NULL)")
+            .await
+            .expect("table creates");
+
+        let transaction = db.begin_transaction().await.expect("transaction begins");
+        transaction
+            .exec_raw("INSERT INTO values_table (value) VALUES (1)")
+            .await
+            .expect("transaction inserts");
+
+        // The regular insert waits on the transaction's write lock. While it
+        // waits, its connection must stay leased, or other work (such as a
+        // new transaction) could take the connection and the insert would
+        // run inside that work.
+        let mut insert = std::pin::pin!(db.exec_raw_params(
+            "INSERT INTO values_table (value) VALUES (?)",
+            &[DatabaseValue::Int64(2)]
+        ));
+        let first_poll =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(insert.as_mut().poll(cx))).await;
+        assert!(
+            first_poll.is_pending(),
+            "the insert waits for the transaction's lock"
+        );
+        assert_eq!(
+            db.pool.idle_count(),
+            0,
+            "a running statement keeps its connection leased"
+        );
+
+        transaction.commit().await.expect("transaction commits");
+        insert.await.expect("insert runs after the commit");
+        assert_eq!(db.pool.idle_count(), 2);
+
+        db.close().await.expect("database closes");
+        let _ = std::fs::remove_file(db_path);
+    }
+
+    #[cfg(feature = "raw-sql")]
+    #[allow(clippy::significant_drop_tightening)]
+    #[switchy_async::test(real_time)]
+    async fn pooled_close_waits_for_leases_and_truncates_wal() {
+        let db_path = unique_test_database_path("pooled-close");
+        let db = std::sync::Arc::new(
+            TursoDatabase::builder()
+                .with_path(db_path.to_string_lossy())
+                .with_max_connections(std::num::NonZeroUsize::new(3).expect("nonzero"))
+                .build()
+                .await
+                .expect("file database opens"),
+        );
+        db.exec_raw("CREATE TABLE values_table (value INTEGER NOT NULL)")
+            .await
+            .expect("table creates");
+        let (first, second) = futures::join!(
+            db.exec_raw("INSERT INTO values_table (value) VALUES (1)"),
+            db.query_raw("SELECT value FROM values_table")
+        );
+        first.expect("insert runs");
+        second.expect("query runs");
+
+        let transaction = db.begin_transaction().await.expect("transaction begins");
+        transaction
+            .exec_raw("INSERT INTO values_table (value) VALUES (2)")
+            .await
+            .expect("transaction inserts");
+        let close_task = spawn_close_waiter(db.clone()).await;
+        transaction.commit().await.expect("transaction commits");
+        switchy_async::time::timeout(std::time::Duration::from_secs(1), close_task)
+            .await
+            .expect("close timed out after transaction commit")
+            .expect("close task joins")
+            .expect("database closes");
+
+        assert_eq!(
+            std::fs::metadata(db_path.with_extension("db-wal"))
+                .map_or(0, |metadata| metadata.len()),
+            0
+        );
+        db.close().await.expect("repeated close is idempotent");
+        assert!(matches!(
+            db.query_raw("SELECT value FROM values_table").await,
+            Err(crate::DatabaseError::ConnectionClosed)
+        ));
+        assert!(matches!(
+            db.begin_transaction().await,
+            Err(crate::DatabaseError::ConnectionClosed)
+        ));
+
+        let reopened = TursoDatabase::new(&db_path.to_string_lossy())
+            .await
+            .expect("file database reopens");
+        assert_eq!(
+            reopened
+                .query_raw("SELECT value FROM values_table")
+                .await
+                .expect("query runs")
+                .len(),
+            2
+        );
+        reopened.close().await.expect("database closes");
+        let _ = std::fs::remove_file(db_path);
     }
 
     #[switchy_async::test]

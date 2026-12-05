@@ -8,9 +8,9 @@ This specification details the implementation of a Turso Database backend for Mo
 
 The implementation provides a modern, async-first **local database** option that maintains full compatibility with existing MoosicBox schemas while preparing for advanced features like concurrent writes, vector search, and future distributed scenarios.
 
-**Current Status:** 🟡 **PHASES 1-12 COMPLETE, PHASE 13 PLANNED** - Full feature parity with rusqlite achieved, connection pool design ready
+**Current Status:** ✅ **PHASES 1-13 COMPLETE** - Full feature parity with rusqlite, plus a lazy connection pool
 
-**Completion:** Phases 1-12: 100% complete - zero compromises, zero clippy warnings, 59 tests passing | Phase 13: Connection pool implementation planned but not started
+**Completion:** Phases 1-12: 100% complete | Phase 13: connection pool implemented (see the Phase 13 note for how it differs from the original plan)
 
 ## Status Legend
 
@@ -3179,9 +3179,24 @@ During final verification, discovered and fixed a compromise in `turso_upsert_an
 
 ---
 
-## Phase 13: Connection Pool Implementation ❌ **NOT STARTED**
+## Phase 13: Connection Pool Implementation ✅ **COMPLETE**
 
-**Current Status:** ❌ **NOT STARTED** - Connection pool to be implemented
+**Current Status:** ✅ **COMPLETE** - implemented in `packages/switchy/database/src/turso/pool.rs`
+
+**As built** (simpler than the plan below, which is kept for reference):
+
+- One setting, `TursoDatabaseConfig::max_connections` (default 1), instead of min/max,
+  acquire timeout and test-on-acquire. The first connection opens eagerly; the rest open
+  lazily and idle ones are reused.
+- A semaphore bounds leases; callers wait for a free connection. Every operation leases a
+  connection, and a transaction keeps its lease until commit, rollback or drop.
+- A connection returned while still inside a transaction is discarded (rolling it back).
+- `close` waits for every lease, checkpoints the WAL with `TRUNCATE` and refuses later use.
+- With more than one connection and no explicit busy timeout, pooled connections wait up
+  to 5 seconds (`DEFAULT_POOLED_BUSY_TIMEOUT`, rusqlite's default) on a locked database.
+- The default stays at one connection, which keeps the earlier serialized behavior;
+  `switchy_database_connection` passes `ConnectOptions::pool_size` and
+  `TursoConnectionBuilder::with_max_connections` through.
 
 **Priority:** 🟡 **IMPORTANT** - Production performance and correctness
 

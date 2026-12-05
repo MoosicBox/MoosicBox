@@ -89,8 +89,9 @@ fn pool_size_u32(options: &ConnectOptions) -> u32 {
 ///   connect to that address, while TLS still checks the certificate
 ///   against the URL's host name; see
 ///   [`switchy_database::libsql::LibsqlDatabaseBuilder::connect_address`]
-/// * `pool_size`: maximum pool size (default 5); ignored by Turso,
-///   `libSQL` (which opens a server stream per statement or transaction) and
+/// * `pool_size`: maximum pool size (default 5, except Turso, which
+///   defaults to a single connection that runs operations one at a time);
+///   ignored by `libSQL` (which opens a server stream per statement or transaction) and
 ///   `ClickHouse` (one HTTP request per statement)
 ///
 /// For `PostgreSQL`, [`SslMode`] maps onto the driver's TLS modes; with
@@ -1187,7 +1188,14 @@ async fn sqlite_turso(
         ));
     }
     log_ignored_statement_timeout("Turso", options);
-    Ok(crate::init_turso_local(path).await?)
+    let mut builder = crate::builder().turso();
+    if let Some(path) = path {
+        builder.path(path);
+    }
+    if let Some(pool_size) = options.pool_size {
+        builder.max_connections(pool_size);
+    }
+    Ok(builder.build().await?)
 }
 
 #[cfg(feature = "libsql")]
@@ -1406,6 +1414,39 @@ mod tests {
         for _ in 0..4 {
             assert!(db.query_raw("SELECT * FROM t").await.is_ok());
         }
+    }
+
+    #[cfg(all(
+        not(feature = "sqlite-rusqlite"),
+        not(feature = "sqlite-sqlx"),
+        feature = "turso",
+        feature = "raw-sql"
+    ))]
+    #[test_log::test(tokio::test)]
+    async fn turso_pool_size_gives_transactions_their_own_connection() {
+        let target = ConnectionTarget::from_url("sqlite::memory:").unwrap();
+        let db = init_with_options(
+            &target,
+            &ConnectOptions::new().pool_size(std::num::NonZeroUsize::new(2).unwrap()),
+        )
+        .await
+        .unwrap();
+        db.exec_raw("CREATE TABLE t (id INTEGER)").await.unwrap();
+
+        let transaction = db.begin_transaction().await.unwrap();
+        transaction
+            .exec_raw("INSERT INTO t (id) VALUES (1)")
+            .await
+            .unwrap();
+        // A second pooled connection answers without waiting for the
+        // transaction, and does not see its uncommitted row.
+        assert!(
+            db.query_raw("SELECT * FROM t").await.unwrap().is_empty(),
+            "uncommitted row is visible outside the transaction"
+        );
+        transaction.commit().await.unwrap();
+        assert_eq!(db.query_raw("SELECT * FROM t").await.unwrap().len(), 1);
+        db.close().await.unwrap();
     }
 
     #[cfg(not(feature = "mysql-sqlx"))]

@@ -96,6 +96,7 @@ pub struct TursoConnectionBuilder {
     path: Option<std::path::PathBuf>,
     busy_timeout: Option<std::time::Duration>,
     multiprocess_wal: bool,
+    max_connections: Option<std::num::NonZeroUsize>,
 }
 
 #[cfg(feature = "turso")]
@@ -107,6 +108,7 @@ impl TursoConnectionBuilder {
             path: None,
             busy_timeout: None,
             multiprocess_wal: false,
+            max_connections: None,
         }
     }
 
@@ -162,6 +164,23 @@ impl TursoConnectionBuilder {
         self
     }
 
+    /// Set the maximum number of pooled connections (defaults to 1).
+    ///
+    /// See [`switchy_database::turso::TursoDatabaseConfig::max_connections`].
+    #[must_use]
+    pub const fn with_max_connections(mut self, max: std::num::NonZeroUsize) -> Self {
+        self.max_connections = Some(max);
+        self
+    }
+
+    /// Set the maximum number of pooled connections (defaults to 1).
+    ///
+    /// See [`switchy_database::turso::TursoDatabaseConfig::max_connections`].
+    pub const fn max_connections(&mut self, max: std::num::NonZeroUsize) -> &mut Self {
+        self.max_connections = Some(max);
+        self
+    }
+
     /// Build the configured database connection.
     ///
     /// # Errors
@@ -178,6 +197,7 @@ impl TursoConnectionBuilder {
             switchy_database::turso::TursoDatabaseConfig {
                 busy_timeout: self.busy_timeout,
                 multiprocess_wal: self.multiprocess_wal,
+                max_connections: self.max_connections,
             },
         )
         .await?;
