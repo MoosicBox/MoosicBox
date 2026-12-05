@@ -28,7 +28,7 @@ use std::{
 use bytes::Bytes;
 use futures::StreamExt as _;
 use moosicbox_music_api::models::TrackSource;
-use moosicbox_music_models::AudioFormat;
+use moosicbox_music_models::PlaybackQuality;
 use switchy_async::sync::watch;
 
 use super::track_stream::{TranscodeOptions, transcode};
@@ -212,8 +212,12 @@ impl SharedRuns {
 
     /// The exact length of `source` in `format` if a completed run of it is cached.
     #[must_use]
-    pub fn complete_len(&self, source: &TrackSource, format: AudioFormat) -> Option<u64> {
-        let key = track_key(source, format);
+    pub fn complete_len(
+        &self,
+        source: &TrackSource,
+        format: impl Into<PlaybackQuality>,
+    ) -> Option<u64> {
+        let key = track_key(source, format.into());
         self.runs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -221,13 +225,15 @@ impl SharedRuns {
             .and_then(|entry| entry.run.progress().complete_len())
     }
 
-    /// The run for `source` in `format`: the existing one, or a new one started now.
+    /// The run for `source` in `format` (a format and its encoder settings): the existing
+    /// one, or a new one started now.
     #[must_use]
     pub fn get_or_start(
         self: &Arc<Self>,
         source: &TrackSource,
-        format: AudioFormat,
+        format: impl Into<PlaybackQuality>,
     ) -> Arc<SharedRun> {
+        let format = format.into();
         let key = track_key(source, format);
         let now = self.clock.fetch_add(1, Ordering::Relaxed);
         let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
@@ -253,7 +259,7 @@ impl SharedRuns {
         self: &Arc<Self>,
         key: String,
         source: TrackSource,
-        format: AudioFormat,
+        format: PlaybackQuality,
         run: Arc<SharedRun>,
     ) {
         let runs = Arc::clone(self);
@@ -336,9 +342,25 @@ impl SharedRuns {
     }
 }
 
+/// How a run's output format reads in its key: the format, then any bitrate (`@128k`)
+/// and compression level (`/c8`), so each setting is its own run.
+fn output_key(quality: PlaybackQuality) -> String {
+    use std::fmt::Write as _;
+
+    let mut key = quality.format.to_string();
+    if let Some(bitrate) = quality.bitrate {
+        let _ = write!(key, "@{bitrate}k");
+    }
+    if let Some(level) = quality.compression_level {
+        let _ = write!(key, "/c{level}");
+    }
+    key
+}
+
 /// The cache key of a run: the source (by track id, else path or URL, with any request
 /// headers) and the output format.
-fn track_key(source: &TrackSource, output_format: AudioFormat) -> String {
+fn track_key(source: &TrackSource, quality: PlaybackQuality) -> String {
+    let output_format = output_key(quality);
     match source {
         TrackSource::LocalFilePath {
             format,
@@ -505,19 +527,36 @@ mod tests {
         );
     }
 
+    #[cfg(all(feature = "format-flac", feature = "format-mp3"))]
+    #[test]
+    fn each_bitrate_and_compression_level_is_its_own_run() {
+        use moosicbox_music_models::AudioFormat;
+
+        let mp3 = PlaybackQuality::new(AudioFormat::Mp3);
+        let flac = PlaybackQuality::new(AudioFormat::Flac);
+        let keys = [
+            output_key(mp3),
+            output_key(mp3.with_bitrate(Some(128))),
+            output_key(mp3.with_bitrate(Some(320))),
+            output_key(flac),
+            output_key(flac.with_compression_level(Some(8))),
+        ];
+        assert_eq!(keys, ["MP3", "MP3@128k", "MP3@320k", "FLAC", "FLAC/c8"]);
+    }
+
     #[cfg(feature = "format-mp3")]
     #[test_log::test(switchy_async::test(real_fs, real_time))]
     async fn a_failed_run_is_forgotten_and_its_readers_see_the_error() {
         let runs = Arc::new(SharedRuns::new(DEFAULT_BUDGET));
         let source = TrackSource::LocalFilePath {
             path: "/definitely/not/a/track.flac".to_string(),
-            format: AudioFormat::Source,
+            format: moosicbox_music_models::AudioFormat::Source,
             track_id: None,
             source: moosicbox_music_models::TrackApiSource::Api(
                 moosicbox_music_models::ApiSource::library(),
             ),
         };
-        let format = AudioFormat::Mp3;
+        let format = moosicbox_music_models::AudioFormat::Mp3;
         let run = runs.get_or_start(&source, format);
         assert!(collect(run.read(0, None)).await.is_err());
         let progress = run.wait_for(0, Duration::from_secs(10)).await;

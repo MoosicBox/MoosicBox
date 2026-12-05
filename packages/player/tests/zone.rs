@@ -30,9 +30,7 @@ fn track(name: &str) -> SequencedTrack {
             open_track(
                 &TrackLocation::File(path.clone()),
                 Some(AudioFormat::Flac),
-                PlaybackQuality {
-                    format: AudioFormat::Source,
-                },
+                PlaybackQuality::new(AudioFormat::Source),
                 moosicbox_audio_decoder::DecodeOptions::default(),
                 start,
             )

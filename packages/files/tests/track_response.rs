@@ -22,7 +22,7 @@ use moosicbox_audio_pipeline::{
 };
 use moosicbox_files::{api::track_response, range::parse_range_header};
 use moosicbox_music_api::models::TrackSource;
-use moosicbox_music_models::{ApiSource, AudioFormat, TrackApiSource};
+use moosicbox_music_models::{ApiSource, AudioFormat, PlaybackQuality, TrackApiSource};
 use symphonia::core::formats::probe::Hint;
 
 const FLAC: &str = "sine_s16_44100_stereo.flac";
@@ -39,9 +39,13 @@ fn local(name: &str) -> TrackSource {
 }
 
 fn local_flac(name: &str) -> TrackSource {
+    local_as(name, AudioFormat::Flac)
+}
+
+fn local_as(name: &str, format: AudioFormat) -> TrackSource {
     TrackSource::LocalFilePath {
         path: fixture(name),
-        format: AudioFormat::Flac,
+        format,
         track_id: None,
         source: TrackApiSource::Api(ApiSource::library()),
     }
@@ -72,13 +76,23 @@ async fn get(
 
 async fn get_file(
     name: &str,
-    format: AudioFormat,
+    format: impl Into<PlaybackQuality>,
+    seek: Option<Duration>,
+    range: Option<&str>,
+    size: Option<u64>,
+) -> Response {
+    get_source(&local(name), format, seek, range, size).await
+}
+
+async fn get_source(
+    source: &TrackSource,
+    format: impl Into<PlaybackQuality>,
     seek: Option<Duration>,
     range: Option<&str>,
     size: Option<u64>,
 ) -> Response {
     let range = range.map(|value| parse_range_header(value).unwrap()[0]);
-    let response = track_response(&local(name), format, seek, range, size)
+    let response = track_response(source, format, seek, range, size)
         .await
         .unwrap();
     let status = response.status();
@@ -298,6 +312,52 @@ async fn an_mp3_transcode_of_a_lossless_file_has_exact_ranges() {
         outside.header("content-range"),
         Some(format!("bytes */{len}").as_str())
     );
+}
+
+#[test_log::test(switchy_async::test(real_fs, real_time))]
+async fn a_requested_bitrate_reaches_the_encoder() {
+    let name = "sine_s16_48000_mono.flac";
+    for (kbps, frame_len) in [(128, 384), (192, 576), (320, 960)] {
+        let quality = PlaybackQuality::new(AudioFormat::Mp3).with_bitrate(Some(kbps));
+        let whole = get_file(name, quality, None, None, None).await;
+        assert_eq!(whole.status, StatusCode::OK);
+        assert_eq!(
+            whole.header("x-moosicbox-transcode-tier"),
+            Some("range-addressable")
+        );
+        // 85 constant-bitrate frames, as at the default 320 kbps.
+        assert_eq!(whole.body.len(), 85 * frame_len, "{kbps} kbps");
+        assert_eq!(whole.length, Some(85 * frame_len as u64));
+    }
+}
+
+#[test_log::test(switchy_async::test(real_fs, real_time))]
+async fn a_bitrate_re_encodes_a_source_already_in_the_format() {
+    let source = local_as("sine_44100_stereo_cbr320.mp3", AudioFormat::Mp3);
+    let file = std::fs::read(fixture("sine_44100_stereo_cbr320.mp3")).unwrap();
+
+    let same = get_source(&source, AudioFormat::Mp3, None, None, None).await;
+    assert_eq!(
+        same.header("x-moosicbox-transcode-tier"),
+        Some("passthrough")
+    );
+    assert!(same.body == file);
+
+    let quality = PlaybackQuality::new(AudioFormat::Mp3).with_bitrate(Some(128));
+    let lower = get_source(&source, quality, None, None, None).await;
+    assert_eq!(lower.status, StatusCode::OK);
+    assert_ne!(
+        lower.header("x-moosicbox-transcode-tier"),
+        Some("passthrough")
+    );
+    assert_eq!(lower.header("content-type"), Some("audio/mpeg"));
+    assert!(
+        lower.body.len() * 2 < file.len(),
+        "128 kbps is {} bytes; the 320 kbps source is {}",
+        lower.body.len(),
+        file.len()
+    );
+    assert!(!decode(lower.body, "mp3", None).is_empty());
 }
 
 #[test_log::test(switchy_async::test(real_fs, real_time))]

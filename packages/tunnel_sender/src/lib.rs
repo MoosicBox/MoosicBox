@@ -150,6 +150,12 @@ struct GetTrackQuery {
     #[serde(deserialize_with = "deserialize_number_from_string")]
     track_id: i32,
     format: Option<AudioFormat>,
+    /// The bitrate to encode `format` at, in kbps.
+    #[serde(default, deserialize_with = "deserialize_option_number_from_string")]
+    bitrate: Option<u32>,
+    /// The FLAC compression level to encode `format` at.
+    #[serde(default, deserialize_with = "deserialize_option_number_from_string")]
+    compression_level: Option<u8>,
     quality: Option<TrackAudioQuality>,
     source: Option<ApiSource>,
     /// Start this many seconds into the track.

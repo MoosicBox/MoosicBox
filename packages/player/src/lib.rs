@@ -390,6 +390,12 @@ pub async fn get_track_url(
         if format.format != AudioFormat::Source {
             serializer.append_pair("format", format.format.as_ref());
         }
+        if let Some(bitrate) = format.bitrate {
+            serializer.append_pair("bitrate", &bitrate.to_string());
+        }
+        if let Some(level) = format.compression_level {
+            serializer.append_pair("compressionLevel", &level.to_string());
+        }
         if !api_source.is_library() {
             serializer.append_pair("source", api_source.as_ref());
         }
@@ -2301,18 +2307,14 @@ mod tests {
             tracks,
             Some(0),
             AtomicF64::new(1.0),
-            PlaybackQuality {
-                format: moosicbox_music_models::AudioFormat::Source,
-            },
+            PlaybackQuality::new(moosicbox_music_models::AudioFormat::Source),
             1,
             "test".to_string(),
             Some(PlaybackTarget::AudioZone { audio_zone_id: 1 }),
         );
 
         let mut playback2 = playback1.clone();
-        playback2.quality = PlaybackQuality {
-            format: moosicbox_music_models::AudioFormat::Flac,
-        };
+        playback2.quality = PlaybackQuality::new(moosicbox_music_models::AudioFormat::Flac);
 
         // Different quality - should trigger event
         trigger_playback_event(&playback2, &playback1);
@@ -2798,9 +2800,7 @@ mod tests {
                 query: None,
                 headers: None,
             };
-            let format = PlaybackQuality {
-                format: moosicbox_music_models::AudioFormat::Flac,
-            };
+            let format = PlaybackQuality::new(moosicbox_music_models::AudioFormat::Flac);
             let quality = TrackAudioQuality::Low;
 
             let (url, _headers) = get_track_url(
@@ -2816,7 +2816,48 @@ mod tests {
 
             // Should include format when not Source
             assert!(url.contains("format=FLAC"));
+            assert!(!url.contains("bitrate="));
+            assert!(!url.contains("compressionLevel="));
         }
+    }
+
+    #[cfg(all(feature = "format-flac", feature = "format-mp3"))]
+    #[test_log::test(switchy_async::test)]
+    async fn test_get_track_url_carries_the_bitrate_and_compression_level() {
+        let player_source = PlayerSource::Remote {
+            host: "http://test.host".to_string(),
+            query: None,
+            headers: None,
+        };
+        let track_id = Id::Number(5);
+        let api_source = ApiSource::library();
+        let url = |quality| {
+            get_track_url(
+                &track_id,
+                &api_source,
+                &player_source,
+                quality,
+                moosicbox_music_api::models::TrackAudioQuality::Low,
+                false,
+            )
+        };
+
+        let (mp3, _) = url(
+            PlaybackQuality::new(moosicbox_music_models::AudioFormat::Mp3).with_bitrate(Some(192)),
+        )
+        .await
+        .unwrap();
+        assert!(mp3.contains("format=MP3"), "{mp3}");
+        assert!(mp3.contains("bitrate=192"), "{mp3}");
+
+        let (flac, _) = url(
+            PlaybackQuality::new(moosicbox_music_models::AudioFormat::Flac)
+                .with_compression_level(Some(8)),
+        )
+        .await
+        .unwrap();
+        assert!(flac.contains("format=FLAC"), "{flac}");
+        assert!(flac.contains("compressionLevel=8"), "{flac}");
     }
 
     #[test_log::test(switchy_async::test)]
@@ -2831,9 +2872,7 @@ mod tests {
                 query: None,
                 headers: None,
             };
-            let format = PlaybackQuality {
-                format: moosicbox_music_models::AudioFormat::Source,
-            };
+            let format = PlaybackQuality::new(moosicbox_music_models::AudioFormat::Source);
             let quality = TrackAudioQuality::Low;
 
             let (url, _headers) = get_track_url(
@@ -3188,9 +3227,7 @@ mod tests {
             playback.progress = 42.0;
             handler.playback.write().unwrap().replace(playback);
 
-            let flac = PlaybackQuality {
-                format: moosicbox_music_models::AudioFormat::Flac,
-            };
+            let flac = PlaybackQuality::new(moosicbox_music_models::AudioFormat::Flac);
             let update = |handler: &mut PlaybackHandler, quality| {
                 let mut handler = handler.clone();
                 async move {

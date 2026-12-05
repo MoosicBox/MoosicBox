@@ -657,19 +657,17 @@ impl MusicApi for LibraryMusicApi {
             track.id()
         );
 
-        let passthrough =
-            quality.format == AudioFormat::Source || quality.format == source.format();
-        if !passthrough {
+        if !quality.passes_through(source.format()) {
             // A transcode's size is exact only when its byte layout is fixed or a completed
             // run of it is cached; nothing is encoded just to measure it (K4). Sizes cached
             // by the legacy encoders are not used: the bytes served now differ.
             if let Some(len) = moosicbox_files::files::shared_run::SharedRuns::global()
-                .complete_len(source, quality.format)
+                .complete_len(source, quality)
             {
                 return Ok(Some(len));
             }
             return Ok(
-                moosicbox_files::files::track_stream::range_profile(source, quality.format)
+                moosicbox_files::files::track_stream::range_profile(source, quality)
                     .await
                     .map(|profile| profile.len()),
             );

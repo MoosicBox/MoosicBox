@@ -88,9 +88,7 @@ async fn rig_labelled(tracks: Vec<Track>, label: Option<&str>) -> Rig {
         tracks,
         Some(0),
         AtomicF64::new(1.0),
-        PlaybackQuality {
-            format: AudioFormat::Source,
-        },
+        PlaybackQuality::new(AudioFormat::Source),
         1,
         "master".to_string(),
         None,
@@ -322,9 +320,7 @@ async fn a_lossless_file_plays_at_a_compressed_quality_and_seeks() {
         .unwrap()
         .as_mut()
         .unwrap()
-        .quality = PlaybackQuality {
-        format: AudioFormat::Mp3,
-    };
+        .quality = PlaybackQuality::new(AudioFormat::Mp3);
     rig.handler.play_playback(None, None).await.unwrap();
     rig.wait_until("playback started", |rig| rig.state().1 > 0.2)
         .await;

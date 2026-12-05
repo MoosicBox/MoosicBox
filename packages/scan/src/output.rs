@@ -887,9 +887,7 @@ impl ScanOutput {
             .zip(db_tracks.iter())
             .map(|(track, db_track)| SetTrackSize {
                 track_id: db_track.id,
-                quality: PlaybackQuality {
-                    format: track.format,
-                },
+                quality: PlaybackQuality::new(track.format),
                 bytes: Some(track.bytes),
                 bit_depth: Some(track.bit_depth),
                 audio_bitrate: Some(track.audio_bitrate),

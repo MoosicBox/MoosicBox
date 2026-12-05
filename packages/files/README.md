@@ -35,6 +35,10 @@ actix endpoint and the tunnel use it), in one of four tiers:
 - **Shared run**: other transcodes are encoded once and shared; ranges are exact once the
   run has completed
 
+A transcode encodes at the `bitrate` query parameter (kbps; MP3, AAC, and Opus) or
+`compressionLevel` (0 to 8; FLAC) when given. A bitrate always encodes, even a source
+already in the requested format, and each setting is its own shared run.
+
 Responses carry `x-moosicbox-transcode-tier` and DLNA headers (`dlna` module) describing what they
 are.
 

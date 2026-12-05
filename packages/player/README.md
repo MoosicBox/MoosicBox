@@ -214,7 +214,7 @@ async fn play_example(
         track,
         None,
         Some(1.0),
-        PlaybackQuality { format: AudioFormat::Source },
+        PlaybackQuality::new(AudioFormat::Source),
         None,
         None,
     ).await?;
@@ -456,19 +456,26 @@ let source = PlayerSource::Remote {
 
 ### PlaybackQuality
 
-Specify output audio format:
+Specify the output audio format, and optionally the bitrate (kbps, for MP3, AAC, and
+Opus) or compression level (0 to 8, for FLAC) to encode it at. `AudioFormat::bitrates`
+lists the bitrates offered for each format.
 
 ```rust
 use moosicbox_music_models::{PlaybackQuality, AudioFormat};
 
-let quality = PlaybackQuality {
-    format: AudioFormat::Source,  // Use source format
-};
+let quality = PlaybackQuality::new(AudioFormat::Source); // Use the source format
 
-let quality = PlaybackQuality {
-    format: AudioFormat::Flac,    // Convert to FLAC
-};
+let quality = PlaybackQuality::new(AudioFormat::Flac) // Convert to FLAC
+    .with_compression_level(Some(8));
+
+let quality = PlaybackQuality::new(AudioFormat::Mp3) // Convert to 192 kbps MP3
+    .with_bitrate(Some(192));
+quality.validate()?;
 ```
+
+A stream from a server asks for the same settings with the `bitrate` and
+`compressionLevel` query parameters of `/files/track` (and of the player's `/play/*` and
+`/update-playback` endpoints).
 
 ### PlaybackRetryOptions
 

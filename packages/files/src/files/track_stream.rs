@@ -20,11 +20,11 @@ use moosicbox_audio_decoder::{
 use moosicbox_audio_encoder::pipeline::range::RangeProfile;
 use moosicbox_audio_pipeline::{
     PipelineBuilder, PipelineError, PipelineHandle, PipelineOptions,
-    models::{Codec, OutputFormat},
+    models::{Codec, OutputFormat, RateControl},
     nodes::{ByteStream, byte_stream},
 };
 use moosicbox_music_api::models::TrackSource;
-use moosicbox_music_models::AudioFormat;
+use moosicbox_music_models::{AudioFormat, PlaybackQuality};
 use moosicbox_stream_utils::{
     http_range_source::{HeaderHttpFetcher, HttpRangeSource},
     segmented_http_source::SegmentedHttpSource,
@@ -51,12 +51,25 @@ pub struct TranscodeOptions {
     pub buffer: Option<u64>,
 }
 
-/// The pipeline output format for an [`AudioFormat`]; `None` for
+/// The pipeline output format for a format and its encoder settings (an [`AudioFormat`]
+/// alone, or a [`PlaybackQuality`] with a bitrate or compression level); `None` for
 /// [`AudioFormat::Source`] (no transcode).
+///
+/// A bitrate (kbps) is a constant bitrate for the encoder; a compression level is FLAC's.
 #[must_use]
+pub fn output_format(quality: impl Into<PlaybackQuality>) -> Option<OutputFormat> {
+    let quality = quality.into();
+    let mut output = codec_output_format(quality.format)?;
+    output.params.rate_control = quality.bitrate.map(|kbps| RateControl::ConstantBitrate {
+        bits_per_second: kbps.saturating_mul(1_000),
+    });
+    output.params.compression_level = quality.compression_level;
+    Some(output)
+}
+
 // Only const when no output format is compiled in.
 #[allow(clippy::missing_const_for_fn)]
-pub fn output_format(format: AudioFormat) -> Option<OutputFormat> {
+fn codec_output_format(format: AudioFormat) -> Option<OutputFormat> {
     #[allow(unreachable_patterns)]
     match format {
         #[cfg(feature = "format-aac")]
@@ -178,25 +191,28 @@ fn source_label(source: &TrackSource) -> String {
     }
 }
 
-/// Transcodes `source` to `format` on the pipeline, streaming the encoded bytes as they
-/// are produced. The size is unknown (a chunked response).
+/// Transcodes `source` to `format` (a format, with any bitrate or compression level) on
+/// the pipeline, streaming the encoded bytes as they are produced. The size is unknown (a
+/// chunked response).
 ///
 /// # Errors
 ///
 /// * If `format` is [`AudioFormat::Source`] or its encoder is not in this build
+/// * If the encoder rejects the bitrate or compression level
 /// * If the source cannot be opened, or `options.seek` is past its end
 pub async fn transcode(
     source: &TrackSource,
-    format: AudioFormat,
+    format: impl Into<PlaybackQuality>,
     options: &TranscodeOptions,
 ) -> Result<TrackBytes, PipelineError> {
-    let output = output_format(format).ok_or_else(|| {
+    let quality = format.into();
+    let output = output_format(quality).ok_or_else(|| {
         PipelineError::new(
             moosicbox_audio_pipeline::ErrorKind::Unsupported,
-            format!("no transcode to {format:?}"),
+            format!("no transcode to {:?}", quality.format),
         )
     })?;
-    transcode_to(source, &output, format, options).await
+    transcode_to(source, &output, quality.format, options).await
 }
 
 /// Transcodes `source` to an explicit `output` format, streaming the encoded bytes as they
@@ -277,7 +293,10 @@ pub(crate) fn body(stream: ByteStream) -> impl futures::Stream<Item = BytesStrea
 ///
 /// There is one for a local lossless source whose container states its exact length
 /// (FLAC, WAV), to an output with a fixed byte layout (CBR MP3, WAV).
-pub async fn range_profile(source: &TrackSource, format: AudioFormat) -> Option<RangeProfile> {
+pub async fn range_profile(
+    source: &TrackSource,
+    format: impl Into<PlaybackQuality>,
+) -> Option<RangeProfile> {
     let TrackSource::LocalFilePath { path, .. } = source else {
         return None;
     };

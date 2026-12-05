@@ -261,6 +261,25 @@ pub async fn get_track_or_ids_from_track_id_ranges(
         .map_err(|e| ErrorInternalServerError(format!("Failed to get tracks: {e:?}")))
 }
 
+/// The playback quality for a request's `format`, `bitrate`, and `compressionLevel`.
+///
+/// # Errors
+///
+/// * If the bitrate or compression level does not apply to the format, or is out of range
+fn playback_quality(
+    format: AudioFormat,
+    bitrate: Option<u32>,
+    compression_level: Option<u8>,
+) -> Result<PlaybackQuality> {
+    let quality = PlaybackQuality::new(format)
+        .with_bitrate(bitrate)
+        .with_compression_level(compression_level);
+    quality
+        .validate()
+        .map_err(|error| ErrorBadRequest(error.to_string()))?;
+    Ok(quality)
+}
+
 /// Query parameters for playing an album.
 #[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -279,6 +298,10 @@ pub struct PlayAlbumQuery {
     pub host: Option<String>,
     /// Audio format for playback
     pub format: Option<AudioFormat>,
+    /// The bitrate to encode `format` at, in kbps (MP3, AAC, and Opus)
+    pub bitrate: Option<u32>,
+    /// The compression level to encode `format` at (FLAC, 0 to 8)
+    pub compression_level: Option<u8>,
     /// API source for the album
     pub source: Option<ApiSource>,
     /// Audio zone ID for multi-room audio
@@ -300,6 +323,8 @@ pub struct PlayAlbumQuery {
             ("volume" = Option<f64>, Query, description = "Volume level to play at"),
             ("host" = Option<String>, Query, description = "Remote host to fetch track audio from"),
             ("format" = Option<AudioFormat>, Query, description = "Audio format to play the tracks in"),
+            ("bitrate" = Option<u32>, Query, description = "The bitrate in kbps to encode the format at (MP3, AAC, and Opus)"),
+            ("compressionLevel" = Option<u8>, Query, description = "The compression level to encode the format at (FLAC, 0 to 8)"),
             ("source" = Option<ApiSource>, Query, description = "API source to fetch the tracks from"),
             ("audioZoneId" = Option<u64>, Query, description = "Audio zone ID to play from"),
         ),
@@ -342,9 +367,11 @@ pub async fn play_album_endpoint(
             query.position,
             query.seek,
             query.volume,
-            PlaybackQuality {
-                format: query.format.unwrap_or_default(),
-            },
+            playback_quality(
+                query.format.unwrap_or_default(),
+                query.bitrate,
+                query.compression_level,
+            )?,
             query
                 .audio_zone_id
                 .map(|audio_zone_id| PlaybackTarget::AudioZone { audio_zone_id }),
@@ -371,6 +398,10 @@ pub struct PlayTrackQuery {
     pub host: Option<String>,
     /// Audio format for playback
     pub format: Option<AudioFormat>,
+    /// The bitrate to encode `format` at, in kbps (MP3, AAC, and Opus)
+    pub bitrate: Option<u32>,
+    /// The compression level to encode `format` at (FLAC, 0 to 8)
+    pub compression_level: Option<u8>,
     /// API source for the track
     pub source: Option<ApiSource>,
     /// Audio zone ID for multi-room audio
@@ -391,6 +422,8 @@ pub struct PlayTrackQuery {
             ("volume" = Option<f64>, Query, description = "Volume level to play at"),
             ("host" = Option<String>, Query, description = "Remote host to fetch track audio from"),
             ("format" = Option<AudioFormat>, Query, description = "Audio format to play the tracks in"),
+            ("bitrate" = Option<u32>, Query, description = "The bitrate in kbps to encode the format at (MP3, AAC, and Opus)"),
+            ("compressionLevel" = Option<u8>, Query, description = "The compression level to encode the format at (FLAC, 0 to 8)"),
             ("source" = Option<ApiSource>, Query, description = "API source to fetch the tracks from"),
             ("audioZoneId" = Option<u64>, Query, description = "Audio zone ID to play from"),
         ),
@@ -436,9 +469,11 @@ pub async fn play_track_endpoint(
             track_id,
             query.seek,
             query.volume,
-            PlaybackQuality {
-                format: query.format.unwrap_or_default(),
-            },
+            playback_quality(
+                query.format.unwrap_or_default(),
+                query.bitrate,
+                query.compression_level,
+            )?,
             query
                 .audio_zone_id
                 .map(|audio_zone_id| PlaybackTarget::AudioZone { audio_zone_id }),
@@ -467,6 +502,10 @@ pub struct PlayTracksQuery {
     pub host: Option<String>,
     /// Audio format for playback
     pub format: Option<AudioFormat>,
+    /// The bitrate to encode `format` at, in kbps (MP3, AAC, and Opus)
+    pub bitrate: Option<u32>,
+    /// The compression level to encode `format` at (FLAC, 0 to 8)
+    pub compression_level: Option<u8>,
     /// API source for the tracks
     pub source: Option<ApiSource>,
     /// Audio zone ID for multi-room audio
@@ -488,6 +527,8 @@ pub struct PlayTracksQuery {
             ("volume" = Option<f64>, Query, description = "Volume level to play at"),
             ("host" = Option<String>, Query, description = "Remote host to fetch track audio from"),
             ("format" = Option<AudioFormat>, Query, description = "Audio format to play the tracks in"),
+            ("bitrate" = Option<u32>, Query, description = "The bitrate in kbps to encode the format at (MP3, AAC, and Opus)"),
+            ("compressionLevel" = Option<u8>, Query, description = "The compression level to encode the format at (FLAC, 0 to 8)"),
             ("source" = Option<ApiSource>, Query, description = "API source to fetch the tracks from"),
             ("audioZoneId" = Option<u64>, Query, description = "Audio zone ID to play from"),
         ),
@@ -531,9 +572,11 @@ pub async fn play_tracks_endpoint(
             query.position,
             query.seek,
             query.volume,
-            PlaybackQuality {
-                format: query.format.unwrap_or_default(),
-            },
+            playback_quality(
+                query.format.unwrap_or_default(),
+                query.bitrate,
+                query.compression_level,
+            )?,
             query
                 .audio_zone_id
                 .map(|audio_zone_id| PlaybackTarget::AudioZone { audio_zone_id }),
@@ -658,6 +701,10 @@ pub struct UpdatePlaybackQuery {
     pub track_ids: Option<String>,
     /// Audio format for playback
     pub format: Option<AudioFormat>,
+    /// The bitrate to encode `format` at, in kbps (MP3, AAC, and Opus)
+    pub bitrate: Option<u32>,
+    /// The compression level to encode `format` at (FLAC, 0 to 8)
+    pub compression_level: Option<u8>,
     /// Session ID for playback
     pub session_id: Option<u64>,
     /// Audio zone ID for multi-room audio
@@ -683,6 +730,8 @@ pub struct UpdatePlaybackQuery {
             ("host" = Option<String>, Query, description = "Remote host to fetch track audio from"),
             ("trackIds" = String, Query, description = "Comma-separated list of track IDs to update the playback with"),
             ("format" = Option<AudioFormat>, Query, description = "Update the 'format' status on the playback"),
+            ("bitrate" = Option<u32>, Query, description = "The bitrate in kbps to encode the format at (MP3, AAC, and Opus)"),
+            ("compressionLevel" = Option<u8>, Query, description = "The compression level to encode the format at (FLAC, 0 to 8)"),
             ("sessionId" = Option<u64>, Query, description = "Session ID to update the playback for"),
             ("audioZoneId" = Option<u64>, Query, description = "Audio zone ID to update the playback for"),
             ("source" = Option<ApiSource>, Query, description = "Update the 'source' status on the playback"),
@@ -735,7 +784,10 @@ pub async fn update_playback_endpoint(
             query.seek,
             query.volume,
             track_ids,
-            query.format.map(|format| PlaybackQuality { format }),
+            query
+                .format
+                .map(|format| playback_quality(format, query.bitrate, query.compression_level))
+                .transpose()?,
             query.session_id,
             Some(profile.into()),
             query

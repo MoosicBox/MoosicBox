@@ -1505,6 +1505,8 @@ impl TunnelSender {
                         source: query.source.clone().unwrap_or_else(ApiSource::library),
                         quality: query.quality,
                         format: query.format,
+                        bitrate: query.bitrate,
+                        compression_level: query.compression_level,
                         seek: query.seek,
                         header: &header,
                     };

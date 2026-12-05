@@ -89,7 +89,7 @@ pub fn play_into(
             open_track(
                 &TrackLocation::File(opened.path()),
                 Some(AudioFormat::Opus),
-                PlaybackQuality { format: quality },
+                PlaybackQuality::new(quality),
                 player_decode_options(),
                 start,
             )

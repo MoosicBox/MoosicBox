@@ -1217,9 +1217,7 @@ mod tests {
             track_id: None,
             source: TrackApiSource::Local,
         };
-        let quality = PlaybackQuality {
-            format: AudioFormat::Source,
-        };
+        let quality = PlaybackQuality::new(AudioFormat::Source);
 
         let result = api.track_size(track_or_id, &track_source, quality).await;
 

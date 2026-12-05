@@ -372,7 +372,7 @@ pub async fn get_track_bytes(
     // transcode first, K4); only passthrough has one.
     let passthrough = !segmented && (format == AudioFormat::Source || source.format() == format);
     let size = if try_to_get_size && passthrough {
-        match get_or_init_track_size(api, track_id, &source, PlaybackQuality { format }).await {
+        match get_or_init_track_size(api, track_id, &source, PlaybackQuality::new(format)).await {
             Ok(size) => Some(size),
             Err(err) => match err {
                 TrackInfoError::UnsupportedFormat(_) | TrackInfoError::UnsupportedSource(_) => None,

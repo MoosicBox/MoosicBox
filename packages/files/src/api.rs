@@ -285,6 +285,10 @@ pub struct GetTrackQuery {
     pub track_id: u64,
     /// Audio format to return
     pub format: Option<AudioFormat>,
+    /// The bitrate to encode `format` at, in kbps (MP3, AAC, and Opus)
+    pub bitrate: Option<u32>,
+    /// The compression level to encode `format` at (FLAC, 0 to 8)
+    pub compression_level: Option<u8>,
     /// Audio quality level
     pub quality: Option<TrackAudioQuality>,
     /// API source for the track
@@ -303,6 +307,8 @@ pub struct GetTrackQuery {
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("trackId" = u64, Query, description = "The track ID"),
             ("format" = Option<AudioFormat>, Query, description = "The track format to return"),
+            ("bitrate" = Option<u32>, Query, description = "The bitrate in kbps to encode the format at (MP3, AAC, and Opus)"),
+            ("compressionLevel" = Option<u8>, Query, description = "The compression level to encode the format at (FLAC, 0 to 8)"),
             ("quality" = Option<TrackAudioQuality>, Query, description = "The quality to return"),
             ("source" = Option<ApiSource>, Query, description = "The track API source"),
             ("seek" = Option<f64>, Query, description = "Start this many seconds into the track"),
@@ -351,6 +357,8 @@ pub async fn track_endpoint(
         source: query.source.clone().unwrap_or_else(ApiSource::library),
         quality: query.quality,
         format: query.format,
+        bitrate: query.bitrate,
+        compression_level: query.compression_level,
         seek: query.seek,
         header: &header,
     };
@@ -371,7 +379,7 @@ pub async fn track_endpoint(
 /// * If the source cannot be read or transcoded, or `seek` is past its end
 pub async fn track_response(
     source: &TrackSource,
-    format: AudioFormat,
+    format: impl Into<moosicbox_music_models::PlaybackQuality>,
     seek: Option<Duration>,
     range: Option<crate::range::ByteRange>,
     size: Option<u64>,

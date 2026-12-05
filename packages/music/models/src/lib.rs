@@ -1072,12 +1072,143 @@ pub fn from_extension_to_audio_format(extension: &str) -> Option<AudioFormat> {
     })
 }
 
+impl AudioFormat {
+    /// The bitrates (kbps) offered for encoding to this format, lowest first.
+    ///
+    /// Empty for a format without a bitrate setting (FLAC is lossless; the source format
+    /// is not encoded).
+    #[must_use]
+    pub const fn bitrates(self) -> &'static [u32] {
+        #[allow(unreachable_patterns)]
+        match self {
+            #[cfg(feature = "aac")]
+            Self::Aac => &[128, 192, 256, 320],
+            #[cfg(feature = "mp3")]
+            Self::Mp3 => &[128, 192, 256, 320],
+            #[cfg(feature = "opus")]
+            Self::Opus => &[64, 96, 128, 192, 256],
+            _ => &[],
+        }
+    }
+
+    /// Whether encoding to this format takes a compression level (FLAC's 0 to 8).
+    #[must_use]
+    pub const fn has_compression_level(self) -> bool {
+        #[allow(unreachable_patterns)]
+        match self {
+            #[cfg(feature = "flac")]
+            Self::Flac => true,
+            _ => false,
+        }
+    }
+}
+
+/// The highest FLAC compression level (the smallest files, the slowest encode).
+pub const MAX_COMPRESSION_LEVEL: u8 = 8;
+
 /// Playback quality settings for audio.
 #[derive(Copy, Clone, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackQuality {
     /// Desired audio format for playback
     pub format: AudioFormat,
+    /// The bitrate to encode at, in kilobits per second; `None` for the encoder's default.
+    /// Only lossy formats (see [`AudioFormat::bitrates`]) take one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitrate: Option<u32>,
+    /// The FLAC compression level (0 to [`MAX_COMPRESSION_LEVEL`]); `None` for the
+    /// encoder's default. It changes the size of the encoded stream, never the audio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compression_level: Option<u8>,
+}
+
+/// Why a [`PlaybackQuality`] cannot be played.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidPlaybackQuality {
+    /// A bitrate was given for a format that has none.
+    #[error("{0} has no bitrate setting")]
+    NoBitrate(AudioFormat),
+    /// A bitrate of zero.
+    #[error("the bitrate must be more than 0 kbps")]
+    ZeroBitrate,
+    /// A compression level was given for a format that has none.
+    #[error("{0} has no compression level")]
+    NoCompressionLevel(AudioFormat),
+    /// A compression level above [`MAX_COMPRESSION_LEVEL`].
+    #[error("the compression level must be 0 to {MAX_COMPRESSION_LEVEL}, not {0}")]
+    CompressionLevel(u8),
+}
+
+impl PlaybackQuality {
+    /// `format` at the encoder's default settings.
+    #[must_use]
+    pub const fn new(format: AudioFormat) -> Self {
+        Self {
+            format,
+            bitrate: None,
+            compression_level: None,
+        }
+    }
+
+    /// This quality at `bitrate` kbps.
+    #[must_use]
+    pub const fn with_bitrate(mut self, bitrate: Option<u32>) -> Self {
+        self.bitrate = bitrate;
+        self
+    }
+
+    /// This quality at FLAC compression level `level`.
+    #[must_use]
+    pub const fn with_compression_level(mut self, level: Option<u8>) -> Self {
+        self.compression_level = level;
+        self
+    }
+
+    /// Whether a source already in `source` is served as is at this quality: the source
+    /// format was asked for, or the same format without a bitrate to encode at. A
+    /// compression level alone does not re-encode a FLAC source, since the audio would be
+    /// the same.
+    #[must_use]
+    pub fn passes_through(&self, source: AudioFormat) -> bool {
+        self.format == AudioFormat::Source || (self.format == source && self.bitrate.is_none())
+    }
+
+    /// Checks that this quality's settings apply to its format.
+    ///
+    /// # Errors
+    ///
+    /// * [`InvalidPlaybackQuality::NoBitrate`] if a bitrate is set for a format without
+    ///   bitrates (FLAC, or the source format)
+    /// * [`InvalidPlaybackQuality::ZeroBitrate`] if the bitrate is 0
+    /// * [`InvalidPlaybackQuality::NoCompressionLevel`] if a compression level is set for a
+    ///   format other than FLAC
+    /// * [`InvalidPlaybackQuality::CompressionLevel`] if the compression level is above
+    ///   [`MAX_COMPRESSION_LEVEL`]
+    pub const fn validate(&self) -> Result<(), InvalidPlaybackQuality> {
+        if let Some(bitrate) = self.bitrate {
+            if self.format.bitrates().is_empty() {
+                return Err(InvalidPlaybackQuality::NoBitrate(self.format));
+            }
+            if bitrate == 0 {
+                return Err(InvalidPlaybackQuality::ZeroBitrate);
+            }
+        }
+        if let Some(level) = self.compression_level {
+            if !self.format.has_compression_level() {
+                return Err(InvalidPlaybackQuality::NoCompressionLevel(self.format));
+            }
+            if level > MAX_COMPRESSION_LEVEL {
+                return Err(InvalidPlaybackQuality::CompressionLevel(level));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl From<AudioFormat> for PlaybackQuality {
+    fn from(format: AudioFormat) -> Self {
+        Self::new(format)
+    }
 }
 
 /// Represents the size of a track in a specific format.
@@ -1141,5 +1272,96 @@ mod track_api_source_tests {
 
         assert!(unregistered.contains("NeverRegistered"), "{unregistered}");
         assert!(not_a_string.contains("{\"Api\":1}"), "{not_a_string}");
+    }
+}
+
+#[cfg(all(test, feature = "all-formats"))]
+mod playback_quality_tests {
+    use pretty_assertions::assert_eq;
+
+    use super::{AudioFormat, InvalidPlaybackQuality, PlaybackQuality};
+
+    #[test]
+    fn a_quality_without_settings_reads_and_writes_as_before() {
+        let quality: PlaybackQuality = serde_json::from_str(r#"{"format":"MP3"}"#).unwrap();
+        assert_eq!(quality, PlaybackQuality::new(AudioFormat::Mp3));
+        assert_eq!(
+            serde_json::to_string(&quality).unwrap(),
+            r#"{"format":"MP3"}"#
+        );
+    }
+
+    #[test]
+    fn bitrate_and_compression_level_round_trip() {
+        let mp3 = PlaybackQuality::new(AudioFormat::Mp3).with_bitrate(Some(192));
+        let json = serde_json::to_string(&mp3).unwrap();
+        assert_eq!(json, r#"{"format":"MP3","bitrate":192}"#);
+        assert_eq!(serde_json::from_str::<PlaybackQuality>(&json).unwrap(), mp3);
+
+        let flac = PlaybackQuality::new(AudioFormat::Flac).with_compression_level(Some(8));
+        let json = serde_json::to_string(&flac).unwrap();
+        assert_eq!(json, r#"{"format":"FLAC","compressionLevel":8}"#);
+        assert_eq!(
+            serde_json::from_str::<PlaybackQuality>(&json).unwrap(),
+            flac
+        );
+    }
+
+    #[test]
+    fn settings_must_fit_the_format() {
+        for quality in [
+            PlaybackQuality::new(AudioFormat::Source),
+            PlaybackQuality::new(AudioFormat::Mp3).with_bitrate(Some(128)),
+            PlaybackQuality::new(AudioFormat::Aac).with_bitrate(Some(256)),
+            PlaybackQuality::new(AudioFormat::Opus).with_bitrate(Some(96)),
+            PlaybackQuality::new(AudioFormat::Flac).with_compression_level(Some(0)),
+            PlaybackQuality::new(AudioFormat::Flac).with_compression_level(Some(8)),
+        ] {
+            assert_eq!(quality.validate(), Ok(()), "{quality:?}");
+        }
+        assert_eq!(
+            PlaybackQuality::new(AudioFormat::Flac)
+                .with_bitrate(Some(320))
+                .validate(),
+            Err(InvalidPlaybackQuality::NoBitrate(AudioFormat::Flac))
+        );
+        assert_eq!(
+            PlaybackQuality::new(AudioFormat::Source)
+                .with_bitrate(Some(320))
+                .validate(),
+            Err(InvalidPlaybackQuality::NoBitrate(AudioFormat::Source))
+        );
+        assert_eq!(
+            PlaybackQuality::new(AudioFormat::Mp3)
+                .with_bitrate(Some(0))
+                .validate(),
+            Err(InvalidPlaybackQuality::ZeroBitrate)
+        );
+        assert_eq!(
+            PlaybackQuality::new(AudioFormat::Mp3)
+                .with_compression_level(Some(5))
+                .validate(),
+            Err(InvalidPlaybackQuality::NoCompressionLevel(AudioFormat::Mp3))
+        );
+        assert_eq!(
+            PlaybackQuality::new(AudioFormat::Flac)
+                .with_compression_level(Some(9))
+                .validate(),
+            Err(InvalidPlaybackQuality::CompressionLevel(9))
+        );
+    }
+
+    #[test]
+    fn a_bitrate_re_encodes_a_source_already_in_the_format() {
+        let mp3 = PlaybackQuality::new(AudioFormat::Mp3);
+        assert!(mp3.passes_through(AudioFormat::Mp3));
+        assert!(!mp3.passes_through(AudioFormat::Flac));
+        assert!(!mp3.with_bitrate(Some(128)).passes_through(AudioFormat::Mp3));
+        assert!(PlaybackQuality::new(AudioFormat::Source).passes_through(AudioFormat::Flac));
+        assert!(
+            PlaybackQuality::new(AudioFormat::Flac)
+                .with_compression_level(Some(8))
+                .passes_through(AudioFormat::Flac)
+        );
     }
 }

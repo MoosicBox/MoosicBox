@@ -24,7 +24,7 @@ use moosicbox_music_api::{
     MusicApis, SourceToMusicApi as _,
     models::{TrackAudioQuality, TrackSource},
 };
-use moosicbox_music_models::{ApiSource, AudioFormat, id::Id};
+use moosicbox_music_models::{ApiSource, AudioFormat, PlaybackQuality, id::Id};
 use thiserror::Error;
 
 use crate::{
@@ -184,6 +184,10 @@ pub struct TrackRequest<'a> {
     pub quality: Option<TrackAudioQuality>,
     /// The format to serve (the source's own when `None`).
     pub format: Option<AudioFormat>,
+    /// The bitrate to encode `format` at, in kbps (lossy formats only).
+    pub bitrate: Option<u32>,
+    /// The compression level to encode `format` at (FLAC only, 0 to 8).
+    pub compression_level: Option<u8>,
     /// Start this many seconds into the track.
     pub seek: Option<f64>,
     /// Looks up a request header by (case-insensitive) name.
@@ -200,6 +204,13 @@ pub async fn serve_track_request(
     music_apis: MusicApis,
     request: TrackRequest<'_>,
 ) -> Result<TrackHttp, TrackRequestError> {
+    // Settings that don't fit the format are refused before the track is looked up.
+    let mut quality = PlaybackQuality::new(request.format.unwrap_or_default())
+        .with_bitrate(request.bitrate)
+        .with_compression_level(request.compression_level);
+    quality
+        .validate()
+        .map_err(|error| TrackRequestError::BadRequest(error.to_string()))?;
     let api = music_apis
         .get(&request.source)
         .ok_or_else(|| TrackRequestError::BadRequest("Invalid source".to_string()))?;
@@ -236,10 +247,10 @@ pub async fn serve_track_request(
 
     // A start time on a passthrough request is a transcode to the source's own format
     // that starts there.
-    let mut format = request.format.unwrap_or_default();
-    if seek.is_some() && format == AudioFormat::Source {
-        format = source.format();
+    if seek.is_some() && quality.format == AudioFormat::Source {
+        quality.format = source.format();
     }
+    let format = quality.format;
 
     let range = (request.header)("range").and_then(|value| match parse_range_header(&value) {
         // Several ranges: the first is served (no multipart responses).
@@ -251,15 +262,8 @@ pub async fn serve_track_request(
         }
     });
 
-    let size = if seek.is_none() && is_passthrough(&source, format) {
-        match get_or_init_track_size(
-            &**api,
-            &track_id,
-            &source,
-            moosicbox_music_models::PlaybackQuality { format },
-        )
-        .await
-        {
+    let size = if seek.is_none() && is_passthrough(&source, quality) {
+        match get_or_init_track_size(&**api, &track_id, &source, quality).await {
             Ok(size) => Some(size),
             Err(TrackInfoError::NotFound(_)) => return Err(TrackRequestError::NotFound),
             Err(error) => {
@@ -271,7 +275,7 @@ pub async fn serve_track_request(
         None
     };
 
-    let mut response = serve_track(&source, format, seek, range, size).await?;
+    let mut response = serve_track(&source, quality, seek, range, size).await?;
 
     // DLNA and signal-path provenance headers.
     if (200..300).contains(&response.status) {
@@ -324,10 +328,9 @@ fn set_provenance_headers(
     response.set_header(SERVED_FORMAT_HEADER, served.to_string());
 }
 
-fn is_passthrough(source: &TrackSource, format: AudioFormat) -> bool {
+fn is_passthrough(source: &TrackSource, quality: PlaybackQuality) -> bool {
     // A segmented source's bytes are several resources, not one to pass on
-    !matches!(source, TrackSource::Segmented { .. })
-        && (format == AudioFormat::Source || source.format() == format)
+    !matches!(source, TrackSource::Segmented { .. }) && quality.passes_through(source.format())
 }
 
 /// A compiled-in transcode format to fall back to when a track must go through
@@ -373,12 +376,17 @@ fn served_format(source: &TrackSource, format: AudioFormat, seek: Option<Duratio
 /// The response for `source` in `format` (D8): the source's bytes with exact ranges when
 /// `size` is known, or a transcode (Tier 1 from `seek`, otherwise Tier 2 or 3).
 ///
+/// `format` is an [`AudioFormat`], or a [`PlaybackQuality`] that also carries the bitrate
+/// or compression level to encode at; a bitrate always encodes, even a source already in
+/// that format.
+///
 /// # Errors
 ///
 /// * If the source cannot be read or transcoded, or `seek` is past its end
+/// * If the encoder rejects the bitrate or compression level
 pub async fn serve_track(
     source: &TrackSource,
-    format: AudioFormat,
+    format: impl Into<PlaybackQuality>,
     seek: Option<Duration>,
     range: Option<ByteRange>,
     size: Option<u64>,
@@ -387,8 +395,10 @@ pub async fn serve_track(
         TrackSource::LocalFilePath { path, .. } => filename_from_path_str(path),
         TrackSource::RemoteUrl { .. } | TrackSource::Segmented { .. } => None,
     };
-    let format = served_format(source, format, seek);
-    let mut response = if seek.is_none() && is_passthrough(source, format) {
+    let mut quality = format.into();
+    quality.format = served_format(source, quality.format, seek);
+    let format = quality.format;
+    let mut response = if seek.is_none() && is_passthrough(source, quality) {
         let mut response = passthrough(source, format, range, size).await?;
         if response.status < 300
             && let Some(content_type) = track_source_to_content_type(source)
@@ -398,11 +408,11 @@ pub async fn serve_track(
         response
     } else {
         let mut response = if seek.is_some() {
-            time_seek(source, format, seek).await?
-        } else if let Some(profile) = track_stream::range_profile(source, format).await {
+            time_seek(source, quality, seek).await?
+        } else if let Some(profile) = track_stream::range_profile(source, quality).await {
             range_addressable(source, format, &profile, range).await?
         } else {
-            shared_run(source, format, range).await?
+            shared_run(source, quality, range).await?
         };
         // The type of the bytes produced (an AAC transcode is ADTS, Opus is Ogg).
         if response.status < 300
@@ -471,15 +481,15 @@ async fn passthrough(
 /// ranges are not advertised.
 async fn time_seek(
     source: &TrackSource,
-    format: AudioFormat,
+    quality: PlaybackQuality,
     seek: Option<Duration>,
 ) -> Result<TrackHttp, GetTrackBytesError> {
     let options = TranscodeOptions {
         seek,
         ..TranscodeOptions::default()
     };
-    let bytes = track_stream::transcode(source, format, &options).await?;
-    log::debug!("track: streaming a transcode to {format} from {seek:?}");
+    let bytes = track_stream::transcode(source, quality, &options).await?;
+    log::debug!("track: streaming a transcode to {quality:?} from {seek:?}");
     Ok(TrackHttp::new(200, None, body(bytes))
         .with_header("accept-ranges", "none")
         .with_header(TIER_HEADER, tier_name(TranscodeTier::TimeSeek)))
@@ -525,10 +535,10 @@ async fn range_addressable(
 /// Tier 3: served from the track's shared run.
 async fn shared_run(
     source: &TrackSource,
-    format: AudioFormat,
+    quality: PlaybackQuality,
     range: Option<ByteRange>,
 ) -> Result<TrackHttp, GetTrackBytesError> {
-    let run = SharedRuns::global().get_or_start(source, format);
+    let run = SharedRuns::global().get_or_start(source, quality);
     let mut progress = run.progress();
     // A range waits until its first byte exists (a suffix range, until the length does).
     if let Some(range) = range {
@@ -575,7 +585,7 @@ async fn shared_run(
         let end = last.map_or(progress.produced, |last| {
             last.saturating_add(1).min(progress.produced)
         });
-        log::debug!("track: shared run of {format}, bytes {first}..{end} of an unfinished run");
+        log::debug!("track: shared run of {quality:?}, bytes {first}..{end} of an unfinished run");
         TrackHttp::new(206, Some(end - first), Box::pin(run.read(first, Some(end))))
             .with_header("content-range", format!("bytes {first}-{}/*", end - 1))
     } else {
@@ -718,6 +728,36 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "format-flac")]
+    #[test_log::test(switchy_async::test)]
+    async fn settings_that_do_not_fit_the_format_are_a_bad_request() {
+        let header = |_: &str| None;
+        for (bitrate, compression_level, message) in [
+            (Some(320), None, "FLAC has no bitrate setting"),
+            (None, Some(9), "the compression level must be 0 to 8, not 9"),
+        ] {
+            let result = serve_track_request(
+                MusicApis::new(),
+                TrackRequest {
+                    track_id: 1,
+                    source: ApiSource::library(),
+                    quality: None,
+                    format: Some(AudioFormat::Flac),
+                    bitrate,
+                    compression_level,
+                    seek: None,
+                    header: &header,
+                },
+            )
+            .await;
+            assert!(
+                matches!(&result, Err(TrackRequestError::BadRequest(error)) if error == message),
+                "{:?}",
+                result.err()
+            );
+        }
+    }
+
     fn assert_send<T: Send>(_: &T) {}
 
     /// The tunnel spawns track requests on a multi-threaded runtime: they must be `Send`.
@@ -732,6 +772,8 @@ mod tests {
                 source: ApiSource::library(),
                 quality: None,
                 format: None,
+                bitrate: None,
+                compression_level: None,
                 seek: None,
                 header: &header,
             },

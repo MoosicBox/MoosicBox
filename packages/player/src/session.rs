@@ -301,10 +301,22 @@ pub enum TrackLocation {
     },
 }
 
-/// The pipeline output format for a playback quality other than the source's.
+/// The pipeline output format for a playback quality other than the source's, with its
+/// bitrate (kbps, as a constant bitrate) and compression level.
+fn quality_format(quality: PlaybackQuality) -> Option<OutputFormat> {
+    let mut output = codec_format(quality.format)?;
+    output.params.rate_control = quality.bitrate.map(|kbps| {
+        moosicbox_audio_pipeline::models::RateControl::ConstantBitrate {
+            bits_per_second: kbps.saturating_mul(1_000),
+        }
+    });
+    output.params.compression_level = quality.compression_level;
+    Some(output)
+}
+
 // Only const when no output format is compiled in.
 #[allow(clippy::missing_const_for_fn)]
-fn quality_format(format: AudioFormat) -> Option<OutputFormat> {
+fn codec_format(format: AudioFormat) -> Option<OutputFormat> {
     #[allow(unreachable_patterns)]
     match format {
         #[cfg(feature = "format-aac")]
@@ -396,10 +408,10 @@ pub fn open_track_with_telemetry(
                 PipelineBuilder::new(StartAt::new(SymphoniaDemuxer::open(path)?, start));
             builder.push(SymphoniaDecoder::new(decode));
             let transcode = quality.format != AudioFormat::Source
-                && source_format.is_none_or(|format| format != quality.format);
+                && source_format.is_none_or(|format| !quality.passes_through(format));
             if transcode {
                 // Hear the file at another quality: decode, encode, decode, in process.
-                let output = quality_format(quality.format).ok_or_else(|| {
+                let output = quality_format(quality).ok_or_else(|| {
                     PipelineError::new(
                         ErrorKind::Unsupported,
                         format!("cannot play at {:?}", quality.format),
@@ -533,4 +545,35 @@ pub fn track_opener(track: Track, context: TrackContext) -> TrackOpener {
             context.telemetry.clone(),
         )
     })
+}
+
+#[cfg(all(test, feature = "format-flac", feature = "format-mp3"))]
+mod tests {
+    use moosicbox_audio_pipeline::models::{Codec, RateControl};
+
+    use super::*;
+
+    #[test]
+    fn the_quality_settings_reach_the_encoder() {
+        let mp3 =
+            quality_format(PlaybackQuality::new(AudioFormat::Mp3).with_bitrate(Some(128))).unwrap();
+        assert_eq!(mp3.codec, Codec::Mp3);
+        assert_eq!(
+            mp3.params.rate_control,
+            Some(RateControl::ConstantBitrate {
+                bits_per_second: 128_000
+            })
+        );
+
+        let flac =
+            quality_format(PlaybackQuality::new(AudioFormat::Flac).with_compression_level(Some(3)))
+                .unwrap();
+        assert_eq!(flac.params.rate_control, None);
+        assert_eq!(flac.params.compression_level, Some(3));
+
+        assert_eq!(
+            quality_format(PlaybackQuality::new(AudioFormat::Source)),
+            None
+        );
+    }
 }
