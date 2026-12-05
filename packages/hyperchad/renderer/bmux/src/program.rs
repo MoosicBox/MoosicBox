@@ -2624,11 +2624,25 @@ impl BmuxProgram {
             {
                 continue;
             }
-            self.dispatch(
+            // A handler that needs something that isn't there yet, such as the
+            // size of an element the committed layout doesn't have, mustn't stop
+            // the event's other handlers or the renderer, as an exception in one
+            // listener doesn't in a browser. Invalid events still fail.
+            match self.dispatch(
                 &key,
                 EventKind::Named(name.to_owned()),
                 value.map(str::to_owned),
-            )?;
+            ) {
+                Err(error)
+                    if matches!(
+                        error.downcast_ref::<crate::actions::ActionError>(),
+                        Some(crate::actions::ActionError::Missing(_))
+                    ) =>
+                {
+                    log::warn!("bmux: the {name:?} event's handler on {key} couldn't run: {error}");
+                }
+                result => result?,
+            }
             dispatched += 1;
         }
         log::debug!("bmux named admission dispatched={dispatched} index_passes={index_passes}");
@@ -7061,6 +7075,54 @@ mod runtime_regressions {
         RESOURCE_SCAN_WORK.with(|work| assert_eq!(work.get(), (1, 128)));
         assert_eq!(program.resource_sources.len(), 127);
         assert!(!program.resource_sources.contains_key("resident-0"));
+    }
+
+    #[test]
+    fn a_named_handler_that_cant_measure_doesnt_stop_the_others() {
+        use hyperchad_actions::{Action, ActionTrigger, ActionType, logic::get_width_px_self};
+
+        let on_ping = |action: ActionType| Action {
+            trigger: ActionTrigger::Event("ping".into()),
+            effect: action.into(),
+        };
+        let mut program = program();
+        program
+            .apply_view(
+                View::from(Container {
+                    children: vec![
+                        Container {
+                            str_id: Some("canvas".into()),
+                            actions: vec![on_ping(ActionType::Parameterized {
+                                action: Box::new(ActionType::Custom {
+                                    action: "measured".into(),
+                                }),
+                                value: get_width_px_self().into(),
+                            })],
+                            ..Default::default()
+                        },
+                        Container {
+                            str_id: Some("other".into()),
+                            actions: vec![on_ping(ActionType::Custom {
+                                action: "other".into(),
+                            })],
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                }),
+                None,
+            )
+            .unwrap();
+
+        // Nothing is laid out yet, so the canvas has no size to report
+        program.emit_named("ping", None).unwrap();
+
+        assert!(
+            program
+                .pending
+                .iter()
+                .any(|work| matches!(work, Work::Custom(name, _) if name == "other"))
+        );
     }
 
     #[test]
