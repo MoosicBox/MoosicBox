@@ -18,6 +18,7 @@ use crate::{
     formatting::format_size,
     page,
     state::State,
+    tab_link,
 };
 
 /// Download page tab selection.
@@ -228,24 +229,16 @@ pub fn downloads_page_content(
         }
         div padding-x=30 padding-y=5 {
             div direction=row gap=5 {
-                anchor
-                    href={"/downloads?tab="(DownloadTab::Current)}
-                    background=(if active_tab == DownloadTab::Current { "#333" } else { "#282828" })
-                    padding=10
-                    cursor=pointer
-                    border-top-radius=10
-                {
-                    "Current Tasks"
-                }
-                anchor
-                    href={"/downloads?tab="(DownloadTab::History)}
-                    background=(if active_tab == DownloadTab::History { "#333" } else { "#282828" })
-                    padding=10
-                    cursor=pointer
-                    border-top-radius=10
-                {
-                    "History"
-                }
+                (tab_link(
+                    &format!("/downloads?tab={}", DownloadTab::Current),
+                    "Current Tasks",
+                    active_tab == DownloadTab::Current,
+                ))
+                (tab_link(
+                    &format!("/downloads?tab={}", DownloadTab::History),
+                    "History",
+                    active_tab == DownloadTab::History,
+                ))
                 @if active_tab == DownloadTab::History && !tasks.is_empty() {
                     div flex=1 direction=row justify-content=end align-items=center {
                         button

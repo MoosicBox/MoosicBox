@@ -39,6 +39,7 @@ mod backups;
 mod downloads;
 mod events;
 pub mod host;
+mod new_releases;
 mod playlists;
 mod queue;
 #[cfg(feature = "bmux")]
@@ -262,6 +263,14 @@ impl AppRoutes for Router {
         .with_route_result("/home/recently-added", |req| async move {
             routes::answer(req, routes::recently_added_route).await
         })
+        .with_route_result(
+            moosicbox_app_native_ui::new_releases::NEW_RELEASES_URL,
+            |req| async move { routes::answer(req, new_releases::new_releases_route).await },
+        )
+        .with_route_result(
+            moosicbox_app_native_ui::new_releases::NEW_RELEASES_ALBUMS_URL,
+            |req| async move { routes::answer(req, new_releases::new_releases_albums_route).await },
+        )
         .with_route_result("/albums-list-start", |req| async move {
             routes::answer(req, routes::albums_list_start_route).await
         })

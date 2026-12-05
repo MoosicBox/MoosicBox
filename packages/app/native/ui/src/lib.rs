@@ -15,6 +15,7 @@ pub mod backups;
 pub mod downloads;
 pub mod formatting;
 pub mod menus;
+pub mod new_releases;
 pub mod now_playing;
 pub mod play_queue;
 pub mod playback_quality;
@@ -412,6 +413,11 @@ pub fn sidebar_navigation(state: &State) -> Containers {
                     li {
                         anchor href="/" {
                             "Home"
+                        }
+                    }
+                    li {
+                        anchor href=(new_releases::NEW_RELEASES_URL) {
+                            "New Releases"
                         }
                     }
                     li {
@@ -1549,6 +1555,23 @@ pub fn back_link(href: &str, label: &str) -> Containers {
     container! {
         anchor href=(href) direction=row gap=5 align-items=center color=#aaa {
             image width=12 height=12 src=(public_img!("chevron-left-white.svg"));
+            (label)
+        }
+    }
+}
+
+/// Renders a tab that links to `href`, highlighted when it's the `active`
+/// one.
+#[must_use]
+pub fn tab_link(href: &str, label: &str, active: bool) -> Containers {
+    container! {
+        anchor
+            href=(href)
+            background=(if active { "#333" } else { "#282828" })
+            padding=10
+            cursor=pointer
+            border-top-radius=10
+        {
             (label)
         }
     }

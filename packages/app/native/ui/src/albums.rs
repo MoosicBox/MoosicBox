@@ -641,31 +641,53 @@ pub fn albums_list_page(
     let Some(connection) = &state.connection else {
         return container! {};
     };
-    let limit = albums.limit().clamp(1, 100);
-    let offset = albums.offset().saturating_add(albums.limit().max(1));
     let sources = encode_query_value(&filtered_sources_to_string(filtered_sources));
     let search = encode_query_value(search);
-    let next = format!(
-        "/albums-list-start{}",
-        build_query(
-            '?',
-            &[
-                ("offset", &offset.to_string()),
-                ("limit", &limit.to_string()),
-                ("size", &size.to_string()),
-                ("sources", &sources),
-                ("sort", &sort.to_string()),
-                ("search", &search),
-            ]
-        ),
-    );
+
+    album_cards_page(&connection.api_url, albums, size, |offset, limit| {
+        format!(
+            "/albums-list-start{}",
+            build_query(
+                '?',
+                &[
+                    ("offset", &offset.to_string()),
+                    ("limit", &limit.to_string()),
+                    ("size", &size.to_string()),
+                    ("sources", &sources),
+                    ("sort", &sort.to_string()),
+                    ("search", &search),
+                ]
+            ),
+        )
+    })
+}
+
+/// Renders a page of album cards for a demand-driven grid.
+///
+/// A button follows that replaces itself with the next page once revealed,
+/// while there are more. `next` gives the URL of the page at an offset,
+/// with a limit.
+///
+/// Empty pages with a continuation still advance by the page's limit, or
+/// one if that limit is zero. The button is left out at the end of the
+/// results, or when no larger offset can be represented.
+#[must_use]
+pub fn album_cards_page(
+    host: &str,
+    albums: &Page<ApiAlbum>,
+    size: u16,
+    next: impl FnOnce(u32, u32) -> String,
+) -> Containers {
+    let limit = albums.limit().clamp(1, 100);
+    let offset = albums.offset().saturating_add(albums.limit().max(1));
+
     container! {
-        (show_albums(&connection.api_url, albums.iter(), size))
+        (show_albums(host, albums.iter(), size))
         @if albums.has_more() && offset > albums.offset() {
             button
                 width=(size.max(1))
                 height=30
-                hx-get=(next)
+                hx-get=(next(offset, limit))
                 hx-trigger="revealed"
                 hx-swap="this"
             {
@@ -1130,10 +1152,24 @@ pub fn load_albums(
     filtered_sources: &[TrackApiSource],
     search: &str,
 ) -> Containers {
+    album_grid(
+        "albums",
+        &albums_list_start_url(size, sort, filtered_sources, Some(search)),
+        size,
+    )
+}
+
+/// Renders a grid of album cards with the element ID `id`, showing
+/// placeholders until its first page loads from `url`.
+///
+/// It's laid out like [`album_cards_grid`], which holds cards that are
+/// already loaded.
+#[must_use]
+pub fn album_grid(id: &str, url: &str, size: u16) -> Containers {
     container! {
         div
-            #albums
-            hx-get=(albums_list_start_url(size, sort, filtered_sources, Some(search)))
+            id=(id)
+            hx-get=(url)
             hx-trigger="load"
             hx-swap="children"
             direction=row
@@ -1144,10 +1180,37 @@ pub fn load_albums(
             padding-x=30
             padding-y=15
         {
-            @for _ in 0..100 {
-                div width=(size) height=(size + 30) {
-                    image loading=(ImageLoading::Lazy) src=(public_img!("album.svg")) width=(size) height=(size);
-                }
+            (album_placeholders(size))
+        }
+    }
+}
+
+/// Renders `cards` in a grid of album cards `size` wide, laid out like
+/// [`album_grid`].
+#[must_use]
+pub fn album_cards_grid(size: u16, cards: &Containers) -> Containers {
+    container! {
+        div
+            direction=row
+            overflow-x=(LayoutOverflow::Wrap { grid: true })
+            grid-cell-size=(size)
+            justify-content=space-evenly
+            gap=15
+            padding-x=30
+            padding-y=15
+        {
+            (cards)
+        }
+    }
+}
+
+/// Renders the placeholder covers an album grid shows until it loads.
+#[must_use]
+pub fn album_placeholders(size: u16) -> Containers {
+    container! {
+        @for _ in 0..100 {
+            div width=(size) height=(size + 30) {
+                image loading=(ImageLoading::Lazy) src=(public_img!("album.svg")) width=(size) height=(size);
             }
         }
     }

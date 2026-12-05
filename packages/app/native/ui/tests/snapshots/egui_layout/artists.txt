@@ -3,7 +3,7 @@ div [0 0 1000x600]
   div#root [0 0 1000x600]
     section [0 0 1000x452]
       aside [0 0 240x452]
-        div [0 0 240x334]
+        div [0 0 240x350]
           div [20 20 200x36]
             anchor href=/ [20 20 129x36]
               image [20 20 36x36]
@@ -14,31 +14,34 @@ div [0 0 1000x600]
                 image [166 27 22x22]
               div [198 27 22x22]
                 image [198 27 22x22]
-          unorderedlist [20 80 200x32]
+          unorderedlist [20 80 200x48]
             listitem [60 80 160x16]
               anchor href=/ [60 80 38x16]
                 text [60 80 38x16] "Home"
             listitem [60 96 160x16]
-              anchor href=/downloads [60 96 70x16]
-                text [60 96 70x16] "Downloads"
-          heading [20 149 200x23]
-            text [20 149 121x23] "My Collection"
-          unorderedlist [20 210 200x64]
-            listitem [60 210 160x16]
-              anchor href=/albums [60 210 47x16]
-                text [60 210 47x16] "Albums"
+              anchor href=/new-releases [60 96 86x16]
+                text [60 96 86x16] "New Releases"
+            listitem [60 112 160x16]
+              anchor href=/downloads [60 112 70x16]
+                text [60 112 70x16] "Downloads"
+          heading [20 165 200x23]
+            text [20 165 121x23] "My Collection"
+          unorderedlist [20 226 200x64]
             listitem [60 226 160x16]
-              anchor href=/artists [60 226 40x16]
-                text [60 226 40x16] "Artists"
+              anchor href=/albums [60 226 47x16]
+                text [60 226 47x16] "Albums"
             listitem [60 242 160x16]
-              anchor href=/playlists [60 242 50x16]
-                text [60 242 50x16] "Playlists"
+              anchor href=/artists [60 242 40x16]
+                text [60 242 40x16] "Artists"
             listitem [60 258 160x16]
-              anchor href=/liked-tracks [60 258 75x16]
-                text [60 258 75x16] "Liked Tracks"
-          div#connection-indicator [20 298 200x16]
-            div [20 302 8x8]
-            text [36 298 68x16] "Connected"
+              anchor href=/playlists [60 258 50x16]
+                text [60 258 50x16] "Playlists"
+            listitem [60 274 160x16]
+              anchor href=/liked-tracks [60 274 75x16]
+                text [60 274 75x16] "Liked Tracks"
+          div#connection-indicator [20 314 200x16]
+            div [20 318 8x8]
+            text [36 314 68x16] "Connected"
       main [240 0 760x452]
         div [240 0 760x132]
           div [270 15 700x70]
