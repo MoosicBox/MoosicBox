@@ -1690,6 +1690,7 @@ mod tests {
                     source_set: None,
                     sizes: None,
                     loading: None,
+                    placeholder: None,
                 },
                 ..Container::default()
             }

@@ -255,6 +255,7 @@ fn composite_button_retains_single_native_keyboard_and_mouse_activation() {
                 source_set: None,
                 sizes: None,
                 loading: None,
+                placeholder: None,
             },
         ),
         node(

@@ -547,6 +547,7 @@ fn canonical_image_source_is_updated_even_with_retained_identity() {
             source_set: None,
             sizes: None,
             loading: None,
+            placeholder: None,
         },
         ..node("image")
     };

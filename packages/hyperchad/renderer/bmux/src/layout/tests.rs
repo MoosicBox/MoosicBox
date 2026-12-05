@@ -403,6 +403,7 @@ fn native_measurement_drives_media_and_control_geometry() {
                 source_set: None,
                 sizes: None,
                 loading: None,
+                placeholder: None,
             },
             ..Container::default()
         }],

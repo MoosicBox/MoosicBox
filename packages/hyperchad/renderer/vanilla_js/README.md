@@ -24,6 +24,8 @@ The HyperChad Vanilla JS Renderer provides:
 - **Action Processing**: Client-side action execution and effects
 - **State Management**: Component state tracking and updates
 - **Element Targeting**: Flexible element selection and manipulation
+- **Image Placeholders**: An image's `placeholder` shows until the image loads,
+  and replaces it if it fails to load
 
 ### Plugin System
 

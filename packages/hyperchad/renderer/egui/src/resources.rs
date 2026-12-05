@@ -1015,6 +1015,7 @@ mod tests {
                             source_set: None,
                             sizes: None,
                             loading: None,
+                            placeholder: None,
                         },
                         ..Container::default()
                     }),
@@ -1319,6 +1320,7 @@ mod tests {
                     fit: None,
                     sizes: None,
                     loading: Some(ImageLoading::Lazy),
+                    placeholder: None,
                 },
                 ..Container::default()
             })
@@ -1491,6 +1493,7 @@ mod tests {
                             source_set: None,
                             sizes: None,
                             loading: None,
+                            placeholder: None,
                         },
                         ..Container::default()
                     }),

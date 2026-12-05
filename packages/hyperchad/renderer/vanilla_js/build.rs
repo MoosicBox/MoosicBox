@@ -38,6 +38,7 @@ fn main() {
     }
 
     let plugins: Vec<&str> = vec![
+        "image-placeholder",
         #[cfg(all(not(feature = "plugin-uuid-insecure"), feature = "plugin-uuid"))]
         "uuid",
         #[cfg(feature = "plugin-uuid-insecure")]

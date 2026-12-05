@@ -1839,6 +1839,7 @@ fn parse_child(node: &Node<'_>, parser: &Parser<'_>) -> Option<crate::Container>
                             .map(parse_number)
                             .transpose()
                             .unwrap(),
+                        placeholder: get_tag_attr_value_owned(tag, "sx-placeholder"),
                     }
                 }
                 "a" => {
@@ -2757,6 +2758,17 @@ Line 3</textarea>"#;
         } else {
             panic!("Expected Image element");
         }
+    }
+
+    #[test_log::test]
+    fn parse_image_with_placeholder() {
+        let html = r#"<img src="/cover.jpg" sx-placeholder="/album.svg">"#;
+        let container: Container = html.try_into().unwrap();
+
+        let crate::Element::Image { placeholder, .. } = &container.children[0].element else {
+            panic!("Expected Image element");
+        };
+        assert_eq!(placeholder.as_deref(), Some("/album.svg"));
     }
 
     #[test_log::test]

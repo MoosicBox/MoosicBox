@@ -101,3 +101,37 @@ fn test_srcset_expression() {
         panic!("Expected Image element");
     }
 }
+
+#[test]
+fn test_image_placeholder() {
+    let containers = container! {
+        image src="/cover.jpg" placeholder="/album.svg";
+    };
+
+    let hyperchad_transformer::Element::Image {
+        source,
+        placeholder,
+        ..
+    } = &containers[0].element
+    else {
+        panic!("Expected Image element");
+    };
+    assert_eq!(source.as_deref(), Some("/cover.jpg"));
+    assert_eq!(placeholder.as_deref(), Some("/album.svg"));
+}
+
+#[test]
+fn test_image_placeholder_expression() {
+    fn public_img(name: &str) -> String {
+        format!("/public/img/{name}")
+    }
+
+    let containers = container! {
+        image src="/cover.jpg" placeholder=(public_img("album.svg"));
+    };
+
+    let hyperchad_transformer::Element::Image { placeholder, .. } = &containers[0].element else {
+        panic!("Expected Image element");
+    };
+    assert_eq!(placeholder.as_deref(), Some("/public/img/album.svg"));
+}

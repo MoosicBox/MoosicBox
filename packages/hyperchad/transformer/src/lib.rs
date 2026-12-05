@@ -1593,7 +1593,8 @@ mod test_element_methods {
                 fit: None,
                 source_set: None,
                 sizes: None,
-                loading: None
+                loading: None,
+                placeholder: None
             }
             .allows_children()
         );
@@ -4472,6 +4473,11 @@ pub enum Element {
         sizes: Option<Number>,
         /// Loading strategy (lazy, eager).
         loading: Option<ImageLoading>,
+        /// Image shown in the element's box until `source` loads, and in its
+        /// place if it fails to load, such as default album artwork.
+        ///
+        /// Renderers that can't show one keep their usual loading state.
+        placeholder: Option<String>,
     },
     /// Anchor element for hyperlinks.
     Anchor {
@@ -4804,6 +4810,7 @@ impl Container {
                 sizes,
                 alt,
                 loading,
+                placeholder,
                 ..
             } => {
                 attrs.add_opt("sx-fit", *fit);
@@ -4811,6 +4818,7 @@ impl Container {
                 attrs.add_opt("srcset", source_set.as_ref());
                 attrs.add_opt("sizes", sizes.as_ref());
                 attrs.add_opt("alt", alt.as_ref());
+                attrs.add_opt("sx-placeholder", placeholder.as_ref());
             }
             Element::Anchor { target, .. } => {
                 attrs.add_opt("target", target.as_ref());

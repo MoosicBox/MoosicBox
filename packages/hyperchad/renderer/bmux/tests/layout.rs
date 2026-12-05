@@ -200,6 +200,7 @@ fn album_grid(justify: JustifyContent) -> Container {
                             source_set: None,
                             sizes: None,
                             loading: None,
+                            placeholder: None,
                         },
                         width: width(20),
                         height: height(10),

@@ -201,6 +201,7 @@ pub fn document(workflow: Workflow) -> Container {
             source_set: None,
             sizes: None,
             loading: None,
+            placeholder: None,
         },
         vec![],
     );

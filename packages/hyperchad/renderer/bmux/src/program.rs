@@ -5274,6 +5274,7 @@ mod runtime_regressions {
                                     source_set: None,
                                     sizes: None,
                                     loading: None,
+                                    placeholder: None,
                                 },
                                 ..Default::default()
                             },
@@ -6123,6 +6124,7 @@ mod runtime_regressions {
                 source_set: None,
                 sizes: None,
                 loading: None,
+                placeholder: None,
             },
             ..Default::default()
         };
@@ -6336,6 +6338,7 @@ mod runtime_regressions {
                         source_set: None,
                         sizes: None,
                         loading: None,
+                        placeholder: None,
                     },
                     ..Default::default()
                 }),
@@ -7770,6 +7773,7 @@ mod runtime_regressions {
                 source_set: None,
                 sizes: None,
                 loading: lazy.then_some(hyperchad_transformer_models::ImageLoading::Lazy),
+                placeholder: None,
             },
             ..Default::default()
         }
@@ -9564,6 +9568,7 @@ mod runtime_regressions {
                 source_set: None,
                 sizes: None,
                 loading: None,
+                placeholder: None,
             },
             width: Some(hyperchad_transformer::Number::Integer(200)),
             height: Some(hyperchad_transformer::Number::Integer(200)),
@@ -9641,6 +9646,7 @@ mod runtime_regressions {
                 source_set: None,
                 sizes: None,
                 loading: Some(hyperchad_transformer_models::ImageLoading::Lazy),
+                placeholder: None,
             },
             ..Default::default()
         };
@@ -9967,6 +9973,7 @@ mod runtime_regressions {
                         source_set: None,
                         sizes: None,
                         loading: None,
+                        placeholder: None,
                     },
                     ..Default::default()
                 }),
@@ -10043,6 +10050,7 @@ mod runtime_regressions {
                         source_set: None,
                         sizes: None,
                         loading: None,
+                        placeholder: None,
                     },
                     ..Default::default()
                 })
@@ -10362,6 +10370,7 @@ mod runtime_regressions {
                                 source_set: None,
                                 sizes: None,
                                 loading: None,
+                                placeholder: None,
                             },
                             ..Default::default()
                         }],
@@ -10655,6 +10664,7 @@ mod runtime_regressions {
                         source_set: None,
                         sizes: None,
                         loading: None,
+                        placeholder: None,
                     },
                     ..Default::default()
                 },
@@ -10728,6 +10738,7 @@ mod runtime_regressions {
                                 source_set: None,
                                 sizes: None,
                                 loading: None,
+                                placeholder: None,
                             },
                             ..Default::default()
                         },
@@ -10805,6 +10816,7 @@ mod runtime_regressions {
                                 source_set: None,
                                 sizes: None,
                                 loading: None,
+                                placeholder: None,
                             },
                             ..Default::default()
                         },
@@ -10866,6 +10878,7 @@ mod runtime_regressions {
                 source_set: None,
                 sizes: None,
                 loading: None,
+                placeholder: None,
             },
             ..Default::default()
         };
@@ -11107,6 +11120,7 @@ mod runtime_regressions {
                         source_set: None,
                         sizes: None,
                         loading: None,
+                        placeholder: None,
                     },
                     ..Default::default()
                 }),
@@ -11210,6 +11224,7 @@ mod runtime_regressions {
                         source_set: None,
                         sizes: None,
                         loading: None,
+                        placeholder: None,
                     },
                     ..Default::default()
                 }),

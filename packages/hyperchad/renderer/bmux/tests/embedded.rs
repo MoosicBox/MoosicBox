@@ -174,6 +174,7 @@ async fn decoded_image_retains_alt_text_when_host_disables_graphics() {
             source_set: None,
             sizes: None,
             loading: None,
+            placeholder: None,
         },
         vec![],
     );

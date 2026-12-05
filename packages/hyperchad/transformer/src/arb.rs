@@ -263,17 +263,19 @@ impl Arbitrary for Element {
                 any::<Option<hyperchad_transformer_models::ImageLoading>>(),
                 any::<Option<XmlString>>(),
                 any::<Option<Number>>(),
+                any::<Option<XmlString>>(),
             )
-                .prop_map(|(source, alt, fit, loading, source_set, sizes)| {
-                    Self::Image {
+                .prop_map(
+                    |(source, alt, fit, loading, source_set, sizes, placeholder)| Self::Image {
                         source: source.map(|x| x.0),
                         alt: alt.map(|x| x.0),
                         fit,
                         loading,
                         source_set: source_set.map(|x| x.0),
                         sizes,
-                    }
-                }),
+                        placeholder: placeholder.map(|x| x.0),
+                    },
+                ),
             (
                 any::<Option<hyperchad_transformer_models::LinkTarget>>(),
                 any::<Option<XmlString>>()

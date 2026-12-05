@@ -491,11 +491,13 @@ impl<'a> Budget<'a> {
                 alt,
                 source_set,
                 sizes,
+                placeholder,
                 ..
             } => {
                 self.optional(source.as_ref())?;
                 self.optional(alt.as_ref())?;
                 self.optional(source_set.as_ref())?;
+                self.optional(placeholder.as_ref())?;
                 self.number(sizes.as_ref(), depth)?;
             }
             Element::Anchor { href, target } => {

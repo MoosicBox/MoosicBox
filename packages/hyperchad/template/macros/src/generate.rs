@@ -569,7 +569,7 @@ impl Generator {
                 "anchor" => matches!(name_str.as_str(), "href" | "target"),
                 "image" => matches!(
                     name_str.as_str(),
-                    "src" | "alt" | "srcset" | "sizes" | "loading" | "fit"
+                    "src" | "alt" | "srcset" | "sizes" | "loading" | "fit" | "placeholder"
                 ),
                 "details" => matches!(name_str.as_str(), "open"),
                 "select" => matches!(
@@ -1306,6 +1306,7 @@ impl Generator {
         let mut sizes = None;
         let mut loading = None;
         let mut fit = None;
+        let mut placeholder = None;
 
         for (attr_name, attr_type) in element_attrs {
             let name_str = attr_name.to_string();
@@ -1332,6 +1333,9 @@ impl Generator {
                     "fit" => {
                         fit = Some(Self::markup_to_image_fit_tokens(attr_value));
                     }
+                    "placeholder" => {
+                        placeholder = Some(Self::markup_to_string_tokens(attr_value));
+                    }
                     _ => {}
                 }
             }
@@ -1343,6 +1347,8 @@ impl Generator {
         let sizes_field = sizes.map_or_else(|| quote! { None }, |s| quote! { Some(#s) });
         let loading_field = loading.map_or_else(|| quote! { None }, |l| quote! { Some(#l) });
         let fit_field = fit.map_or_else(|| quote! { None }, |f| quote! { Some(#f) });
+        let placeholder_field =
+            placeholder.map_or_else(|| quote! { None }, |p| quote! { Some(#p) });
 
         quote! {
             hyperchad_transformer::Element::Image {
@@ -1351,7 +1357,8 @@ impl Generator {
                 source_set: #srcset_field,
                 sizes: #sizes_field,
                 loading: #loading_field,
-                fit: #fit_field
+                fit: #fit_field,
+                placeholder: #placeholder_field
             }
         }
     }
@@ -3113,7 +3120,8 @@ impl Generator {
                 fit: None,
                 source_set: None,
                 sizes: None,
-                loading: None
+                loading: None,
+                placeholder: None
             } },
             "input" => quote! { hyperchad_transformer::Element::Input {
                 input: hyperchad_transformer::Input::Text { value: None, placeholder: None },

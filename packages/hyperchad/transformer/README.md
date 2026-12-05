@@ -159,6 +159,8 @@ let image = Element::Image {
     loading: Some(ImageLoading::Lazy),
     sizes: Some(Number::from(300)),
     source_set: Some("photo-300.jpg 300w, photo-600.jpg 600w".to_string()),
+    // Shown until the photo loads, and in its place if it fails to
+    placeholder: Some("/images/placeholder.svg".to_string()),
 };
 
 // Heading

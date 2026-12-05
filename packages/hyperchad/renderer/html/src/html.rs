@@ -182,6 +182,25 @@ pub fn calc_to_css_string(calc: &Calculation, px: bool) -> String {
     }
 }
 
+/// A CSS `url()` for `url`, escaped to sit inside a double-quoted HTML attribute.
+fn css_url(url: &str) -> String {
+    let mut css = String::with_capacity(url.len() + 7);
+    css.push_str("url('");
+    for c in url.chars() {
+        match c {
+            '\\' | '\'' => {
+                css.push('\\');
+                css.push(c);
+            }
+            // CSS strings can't hold raw line breaks
+            '\n' | '\r' | '\x0c' => {}
+            c => css.push(c),
+        }
+    }
+    css.push_str("')");
+    html_escape::encode_double_quoted_attribute(&css).into_owned()
+}
+
 const fn is_grid_container(container: &Container) -> bool {
     matches!(container.overflow_x, LayoutOverflow::Wrap { grid: true })
 }
@@ -563,6 +582,28 @@ pub fn element_style_to_html(
 
     if let Some(background) = container.background {
         write_css_attr!(b"background", color_to_css_string(background).as_bytes());
+    }
+
+    // The placeholder paints behind the image, so it shows in the image's box
+    // until the image itself has loaded and painted over it
+    if let Element::Image {
+        placeholder: Some(placeholder),
+        fit,
+        ..
+    } = &container.element
+    {
+        write_css_attr!(b"background-image", css_url(placeholder).as_bytes());
+        write_css_attr!(
+            b"background-size",
+            match fit {
+                Some(ImageFit::Contain) => b"contain".as_slice(),
+                Some(ImageFit::Cover) => b"cover",
+                Some(ImageFit::None) => b"auto",
+                Some(ImageFit::Default | ImageFit::Fill) | None => b"100% 100%",
+            }
+        );
+        write_css_attr!(b"background-position", b"center");
+        write_css_attr!(b"background-repeat", b"no-repeat");
     }
 
     if let Some((color, size)) = &container.border_top {
@@ -954,6 +995,7 @@ pub fn element_to_html(
             source_set,
             sizes,
             loading,
+            placeholder,
             ..
         } => {
             const TAG_NAME: &[u8] = b"img";
@@ -985,6 +1027,11 @@ pub fn element_to_html(
                     ImageLoading::Eager => b"eager",
                     ImageLoading::Lazy => b"lazy",
                 })?;
+                f.write_all(b"\"")?;
+            }
+            if let Some(placeholder) = placeholder {
+                f.write_all(b" sx-placeholder=\"")?;
+                f.write_all(html_escape::encode_double_quoted_attribute(placeholder).as_bytes())?;
                 f.write_all(b"\"")?;
             }
             tag_renderer.element_attrs_to_html(f, container, is_flex_child)?;
@@ -1973,6 +2020,7 @@ mod tests {
                 source_set: None,
                 sizes: None,
                 loading: None,
+                placeholder: None,
             },
             ..Default::default()
         };
@@ -2671,6 +2719,7 @@ mod tests {
                 source_set: Some("/img-small.jpg 300w, /img-large.jpg 600w".to_string()),
                 sizes: Some(Number::Integer(300)),
                 loading: Some(ImageLoading::Lazy),
+                placeholder: None,
             },
             ..Default::default()
         };
@@ -2682,6 +2731,93 @@ mod tests {
         assert!(html.contains("srcset=\"/img-small.jpg 300w, /img-large.jpg 600w\""));
         assert!(html.contains("sizes=\"300px\""));
         assert!(html.contains("loading=\"lazy\""));
+        assert!(!html.contains("placeholder"));
+        assert!(!html.contains("background-image"));
+    }
+
+    fn image_with_placeholder(placeholder: &str, fit: Option<ImageFit>) -> String {
+        let container = Container {
+            element: hyperchad_transformer::Element::Image {
+                source: Some("/cover.jpg".to_string()),
+                alt: None,
+                fit,
+                source_set: None,
+                sizes: None,
+                loading: None,
+                placeholder: Some(placeholder.to_string()),
+            },
+            ..Default::default()
+        };
+        let mut buffer = Vec::new();
+        element_to_html(
+            &mut buffer,
+            &container,
+            &DefaultHtmlTagRenderer::default(),
+            false,
+        )
+        .unwrap();
+        String::from_utf8(buffer).unwrap()
+    }
+
+    #[test_log::test]
+    fn test_element_to_html_image_with_placeholder() {
+        let html = image_with_placeholder("/album.svg", None);
+
+        assert!(html.contains("src=\"/cover.jpg\""));
+        assert!(html.contains("sx-placeholder=\"/album.svg\""));
+        assert!(html.contains("background-image:url('/album.svg');"));
+        assert!(html.contains("background-size:100% 100%;"));
+        assert!(html.contains("background-position:center;"));
+        assert!(html.contains("background-repeat:no-repeat;"));
+    }
+
+    #[test_log::test]
+    fn test_element_to_html_image_placeholder_follows_fit() {
+        assert!(
+            image_with_placeholder("/a.svg", Some(ImageFit::Cover))
+                .contains("background-size:cover;")
+        );
+        assert!(
+            image_with_placeholder("/a.svg", Some(ImageFit::Contain))
+                .contains("background-size:contain;")
+        );
+        assert!(
+            image_with_placeholder("/a.svg", Some(ImageFit::None))
+                .contains("background-size:auto;")
+        );
+    }
+
+    #[test_log::test]
+    fn test_element_to_html_image_placeholder_is_escaped() {
+        let html = image_with_placeholder("/a b'\"&.svg", None);
+
+        assert!(html.contains("sx-placeholder=\"/a b'&quot;&amp;.svg\""));
+        assert!(html.contains("background-image:url('/a b\\'&quot;&amp;.svg');"));
+    }
+
+    #[test_log::test]
+    fn test_element_to_html_image_placeholder_after_background_color() {
+        let container = Container {
+            element: hyperchad_transformer::Element::Image {
+                source: Some("/cover.jpg".to_string()),
+                alt: None,
+                fit: None,
+                source_set: None,
+                sizes: None,
+                loading: None,
+                placeholder: Some("/album.svg".to_string()),
+            },
+            background: Some(Color::BLACK),
+            ..Default::default()
+        };
+        let mut buffer = Vec::new();
+        element_style_to_html(&mut buffer, &container, false).unwrap();
+        let style = String::from_utf8(buffer).unwrap();
+
+        // The background shorthand would reset an earlier background-image
+        let background = style.find("background:").unwrap();
+        let image = style.find("background-image:").unwrap();
+        assert!(background < image);
     }
 
     // Test for input types
@@ -2900,6 +3036,7 @@ mod tests {
                 source_set: None,
                 sizes: None,
                 loading: Some(ImageLoading::Eager),
+                placeholder: None,
             },
             ..Default::default()
         };
@@ -2929,6 +3066,7 @@ mod tests {
                     source_set: None,
                     sizes: None,
                     loading: None,
+                    placeholder: None,
                 },
                 ..Default::default()
             };
