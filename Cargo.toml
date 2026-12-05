@@ -141,6 +141,7 @@ default-members = [
     "packages/switchy/database",
     "packages/switchy/database/examples/turso_basic",
     "packages/switchy/database/examples/turso_transactions",
+    "packages/switchy/database_carbon_copy",
     "packages/switchy/database_connection",
     "packages/switchy/digest",
     "packages/switchy/log",
@@ -347,6 +348,7 @@ members = [
     "packages/switchy/database",
     "packages/switchy/database/examples/turso_basic",
     "packages/switchy/database/examples/turso_transactions",
+    "packages/switchy/database_carbon_copy",
     "packages/switchy/database_connection",
     "packages/switchy/digest",
     "packages/switchy/log",
@@ -547,6 +549,7 @@ switchy                     = { version = "0.5.0", default-features = false, pat
 switchy_async               = { version = "0.5.0", default-features = false, path = "packages/switchy/async" }
 switchy_async_macros        = { version = "0.5.0", default-features = false, path = "packages/switchy/async/macros" }
 switchy_database            = { version = "0.5.0", default-features = false, path = "packages/switchy/database" }
+switchy_database_carbon_copy = { version = "0.5.0", default-features = false, path = "packages/switchy/database_carbon_copy" }
 switchy_database_connection = { version = "0.5.0", default-features = false, path = "packages/switchy/database_connection" }
 switchy_digest              = { version = "0.5.0", default-features = false, path = "packages/switchy/digest" }
 switchy_env                 = { version = "0.5.0", default-features = false, path = "packages/switchy/env" }

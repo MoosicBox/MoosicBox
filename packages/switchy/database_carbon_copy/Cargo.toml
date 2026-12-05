@@ -1,0 +1,38 @@
+[package]
+authors     = { workspace = true }
+categories  = ["database"]
+description = "Copy a database's tables, indexes and rows to another switchy_database connection"
+edition     = { workspace = true }
+keywords    = ["clone", "copy", "database", "migration", "switchy"]
+license     = { workspace = true }
+name        = "switchy_database_carbon_copy"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.5.0"
+
+[package.metadata.workspaces]
+group = "switchy"
+
+[dependencies]
+futures          = { workspace = true }
+log              = { workspace = true }
+switchy_database = { workspace = true, features = ["schema"] }
+thiserror        = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+rusqlite = { workspace = true }
+sqlx = { workspace = true, features = ["runtime-tokio", "sqlite"] }
+switchy_async = { workspace = true, features = ["sync", "tokio"] }
+switchy_database = { workspace = true, features = [
+    "schema",
+    "sqlite-rusqlite",
+    "sqlite-sqlx",
+] }
+test-log = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[features]
+default = []
+
+fail-on-warnings = ["switchy_database/fail-on-warnings"]

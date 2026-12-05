@@ -18808,6 +18808,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchy_database_carbon_copy"
+version = "0.5.0"
+dependencies = [
+ "futures",
+ "log 0.4.34",
+ "pretty_assertions",
+ "rusqlite",
+ "sqlx",
+ "switchy_async",
+ "switchy_database",
+ "test-log",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "switchy_database_connection"
 version = "0.5.0"
 dependencies = [
