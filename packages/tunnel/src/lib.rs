@@ -10,6 +10,8 @@
 //! * [`TunnelHttpRequest`] - HTTP request metadata and payload
 //! * [`TunnelWsRequest`] - WebSocket request metadata and payload
 //! * [`TunnelResponse`] - Response packets with headers, status, and body bytes
+//! * [`TunnelWsBinaryMessage`] - A binary WebSocket message sent through the tunnel
+//! * [`TunnelClientCount`] - How many remote WebSocket clients are connected
 //! * [`TunnelStream`] - Async stream of response packets for a request
 //! * [`TunnelEncoding`] - Encoding format for response data (binary or base64)
 //!
@@ -92,6 +94,13 @@ pub enum TunnelRequest {
     Ws(TunnelWsRequest),
     /// Request to abort an in-progress request.
     Abort(TunnelAbortRequest),
+    /// The number of remote WebSocket clients connected to the tunnel server
+    /// for this sender changed.
+    ///
+    /// The tunnel server sends this right after a sender connects and again
+    /// whenever a client connects or disconnects, so the sender can skip
+    /// WebSocket events when nobody would receive them.
+    ClientCount(TunnelClientCount),
 }
 
 /// HTTP request sent through the tunnel.
@@ -140,9 +149,173 @@ pub struct TunnelAbortRequest {
     pub request_id: u64,
 }
 
+/// The number of remote WebSocket clients connected for a sender.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+pub struct TunnelClientCount {
+    /// How many clients are connected.
+    pub count: u64,
+}
+
+impl TunnelClientCount {
+    /// Reads a client count out of a text message from the tunnel server.
+    ///
+    /// Returns `None` when the message is anything other than a
+    /// [`TunnelRequest::ClientCount`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use moosicbox_tunnel::TunnelClientCount;
+    ///
+    /// let count = TunnelClientCount::from_message(r#"{"type":"CLIENT_COUNT","count":2}"#);
+    /// assert_eq!(count, Some(TunnelClientCount { count: 2 }));
+    ///
+    /// assert_eq!(TunnelClientCount::from_message(r#"{"type":"ABORT","request_id":1}"#), None);
+    /// ```
+    #[must_use]
+    pub fn from_message(text: &str) -> Option<Self> {
+        // Cheap check first so ordinary requests aren't parsed twice.
+        if !text.contains("CLIENT_COUNT") {
+            return None;
+        }
+        match serde_json::from_str(text) {
+            Ok(TunnelRequest::ClientCount(count)) => Some(count),
+            _ => None,
+        }
+    }
+}
+
+/// Length of the request id that starts every binary tunnel frame.
+const BINARY_REQUEST_ID_LEN: usize = std::mem::size_of::<u64>();
+
+/// Request id that marks a binary frame as a WebSocket message rather than an
+/// HTTP response packet. Text WebSocket messages use the same id.
+pub const WS_MESSAGE_REQUEST_ID: u64 = 0;
+
+/// Who a [`TunnelWsBinaryMessage`] is addressed to.
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]
+struct TunnelWsBinaryHeader {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exclude_connection_ids: Option<Vec<u64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to_connection_ids: Option<Vec<u64>>,
+}
+
+/// A binary WebSocket message sent from a sender, through the tunnel server,
+/// to the remote WebSocket clients.
+///
+/// On the wire it is a binary frame laid out as:
+///
+/// * the request id [`WS_MESSAGE_REQUEST_ID`] (8 bytes, big endian), which
+///   tells it apart from HTTP response packets
+/// * the length of the routing header (4 bytes, big endian)
+/// * the routing header as JSON
+/// * the message bytes
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TunnelWsBinaryMessage {
+    /// Connection IDs that should not receive this message.
+    pub exclude_connection_ids: Option<Vec<u64>>,
+    /// Connection IDs that should receive this message. Every client gets it
+    /// when this is `None`.
+    pub to_connection_ids: Option<Vec<u64>>,
+    /// The message bytes.
+    pub bytes: Bytes,
+}
+
+impl TunnelWsBinaryMessage {
+    /// Whether a binary tunnel frame holds a WebSocket message rather than an
+    /// HTTP response packet.
+    #[must_use]
+    pub fn is_ws_message(frame: &[u8]) -> bool {
+        frame.len() >= BINARY_REQUEST_ID_LEN
+            && frame[..BINARY_REQUEST_ID_LEN] == WS_MESSAGE_REQUEST_ID.to_be_bytes()
+    }
+
+    /// Encodes this message as a binary tunnel frame.
+    ///
+    /// # Errors
+    ///
+    /// * Returns [`serde_json::Error`] if the routing header fails to serialize
+    ///
+    /// # Panics
+    ///
+    /// * Panics if the routing header is larger than `u32::MAX` bytes
+    pub fn to_frame(&self) -> Result<Bytes, serde_json::Error> {
+        let header = serde_json::to_vec(&TunnelWsBinaryHeader {
+            exclude_connection_ids: self.exclude_connection_ids.clone(),
+            to_connection_ids: self.to_connection_ids.clone(),
+        })?;
+        let header_len = u32::try_from(header.len()).expect("routing header too large");
+
+        let mut frame =
+            Vec::with_capacity(BINARY_REQUEST_ID_LEN + 4 + header.len() + self.bytes.len());
+        frame.extend_from_slice(&WS_MESSAGE_REQUEST_ID.to_be_bytes());
+        frame.extend_from_slice(&header_len.to_be_bytes());
+        frame.extend_from_slice(&header);
+        frame.extend_from_slice(&self.bytes);
+
+        Ok(Bytes::from(frame))
+    }
+}
+
+/// Errors that can occur when decoding a [`TunnelWsBinaryMessage`].
+#[derive(Debug, Error)]
+pub enum TunnelWsBinaryMessageError {
+    /// The frame doesn't start with [`WS_MESSAGE_REQUEST_ID`].
+    #[error("Not a binary WebSocket message")]
+    NotWsMessage,
+    /// The frame ended before the routing header did.
+    #[error("Binary WebSocket message is truncated")]
+    Truncated,
+    /// The routing header isn't valid JSON.
+    #[error(transparent)]
+    Serde(#[from] serde_json::Error),
+}
+
+impl TryFrom<Bytes> for TunnelWsBinaryMessage {
+    type Error = TunnelWsBinaryMessageError;
+
+    /// Decodes a binary tunnel frame made by [`TunnelWsBinaryMessage::to_frame`].
+    ///
+    /// # Errors
+    ///
+    /// * Returns [`TunnelWsBinaryMessageError::NotWsMessage`] if the frame is an HTTP response packet
+    /// * Returns [`TunnelWsBinaryMessageError::Truncated`] if the frame is cut short
+    /// * Returns [`TunnelWsBinaryMessageError::Serde`] if the routing header isn't valid JSON
+    fn try_from(frame: Bytes) -> Result<Self, Self::Error> {
+        if !Self::is_ws_message(&frame) {
+            return Err(TunnelWsBinaryMessageError::NotWsMessage);
+        }
+        let header_start = BINARY_REQUEST_ID_LEN + 4;
+        let len_bytes = frame
+            .get(BINARY_REQUEST_ID_LEN..header_start)
+            .ok_or(TunnelWsBinaryMessageError::Truncated)?;
+        let header_len = u32::from_be_bytes(
+            len_bytes
+                .try_into()
+                .map_err(|_| TunnelWsBinaryMessageError::Truncated)?,
+        ) as usize;
+        let header_end = header_start
+            .checked_add(header_len)
+            .filter(|end| *end <= frame.len())
+            .ok_or(TunnelWsBinaryMessageError::Truncated)?;
+        let header: TunnelWsBinaryHeader =
+            serde_json::from_slice(&frame[header_start..header_end])?;
+
+        Ok(Self {
+            exclude_connection_ids: header.exclude_connection_ids,
+            to_connection_ids: header.to_connection_ids,
+            bytes: frame.slice(header_end..),
+        })
+    }
+}
+
 /// Errors that can occur when converting bytes to a tunnel response.
 #[derive(Debug, Error)]
 pub enum TryFromBytesError {
+    /// The frame is shorter than the fixed packet header.
+    #[error("Tunnel response is truncated")]
+    Truncated,
     /// Failed to convert byte slice to array.
     #[error(transparent)]
     TryFromSlice(#[from] std::array::TryFromSliceError),
@@ -158,12 +331,9 @@ impl TryFrom<Bytes> for TunnelResponse {
     ///
     /// # Errors
     ///
+    /// * Returns [`TryFromBytesError::Truncated`] if the bytes are shorter than the packet header
     /// * Returns [`TryFromBytesError::TryFromSlice`] if byte conversion fails
     /// * Returns [`TryFromBytesError::Serde`] if JSON deserialization fails
-    ///
-    /// # Panics
-    ///
-    /// Panics if the byte slice is shorter than 13 bytes (minimum required for header data).
     ///
     /// # Examples
     ///
@@ -185,14 +355,23 @@ impl TryFrom<Bytes> for TunnelResponse {
     /// assert_eq!(response.bytes.as_ref(), b"ok");
     /// ```
     fn try_from(bytes: Bytes) -> Result<Self, Self::Error> {
+        if bytes.len() < 13 {
+            return Err(TryFromBytesError::Truncated);
+        }
         let mut data = bytes.slice(13..);
         let request_id = u64::from_be_bytes(bytes[..8].try_into()?);
         let packet_id = u32::from_be_bytes(bytes[8..12].try_into()?);
         let last = u8::from_be_bytes(bytes[12..13].try_into()?) == 1;
         let (status, headers) = if packet_id == 1 {
+            if data.len() < 6 {
+                return Err(TryFromBytesError::Truncated);
+            }
             let status = u16::from_be_bytes(data[..2].try_into()?);
             data = data.slice(2..);
             let len = u32::from_be_bytes(data[..4].try_into()?) as usize;
+            if data.len() < 4 + len {
+                return Err(TryFromBytesError::Truncated);
+            }
             let headers_bytes = &data.slice(4..(4 + len));
             data = data.slice((4 + len)..);
             (Some(status), Some(serde_json::from_slice(headers_bytes)?))
@@ -802,11 +981,13 @@ mod tests {
     }
 
     #[test_log::test]
-    #[should_panic(expected = "range start must not be greater than end")]
     fn test_tunnel_response_from_bytes_too_short() {
         // Less than 13 bytes minimum
         let bytes = Bytes::from(vec![1, 2, 3, 4, 5]);
-        let _response = TunnelResponse::try_from(bytes).unwrap();
+        assert!(matches!(
+            TunnelResponse::try_from(bytes),
+            Err(TryFromBytesError::Truncated)
+        ));
     }
 
     #[test_log::test]
@@ -1314,5 +1495,106 @@ mod tests {
         // Stream should end
         let result = stream.next().await;
         assert!(result.is_none());
+    }
+
+    #[test_log::test]
+    fn client_count_round_trips_as_a_tunnel_request() {
+        let text =
+            serde_json::to_string(&TunnelRequest::ClientCount(TunnelClientCount { count: 3 }))
+                .unwrap();
+        assert_eq!(text, r#"{"type":"CLIENT_COUNT","count":3}"#);
+        assert_eq!(
+            TunnelClientCount::from_message(&text),
+            Some(TunnelClientCount { count: 3 })
+        );
+    }
+
+    #[test_log::test]
+    fn client_count_ignores_other_requests() {
+        let ws = serde_json::to_string(&TunnelRequest::Ws(TunnelWsRequest {
+            conn_id: 1,
+            request_id: 2,
+            body: serde_json::json!({"type": "CLIENT_COUNT"}),
+            connection_id: None,
+            profile: None,
+        }))
+        .unwrap();
+        assert_eq!(TunnelClientCount::from_message(&ws), None);
+        assert_eq!(
+            TunnelClientCount::from_message("not json CLIENT_COUNT"),
+            None
+        );
+    }
+
+    #[test_log::test]
+    fn ws_binary_message_round_trips() {
+        let message = TunnelWsBinaryMessage {
+            exclude_connection_ids: Some(vec![7]),
+            to_connection_ids: None,
+            bytes: Bytes::from_static(&[0, 1, 2, 255]),
+        };
+        let frame = message.to_frame().unwrap();
+        assert!(TunnelWsBinaryMessage::is_ws_message(&frame));
+        assert_eq!(TunnelWsBinaryMessage::try_from(frame).unwrap(), message);
+    }
+
+    #[test_log::test]
+    fn ws_binary_message_with_empty_payload_round_trips() {
+        let message = TunnelWsBinaryMessage {
+            exclude_connection_ids: None,
+            to_connection_ids: Some(vec![1, 2]),
+            bytes: Bytes::new(),
+        };
+        let frame = message.to_frame().unwrap();
+        assert_eq!(TunnelWsBinaryMessage::try_from(frame).unwrap(), message);
+    }
+
+    #[test_log::test]
+    fn http_response_packets_are_not_ws_binary_messages() {
+        let packet = create_binary_response(5, 2, true, None, None, b"body");
+        assert!(!TunnelWsBinaryMessage::is_ws_message(&packet));
+        assert!(matches!(
+            TunnelWsBinaryMessage::try_from(packet),
+            Err(TunnelWsBinaryMessageError::NotWsMessage)
+        ));
+    }
+
+    #[test_log::test]
+    fn truncated_ws_binary_message_is_an_error() {
+        let mut frame = TunnelWsBinaryMessage {
+            exclude_connection_ids: Some(vec![1]),
+            to_connection_ids: None,
+            bytes: Bytes::new(),
+        }
+        .to_frame()
+        .unwrap()
+        .to_vec();
+        frame.truncate(frame.len() - 2);
+        assert!(matches!(
+            TunnelWsBinaryMessage::try_from(Bytes::from(frame)),
+            Err(TunnelWsBinaryMessageError::Truncated)
+        ));
+    }
+
+    #[test_log::test]
+    fn truncated_tunnel_response_is_an_error_not_a_panic() {
+        assert!(matches!(
+            TunnelResponse::try_from(Bytes::from_static(&[0, 0, 1])),
+            Err(TryFromBytesError::Truncated)
+        ));
+        let mut first_packet = create_binary_response(
+            5,
+            1,
+            false,
+            Some(200),
+            Some(BTreeMap::from([("a".to_string(), "b".to_string())])),
+            b"",
+        )
+        .to_vec();
+        first_packet.truncate(first_packet.len() - 3);
+        assert!(matches!(
+            TunnelResponse::try_from(Bytes::from(first_packet)),
+            Err(TryFromBytesError::Truncated)
+        ));
     }
 }

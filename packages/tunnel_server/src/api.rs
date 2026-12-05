@@ -360,7 +360,11 @@ async fn handle_request(
     headers: Option<Value>,
     profile: Option<String>,
 ) -> Result<HttpResponse> {
-    let request_id = switchy_random::rng().next_u64();
+    // Request id 0 marks WebSocket messages in binary tunnel frames, so HTTP
+    // requests never use it.
+    let request_id = switchy_random::rng()
+        .next_u64()
+        .max(moosicbox_tunnel::WS_MESSAGE_REQUEST_ID + 1);
     let abort_token = CancellationToken::new();
 
     debug!(
@@ -502,7 +506,8 @@ fn request(
                     profile,
                 }))
                 .unwrap()
-                .to_string(),
+                .to_string()
+                .into(),
                 conn: conn_id,
             })
             .await?;

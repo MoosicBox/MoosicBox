@@ -14,11 +14,11 @@ use futures_util::{
     StreamExt as _,
     future::{Either, select},
 };
-use moosicbox_tunnel::TunnelWsResponse;
+use moosicbox_tunnel::{TunnelResponse, TunnelWsBinaryMessage, TunnelWsResponse};
 use switchy_async::sync::mpsc;
 use tokio::{pin, time::interval};
 
-use super::server::service::CommanderError;
+use super::{Msg, server::service::CommanderError};
 
 /// How often heartbeat pings are sent
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
@@ -42,7 +42,6 @@ const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
 /// # Panics
 ///
 /// * Panics if sending a pong response fails.
-/// * Panics if parsing binary tunnel response data fails.
 #[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
 pub async fn handle_ws(
     ws_server: super::server::service::Handle,
@@ -140,7 +139,27 @@ pub async fn handle_ws(
                 Message::Binary(bytes) => {
                     last_heartbeat = switchy_time::instant_now();
 
-                    ws_server.response(conn_id, bytes.try_into().unwrap()).await;
+                    if !sender {
+                        // The MoosicBox server's WebSocket API only speaks JSON text.
+                        log::warn!(
+                            "Ignoring binary message from client conn_id='{conn_id}' client_id='{client_id}' (size {})",
+                            bytes.len()
+                        );
+                    } else if TunnelWsBinaryMessage::is_ws_message(&bytes) {
+                        match TunnelWsBinaryMessage::try_from(bytes) {
+                            Ok(message) => {
+                                ws_server.ws_binary_message(message).await?;
+                            }
+                            Err(err) => {
+                                log::error!("Invalid binary ws message: {err:?}");
+                            }
+                        }
+                    } else {
+                        match TunnelResponse::try_from(bytes) {
+                            Ok(response) => ws_server.response(conn_id, response).await,
+                            Err(err) => log::error!("Invalid binary tunnel response: {err:?}"),
+                        }
+                    }
                 }
 
                 Message::Close(reason) => break reason,
@@ -164,9 +183,13 @@ pub async fn handle_ws(
 
             // ws messages received from other room participants
             Either::Left((Either::Right((Ok(ws_msg), _)), _)) => {
-                if let Err(err) = session.text(ws_msg).await {
+                let result = match ws_msg {
+                    Msg::Text(text) => session.text(text).await,
+                    Msg::Binary(bytes) => session.binary(bytes).await,
+                };
+                if let Err(err) = result {
                     log::error!(
-                        "Failed to send text message to conn_id='{conn_id}' client_id='{client_id}': {err:?}"
+                        "Failed to send message to conn_id='{conn_id}' client_id='{client_id}': {err:?}"
                     );
                 }
             }

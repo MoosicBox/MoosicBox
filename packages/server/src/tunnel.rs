@@ -51,7 +51,7 @@ pub enum SetupTunnelError {
 /// * If `WS_HOST` is set to an invalid URL
 /// * If the parsed `WS_HOST` URL does not contain a hostname
 /// * If an incoming tunnel text message cannot be parsed as JSON
-/// * If an unsupported tunnel message type is received (`Binary` or `Frame`)
+/// * If an unsupported `Frame` tunnel message is received
 #[cfg_attr(feature = "profiling", profiling::function)]
 #[allow(clippy::too_many_lines, clippy::module_name_repetitions)]
 pub async fn setup_tunnel(
@@ -162,12 +162,18 @@ pub async fn setup_tunnel(
                                             log::debug!("Aborting request {}", request.request_id);
                                             tunnel.abort_request(request.request_id);
                                         }
+                                        TunnelRequest::ClientCount(_) => {
+                                            // The tunnel sender keeps track of these itself.
+                                        }
                                     }
                                     Ok::<_, String>(())
                                 });
                             }
-                            TunnelMessage::Binary(_) => {
-                                unimplemented!("Binary TunnelMessage is not implemented")
+                            TunnelMessage::Binary(bytes) => {
+                                log::warn!(
+                                    "Ignoring binary message from the tunnel server (size {})",
+                                    bytes.len()
+                                );
                             }
                             TunnelMessage::Ping(_) | TunnelMessage::Pong(_) => {}
                             TunnelMessage::Close => {
