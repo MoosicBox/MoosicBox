@@ -16,7 +16,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-const MAX_JSON: usize = 1024 * 1024;
+/// The largest interaction JSON file. Its semantic strings may take an
+/// eighth of it, which an app page with many nested sections (every
+/// container repeats its descendants' text) needs a few hundred KiB of.
+const MAX_JSON: usize = 4 * 1024 * 1024;
 const MAX_REQUEST: usize = 4096;
 const MAX_PIXELS: usize = 16 * 1024 * 1024;
 const MAX_STRING: usize = 16 * 1024;

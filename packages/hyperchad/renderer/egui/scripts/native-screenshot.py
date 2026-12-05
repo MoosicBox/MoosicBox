@@ -228,7 +228,7 @@ def image_info(path):
         }
 
 
-JSON_LIMIT = 1_048_576
+JSON_LIMIT = 4 * 1_048_576
 # Known diagnostics a scenario explicitly accepts (--tolerate-diagnostic).
 # Empty by default: any host diagnostic fails closed.
 TOLERATED_DIAGNOSTICS = []
