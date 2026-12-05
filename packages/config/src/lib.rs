@@ -10,19 +10,21 @@
 //!
 //! # Directory Structure
 //!
-//! Configuration is stored in `~/.local/moosicbox` by default, organized by application type:
+//! Data (databases, caches) is stored in `~/.local/moosicbox` by default, organized by
+//! application type:
 //!
 //! ```text
 //! ~/.local/moosicbox/
 //! ├── server/
-//! │   ├── config.json5          # Global server config
+//! │   ├── db/                    # Server databases
 //! │   └── profiles/
-//! │       ├── default/
-//! │       │   └── config.json5  # Profile-specific config
+//! │       ├── default/           # Profile-specific data
 //! │       └── production/
-//! │           └── config.json5
 //! └── cache/                     # Shared cache directory
 //! ```
+//!
+//! Config files live in the user's config directory instead (`$XDG_CONFIG_HOME/moosicbox`,
+//! `~/.config/moosicbox` by default on Linux); see the `file` module.
 //!
 //! # Example
 //!

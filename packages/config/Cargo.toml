@@ -37,6 +37,7 @@ serde_with = { workspace = true, features = ["macros"], optional = true }
 home       = { workspace = true }
 json5      = { workspace = true, optional = true }
 log        = { workspace = true }
+switchy_env = { workspace = true, features = ["std"], optional = true }
 switchy_fs = { workspace = true, features = ["std", "sync"], optional = true }
 thiserror  = { workspace = true, optional = true }
 
@@ -52,6 +53,7 @@ fail-on-warnings = [
     "moosicbox_json_utils?/fail-on-warnings",
     "moosicbox_profiles?/fail-on-warnings",
     "switchy_database?/fail-on-warnings",
+    "switchy_env?/fail-on-warnings",
     "switchy_fs?/fail-on-warnings",
 ]
 
@@ -64,7 +66,13 @@ db = [
     "dep:thiserror",
 ]
 
-file = ["dep:json5", "dep:serde_with", "dep:switchy_fs", "dep:thiserror"]
+file = [
+    "dep:json5",
+    "dep:serde_with",
+    "dep:switchy_env",
+    "dep:switchy_fs",
+    "dep:thiserror",
+]
 
 api = [
     "db",

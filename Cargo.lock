@@ -11190,6 +11190,7 @@ dependencies = [
  "serde_with",
  "serial_test",
  "switchy_database",
+ "switchy_env",
  "switchy_fs 0.5.0",
  "test-log",
  "thiserror 2.0.21",

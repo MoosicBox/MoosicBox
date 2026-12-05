@@ -3,14 +3,23 @@
 //! This module provides functionality for loading configuration from JSON5 files,
 //! supporting both global (application-wide) and profile-specific settings.
 //!
-//! Configuration files are loaded from the directory structure created by the root
-//! module's path functions. Files can be in either `.json5` or `.json` format,
-//! with `.json5` preferred.
+//! # Where config files live
 //!
-//! # Configuration Hierarchy
+//! Config files are read from the user's config directory
+//! ([`get_config_home_dir_path`]):
 //!
-//! * **Global Config** (`~/.local/moosicbox/{app}/config.json5`) - Application-wide settings
-//! * **Profile Config** (`~/.local/moosicbox/{app}/profiles/{name}/config.json5`) - Per-profile settings
+//! * `$XDG_CONFIG_HOME/moosicbox` when `XDG_CONFIG_HOME` is set to an absolute path
+//! * otherwise `~/.config/moosicbox` on Linux, `~/Library/Application Support/moosicbox` on
+//!   macOS and `%APPDATA%\moosicbox` on Windows
+//!
+//! Each application type has its own directory there:
+//!
+//! * **Global Config** (`{config home}/{app}/config.json5`) - Application-wide settings
+//! * **Profile Config** (`{config home}/{app}/profiles/{name}/config.json5`) - Per-profile settings
+//!
+//! When the config home has no file, the same layout under the data directory
+//! (`~/.local/moosicbox/{app}/...`) is checked, where config files were read from before.
+//! `config.json` is read when there is no `config.json5`; both are parsed as JSON5.
 //!
 //! # Example
 //!
@@ -30,7 +39,10 @@
 //! # }
 //! ```
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
+};
 
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
@@ -42,14 +54,23 @@ use crate::AppType;
 #[derive(Debug, Error)]
 pub enum ConfigError {
     /// Failed to read the configuration file from disk
-    #[error("Failed to read config file: {0}")]
-    ReadError(#[from] std::io::Error),
+    #[error("Failed to read config file {}: {source}", path.display())]
+    ReadError {
+        /// The file that couldn't be read
+        path: PathBuf,
+        /// Why it couldn't be read
+        #[source]
+        source: std::io::Error,
+    },
     /// Failed to parse the configuration file as valid JSON5
-    #[error("Failed to parse config file: {0}")]
-    ParseError(#[from] json5::Error),
-    /// Configuration directory could not be found or determined
-    #[error("Config directory not found")]
-    ConfigDirNotFound,
+    #[error("Failed to parse config file {}: {source}", path.display())]
+    ParseError {
+        /// The file that couldn't be parsed
+        path: PathBuf,
+        /// Why it couldn't be parsed
+        #[source]
+        source: json5::Error,
+    },
 }
 
 /// Global configuration that applies to all profiles
@@ -205,6 +226,114 @@ pub struct PlayerConfig {
     pub buffer_size: Option<u32>,
 }
 
+impl LoggingConfig {
+    /// The log filter directives this config asks for, if any.
+    ///
+    /// A bare level such as `"debug"` applies to `MoosicBox`'s own logs
+    /// (`moosicbox=debug`), the same scope as the built-in default. Anything with
+    /// a `=` or `,` in it is taken as full filter directives, as `RUST_LOG` would be.
+    /// A blank level gives `None`.
+    #[must_use]
+    pub fn filter_directives(&self) -> Option<String> {
+        let level = self.level.as_deref()?.trim();
+
+        if level.is_empty() {
+            None
+        } else if level.contains(['=', ',']) {
+            Some(level.to_string())
+        } else {
+            Some(format!("moosicbox={level}"))
+        }
+    }
+}
+
+static CONFIG_HOME_DIR: LazyLock<Mutex<Option<PathBuf>>> = LazyLock::new(|| Mutex::new(None));
+
+/// Sets the directory config files are read from, in place of the one
+/// [`get_config_home_dir_path`] would resolve.
+///
+/// The directory is the `moosicbox` one itself, holding an `{app_type}` directory per
+/// application type.
+///
+/// # Panics
+///
+/// * If the `CONFIG_HOME_DIR` mutex is poisoned (which can only occur if another thread panicked while holding the lock)
+pub fn set_config_home_dir(path: PathBuf) {
+    *CONFIG_HOME_DIR.lock().unwrap() = Some(path);
+}
+
+/// Returns the `moosicbox` directory under the user's config directory.
+///
+/// That is `$XDG_CONFIG_HOME/moosicbox` when `XDG_CONFIG_HOME` is set to an absolute
+/// path, on any platform. Otherwise it is the platform's config directory:
+///
+/// * Linux and other Unix systems: `~/.config/moosicbox`
+/// * macOS: `~/Library/Application Support/moosicbox`
+/// * Windows: `%APPDATA%\moosicbox`
+///
+/// [`set_config_home_dir`] overrides all of this.
+///
+/// # Panics
+///
+/// * If the `CONFIG_HOME_DIR` mutex is poisoned (which can only occur if another thread panicked while holding the lock)
+#[must_use]
+pub fn get_config_home_dir_path() -> Option<PathBuf> {
+    let overridden = CONFIG_HOME_DIR.lock().unwrap().clone();
+    if overridden.is_some() {
+        return overridden;
+    }
+
+    resolve_config_home(
+        switchy_env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+        home::home_dir(),
+        switchy_env::var_os("APPDATA").map(PathBuf::from),
+    )
+    .map(|dir| dir.join("moosicbox"))
+}
+
+/// Resolves the user's config directory from the environment it is given.
+///
+/// `XDG_CONFIG_HOME` counts only when it is absolute, as the XDG Base Directory
+/// specification says; a relative or empty one is ignored.
+fn resolve_config_home(
+    xdg_config_home: Option<PathBuf>,
+    home: Option<PathBuf>,
+    app_data: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(dir) = xdg_config_home.filter(|dir| dir.is_absolute()) {
+        return Some(dir);
+    }
+
+    if cfg!(target_os = "windows") {
+        app_data
+            .filter(|dir| dir.is_absolute())
+            .or_else(|| home.map(|home| home.join("AppData").join("Roaming")))
+    } else if cfg!(target_os = "macos") {
+        home.map(|home| home.join("Library").join("Application Support"))
+    } else {
+        home.map(|home| home.join(".config"))
+    }
+}
+
+/// The directories a config for `app_type` is looked for in, most preferred first.
+///
+/// `subdir` is relative to the application's directory, e.g. `profiles/{name}` for a
+/// profile's config, or empty for the global one.
+///
+/// The config home ([`get_config_home_dir_path`]) comes first. The data directory
+/// ([`crate::get_app_config_dir_path`]) comes after it, since config files were read from
+/// there before they had their own place.
+fn config_dirs(app_type: AppType, subdir: &Path) -> Vec<PathBuf> {
+    [
+        get_config_home_dir_path().map(|dir| dir.join(app_type.to_string())),
+        crate::get_app_config_dir_path(app_type),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|dir| dir.join(subdir))
+    .collect()
+}
+
 /// Get the path to a config file, preferring `.json5` but also checking `.json`.
 ///
 /// This function checks for a config file with the given filename in the provided directory,
@@ -226,6 +355,33 @@ fn get_config_file_path(dir: &Path, filename: &str) -> Option<PathBuf> {
     None
 }
 
+/// The first config file found in `dirs`, checked in order.
+fn find_config_file(dirs: &[PathBuf]) -> Option<PathBuf> {
+    dirs.iter()
+        .find_map(|dir| get_config_file_path(dir, "config"))
+}
+
+/// Returns the global config file that [`load_global_config`] reads for `app_type`, if
+/// there is one.
+///
+/// `config.json5` is preferred over `config.json`, and the config home over the data
+/// directory, so `$XDG_CONFIG_HOME/moosicbox/server/config.json5` wins over
+/// `~/.local/moosicbox/server/config.json5`.
+#[must_use]
+pub fn find_global_config_file(app_type: AppType) -> Option<PathBuf> {
+    find_config_file(&config_dirs(app_type, Path::new("")))
+}
+
+/// Returns the config file that [`load_profile_config`] reads for `profile`, if there is
+/// one.
+///
+/// Looked for under `profiles/{profile}` in the same places as
+/// [`find_global_config_file`].
+#[must_use]
+pub fn find_profile_config_file(app_type: AppType, profile: &str) -> Option<PathBuf> {
+    find_config_file(&config_dirs(app_type, &Path::new("profiles").join(profile)))
+}
+
 /// Load a config file from disk, parsing it with `json5`.
 ///
 /// This function reads the file at the given path and parses it as JSON5 format,
@@ -237,16 +393,26 @@ fn get_config_file_path(dir: &Path, filename: &str) -> Option<PathBuf> {
 /// * If the file content is not valid JSON5
 /// * If the JSON5 content cannot be deserialized into type `T`
 fn load_config_file<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, ConfigError> {
-    let content = switchy_fs::sync::read_to_string(path)?;
-    let config = json5::from_str(&content)?;
+    let content =
+        switchy_fs::sync::read_to_string(path).map_err(|source| ConfigError::ReadError {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    let config = json5::from_str(&content).map_err(|source| ConfigError::ParseError {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    log::debug!("Loaded config from {}", path.display());
     Ok(config)
 }
 
-/// Load global configuration from the config directory
+/// Load global configuration for `app_type`
+///
+/// Reads the file [`find_global_config_file`] finds, or gives the default (empty) config
+/// when there is none.
 ///
 /// # Errors
 ///
-/// * If the config directory cannot be found
 /// * If the config file cannot be read
 /// * If the config file is malformed
 ///
@@ -265,10 +431,7 @@ fn load_config_file<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, Conf
 /// # }
 /// ```
 pub fn load_global_config(app_type: AppType) -> Result<GlobalConfig, ConfigError> {
-    let config_dir =
-        crate::get_app_config_dir_path(app_type).ok_or(ConfigError::ConfigDirNotFound)?;
-
-    get_config_file_path(&config_dir, "config").map_or_else(
+    find_global_config_file(app_type).map_or_else(
         || Ok(GlobalConfig::default()),
         |path| load_config_file(&path),
     )
@@ -276,9 +439,11 @@ pub fn load_global_config(app_type: AppType) -> Result<GlobalConfig, ConfigError
 
 /// Load profile-specific configuration
 ///
+/// Reads the file [`find_profile_config_file`] finds, or gives the default (empty) config
+/// when there is none.
+///
 /// # Errors
 ///
-/// * If the profile directory cannot be found
 /// * If the config file cannot be read
 /// * If the config file is malformed
 ///
@@ -295,10 +460,7 @@ pub fn load_global_config(app_type: AppType) -> Result<GlobalConfig, ConfigError
 /// # }
 /// ```
 pub fn load_profile_config(app_type: AppType, profile: &str) -> Result<ProfileConfig, ConfigError> {
-    let profile_dir =
-        crate::get_profile_dir_path(app_type, profile).ok_or(ConfigError::ConfigDirNotFound)?;
-
-    get_config_file_path(&profile_dir, "config").map_or_else(
+    find_profile_config_file(app_type, profile).map_or_else(
         || Ok(ProfileConfig::default()),
         |path| load_config_file(&path),
     )
@@ -349,6 +511,20 @@ mod tests {
     use super::*;
     use serial_test::serial;
     use switchy_fs::sync;
+
+    /// Points the data directory at `root` and the config home at `config_home`, or at
+    /// a directory that doesn't exist when `None`, so the user's own files are never read.
+    fn use_dirs(root: &Path, config_home: Option<&Path>) {
+        crate::set_root_dir(root.to_path_buf());
+        set_config_home_dir(
+            config_home.map_or_else(|| root.join("missing-config-home"), Path::to_path_buf),
+        );
+    }
+
+    fn reset_dirs() {
+        crate::set_root_dir(home::home_dir().unwrap().join(".local").join("moosicbox"));
+        CONFIG_HOME_DIR.lock().unwrap().take();
+    }
 
     #[test_log::test]
     fn test_parse_global_config_json5() {
@@ -477,7 +653,7 @@ mod tests {
 
         let result: Result<GlobalConfig, ConfigError> = load_config_file(&config_path);
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ConfigError::ReadError(_)));
+        assert!(matches!(result.unwrap_err(), ConfigError::ReadError { .. }));
     }
 
     #[test_log::test]
@@ -490,7 +666,10 @@ mod tests {
 
         let result: Result<GlobalConfig, ConfigError> = load_config_file(&config_path);
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ConfigError::ParseError(_)));
+        assert!(matches!(
+            result.unwrap_err(),
+            ConfigError::ParseError { .. }
+        ));
     }
 
     // Tests for load_global_config()
@@ -516,11 +695,9 @@ mod tests {
         )
         .unwrap();
 
-        // Set root directory to temp directory
-        crate::set_root_dir(temp_path.to_path_buf());
+        use_dirs(temp_path, None);
         let result = load_global_config(AppType::Server);
-        // Reset root directory
-        crate::set_root_dir(home::home_dir().unwrap().join(".local").join("moosicbox"));
+        reset_dirs();
 
         assert!(result.is_ok());
         let config = result.unwrap();
@@ -545,9 +722,9 @@ mod tests {
         )
         .unwrap();
 
-        crate::set_root_dir(temp_path.to_path_buf());
+        use_dirs(temp_path, None);
         let result = load_global_config(AppType::Server);
-        crate::set_root_dir(home::home_dir().unwrap().join(".local").join("moosicbox"));
+        reset_dirs();
 
         assert!(result.is_ok());
         assert_eq!(result.unwrap().default_profile, Some("staging".to_string()));
@@ -561,9 +738,9 @@ mod tests {
         let app_dir = temp_path.join("server");
         sync::create_dir_all(&app_dir).unwrap();
 
-        crate::set_root_dir(temp_path.to_path_buf());
+        use_dirs(temp_path, None);
         let result = load_global_config(AppType::Server);
-        crate::set_root_dir(home::home_dir().unwrap().join(".local").join("moosicbox"));
+        reset_dirs();
 
         assert!(result.is_ok());
         let config = result.unwrap();
@@ -582,12 +759,15 @@ mod tests {
         let config_path = app_dir.join("config.json5");
         sync::write(&config_path, "{ malformed: ").unwrap();
 
-        crate::set_root_dir(temp_path.to_path_buf());
+        use_dirs(temp_path, None);
         let result = load_global_config(AppType::Server);
-        crate::set_root_dir(home::home_dir().unwrap().join(".local").join("moosicbox"));
+        reset_dirs();
 
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ConfigError::ParseError(_)));
+        assert!(matches!(
+            result.unwrap_err(),
+            ConfigError::ParseError { .. }
+        ));
     }
 
     // Tests for load_profile_config()
@@ -614,9 +794,9 @@ mod tests {
         )
         .unwrap();
 
-        crate::set_root_dir(temp_path.to_path_buf());
+        use_dirs(temp_path, None);
         let result = load_profile_config(AppType::Server, "test_profile");
-        crate::set_root_dir(home::home_dir().unwrap().join(".local").join("moosicbox"));
+        reset_dirs();
 
         assert!(result.is_ok());
         let config = result.unwrap();
@@ -635,9 +815,9 @@ mod tests {
             .join("empty_profile");
         sync::create_dir_all(&profiles_dir).unwrap();
 
-        crate::set_root_dir(temp_path.to_path_buf());
+        use_dirs(temp_path, None);
         let result = load_profile_config(AppType::Server, "empty_profile");
-        crate::set_root_dir(home::home_dir().unwrap().join(".local").join("moosicbox"));
+        reset_dirs();
 
         assert!(result.is_ok());
         let config = result.unwrap();
@@ -659,12 +839,15 @@ mod tests {
         let config_path = profiles_dir.join("config.json5");
         sync::write(&config_path, "{ invalid: ").unwrap();
 
-        crate::set_root_dir(temp_path.to_path_buf());
+        use_dirs(temp_path, None);
         let result = load_profile_config(AppType::Server, "bad_profile");
-        crate::set_root_dir(home::home_dir().unwrap().join(".local").join("moosicbox"));
+        reset_dirs();
 
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ConfigError::ParseError(_)));
+        assert!(matches!(
+            result.unwrap_err(),
+            ConfigError::ParseError { .. }
+        ));
     }
 
     // Tests for load_merged_config()
@@ -705,9 +888,9 @@ mod tests {
         )
         .unwrap();
 
-        crate::set_root_dir(temp_path.to_path_buf());
+        use_dirs(temp_path, None);
         let result = load_merged_config(AppType::Server, "merged_profile");
-        crate::set_root_dir(home::home_dir().unwrap().join(".local").join("moosicbox"));
+        reset_dirs();
 
         assert!(result.is_ok());
         let merged = result.unwrap();
@@ -740,9 +923,9 @@ mod tests {
         let profiles_dir = app_dir.join("profiles").join("sparse_profile");
         sync::create_dir_all(&profiles_dir).unwrap();
 
-        crate::set_root_dir(temp_path.to_path_buf());
+        use_dirs(temp_path, None);
         let result = load_merged_config(AppType::Server, "sparse_profile");
-        crate::set_root_dir(home::home_dir().unwrap().join(".local").join("moosicbox"));
+        reset_dirs();
 
         assert!(result.is_ok());
         let merged = result.unwrap();
@@ -765,12 +948,15 @@ mod tests {
         let global_config_path = app_dir.join("config.json5");
         sync::write(&global_config_path, "{ bad: ").unwrap();
 
-        crate::set_root_dir(temp_path.to_path_buf());
+        use_dirs(temp_path, None);
         let result = load_merged_config(AppType::Server, "test_profile");
-        crate::set_root_dir(home::home_dir().unwrap().join(".local").join("moosicbox"));
+        reset_dirs();
 
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ConfigError::ParseError(_)));
+        assert!(matches!(
+            result.unwrap_err(),
+            ConfigError::ParseError { .. }
+        ));
     }
 
     #[test_log::test]
@@ -790,11 +976,253 @@ mod tests {
         let profile_config_path = profiles_dir.join("config.json5");
         sync::write(&profile_config_path, "{ bad: ").unwrap();
 
-        crate::set_root_dir(temp_path.to_path_buf());
+        use_dirs(temp_path, None);
         let result = load_merged_config(AppType::Server, "test_profile");
-        crate::set_root_dir(home::home_dir().unwrap().join(".local").join("moosicbox"));
+        reset_dirs();
 
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ConfigError::ParseError(_)));
+        assert!(matches!(
+            result.unwrap_err(),
+            ConfigError::ParseError { .. }
+        ));
+    }
+
+    // Tests for config home resolution
+    #[test_log::test]
+    fn test_resolve_config_home_prefers_absolute_xdg_config_home() {
+        let xdg = std::env::temp_dir().join("xdg-config");
+        let resolved = resolve_config_home(
+            Some(xdg.clone()),
+            Some(PathBuf::from("/home/user")),
+            Some(PathBuf::from("/appdata")),
+        );
+        assert_eq!(resolved, Some(xdg));
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[test_log::test]
+    fn test_resolve_config_home_ignores_relative_xdg_config_home() {
+        let resolved = resolve_config_home(
+            Some(PathBuf::from("relative/config")),
+            Some(PathBuf::from("/home/user")),
+            None,
+        );
+        assert_eq!(resolved, Some(PathBuf::from("/home/user/.config")));
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[test_log::test]
+    fn test_resolve_config_home_ignores_empty_xdg_config_home() {
+        let resolved = resolve_config_home(
+            Some(PathBuf::new()),
+            Some(PathBuf::from("/home/user")),
+            None,
+        );
+        assert_eq!(resolved, Some(PathBuf::from("/home/user/.config")));
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[test_log::test]
+    fn test_resolve_config_home_falls_back_to_dot_config() {
+        let resolved = resolve_config_home(None, Some(PathBuf::from("/home/user")), None);
+        assert_eq!(resolved, Some(PathBuf::from("/home/user/.config")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test_log::test]
+    fn test_resolve_config_home_falls_back_to_application_support() {
+        let resolved = resolve_config_home(None, Some(PathBuf::from("/Users/user")), None);
+        assert_eq!(
+            resolved,
+            Some(PathBuf::from("/Users/user/Library/Application Support"))
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test_log::test]
+    fn test_resolve_config_home_falls_back_to_appdata() {
+        let resolved = resolve_config_home(
+            None,
+            Some(PathBuf::from(r"C:\Users\user")),
+            Some(PathBuf::from(r"C:\Users\user\AppData\Roaming")),
+        );
+        assert_eq!(
+            resolved,
+            Some(PathBuf::from(r"C:\Users\user\AppData\Roaming"))
+        );
+    }
+
+    #[test_log::test]
+    fn test_resolve_config_home_without_home_or_xdg_is_none() {
+        assert_eq!(resolve_config_home(None, None, None), None);
+    }
+
+    #[test_log::test]
+    #[serial]
+    fn test_get_config_home_dir_path_uses_override() {
+        let temp_dir = switchy_fs::tempdir().unwrap();
+        let config_home = temp_dir.path().join("moosicbox");
+
+        use_dirs(temp_dir.path(), Some(&config_home));
+        let result = get_config_home_dir_path();
+        reset_dirs();
+
+        assert_eq!(result, Some(config_home));
+    }
+
+    // Tests for where config files are found
+    #[test_log::test]
+    #[serial]
+    fn test_global_config_in_config_home_wins_over_data_dir() {
+        let temp_dir = switchy_fs::tempdir().unwrap();
+        let root = temp_dir.path().join("data");
+        let config_home = temp_dir.path().join("config");
+        sync::create_dir_all(root.join("server")).unwrap();
+        sync::create_dir_all(config_home.join("server")).unwrap();
+
+        // A .json in the config home still wins over a .json5 in the data directory
+        let config_home_file = config_home.join("server").join("config.json");
+        sync::write(
+            &config_home_file,
+            r#"{ "defaultProfile": "from-config-home" }"#,
+        )
+        .unwrap();
+        sync::write(
+            root.join("server").join("config.json5"),
+            r#"{ defaultProfile: "from-data-dir" }"#,
+        )
+        .unwrap();
+
+        use_dirs(&root, Some(&config_home));
+        let found = find_global_config_file(AppType::Server);
+        let result = load_global_config(AppType::Server);
+        reset_dirs();
+
+        assert_eq!(found, Some(config_home_file));
+        assert_eq!(
+            result.unwrap().default_profile,
+            Some("from-config-home".to_string())
+        );
+    }
+
+    #[test_log::test]
+    #[serial]
+    fn test_global_config_falls_back_to_data_dir() {
+        let temp_dir = switchy_fs::tempdir().unwrap();
+        let root = temp_dir.path().join("data");
+        let config_home = temp_dir.path().join("config");
+        sync::create_dir_all(root.join("server")).unwrap();
+        sync::create_dir_all(config_home.join("server")).unwrap();
+        sync::write(
+            root.join("server").join("config.json5"),
+            r#"{ defaultProfile: "from-data-dir" }"#,
+        )
+        .unwrap();
+
+        use_dirs(&root, Some(&config_home));
+        let result = load_global_config(AppType::Server);
+        reset_dirs();
+
+        assert_eq!(
+            result.unwrap().default_profile,
+            Some("from-data-dir".to_string())
+        );
+    }
+
+    #[test_log::test]
+    #[serial]
+    fn test_global_config_is_per_app_type() {
+        let temp_dir = switchy_fs::tempdir().unwrap();
+        let config_home = temp_dir.path().join("config");
+        sync::create_dir_all(config_home.join("server")).unwrap();
+        sync::write(
+            config_home.join("server").join("config.json5"),
+            r#"{ defaultProfile: "server" }"#,
+        )
+        .unwrap();
+
+        use_dirs(temp_dir.path(), Some(&config_home));
+        let server = find_global_config_file(AppType::Server);
+        let app = find_global_config_file(AppType::App);
+        reset_dirs();
+
+        assert!(server.is_some());
+        assert_eq!(app, None);
+    }
+
+    #[test_log::test]
+    #[serial]
+    fn test_malformed_config_home_file_is_an_error_not_skipped() {
+        let temp_dir = switchy_fs::tempdir().unwrap();
+        let root = temp_dir.path().join("data");
+        let config_home = temp_dir.path().join("config");
+        sync::create_dir_all(root.join("server")).unwrap();
+        sync::create_dir_all(config_home.join("server")).unwrap();
+        let bad_file = config_home.join("server").join("config.json5");
+        sync::write(&bad_file, "{ broken: ").unwrap();
+        sync::write(root.join("server").join("config.json5"), "{}").unwrap();
+
+        use_dirs(&root, Some(&config_home));
+        let result = load_global_config(AppType::Server);
+        reset_dirs();
+
+        match result {
+            Err(ConfigError::ParseError { path, .. }) => assert_eq!(path, bad_file),
+            other => panic!("expected a parse error, got {other:?}"),
+        }
+    }
+
+    #[test_log::test]
+    #[serial]
+    fn test_profile_config_in_config_home() {
+        let temp_dir = switchy_fs::tempdir().unwrap();
+        let config_home = temp_dir.path().join("config");
+        let profile_dir = config_home.join("server").join("profiles").join("bob");
+        sync::create_dir_all(&profile_dir).unwrap();
+        sync::write(
+            profile_dir.join("config.json5"),
+            r#"{ libraryPaths: ["/music/bob"] }"#,
+        )
+        .unwrap();
+
+        use_dirs(temp_dir.path(), Some(&config_home));
+        let result = load_profile_config(AppType::Server, "bob");
+        reset_dirs();
+
+        assert_eq!(
+            result.unwrap().library_paths,
+            Some(vec!["/music/bob".to_string()])
+        );
+    }
+
+    // Tests for LoggingConfig::filter_directives()
+    #[test_log::test]
+    fn test_logging_filter_directives() {
+        let directives = |level: Option<&str>| {
+            LoggingConfig {
+                level: level.map(ToString::to_string),
+                file: None,
+            }
+            .filter_directives()
+        };
+
+        assert_eq!(directives(None), None);
+        assert_eq!(directives(Some("  ")), None);
+        assert_eq!(
+            directives(Some("debug")),
+            Some("moosicbox=debug".to_string())
+        );
+        assert_eq!(
+            directives(Some(" warn ")),
+            Some("moosicbox=warn".to_string())
+        );
+        assert_eq!(
+            directives(Some("moosicbox=debug,hyperchad=info")),
+            Some("moosicbox=debug,hyperchad=info".to_string())
+        );
+        assert_eq!(
+            directives(Some("moosicbox_scan=trace")),
+            Some("moosicbox_scan=trace".to_string())
+        );
     }
 }

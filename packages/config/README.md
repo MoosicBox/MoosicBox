@@ -74,10 +74,24 @@ MoosicBox uses **JSON5** for configuration files, which allows:
 
 Configuration files can use either `.json5` or `.json` extensions. The system **prefers `.json5` files** but will also load `.json` files. Both formats are parsed using the JSON5 parser, so you can use JSON5 features even in `.json` files.
 
-### Directory Structure
+### Where Config Files Live
+
+Config files are read from the `moosicbox` directory in your config directory:
+
+| Platform              | Directory                                 |
+| --------------------- | ----------------------------------------- |
+| Any, if set           | `$XDG_CONFIG_HOME/moosicbox`              |
+| Linux and other Unix  | `~/.config/moosicbox`                     |
+| macOS                 | `~/Library/Application Support/moosicbox` |
+| Windows               | `%APPDATA%\moosicbox`                     |
+
+`XDG_CONFIG_HOME` is used on every platform when it is set to an absolute path. A relative
+or empty value is ignored, as the XDG Base Directory specification says.
+
+Each application type (`server`, `app`, `local`) has its own directory there:
 
 ```
-~/.local/moosicbox/
+~/.config/moosicbox/
 ├── server/
 │   ├── config.json5          # Global server configuration (preferred)
 │   ├── config.json           # Alternative format (also supported)
@@ -86,14 +100,42 @@ Configuration files can use either `.json5` or `.json` extensions. The system **
 │       │   └── config.json5  # Bob's profile configuration
 │       └── larry/
 │           └── config.json5  # Larry's profile configuration
-├── app/
-│   ├── config.json5          # Global app configuration
-│   └── profiles/
-│       └── default/
-│           └── config.json5  # Default app profile
-└── local/
-    └── config.json5          # Local configuration
+└── app/
+    └── config.json5          # Global app configuration
 ```
+
+If there is no config file there, the same layout under the data directory
+(`~/.local/moosicbox/server/config.json5` and so on) is read instead, which is where config
+files were read from before. Only the first file found is read; files are not merged across
+the two places. A config file that exists but can't be read or parsed is an error rather
+than being skipped.
+
+Databases, caches and other data stay under the data directory (`~/.local/moosicbox`).
+
+### What the Server and App Read
+
+The server and the native app read their global config file at startup. Environment
+variables and command-line arguments always win over the file:
+
+| Setting                        | Server                                                     | App                         |
+| ------------------------------ | ---------------------------------------------------------- | --------------------------- |
+| `server.host`                  | Bind address, unless `BIND_ADDR` is set                    | Not used                    |
+| `server.port`                  | Port, unless given as the first argument or `PORT` is set  | Not used                    |
+| `logging.level`                | Log level, unless `MOOSICBOX_LOG` or `RUST_LOG` is set     | Same as the server          |
+
+`logging.level` is either a plain level (`"error"`, `"warn"`, `"info"`, `"debug"`,
+`"trace"`), which applies to MoosicBox's own logs, or full filter directives in the
+`RUST_LOG` format, such as `"moosicbox=debug,hyperchad=info"`.
+
+A server with a malformed config file refuses to start and says which file is wrong. The app
+starts with its defaults and logs the error.
+
+The other settings (`logging.file`, backups, feature flags, the default profile and the
+per-profile settings) can be loaded with the functions below but aren't acted on by the
+server or app yet.
+
+The native app's `MOOSICBOX_CONFIG_DIR` points both its data and its config files at one
+directory, so with it set the app reads `$MOOSICBOX_CONFIG_DIR/app/config.json5`.
 
 ## Usage
 
@@ -128,7 +170,7 @@ fn load_configurations() -> Result<(), Box<dyn std::error::Error>> {
 
 ### Example Configuration Files
 
-**Global Configuration** (`~/.local/moosicbox/server/config.json5`):
+**Global Configuration** (`~/.config/moosicbox/server/config.json5`):
 
 ```json5
 {
@@ -161,7 +203,7 @@ fn load_configurations() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-**Profile Configuration** (`~/.local/moosicbox/server/profiles/bob/config.json5`):
+**Profile Configuration** (`~/.config/moosicbox/server/profiles/bob/config.json5`):
 
 ```json5
 {
@@ -326,6 +368,17 @@ async fn main() -> std::io::Result<()> {
 pub fn load_global_config(app_type: AppType) -> Result<GlobalConfig, ConfigError>;
 pub fn load_profile_config(app_type: AppType, profile: &str) -> Result<ProfileConfig, ConfigError>;
 pub fn load_merged_config(app_type: AppType, profile: &str) -> Result<MergedConfig, ConfigError>;
+
+// Where config files are read from
+pub fn get_config_home_dir_path() -> Option<PathBuf>;
+pub fn set_config_home_dir(path: PathBuf);
+pub fn find_global_config_file(app_type: AppType) -> Option<PathBuf>;
+pub fn find_profile_config_file(app_type: AppType, profile: &str) -> Option<PathBuf>;
+
+// `logging.level` as log filter directives
+impl LoggingConfig {
+    pub fn filter_directives(&self) -> Option<String>;
+}
 ```
 
 ### Core Functions
