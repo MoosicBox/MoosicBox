@@ -85,9 +85,10 @@ div [0 0 1000x600]
             div#settings-music-api-settings-section [260 358 710x16]
               div [260 358 710x16]
                 text [260 358 279x16] "This server has no music services to sig…"
-          section#settings-reset [260 384 710x68]
-            heading [260 401 710x24]
-              text [260 401 53x24] "Reset"
+          section hidden
+          section#settings-reset [260 394 710x58]
+            heading [260 411 710x24]
+              text [260 411 53x24] "Reset"
             div hidden
             div hidden
           section#settings-about hidden

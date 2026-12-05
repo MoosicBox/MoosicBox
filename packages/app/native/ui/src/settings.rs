@@ -100,6 +100,10 @@ pub fn settings_page_content(
                 (music_api_settings_section(&music_api_settings, None))
             }
 
+            section {
+                (crate::backups::backups_section_loader())
+            }
+
             (reset())
             (about(version))
         }
@@ -119,17 +123,7 @@ fn reset() -> Containers {
                 "Forget your server connections and this app's settings, and set the app up again. Nothing on your servers changes."
             }
             div direction=row {
-                button
-                    type=button
-                    hx-get=(RESET_ROUTE)
-                    border-radius=5
-                    background=#111
-                    border="2, #722"
-                    padding-x=10
-                    padding-y=5
-                {
-                    "Reset the app…"
-                }
+                (settings_danger_button("Reset the app…", RESET_ROUTE))
             }
         }
     }
@@ -186,6 +180,7 @@ pub fn reload_server_sections() -> Containers {
             hx-get="/settings/music-api-settings"
             hx-trigger="load"
         {}
+        (crate::backups::backups_section_loader())
     }
 }
 
@@ -345,7 +340,7 @@ fn add_path_form(add: &AddPath<'_>) -> Containers {
 
 /// Renders a settings button: a submit button, or one that posts to
 /// `route`.
-fn settings_button(label: &str, route: Option<&str>) -> Containers {
+pub(crate) fn settings_button(label: &str, route: Option<&str>) -> Containers {
     route.map_or_else(
         || {
             container! {
@@ -377,6 +372,24 @@ fn settings_button(label: &str, route: Option<&str>) -> Containers {
             }
         },
     )
+}
+
+/// Renders a settings button for something that can't be taken back, such
+/// as deleting or resetting, which gets `route` to ask first.
+pub(crate) fn settings_danger_button(label: &str, route: &str) -> Containers {
+    container! {
+        button
+            type=button
+            hx-get=(route)
+            border-radius=5
+            background=#111
+            border="2, #722"
+            padding-x=10
+            padding-y=5
+        {
+            (label)
+        }
+    }
 }
 
 /// Renders the download settings section content.

@@ -65,6 +65,7 @@ moosicbox_assert = { workspace = true }
 moosicbox_audio_pipeline = { workspace = true }
 moosicbox_audio_pipeline_models = { workspace = true, features = ["serde"] }
 moosicbox_audio_zone_models = { workspace = true }
+moosicbox_backup_models = { workspace = true }
 moosicbox_config = { workspace = true, features = ["file"] }
 moosicbox_downloader = { workspace = true, features = ["api"] }
 moosicbox_log_runtime = { workspace = true, features = [
@@ -146,6 +147,7 @@ fail-on-warnings = [
     "moosicbox_audio_pipeline/fail-on-warnings",
     "moosicbox_audio_pipeline_models/fail-on-warnings",
     "moosicbox_audio_zone_models/fail-on-warnings",
+    "moosicbox_backup_models/fail-on-warnings",
     "moosicbox_config/fail-on-warnings",
     "moosicbox_downloader/fail-on-warnings",
     "moosicbox_log_runtime/fail-on-warnings",

@@ -11,6 +11,7 @@
 pub mod albums;
 pub mod artists;
 pub mod audio_zones;
+pub mod backups;
 pub mod downloads;
 pub mod formatting;
 pub mod menus;

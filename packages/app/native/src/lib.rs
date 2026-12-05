@@ -35,6 +35,7 @@ use moosicbox_config::AppType;
 use moosicbox_music_models::ApiSource;
 
 pub mod actions;
+mod backups;
 mod downloads;
 mod events;
 pub mod host;
@@ -395,6 +396,18 @@ impl AppRoutes for Router {
         .with_route_result("/settings/downloads/pick-location", |req| async move {
             routes::answer(req, routes::settings_downloads_pick_location_route).await
         })
+        .with_route_result(
+            moosicbox_app_native_ui::backups::BACKUPS_ROUTE,
+            |req| async { routes::answer(req, backups::backups_route).await },
+        )
+        .with_route_result(
+            moosicbox_app_native_ui::backups::RESTORE_ROUTE,
+            |req| async { routes::answer(req, backups::restore_route).await },
+        )
+        .with_route_result(
+            moosicbox_app_native_ui::backups::BACKUP_ROUTE,
+            |req| async { routes::answer(req, backups::backup_route).await },
+        )
         .with_route_result("/music-api/scan", |req| async move {
             routes::answer(req, routes::music_api_scan_route).await
         })
