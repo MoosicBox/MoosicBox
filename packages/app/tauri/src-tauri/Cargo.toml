@@ -31,7 +31,7 @@ tauri-build = { workspace = true, features = [] }
 moosicbox_app_state = { workspace = true, features = ["upnp"] }
 
 moosicbox_assert = { workspace = true }
-moosicbox_config = { workspace = true }
+moosicbox_config = { workspace = true, features = ["file"] }
 moosicbox_log_runtime = { workspace = true, features = [
     "env-filter",
     "file",

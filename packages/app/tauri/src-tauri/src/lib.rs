@@ -607,8 +607,19 @@ fn init_log() {
             state_dir_env: "MOOSICBOX_STATE_DIR",
             log_dir_env: "MOOSICBOX_LOG_DIR",
         });
+    // A broken config file doesn't stop the app; it's reported once logging is up
+    let (file_config, file_config_error) =
+        match moosicbox_config::file::load_global_config(moosicbox_config::AppType::App) {
+            Ok(config) => (config, None),
+            Err(e) => (moosicbox_config::file::GlobalConfig::default(), Some(e)),
+        };
+
     let mut log_config = moosicbox_log_runtime::init::InitConfig::new(&paths);
     log_config.source_mode = moosicbox_log_runtime::init::SourceMode::Both;
+    log_config.default_env_filter = file_config
+        .logging
+        .as_ref()
+        .and_then(moosicbox_config::file::LoggingConfig::filter_directives);
     if let Some(filename) = filename {
         log_config.sinks.file = Some(moosicbox_log_runtime::init::FileSinkConfig {
             mode: moosicbox_log_runtime::init::FileMode::Exact(filename),
@@ -622,6 +633,14 @@ fn init_log() {
         .set(free_log_layer)
         .expect("Failed to set LOG_LAYER");
     LOG_RUNTIME.set(handle).expect("Failed to set LOG_RUNTIME");
+
+    if let Some(e) = file_config_error {
+        log::error!("Ignoring the config file: {e}");
+    } else if let Some(path) =
+        moosicbox_config::file::find_global_config_file(moosicbox_config::AppType::App)
+    {
+        log::info!("Using config file {}", path.display());
+    }
 }
 
 /// HTTP request structure for the native app's custom URI scheme handler.

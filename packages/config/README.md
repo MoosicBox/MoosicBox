@@ -114,7 +114,7 @@ Databases, caches and other data stay under the data directory (`~/.local/moosic
 
 ### What the Server and App Read
 
-The server and the native app read their global config file at startup. Environment
+The server and the app (native and Tauri) read their global config file at startup. Environment
 variables and command-line arguments always win over the file:
 
 | Setting                        | Server                                                     | App                         |

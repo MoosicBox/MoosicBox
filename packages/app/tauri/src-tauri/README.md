@@ -218,6 +218,15 @@ cargo tauri build --bundles rpm  # Linux RPM
 }
 ```
 
+### `config.json5`
+
+At startup the app reads the same config file as the native app,
+`$XDG_CONFIG_HOME/moosicbox/app/config.json5` (`~/.config/moosicbox/app/config.json5` by
+default on Linux). It uses the log level from it, which `MOOSICBOX_LOG` and `RUST_LOG`
+override; with the `tauri-logger` feature the file isn't read. A malformed file is logged and
+otherwise ignored. See the [`moosicbox_config` README](../../../config/README.md#configuration-file-format)
+for the full format.
+
 ## Dependencies
 
 ### Core Dependencies
