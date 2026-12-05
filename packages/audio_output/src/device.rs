@@ -8,7 +8,7 @@
 //! The CPAL stream is not `Send`, so it lives on a thread of its own for its whole life;
 //! only its lifecycle runs there, never the audio data path.
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 #[cfg(any(feature = "cpal", test))]
 use moosicbox_audio_pipeline::models::{ChannelLayout, SampleFormat};
@@ -25,6 +25,53 @@ pub struct DeviceInfo {
     pub supported: Vec<StreamSpec>,
     /// What the device prefers.
     pub default_spec: StreamSpec,
+}
+
+impl DeviceInfo {
+    /// The format to open the device in for audio at `rate` Hz, so it is resampled as
+    /// little as possible: the supported format at the [`closest_rate`] to it, with the
+    /// default format's channels. Without a rate, or when no supported format has those
+    /// channels, the default format.
+    #[must_use]
+    pub fn spec_for_rate(&self, rate: Option<u32>) -> StreamSpec {
+        let channels = self.default_spec.channels;
+        let candidates = || {
+            self.supported
+                .iter()
+                .filter(move |spec| spec.channels == channels)
+        };
+        rate.and_then(|rate| closest_rate(candidates().map(|spec| spec.sample_rate), rate))
+            .filter(|chosen| *chosen != self.default_spec.sample_rate)
+            .and_then(|chosen| candidates().find(|spec| spec.sample_rate == chosen))
+            .copied()
+            .unwrap_or(self.default_spec)
+    }
+}
+
+/// The rate among `rates` to play audio at `wanted` Hz at, resampling as little as
+/// possible.
+///
+/// That is `wanted` itself if it is there; else a rate related to it by a whole factor
+/// (the lowest above it, as 88.2 kHz for 44.1 kHz audio, else the highest below it, as
+/// 48 kHz for 96 kHz audio); else the nearest above it, so no detail is lost; else the
+/// highest there is. `None` if `rates` is empty or `wanted` is zero.
+#[must_use]
+pub fn closest_rate(rates: impl IntoIterator<Item = u32>, wanted: u32) -> Option<u32> {
+    if wanted == 0 {
+        return None;
+    }
+    let rates: BTreeSet<u32> = rates.into_iter().filter(|rate| *rate > 0).collect();
+    if rates.contains(&wanted) {
+        return Some(wanted);
+    }
+    let related = |rate: &&u32| rate.is_multiple_of(wanted) || wanted.is_multiple_of(**rate);
+    rates
+        .range(wanted..)
+        .find(related)
+        .or_else(|| rates.range(..wanted).rev().find(related))
+        .or_else(|| rates.range(wanted..).next())
+        .or_else(|| rates.last())
+        .copied()
 }
 
 /// Makes a sink playing to a device.
@@ -61,6 +108,29 @@ impl Device {
     /// * If the device cannot be opened
     pub fn open(&self) -> Result<Box<dyn Sink>, PipelineError> {
         (self.factory)(self.info.default_spec)
+    }
+
+    /// A sink playing to the device at the supported rate closest to `rate` Hz (see
+    /// [`DeviceInfo::spec_for_rate`]), so audio at that rate plays without resampling
+    /// when the device can. Opens it in its default format without a rate, or if it
+    /// refuses the chosen one.
+    ///
+    /// # Errors
+    ///
+    /// * If the device cannot be opened in its default format either
+    pub fn open_at(&self, rate: Option<u32>) -> Result<Box<dyn Sink>, PipelineError> {
+        let spec = self.info.spec_for_rate(rate);
+        if spec == self.info.default_spec {
+            return self.open();
+        }
+        (self.factory)(spec).or_else(|error| {
+            log::warn!(
+                "{}: could not open at {} Hz ({error}), using its default format",
+                self.info.name,
+                spec.sample_rate
+            );
+            self.open()
+        })
     }
 
     /// A sink playing to the device in `spec` (one of [`DeviceInfo::supported`]).
@@ -359,6 +429,114 @@ mod tests {
             vec![44_100, 48_000, 88_200, 96_000]
         );
         assert!(specs.iter().all(|spec| spec.channels.count() == 6));
+    }
+
+    const COMMON: [u32; 2] = [44_100, 48_000];
+    const HI_RES: [u32; 5] = [44_100, 48_000, 88_200, 96_000, 192_000];
+
+    #[test]
+    fn a_supported_rate_is_played_as_is() {
+        assert_eq!(closest_rate(HI_RES, 96_000), Some(96_000));
+        assert_eq!(closest_rate(HI_RES, 44_100), Some(44_100));
+        assert_eq!(closest_rate(COMMON, 48_000), Some(48_000));
+    }
+
+    #[test]
+    fn an_unsupported_rate_prefers_a_whole_multiple_or_divisor() {
+        // 88.2 kHz audio on a 44.1/48 kHz device: halved, not converted to 48 kHz.
+        assert_eq!(closest_rate(COMMON, 88_200), Some(44_100));
+        assert_eq!(closest_rate(COMMON, 96_000), Some(48_000));
+        assert_eq!(closest_rate(COMMON, 192_000), Some(48_000));
+        // The lowest multiple above beats a divisor below.
+        assert_eq!(closest_rate([44_100, 48_000, 96_000], 24_000), Some(48_000));
+        assert_eq!(closest_rate([22_050, 88_200], 44_100), Some(88_200));
+        // The highest divisor below.
+        assert_eq!(
+            closest_rate([44_100, 48_000, 96_000], 192_000),
+            Some(96_000)
+        );
+    }
+
+    #[test]
+    fn an_unrelated_rate_goes_up_to_the_nearest_rate_else_the_highest() {
+        assert_eq!(closest_rate([48_000, 96_000], 44_100), Some(48_000));
+        assert_eq!(closest_rate([32_000, 48_000], 37_800), Some(48_000));
+        assert_eq!(closest_rate([22_050, 32_000], 44_000), Some(32_000));
+    }
+
+    #[test]
+    fn no_rates_or_no_wanted_rate_choose_nothing() {
+        assert_eq!(closest_rate([], 44_100), None);
+        assert_eq!(closest_rate(COMMON, 0), None);
+    }
+
+    fn info(supported: Vec<StreamSpec>, default_spec: StreamSpec) -> DeviceInfo {
+        DeviceInfo {
+            id: "test".into(),
+            name: "test".into(),
+            supported,
+            default_spec,
+        }
+    }
+
+    fn stereo(rate: u32) -> StreamSpec {
+        StreamSpec::new(rate, ChannelLayout::Stereo, SampleFormat::F32)
+    }
+
+    #[test]
+    fn a_device_opens_at_the_tracks_rate_with_its_default_channels() {
+        let mut supported: Vec<_> = specs_in(2, 44_100, 96_000).collect();
+        supported.extend(specs_in(6, 44_100, 192_000));
+        let device = info(supported, stereo(48_000));
+
+        assert_eq!(device.spec_for_rate(Some(96_000)), stereo(96_000));
+        assert_eq!(device.spec_for_rate(Some(44_100)), stereo(44_100));
+        // 192 kHz is supported only with six channels: halved in stereo.
+        assert_eq!(device.spec_for_rate(Some(192_000)), stereo(96_000));
+        assert_eq!(device.spec_for_rate(None), stereo(48_000));
+    }
+
+    #[test]
+    fn a_device_without_other_rates_keeps_its_default() {
+        let default_spec = stereo(48_000);
+        let device = info(vec![default_spec], default_spec);
+        assert_eq!(device.spec_for_rate(Some(44_100)), default_spec);
+
+        let surround = StreamSpec::new(48_000, ChannelLayout::from_count(6), SampleFormat::F32);
+        let device = info(specs_in(2, 44_100, 96_000).collect(), surround);
+        assert_eq!(
+            device.spec_for_rate(Some(96_000)),
+            surround,
+            "no six channel format but the default"
+        );
+    }
+
+    #[test]
+    fn opening_at_a_rate_uses_the_chosen_format_and_falls_back_to_the_default() {
+        let opened = Arc::new(std::sync::Mutex::new(vec![]));
+        let device = |refuse: Option<u32>| {
+            let opened = Arc::clone(&opened);
+            Device::new(
+                info(specs_in(2, 44_100, 96_000).collect(), stereo(48_000)),
+                Arc::new(move |spec: StreamSpec| {
+                    opened.lock().unwrap().push(spec.sample_rate);
+                    if refuse == Some(spec.sample_rate) {
+                        return Err(PipelineError::new(
+                            moosicbox_audio_pipeline::ErrorKind::Device,
+                            "busy",
+                        ));
+                    }
+                    Ok(Box::new(moosicbox_audio_pipeline::nodes::NullSink::new(
+                        moosicbox_audio_pipeline::models::PortKind::Pcm,
+                    )) as Box<dyn Sink>)
+                }),
+            )
+        };
+
+        assert!(device(None).open_at(Some(96_000)).is_ok());
+        assert!(device(None).open_at(None).is_ok());
+        assert!(device(Some(88_200)).open_at(Some(88_200)).is_ok());
+        assert_eq!(*opened.lock().unwrap(), [96_000, 48_000, 88_200, 48_000]);
     }
 
     #[test]
