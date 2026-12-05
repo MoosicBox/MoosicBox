@@ -24,22 +24,28 @@ val tauriProperties =
         }
 
 android {
-    compileSdk = 34
+    compileSdk = 36
+    ndkVersion = "30.0.16248370"
     namespace = "com.moosicbox"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "com.moosicbox"
         minSdk = 34
+        targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
-        ndk { abiFilters += listOf("armeabi-v7a", "arm64a-v8a", "x86", "x86_64") }
+        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") }
     }
     signingConfigs {
-        create("release") {
-            keyAlias = keyProperties["keyAlias"] as String
-            keyPassword = keyProperties["keyPassword"] as String
-            storeFile = file(keyProperties["storeFile"] as String)
-            storePassword = keyProperties["storePassword"] as String
+        // key.properties only exists where release builds are signed (CI), so
+        // debug builds work without it.
+        if (keyProperties.isNotEmpty()) {
+            create("release") {
+                keyAlias = keyProperties["keyAlias"] as String
+                keyPassword = keyProperties["keyPassword"] as String
+                storeFile = file(keyProperties["storeFile"] as String)
+                storePassword = keyProperties["storePassword"] as String
+            }
         }
     }
     buildTypes {
@@ -64,7 +70,7 @@ android {
                             .toList()
                             .toTypedArray()
             )
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 }

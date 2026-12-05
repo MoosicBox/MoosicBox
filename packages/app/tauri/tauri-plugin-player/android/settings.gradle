@@ -8,7 +8,7 @@ pluginManagement {
         eachPlugin {
             switch (requested.id.id) {
                 case "com.android.library":
-                    useVersion("8.0.2")
+                    useVersion("8.10.1")
                     break
                 case "org.jetbrains.kotlin.android":
                     useVersion("2.2.10")

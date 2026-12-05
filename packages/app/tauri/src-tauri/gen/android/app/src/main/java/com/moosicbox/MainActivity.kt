@@ -2,8 +2,12 @@ package com.moosicbox
 
 import android.content.ComponentName
 import android.net.Uri
+import android.os.Bundle
 import android.util.Log
+import android.view.View
 import androidx.annotation.OptIn
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.DeviceInfo
 import androidx.media3.common.MediaItem
@@ -23,6 +27,30 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.MoreExecutors
 
 class MainActivity : TauriActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        keepContentClearOfSystemBars()
+    }
+
+    /**
+     * Apps targeting Android 15 and newer are always drawn edge to edge, under the status bar,
+     * navigation bar and display cutout. The web UI doesn't lay itself out around them, so pad
+     * the content view by those insets (and by the on-screen keyboard) instead.
+     */
+    private fun keepContentClearOfSystemBars() {
+        val content = findViewById<View>(android.R.id.content)
+        ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
+            val bars =
+                    insets.getInsets(
+                            WindowInsetsCompat.Type.systemBars() or
+                                    WindowInsetsCompat.Type.displayCutout() or
+                                    WindowInsetsCompat.Type.ime()
+                    )
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+    }
+
     @OptIn(UnstableApi::class)
     override fun onStart() {
         val sessionToken = SessionToken(this, ComponentName(this, PlaybackService::class.java))
