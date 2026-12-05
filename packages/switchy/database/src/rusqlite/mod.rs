@@ -1199,7 +1199,7 @@ impl Database for RusqliteDatabase {
     }
 
     fn query_stream<'a>(&'a self, query: &'a SelectQuery<'a>) -> RowStream<'a> {
-        stream_select(self.get_connection(), query)
+        stream_select(|| self.get_connection(), query)
     }
 
     async fn query(&self, query: &SelectQuery<'_>) -> Result<Vec<crate::Row>, DatabaseError> {
@@ -1812,7 +1812,7 @@ impl Database for RusqliteTransaction {
     }
 
     fn query_stream<'a>(&'a self, query: &'a SelectQuery<'a>) -> RowStream<'a> {
-        stream_select(Ok(Arc::clone(&self.connection)), query)
+        stream_select(|| Ok(Arc::clone(&self.connection)), query)
     }
 
     async fn query(&self, query: &SelectQuery<'_>) -> Result<Vec<crate::Row>, DatabaseError> {
@@ -4790,15 +4790,16 @@ const STREAM_READ_AHEAD: usize = 16;
 /// Streams a typed SELECT's rows from `connection`, reading them as the
 /// stream is polled.
 ///
-/// The connection is locked on the first poll and handed to a [`RowReader`],
-/// which steps the statement on its own thread. The lock is released when the
-/// rows run out, when the query fails, or when the stream is dropped.
+/// The connection is picked and locked on the first poll, so a stream that is
+/// never polled doesn't hold one, and handed to a [`RowReader`], which steps
+/// the statement on its own thread. The lock is released when the rows run
+/// out, when the query fails, or when the stream is dropped.
 fn stream_select<'a>(
-    connection: Result<Arc<Mutex<Connection>>, DatabaseError>,
+    connection: impl FnOnce() -> Result<Arc<Mutex<Connection>>, DatabaseError> + Send + 'a,
     query: &'a SelectQuery<'a>,
 ) -> RowStream<'a> {
     crate::stream::generate(move |mut sink| async move {
-        let connection = connection?;
+        let connection = connection()?;
         let sql = query.to_sql();
         let params = query
             .params()
@@ -6510,6 +6511,18 @@ mod tests {
             .unwrap();
         assert_eq!(rows.iter().map(number).collect::<Vec<_>>(), vec![1, 2, 3]);
         tx.commit().await.unwrap();
+    }
+
+    #[switchy_async::test(real_time)]
+    async fn an_unpolled_query_stream_holds_no_connection() {
+        let db = create_stream_test_db();
+        let query = crate::query::select("numbers");
+        let stream = db.query_stream(&query);
+
+        // The only connection is still free for a transaction.
+        let tx = db.begin_transaction().await.unwrap();
+        tx.rollback().await.unwrap();
+        drop(stream);
     }
 
     #[switchy_async::test(real_time)]
