@@ -1,10 +1,10 @@
 //! The now playing page.
 //!
 //! Shows the current track's artwork and details large, a live spectrum of
-//! what's playing filling the room left, the player's controls and the
-//! upcoming tracks. The page takes the player bar's place, so it's built from
-//! the player bar's own pieces: the session updates that keep the player bar
-//! current keep this page current too.
+//! what's playing filling the room left, the player's controls, the track's
+//! lyrics when it has any, and the upcoming tracks. The page takes the player
+//! bar's place, so it's built from the player bar's own pieces: the session
+//! updates that keep the player bar current keep this page current too.
 
 #![allow(clippy::module_name_repetitions)]
 
@@ -18,6 +18,7 @@ use crate::{
     artists::artist_source_page_url,
     formatting::AlbumVersionQualityFormat as _,
     is_playing,
+    lyrics::lyrics_slot,
     play_queue::play_queue_content,
     playback_quality_button, player_current_progress_from_state, player_page, seek_bar,
     signal_path::signal_path_dot_slot,
@@ -56,6 +57,7 @@ pub fn now_playing(state: &State) -> Containers {
                         }
                     }
                 }
+                (lyrics_slot())
                 div width=calc(min(450, 35%)) height=100% background=#282a2b {
                     (play_queue_content(state))
                 }
@@ -85,11 +87,14 @@ pub fn now_playing_track(state: &State) -> Containers {
 }
 
 /// Renders the now playing page's parts that a session update changes, for
-/// when the page is shown.
+/// when the page is shown: a new track brings its details, and loads its
+/// lyrics.
 #[must_use]
 pub fn now_playing_updated(state: &State, update: &ApiUpdateSession) -> Containers {
     if update.position.is_some() || update.playlist.is_some() {
-        now_playing_track(state)
+        let mut markup = now_playing_track(state);
+        markup.extend(lyrics_slot());
+        markup
     } else {
         container! {}
     }
@@ -224,12 +229,20 @@ mod tests {
     }
 
     #[test_log::test]
+    fn loads_the_tracks_lyrics() {
+        let page = html(&now_playing(&state(0, false)));
+        assert!(page.contains(crate::lyrics::LYRICS_URL));
+    }
+
+    #[test_log::test]
     fn a_new_track_updates_the_details() {
         let update = ApiUpdateSession {
             position: Some(2),
             ..ApiUpdateSession::default()
         };
-        assert!(html(&now_playing_updated(&state(2, false), &update)).contains("Third"));
+        let html = html(&now_playing_updated(&state(2, false), &update));
+        assert!(html.contains("Third"));
+        assert!(html.contains(crate::lyrics::LYRICS_URL), "loads its lyrics");
 
         let update = ApiUpdateSession {
             seek: Some(3.0),

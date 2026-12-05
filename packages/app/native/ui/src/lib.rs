@@ -14,6 +14,7 @@ pub mod audio_zones;
 pub mod backups;
 pub mod downloads;
 pub mod formatting;
+pub mod lyrics;
 pub mod menus;
 pub mod new_releases;
 pub mod now_playing;

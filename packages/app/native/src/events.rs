@@ -244,9 +244,15 @@ async fn handle_session_update(state: &State, update: &ApiUpdateSession, session
     // The now playing page's own parts, when it's shown; elsewhere they're
     // aimed at nothing and dropped
     let now_playing = moosicbox_app_native_ui::now_playing::now_playing_updated(state, update);
+    // Synced lyrics follow along as the track plays
+    let lyrics = update
+        .seek
+        .and_then(|_| crate::lyrics::follow(state))
+        .unwrap_or_default();
     let view = View::builder()
         .with_fragments(markup)
         .with_fragments(now_playing)
+        .with_fragments(lyrics)
         .build();
     let response = renderer.render(view).await;
     if let Err(e) = response {

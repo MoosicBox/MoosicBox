@@ -39,6 +39,7 @@ mod backups;
 mod downloads;
 mod events;
 pub mod host;
+mod lyrics;
 mod new_releases;
 mod playlists;
 mod queue;
@@ -333,6 +334,9 @@ impl AppRoutes for Router {
             moosicbox_app_native_ui::now_playing::NOW_PLAYING_URL,
             |req| async { routes::answer(req, routes::now_playing_route).await },
         )
+        .with_route_result(moosicbox_app_native_ui::lyrics::LYRICS_URL, |req| async {
+            routes::answer(req, lyrics::lyrics_route).await
+        })
         .with_route_result("/signal-path-dot", |req| async {
             routes::answer(req, routes::signal_path_dot_route).await
         })
