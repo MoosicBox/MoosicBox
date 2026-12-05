@@ -280,11 +280,19 @@ fn playable_album_ids(sources: Option<&[TrackApiSource]>) -> SelectQuery<'static
 pub struct AlbumsFilter<'a> {
     /// Only albums by this artist.
     pub artist_id: Option<u64>,
-    /// Only albums with a version from one of these sources.
-    ///
-    /// Leave it out rather than passing an empty list, which matches nothing
-    /// and which some databases reject.
+    /// Only albums with a version from one of these sources. An empty list
+    /// matches no album.
     pub sources: Option<&'a [TrackApiSource]>,
+}
+
+impl AlbumsFilter<'_> {
+    /// Whether the filter rules out every album without asking the database.
+    ///
+    /// An empty source list is answered this way because some databases
+    /// reject the empty `IN ()` it would take to ask them.
+    fn matches_nothing(&self) -> bool {
+        self.sources.is_some_and(<[_]>::is_empty)
+    }
 }
 
 /// An order the database lists library albums in by itself.
@@ -337,6 +345,10 @@ pub async fn get_album_summaries(
     filter: &AlbumsFilter<'_>,
     order: AlbumsOrder,
 ) -> Result<Vec<LibraryAlbum>, DatabaseFetchError> {
+    if filter.matches_nothing() {
+        return Ok(vec![]);
+    }
+
     Ok(in_order(albums_matching(filter), order)
         .columns(&[
             "albums.*",
@@ -360,6 +372,10 @@ pub async fn get_album_ids(
     order: AlbumsOrder,
     limit: Option<usize>,
 ) -> Result<Vec<u64>, DatabaseFetchError> {
+    if filter.matches_nothing() {
+        return Ok(vec![]);
+    }
+
     let query = in_order(albums_matching(filter), order).columns(&["albums.id"]);
     let query = match limit {
         Some(limit) => query.limit(limit),
@@ -383,6 +399,10 @@ pub async fn count_albums(
     db: &LibraryDatabase,
     filter: &AlbumsFilter<'_>,
 ) -> Result<u64, DatabaseFetchError> {
+    if filter.matches_nothing() {
+        return Ok(0);
+    }
+
     let row = albums_matching(filter)
         .project_as(count_all(), "count")
         .execute_first(&**db)

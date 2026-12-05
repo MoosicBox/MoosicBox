@@ -457,11 +457,6 @@ async fn album_page_ids(
             .map(TrackApiSource::from)
             .collect::<Vec<_>>()
     });
-    if sources.as_ref().is_some_and(Vec::is_empty) {
-        // An empty source list matches no album, and some databases reject
-        // the empty `IN ()` it would take to ask them.
-        return Ok((vec![], 0));
-    }
     let filter = db::AlbumsFilter {
         artist_id: match request.filters.as_ref().and_then(|x| x.artist_id.as_ref()) {
             Some(Id::Number(id)) => Some(*id),

@@ -422,6 +422,29 @@ async fn album_ids_stop_at_the_limit() {
 }
 
 #[test_log::test(switchy_async::test)]
+async fn an_empty_source_list_matches_no_album() {
+    let db = seeded_library().await;
+    let filter = AlbumsFilter {
+        artist_id: None,
+        sources: Some(&[]),
+    };
+
+    assert_eq!(db::count_albums(&db, &filter).await.unwrap(), 0);
+    assert!(
+        db::get_album_ids(&db, &filter, AlbumsOrder::Newest, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        db::get_album_summaries(&db, &filter, AlbumsOrder::Newest)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test_log::test(switchy_async::test)]
 async fn albums_by_ids_keep_the_given_order() {
     let db = seeded_library().await;
 
