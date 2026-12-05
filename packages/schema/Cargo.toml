@@ -15,7 +15,7 @@ examples = false
 
 [dependencies]
 switchy_database = { workspace = true, features = ["schema"] }
-switchy_env      = { workspace = true, features = ["simulator", "std"] }
+switchy_env      = { workspace = true, features = ["std"] }
 switchy_schema   = { workspace = true, features = ["code"] }
 
 log                         = { workspace = true }
@@ -32,6 +32,7 @@ switchy_database_connection = { workspace = true, features = [
     "sqlite-rusqlite",
     "sqlite-sqlx",
 ] }
+switchy_env = { workspace = true, features = ["simulator", "std"] }
 switchy_schema_test_utils = { workspace = true, features = ["sqlite"] }
 test-log = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
