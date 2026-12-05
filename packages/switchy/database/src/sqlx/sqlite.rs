@@ -3648,6 +3648,24 @@ impl Database for SqliteSqlxTransaction {
         })
     }
 
+    async fn sqlite_defer_foreign_keys(&self, defer: bool) -> Result<(), DatabaseError> {
+        let mut transaction = self.transaction.lock().await;
+        let connection = transaction
+            .as_mut()
+            .ok_or(DatabaseError::TransactionCommitted)?;
+        let statement = if defer {
+            "PRAGMA defer_foreign_keys = ON"
+        } else {
+            "PRAGMA defer_foreign_keys = OFF"
+        };
+        sqlx::query(statement)
+            .execute(&mut **connection)
+            .await
+            .map_err(SqlxDatabaseError::Sqlx)?;
+        drop(transaction);
+        Ok(())
+    }
+
     #[allow(clippy::significant_drop_tightening)]
     async fn query(&self, query: &SelectQuery<'_>) -> Result<Vec<crate::Row>, DatabaseError> {
         check_select(query)?;
