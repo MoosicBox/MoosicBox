@@ -33,8 +33,15 @@ use symphonia::core::formats::probe::Hint;
 use crate::PlayerSource;
 
 /// Makes the sink a session plays to (a device, or a simulated one in tests).
-pub type SinkFactory =
-    Arc<dyn Fn() -> Result<Box<dyn moosicbox_audio_pipeline::Sink>, PipelineError> + Send + Sync>;
+///
+/// It is given the sample rate the session's audio is at (`None` for the device's
+/// default). A device opens at that rate when it can, so the audio plays without
+/// resampling, else at the closest rate it supports.
+pub type SinkFactory = Arc<
+    dyn Fn(Option<u32>) -> Result<Box<dyn moosicbox_audio_pipeline::Sink>, PipelineError>
+        + Send
+        + Sync,
+>;
 
 /// Decoded audio buffered per track (the playing one and the one opened ahead).
 const FEED_FRAMES: u64 = 2 * 48_000;
@@ -47,6 +54,8 @@ pub struct PlaybackSession {
     clocks: Vec<SinkClock>,
     /// Per output volume trims, and the session volume they multiply.
     levels: std::sync::Mutex<(Vec<f64>, f64)>,
+    /// The rate the outputs were opened for.
+    rate: Option<u32>,
 }
 
 impl std::fmt::Debug for PlaybackSession {
@@ -87,9 +96,24 @@ impl PlaybackSession {
     ///
     /// * See [`Self::start_zone`]
     pub fn start_labelled(outputs: &[SinkFactory], label: &str) -> Result<Self, PipelineError> {
+        Self::start_at_rate(outputs, label, None)
+    }
+
+    /// [`Self::start_labelled`] with every output opened for audio at `rate` Hz (see
+    /// [`SinkFactory`]); `None` opens them at their default rates. The rate is fixed for
+    /// the session's life: audio at another rate is resampled for the devices.
+    ///
+    /// # Errors
+    ///
+    /// * See [`Self::start_zone`]
+    pub fn start_at_rate(
+        outputs: &[SinkFactory],
+        label: &str,
+        rate: Option<u32>,
+    ) -> Result<Self, PipelineError> {
         let mut sinks = outputs
             .iter()
-            .map(|make| make())
+            .map(|make| make(rate))
             .collect::<Result<Vec<_>, _>>()?;
         if sinks.is_empty() {
             return Err(PipelineError::new(
@@ -109,7 +133,7 @@ impl PlaybackSession {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let (sequencer, control) = Sequencer::new(StreamSpec::new(
-            48_000,
+            rate.unwrap_or(48_000),
             ChannelLayout::Stereo,
             SampleFormat::F32,
         ));
@@ -141,7 +165,13 @@ impl PlaybackSession {
             sequencer: control,
             clocks,
             levels: std::sync::Mutex::new((trims, 1.0)),
+            rate,
         })
+    }
+
+    /// The rate the session's outputs were opened for (see [`Self::start_at_rate`]).
+    pub const fn rate(&self) -> Option<u32> {
+        self.rate
     }
 
     /// Plays `tracks` (the first from `start`), replacing whatever was playing: the device
@@ -299,6 +329,16 @@ pub enum TrackLocation {
         /// Request headers (profile, authentication).
         headers: Vec<(String, String)>,
     },
+}
+
+/// The sample rate `track` plays at in `quality`: its own rate when its audio is played as
+/// is, `None` (the device's default) when it is transcoded, or its rate is unknown.
+#[must_use]
+pub fn playback_rate(track: &Track, quality: PlaybackQuality) -> Option<u32> {
+    if quality_format(quality).is_some() {
+        return None;
+    }
+    track.sample_rate.filter(|rate| *rate > 0)
 }
 
 /// The pipeline output format for a playback quality other than the source's, with its
@@ -575,5 +615,20 @@ mod tests {
             quality_format(PlaybackQuality::new(AudioFormat::Source)),
             None
         );
+    }
+
+    #[test]
+    fn a_track_plays_at_its_own_rate_unless_transcoded() {
+        let track = Track {
+            sample_rate: Some(96_000),
+            ..Track::default()
+        };
+        let source = PlaybackQuality::new(AudioFormat::Source);
+        assert_eq!(playback_rate(&track, source), Some(96_000));
+        assert_eq!(
+            playback_rate(&track, PlaybackQuality::new(AudioFormat::Mp3)),
+            None
+        );
+        assert_eq!(playback_rate(&Track::default(), source), None);
     }
 }

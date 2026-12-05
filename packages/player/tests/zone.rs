@@ -43,7 +43,7 @@ type Probe = Arc<std::sync::Mutex<Vec<(DeviceCapture, SinkClock)>>>;
 
 fn device(rate: u32, probe: &Probe) -> SinkFactory {
     let probe = Arc::clone(probe);
-    Arc::new(move || {
+    Arc::new(move |_rate| {
         let sink = ClockedSink::new(
             StreamSpec::new(rate, ChannelLayout::Stereo, SampleFormat::F32),
             Duration::from_millis(100),
@@ -104,7 +104,7 @@ fn audible(capture: &DeviceCapture) -> (usize, usize) {
 #[test_log::test(switchy_async::test(real_fs, real_time))]
 async fn a_zone_plays_to_every_output_and_survives_a_failing_one() {
     let probe: Probe = Arc::default();
-    let failing: SinkFactory = Arc::new(|| {
+    let failing: SinkFactory = Arc::new(|_rate| {
         Ok(Box::new(Failing {
             inner: ClockedSink::new(
                 StreamSpec::new(48_000, ChannelLayout::Stereo, SampleFormat::F32),

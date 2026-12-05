@@ -29,7 +29,7 @@ use switchy_async::{sync::watch, util::CancellationToken};
 use crate::{
     ApiPlaybackStatus, Playback, PlaybackHandler, PlaybackType, Player, PlayerError, PlayerSource,
     send_playback_event,
-    session::{PlaybackSession, SinkFactory, TrackContext, sequenced},
+    session::{PlaybackSession, SinkFactory, TrackContext, playback_rate, sequenced},
 };
 
 /// The tag of playlist position `position` in queue `generation`.
@@ -144,7 +144,9 @@ impl Player for LocalPlayer {
             .clone()
             .ok_or(PlayerError::NoPlayersPlaying)?;
         let position = playback.position;
-        let session = self.session()?;
+        let session = self
+            .current_session()
+            .filter(|session| !session.is_failed());
         let seek = seek.and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
 
         let queued = lock(&self.shared.queued).clone();
@@ -160,30 +162,40 @@ impl Player for LocalPlayer {
         let generation = queued.as_ref().map_or(0, |queued| queued.generation);
         let wanted = tag(generation, position);
         let status = self.shared.status.borrow().clone();
-        let playing_it = in_queue && !status.ended.contains(&wanted.0);
+        // The session playing the wanted track, if one is
+        let playing = session.filter(|_| in_queue && !status.ended.contains(&wanted.0));
+        let current = status.current == Some(wanted);
 
-        if playing_it && session.is_paused() && status.current == Some(wanted) {
-            // Resume in place when asked to continue from where it paused.
-            let here = playback.progress;
-            match seek {
-                Some(seek) if (seek.as_secs_f64() - here).abs() > 0.5 => {
-                    session.seek(seek).await.map_err(playback_error)?;
+        match (playing, seek) {
+            (Some(session), seek) if session.is_paused() && current => {
+                // Resume in place when asked to continue from where it paused.
+                let here = playback.progress;
+                match seek {
+                    Some(seek) if (seek.as_secs_f64() - here).abs() > 0.5 => {
+                        session.seek(seek).await.map_err(playback_error)?;
+                    }
+                    _ => {}
                 }
-                _ => {}
+                session.set_volume(self.volume());
+                session.resume();
             }
-            session.set_volume(self.volume());
-            session.resume();
-        } else if !playing_it || seek.is_some() {
-            if playing_it
-                && status.current == Some(wanted)
-                && let Some(seek) = seek
-            {
+            // Already playing it.
+            (Some(_), None) => {}
+            (Some(session), Some(seek)) if current => {
                 session.seek(seek).await.map_err(playback_error)?;
-            } else {
+                session.resume();
+            }
+            (_, seek) => {
+                // Its outputs opened at the first track's rate, to play it unresampled
+                let rate = playback
+                    .tracks
+                    .get(usize::from(position))
+                    .and_then(|track| playback_rate(track, playback.quality));
+                let session = self.session_at(rate).await?;
                 self.queue(&session, &playback, seek.unwrap_or_default())
                     .await?;
+                session.resume();
             }
-            session.resume();
         }
 
         let wanted = tag(
@@ -452,12 +464,12 @@ impl LocalPlayer {
                 };
                 log::debug!("LocalPlayer {}: playing to {}", self.id, device.info.name);
                 let device = device.clone();
-                factories.push(Arc::new(move || device.open()));
+                factories.push(Arc::new(move |rate| device.open_at(rate)));
             }
             if factories.is_empty() {
                 let device = moosicbox_audio_output::device::default_device()
                     .ok_or(PlayerError::NoAudioOutputs)?;
-                factories.push(Arc::new(move || device.open()));
+                factories.push(Arc::new(move |rate| device.open_at(rate)));
             }
             Ok(factories)
         }
@@ -486,24 +498,51 @@ impl LocalPlayer {
         }
     }
 
-    /// The session, started (with its event listener) on first use or restarted
-    /// if the previous session's pipeline failed.
-    fn session(&self) -> Result<Arc<PlaybackSession>, PlayerError> {
-        let mut slot = lock(&self.shared.session);
-        if let Some(session) = slot.as_ref() {
-            if !session.is_failed() {
-                return Ok(Arc::clone(session));
+    /// The session with its outputs opened for audio at `rate` Hz (see
+    /// [`PlaybackSession::start_at_rate`]), started (with its event listener) on first
+    /// use, or restarted if the previous session's pipeline failed or was opened for
+    /// another rate.
+    async fn session_at(&self, rate: Option<u32>) -> Result<Arc<PlaybackSession>, PlayerError> {
+        let stale = {
+            let mut slot = lock(&self.shared.session);
+            match slot.take() {
+                Some(session) if !session.is_failed() && session.rate() == rate => {
+                    slot.replace(Arc::clone(&session));
+                    drop(slot);
+                    return Ok(session);
+                }
+                stale => stale,
             }
-            slot.take();
+        };
+        if let Some(stale) = stale {
             lock(&self.shared.queued).take();
+            // The devices are released before they are opened again at the new rate
+            if !stale.is_failed() {
+                log::debug!(
+                    "LocalPlayer {}: reopening the outputs for {rate:?} Hz audio (were {:?} Hz)",
+                    self.id,
+                    stale.rate()
+                );
+                stale.close().await;
+            }
+        }
+
+        let mut slot = lock(&self.shared.session);
+        if let Some(session) = slot
+            .as_ref()
+            .filter(|session| !session.is_failed() && session.rate() == rate)
+        {
+            // Started meanwhile
+            return Ok(Arc::clone(session));
         }
         let session = Arc::new(
-            PlaybackSession::start_labelled(
+            PlaybackSession::start_at_rate(
                 &self.sink_factories()?,
                 &self
                     .pipeline_label
                     .clone()
                     .unwrap_or_else(|| format!("playback: player {}", self.id)),
+                rate,
             )
             .map_err(playback_error)?,
         );

@@ -66,6 +66,8 @@ struct Rig {
     handler: PlaybackHandler,
     player: LocalPlayer,
     capture: Arc<std::sync::Mutex<Option<(DeviceCapture, SinkClock)>>>,
+    /// The rate the device was opened at, each time.
+    opened: Arc<std::sync::Mutex<Vec<u32>>>,
 }
 
 async fn rig(tracks: Vec<Track>) -> Rig {
@@ -75,11 +77,16 @@ async fn rig(tracks: Vec<Track>) -> Rig {
 /// A rig whose pipelines are listed as `label`, if given.
 async fn rig_labelled(tracks: Vec<Track>, label: Option<&str>) -> Rig {
     let capture = Arc::new(std::sync::Mutex::new(None));
+    let opened = Arc::new(std::sync::Mutex::new(vec![]));
+    // A device playing any rate it is asked for, 44.1 kHz by default.
     let device = {
         let capture = Arc::clone(&capture);
-        Arc::new(move || {
+        let opened = Arc::clone(&opened);
+        Arc::new(move |rate: Option<u32>| {
+            let rate = rate.unwrap_or(44_100);
+            opened.lock().unwrap().push(rate);
             let sink = ClockedSink::new(
-                StreamSpec::new(44_100, ChannelLayout::Stereo, SampleFormat::F32),
+                StreamSpec::new(rate, ChannelLayout::Stereo, SampleFormat::F32),
                 Duration::from_millis(100),
                 Duration::from_millis(5),
             );
@@ -117,10 +124,15 @@ async fn rig_labelled(tracks: Vec<Track>, label: Option<&str>) -> Rig {
         handler,
         player,
         capture,
+        opened,
     }
 }
 
 impl Rig {
+    fn opened(&self) -> Vec<u32> {
+        self.opened.lock().unwrap().clone()
+    }
+
     fn device(&self) -> (DeviceCapture, SinkClock) {
         self.capture
             .lock()
@@ -204,6 +216,55 @@ async fn an_album_plays_gaplessly_through_the_playback_handler() {
     }
 }
 
+#[test_log::test(switchy_async::test(real_fs, real_time))]
+async fn the_device_opens_at_the_rate_of_the_track_played() {
+    let at_rate = |id, name, duration, rate| Track {
+        sample_rate: Some(rate),
+        ..track(id, name, duration)
+    };
+    let hi_res = at_rate(1, "chirp_s24_96000_stereo.flac", 1.0, 96_000);
+    let mut rig = rig(vec![hi_res]).await;
+    rig.handler.play_playback(None, None).await.unwrap();
+    rig.wait_until("playback started", Rig::playing).await;
+    rig.wait_until("the track finished", |rig| !rig.playing())
+        .await;
+    assert_eq!(rig.opened(), [96_000]);
+
+    // Played at its own rate, it is the file's audio sample for sample: not resampled.
+    let (capture, _) = rig.device();
+    let left: Vec<f32> = capture.samples().into_iter().step_by(2).collect();
+    let expected = decoded("chirp_s24_96000_stereo.flac");
+    let first = left.iter().position(|s| *s != 0.0).unwrap();
+    let first_expected = expected.iter().position(|s| *s != 0.0).unwrap();
+    assert!(
+        left[first..first + expected.len() - first_expected] == expected[first_expected..],
+        "the 96 kHz track was resampled"
+    );
+
+    // A 44.1 kHz track played next reopens the device at its rate.
+    rig.handler
+        .play_tracks(
+            1,
+            "master".to_string(),
+            vec![at_rate(2, "sine_s16_44100_stereo.flac", 2.0, 44_100)],
+            Some(0),
+            None,
+            None,
+            PlaybackQuality::new(AudioFormat::Source),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    rig.wait_until("playback started", |rig| rig.state().1 > 0.1)
+        .await;
+    assert_eq!(rig.opened(), [96_000, 44_100]);
+    rig.handler.stop(None).await.unwrap();
+    if let Some(session) = rig.player.current_session() {
+        session.close().await;
+    }
+}
+
 /// The buffering reports of the session played to zone 42.
 static BUFFERING: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(vec![]);
 
@@ -254,7 +315,11 @@ async fn the_player_reports_waiting_for_a_track_until_it_is_heard() {
 
 #[test_log::test(switchy_async::test(real_fs, real_time))]
 async fn seek_pause_resume_and_volume_act_on_the_playing_session() {
-    let mut rig = rig(vec![track(1, "chirp_s24_96000_stereo.flac", 1.0)]).await;
+    let hi_res = Track {
+        sample_rate: Some(96_000),
+        ..track(1, "chirp_s24_96000_stereo.flac", 1.0)
+    };
+    let mut rig = rig(vec![hi_res]).await;
     rig.handler.play_playback(None, None).await.unwrap();
     rig.wait_until("playback started", |rig| rig.state().1 > 0.1)
         .await;
@@ -297,6 +362,11 @@ async fn seek_pause_resume_and_volume_act_on_the_playing_session() {
 
     rig.wait_until("the track finished", |rig| !rig.playing())
         .await;
+    assert_eq!(
+        rig.opened(),
+        [96_000],
+        "seeking, pausing or resuming reopened the device"
+    );
     if let Some(session) = rig.player.current_session() {
         session.close().await;
     }
