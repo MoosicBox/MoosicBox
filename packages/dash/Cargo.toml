@@ -1,7 +1,7 @@
 [package]
 authors     = { workspace = true }
 categories  = ["multimedia", "parser-implementations"]
-description = "MoosicBox MPEG-DASH manifest parsing"
+description = "MoosicBox MPEG-DASH manifest reading and writing"
 edition     = { workspace = true }
 keywords    = ["audio", "dash", "manifest", "mpd", "stream"]
 license     = { workspace = true }

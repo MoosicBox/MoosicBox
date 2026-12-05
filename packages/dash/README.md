@@ -2,7 +2,7 @@
 
 Reads MPEG-DASH manifests (MPDs) into the provider-neutral
 [`SegmentedStream`](moosicbox_stream_utils_models::SegmentedStream) that
-`MoosicBox` plays.
+`MoosicBox` plays, and writes the manifests the `MoosicBox` server serves.
 
 ## Overview
 
@@ -23,4 +23,33 @@ with more than one period are refused rather than played wrong.
 
 ```rust,ignore
 let stream = moosicbox_dash::parse(mpd_xml, Some("https://example.com/track.mpd"))?;
+```
+
+## Writing manifests
+
+[`Manifest`] writes an on-demand manifest of one audio adaptation set: its
+representations (qualities) share a `SegmentTemplate` with a
+`SegmentTimeline`, so every quality has the same numbered segments.
+
+```rust,ignore
+let xml = moosicbox_dash::Manifest {
+    duration,
+    min_buffer_time: Duration::from_secs(6),
+    mime_type: "audio/mp4".to_string(),
+    sample_rate: 44_100,
+    channels: 2,
+    segments: moosicbox_dash::SegmentTemplate {
+        timescale: 44_100,
+        initialization: "init.mp4?bitrate=$RepresentationID$".to_string(),
+        media: "$Number$.m4s?bitrate=$RepresentationID$".to_string(),
+        start_number: 1,
+        timeline: moosicbox_dash::SegmentTemplate::timeline(durations),
+    },
+    representations: vec![moosicbox_dash::Representation {
+        id: "320".to_string(),
+        bandwidth: 320_000,
+        codecs: "mp4a.40.2".to_string(),
+    }],
+}
+.to_xml();
 ```

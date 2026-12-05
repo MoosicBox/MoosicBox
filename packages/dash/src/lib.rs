@@ -9,6 +9,10 @@ use moosicbox_stream_utils_models::{ByteRange, Container, Segment, SegmentedStre
 use roxmltree::{Document, Node};
 use url::Url;
 
+mod manifest;
+
+pub use manifest::{Manifest, Representation, SegmentTemplate, TimelineEntry};
+
 /// Why a manifest couldn't be read into a [`SegmentedStream`].
 #[derive(Debug, thiserror::Error)]
 pub enum ParseError {
