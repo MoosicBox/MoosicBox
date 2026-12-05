@@ -4,17 +4,17 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-use std::{collections::BTreeSet, fs, io::Write as _};
+use std::{collections::BTreeSet, fs, io::BufReader, io::Write as _};
 
 use anyhow::{Context, Result, bail};
 use bloaty::{
     AnalysisReport, ReportComparison, Scenario, ScenarioComparison, VarianceReport, analyze,
     characterize_variance, compare_reports, feature_scenario, parse_feature_config,
-    parse_named_scenario, render, validate_scenarios, workspace, write_json, write_jsonl,
+    parse_named_scenario, render, snapshot, validate_scenarios, workspace, write_json, write_jsonl,
 };
 use bytesize::ByteSize;
 use cargo_metadata::MetadataCommand;
-use clap::{Parser, ValueEnum};
+use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum OutputFormat {
@@ -32,7 +32,11 @@ enum OutputFormat {
     about = "Measure final Cargo artifact size across feature scenarios",
     after_help = "FEATURE SPECIFICATIONS:\n  none                 Disable default features\n  default              Enable default features\n  qobuz,tidal          Disable defaults and enable a combination\n  default,qobuz        Enable defaults plus an explicit feature\n\nEXAMPLES:\n  bloaty -p app --target app --baseline none --feature qobuz\n  bloaty -p app --target app --baseline default --scenario sources=qobuz,tidal"
 )]
+#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// Workspace package to analyze.
     #[arg(short, long, required_unless_present_any = ["compare_reports", "characterize_variance", "merge_reports"])]
     package: Option<String>,
@@ -102,9 +106,66 @@ struct Args {
     max_increase_percent: Option<f64>,
 }
 
+/// Size tracking from ordinary builds, used by CI to follow sizes from commit to commit.
+#[derive(Subcommand)]
+enum Command {
+    /// Record executable and per-crate `.rlib` sizes from Cargo JSON build output.
+    ///
+    /// Build with `cargo build --message-format=json-render-diagnostics > NAME.jsonl`, then pass
+    /// each build as `--build NAME=NAME.jsonl`. Run from the workspace that was built.
+    SizeSnapshot {
+        /// A named build and the file holding its Cargo JSON messages, as `NAME=FILE`.
+        #[arg(long = "build", required = true)]
+        builds: Vec<String>,
+
+        /// Git revision to record instead of the checked-out one.
+        #[arg(long)]
+        revision: Option<String>,
+
+        /// Where to write the JSON snapshot.
+        #[arg(long)]
+        output: String,
+    },
+    /// Render a Markdown size report, comparing with a base snapshot when one is given.
+    SizeReport {
+        /// Snapshot of the change being measured.
+        #[arg(long)]
+        head: String,
+
+        /// Snapshot to compare with, usually from the target branch.
+        #[arg(long)]
+        base: Option<String>,
+
+        /// Hide crate changes smaller than this many bytes.
+        #[arg(long, default_value_t = 1024)]
+        min_crate_delta_bytes: u64,
+    },
+}
+
 fn main() -> Result<()> {
     pretty_env_logger::init();
     let args = Args::parse();
+    match args.command {
+        Some(Command::SizeSnapshot {
+            builds,
+            revision,
+            output,
+        }) => return write_size_snapshot(&builds, revision, &output),
+        Some(Command::SizeReport {
+            head,
+            base,
+            min_crate_delta_bytes,
+        }) => {
+            let head = snapshot::read_snapshot(&head)?;
+            let base = base.as_deref().map(snapshot::read_snapshot).transpose()?;
+            print!(
+                "{}",
+                snapshot::render_markdown(base.as_ref(), &head, min_crate_delta_bytes)
+            );
+            return Ok(());
+        }
+        None => {}
+    }
     if let Some(paths) = &args.compare_reports {
         return compare_saved_reports(paths, args.max_increase_bytes, args.max_increase_percent);
     }
@@ -164,6 +225,26 @@ fn main() -> Result<()> {
         comparisons,
     )?;
     output_report(&args, &report)
+}
+
+fn write_size_snapshot(builds: &[String], revision: Option<String>, output: &str) -> Result<()> {
+    let metadata = MetadataCommand::new().no_deps().exec()?;
+    let members = metadata.workspace_members.iter().cloned().collect();
+    let builds = builds
+        .iter()
+        .map(|build| {
+            let (name, path) = build
+                .split_once('=')
+                .with_context(|| format!("--build '{build}' must be NAME=FILE"))?;
+            let file = fs::File::open(path)
+                .with_context(|| format!("failed to open Cargo messages {path}"))?;
+            snapshot::read_build(name, BufReader::new(file), &members)
+                .with_context(|| format!("failed to read build '{name}'"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let snapshot = snapshot::snapshot(&metadata, revision, builds);
+    fs::write(output, serde_json::to_vec_pretty(&snapshot)?)
+        .with_context(|| format!("failed to write size snapshot to {output}"))
 }
 
 fn output_report(args: &Args, report: &AnalysisReport) -> Result<()> {

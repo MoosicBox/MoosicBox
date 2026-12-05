@@ -176,6 +176,44 @@ These are static views, not clickable column sorting; JSON/JSONL and live logs a
 reports and the summary. CI uses both flags; the default local failure-reporting behavior is
 unchanged. Pre-analysis failures appear in Clippier's execution summary/logs.
 
+## Size tracking from ordinary builds
+
+Feature analysis rebuilds a package once per scenario. To follow sizes from commit to commit
+without extra builds, Bloaty can also read the JSON messages of a build that already runs:
+
+```bash
+cargo build --release -p moosicbox_server --message-format=json-render-diagnostics > server.jsonl
+cargo build --release -p moosicbox_app_native --no-default-features --features bmux,all-sources \
+  --message-format=json-render-diagnostics > app.jsonl
+
+bloaty size-snapshot --build server=server.jsonl --build app=app.jsonl --output sizes.json
+bloaty size-report --base master-sizes.json --head sizes.json > size-report.md
+```
+
+`size-snapshot` records, for each named build, the size of every workspace executable and the
+size of every workspace library's compiled `.rlib`, along with the compiler version and Git
+revision (`--revision` overrides the checked-out one). Dependencies from crates.io, proc macros,
+and build scripts are left out. When a library is built more than once in the same build, the
+largest `.rlib` is kept.
+
+An `.rlib` holds a crate's compiled code before linking, so its size shows how much code the
+crate brings in. It is not the number of bytes the crate adds to the final binary: the linker
+drops unused code, and generic code is often compiled into the crates that use it.
+
+`size-report` prints a Markdown report. With `--base` it shows every binary's change and the
+crates whose size changed by at least `--min-crate-delta-bytes` (1 KiB by default), largest
+change first, and notes when the compiler version differs. Without `--base` it lists binary sizes
+and the largest crates of each build. The report starts with the `<!-- bloaty-size-report -->`
+marker so CI can find and update its own comment.
+
+The **Binary sizes** job in the `Build and Test` workflow runs these commands for the server
+(default features) and the terminal app (`bmux,all-sources`) on Ubuntu 24.04 with stable Rust.
+Branch runs upload `size-snapshot-<branch>` artifacts, kept for 90 days, which make up the size
+history. Pull requests compare with the newest snapshot from their target branch, write the
+report to the job summary, and keep one comment on the pull request up to date. Pull requests
+from forks cannot comment, so their report is only in the job summary. The job reuses the
+release build cache saved by branch runs; no size limits are enforced.
+
 ## Reports
 
 Each scenario's result is printed to stderr as soon as its build and measurement finish,

@@ -510,3 +510,90 @@ fn cargo_is_available_for_fixture_tests() {
             .success()
     );
 }
+
+#[test]
+fn records_and_reports_sizes_from_an_existing_build() {
+    let workspace = workspace(&[
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers=[\"app\",\"core\"]\nresolver=\"2\"\n",
+        ),
+        (
+            "app/Cargo.toml",
+            "[package]\nname=\"size-app\"\nversion=\"0.1.0\"\nedition=\"2024\"\n\n[dependencies]\nsize-core={path=\"../core\"}\n",
+        ),
+        ("app/src/main.rs", "fn main() { size_core::hello(); }"),
+        (
+            "core/Cargo.toml",
+            "[package]\nname=\"size-core\"\nversion=\"0.1.0\"\nedition=\"2024\"\n",
+        ),
+        ("core/src/lib.rs", "pub fn hello() { println!(\"hello\"); }"),
+    ]);
+    let build = Command::new("cargo")
+        .current_dir(workspace.path())
+        .args([
+            "build",
+            "--release",
+            "--package",
+            "size-app",
+            "--message-format=json-render-diagnostics",
+        ])
+        .env("CARGO_TARGET_DIR", workspace.path().join("target"))
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let messages = workspace.path().join("app.jsonl");
+    fs::write(&messages, &build.stdout).unwrap();
+    let sizes = workspace.path().join("sizes.json");
+
+    let output = run(
+        workspace.path(),
+        &[
+            "size-snapshot",
+            "--build",
+            &format!("app={}", messages.to_str().unwrap()),
+            "--revision",
+            "abc123",
+            "--output",
+            sizes.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let snapshot: Value = serde_json::from_slice(&fs::read(&sizes).unwrap()).unwrap();
+    assert_eq!(snapshot["git_revision"], "abc123");
+    let build = &snapshot["builds"][0];
+    assert_eq!(build["name"], "app");
+    assert_eq!(build["binaries"][0]["name"], "size-app");
+    assert_eq!(build["binaries"][0]["package"], "size-app");
+    assert!(build["binaries"][0]["size_bytes"].as_u64().unwrap() > 0);
+    assert!(build["crates"]["size_core"].as_u64().unwrap() > 0);
+
+    let report = run(
+        workspace.path(),
+        &[
+            "size-report",
+            "--base",
+            sizes.to_str().unwrap(),
+            "--head",
+            sizes.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        report.status.success(),
+        "{}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    let report = String::from_utf8(report.stdout).unwrap();
+    assert!(report.starts_with("<!-- bloaty-size-report -->"));
+    assert!(report.contains("| app | `size-app` |"));
+    assert!(report.contains("no change"));
+    assert!(report.contains("No crate changed by 1.0 KiB or more."));
+}

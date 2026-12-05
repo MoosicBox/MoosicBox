@@ -10,6 +10,7 @@ pub mod merge;
 pub mod metrics;
 pub mod model;
 pub mod render;
+pub mod snapshot;
 pub mod workspace;
 
 use std::{
@@ -176,7 +177,7 @@ pub fn analyze(
     })
 }
 
-fn environment(metadata: &Metadata) -> BuildEnvironment {
+pub(crate) fn environment(metadata: &Metadata) -> BuildEnvironment {
     fn output(command: &mut Command) -> Option<String> {
         let output = command.output().ok()?;
         output
