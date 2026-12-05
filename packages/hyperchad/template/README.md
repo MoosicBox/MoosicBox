@@ -124,6 +124,28 @@ let template = container! {
 };
 ```
 
+### Images
+
+An image can name a `placeholder`, shown until it loads and in its place if
+it fails to load. A `SourceSet` builds a `srcset` from a function that gives
+the image's URL at a pixel size, so each screen loads the resolution it needs:
+
+```rust
+use hyperchad_template::container;
+use hyperchad_transformer::models::SourceSet;
+
+let cover = |width: u32| format!("/covers/42/{width}x{width}");
+
+let template = container! {
+    image
+        src=(cover(200))
+        srcset=(SourceSet::densities(200, [1.0, 2.0], cover))
+        placeholder="/img/album.svg"
+        width=200
+        height=200;
+};
+```
+
 ### Dynamic Content
 
 ```rust

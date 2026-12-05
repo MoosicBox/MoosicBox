@@ -31,6 +31,10 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "arb")]
 pub mod arb;
 
+mod source_set;
+
+pub use source_set::{SourceSet, SourceSetDescriptor};
+
 /// Layout direction for flexbox-style layouts.
 ///
 /// Determines whether child elements are laid out horizontally or vertically.

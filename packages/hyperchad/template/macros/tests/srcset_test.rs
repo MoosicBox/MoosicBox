@@ -103,6 +103,28 @@ fn test_srcset_expression() {
 }
 
 #[test]
+fn test_srcset_from_source_set_builder() {
+    use hyperchad_transformer::models::SourceSet;
+
+    let cover = |width: u32| format!("/covers/7/{width}x{width}");
+    let containers = container! {
+        image src=(cover(200)) srcset=(SourceSet::densities(200, [1.0, 2.0], cover)) width=200;
+    };
+
+    let hyperchad_transformer::Element::Image {
+        source, source_set, ..
+    } = &containers[0].element
+    else {
+        panic!("Expected Image element");
+    };
+    assert_eq!(source.as_deref(), Some("/covers/7/200x200"));
+    assert_eq!(
+        source_set.as_deref(),
+        Some("/covers/7/200x200 1x, /covers/7/400x400 2x")
+    );
+}
+
+#[test]
 fn test_image_placeholder() {
     let containers = container! {
         image src="/cover.jpg" placeholder="/album.svg";
