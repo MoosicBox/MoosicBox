@@ -1,9 +1,7 @@
 package com.moosicbox
 
-import android.app.Notification
 import android.app.PendingIntent
 import android.content.Intent
-import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -11,13 +9,11 @@ import android.media.AudioTrack
 import android.os.Build
 import android.util.Log
 import android.view.KeyEvent
-import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
-import androidx.media3.ui.PlayerNotificationManager
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -28,7 +24,6 @@ class PlaybackService : MediaLibraryService() {
     private lateinit var mediaLibrarySession: MediaLibrarySession
     private lateinit var audioTrack: AudioTrack
     private lateinit var player: Player
-    private lateinit var notificationManager: PlayerNotificationManager
 
     init {
         PlaybackService.instance = this
@@ -39,7 +34,9 @@ class PlaybackService : MediaLibraryService() {
         val player = MoosicBoxPlayer()
         this.player = player
         mediaLibrarySession =
-                MediaLibrarySession.Builder(this, player, MediaLibrarySessionCallback()).build()
+                MediaLibrarySession.Builder(this, player, MediaLibrarySessionCallback())
+                        .setSessionActivity(mainActivityIntent())
+                        .build()
 
         audioTrack =
                 AudioTrack.Builder()
@@ -66,7 +63,6 @@ class PlaybackService : MediaLibraryService() {
                         .build()
     }
 
-    // Remember to release the player and media session in onDestroy
     override fun onDestroy() {
         audioTrack.stop()
         audioTrack.release()
@@ -74,9 +70,6 @@ class PlaybackService : MediaLibraryService() {
         if (player.isPlaying) {
             player.stop()
         }
-        notificationManager.setPlayer(null)
-        player.release()
-        stopSelf()
 
         mediaLibrarySession.run {
             player.release()
@@ -90,54 +83,11 @@ class PlaybackService : MediaLibraryService() {
         return mediaLibrarySession
     }
 
-    private val notificationListener =
-            @OptIn(UnstableApi::class)
-            object : PlayerNotificationManager.NotificationListener {
-                override fun onNotificationCancelled(
-                        notificationId: Int,
-                        dismissedByUser: Boolean
-                ) {
-                    super.onNotificationCancelled(notificationId, dismissedByUser)
-                    if (player.isPlaying) {
-                        player.stop()
-                        player.release()
-                    }
-                }
-
-                override fun onNotificationPosted(
-                        notificationId: Int,
-                        notification: Notification,
-                        ongoing: Boolean
-                ) {
-                    super.onNotificationPosted(notificationId, notification, ongoing)
-                }
-            }
-
-    private val audioDescriptor =
-            @OptIn(UnstableApi::class)
-            object : PlayerNotificationManager.MediaDescriptionAdapter {
-                override fun getCurrentContentTitle(player: Player): CharSequence {
-                    return player.currentMediaItem?.mediaMetadata?.albumTitle!!
-                }
-
-                override fun createCurrentContentIntent(player: Player): PendingIntent? {
-                    return pendingIntent()
-                }
-
-                override fun getCurrentContentText(player: Player): CharSequence? {
-                    return ""
-                }
-
-                override fun getCurrentLargeIcon(
-                        player: Player,
-                        callback: PlayerNotificationManager.BitmapCallback
-                ): Bitmap? {
-                    return null
-                }
-            }
-
-    private fun pendingIntent(): PendingIntent? {
-        val intent = Intent(applicationContext, PlaybackService::class.java)
+    /** Opens the app when the playback notification is tapped. */
+    private fun mainActivityIntent(): PendingIntent {
+        val intent =
+                Intent(applicationContext, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         return PendingIntent.getActivity(
                 applicationContext,
                 0,
