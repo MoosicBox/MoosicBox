@@ -458,6 +458,121 @@ jobs:
         with:
             verify-case-plan: true
 
+    # Records release binary sizes and per-crate `.rlib` sizes with Bloaty's
+    # `size-snapshot`, read from the JSON output of two ordinary release builds.
+    # Branch runs upload `size-snapshot-<branch>` (kept 90 days), which is the
+    # history pull requests compare with; pull request runs upload
+    # `size-snapshot-pr`. Pull requests get one size comment, updated on each push.
+    size-metrics:
+        name: Binary sizes
+        runs-on: ubuntu-24.04
+        needs: [determine-affected-packages]
+        if: ${{ needs.determine-affected-packages.outputs.has-changes == 'true' && github.event.inputs.edge != 'true' }}
+        timeout-minutes: 90
+        permissions:
+            actions: read
+            contents: read
+            pull-requests: write
+        env:
+            CARGO_INCREMENTAL: "0"
+        steps:
+            - uses: actions/checkout@v6
+
+            - uses: jlumbroso/free-disk-space@main
+              with:
+                  tool-cache: true
+
+            - uses: dtolnay/rust-toolchain@stable
+
+            - name: Install build dependencies
+              run: sudo apt-get update && sudo apt-get install -y libasound2-dev libsqlite3-dev
+
+            # Only branch runs save the cache, so pull requests reuse master's
+            # release build instead of starting from nothing.
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  shared-key: size-metrics
+                  save-if: ${{ github.event_name != 'pull_request' }}
+
+            - name: Build release binaries
+              run: |
+                  cargo build --locked --release --package moosicbox_server \
+                      --message-format=json-render-diagnostics > server.jsonl
+                  cargo build --locked --release --package moosicbox_app_native \
+                      --no-default-features --features bmux,all-sources \
+                      --message-format=json-render-diagnostics > app.jsonl
+
+            - name: Record sizes
+              env:
+                  REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+              run: |
+                  cargo run --locked --quiet --package bloaty -- size-snapshot \
+                      --build server=server.jsonl \
+                      --build app=app.jsonl \
+                      --revision "$REVISION" \
+                      --output sizes.json
+
+            - name: Name the sizes artifact
+              id: artifact
+              env:
+                  BRANCH: ${{ github.event_name == 'pull_request' && 'pr' || github.ref_name }}
+              run: echo "name=size-snapshot-${BRANCH//\//-}" >> "$GITHUB_OUTPUT"
+
+            - name: Upload sizes
+              uses: actions/upload-artifact@v6
+              with:
+                  name: ${{ steps.artifact.outputs.name }}
+                  path: sizes.json
+                  if-no-files-found: error
+                  retention-days: 90
+
+            - name: Download sizes from the target branch
+              if: github.event_name == 'pull_request'
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_PAGER: cat
+                  REPO: ${{ github.repository }}
+                  BASE_REF: ${{ github.base_ref }}
+              run: |
+                  ARTIFACT="size-snapshot-${BASE_REF//\//-}"
+                  run_id=$(gh api "repos/$REPO/actions/artifacts?name=$ARTIFACT&per_page=100" \
+                      --jq '[.artifacts[] | select((.expired | not) and .workflow_run.head_repository_id == .workflow_run.repository_id)] | sort_by(.created_at) | last | .workflow_run.id // empty')
+                  if test -z "$run_id"; then
+                      echo "No $ARTIFACT artifact recorded yet."
+                      exit 0
+                  fi
+                  gh run download "$run_id" --repo "$REPO" --name "$ARTIFACT" --dir base
+
+            - name: Write size report
+              run: |
+                  base=()
+                  if test -f base/sizes.json; then
+                      base=(--base base/sizes.json)
+                  fi
+                  cargo run --locked --quiet --package bloaty -- size-report --head sizes.json "${base[@]}" > size-report.md
+                  cat size-report.md >> "$GITHUB_STEP_SUMMARY"
+
+            # Pull requests from forks get a read-only token, so the comment is
+            # best effort; the report is always in the job summary.
+            - name: Comment on the pull request
+              if: github.event_name == 'pull_request'
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_PAGER: cat
+                  REPO: ${{ github.repository }}
+                  PR: ${{ github.event.pull_request.number }}
+              run: |
+                  marker=$(head -n 1 size-report.md)
+                  comment_id=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+                      --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | head -n 1)
+                  if test -n "$comment_id"; then
+                      gh api --method PATCH "repos/$REPO/issues/comments/$comment_id" -F body=@size-report.md > /dev/null
+                  else
+                      gh api --method POST "repos/$REPO/issues/$PR/comments" -F body=@size-report.md > /dev/null
+                  fi
+
     build-docker-images:
         runs-on: ubuntu-latest
         needs: [determine-affected-packages]
