@@ -7,6 +7,7 @@
 
 use hyperchad::template::{Containers, container};
 use moosicbox_downloader::api::models::{ApiDownloadItem, ApiDownloadTask, ApiDownloadTaskState};
+use moosicbox_music_models::{ApiSource, id::Id};
 use moosicbox_paging::Page;
 use strum::{AsRefStr, EnumString};
 
@@ -89,6 +90,36 @@ fn download_task_progress(task: &ApiDownloadTask) -> Containers {
     download_progress(task.id, task.bytes, task.total_bytes, task.speed)
 }
 
+/// Renders an album's cover `size` pixels wide. See [`crate::cover_img`].
+fn album_cover_img(
+    host: &str,
+    album_id: &Id,
+    source: &ApiSource,
+    contains_cover: bool,
+    size: u16,
+) -> Containers {
+    crate::cover_img(
+        size,
+        contains_cover
+            .then_some(|pixels| album_cover_url(host, album_id, source, true, pixels, pixels)),
+    )
+}
+
+/// Renders an artist's cover `size` pixels wide. See [`crate::cover_img`].
+fn artist_cover_img(
+    host: &str,
+    artist_id: &Id,
+    source: &ApiSource,
+    contains_cover: bool,
+    size: u16,
+) -> Containers {
+    crate::cover_img(
+        size,
+        contains_cover
+            .then_some(|pixels| artist_cover_url(host, artist_id, source, true, pixels, pixels)),
+    )
+}
+
 /// Renders a download task card with cover art, title, and progress information.
 ///
 /// Displays different information based on the download item type (track, album cover, or artist cover).
@@ -106,16 +137,12 @@ fn download_task(host: &str, task: &ApiDownloadTask) -> Containers {
             padding-y=20
             border-radius=6
         {
-            @let cover_width = 80;
-            @let cover_height = 80;
+            @let cover_size = 80;
             @match item {
                 ApiDownloadItem::Track { source, track_id, album_id, title, contains_cover, .. } => {
                     div {
                         anchor href=(album_page_url(&album_id.to_string(), false, Some(&source.into()), None, None, None)) {
-                            image
-                                src=(album_cover_url(host, album_id, &source.into(), *contains_cover, cover_width, cover_height))
-                                width=(cover_width)
-                                height=(cover_height);
+                            (album_cover_img(host, album_id, &source.into(), *contains_cover, cover_size))
                         }
                     }
                     div gap=5 {
@@ -136,10 +163,7 @@ fn download_task(host: &str, task: &ApiDownloadTask) -> Containers {
                 ApiDownloadItem::AlbumCover { source, album_id, title, contains_cover, .. } => {
                     div {
                         anchor href=(album_page_url(&album_id.to_string(), false, Some(&source.into()), None, None, None)) {
-                            image
-                                src=(album_cover_url(host, album_id, &source.into(), *contains_cover, cover_width, cover_height))
-                                width=(cover_width)
-                                height=(cover_height);
+                            (album_cover_img(host, album_id, &source.into(), *contains_cover, cover_size))
                         }
                     }
                     div gap=5 {
@@ -160,10 +184,7 @@ fn download_task(host: &str, task: &ApiDownloadTask) -> Containers {
                 ApiDownloadItem::ArtistCover { source, artist_id, album_id, title, contains_cover, .. } => {
                     div {
                         anchor href=(album_page_url(&album_id.to_string(), false, Some(&source.into()), None, None, None)) {
-                            image
-                                src=(artist_cover_url(host, artist_id, &source.into(), *contains_cover, cover_width, cover_height))
-                                width=(cover_width)
-                                height=(cover_height);
+                            (artist_cover_img(host, artist_id, &source.into(), *contains_cover, cover_size))
                         }
                     }
                     div gap=5 {
