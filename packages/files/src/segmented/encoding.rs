@@ -53,8 +53,11 @@ const MAX_ENCODERS: usize = 4;
 /// The most encodes one request starts before it gives up.
 const MAX_STARTS_PER_REQUEST: usize = 2;
 
-/// How long a request waits for its frames.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a request waits while the encoding makes no progress. A request
+/// waits as long as the encoding keeps producing frames: a track whose length
+/// isn't stated is encoded whole before its playlists are answered, however
+/// long that takes.
+const STALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// What every segment of an encoding shares: the frames' format and the
 /// track's length.
@@ -201,21 +204,14 @@ impl Encoding {
         mut check: impl FnMut(&State) -> Option<Result<T, SegmentedError>>,
     ) -> Result<T, SegmentedError> {
         let mut changes = self.changes.subscribe();
-        let wait = async {
-            loop {
-                changes.borrow_and_update();
-                let answer = check(&self.lock());
-                if let Some(answer) = answer {
-                    return answer;
-                }
-                if changes.changed().await.is_err() {
-                    return Err(SegmentedError::Encode("the encoding stopped".to_string()));
-                }
+        loop {
+            changes.borrow_and_update();
+            let answer = check(&self.lock());
+            if let Some(answer) = answer {
+                return answer;
             }
-        };
-        switchy_async::time::timeout(REQUEST_TIMEOUT, wait)
-            .await
-            .unwrap_or_else(|_| Err(timed_out()))
+            next_change(&mut changes).await?;
+        }
     }
 
     /// The header, once the first frame is encoded.
@@ -277,23 +273,14 @@ impl Encoding {
             + 2;
         let mut starts = 0;
         let mut changes = self.changes.subscribe();
-        let wait = async {
-            loop {
-                changes.borrow_and_update();
-                match self.next_step(&range, to_end, ahead, preroll, starts) {
-                    Step::Done(result) => return result,
-                    Step::Wait => {
-                        if changes.changed().await.is_err() {
-                            return Err(SegmentedError::Encode("the encoding stopped".to_string()));
-                        }
-                    }
-                    Step::Started => starts += 1,
-                }
+        loop {
+            changes.borrow_and_update();
+            match self.next_step(&range, to_end, ahead, preroll, starts) {
+                Step::Done(result) => return result,
+                Step::Wait => next_change(&mut changes).await?,
+                Step::Started => starts += 1,
             }
-        };
-        switchy_async::time::timeout(REQUEST_TIMEOUT, wait)
-            .await
-            .unwrap_or_else(|_| Err(timed_out()))
+        }
     }
 
     /// Whether the frames a request wants are there, worth waiting for, or
@@ -577,8 +564,15 @@ fn register(state: &mut State, start: usize, keep_from: usize) -> u64 {
     id
 }
 
-fn timed_out() -> SegmentedError {
-    SegmentedError::Encode("timed out waiting for the encode".to_string())
+/// Waits until the encoding changes, for at most [`STALL_TIMEOUT`].
+async fn next_change(changes: &mut watch::Receiver<u64>) -> Result<(), SegmentedError> {
+    match switchy_async::time::timeout(STALL_TIMEOUT, changes.changed()).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) => Err(SegmentedError::Encode("the encoding stopped".to_string())),
+        Err(_) => Err(SegmentedError::Encode(
+            "the encode made no progress for too long".to_string(),
+        )),
+    }
 }
 
 fn encode_failure(failure: Option<&str>) -> SegmentedError {
