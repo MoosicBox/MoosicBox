@@ -289,6 +289,9 @@ pub enum Effect {
     Focus { source: Source, focused: bool },
     /// Select all editable text in this control (and focus it).
     Select { source: Source },
+    /// Scroll this element's scrolling ancestors to bring it into view, its
+    /// top at their top where they can scroll that far.
+    Reveal { source: Source },
     /// Replace semantic values with defaults. Host resets caret/dirty state too.
     Reset { source: Source, values: FormValues },
     /// Invalidate style/layout/paint after effective tree styles changed.
@@ -1048,9 +1051,12 @@ impl<'a> Work<'a> {
                 }
                 Ok(())
             }
-            // The terminal keeps focused elements in view on its own
             ActionType::Input(InputActionType::ScrollIntoView { target }) => {
-                self.targets(target, &owner.source, depth + 1)?;
+                for path in self.targets(target, &owner.source, depth + 1)? {
+                    self.emit(Effect::Reveal {
+                        source: self.source(&path)?,
+                    })?;
+                }
                 Ok(())
             }
             ActionType::Navigate { url } => {

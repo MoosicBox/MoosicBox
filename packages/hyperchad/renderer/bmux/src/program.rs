@@ -399,6 +399,12 @@ pub struct BmuxProgram {
     background: Option<Color>,
     styles_changed: bool,
     revealed_routes: revealed::RevealedRoutes,
+    /// Elements actions scrolled into view, scrolled into view again once
+    /// they're laid out: they may be new, or have moved.
+    scroll_reveals: BTreeSet<String>,
+    /// Whether scrolling those elements into view after the last commit
+    /// moved anything, so the page is presented again.
+    scroll_revealed: bool,
     loaded_routes: BTreeMap<String, hyperchad_transformer_models::Route>,
     resource_paint_only: bool,
     fixed_image_geometry: bool,
@@ -526,6 +532,8 @@ impl BmuxProgram {
             background: None,
             styles_changed: false,
             revealed_routes: revealed::RevealedRoutes::default(),
+            scroll_reveals: BTreeSet::new(),
+            scroll_revealed: false,
             loaded_routes: BTreeMap::new(),
             resource_paint_only: false,
             fixed_image_geometry: false,
@@ -1260,7 +1268,24 @@ impl BmuxProgram {
             self.restore_committed_controls();
         }
         self.candidate_controls_dirty = self.candidate.is_some();
+        self.reveal_scrolled();
         self.performance.commit_us = elapsed_us(started);
+    }
+
+    /// Scrolls the elements actions scrolled into view into view again, now
+    /// that the committed layout has them where they are.
+    fn reveal_scrolled(&mut self) {
+        if self.scroll_reveals.is_empty() {
+            return;
+        }
+        let before = self.options.scroll_offsets.clone();
+        for key in std::mem::take(&mut self.scroll_reveals) {
+            self.reveal(&key, RevealAlign::Start);
+        }
+        if self.options.scroll_offsets != before {
+            self.geometry_dirty = true;
+            self.scroll_revealed = true;
+        }
     }
 
     /// Publish geometry only after the enclosing host output flush succeeds.
@@ -2889,6 +2914,13 @@ impl BmuxProgram {
                     self.layout_base_inputs = None;
                     self.controls.select_all(&source.key);
                 }
+                Effect::Reveal { source } => {
+                    // Where the element was last laid out, and again once
+                    // it's laid out where it is now
+                    self.reveal(&source.key, RevealAlign::Start);
+                    self.scroll_reveals.insert(source.key);
+                    self.geometry_dirty = true;
+                }
                 Effect::Reset { source, .. } => {
                     self.layout_base_inputs = None;
                     self.controls.reset(&source.key);
@@ -2997,7 +3029,7 @@ impl BmuxProgram {
                     let scroll = self.options.scroll_offsets.entry(key).or_default();
                     scroll.y = scroll.y.saturating_add_signed(i64::from(edge));
                 }
-                ControlEvent::Reveal { key } => self.reveal(&key),
+                ControlEvent::Reveal { key } => self.reveal(&key, RevealAlign::Nearest),
                 ControlEvent::Navigate { .. }
                 | ControlEvent::Toggle { .. }
                 | ControlEvent::Reset { .. }
@@ -3008,7 +3040,9 @@ impl BmuxProgram {
         Ok(())
     }
 
-    fn reveal(&mut self, key: &str) {
+    /// Scrolls the element `key`'s scrolling ancestors to bring it into view,
+    /// aligned vertically as `align` says.
+    fn reveal(&mut self, key: &str, align: RevealAlign) {
         if self.committed.is_none() {
             return;
         }
@@ -3036,11 +3070,12 @@ impl BmuxProgram {
                                (visible_start, visible_end): (i64, i64),
                                current: u64,
                                (extent, visible): (u64, u64),
-                               enabled: bool| {
+                               enabled: bool,
+                               align: RevealAlign| {
                 if !enabled {
                     return (0, 0);
                 }
-                let delta = if start < visible_start {
+                let delta = if start < visible_start || align == RevealAlign::Start {
                     start - visible_start
                 } else {
                     (end - visible_end).max(0)
@@ -3058,6 +3093,7 @@ impl BmuxProgram {
                 node.scroll_offset.x,
                 (node.content_extents.width, viewport.width),
                 scrollable(source.overflow_x),
+                RevealAlign::Nearest,
             );
             let (y, dy) = reveal_axis(
                 (bounds.y, bounds.bottom()),
@@ -3065,6 +3101,7 @@ impl BmuxProgram {
                 node.scroll_offset.y,
                 (node.content_extents.height, viewport.height),
                 scrollable(source.overflow_y),
+                align,
             );
             if scrollable(source.overflow_x) || scrollable(source.overflow_y) {
                 self.options
@@ -4859,6 +4896,16 @@ fn may_change_geometry(event: &RuntimeEvent<Message>) -> bool {
     ) && !matches!(event, RuntimeEvent::Message(Message::Canvas(_)))
 }
 
+/// Where an element scrolled into view ends up in its scrolling ancestors.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RevealAlign {
+    /// As little scrolling as shows it: focus moving through a page.
+    Nearest,
+    /// Its top at their top, as far as they scroll: an action scrolling it
+    /// into view, like a browser's `scrollIntoView()`.
+    Start,
+}
+
 impl Program for BmuxProgram {
     type Message = Message;
     type Error = Error;
@@ -4951,7 +4998,13 @@ impl Program for BmuxProgram {
         &mut self,
         _report: bmux_tui_runtime::PresentReport,
     ) -> Update<Message> {
-        self.drive(Update::none())
+        // Scrolling an element into view moved the page it was laid out in
+        let update = if std::mem::take(&mut self.scroll_revealed) {
+            Update::redraw()
+        } else {
+            Update::none()
+        };
+        self.drive(update)
     }
 }
 
@@ -10247,7 +10300,7 @@ mod runtime_regressions {
                 .get("home")
                 .unwrap()
                 .bounds;
-            program.reveal("url");
+            program.reveal("url", RevealAlign::Nearest);
             assert!(program.options.scroll_offsets["main"].y > 0);
             for key in ["root", "row", "sidebar", "form"] {
                 assert!(
@@ -10262,7 +10315,7 @@ mod runtime_regressions {
             let input = tree.get("url").unwrap();
             assert!(input.bounds.y >= tree.get("main").unwrap().content_bounds.y);
             assert!(input.bounds.bottom() <= tree.get("main").unwrap().content_bounds.bottom());
-            program.reveal("home");
+            program.reveal("home", RevealAlign::Nearest);
             program.prepare().unwrap();
             program.commit_prepared();
             assert_eq!(
@@ -10277,6 +10330,111 @@ mod runtime_regressions {
                 home
             );
         }
+    }
+
+    /// A scrolling list whose line `current` scrolls itself into view when
+    /// it's shown, as the lines of synced lyrics do.
+    fn lines_following(current: usize) -> Container {
+        use hyperchad_actions::{Action, ActionTrigger, ActionType, Target};
+        use hyperchad_transformer::Number;
+        use hyperchad_transformer_models::LayoutOverflow;
+
+        let line = |index: usize| Container {
+            str_id: Some(format!("line-{index}")),
+            height: Some(Number::Integer(16)),
+            actions: if index == current {
+                vec![Action {
+                    trigger: ActionTrigger::Immediate,
+                    effect: ActionType::scroll_into_view_by_id(Target::literal(format!(
+                        "line-{index}"
+                    )))
+                    .into(),
+                }]
+            } else {
+                vec![]
+            },
+            ..Default::default()
+        };
+        Container {
+            str_id: Some("lines".into()),
+            height: Some(Number::Integer(5 * 16)),
+            overflow_y: LayoutOverflow::Auto,
+            children: (0..40).map(line).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn present(program: &mut BmuxProgram) {
+        program.prepare().unwrap();
+        program.commit_prepared();
+    }
+
+    fn top_of(program: &BmuxProgram, key: &str) -> (i64, i64) {
+        let tree = &program.committed.as_ref().unwrap().1;
+        (
+            tree.get(key).unwrap().bounds.y,
+            tree.get("lines").unwrap().content_bounds.y,
+        )
+    }
+
+    #[test]
+    fn scroll_into_view_brings_a_new_element_to_the_top_of_its_scroller() {
+        let mut program = program();
+        program.resize(Size::new(80, 24));
+        program
+            .apply_view(View::from(lines_following(20)), None)
+            .unwrap();
+        present(&mut program);
+        assert!(
+            std::mem::take(&mut program.scroll_revealed),
+            "laid out where it is, it's scrolled to"
+        );
+        present(&mut program);
+
+        let (line, top) = top_of(&program, "line-20");
+        assert_eq!(line, top);
+    }
+
+    #[test]
+    fn scroll_into_view_follows_an_element_through_updates() {
+        let mut program = program();
+        program.resize(Size::new(80, 24));
+        program
+            .apply_view(View::from(lines_following(5)), None)
+            .unwrap();
+        present(&mut program);
+        present(&mut program);
+
+        program
+            .apply_view(
+                View::builder()
+                    .with_fragments(vec![lines_following(30)])
+                    .build(),
+                None,
+            )
+            .unwrap();
+        present(&mut program);
+        present(&mut program);
+
+        let (line, top) = top_of(&program, "line-30");
+        assert_eq!(line, top);
+
+        // Near the end, it scrolls as far as the list goes
+        program
+            .apply_view(
+                View::builder()
+                    .with_fragments(vec![lines_following(39)])
+                    .build(),
+                None,
+            )
+            .unwrap();
+        present(&mut program);
+        present(&mut program);
+
+        let tree = &program.committed.as_ref().unwrap().1;
+        let lines = tree.get("lines").unwrap();
+        let last = tree.get("line-39").unwrap().bounds;
+        assert_eq!(last.bottom(), lines.content_bounds.bottom());
     }
 
     #[test]
