@@ -58,7 +58,7 @@ impl TrafficClass {
         let segments = path.split('/').collect::<Vec<_>>();
 
         match segments.as_slice() {
-            ["files", "track" | "silence"] => Self::Audio,
+            ["files", "track" | "silence"] | ["files", "track", "hls" | "dash", _] => Self::Audio,
             ["files", "albums" | "artists", _, _] => Self::Image,
             _ => Self::Api,
         }
@@ -207,6 +207,14 @@ mod tests {
         assert_eq!(TrafficClass::for_path("files/track"), TrafficClass::Audio);
         assert_eq!(TrafficClass::for_path("/FILES/Track"), TrafficClass::Audio);
         assert_eq!(TrafficClass::for_path("files/silence"), TrafficClass::Audio);
+        assert_eq!(
+            TrafficClass::for_path("files/track/hls/3.m4s"),
+            TrafficClass::Audio
+        );
+        assert_eq!(
+            TrafficClass::for_path("files/track/dash/manifest.mpd"),
+            TrafficClass::Audio
+        );
         assert_eq!(
             TrafficClass::for_path("files/albums/12/300x300"),
             TrafficClass::Image
