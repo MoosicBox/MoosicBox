@@ -1015,13 +1015,24 @@ mod native_app {
     use async_trait::async_trait;
     use hyperchad::{
         renderer::{Color, Handle, HtmlTagRenderer, ToRenderRunner, View},
-        renderer_html::html::container_element_to_html,
+        renderer_html::html::{container_element_to_html, container_to_html},
         renderer_vanilla_js::VanillaJsTagRenderer,
         transformer::{Container, ResponsiveTrigger, models::Selector},
     };
     use tauri::Emitter as _;
 
     static HEADERS: LazyLock<BTreeMap<String, String>> = LazyLock::new(BTreeMap::new);
+
+    /// A fragment's markup, the element itself included: the client replaces
+    /// the element with the fragment's id with it, so later fragments for the
+    /// same id still find it.
+    pub fn fragment_html(
+        container: &Container,
+        tag_renderer: &dyn HtmlTagRenderer,
+    ) -> Result<String, std::io::Error> {
+        let content = container_to_html(container, tag_renderer)?;
+        Ok(tag_renderer.partial_html(&HEADERS, container, content, None, None))
+    }
 
     #[derive(Debug, Clone)]
     pub struct Renderer {
@@ -1236,12 +1247,9 @@ mod native_app {
                     continue;
                 };
 
-                let tag_renderer = self.tag_renderer.lock().unwrap();
-                let content = container_element_to_html(&container.container, &*tag_renderer)
-                    .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)?;
                 let content =
-                    tag_renderer.partial_html(&HEADERS, &container.container, content, None, None);
-                drop(tag_renderer);
+                    fragment_html(&container.container, &*self.tag_renderer.lock().unwrap())
+                        .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)?;
 
                 let event_value = EventData {
                     id: Some(target_id),
@@ -1282,7 +1290,26 @@ mod native_app {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hyperchad::template::container;
     use moosicbox_music_models::api::ApiTrack;
+
+    #[test_log::test]
+    fn fragments_keep_the_element_they_replace() {
+        let fragment: hyperchad::transformer::Container = container! {
+            div #player-current-progress { "0:45 / 2:00" }
+        }
+        .into();
+        let fragment = fragment.children.into_iter().next().unwrap();
+
+        let html = native_app::fragment_html(
+            &fragment,
+            &hyperchad::renderer_vanilla_js::VanillaJsTagRenderer::default(),
+        )
+        .unwrap();
+
+        assert!(html.contains(r#"id="player-current-progress""#), "{html}");
+        assert!(html.contains("0:45 / 2:00"), "{html}");
+    }
 
     #[test_log::test]
     fn a_body_android_dropped_is_read_from_its_header() {
