@@ -303,6 +303,7 @@ async fn seek_pause_resume_and_volume_act_on_the_playing_session() {
 }
 
 /// The best normalized correlation of `a` against `b` shifted by up to `max_lag` samples.
+#[cfg(feature = "encoder-mp3")]
 fn best_correlation(a: &[f32], b: &[f32], max_lag: usize) -> f64 {
     let mut best = 0.0f64;
     for lag in 0..max_lag {
