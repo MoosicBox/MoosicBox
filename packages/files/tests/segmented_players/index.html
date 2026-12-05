@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <title>Segmented players</title>
+        <!-- Pinned player versions: update deliberately, never to "latest" -->
+        <script src="https://cdn.jsdelivr.net/npm/hls.js@1.7.4/dist/hls.min.js"></script>
+        <script src="https://cdn.jsdelivr.net/npm/dashjs@5.3.0/dist/modern/umd/dash.all.min.js"></script>
+    </head>
+    <body>
+        <pre id="log"></pre>
+        <script>
+            // Plays the test server's track with hls.js, dash.js and the
+            // browser's own HLS support (when it has it), and posts what
+            // happened to /results: how long playback took to start, whether
+            // a seek far ahead played on, and whether playback reached the end.
+            const params = new URLSearchParams(location.search);
+            const query = params.get('query') ?? 'trackId=1';
+            const seekTo = Number(params.get('seekTo') ?? '40');
+            const base = `${location.origin}/files/track`;
+
+            const log = (line) => {
+                document.getElementById('log').textContent += `${line}\n`;
+            };
+
+            const waitFor = (target, event, ms) =>
+                new Promise((resolve, reject) => {
+                    const timer = setTimeout(
+                        () => reject(new Error(`no ${event} within ${ms} ms`)),
+                        ms,
+                    );
+                    target.addEventListener(
+                        event,
+                        () => {
+                            clearTimeout(timer);
+                            resolve();
+                        },
+                        { once: true },
+                    );
+                });
+
+            const waitUntil = (check, ms, what) =>
+                new Promise((resolve, reject) => {
+                    const started = performance.now();
+                    const poll = () => {
+                        if (check()) {
+                            resolve();
+                        } else if (performance.now() - started > ms) {
+                            reject(new Error(`${what}: not within ${ms} ms`));
+                        } else {
+                            setTimeout(poll, 20);
+                        }
+                    };
+                    poll();
+                });
+
+            // `attach` points the audio element at the stream, and returns a
+            // function that detaches it and a promise that rejects on a fatal
+            // player error.
+            async function play(name, attach) {
+                const audio = document.createElement('audio');
+                audio.preload = 'auto';
+                document.body.append(audio);
+                const result = { name, ok: false };
+                const started = performance.now();
+                let detach = () => {};
+                try {
+                    const attached = attach(audio);
+                    detach = attached.detach;
+                    const steps = (async () => {
+                        await audio.play();
+                        await waitUntil(
+                            () => audio.currentTime > 0.25,
+                            15000,
+                            'playback to start',
+                        );
+                        result.startMs = Math.round(performance.now() - started);
+                        result.duration = audio.duration;
+                        result.bufferedStart = audio.buffered.length
+                            ? audio.buffered.start(0)
+                            : null;
+
+                        audio.currentTime = seekTo;
+                        await waitFor(audio, 'seeked', 15000);
+                        result.seekedTo = audio.currentTime;
+                        await waitUntil(
+                            () => audio.currentTime > seekTo + 0.5,
+                            15000,
+                            'playback after the seek',
+                        );
+
+                        audio.currentTime = audio.duration - 1.5;
+                        await waitFor(audio, 'ended', 20000);
+                        result.endedAt = audio.currentTime;
+                        result.ok = true;
+                    })();
+                    await Promise.race([steps, attached.failed]);
+                } catch (error) {
+                    result.error = String(error?.message ?? error);
+                }
+                detach();
+                audio.remove();
+                log(JSON.stringify(result));
+                return result;
+            }
+
+            const players = [
+                [
+                    'hls.js',
+                    (audio) => {
+                        const hls = new Hls({ enableWorker: true });
+                        const failed = new Promise((_, reject) =>
+                            hls.on(Hls.Events.ERROR, (_, data) => {
+                                if (data.fatal) {
+                                    reject(new Error(`hls.js: ${data.type} ${data.details}`));
+                                }
+                            }),
+                        );
+                        hls.loadSource(`${base}/hls/master.m3u8?${query}`);
+                        hls.attachMedia(audio);
+                        return { detach: () => hls.destroy(), failed };
+                    },
+                ],
+                [
+                    'dash.js',
+                    (audio) => {
+                        const player = dashjs.MediaPlayer().create();
+                        player.updateSettings({ debug: { logLevel: dashjs.Debug.LOG_LEVEL_WARNING } });
+                        const failed = new Promise((_, reject) =>
+                            player.on(dashjs.MediaPlayer.events.ERROR, (event) =>
+                                reject(new Error(`dash.js: ${JSON.stringify(event.error)}`)),
+                            ),
+                        );
+                        player.initialize(audio, `${base}/dash/manifest.mpd?${query}`, false);
+                        return { detach: () => player.destroy(), failed };
+                    },
+                ],
+            ];
+            if (document.createElement('audio').canPlayType('application/vnd.apple.mpegurl')) {
+                players.push([
+                    'native HLS',
+                    (audio) => {
+                        const failed = new Promise((_, reject) =>
+                            audio.addEventListener('error', () =>
+                                reject(new Error(`media error ${audio.error?.code}`)),
+                            ),
+                        );
+                        audio.src = `${base}/hls/master.m3u8?${query}`;
+                        return { detach: () => audio.removeAttribute('src'), failed };
+                    },
+                ]);
+            }
+
+            (async () => {
+                const results = [];
+                for (const [name, attach] of players) {
+                    results.push(await play(name, attach));
+                }
+                await fetch('/results', {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ userAgent: navigator.userAgent, results }),
+                });
+            })();
+        </script>
+    </body>
+</html>

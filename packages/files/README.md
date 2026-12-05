@@ -89,6 +89,15 @@ for it.
 Every endpoint answers `HEAD`, and a single byte range (`Range: bytes=...`) with `206 Partial
 Content`. MPEG-TS and WebM segments aren't offered.
 
+`tests/segmented_players.rs` plays a generated track with hls.js, dash.js and Chromium's own HLS
+support in a headless Chromium. It needs a Chromium and the network, so it is ignored by default:
+
+```sh
+CHROMIUM=/path/to/chrome cargo test -p moosicbox_files --test segmented_players -- --ignored
+```
+
+In the flake's HyperChad shell, `PLAYWRIGHT_BROWSERS_PATH` is set and `CHROMIUM` isn't needed.
+
 ## Installation
 
 Add this to your `Cargo.toml`:
