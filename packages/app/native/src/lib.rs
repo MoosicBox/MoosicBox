@@ -173,7 +173,7 @@ pub async fn convert_state(app_state: &moosicbox_app_state::AppState) -> state::
     }
     drop(session);
 
-    state.connection = STATE.get_current_connection().await.unwrap();
+    state.connection = STATE.get_active_connection().await.unwrap();
     state.connection_status = app_state.connection_status().await;
 
     state

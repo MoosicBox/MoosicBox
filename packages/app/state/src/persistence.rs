@@ -298,6 +298,32 @@ impl AppState {
         Ok(persistence.get(PersistenceKey::Connection).await?)
     }
 
+    /// The connection the app is using: the saved current connection, else the
+    /// endpoint activated at runtime (a bundled server, which is never saved).
+    ///
+    /// Returns `None` when neither exists.
+    ///
+    /// # Errors
+    ///
+    /// * If the persistence fails
+    pub async fn get_active_connection(&self) -> Result<Option<Connection>, AppStateError> {
+        if let Some(connection) = self.get_current_connection().await? {
+            return Ok(Some(connection));
+        }
+
+        Ok(self
+            .connection_config
+            .read()
+            .await
+            .as_ref()
+            .map(|config| Connection {
+                name: config.connection_name.clone().unwrap_or_default(),
+                api_url: config.api_url.clone(),
+                profile: Some(config.profile.clone()),
+                token: config.api_token.clone(),
+            }))
+    }
+
     /// Saves the currently selected remote connection without changing runtime state.
     ///
     /// Use [`Self::select_connection`] when a user action must both persist and
@@ -1115,6 +1141,43 @@ mod tests {
             ConnectionStatus::Unconfigured
         );
         assert!(state.connection_config.read().await.is_none());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn active_connection_is_the_bundled_endpoint_when_none_is_saved() {
+        let state = AppState::new()
+            .with_persistence_in_memory()
+            .await
+            .expect("Failed to create in-memory persistence");
+        assert_eq!(state.get_active_connection().await.unwrap(), None);
+
+        state
+            .activate_endpoint("http://127.0.0.1:9", "master", "Bundled server")
+            .await
+            .expect("Failed to activate endpoint");
+
+        assert_eq!(state.get_current_connection().await.unwrap(), None);
+        assert_eq!(
+            state.get_active_connection().await.unwrap(),
+            Some(Connection {
+                name: "Bundled server".to_string(),
+                api_url: "http://127.0.0.1:9".to_string(),
+                profile: Some("master".to_string()),
+                token: None,
+            })
+        );
+
+        // A saved connection is the one in use
+        let saved = Connection {
+            name: "Home".to_string(),
+            api_url: "http://127.0.0.1:10".to_string(),
+            profile: None,
+            token: None,
+        };
+        state.set_current_connection(&saved).await.unwrap();
+        assert_eq!(state.get_active_connection().await.unwrap(), Some(saved));
+
+        state.disconnect().await.unwrap();
     }
 
     #[test_log::test(switchy_async::test)]
