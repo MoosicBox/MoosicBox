@@ -391,7 +391,7 @@ impl UpnpPlayer {
 
         log::debug!("update_av_transport: Set transport_uri={transport_uri}");
         // Describe the bytes the renderer will actually get (spec/audio-pipeline D15).
-        let (mime_type, features) = served_format(track.format, playback.quality.format);
+        let (mime_type, features) = served_format(track.format, playback.quality);
 
         let (local_transport_uri, headers) = get_track_url(
             track_id,
@@ -653,15 +653,17 @@ impl From<UpnpAvTransportService> for AudioOutputInfo {
 }
 
 /// The MIME type and DLNA features (`protocolInfo`'s fourth field) of what the server serves
-/// for a track in `source` played at `quality`: the source file itself, or its transcode.
+/// for a track in `source` played at `quality`: the source file itself, or its transcode (a
+/// source already in the format is re-encoded when a bitrate is asked for).
 fn served_format(
     source: Option<moosicbox_music_models::AudioFormat>,
-    quality: moosicbox_music_models::AudioFormat,
+    quality: moosicbox_music_models::PlaybackQuality,
 ) -> (String, String) {
     const FLAGS: &str = "01700000000000000000000000000000";
+    let passthrough = quality.format == moosicbox_music_models::AudioFormat::Source
+        || source.is_some_and(|source| quality.passes_through(source));
     let source = source.map(|format| format.as_ref().to_string());
-    let quality = quality.as_ref();
-    let passthrough = quality == "SOURCE" || source.as_deref() == Some(quality);
+    let quality = quality.format.as_ref();
     let (mime_type, profile) = if passthrough {
         match source.as_deref() {
             Some("MP3") => ("audio/mpeg", Some("MP3")),
@@ -716,7 +718,9 @@ mod served_format_tests {
     fn didl_describes_what_is_served() {
         let format = |name: &str| name.parse::<moosicbox_music_models::AudioFormat>().ok();
         let flac = format("FLAC");
-        let source = moosicbox_music_models::AudioFormat::Source;
+        let source = moosicbox_music_models::PlaybackQuality::new(
+            moosicbox_music_models::AudioFormat::Source,
+        );
         // A FLAC file passed through: its own type, time and byte seek, not converted.
         let (mime, features) = served_format(flac, source);
         assert_eq!(mime, "audio/flac");
@@ -726,7 +730,7 @@ mod served_format_tests {
         );
         if let Some(mp3) = format("MP3") {
             // FLAC to MP3: a fixed byte layout, so byte seek too; converted.
-            let (mime, features) = served_format(flac, mp3);
+            let (mime, features) = served_format(flac, mp3.into());
             assert_eq!(mime, "audio/mpeg");
             assert!(
                 features.starts_with("DLNA.ORG_PN=MP3;DLNA.ORG_OP=11;DLNA.ORG_CI=1;"),
@@ -735,12 +739,23 @@ mod served_format_tests {
         }
         if let Some(aac) = format("AAC") {
             // An AAC transcode is ADTS, time seek only.
-            let (mime, features) = served_format(flac, aac);
+            let (mime, features) = served_format(flac, aac.into());
             assert_eq!(mime, "audio/aac");
             assert!(
                 features.starts_with("DLNA.ORG_OP=10;DLNA.ORG_CI=1;"),
                 "{features}"
             );
+            // An AAC file at a chosen bitrate is re-encoded, not passed through.
+            let quality = moosicbox_music_models::PlaybackQuality::new(aac).with_bitrate(Some(128));
+            let (mime, features) = served_format(Some(quality.format), quality);
+            assert_eq!(mime, "audio/aac");
+            assert!(
+                features.starts_with("DLNA.ORG_OP=10;DLNA.ORG_CI=1;"),
+                "{features}"
+            );
+            // Without one it is the file itself.
+            let (mime, _) = served_format(Some(quality.format), quality.format.into());
+            assert_eq!(mime, "audio/mp4");
         }
     }
 }
