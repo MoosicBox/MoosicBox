@@ -34,9 +34,11 @@ moosicbox_audio_pipeline = { workspace = true }
 bytes     = { workspace = true }
 
 [dev-dependencies]
+libc                     = { workspace = true }
 moosicbox_audio_decoder  = { workspace = true, features = ["all-formats"] }
 moosicbox_audio_pipeline = { workspace = true, features = ["resample"] }
 symphonia                = { workspace = true }
+tempfile                 = { workspace = true }
 switchy_async = { workspace = true, features = ["macros", "tokio"] }
 switchy_fs    = { workspace = true, features = ["simulator-real-fs"] }
 test-log      = { workspace = true }

@@ -11066,6 +11066,7 @@ dependencies = [
  "bytes",
  "fdk-aac",
  "flacenc",
+ "libc",
  "moosicbox_audio_decoder",
  "moosicbox_audio_pipeline",
  "moosicbox_ogg_opus",
@@ -11074,6 +11075,7 @@ dependencies = [
  "switchy_async",
  "switchy_fs 0.5.0",
  "symphonia",
+ "tempfile",
  "test-log",
 ]
 
