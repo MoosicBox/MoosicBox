@@ -35,20 +35,25 @@ fn an_unbounded_fleet_runs_until_a_failure_stops_it() {
     assert!(matches!(events.last(), Some(SimEvent::Finished)));
     assert!(!results.is_empty(), "no failure reported");
     assert!(
-        results.iter().all(|result| !result.is_success()),
+        results.iter().all(simvar::SimResult::is_failure),
         "an unbounded fleet keeps only failures"
     );
 
     let runs = finished_runs(&events);
     assert!(runs.iter().all(|run| run.kind == RunKind::Fleet));
-    assert!(runs.iter().any(|run| !run.success));
+    assert!(runs.iter().any(|run| !run.success && !run.cancelled));
 
     let status = simvar::control().status();
     assert_eq!(status.active, 0);
-    assert_eq!(status.completed, runs.len() as u64);
+    // Runs the failure cut short are cancelled, neither passed nor failed.
+    let cancelled = runs.iter().filter(|run| run.cancelled).count() as u64;
+    assert_eq!(status.cancelled, cancelled);
+    assert_eq!(status.completed + status.cancelled, runs.len() as u64);
     assert_eq!(
         status.failed,
-        runs.iter().filter(|run| !run.success).count() as u64
+        runs.iter()
+            .filter(|run| !run.success && !run.cancelled)
+            .count() as u64
     );
     assert_eq!(status.failed, results.len() as u64);
 }

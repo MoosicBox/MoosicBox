@@ -13,11 +13,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         racy: std::env::var("BANK_RACY").is_ok(),
         blocking: std::env::var("BANK_BLOCKING").is_ok(),
     })?;
-    for result in results.iter().filter(|r| !r.is_success()) {
+    for result in results.iter().filter(|r| r.is_failure()) {
         println!("{result}");
     }
-    let failed = results.iter().filter(|r| !r.is_success()).count();
-    println!("{} runs, {failed} failed", results.len());
+    let failed = results.iter().filter(|r| r.is_failure()).count();
+    let cancelled = results.iter().filter(|r| r.is_cancelled()).count();
+    println!(
+        "{} runs, {failed} failed, {cancelled} cancelled",
+        results.len()
+    );
     if failed > 0 {
         std::process::exit(1);
     }

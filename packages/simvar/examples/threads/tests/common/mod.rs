@@ -8,12 +8,15 @@
 #![allow(dead_code)]
 
 use std::{
-    sync::{Arc, Condvar, Mutex, PoisonError},
+    sync::{
+        Arc, Condvar, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
 use simvar::{
-    Sim, SimBootstrap, SimConfig,
+    Sim, SimBootstrap, SimConfig, SimResult,
     observer::{RunId, RunKind, SimEvent, SimObserver},
 };
 use simvar_threads_example::{ACCOUNTS, STARTING_BALANCE, run_bank};
@@ -139,6 +142,8 @@ pub struct Run {
     pub seed: u64,
     pub epoch_offset: u64,
     pub success: bool,
+    /// Cut short before it finished (by another run's failure or a stop).
+    pub cancelled: bool,
     pub fingerprint: Option<Fingerprint>,
 }
 
@@ -147,10 +152,15 @@ pub fn finished_runs(events: &[SimEvent]) -> Vec<Run> {
     events
         .iter()
         .filter_map(|event| match event {
-            SimEvent::RunFinished { id, success, .. } => Some((*id, *success)),
+            SimEvent::RunFinished {
+                id,
+                success,
+                cancelled,
+                ..
+            } => Some((*id, *success, *cancelled)),
             _ => None,
         })
-        .map(|(id, success)| {
+        .map(|(id, success, cancelled)| {
             let (kind, worker, seed, epoch_offset) = events
                 .iter()
                 .find_map(|event| match event {
@@ -178,6 +188,7 @@ pub fn finished_runs(events: &[SimEvent]) -> Vec<Run> {
                 seed,
                 epoch_offset,
                 success,
+                cancelled,
                 fingerprint,
             }
         })
@@ -190,4 +201,93 @@ pub fn set_env(vars: &[(&str, &str)]) {
         // SAFETY: every test sets its environment first, before starting any thread.
         unsafe { std::env::set_var(name, value) };
     }
+}
+
+/// A fleet whose first run fails once `in_flight` runs have started, while the others are
+/// still running: they run far longer than the failing one, and are cut short by it.
+#[derive(Debug, Clone)]
+pub struct CutShort {
+    /// Runs started so far (in-process replays included).
+    started: Arc<AtomicU64>,
+    in_flight: u64,
+}
+
+impl CutShort {
+    pub fn new(in_flight: u64) -> Self {
+        Self {
+            started: Arc::new(AtomicU64::new(0)),
+            in_flight,
+        }
+    }
+}
+
+impl SimBootstrap for CutShort {
+    fn build_sim(&self, mut config: SimConfig) -> SimConfig {
+        // Far longer than the failing run waits for the others to start.
+        config.duration = Duration::from_secs(100);
+        config
+    }
+
+    fn on_start(&self, sim: &mut impl Sim) {
+        let first = self.started.fetch_add(1, Ordering::SeqCst) == 0
+            // A replay in a fresh process (of a run cut short, before the fix) only runs.
+            && std::env::var_os("SIMULATOR_DIGEST_OUT").is_none();
+        let started = Arc::clone(&self.started);
+        let in_flight = self.in_flight;
+        sim.client("worker", async move {
+            if first {
+                while started.load(Ordering::SeqCst) < in_flight {
+                    simvar::switchy::unsync::time::sleep(Duration::from_millis(1)).await;
+                }
+                return Err(Box::new(std::io::Error::other("the first run failed"))
+                    as Box<dyn std::error::Error + Send>);
+            }
+            loop {
+                simvar::switchy::unsync::time::sleep(Duration::from_millis(1)).await;
+            }
+        });
+    }
+}
+
+/// `results` and `events` show one failed run and `in_flight - 1` runs cut short by it: no
+/// other failure, no determinism failure, and no run cut short counted as a pass.
+pub fn assert_cut_short(results: &[SimResult], events: &[SimEvent], in_flight: u64) {
+    let failed: Vec<_> = results.iter().filter(|r| r.is_failure()).collect();
+    assert_eq!(failed.len(), 1, "{results:#?}");
+    assert!(
+        failed[0].to_string().contains("the first run failed"),
+        "{}",
+        failed[0]
+    );
+    assert!(
+        results
+            .iter()
+            .all(|r| !r.to_string().contains("non-deterministic")),
+        "{results:#?}"
+    );
+    // The runs in flight when it failed, and no more: the fleet ended.
+    assert_eq!(results.len() as u64, in_flight, "{results:#?}");
+    assert!(results.iter().all(|r| !r.is_success()), "{results:#?}");
+    let cancelled = results.iter().filter(|r| r.is_cancelled()).count() as u64;
+    assert_eq!(cancelled, in_flight - 1, "{results:#?}");
+
+    // Observers hear the same: one failure, the rest cancelled, no replay (no verify run).
+    let runs = finished_runs(events);
+    assert_eq!(runs.len() as u64, in_flight, "{runs:#?}");
+    assert!(
+        runs.iter().all(|run| run.kind == RunKind::Fleet),
+        "{runs:#?}"
+    );
+    assert!(runs.iter().all(|run| !run.success), "{runs:#?}");
+    assert_eq!(
+        runs.iter().filter(|run| run.cancelled).count() as u64,
+        in_flight - 1,
+        "{runs:#?}"
+    );
+
+    let status = simvar::control().status();
+    assert_eq!(status.active, 0, "{status:?}");
+    assert_eq!(status.failed, 1, "{status:?}");
+    assert_eq!(status.completed, 1, "{status:?}");
+    assert_eq!(status.cancelled, in_flight - 1, "{status:?}");
 }

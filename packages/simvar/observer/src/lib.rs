@@ -53,6 +53,9 @@ pub enum Verification {
     Same,
     /// The replay could not be made.
     Error(String),
+    /// The job's run was cut short (by a stop) before it finished, so it was not replayed: a
+    /// replay would run on to its end and differ for that alone.
+    Cancelled,
 }
 
 /// Something that happened in a simulation.
@@ -100,8 +103,11 @@ pub enum SimEvent {
         id: RunId,
         /// Its seed.
         seed: u64,
-        /// Whether it succeeded.
+        /// Whether it succeeded: ran to its end and passed. `false` for a cancelled run too.
         success: bool,
+        /// Whether it was cut short before it finished, by another fleet run's failure or a
+        /// stop: it then neither passed nor failed (and `success` is `false`).
+        cancelled: bool,
         /// The harness's report of the run, including how to replay it.
         report: String,
         /// The steps it ran.
@@ -161,8 +167,15 @@ impl fmt::Debug for SimEvent {
             }
             Self::Progress { id, step, .. } => write!(f, "Progress({id:?}, step {step})"),
             Self::RunFinished {
-                id, seed, success, ..
-            } => write!(f, "RunFinished({id:?}, seed {seed}, success {success})"),
+                id,
+                seed,
+                success,
+                cancelled,
+                ..
+            } => write!(
+                f,
+                "RunFinished({id:?}, seed {seed}, success {success}, cancelled {cancelled})"
+            ),
             Self::Shrink {
                 id,
                 attempts,

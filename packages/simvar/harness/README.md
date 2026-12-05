@@ -89,6 +89,9 @@ let results = run_simulation(MySimulation)?;
 for result in results {
     if result.is_success() {
         println!("Run {} succeeded", result.props().run_number);
+    } else if result.is_cancelled() {
+        // Cut short by another run's failure, or a stop: neither passed nor failed.
+        println!("Run {} was cancelled", result.props().run_number);
     } else {
         println!("Run {} failed", result.props().run_number);
     }
@@ -226,7 +229,7 @@ faults.
 
 - `SIMULATOR_RUNS`: Number of simulation runs (default: 1), or `forever` to run until stopped (only failed runs' results are then kept)
 - `SIMULATOR_MAX_PARALLEL`: Maximum parallel runs (default: CPU cores)
-- `SIMULATOR_ON_FAILURE`: `stop` (default) ends the simulation at the first failed run; `continue` records and reports it and keeps starting runs
+- `SIMULATOR_ON_FAILURE`: `stop` (default) ends the simulation at the first failed run; `continue` records and reports it and keeps starting runs. Runs a failure (or a stop) cuts short are reported cancelled (`SimResult::Cancelled`): neither passed nor failed, and never verified
 - `SIMULATOR_DURATION`: Simulation duration with unit suffix (e.g., "10s", "5000ms", "1000µs", "1000ns"; default: unlimited)
 - `SIMULATOR_SEED`: Fixed seed for deterministic runs
 - `SIMULATOR_EPOCH_OFFSET`: Fixed simulated epoch offset override (time feature)

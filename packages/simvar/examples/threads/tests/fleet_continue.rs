@@ -16,7 +16,11 @@ struct StopAtThirdFailure(std::sync::atomic::AtomicU64);
 
 impl SimObserver for StopAtThirdFailure {
     fn event(&self, event: SimEvent) {
-        if let SimEvent::RunFinished { success: false, .. } = event
+        if let SimEvent::RunFinished {
+            success: false,
+            cancelled: false,
+            ..
+        } = event
             && self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 == 3
         {
             simvar::control().stop();
@@ -38,15 +42,26 @@ fn a_continuing_fleet_keeps_running_past_failures() {
     let results = simvar::run_simulation(TracedBank { racy: true }).unwrap();
 
     let runs = finished_runs(&recorder.events());
-    let failures = runs.iter().filter(|run| !run.success).count();
+    // The stop cuts the runs in progress short: they are cancelled, not failed.
+    let failures = runs
+        .iter()
+        .filter(|run| !run.success && !run.cancelled)
+        .count();
     assert!(failures >= 3, "{runs:?}");
     // Runs kept starting after the first failure.
-    let first_failure = runs.iter().position(|run| !run.success).unwrap();
+    let first_failure = runs
+        .iter()
+        .position(|run| !run.success && !run.cancelled)
+        .unwrap();
     assert!(runs.len() > first_failure + 1, "{runs:?}");
     // Every failure is reported, and only failures (the fleet is unbounded).
     assert_eq!(results.len(), failures);
-    assert!(results.iter().all(|result| !result.is_success()));
+    assert!(results.iter().all(simvar::SimResult::is_failure));
     let status = simvar::control().status();
     assert_eq!(status.failed, failures as u64);
-    assert_eq!(status.completed, runs.len() as u64);
+    assert_eq!(status.completed + status.cancelled, runs.len() as u64);
+    assert_eq!(
+        status.cancelled,
+        runs.iter().filter(|run| run.cancelled).count() as u64
+    );
 }

@@ -52,7 +52,8 @@ impl SimBootstrap for Simulator {
 fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let results = run_simulation(Simulator)?;
 
-    if results.iter().any(|x| !x.is_success()) {
+    // A run cut short (by a failure, which is reported too, or a stop) did not fail.
+    if results.iter().any(simvar::SimResult::is_failure) {
         return Ok(ExitCode::FAILURE);
     }
 

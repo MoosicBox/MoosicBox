@@ -23,7 +23,7 @@ fn a_shrink_job_reports_a_smaller_schedule_that_still_fails() {
 
     // The default `SIMULATOR_ON_FAILURE=stop`: the first failure ends the fleet.
     let results = simvar::run_simulation(TracedBank { racy: true }).unwrap();
-    assert!(results.iter().any(|result| !result.is_success()));
+    assert!(results.iter().any(simvar::SimResult::is_failure));
     let failed = *finished_runs(&recorder.events())
         .iter()
         .find(|run| !run.success)

@@ -51,10 +51,13 @@ pub struct FleetStatus {
     pub max_parallel: u64,
     /// Fleet runs in progress.
     pub active: u64,
-    /// Fleet runs finished, passed or failed.
+    /// Fleet runs finished, passed or failed (not those cancelled).
     pub completed: u64,
     /// Fleet runs that failed (included in `completed`).
     pub failed: u64,
+    /// Fleet runs cut short before they finished, by another run's failure or a stop
+    /// (not included in `completed`): they neither passed nor failed.
+    pub cancelled: u64,
 }
 
 /// An in-process replay of an earlier run, for [`FleetControl::replay`].
@@ -105,6 +108,7 @@ pub struct FleetState {
     pub active: u64,
     pub completed: u64,
     pub failed: u64,
+    pub cancelled: u64,
     /// Worker threads alive.
     pub workers: u64,
     /// Worker slots in use; a new worker takes the lowest free one.
@@ -206,6 +210,7 @@ impl FleetControl {
             active: state.active,
             completed: state.completed,
             failed: state.failed,
+            cancelled: state.cancelled,
         }
     }
 

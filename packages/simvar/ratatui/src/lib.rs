@@ -37,6 +37,8 @@ struct RunInfo {
     steps: Option<u64>,
     progress: f64,
     failed: bool,
+    /// Cut short by another run's failure or a stop.
+    cancelled: bool,
 }
 
 /// What the display knows, built from events.
@@ -67,6 +69,7 @@ impl State {
                         steps,
                         progress: 0.0,
                         failed: false,
+                        cancelled: false,
                     },
                 );
             }
@@ -79,7 +82,11 @@ impl State {
                 }
             }
             SimEvent::RunFinished {
-                id, success, steps, ..
+                id,
+                success,
+                cancelled,
+                steps,
+                ..
             } => {
                 self.completed += 1;
                 if let Some(info) = self.workers.get_mut(&id.worker) {
@@ -89,7 +96,8 @@ impl State {
                         let progress = (steps as f64 / total.max(1) as f64).clamp(0.0, 1.0);
                         info.progress = progress;
                     }
-                    info.failed = !success;
+                    info.failed = !success && !cancelled;
+                    info.cancelled = cancelled;
                 }
             }
             _ => {}
@@ -286,6 +294,8 @@ fn render(state: &State, frame: &mut Frame) {
         for (&area, (worker, info)) in rows.iter().zip(workers.by_ref()) {
             let style = if info.failed {
                 Style::new().red()
+            } else if info.cancelled {
+                Style::new().yellow()
             } else {
                 Style::new().white()
             };
@@ -328,6 +338,7 @@ mod tests {
             id: RunId { worker, run },
             seed: 0,
             success,
+            cancelled: false,
             report: String::new(),
             steps,
             real_time: std::time::Duration::ZERO,
@@ -366,6 +377,26 @@ mod tests {
         assert!(info.failed);
         assert!((info.progress - 0.4).abs() < f64::EPSILON);
         assert_eq!(state.completed, 2);
+    }
+
+    #[test]
+    fn a_cancelled_run_is_not_shown_as_failed() {
+        let mut state = State::default();
+        state.apply(&started(1, 1, 7, Some(100)));
+        state.apply(&SimEvent::RunFinished {
+            id: RunId { worker: 1, run: 1 },
+            seed: 7,
+            success: false,
+            cancelled: true,
+            report: String::new(),
+            steps: 30,
+            real_time: std::time::Duration::ZERO,
+            sim_time: std::time::Duration::ZERO,
+        });
+        let info = state.workers[&1];
+        assert!(!info.failed);
+        assert!(info.cancelled);
+        assert_eq!(info.step, 30);
     }
 
     #[test]

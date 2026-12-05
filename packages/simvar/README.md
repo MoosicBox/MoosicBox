@@ -101,7 +101,10 @@ By default, the `all` feature is enabled. Individual features can be selected:
   `forever` to run until stopped (only failed runs' results are then kept)
 - **`SIMULATOR_MAX_PARALLEL`**: Maximum parallel runs (default: number of CPUs)
 - **`SIMULATOR_ON_FAILURE`**: `stop` (default) ends the simulation at the first
-  failed run; `continue` records and reports it and keeps starting runs
+  failed run; `continue` records and reports it and keeps starting runs. Runs in
+  progress when a failure (or a stop) ends the simulation are cut short: they are
+  reported cancelled (`SimResult::Cancelled`), neither passed nor failed, and are
+  not verified
 - **`SIMULATOR_SEED`**: The first run's seed (default random)
 - **`SIMULATOR_VERIFY_DETERMINISM`**: replay every run and fail if the replay
   observed anything differently: the thread schedule, processes and terminal output,
@@ -129,7 +132,8 @@ dashboard, a test) while it runs:
 - `set_max_parallel(n)`: grow or shrink the pool of workers (has no effect when
   the simulation started with `SIMULATOR_MAX_PARALLEL=0`)
 - `stop()`: end the simulation, as `end_sim()` does
-- `status()`: a `FleetStatus` of paused, `max_parallel`, active, completed and failed runs
+- `status()`: a `FleetStatus` of paused, `max_parallel`, active, completed, failed and
+  cancelled runs
 - `replay(ReplayRequest { seed, epoch_offset, control })`: re-run an earlier run
   exactly, in-process, on a thread of its own
 - `shrink(seed, epoch_offset)` (`thread` feature): shrink an earlier failed run's

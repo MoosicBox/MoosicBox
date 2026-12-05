@@ -20,7 +20,7 @@ fn a_verify_job_reports_a_run_that_fails_again_as_reproduced() {
     let recorder = Recorder::install();
 
     let results = simvar::run_simulation(TracedBank { racy: true }).unwrap();
-    assert!(results.iter().any(|result| !result.is_success()));
+    assert!(results.iter().any(simvar::SimResult::is_failure));
     let failed = *finished_runs(&recorder.events())
         .iter()
         .find(|run| !run.success)

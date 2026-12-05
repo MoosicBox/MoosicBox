@@ -28,3 +28,8 @@ fail-on-warnings = [
 [[test]]
 harness = false
 name    = "verify_process"
+
+# Its own `main`: a run verified in a fresh process is replayed by running this program again.
+[[test]]
+harness = false
+name    = "fleet_cut_short_process"

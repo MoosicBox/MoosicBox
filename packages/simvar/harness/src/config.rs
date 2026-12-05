@@ -232,8 +232,8 @@ pub struct SimRunProperties {
 
 /// Result of a simulation run.
 ///
-/// Indicates whether the simulation succeeded or failed, along with properties
-/// and runtime metrics.
+/// Indicates whether the simulation succeeded, failed, or was cancelled before it finished,
+/// along with properties and runtime metrics.
 #[derive(Debug)]
 pub enum SimResult {
     /// Simulation completed successfully.
@@ -254,6 +254,15 @@ pub enum SimResult {
         /// Panic message, if the failure was due to a panic.
         panic: Option<String>,
     },
+    /// Simulation was cut short before it finished, by another fleet run's failure (which
+    /// ends the fleet under `SIMULATOR_ON_FAILURE=stop`) or by a stop: it neither passed nor
+    /// failed, and was not verified.
+    Cancelled {
+        /// Properties of the simulation run.
+        props: SimProperties,
+        /// Runtime metrics from the run, up to where it was cut short.
+        run: SimRunProperties,
+    },
 }
 
 impl SimResult {
@@ -261,7 +270,9 @@ impl SimResult {
     #[must_use]
     pub const fn props(&self) -> &SimProperties {
         match self {
-            Self::Success { props, .. } | Self::Fail { props, .. } => props,
+            Self::Success { props, .. }
+            | Self::Fail { props, .. }
+            | Self::Cancelled { props, .. } => props,
         }
     }
 
@@ -275,14 +286,28 @@ impl SimResult {
     #[must_use]
     pub const fn run(&self) -> &SimRunProperties {
         match self {
-            Self::Success { run, .. } | Self::Fail { run, .. } => run,
+            Self::Success { run, .. } | Self::Fail { run, .. } | Self::Cancelled { run, .. } => run,
         }
     }
 
-    /// Returns `true` if the simulation succeeded.
+    /// Returns `true` if the simulation succeeded: it ran to its end and passed (and, with
+    /// determinism verification on, its replay observed the same).
     #[must_use]
     pub const fn is_success(&self) -> bool {
         matches!(self, Self::Success { .. })
+    }
+
+    /// Returns `true` if the simulation failed. A cancelled run did not fail.
+    #[must_use]
+    pub const fn is_failure(&self) -> bool {
+        matches!(self, Self::Fail { .. })
+    }
+
+    /// Returns `true` if the simulation was cut short before it finished (see
+    /// [`Self::Cancelled`]): it neither passed nor failed.
+    #[must_use]
+    pub const fn is_cancelled(&self) -> bool {
+        matches!(self, Self::Cancelled { .. })
     }
 }
 
@@ -335,6 +360,12 @@ impl std::fmt::Display for SimResult {
 
         let (error, panic) = match self {
             Self::Success { .. } => (String::new(), String::new()),
+            Self::Cancelled { .. } => (
+                "\n\nCancelled: another run's failure, or a stop, ended this run before it \
+                 finished; it was not verified"
+                    .to_owned(),
+                String::new(),
+            ),
             Self::Fail { error, panic, .. } => (
                 error
                     .as_ref()
@@ -633,14 +664,28 @@ mod tests {
             run: run.clone(),
         };
         assert!(success.is_success());
+        assert!(!success.is_failure());
+        assert!(!success.is_cancelled());
 
         let fail = SimResult::Fail {
-            props,
-            run,
+            props: props.clone(),
+            run: run.clone(),
             error: Some("test error".to_string()),
             panic: None,
         };
         assert!(!fail.is_success());
+        assert!(fail.is_failure());
+        assert!(!fail.is_cancelled());
+
+        // A run cut short neither passed nor failed.
+        let cancelled = SimResult::Cancelled { props, run };
+        assert!(!cancelled.is_success());
+        assert!(!cancelled.is_failure());
+        assert!(cancelled.is_cancelled());
+        assert_eq!(cancelled.run().steps, 100);
+        let report = cancelled.to_string();
+        assert!(report.contains("successful=false"), "{report}");
+        assert!(report.contains("Cancelled:"), "{report}");
     }
 
     #[test_log::test]

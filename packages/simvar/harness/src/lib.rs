@@ -408,7 +408,7 @@ pub fn run_simulation<B: SimBootstrap>(
             "{}",
             results
                 .iter()
-                .filter(|x| !x.is_success())
+                .filter(|x| x.is_failure())
                 .map(SimResult::to_string)
                 .collect::<Vec<_>>()
                 .join("\n"),
@@ -451,14 +451,15 @@ impl<B: SimBootstrap> fleet::JobRunner for Jobs<B> {
                     record: true,
                 };
                 let first = simulation.run_once(number, None, Replay::Seed(seed), &spec);
-                let verification = if first.result.is_success() {
-                    match replay_in_fresh_process(&first) {
+                let verification = match &first.result {
+                    SimResult::Success { .. } => match replay_in_fresh_process(&first) {
                         Ok(replayed) => divergence(&first, &replayed)
                             .map_or(Verification::Same, Verification::Diverged),
                         Err(error) => Verification::Error(error),
-                    }
-                } else {
-                    Verification::Failed(first.result.to_string())
+                    },
+                    // A stop cut it short: a replay would run on to its end, and differ.
+                    SimResult::Cancelled { .. } => Verification::Cancelled,
+                    SimResult::Fail { .. } => Verification::Failed(first.result.to_string()),
                 };
                 notify_observers(&SimEvent::Verified {
                     id: spec.id(number, None),
@@ -747,8 +748,8 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
         .unwrap_or("(not a string)")
 }
 
-/// Count a finished fleet run and keep its result (only a failure's, when the fleet is
-/// unbounded, so memory stays flat).
+/// Count a finished fleet run (a cancelled one apart from the completed) and keep its result
+/// (only a failure's, when the fleet is unbounded, so memory stays flat).
 fn finish_run(
     control: &FleetControl,
     runs: Option<u64>,
@@ -759,13 +760,17 @@ fn finish_run(
     {
         let mut state = control.lock();
         state.active -= 1;
-        state.completed += 1;
-        if !result.is_success() {
+        if result.is_cancelled() {
+            state.cancelled += 1;
+        } else {
+            state.completed += 1;
+        }
+        if result.is_failure() {
             state.failed += 1;
         }
     }
     control.notify();
-    if runs.is_some() || !result.is_success() {
+    if runs.is_some() || result.is_failure() {
         results
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -919,10 +924,11 @@ impl<'a, B: SimBootstrap> Simulation<'a, B> {
     /// Run fleet run `run_number` on worker slot `worker` once (shrinking a failure's schedule
     /// if asked to), and with determinism verification on, run the same seed again and fail
     /// if the two runs' traces differ. A failure ends the simulation, unless the fleet
-    /// continues after failures.
+    /// continues after failures. A run cut short (cancelled) is neither verified nor a
+    /// failure.
     fn run(&self, run_number: u64, thread_id: Option<u64>, worker: u64) -> SimResult {
         let result = self.run_checked(run_number, thread_id, &RunSpec::fleet(worker));
-        if !result.is_success() && stop_on_failure() {
+        if result.is_failure() && stop_on_failure() {
             end_fleet();
         }
         result
@@ -930,13 +936,18 @@ impl<'a, B: SimBootstrap> Simulation<'a, B> {
 
     fn run_checked(&self, run_number: u64, thread_id: Option<u64>, spec: &RunSpec) -> SimResult {
         let first = self.run_once(run_number, thread_id, Replay::No, spec);
-        if !first.result.is_success() {
-            return self.shrunk(run_number, thread_id, first, spec);
+        match first.result {
+            SimResult::Success { .. } => {}
+            // Cut short by another run's failure or a stop: a replay would run on to the end
+            // this run never reached, and differ from it for that alone. Nothing to verify.
+            SimResult::Cancelled { .. } => return first.result,
+            SimResult::Fail { .. } => return self.shrunk(run_number, thread_id, first, spec),
         }
         let replayed = match verify_mode() {
             Verify::Off => return first.result,
             Verify::InProcess => {
                 let again = self.run_once(run_number, thread_id, Replay::Seed(first.seed), spec);
+                // A failed replay fails the run; one cut short leaves it unverified, cancelled.
                 if !again.result.is_success() {
                     return again.result;
                 }
@@ -1061,7 +1072,7 @@ impl<'a, B: SimBootstrap> Simulation<'a, B> {
                 spec,
             );
             tried += 1;
-            let failed = (!outcome.result.is_success()).then_some(outcome.schedule);
+            let failed = outcome.result.is_failure().then_some(outcome.schedule);
             if let Some(followed) = &failed {
                 best = best.min(followed.choices.len());
             }
@@ -1095,7 +1106,7 @@ impl<'a, B: SimBootstrap> Simulation<'a, B> {
                 schedule,
             });
         };
-        if first.result.is_success() {
+        if !first.result.is_failure() {
             report(0, original_len, None, true);
             return;
         }
@@ -1245,6 +1256,9 @@ impl<'a, B: SimBootstrap> Simulation<'a, B> {
         // reconfigured (a bootstrap setting the step multiplier in `on_start`, say).
         let start = switchy::time::instant_now();
         let real_start = Instant::now();
+        // Whether the simulation's end (another fleet run's failure, or a stop) cut this run
+        // short: it then stops early, and is reported cancelled rather than passed.
+        let mut cut_short = false;
 
         self.bootstrap.on_start(&mut managed_sim);
 
@@ -1270,6 +1284,11 @@ impl<'a, B: SimBootstrap> Simulation<'a, B> {
             managed_sim.start();
 
             loop {
+                // From here the run only winds down: it never reaches its own end. (Checked
+                // on every step: a shrinking replay on another worker may reset the token.)
+                if is_global_simulator_cancelled() {
+                    cut_short = true;
+                }
                 // A panic that ends only this run (see the panic hook) cancels it here.
                 if run_state.cancelled.load(Ordering::SeqCst) && !is_simulator_cancelled() {
                     cancel_simulation();
@@ -1308,6 +1327,11 @@ impl<'a, B: SimBootstrap> Simulation<'a, B> {
 
             Ok::<_, Error>(())
         }));
+        // A client that saw the cancellation within the last step finished early, ending the
+        // run as if it had completed.
+        if is_global_simulator_cancelled() {
+            cut_short = true;
+        }
 
         self.bootstrap.on_end(&mut managed_sim);
 
@@ -1402,8 +1426,6 @@ impl<'a, B: SimBootstrap> Simulation<'a, B> {
         // Another run's failure (or a stop) cut this one short: its threads were cut off, not
         // leaked.
         #[cfg(feature = "thread")]
-        let cut_short = spec.kind == RunKind::Fleet && END_SIM.load(Ordering::SeqCst);
-        #[cfg(feature = "thread")]
         let result = match result {
             SimResult::Success { props, run }
                 if !leaked_threads.is_empty() && !allow_thread_leaks() && !cut_short =>
@@ -1420,8 +1442,13 @@ impl<'a, B: SimBootstrap> Simulation<'a, B> {
             }
             other => other,
         };
+        // A run cut short did not pass: it never reached its end. (A failure stays one.)
+        let result = match result {
+            SimResult::Success { props, run } if cut_short => SimResult::Cancelled { props, run },
+            other => other,
+        };
 
-        if !result.is_success() && spec.kind == RunKind::Fleet && stop_on_failure() {
+        if result.is_failure() && spec.kind == RunKind::Fleet && stop_on_failure() {
             // Start no more runs; the run's caller ends the simulation once it is done with
             // this failure (shrinking it, for example).
             END_SIM.store(true, Ordering::SeqCst);
@@ -1453,6 +1480,7 @@ impl<'a, B: SimBootstrap> Simulation<'a, B> {
             id: run_id,
             seed,
             success: result_is_success(&result),
+            cancelled: result.is_cancelled(),
             report: result.to_string(),
             steps,
             real_time: real_start.elapsed(),

@@ -35,7 +35,7 @@ impl SimBootstrap for DetachedPanic {
 fn a_panic_on_an_unjoined_thread_fails_its_fleet_run() {
     set_env(&[("SIMULATOR_RUNS", "4"), ("SIMULATOR_MAX_PARALLEL", "1")]);
     let results = simvar::run_simulation(DetachedPanic).unwrap();
-    let failed = results.iter().filter(|result| !result.is_success()).count();
+    let failed = results.iter().filter(|result| result.is_failure()).count();
     assert_eq!(failed, 1, "{results:?}");
     assert!(
         results
