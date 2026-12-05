@@ -119,7 +119,16 @@ pub enum LibraryFavoriteArtistsError {
     DatabaseFetch(#[from] DatabaseFetchError),
 }
 
-/// Retrieves a paginated list of favorite artists from the library.
+/// How many rows a page from `offset` of at most `limit` items reaches.
+const fn rows_through(offset: u32, limit: u32) -> usize {
+    (offset as usize).saturating_add(limit as usize)
+}
+
+/// Retrieves a paginated list of favorite artists from the library, lowest
+/// ID first.
+///
+/// The database counts the artists and reads only as many as the page
+/// reaches. Without a limit, the page holds every artist from `offset` on.
 ///
 /// # Errors
 ///
@@ -135,13 +144,14 @@ pub async fn favorite_artists(
     #[allow(clippy::used_underscore_binding)] _order_direction: Option<LibraryArtistOrderDirection>,
 ) -> PagingResult<LibraryArtist, LibraryFavoriteArtistsError> {
     let offset = offset.unwrap_or(0);
-    let limit = limit.unwrap_or(100);
-
-    let items = db::get_artists(db).await?;
+    let total = u32::try_from(db::count_artists(db).await?).unwrap_or(u32::MAX);
+    let items = db::get_first_artists(db, limit.map(|limit| rows_through(offset, limit)))
+        .await?
+        .into_iter()
+        .skip(offset as usize)
+        .collect::<Vec<_>>();
+    let limit = limit.unwrap_or(total);
     log::trace!("Received favorite artists response: {items:?}");
-
-    #[allow(clippy::cast_possible_truncation)]
-    let total = items.len() as u32;
 
     let db = db.to_owned();
 
@@ -648,7 +658,11 @@ pub enum LibraryFavoriteTracksError {
     DatabaseFetch(#[from] DatabaseFetchError),
 }
 
-/// Retrieves a paginated list of favorite tracks from the library.
+/// Retrieves a paginated list of favorite tracks from the library, or of the
+/// tracks with `track_ids`, lowest ID first.
+///
+/// The database counts the tracks and reads only as many as the page
+/// reaches. Without a limit, the page holds every track from `offset` on.
 ///
 /// # Errors
 ///
@@ -665,13 +679,18 @@ pub async fn favorite_tracks(
     #[allow(clippy::used_underscore_binding)] _order_direction: Option<LibraryTrackOrderDirection>,
 ) -> PagingResult<LibraryTrack, LibraryFavoriteTracksError> {
     let offset = offset.unwrap_or(0);
-    let limit = limit.unwrap_or(100);
-
-    let items = db::get_tracks(db, track_ids).await?;
+    let total = u32::try_from(db::count_tracks(db, track_ids).await?).unwrap_or(u32::MAX);
+    let items = db::get_first_tracks(
+        db,
+        track_ids,
+        limit.map(|limit| rows_through(offset, limit)),
+    )
+    .await?
+    .into_iter()
+    .skip(offset as usize)
+    .collect::<Vec<_>>();
+    let limit = limit.unwrap_or(total);
     log::trace!("Received favorite tracks response: {items:?}");
-
-    #[allow(clippy::cast_possible_truncation)]
-    let total = items.len() as u32;
 
     Ok(PagingResponse {
         page: Page::WithTotal {

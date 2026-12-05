@@ -1,0 +1,432 @@
+//! Artist and track listings page in the database and still return exactly
+//! what paging the full list in memory returned. The same checks, along with
+//! the album listings, run against `PostgreSQL` when `POSTGRES_TEST_URL` is
+//! set.
+
+use std::sync::Arc;
+
+use moosicbox_library::{
+    db::{self, Hidden},
+    favorite_albums, favorite_artists, favorite_tracks, filter_albums,
+    models::{HiddenKind, LibraryArtist},
+    sort_albums,
+};
+use moosicbox_music_api_models::{AlbumFilters, AlbumsRequest};
+use moosicbox_music_models::{AlbumSort, ApiSource, ApiSources, TrackApiSource, id::Id};
+use moosicbox_paging::PagingRequest;
+use pretty_assertions::assert_eq;
+use switchy_database::{
+    DatabaseValue,
+    profiles::LibraryDatabase,
+    query::{FilterableQuery as _, SortDirection},
+};
+
+async fn sqlite_library() -> LibraryDatabase {
+    let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
+    moosicbox_schema::migrate_library_sqlite(&*db)
+        .await
+        .unwrap();
+    LibraryDatabase::from(Arc::new(db))
+}
+
+fn tidal() -> ApiSource {
+    ApiSource::register("Tidal", "Tidal")
+}
+
+async fn add_artist(db: &LibraryDatabase, id: i64, title: &str, api_sources: &ApiSources) {
+    db.insert("artists")
+        .value("id", id)
+        .value("title", title)
+        .value("cover", "")
+        .value("api_sources", serde_json::to_string(api_sources).unwrap())
+        .execute(&**db)
+        .await
+        .unwrap();
+}
+
+/// An album added at `date_added`, as `YYYY-MM-DD HH:MM:SS`.
+async fn add_album(db: &LibraryDatabase, id: i64, artist_id: i64, title: &str, date_added: &str) {
+    db.insert("albums")
+        .value("id", id)
+        .value("artist_id", artist_id)
+        .value("title", title)
+        .value("date_released", DatabaseValue::Null)
+        .value("artwork", DatabaseValue::Null)
+        .value("directory", format!("/music/{id}"))
+        .value("blur", 0_i64)
+        .execute(&**db)
+        .await
+        .unwrap();
+
+    // A literal, so each database reads it as its own date type
+    db.exec_raw(&format!(
+        "UPDATE albums SET date_added = '{date_added}' WHERE id = {id}"
+    ))
+    .await
+    .unwrap();
+}
+
+/// A track's album, source and `(bit_depth, sample_rate)` sizes.
+type TrackSeed<'a> = (i64, &'a TrackApiSource, &'a [(i64, i64)]);
+
+/// A track with a size for each `(bit_depth, sample_rate)` in `sizes`.
+async fn add_track(
+    db: &LibraryDatabase,
+    id: i64,
+    album_id: i64,
+    source: &TrackApiSource,
+    sizes: &[(i64, i64)],
+) {
+    db.insert("tracks")
+        .value("id", id)
+        .value("album_id", album_id)
+        .value("number", id)
+        .value("title", format!("Track {id}"))
+        .value("duration", 60.0)
+        .value("file", format!("/music/{id}.flac"))
+        .value("format", "FLAC")
+        .value("source", source.to_string())
+        .execute(&**db)
+        .await
+        .unwrap();
+
+    for (bit_depth, sample_rate) in sizes {
+        db.insert("track_sizes")
+            .value("track_id", id)
+            .value("bytes", 1000_i64)
+            .value("format", "FLAC")
+            .value("bit_depth", *bit_depth)
+            .value("sample_rate", *sample_rate)
+            .value("channels", 2_i64)
+            .execute(&**db)
+            .await
+            .unwrap();
+    }
+}
+
+/// Six artists, added out of ID order, with albums and tracks, some tracks
+/// with several sizes of their format and some streamed. Artist 5 and album
+/// 6 are hidden, and so is track 9.
+async fn seed(db: &LibraryDatabase) {
+    let local = TrackApiSource::Local;
+    let tidal_track = TrackApiSource::Api(tidal());
+
+    for (id, title) in [
+        (3, "the band"),
+        (1, "Beatles"),
+        (6, "Ásgeir"),
+        (2, "Zappa"),
+        (5, "Hidden Artist"),
+        (4, "Bob"),
+    ] {
+        add_artist(db, id, title, &ApiSources::default()).await;
+    }
+    add_artist(
+        db,
+        7,
+        "Tidal Artist",
+        &ApiSources::default().with_source(tidal(), Id::Number(777)),
+    )
+    .await;
+
+    for (id, artist_id, title, added) in [
+        (1, 1, "Abbey Road", "2024-01-01 00:00:00"),
+        (2, 2, "Hot Rats", "2023-01-01 00:00:00"),
+        (3, 3, "The Band", "2025-01-01 00:00:00"),
+        (4, 6, "Afterglow", "2024-02-01 00:00:00"),
+        (5, 5, "Hidden By Artist", "2024-03-01 00:00:00"),
+        (6, 4, "Hidden Album", "2024-04-01 00:00:00"),
+        (7, 7, "Streamed", "2024-05-01 00:00:00"),
+    ] {
+        add_album(db, id, artist_id, title, added).await;
+    }
+
+    let tracks: [TrackSeed<'_>; 12] = [
+        (1, &local, &[(16, 44_100), (24, 96_000)]),
+        (1, &local, &[(16, 44_100)]),
+        (2, &local, &[(16, 44_100)]),
+        (3, &local, &[(24, 192_000), (16, 44_100), (24, 96_000)]),
+        (4, &local, &[(16, 48_000)]),
+        (5, &local, &[(16, 44_100)]),
+        (6, &local, &[(16, 44_100)]),
+        (7, &tidal_track, &[]),
+        (2, &local, &[(16, 44_100)]),
+        (4, &local, &[]),
+        (3, &local, &[(16, 44_100)]),
+        (1, &local, &[(16, 44_100)]),
+    ];
+    for (id, (album_id, source, sizes)) in (1..).zip(tracks) {
+        add_track(db, id, album_id, source, sizes).await;
+    }
+
+    assert!(
+        db::set_hidden(db, HiddenKind::Artist, 5, true)
+            .await
+            .unwrap()
+    );
+    assert!(
+        db::set_hidden(db, HiddenKind::Album, 6, true)
+            .await
+            .unwrap()
+    );
+    assert!(
+        db::set_hidden(db, HiddenKind::Track, 9, true)
+            .await
+            .unwrap()
+    );
+}
+
+/// The pages callers ask for: none, the default, ones that cut through a
+/// track's rows for its sizes, past the end and empty.
+fn pages() -> Vec<(Option<u32>, Option<u32>)> {
+    vec![
+        (None, None),
+        (Some(0), None),
+        (Some(2), None),
+        (None, Some(3)),
+        (Some(0), Some(3)),
+        (Some(1), Some(2)),
+        (Some(3), Some(4)),
+        (Some(5), Some(100)),
+        (Some(50), Some(10)),
+        (Some(0), Some(0)),
+    ]
+}
+
+/// What artist listings returned before they paged in the database: every
+/// artist that isn't hidden, in ID order, paged in memory.
+async fn artists_in_memory(db: &LibraryDatabase) -> Vec<LibraryArtist> {
+    use moosicbox_json_utils::ToValueType as _;
+
+    let rows = db
+        .select("artists")
+        .where_eq("hidden", 0_i64)
+        .sort("id", SortDirection::Asc)
+        .execute(&**db)
+        .await
+        .unwrap();
+    rows.to_value_type().unwrap()
+}
+
+fn page_of<T: Clone>(all: &[T], offset: Option<u32>, limit: Option<u32>) -> Vec<T> {
+    all.iter()
+        .skip(offset.unwrap_or(0) as usize)
+        .take(limit.map_or(usize::MAX, |x| x as usize))
+        .cloned()
+        .collect()
+}
+
+async fn assert_artist_pages_match_in_memory(db: &LibraryDatabase) {
+    let all = artists_in_memory(db).await;
+    assert_eq!(
+        all.iter().map(|x| x.id).collect::<Vec<_>>(),
+        vec![1, 2, 3, 4, 6, 7]
+    );
+    assert_eq!(db::get_artists(db).await.unwrap(), all);
+    assert_eq!(db::count_artists(db).await.unwrap(), 6);
+
+    for (offset, limit) in pages() {
+        let response = favorite_artists(db, offset, limit, None, None)
+            .await
+            .unwrap();
+
+        assert_eq!(response.total(), Some(6), "{offset:?} {limit:?}");
+        assert_eq!(response.offset(), offset.unwrap_or(0));
+        assert_eq!(response.limit(), limit.unwrap_or(6));
+        assert_eq!(
+            response.items(),
+            &page_of(&all, offset, limit)[..],
+            "{offset:?} {limit:?}"
+        );
+    }
+}
+
+async fn assert_track_pages_match_in_memory(db: &LibraryDatabase) {
+    let id_lists: Vec<Option<Vec<Id>>> = vec![
+        None,
+        Some(vec![]),
+        Some(vec![Id::Number(3)]),
+        // Hidden tracks come back when asked for by ID, unknown IDs don't
+        Some(vec![
+            Id::Number(12),
+            Id::Number(9),
+            Id::Number(1),
+            Id::Number(4),
+            Id::Number(99),
+        ]),
+    ];
+
+    for ids in id_lists {
+        let all = db::get_tracks(db, ids.as_deref()).await.unwrap();
+        let total = u32::try_from(all.len()).unwrap();
+        assert_eq!(
+            db::count_tracks(db, ids.as_deref()).await.unwrap(),
+            u64::from(total)
+        );
+
+        let mut sorted = all.clone();
+        sorted.sort_by_key(|x| x.id);
+        assert_eq!(sorted, all, "tracks are listed lowest ID first");
+
+        for (offset, limit) in pages() {
+            let response = favorite_tracks(db, ids.as_deref(), offset, limit, None, None)
+                .await
+                .unwrap();
+
+            assert_eq!(
+                response.total(),
+                Some(total),
+                "{ids:?} {offset:?} {limit:?}"
+            );
+            assert_eq!(response.offset(), offset.unwrap_or(0));
+            assert_eq!(response.limit(), limit.unwrap_or(total));
+            assert_eq!(
+                response.items(),
+                &page_of(&all, offset, limit)[..],
+                "{ids:?} {offset:?} {limit:?}"
+            );
+        }
+    }
+
+    // Listing every track leaves out hidden ones and those of hidden albums
+    // and artists; a track has a row for each size of its format.
+    let listed = db::get_tracks(db, None).await.unwrap();
+    assert_eq!(
+        listed.iter().map(|x| x.id).collect::<Vec<_>>(),
+        vec![1, 1, 2, 3, 4, 4, 4, 5, 8, 10, 11, 12]
+    );
+}
+
+/// Album listings, paged in the database or in memory, against filtering,
+/// sorting and paging every album in memory.
+async fn assert_album_pages_match_in_memory(db: &LibraryDatabase) {
+    let albums = db::get_albums(db, Hidden::Exclude).await.unwrap();
+    assert_eq!(
+        albums.iter().map(|x| x.id).collect::<Vec<_>>(),
+        vec![7, 4, 3, 2, 1]
+    );
+
+    let sorts = [
+        None,
+        Some(AlbumSort::NameAsc),
+        Some(AlbumSort::ArtistDesc),
+        Some(AlbumSort::DateAddedAsc),
+        Some(AlbumSort::DateAddedDesc),
+    ];
+    let filters = [
+        None,
+        Some(AlbumFilters {
+            search: Some("band".into()),
+            ..AlbumFilters::default()
+        }),
+    ];
+    let pages = [
+        None,
+        Some(PagingRequest {
+            offset: 1,
+            limit: 2,
+        }),
+    ];
+
+    for sort in sorts {
+        for filters in &filters {
+            for page in &pages {
+                let request = AlbumsRequest {
+                    sort,
+                    filters: filters.clone(),
+                    page: page.clone(),
+                    ..AlbumsRequest::default()
+                };
+                let expected = sort_albums(filter_albums(&albums, &request).collect(), &request);
+                let total = u32::try_from(expected.len()).unwrap();
+                let expected = page_of(
+                    &expected.into_iter().cloned().collect::<Vec<_>>(),
+                    page.as_ref().map(|x| x.offset),
+                    page.as_ref().map(|x| x.limit),
+                );
+
+                let response = favorite_albums(db, &request).await.unwrap();
+
+                assert_eq!(response.total(), Some(total), "{request:?}");
+                assert_eq!(response.items(), &expected[..], "{request:?}");
+            }
+        }
+    }
+}
+
+#[test_log::test(switchy_async::test)]
+async fn artist_pages_match_paging_in_memory() {
+    let db = sqlite_library().await;
+    seed(&db).await;
+
+    assert_artist_pages_match_in_memory(&db).await;
+}
+
+#[test_log::test(switchy_async::test)]
+async fn track_pages_match_paging_in_memory() {
+    let db = sqlite_library().await;
+    seed(&db).await;
+
+    assert_track_pages_match_in_memory(&db).await;
+}
+
+#[test_log::test(switchy_async::test)]
+async fn album_pages_match_paging_in_memory() {
+    let db = sqlite_library().await;
+    seed(&db).await;
+
+    assert_album_pages_match_in_memory(&db).await;
+}
+
+/// The library listings against a real `PostgreSQL` server, on a database of
+/// their own there. Skipped when `POSTGRES_TEST_URL` is unset.
+mod postgres {
+    use std::sync::Arc;
+
+    use switchy_database::{Database, profiles::LibraryDatabase};
+    use switchy_database_connection::{Credentials, init_postgres_sqlx};
+
+    use super::{
+        assert_album_pages_match_in_memory, assert_artist_pages_match_in_memory,
+        assert_track_pages_match_in_memory, seed,
+    };
+
+    async fn fresh_library(name: &str) -> Option<LibraryDatabase> {
+        let url = std::env::var("POSTGRES_TEST_URL").ok()?;
+        let admin = Credentials::from_url(&url).unwrap();
+        let creds = Credentials::new(
+            admin.host().to_string(),
+            admin.port(),
+            name.to_string(),
+            admin.user().to_string(),
+            admin.password().map(ToString::to_string),
+        );
+        let admin = init_postgres_sqlx(admin).await.unwrap();
+        admin
+            .exec_raw(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+            .await
+            .unwrap();
+        admin
+            .exec_raw(&format!("CREATE DATABASE {name}"))
+            .await
+            .unwrap();
+
+        let db: Box<dyn Database> = init_postgres_sqlx(creds).await.unwrap();
+        moosicbox_schema::migrate_library_postgres(&*db)
+            .await
+            .unwrap();
+        Some(LibraryDatabase::from(Arc::new(db)))
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn library_listings_on_postgres() {
+        let Some(db) = fresh_library("moosicbox_library_listings").await else {
+            return;
+        };
+        seed(&db).await;
+
+        assert_artist_pages_match_in_memory(&db).await;
+        assert_track_pages_match_in_memory(&db).await;
+        assert_album_pages_match_in_memory(&db).await;
+    }
+}

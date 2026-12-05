@@ -283,18 +283,53 @@ pub async fn get_hidden_tracks(
         .to_value_type()?)
 }
 
-/// Retrieves the artists in the library, leaving out hidden ones.
+/// The artists the library lists: all but the hidden ones.
+fn listed_artists() -> SelectQuery<'static> {
+    select("artists").filter(not_hidden("artists"))
+}
+
+/// Retrieves the artists in the library, leaving out hidden ones, lowest ID
+/// first.
 ///
 /// # Errors
 ///
 /// * If there was a database error
 pub async fn get_artists(db: &LibraryDatabase) -> Result<Vec<LibraryArtist>, DatabaseFetchError> {
-    Ok(db
-        .select("artists")
-        .filter(not_hidden("artists"))
-        .execute(&**db)
+    get_first_artists(db, None).await
+}
+
+/// Retrieves the first `limit` artists [`get_artists`] returns, or all of
+/// them without a limit.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn get_first_artists(
+    db: &LibraryDatabase,
+    limit: Option<usize>,
+) -> Result<Vec<LibraryArtist>, DatabaseFetchError> {
+    let query = listed_artists().sort("artists.id", SortDirection::Asc);
+    let query = match limit {
+        Some(limit) => query.limit(limit),
+        None => query,
+    };
+
+    Ok(query.execute(&**db).await?.to_value_type()?)
+}
+
+/// Counts the artists [`get_artists`] returns.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn count_artists(db: &LibraryDatabase) -> Result<u64, DatabaseFetchError> {
+    let row = listed_artists()
+        .project_as(count_all(), "count")
+        .execute_first(&**db)
         .await?
-        .to_value_type()?)
+        .ok_or(DatabaseFetchError::InvalidRequest)?;
+
+    Ok(row.to_value("count")?)
 }
 
 /// Retrieves the albums in the library with audio format information,
@@ -977,7 +1012,8 @@ pub async fn get_track(
         .next())
 }
 
-/// Retrieves tracks by their IDs, or all tracks if no IDs are provided.
+/// Retrieves tracks by their IDs, or all tracks if no IDs are provided,
+/// lowest ID first.
 ///
 /// Tracks asked for by ID come back whether they're hidden or not. Listing
 /// all tracks leaves out hidden ones and the tracks of hidden artists and
@@ -990,45 +1026,102 @@ pub async fn get_tracks(
     db: &LibraryDatabase,
     ids: Option<&[Id]>,
 ) -> Result<Vec<LibraryTrack>, DatabaseFetchError> {
-    let filters = match ids {
-        Some([]) => return Ok(vec![]),
-        Some(ids) => vec![Box::new(where_in("tracks.id", ids.to_vec())) as _],
-        None => vec![
+    get_first_tracks(db, ids, None).await
+}
+
+/// Retrieves the first `limit` tracks [`get_tracks`] returns for `ids`, or all
+/// of them without a limit.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn get_first_tracks(
+    db: &LibraryDatabase,
+    ids: Option<&[Id]>,
+    limit: Option<usize>,
+) -> Result<Vec<LibraryTrack>, DatabaseFetchError> {
+    let Some(filters) = track_filters(ids) else {
+        return Ok(vec![]);
+    };
+
+    // A track's rows for the sizes of its format keep their order too
+    let query = select_tracks()
+        .filters(filters)
+        .sort("tracks.id", SortDirection::Asc)
+        .sort("track_sizes.id", SortDirection::Asc);
+    let query = match limit {
+        Some(limit) => query.limit(limit),
+        None => query,
+    };
+
+    Ok(query.execute(&**db).await?.to_value_type()?)
+}
+
+/// Counts the tracks [`get_tracks`] returns for `ids`.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn count_tracks(
+    db: &LibraryDatabase,
+    ids: Option<&[Id]>,
+) -> Result<u64, DatabaseFetchError> {
+    let Some(filters) = track_filters(ids) else {
+        return Ok(0);
+    };
+
+    let row = track_rows()
+        .filters(filters)
+        .project_as(count_all(), "count")
+        .execute_first(&**db)
+        .await?
+        .ok_or(DatabaseFetchError::InvalidRequest)?;
+
+    Ok(row.to_value("count")?)
+}
+
+/// The filters that keep the tracks with `ids`, or without IDs the tracks the
+/// library lists; `None` when the IDs are empty, which no track matches.
+fn track_filters(ids: Option<&[Id]>) -> Option<Vec<Box<dyn BooleanExpression>>> {
+    match ids {
+        Some([]) => None,
+        Some(ids) => Some(vec![Box::new(where_in("tracks.id", ids.to_vec()))]),
+        None => Some(vec![
             not_hidden("tracks"),
             not_hidden("albums"),
             not_hidden("artists"),
-        ],
-    };
-
-    Ok(select_tracks()
-        .filters(filters)
-        .execute(&**db)
-        .await?
-        .to_value_type()?)
+        ]),
+    }
 }
 
 /// Selects tracks with their album, artist and audio quality.
 fn select_tracks() -> SelectQuery<'static> {
+    track_rows().columns(&[
+        "tracks.*",
+        "albums.title as album",
+        "albums.blur as blur",
+        "albums.date_released as date_released",
+        "albums.date_added as date_added",
+        "artists.title as artist",
+        "artists.id as artist_id",
+        "albums.artwork",
+        "track_sizes.format",
+        "track_sizes.bytes",
+        "track_sizes.bit_depth",
+        "track_sizes.audio_bitrate",
+        "track_sizes.overall_bitrate",
+        "track_sizes.sample_rate",
+        "track_sizes.channels",
+        "albums.api_sources as album_api_sources",
+        "artists.api_sources as artist_api_sources",
+    ])
+}
+
+/// Tracks joined with their album, artist and the sizes of their format.
+///
+/// A track has a row for each size of its format, or one row without sizes.
+fn track_rows() -> SelectQuery<'static> {
     select("tracks")
-        .columns(&[
-            "tracks.*",
-            "albums.title as album",
-            "albums.blur as blur",
-            "albums.date_released as date_released",
-            "albums.date_added as date_added",
-            "artists.title as artist",
-            "artists.id as artist_id",
-            "albums.artwork",
-            "track_sizes.format",
-            "track_sizes.bytes",
-            "track_sizes.bit_depth",
-            "track_sizes.audio_bitrate",
-            "track_sizes.overall_bitrate",
-            "track_sizes.sample_rate",
-            "track_sizes.channels",
-            "albums.api_sources as album_api_sources",
-            "artists.api_sources as artist_api_sources",
-        ])
         .join(
             "albums",
             (

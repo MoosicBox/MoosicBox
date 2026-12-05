@@ -47,12 +47,13 @@ thiserror       = { workspace = true }
 [dev-dependencies]
 actix-web = { workspace = true }
 moosicbox_config = { workspace = true }
-moosicbox_schema = { workspace = true, features = ["sqlite"] }
+moosicbox_schema = { workspace = true, features = ["postgres", "sqlite"] }
 pretty_assertions = { workspace = true }
 serial_test = { workspace = true }
 switchy = { workspace = true, features = ["database-connection-sqlite-sqlx"] }
 switchy_async = { workspace = true, features = ["macros", "time", "tokio"] }
 switchy_database_connection = { workspace = true, features = [
+    "postgres-sqlx",
     "sqlite-rusqlite",
 ] }
 switchy_schema_test_utils = { workspace = true, features = ["sqlite"] }
