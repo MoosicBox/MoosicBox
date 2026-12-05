@@ -10,7 +10,10 @@
 use std::{
     collections::BTreeMap,
     io::Cursor,
-    sync::{Arc, LazyLock, RwLock},
+    sync::{
+        Arc, LazyLock, RwLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -36,7 +39,9 @@ use moosicbox_files::{
 };
 use moosicbox_music_api::SourceToMusicApi as _;
 use moosicbox_music_models::{ApiSource, id::Id};
-use moosicbox_tunnel::{TunnelEncoding, TunnelWsResponse};
+use moosicbox_tunnel::{
+    TunnelClientCount, TunnelEncoding, TunnelWsBinaryMessage, TunnelWsResponse,
+};
 use moosicbox_ws::{PlayerAction, WebsocketContext, WebsocketSendError, WebsocketSender};
 use regex::Regex;
 use serde_json::Value;
@@ -46,7 +51,10 @@ use switchy_http::models::Method;
 use thiserror::Error;
 use tokio::{
     select,
-    sync::mpsc::{Receiver, Sender, channel, error::SendError},
+    sync::{
+        mpsc::{Receiver, Sender, channel, error::SendError},
+        watch,
+    },
     time::sleep,
 };
 use tokio_tungstenite::{
@@ -68,21 +76,134 @@ pub enum CloseError {
     Unknown(String),
 }
 
+/// Stored in [`TunnelState::remote_client_count`] until the tunnel server says
+/// how many clients are connected. Tunnel servers that predate client counts
+/// never say, so an unknown count is treated as "someone may be listening".
+const UNKNOWN_CLIENT_COUNT: u64 = u64::MAX;
+
+/// Connection state shared between a [`TunnelSender`] and its handles.
+#[derive(Debug)]
+struct TunnelState {
+    /// Whether the tunnel should be connected. The connection loop watches
+    /// this to connect and disconnect at runtime.
+    enabled: watch::Sender<bool>,
+    /// Whether the tunnel is connected to the tunnel server right now.
+    connected: AtomicBool,
+    /// How many remote WebSocket clients the tunnel server has for this
+    /// sender, or [`UNKNOWN_CLIENT_COUNT`].
+    remote_client_count: AtomicU64,
+}
+
+impl TunnelState {
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled: watch::Sender::new(enabled),
+            connected: AtomicBool::new(false),
+            remote_client_count: AtomicU64::new(UNKNOWN_CLIENT_COUNT),
+        }
+    }
+
+    fn remote_client_count(&self) -> Option<u64> {
+        match self.remote_client_count.load(Ordering::SeqCst) {
+            UNKNOWN_CLIENT_COUNT => None,
+            count => Some(count),
+        }
+    }
+}
+
 /// Handle for controlling and interacting with a tunnel sender.
 ///
-/// Provides methods to close the connection and add player actions.
+/// Provides methods to close the connection, turn the tunnel on and off, and
+/// add player actions.
 #[derive(Clone)]
 pub struct TunnelSenderHandle {
     #[allow(clippy::type_complexity)]
     sender: Arc<RwLock<Option<PrioritizedSender<TunnelResponseMessage>>>>,
     cancellation_token: CancellationToken,
     player_actions: Arc<RwLock<Vec<(u64, PlayerAction)>>>,
+    state: Arc<TunnelState>,
 }
 
 impl TunnelSenderHandle {
     /// Closes the tunnel connection by cancelling the cancellation token.
+    ///
+    /// A closed tunnel can't be started again; use [`Self::disable`] to turn
+    /// it off for now.
     pub fn close(&self) {
         self.cancellation_token.cancel();
+    }
+
+    /// Turns the tunnel on. It connects to the tunnel server if it isn't
+    /// already connected.
+    pub fn enable(&self) {
+        self.state.enabled.send_replace(true);
+    }
+
+    /// Turns the tunnel off. It disconnects from the tunnel server and stays
+    /// disconnected until [`Self::enable`] is called.
+    pub fn disable(&self) {
+        self.state.enabled.send_replace(false);
+    }
+
+    /// Whether the tunnel is turned on.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        *self.state.enabled.borrow()
+    }
+
+    /// Whether the tunnel is connected to the tunnel server right now.
+    #[must_use]
+    pub fn is_connected(&self) -> bool {
+        self.state.connected.load(Ordering::SeqCst)
+    }
+
+    /// How many remote WebSocket clients are connected through the tunnel
+    /// server, if the tunnel server has said.
+    #[must_use]
+    pub fn remote_client_count(&self) -> Option<u64> {
+        self.state.remote_client_count()
+    }
+
+    /// Whether WebSocket events are worth sending through the tunnel: true
+    /// unless the tunnel server has said no clients are connected.
+    #[must_use]
+    pub fn has_remote_clients(&self) -> bool {
+        self.remote_client_count() != Some(0)
+    }
+
+    /// Sends a binary WebSocket message to the remote clients.
+    ///
+    /// Nothing is sent when the tunnel isn't connected or no remote clients
+    /// are connected.
+    ///
+    /// # Errors
+    ///
+    /// * If the tunnel's outgoing message channel is closed
+    ///
+    /// # Panics
+    ///
+    /// * If the `sender` `RwLock` is poisoned
+    pub fn send_binary(&self, message: TunnelWsBinaryMessage) -> Result<(), WebsocketSendError> {
+        self.send_ws(TunnelResponseWs {
+            message: Message::Binary(message.bytes),
+            exclude_connection_ids: message.exclude_connection_ids,
+            to_connection_ids: message.to_connection_ids,
+        })
+    }
+
+    /// Queues a WebSocket message for the remote clients, unless nobody is
+    /// there to receive it.
+    fn send_ws(&self, ws: TunnelResponseWs) -> Result<(), WebsocketSendError> {
+        if !self.has_remote_clients() {
+            log::trace!("Not sending ws message through the tunnel: no remote clients");
+            return Ok(());
+        }
+        if let Some(sender) = self.sender.read().unwrap().as_ref() {
+            sender
+                .send(TunnelResponseMessage::Ws(ws))
+                .map_err(|e| WebsocketSendError::Unknown(e.to_string()))?;
+        }
+        Ok(())
     }
 
     /// Adds a player action to the tunnel sender.
@@ -112,16 +233,11 @@ impl WebsocketSender for TunnelSenderHandle {
         conn_id: &str,
         data: &str,
     ) -> Result<(), moosicbox_ws::WebsocketSendError> {
-        if let Some(sender) = self.sender.read().unwrap().as_ref() {
-            sender
-                .send(TunnelResponseMessage::Ws(TunnelResponseWs {
-                    message: data.into(),
-                    exclude_connection_ids: None,
-                    to_connection_ids: Some(vec![conn_id.parse::<u64>()?]),
-                }))
-                .map_err(|e| WebsocketSendError::Unknown(e.to_string()))?;
-        }
-        Ok(())
+        self.send_ws(TunnelResponseWs {
+            message: data.into(),
+            exclude_connection_ids: None,
+            to_connection_ids: Some(vec![conn_id.parse::<u64>()?]),
+        })
     }
 
     /// Sends a message to all connections through the tunnel.
@@ -130,16 +246,11 @@ impl WebsocketSender for TunnelSenderHandle {
     ///
     /// * If the `sender` `RwLock` is poisoned
     async fn send_all(&self, data: &str) -> Result<(), moosicbox_ws::WebsocketSendError> {
-        if let Some(sender) = self.sender.read().unwrap().as_ref() {
-            sender
-                .send(TunnelResponseMessage::Ws(TunnelResponseWs {
-                    message: data.into(),
-                    exclude_connection_ids: None,
-                    to_connection_ids: None,
-                }))
-                .map_err(|e| WebsocketSendError::Unknown(e.to_string()))?;
-        }
-        Ok(())
+        self.send_ws(TunnelResponseWs {
+            message: data.into(),
+            exclude_connection_ids: None,
+            to_connection_ids: None,
+        })
     }
 
     /// Sends a message to all connections except the specified one through the tunnel.
@@ -152,16 +263,11 @@ impl WebsocketSender for TunnelSenderHandle {
         conn_id: &str,
         data: &str,
     ) -> Result<(), moosicbox_ws::WebsocketSendError> {
-        if let Some(sender) = self.sender.read().unwrap().as_ref() {
-            sender
-                .send(TunnelResponseMessage::Ws(TunnelResponseWs {
-                    message: data.into(),
-                    exclude_connection_ids: Some(vec![conn_id.parse::<u64>()?]),
-                    to_connection_ids: None,
-                }))
-                .map_err(|e| WebsocketSendError::Unknown(e.to_string()))?;
-        }
-        Ok(())
+        self.send_ws(TunnelResponseWs {
+            message: data.into(),
+            exclude_connection_ids: Some(vec![conn_id.parse::<u64>()?]),
+            to_connection_ids: None,
+        })
     }
 
     /// Sends a ping control message through the tunnel.
@@ -231,6 +337,57 @@ pub struct TunnelSender {
     abort_request_tokens: Arc<RwLock<BTreeMap<u64, CancellationToken>>>,
     player_actions: Arc<RwLock<Vec<(u64, PlayerAction)>>>,
     config_db: ConfigDatabase,
+    state: Arc<TunnelState>,
+}
+
+/// Turns a WebSocket message for the remote clients into the frame the tunnel
+/// server expects: text messages are wrapped in a [`TunnelWsResponse`], and
+/// binary messages in a [`TunnelWsBinaryMessage`] frame so the tunnel server
+/// can tell them apart from HTTP response packets.
+fn encode_ws_message(ws: TunnelResponseWs) -> Result<Message, serde_json::Error> {
+    match ws.message {
+        Message::Binary(bytes) => {
+            log::debug!(
+                "Sending binary ws message to={:?} exclude={:?} size={}",
+                ws.to_connection_ids,
+                ws.exclude_connection_ids,
+                bytes.len(),
+            );
+            TunnelWsBinaryMessage {
+                exclude_connection_ids: ws.exclude_connection_ids,
+                to_connection_ids: ws.to_connection_ids,
+                bytes,
+            }
+            .to_frame()
+            .map(Message::Binary)
+        }
+        Message::Text(text) => {
+            if log::log_enabled!(log::Level::Trace) {
+                log::trace!(
+                    "Sending ws message to={:?} exclude={:?} size={} message={text}",
+                    ws.to_connection_ids,
+                    ws.exclude_connection_ids,
+                    text.len(),
+                );
+            } else {
+                log::debug!(
+                    "Sending ws message to={:?} exclude={:?} size={}",
+                    ws.to_connection_ids,
+                    ws.exclude_connection_ids,
+                    text.len(),
+                );
+            }
+            let body: Value = serde_json::from_str(text.as_str())?;
+            let text = serde_json::to_string(&TunnelWsResponse {
+                request_id: moosicbox_tunnel::WS_MESSAGE_REQUEST_ID,
+                body,
+                exclude_connection_ids: ws.exclude_connection_ids,
+                to_connection_ids: ws.to_connection_ids,
+            })?;
+            Ok(Message::Text(Utf8Bytes::from(text)))
+        }
+        message => Ok(message),
+    }
 }
 
 static BINARY_REQUEST_BUFFER_OFFSET: LazyLock<usize> = LazyLock::new(|| {
@@ -259,10 +416,12 @@ impl TunnelSender {
         let cancellation_token = CancellationToken::new();
         let id = switchy_random::rng().next_u64();
         let player_actions = Arc::new(RwLock::new(vec![]));
+        let state = Arc::new(TunnelState::new(true));
         let handle = TunnelSenderHandle {
             sender: sender.clone(),
             cancellation_token: cancellation_token.clone(),
             player_actions: player_actions.clone(),
+            state: state.clone(),
         };
 
         (
@@ -277,6 +436,7 @@ impl TunnelSender {
                 abort_request_tokens: Arc::new(RwLock::new(BTreeMap::new())),
                 player_actions,
                 config_db,
+                state,
             },
             handle,
         )
@@ -289,6 +449,16 @@ impl TunnelSender {
     #[must_use]
     pub fn with_cancellation_token(mut self, token: CancellationToken) -> Self {
         self.cancellation_token = token;
+        self
+    }
+
+    /// Sets whether the tunnel starts turned on. It is on by default.
+    ///
+    /// A tunnel that starts off waits for [`TunnelSenderHandle::enable`]
+    /// before it connects.
+    #[must_use]
+    pub fn with_enabled(self, enabled: bool) -> Self {
+        self.state.enabled.send_replace(enabled);
         self
     }
 
@@ -353,40 +523,59 @@ impl TunnelSender {
         let sender_arc = self.sender.clone();
         let abort_request_tokens = self.abort_request_tokens.clone();
         let cancellation_token = self.cancellation_token.clone();
+        let state = self.state.clone();
 
         switchy_async::runtime::Handle::current().spawn_with_name("tunnel_sender", async move {
+            let mut enabled_rx = state.enabled.subscribe();
+            let mut token: Option<String> = None;
             let mut just_retried = false;
-            log::debug!("Fetching signature token...");
-            let token = loop {
-                match select!(
-                    resp = moosicbox_auth::fetch_signature_token(&host, &client_id, &access_token) => resp,
-                    () = cancellation_token.cancelled() => {
-                        log::debug!("Cancelling fetch");
-                        return;
-                    }
-                ) {
-                    Ok(Some(token)) => break token,
-                    Ok(None) => {
-                        log::error!("Failed to fetch token, no response");
-                    }
-                    Err(AuthError::Unauthorized) => {
-                        log::error!("Unauthorized response from fetch_signature_token");
-                    }
-                    Err(err) => {
-                        log::error!("Failed to fetch signature token: {err:?}");
-                    }
-                }
-
-                select!(
-                    () = sleep(Duration::from_secs(5)) => {}
-                    () = cancellation_token.cancelled() => {
-                        log::debug!("Cancelling retry");
-                        return;
-                    }
-                );
-            };
 
             loop {
+                if !*enabled_rx.borrow_and_update() {
+                    log::info!("Tunnel is turned off; waiting for it to be turned on");
+                    let enabled = select!(
+                        enabled = enabled_rx.wait_for(|enabled| *enabled) => enabled.is_ok(),
+                        () = cancellation_token.cancelled() => false,
+                    );
+                    if !enabled {
+                        break;
+                    }
+                    log::info!("Tunnel turned on");
+                    just_retried = false;
+                }
+
+                let token = if let Some(token) = &token {
+                    token.clone()
+                } else {
+                    log::debug!("Fetching signature token...");
+                    match select!(
+                        resp = moosicbox_auth::fetch_signature_token(&host, &client_id, &access_token) => resp,
+                        () = cancellation_token.cancelled() => {
+                            log::debug!("Cancelling fetch");
+                            break;
+                        }
+                    ) {
+                        Ok(Some(fetched)) => token.insert(fetched).clone(),
+                        result => {
+                            match result {
+                                Ok(_) => log::error!("Failed to fetch token, no response"),
+                                Err(AuthError::Unauthorized) => {
+                                    log::error!("Unauthorized response from fetch_signature_token");
+                                }
+                                Err(err) => log::error!("Failed to fetch signature token: {err:?}"),
+                            }
+                            select!(
+                                () = sleep(Duration::from_secs(5)) => {}
+                                () = cancellation_token.cancelled() => {
+                                    log::debug!("Cancelling retry");
+                                    break;
+                                }
+                            );
+                            continue;
+                        }
+                    }
+                };
+
                 let close_token = CancellationToken::new();
 
                 let (txf, rxf) = moosicbox_channel_utils::futures_channel::unbounded();
@@ -410,6 +599,11 @@ impl TunnelSender {
                 });
 
                 sender_arc.write().unwrap().replace(txf.clone());
+                // A new connection hears its client count from the tunnel
+                // server; until then, assume someone may be listening.
+                state
+                    .remote_client_count
+                    .store(UNKNOWN_CLIENT_COUNT, Ordering::SeqCst);
 
                 log::debug!("Connecting to websocket...");
 
@@ -421,9 +615,15 @@ impl TunnelSender {
                         log::debug!("Cancelling connect");
                         break;
                     }
+                    _ = enabled_rx.wait_for(|enabled| !*enabled) => {
+                        log::info!("Tunnel turned off while connecting");
+                        sender_arc.write().unwrap().take();
+                        continue;
+                    }
                 ) {
                     Ok((ws_stream, _)) => {
                         log::debug!("WebSocket handshake has been successfully completed");
+                        state.connected.store(true, Ordering::SeqCst);
 
                         if just_retried {
                             log::info!("WebSocket successfully reconnected");
@@ -464,39 +664,10 @@ impl TunnelSender {
                                             Ok(packet.message)
                                         },
                                         TunnelResponseMessage::Ws(ws) => {
-                                            if let Message::Text(text) = ws.message {
-                                                if log::log_enabled!(log::Level::Trace) {
-                                                    log::debug!(
-                                                        "Sending ws message to={:?} exclude={:?} size={} message={}",
-                                                        ws.to_connection_ids,
-                                                        ws.exclude_connection_ids,
-                                                        text.len(),
-                                                        text,
-                                                    );
-                                                } else {
-                                                    log::debug!(
-                                                        "Sending ws message to={:?} exclude={:?} size={}",
-                                                        ws.to_connection_ids,
-                                                        ws.exclude_connection_ids,
-                                                        text.len(),
-                                                    );
-                                                }
-                                                serde_json::from_str(text.as_str()).and_then(|value: Value| {
-                                                    serde_json::to_string(&TunnelWsResponse {
-                                                        request_id: 0,
-                                                        body: value,
-                                                        exclude_connection_ids: ws.exclude_connection_ids,
-                                                        to_connection_ids: ws.to_connection_ids,
-                                                    })
-                                                        .map(Utf8Bytes::from)
-                                                        .map(Message::Text)
-                                                }).map_err(|e| {
-                                                    log::error!("Serde error occurred: {e:?}");
-                                                    tokio_tungstenite::tungstenite::Error::AlreadyClosed
-                                                })
-                                            } else {
-                                                Ok(ws.message)
-                                            }
+                                            encode_ws_message(ws).map_err(|e| {
+                                                log::error!("Serde error occurred: {e:?}");
+                                                tokio_tungstenite::tungstenite::Error::AlreadyClosed
+                                            })
                                         },
                                         TunnelResponseMessage::Ping => {
                                             log::trace!("Sending ping");
@@ -515,6 +686,17 @@ impl TunnelSender {
                                     return;
                                 }
                             };
+
+                            // Handled here, in order, rather than in a spawned
+                            // task so an older count can't overwrite a newer one.
+                            if let Message::Text(text) = &m
+                                && let Some(TunnelClientCount { count }) =
+                                    TunnelClientCount::from_message(text)
+                            {
+                                log::debug!("Tunnel server has {count} remote client(s)");
+                                state.remote_client_count.store(count, Ordering::SeqCst);
+                                return;
+                            }
 
                             switchy_async::runtime::Handle::current().spawn_with_name("tunnel_sender: Process WS message", {
                                 let tx = tx.clone();
@@ -556,6 +738,9 @@ impl TunnelSender {
                         select!(
                             () = close_token.cancelled() => {}
                             () = cancellation_token.cancelled() => {}
+                            _ = enabled_rx.wait_for(|enabled| !*enabled) => {
+                                log::info!("Tunnel turned off; closing connection");
+                            }
                             _ = future::select(ws_writer, ws_reader) => {}
                         );
                         if !close_token.is_cancelled() {
@@ -565,7 +750,13 @@ impl TunnelSender {
                         if let Err(e) = pinger.await {
                             log::warn!("start_tunnel: Pinger failed to finish: {e:?}");
                         }
+                        state.connected.store(false, Ordering::SeqCst);
                         log::info!("WebSocket connection closed");
+
+                        if !*enabled_rx.borrow() {
+                            sender_arc.write().unwrap().take();
+                            continue;
+                        }
                     }
                     Err(err) => {
                         if let Error::Http(response) = err {
@@ -595,6 +786,7 @@ impl TunnelSender {
                 }
             }
 
+            state.connected.store(false, Ordering::SeqCst);
             log::debug!("Tunnel closed");
         });
 
@@ -1532,10 +1724,10 @@ impl TunnelSender {
     /// # Panics
     ///
     /// * If any of the relevant `RwLock`s are poisoned.
-    /// * If an internal sender has not been initialized yet.
     ///
     /// # Errors
     ///
+    /// * If the tunnel is not connected.
     /// * If websocket message processing fails.
     /// * If a tunnel response cannot be sent to the remote side.
     ///
@@ -1584,15 +1776,18 @@ impl TunnelSender {
         log::debug!(
             "Processing tunnel ws request request_id={request_id} packet_id={packet_id} conn_id={conn_id}"
         );
-        let sender = TunnelWebsocketSender {
-            id: self.id,
-            propagate_id: conn_id,
-            packet_id,
-            request_id,
-            root_sender: sender,
-            tunnel_sender: self.sender.read().unwrap().clone().unwrap(),
-            profile,
-        };
+        let sender =
+            TunnelWebsocketSender {
+                id: self.id,
+                propagate_id: conn_id,
+                packet_id,
+                request_id,
+                root_sender: sender,
+                tunnel_sender: self.sender.read().unwrap().clone().ok_or_else(|| {
+                    TunnelRequestError::Other("Tunnel is not connected".to_string())
+                })?,
+                profile,
+            };
         moosicbox_ws::process_message(&self.config_db, value, context, &sender).await?;
         log::debug!("Processed tunnel ws request {request_id} {packet_id}");
         Ok(())
@@ -1788,6 +1983,156 @@ mod tests {
         // Verify each request is checked independently
         assert!(TunnelSender::is_request_aborted(cancelled_id, &tokens));
         assert!(!TunnelSender::is_request_aborted(active_id, &tokens));
+    }
+
+    type TestReceiver =
+        moosicbox_channel_utils::futures_channel::PrioritizedReceiver<TunnelResponseMessage>;
+
+    /// A handle whose outgoing tunnel messages land in the returned receiver.
+    fn connected_handle() -> (TunnelSenderHandle, TestReceiver) {
+        let (tx, rx) = moosicbox_channel_utils::futures_channel::unbounded();
+        let handle = TunnelSenderHandle {
+            sender: Arc::new(RwLock::new(Some(tx))),
+            cancellation_token: CancellationToken::new(),
+            player_actions: Arc::new(RwLock::new(vec![])),
+            state: Arc::new(TunnelState::new(true)),
+        };
+        (handle, rx)
+    }
+
+    fn set_client_count(handle: &TunnelSenderHandle, count: u64) {
+        handle
+            .state
+            .remote_client_count
+            .store(count, Ordering::SeqCst);
+    }
+
+    fn queued(rx: &mut TestReceiver) -> Vec<TunnelResponseMessage> {
+        let waker = futures_util::task::noop_waker();
+        let mut context = std::task::Context::from_waker(&waker);
+        let mut messages = vec![];
+        while let std::task::Poll::Ready(Some(message)) =
+            std::pin::Pin::new(&mut *rx).poll_next(&mut context)
+        {
+            messages.push(message);
+        }
+        messages
+    }
+
+    #[test_log::test]
+    fn tunnel_can_be_turned_off_and_on() {
+        let (handle, _rx) = connected_handle();
+        assert!(handle.is_enabled());
+
+        handle.disable();
+        assert!(!handle.is_enabled());
+
+        handle.enable();
+        assert!(handle.is_enabled());
+        assert!(!handle.is_connected());
+    }
+
+    #[test_log::test]
+    fn client_count_starts_unknown() {
+        let (handle, _rx) = connected_handle();
+        assert_eq!(handle.remote_client_count(), None);
+        assert!(handle.has_remote_clients());
+
+        set_client_count(&handle, 0);
+        assert_eq!(handle.remote_client_count(), Some(0));
+        assert!(!handle.has_remote_clients());
+
+        set_client_count(&handle, 2);
+        assert!(handle.has_remote_clients());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn ws_events_are_sent_while_the_client_count_is_unknown() {
+        let (handle, mut rx) = connected_handle();
+
+        handle.send_all(r#"{"a":1}"#).await.unwrap();
+
+        assert_eq!(queued(&mut rx).len(), 1);
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn ws_events_are_skipped_when_no_remote_clients_are_connected() {
+        let (handle, mut rx) = connected_handle();
+        set_client_count(&handle, 0);
+
+        handle.send_all(r#"{"a":1}"#).await.unwrap();
+        handle.send("5", r#"{"a":1}"#).await.unwrap();
+        handle.send_all_except("5", r#"{"a":1}"#).await.unwrap();
+        handle
+            .send_binary(TunnelWsBinaryMessage {
+                exclude_connection_ids: None,
+                to_connection_ids: None,
+                bytes: Bytes::from_static(&[1]),
+            })
+            .unwrap();
+
+        assert_eq!(queued(&mut rx).len(), 0);
+
+        set_client_count(&handle, 1);
+        handle.send_all(r#"{"a":1}"#).await.unwrap();
+        assert_eq!(queued(&mut rx).len(), 1);
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn ws_events_are_dropped_while_the_tunnel_is_disconnected() {
+        let (handle, mut rx) = connected_handle();
+        handle.sender.write().unwrap().take();
+
+        handle.send_all(r#"{"a":1}"#).await.unwrap();
+
+        assert_eq!(queued(&mut rx).len(), 0);
+    }
+
+    #[test_log::test]
+    fn binary_ws_messages_are_framed_for_the_tunnel_server() {
+        let (handle, mut rx) = connected_handle();
+        handle
+            .send_binary(TunnelWsBinaryMessage {
+                exclude_connection_ids: Some(vec![9]),
+                to_connection_ids: None,
+                bytes: Bytes::from_static(&[1, 2, 3]),
+            })
+            .unwrap();
+
+        let mut messages = queued(&mut rx);
+        assert_eq!(messages.len(), 1);
+        let TunnelResponseMessage::Ws(ws) = messages.remove(0) else {
+            panic!("expected a ws message");
+        };
+        let Message::Binary(frame) = encode_ws_message(ws).unwrap() else {
+            panic!("expected a binary frame");
+        };
+        assert_eq!(
+            TunnelWsBinaryMessage::try_from(frame).unwrap(),
+            TunnelWsBinaryMessage {
+                exclude_connection_ids: Some(vec![9]),
+                to_connection_ids: None,
+                bytes: Bytes::from_static(&[1, 2, 3]),
+            }
+        );
+    }
+
+    #[test_log::test]
+    fn text_ws_messages_are_wrapped_for_the_tunnel_server() {
+        let message = encode_ws_message(TunnelResponseWs {
+            message: Message::Text(r#"{"a":1}"#.into()),
+            exclude_connection_ids: None,
+            to_connection_ids: Some(vec![4]),
+        })
+        .unwrap();
+
+        let Message::Text(text) = message else {
+            panic!("expected a text frame");
+        };
+        let response: TunnelWsResponse = serde_json::from_str(text.as_str()).unwrap();
+        assert_eq!(response.request_id, 0);
+        assert_eq!(response.body, serde_json::json!({"a": 1}));
+        assert_eq!(response.to_connection_ids, Some(vec![4]));
     }
 
     #[test_log::test]
