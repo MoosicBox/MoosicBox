@@ -30,10 +30,23 @@ fn service_port(arg: Option<u16>, env: Option<u16>, config: &GlobalConfig) -> u1
         .unwrap_or(DEFAULT_PORT)
 }
 
-#[cfg_attr(feature = "profiling", profiling::function)]
-#[allow(clippy::too_many_lines, clippy::vec_init_then_push)]
+/// Where and how to run the HTTP server.
+struct ServeConfig {
+    file_config: GlobalConfig,
+    addr: String,
+    service_port: u16,
+    actix_workers: Option<usize>,
+}
+
 fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+
+    #[cfg(feature = "service")]
+    if let Some(command) = moosicbox_server_service::cli::parse(args.get(1..).unwrap_or_default())
+        .map_err(std::io::Error::other)?
+    {
+        return service::run_command(command);
+    }
 
     let file_config = moosicbox_config::file::load_global_config(AppType::Server)
         .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -49,6 +62,39 @@ fn main() -> std::io::Result<()> {
     let service_port = service_port(port_arg, port_env, &file_config);
     let actix_workers = var_parse_opt::<usize>("ACTIX_WORKERS")
         .map_err(|e| std::io::Error::other(format!("Invalid ACTIX_WORKERS: {e:?}")))?;
+
+    let config = ServeConfig {
+        file_config,
+        addr,
+        service_port,
+        actix_workers,
+    };
+
+    #[cfg(feature = "tray")]
+    if service::tray_enabled() {
+        let options = service::tray_options(&config, args.get(1..).unwrap_or_default());
+        return moosicbox_server_service::tray::run(options, move |tray| {
+            serve(config, move |handle| service::connect_tray(&tray, handle))
+        });
+    }
+
+    serve(config, |_| {})
+}
+
+/// Starts logging and runs the server until it stops. `on_started` gets the HTTP server's
+/// handle once it is accepting connections.
+#[cfg_attr(feature = "profiling", profiling::function)]
+#[allow(clippy::too_many_lines, clippy::vec_init_then_push)]
+fn serve(
+    config: ServeConfig,
+    on_started: impl FnOnce(actix_web::dev::ServerHandle) + Send,
+) -> std::io::Result<()> {
+    let ServeConfig {
+        file_config,
+        addr,
+        service_port,
+        actix_workers,
+    } = config;
 
     actix_web::rt::System::with_tokio_rt(|| {
         let threads = var_parse_or("MAX_THREADS", 64usize);
@@ -121,12 +167,130 @@ fn main() -> std::io::Result<()> {
             #[cfg(feature = "telemetry")]
             request_metrics,
             false,
-            |_| {},
+            on_started,
         )
         .await?;
 
         Ok(())
     })
+}
+
+/// The service subcommands and the tray icon.
+#[cfg(feature = "service")]
+mod service {
+    use moosicbox_server_service::{
+        cli::{Command, StartAtLoginAction},
+        units::LaunchSpec,
+    };
+
+    /// Runs a `service-file` or `start-at-login` subcommand.
+    pub fn run_command(command: Command) -> std::io::Result<()> {
+        match command {
+            Command::ServiceFile {
+                kind,
+                env,
+                server_args,
+            } => {
+                let spec = LaunchSpec {
+                    program: moosicbox_server_service::current_exe()?,
+                    args: server_args,
+                    env,
+                };
+                print!("{}", kind.generate(&spec));
+                eprintln!("{}", kind.install_hint());
+                Ok(())
+            }
+            Command::StartAtLogin {
+                action,
+                server_args,
+            } => start_at_login(action, &server_args),
+        }
+    }
+
+    #[cfg(feature = "autostart")]
+    fn start_at_login(action: StartAtLoginAction, server_args: &[String]) -> std::io::Result<()> {
+        use moosicbox_server_service::autostart::StartAtLogin;
+
+        let control = StartAtLogin::for_current_exe(server_args).map_err(std::io::Error::other)?;
+        match action {
+            StartAtLoginAction::On => {
+                control.set_enabled(true).map_err(std::io::Error::other)?;
+                println!("The server will start when you log in.");
+            }
+            StartAtLoginAction::Off => {
+                control.set_enabled(false).map_err(std::io::Error::other)?;
+                println!("The server will no longer start when you log in.");
+            }
+            StartAtLoginAction::Status => {
+                let enabled = control.is_enabled().map_err(std::io::Error::other)?;
+                println!("Start at login is {}.", if enabled { "on" } else { "off" });
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(feature = "autostart"))]
+    fn start_at_login(_action: StartAtLoginAction, _server_args: &[String]) -> std::io::Result<()> {
+        Err(std::io::Error::other(
+            "start-at-login needs a server built with the autostart feature",
+        ))
+    }
+
+    /// Whether to show the tray icon: on a desktop, unless `MOOSICBOX_TRAY` turns it off.
+    #[cfg(feature = "tray")]
+    pub fn tray_enabled() -> bool {
+        use moosicbox_server_service::options;
+
+        options::tray_enabled(
+            switchy_env::var(options::TRAY_ENV).ok().as_deref(),
+            options::desktop_available(|name| switchy_env::var(name).ok()),
+        )
+    }
+
+    /// The tray menu for this server. "Start at login" registers the server with the same
+    /// arguments it was started with.
+    #[cfg(feature = "tray")]
+    pub fn tray_options(
+        config: &super::ServeConfig,
+        #[cfg_attr(not(feature = "autostart"), allow(unused_variables))] server_args: &[String],
+    ) -> moosicbox_server_service::tray::TrayOptions {
+        moosicbox_server_service::tray::TrayOptions {
+            browser_url: cfg!(feature = "openapi").then(|| {
+                moosicbox_server_service::options::local_url(
+                    &config.addr,
+                    config.service_port,
+                    "/openapi/swagger-ui/",
+                )
+            }),
+            #[cfg(feature = "autostart")]
+            start_at_login: moosicbox_server_service::autostart::StartAtLogin::for_current_exe(
+                server_args,
+            )
+            .inspect_err(|e| eprintln!("Start at login is unavailable: {e}"))
+            .ok(),
+        }
+    }
+
+    /// Shows the server as running in the tray and stops it when the user quits from the
+    /// tray menu.
+    #[cfg(feature = "tray")]
+    pub fn connect_tray(
+        tray: &moosicbox_server_service::tray::TrayHandle,
+        handle: actix_web::dev::ServerHandle,
+    ) {
+        use moosicbox_server_service::tray::ServerStatus;
+
+        tray.set_status(ServerStatus::Running);
+
+        let tray = tray.clone();
+        switchy_async::runtime::Handle::current().spawn_with_name(
+            "server: tray quit",
+            async move {
+                tray.stop_requested().await;
+                handle.stop(true).await;
+            },
+        );
+    }
 }
 
 #[cfg(test)]

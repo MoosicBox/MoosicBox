@@ -128,6 +128,123 @@ moosicbox_server 8001
 
 Note: `STATIC_TOKEN` must be set at compile-time when using the `static-token-auth` feature.
 
+### Running in the Background
+
+The server can run in the background on a desktop and start when you log in. Two
+optional features help, both off by default:
+
+- `tray` shows a tray icon (menu bar on macOS, notification area on Windows) with the
+  server's status and a menu to open the API docs in a browser and quit. On Linux the
+  icon uses the `StatusNotifierItem` D-Bus protocol, which KDE, most other desktops and
+  GNOME with the AppIndicator extension show; no GTK libraries are needed.
+- `autostart` adds a "Start at login" entry to the tray menu and a `start-at-login`
+  subcommand. It uses the platform's login items: an entry in `~/.config/autostart` on
+  Linux, a launch agent on macOS and the `Run` registry key on Windows.
+
+```bash
+cargo install --path packages/server --features "tray,autostart"
+
+moosicbox_server start-at-login on 8001   # start at login on port 8001
+moosicbox_server start-at-login status
+moosicbox_server start-at-login off
+```
+
+The tray icon only appears when there is a desktop session (on Linux, `DISPLAY` or
+`WAYLAND_DISPLAY` is set). Set `MOOSICBOX_TRAY=0` to run without it. Choosing "Quit"
+stops the server the same way Ctrl+C does.
+
+To run the server as a service instead, for example on a machine without a desktop, use
+the service manager's own files. Building with the `service` feature (included in `tray`
+and `autostart`) adds a `service-file` subcommand that prints one for the installed
+binary. It takes the service kind (`systemd`, `launchd` or `windows`, defaulting to the
+current platform), any `--env KEY=VALUE` settings, then the server's own arguments:
+
+```bash
+moosicbox_server service-file systemd --env BIND_ADDR=127.0.0.1 8001 \
+    > ~/.config/systemd/user/moosicbox-server.service
+```
+
+The files can also be written by hand, as below. Replace the path with where
+`moosicbox_server` is installed.
+
+#### Linux (systemd user service)
+
+Save as `~/.config/systemd/user/moosicbox-server.service`:
+
+```ini
+[Unit]
+Description=MoosicBox server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart="/home/you/.cargo/bin/moosicbox_server" "8001"
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+Then turn it on and check on it:
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now moosicbox-server
+systemctl --user status moosicbox-server
+```
+
+User services start when you log in. To keep the server running while you are logged
+out, run `loginctl enable-linger $USER`.
+
+#### macOS (launchd agent)
+
+Save as `~/Library/LaunchAgents/com.moosicbox.server.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.moosicbox.server</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/you/.cargo/bin/moosicbox_server</string>
+        <string>8001</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+</dict>
+</plist>
+```
+
+Then load it, which also starts it now:
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.moosicbox.server.plist
+```
+
+Unload it with `launchctl bootout gui/$(id -u)/com.moosicbox.server`.
+
+#### Windows (Startup folder)
+
+Press Win+R, run `shell:startup`, and save this as `moosicbox-server.cmd` in the folder
+that opens:
+
+```bat
+@echo off
+start "MoosicBox server" /min "C:\Users\you\.cargo\bin\moosicbox_server.exe" "8001"
+```
+
+It runs the next time you log in, in a minimized window. Delete the file to stop it.
+
 ### Library API
 
 If you are embedding the server in your own Rust binary, use the exported entry points from `moosicbox_server`:
@@ -182,6 +299,7 @@ format and where else the file is looked for.
 | `TUNNEL_ACCESS_TOKEN` | Tunnel server access token (requires `tunnel` feature)                            | -                            |
 | `TUNNEL_ENABLED`      | Set to `false` to start with the tunnel turned off (requires `tunnel` feature)    | `true`                       |
 | `TUNNEL_PRIORITY`     | Which tunnel messages go first, such as `audio,ws`, or `size` (requires `tunnel`) | `control,ws,api,image,audio` |
+| `MOOSICBOX_TRAY`      | Set to `0` to run without the tray icon (requires `tray` feature)                 | on when there is a desktop   |
 
 ### Turning the Tunnel On and Off
 
@@ -302,6 +420,9 @@ The server supports various feature flags for customization:
 - `console-subscriber` - Serve the [tokio console](https://github.com/tokio-rs/console); set `TOKIO_CONSOLE=0` to turn it off for a run
 - `telemetry` - Enable telemetry and metrics (enabled by default)
 - `otel` - Export traces and logs over OTLP, configured by the standard `OTEL_*` environment variables (see [`moosicbox_logging`](../logging/README.md#exporting-to-opentelemetry))
+- `tray` - Show a tray icon with the server's status and a menu (see [Running in the Background](#running-in-the-background))
+- `autostart` - Start the server at login, from the tray menu or the `start-at-login` subcommand
+- `service` - Add the `service-file` subcommand that prints a systemd, launchd or Windows Startup file
 - `profiling` - Enable profiling support (enabled by default)
 - `profiling-puffin` - Enable Puffin profiler
 - `profiling-tracy` - Enable Tracy profiler

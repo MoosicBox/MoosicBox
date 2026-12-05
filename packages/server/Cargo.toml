@@ -52,6 +52,7 @@ moosicbox_music_models = { workspace = true }
 moosicbox_profiles = { workspace = true, features = ["api", "events"] }
 moosicbox_schema = { workspace = true, optional = true }
 moosicbox_session = { workspace = true, features = ["events"] }
+moosicbox_server_service = { workspace = true, optional = true }
 switchy_time = { workspace = true, features = ["std"] }
 
 moosicbox_ws                = { workspace = true, features = ["ws"] }
@@ -199,6 +200,7 @@ fail-on-warnings = [
     "moosicbox_scan?/fail-on-warnings",
     "moosicbox_schema?/fail-on-warnings",
     "moosicbox_search?/fail-on-warnings",
+    "moosicbox_server_service?/fail-on-warnings",
     "moosicbox_session/fail-on-warnings",
     "moosicbox_tidal?/fail-on-warnings",
     "moosicbox_tunnel?/fail-on-warnings",
@@ -219,6 +221,14 @@ fail-on-warnings = [
 ]
 
 telemetry = ["dep:switchy_telemetry"]
+
+# Background use on a desktop, all off by default:
+# `service` adds the `service-file` subcommand that prints a systemd, launchd or
+# Windows Startup file, `autostart` adds the `start-at-login` subcommand and
+# `tray` shows a tray icon with the server's status and a menu.
+autostart = ["moosicbox_server_service/autostart", "service"]
+service   = ["dep:moosicbox_server_service"]
+tray      = ["moosicbox_server_service/tray", "service"]
 
 # Serves the tokio console; `TOKIO_CONSOLE=0` turns it off for a run.
 console-subscriber = ["moosicbox_logging/console-subscriber"]
