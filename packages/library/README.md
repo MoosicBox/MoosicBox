@@ -306,10 +306,23 @@ async fn example(db: &LibraryDatabase) -> Result<(), Box<dyn std::error::Error>>
 - `track_file_url()` - Get file URL for track playback
 - `reindex_global_search_index()` - Rebuild the search index from library data
 - `clear_library()` - Delete every artist, album and track in the library; scan paths, playlists and likes stay
+- `set_hidden()` - Hide an artist, album or track, or show it again
+
+### Hiding
+
+Hiding an artist, album or track leaves it out of the library's listings,
+search and shuffle without deleting it. Hiding an artist hides their albums
+and tracks, and hiding an album hides its tracks. A hidden album or artist
+still opens by its ID, and lists what it holds apart from items hidden
+themselves. Tracks asked for by ID, like those in a queue or playlist, come
+back whether they're hidden or not.
 
 ### API Integration (`api` feature)
 
 - `api::bind_services()` - Register all library HTTP endpoints on an Actix-web scope
+- `GET /hidden` - List the hidden artists, albums and tracks
+- `POST /hidden?kind=ALBUM&id=1` - Hide an item (`kind` is `ARTIST`, `ALBUM` or `TRACK`)
+- `DELETE /hidden?kind=ALBUM&id=1` - Show it again
 
 ### Management Functions
 

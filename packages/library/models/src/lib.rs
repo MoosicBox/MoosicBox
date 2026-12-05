@@ -53,6 +53,32 @@ use moosicbox_music_models::{
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, EnumString};
 
+/// A kind of library item the user can hide.
+///
+/// Hiding leaves an item out of the library's listings, search and shuffle
+/// without deleting it. Hiding an artist hides their albums and tracks too,
+/// and hiding an album hides its tracks.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, EnumString, AsRefStr,
+)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub enum HiddenKind {
+    /// An artist, with their albums and tracks.
+    Artist,
+    /// An album, with its tracks.
+    Album,
+    /// A track.
+    Track,
+}
+
+impl std::fmt::Display for HiddenKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_ref())
+    }
+}
+
 /// Represents an artist in the local music library.
 ///
 /// Contains artist metadata including title, cover art, and references to API sources
@@ -440,6 +466,28 @@ impl From<LibraryTrack> for Track {
             track_source: value.source,
             api_source: ApiSource::library(),
             sources: value.api_sources,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_hidden_kind_reads_and_writes_the_same_names() {
+        for (kind, name) in [
+            (HiddenKind::Artist, "ARTIST"),
+            (HiddenKind::Album, "ALBUM"),
+            (HiddenKind::Track, "TRACK"),
+        ] {
+            assert_eq!(kind.to_string(), name);
+            assert_eq!(HiddenKind::from_str(name).unwrap(), kind);
+            assert_eq!(serde_json::to_string(&kind).unwrap(), format!("\"{name}\""));
+            assert_eq!(
+                serde_json::from_str::<HiddenKind>(&format!("\"{name}\"")).unwrap(),
+                kind
+            );
         }
     }
 }

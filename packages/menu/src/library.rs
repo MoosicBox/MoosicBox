@@ -217,7 +217,8 @@ impl<T> From<PoisonError<T>> for GetAlbumsError {
     }
 }
 
-/// Retrieves all albums from the library with caching.
+/// Retrieves all albums from the library with caching, hidden ones included,
+/// for looking albums up.
 ///
 /// Fetches all library albums from the database, using a 5-minute cache to improve
 /// performance. The cache key is scoped to the local database instance.
@@ -251,7 +252,7 @@ pub async fn get_albums(db: &LibraryDatabase) -> Result<Arc<Vec<LibraryAlbum>>, 
     let start = switchy_time::now();
     let albums = get_or_set_to_cache(request, || async {
         Ok::<CacheItemType, GetAlbumsError>(CacheItemType::Albums(Arc::new(
-            db::get_albums(db).await?,
+            db::get_albums(db, db::Hidden::Include).await?,
         )))
     })
     .await?

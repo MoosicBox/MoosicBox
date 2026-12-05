@@ -458,12 +458,22 @@ async fn album_page_ids(
             .map(TrackApiSource::from)
             .collect::<Vec<_>>()
     });
+    // An artist's albums show on their page even when the artist is hidden
+    let for_artist = request
+        .filters
+        .as_ref()
+        .is_some_and(|x| x.artist_id.is_some() || x.artist_api_id.is_some());
     let filter = db::AlbumsFilter {
         artist_id: match request.filters.as_ref().and_then(|x| x.artist_id.as_ref()) {
             Some(Id::Number(id)) => Some(*id),
             _ => None,
         },
         sources: sources.as_deref(),
+        hidden: if for_artist {
+            db::Hidden::ExcludeOwn
+        } else {
+            db::Hidden::Exclude
+        },
     };
     let offset = request.page.as_ref().map_or(0, |x| x.offset as usize);
     let limit = request.page.as_ref().map(|x| x.limit as usize);
@@ -1281,7 +1291,7 @@ pub async fn reindex_global_search_index(db: &LibraryDatabase) -> Result<(), Rei
 
     populate_global_search_index(&artists, false).await?;
 
-    let albums = db::get_albums(db)
+    let albums = db::get_albums(db, db::Hidden::Exclude)
         .await?
         .into_iter()
         .map(TryInto::try_into)
@@ -1342,6 +1352,48 @@ pub async fn clear_library(db: &LibraryDatabase) -> Result<db::ClearedLibrary, C
     reindex_global_search_index(db).await?;
 
     Ok(cleared)
+}
+
+/// Errors that can occur when hiding or unhiding a library item.
+#[derive(Debug, Error)]
+pub enum SetHiddenError {
+    /// There's no such item.
+    #[error("Not found")]
+    NotFound,
+    /// Database fetch operation failed.
+    #[error(transparent)]
+    DatabaseFetch(#[from] DatabaseFetchError),
+}
+
+/// Hides the library item of `kind` with `id`, or shows it again when
+/// `hidden` is false.
+///
+/// Hidden items, and the albums and tracks of hidden artists and albums,
+/// stay out of the library's listings, search and shuffle until they're
+/// shown again. The search index is rebuilt to match; if that fails, the
+/// item is still hidden and the failure is logged.
+///
+/// # Errors
+///
+/// * If there's no such item
+/// * If there was a database error
+pub async fn set_hidden(
+    db: &LibraryDatabase,
+    kind: models::HiddenKind,
+    id: u64,
+    hidden: bool,
+) -> Result<(), SetHiddenError> {
+    if !db::set_hidden(db, kind, id, hidden).await? {
+        return Err(SetHiddenError::NotFound);
+    }
+
+    cache::clear_cache();
+
+    if let Err(e) = reindex_global_search_index(db).await {
+        log::error!("Failed to update the search index after hiding {kind} {id}: {e:?}");
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]

@@ -1,0 +1,3 @@
+ALTER TABLE tracks DROP COLUMN hidden;
+ALTER TABLE albums DROP COLUMN hidden;
+ALTER TABLE artists DROP COLUMN hidden;

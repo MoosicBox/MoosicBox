@@ -30,7 +30,7 @@ pub mod models;
 
 use crate::{
     db::models::LibraryConfig,
-    models::{LibraryAlbum, LibraryArtist, LibraryTrack},
+    models::{HiddenKind, LibraryAlbum, LibraryArtist, LibraryTrack},
 };
 
 /// Creates or updates a library authentication configuration.
@@ -147,22 +147,168 @@ pub async fn get_library_access_token(
     Ok(get_library_access_tokens(db).await?.map(|c| c.0))
 }
 
-/// Retrieves all artists from the library database.
+/// Which hidden items a library listing keeps.
+///
+/// Hiding is the user's choice to leave an artist, album or track out of the
+/// library's listings, search and shuffle without deleting it. An album or
+/// track is also out of sight when its artist or album is hidden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Hidden {
+    /// Leaves out hidden items, and the items of hidden artists and albums.
+    #[default]
+    Exclude,
+    /// Leaves out only the items hidden themselves, keeping those whose
+    /// artist or album is hidden: for listing what an artist or album holds
+    /// once someone opened it.
+    ExcludeOwn,
+    /// Keeps every item.
+    Include,
+}
+
+/// The table that holds `kind` of item.
+const fn table(kind: HiddenKind) -> &'static str {
+    match kind {
+        HiddenKind::Artist => "artists",
+        HiddenKind::Album => "albums",
+        HiddenKind::Track => "tracks",
+    }
+}
+
+/// The filter that keeps the rows of `table` that aren't hidden themselves.
+fn not_hidden(table: &str) -> Box<dyn BooleanExpression> {
+    Box::new(where_eq(format!("{table}.hidden"), DatabaseValue::Int64(0)))
+}
+
+/// The filters that keep the albums `hidden` says to, in a query that joins
+/// `albums` with `artists`.
+fn album_hidden_filters(hidden: Hidden) -> Vec<Box<dyn BooleanExpression>> {
+    match hidden {
+        Hidden::Exclude => vec![not_hidden("albums"), not_hidden("artists")],
+        Hidden::ExcludeOwn => vec![not_hidden("albums")],
+        Hidden::Include => vec![],
+    }
+}
+
+/// The filter that keeps the rows of `table` that are hidden themselves.
+fn is_hidden(table: &str) -> Box<dyn BooleanExpression> {
+    Box::new(where_not_eq(
+        format!("{table}.hidden"),
+        DatabaseValue::Int64(0),
+    ))
+}
+
+/// Hides the item of `kind` with `id`, or shows it again when `hidden` is
+/// false. Returns whether there is such an item.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn set_hidden(
+    db: &LibraryDatabase,
+    kind: HiddenKind,
+    id: u64,
+    hidden: bool,
+) -> Result<bool, DatabaseFetchError> {
+    let updated = db
+        .update(table(kind))
+        .where_eq("id", id)
+        .value("hidden", DatabaseValue::Int64(i64::from(hidden)))
+        .execute(&**db)
+        .await?;
+
+    Ok(!updated.is_empty())
+}
+
+/// Retrieves the artists the user hid.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn get_hidden_artists(
+    db: &LibraryDatabase,
+) -> Result<Vec<LibraryArtist>, DatabaseFetchError> {
+    Ok(db
+        .select("artists")
+        .filter(is_hidden("artists"))
+        .sort("title", SortDirection::Asc)
+        .execute(&**db)
+        .await?
+        .to_value_type()?)
+}
+
+/// Retrieves the albums the user hid themselves, not counting the albums of
+/// hidden artists.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn get_hidden_albums(
+    db: &LibraryDatabase,
+) -> Result<Vec<LibraryAlbum>, DatabaseFetchError> {
+    Ok(db
+        .select("albums")
+        .columns(&[
+            "albums.*",
+            "artists.title as artist",
+            "artists.api_sources as artist_api_sources",
+        ])
+        .join(
+            "artists",
+            (
+                qualified_column("artists", "id"),
+                qualified_column("albums", "artist_id"),
+            ),
+        )
+        .filter(is_hidden("albums"))
+        .sort("albums.title", SortDirection::Asc)
+        .execute(&**db)
+        .await?
+        .to_value_type()?)
+}
+
+/// Retrieves the tracks the user hid themselves, not counting the tracks of
+/// hidden artists and albums.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn get_hidden_tracks(
+    db: &LibraryDatabase,
+) -> Result<Vec<LibraryTrack>, DatabaseFetchError> {
+    Ok(select_tracks()
+        .filter(is_hidden("tracks"))
+        .sort("tracks.title", SortDirection::Asc)
+        .execute(&**db)
+        .await?
+        .to_value_type()?)
+}
+
+/// Retrieves the artists in the library, leaving out hidden ones.
 ///
 /// # Errors
 ///
 /// * If there was a database error
 pub async fn get_artists(db: &LibraryDatabase) -> Result<Vec<LibraryArtist>, DatabaseFetchError> {
-    Ok(db.select("artists").execute(&**db).await?.to_value_type()?)
+    Ok(db
+        .select("artists")
+        .filter(not_hidden("artists"))
+        .execute(&**db)
+        .await?
+        .to_value_type()?)
 }
 
-/// Retrieves all albums from the library database with audio format information.
+/// Retrieves the albums in the library with audio format information,
+/// keeping the hidden ones `hidden` says to.
 ///
 /// # Errors
 ///
 /// * If there was a database error
-pub async fn get_albums(db: &LibraryDatabase) -> Result<Vec<LibraryAlbum>, DatabaseFetchError> {
+pub async fn get_albums(
+    db: &LibraryDatabase,
+    hidden: Hidden,
+) -> Result<Vec<LibraryAlbum>, DatabaseFetchError> {
     albums_with_versions()
+        .filters(album_hidden_filters(hidden))
         .execute(&**db)
         .await?
         .as_model_mapped()
@@ -171,7 +317,9 @@ pub async fn get_albums(db: &LibraryDatabase) -> Result<Vec<LibraryAlbum>, Datab
 /// Retrieves the albums with the given IDs, with audio format information, in
 /// the order the IDs are given.
 ///
-/// IDs that don't name an album [`get_albums`] would return are left out.
+/// IDs that don't name an album [`get_albums`] would return with
+/// [`Hidden::Include`] are left out; hidden albums come back, since asking
+/// for an album by its ID opens it.
 ///
 /// # Errors
 ///
@@ -283,6 +431,9 @@ pub struct AlbumsFilter<'a> {
     /// Only albums with a version from one of these sources. An empty list
     /// matches no album.
     pub sources: Option<&'a [TrackApiSource]>,
+    /// Which hidden albums to keep: by default, neither hidden albums nor
+    /// the albums of hidden artists.
+    pub hidden: Hidden,
 }
 
 impl AlbumsFilter<'_> {
@@ -319,6 +470,7 @@ fn albums_matching(filter: &AlbumsFilter<'_>) -> SelectQuery<'static> {
         )
         .where_in("albums.id", playable_album_ids(filter.sources))
         .filter_if_some(filter.artist_id.map(|id| where_eq("albums.artist_id", id)))
+        .filters(album_hidden_filters(filter.hidden))
 }
 
 /// Sorts an [`albums_matching`] query into `order`.
@@ -583,7 +735,7 @@ pub async fn get_album(
     })
 }
 
-/// Retrieves all tracks for a specific album.
+/// Retrieves the tracks of an album, leaving out the ones hidden themselves.
 ///
 /// # Errors
 ///
@@ -592,64 +744,17 @@ pub async fn get_album_tracks(
     db: &LibraryDatabase,
     album_id: &Id,
 ) -> Result<Vec<LibraryTrack>, DatabaseFetchError> {
-    Ok(db
-        .select("tracks")
-        .columns(&[
-            "tracks.*",
-            "albums.title as album",
-            "albums.blur as blur",
-            "albums.date_released as date_released",
-            "albums.date_added as date_added",
-            "artists.title as artist",
-            "artists.id as artist_id",
-            "albums.artwork",
-            "track_sizes.format",
-            "track_sizes.bytes",
-            "track_sizes.bit_depth",
-            "track_sizes.audio_bitrate",
-            "track_sizes.overall_bitrate",
-            "track_sizes.sample_rate",
-            "track_sizes.channels",
-            "albums.api_sources as album_api_sources",
-            "artists.api_sources as artist_api_sources",
-        ])
+    Ok(select_tracks()
         .where_eq("tracks.album_id", album_id)
-        .join(
-            "albums",
-            (
-                qualified_column("albums", "id"),
-                qualified_column("tracks", "album_id"),
-            ),
-        )
-        .join(
-            "artists",
-            (
-                qualified_column("artists", "id"),
-                qualified_column("albums", "artist_id"),
-            ),
-        )
-        .left_join(
-            "track_sizes",
-            JoinCondition::And(vec![
-                (
-                    qualified_column("tracks", "id"),
-                    qualified_column("track_sizes", "track_id"),
-                )
-                    .into(),
-                (
-                    qualified_column("track_sizes", "format"),
-                    qualified_column("tracks", "format"),
-                )
-                    .into(),
-            ]),
-        )
+        .filter(not_hidden("tracks"))
         .sort("number", SortDirection::Asc)
         .execute(&**db)
         .await?
         .to_value_type()?)
 }
 
-/// Retrieves all albums for a specific artist.
+/// Retrieves the albums of an artist, leaving out the ones hidden
+/// themselves.
 ///
 /// # Errors
 ///
@@ -693,6 +798,7 @@ pub async fn get_artist_albums(
             ),
         )
         .where_eq("albums.artist_id", artist_id)
+        .filter(not_hidden("albums"))
         .sort("albums.id", SortDirection::Desc)
         .execute(&**db)
         .await?
@@ -873,6 +979,10 @@ pub async fn get_track(
 
 /// Retrieves tracks by their IDs, or all tracks if no IDs are provided.
 ///
+/// Tracks asked for by ID come back whether they're hidden or not. Listing
+/// all tracks leaves out hidden ones and the tracks of hidden artists and
+/// albums.
+///
 /// # Errors
 ///
 /// * If there was a database error
@@ -880,12 +990,26 @@ pub async fn get_tracks(
     db: &LibraryDatabase,
     ids: Option<&[Id]>,
 ) -> Result<Vec<LibraryTrack>, DatabaseFetchError> {
-    if ids.is_some_and(<[Id]>::is_empty) {
-        return Ok(vec![]);
-    }
+    let filters = match ids {
+        Some([]) => return Ok(vec![]),
+        Some(ids) => vec![Box::new(where_in("tracks.id", ids.to_vec())) as _],
+        None => vec![
+            not_hidden("tracks"),
+            not_hidden("albums"),
+            not_hidden("artists"),
+        ],
+    };
 
-    Ok(db
-        .select("tracks")
+    Ok(select_tracks()
+        .filters(filters)
+        .execute(&**db)
+        .await?
+        .to_value_type()?)
+}
+
+/// Selects tracks with their album, artist and audio quality.
+fn select_tracks() -> SelectQuery<'static> {
+    select("tracks")
         .columns(&[
             "tracks.*",
             "albums.title as album",
@@ -905,7 +1029,6 @@ pub async fn get_tracks(
             "albums.api_sources as album_api_sources",
             "artists.api_sources as artist_api_sources",
         ])
-        .filter_if_some(ids.map(|ids| where_in("tracks.id", ids.to_vec())))
         .join(
             "albums",
             (
@@ -935,9 +1058,6 @@ pub async fn get_tracks(
                     .into(),
             ]),
         )
-        .execute(&**db)
-        .await?
-        .to_value_type()?)
 }
 
 /// Deletes a single track from the database by its ID.
@@ -1475,4 +1595,249 @@ pub async fn update_api_sources(
         )
         .execute(&**db)
         .await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use moosicbox_music_api_models::{AlbumFilters, AlbumsRequest};
+
+    use super::*;
+
+    async fn library() -> LibraryDatabase {
+        let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
+        moosicbox_schema::migrate_library_sqlite(&*db)
+            .await
+            .unwrap();
+        LibraryDatabase::from(Arc::new(db))
+    }
+
+    async fn insert(db: &LibraryDatabase, table: &str, values: Vec<(&str, DatabaseValue)>) -> u64 {
+        let row = db
+            .insert(table)
+            .values(values)
+            .execute(&**db)
+            .await
+            .unwrap();
+        row.to_value("id").unwrap()
+    }
+
+    /// A library of two artists: "First" with the album "One" (tracks "a"
+    /// and "b") and "Second" with the album "Two" (track "c").
+    struct Library {
+        db: LibraryDatabase,
+        first: u64,
+        one: u64,
+        a: u64,
+    }
+
+    async fn two_artists() -> Library {
+        let db = library().await;
+        let mut ids = vec![];
+
+        for (artist, album, tracks) in
+            [("First", "One", &["a", "b"][..]), ("Second", "Two", &["c"])]
+        {
+            let artist_id = insert(&db, "artists", vec![("title", artist.into())]).await;
+            #[allow(clippy::cast_possible_wrap)]
+            let album_id = insert(
+                &db,
+                "albums",
+                vec![
+                    ("title", album.into()),
+                    ("artist_id", DatabaseValue::Int64(artist_id as i64)),
+                ],
+            )
+            .await;
+
+            for (number, title) in tracks.iter().enumerate() {
+                #[allow(clippy::cast_possible_wrap)]
+                let track_id = insert(
+                    &db,
+                    "tracks",
+                    vec![
+                        ("title", (*title).into()),
+                        ("album_id", DatabaseValue::Int64(album_id as i64)),
+                        ("number", DatabaseValue::Int64(number as i64 + 1)),
+                        ("duration", DatabaseValue::Real64(60.0)),
+                        ("file", format!("/music/{title}.flac").into()),
+                        ("format", "FLAC".into()),
+                    ],
+                )
+                .await;
+                #[allow(clippy::cast_possible_wrap)]
+                insert(
+                    &db,
+                    "track_sizes",
+                    vec![
+                        ("track_id", DatabaseValue::Int64(track_id as i64)),
+                        ("format", "FLAC".into()),
+                        ("bytes", DatabaseValue::Int64(1)),
+                    ],
+                )
+                .await;
+                ids.push((artist_id, album_id, track_id));
+            }
+        }
+
+        Library {
+            db,
+            first: ids[0].0,
+            one: ids[0].1,
+            a: ids[0].2,
+        }
+    }
+
+    async fn artists(db: &LibraryDatabase) -> Vec<String> {
+        let mut titles = get_artists(db)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|x| x.title)
+            .collect::<Vec<_>>();
+        titles.sort();
+        titles
+    }
+
+    async fn albums(db: &LibraryDatabase, hidden: Hidden) -> Vec<String> {
+        let mut titles = get_albums(db, hidden)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|x| x.title)
+            .collect::<Vec<_>>();
+        titles.sort();
+        titles
+    }
+
+    fn titles(tracks: Vec<LibraryTrack>) -> Vec<String> {
+        let mut titles = tracks.into_iter().map(|x| x.title).collect::<Vec<_>>();
+        titles.sort();
+        titles
+    }
+
+    async fn all_tracks(db: &LibraryDatabase) -> Vec<String> {
+        titles(get_tracks(db, None).await.unwrap())
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_a_hidden_track_is_left_out_of_listings_but_found_by_id() {
+        let Library { db, one, a, .. } = two_artists().await;
+
+        assert!(set_hidden(&db, HiddenKind::Track, a, true).await.unwrap());
+
+        assert_eq!(all_tracks(&db).await, ["b", "c"]);
+        assert_eq!(
+            titles(get_album_tracks(&db, &one.into()).await.unwrap()),
+            ["b"]
+        );
+        assert_eq!(
+            titles(get_tracks(&db, Some(&[a.into()])).await.unwrap()),
+            ["a"]
+        );
+        assert_eq!(titles(get_hidden_tracks(&db).await.unwrap()), ["a"]);
+        assert_eq!(albums(&db, Hidden::Exclude).await, ["One", "Two"]);
+
+        assert!(set_hidden(&db, HiddenKind::Track, a, false).await.unwrap());
+        assert_eq!(all_tracks(&db).await, ["a", "b", "c"]);
+        assert_eq!(get_hidden_tracks(&db).await.unwrap().len(), 0);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_a_hidden_album_hides_its_tracks_but_still_opens() {
+        let Library { db, first, one, .. } = two_artists().await;
+
+        set_hidden(&db, HiddenKind::Album, one, true).await.unwrap();
+
+        assert_eq!(albums(&db, Hidden::Exclude).await, ["Two"]);
+        assert_eq!(albums(&db, Hidden::ExcludeOwn).await, ["Two"]);
+        assert_eq!(albums(&db, Hidden::Include).await, ["One", "Two"]);
+        assert_eq!(
+            get_artist_albums(&db, &first.into()).await.unwrap().len(),
+            0
+        );
+        assert_eq!(all_tracks(&db).await, ["c"]);
+        assert_eq!(
+            titles(get_album_tracks(&db, &one.into()).await.unwrap()),
+            ["a", "b"]
+        );
+        let hidden = get_hidden_albums(&db).await.unwrap();
+        assert_eq!(hidden.len(), 1);
+        assert_eq!(
+            (hidden[0].title.as_str(), hidden[0].artist.as_str()),
+            ("One", "First")
+        );
+        assert_eq!(artists(&db).await, ["First", "Second"]);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_a_hidden_artist_hides_their_albums_and_tracks() {
+        let Library { db, first, .. } = two_artists().await;
+
+        set_hidden(&db, HiddenKind::Artist, first, true)
+            .await
+            .unwrap();
+
+        assert_eq!(artists(&db).await, ["Second"]);
+        assert_eq!(albums(&db, Hidden::Exclude).await, ["Two"]);
+        assert_eq!(albums(&db, Hidden::ExcludeOwn).await, ["One", "Two"]);
+        assert_eq!(all_tracks(&db).await, ["c"]);
+        assert_eq!(
+            get_artist_albums(&db, &first.into()).await.unwrap().len(),
+            1
+        );
+        let hidden = get_hidden_artists(&db).await.unwrap();
+        assert_eq!(hidden.len(), 1);
+        assert_eq!(hidden[0].title, "First");
+        // Only the artist is hidden themselves
+        assert_eq!(get_hidden_albums(&db).await.unwrap().len(), 0);
+
+        set_hidden(&db, HiddenKind::Artist, first, false)
+            .await
+            .unwrap();
+        assert_eq!(artists(&db).await, ["First", "Second"]);
+        assert_eq!(all_tracks(&db).await, ["a", "b", "c"]);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_an_artist_s_page_lists_their_albums_while_they_re_hidden() {
+        let Library { db, first, .. } = two_artists().await;
+        set_hidden(&db, HiddenKind::Artist, first, true)
+            .await
+            .unwrap();
+
+        let titles = |request| {
+            let db = db.clone();
+            async move {
+                crate::favorite_albums(&db, &request)
+                    .await
+                    .unwrap()
+                    .items()
+                    .iter()
+                    .map(|x| x.title.clone())
+                    .collect::<Vec<_>>()
+            }
+        };
+
+        assert_eq!(titles(AlbumsRequest::default()).await, ["Two"]);
+        assert_eq!(
+            titles(AlbumsRequest {
+                filters: Some(AlbumFilters {
+                    artist_id: Some(first.into()),
+                    ..AlbumFilters::default()
+                }),
+                ..AlbumsRequest::default()
+            })
+            .await,
+            ["One"]
+        );
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_hiding_something_that_isn_t_there_finds_nothing() {
+        let db = library().await;
+
+        assert!(!set_hidden(&db, HiddenKind::Album, 404, true).await.unwrap());
+    }
 }

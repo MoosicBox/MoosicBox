@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use moosicbox_library::{
-    db::{self, AlbumsFilter, AlbumsOrder},
+    db::{self, AlbumsFilter, AlbumsOrder, Hidden},
     favorite_albums, filter_albums,
-    models::LibraryAlbum,
+    models::{HiddenKind, LibraryAlbum},
     sort_albums,
 };
 use moosicbox_music_api_models::{AlbumFilters, AlbumsRequest};
@@ -218,12 +218,22 @@ async fn seeded_library() -> LibraryDatabase {
 }
 
 /// What album listings returned before they paged in the database: every
-/// album, filtered, sorted and paged in memory.
+/// album that isn't hidden, filtered, sorted and paged in memory. An artist's
+/// albums are listed while the artist is hidden.
 async fn albums_in_memory(
     db: &LibraryDatabase,
     request: &AlbumsRequest,
 ) -> (Vec<LibraryAlbum>, u32) {
-    let albums = db::get_albums(db).await.unwrap();
+    let for_artist = request
+        .filters
+        .as_ref()
+        .is_some_and(|x| x.artist_id.is_some() || x.artist_api_id.is_some());
+    let hidden = if for_artist {
+        Hidden::ExcludeOwn
+    } else {
+        Hidden::Exclude
+    };
+    let albums = db::get_albums(db, hidden).await.unwrap();
     let items = sort_albums(filter_albums(&albums, request).collect::<Vec<_>>(), request);
     let total = u32::try_from(items.len()).unwrap();
     let offset = request.page.as_ref().map_or(0, |x| x.offset);
@@ -333,10 +343,35 @@ fn pages() -> Vec<Option<PagingRequest>> {
     ]
 }
 
+/// Hides the album "Afterglow" and the artist Zappa, whose albums are
+/// "Hot Rats", "Apostrophe" and "Sheik Yerbouti".
+async fn hide_some(db: &LibraryDatabase) {
+    assert!(
+        db::set_hidden(db, HiddenKind::Album, 10, true)
+            .await
+            .unwrap()
+    );
+    assert!(
+        db::set_hidden(db, HiddenKind::Artist, 4, true)
+            .await
+            .unwrap()
+    );
+}
+
 #[test_log::test(switchy_async::test)]
 async fn album_pages_match_filtering_and_paging_in_memory() {
-    let db = seeded_library().await;
+    assert_pages_match_in_memory(&seeded_library().await).await;
+}
 
+#[test_log::test(switchy_async::test)]
+async fn album_pages_with_hidden_albums_match_filtering_and_paging_in_memory() {
+    let db = seeded_library().await;
+    hide_some(&db).await;
+
+    assert_pages_match_in_memory(&db).await;
+}
+
+async fn assert_pages_match_in_memory(db: &LibraryDatabase) {
     let mut checked = 0;
     for sort in sorts() {
         for filters in filters() {
@@ -349,8 +384,8 @@ async fn album_pages_match_filtering_and_paging_in_memory() {
                         page: page.clone(),
                     };
 
-                    let (expected, expected_total) = albums_in_memory(&db, &request).await;
-                    let response = favorite_albums(&db, &request).await.unwrap();
+                    let (expected, expected_total) = albums_in_memory(db, &request).await;
+                    let response = favorite_albums(db, &request).await.unwrap();
 
                     assert_eq!(response.total(), Some(expected_total), "{request:?}");
                     assert_eq!(response.offset(), page.as_ref().map_or(0, |x| x.offset));
@@ -375,7 +410,10 @@ async fn listings_leave_out_albums_without_a_playable_track() {
     let ids = |albums: Vec<LibraryAlbum>| albums.into_iter().map(|x| x.id).collect::<Vec<_>>();
 
     let all = (1..=12).rev().collect::<Vec<u64>>();
-    assert_eq!(ids(db::get_albums(&db).await.unwrap()), all);
+    assert_eq!(
+        ids(db::get_albums(&db, Hidden::Exclude).await.unwrap()),
+        all
+    );
     assert_eq!(
         ids(
             db::get_album_summaries(&db, &AlbumsFilter::default(), AlbumsOrder::Newest)
@@ -399,6 +437,7 @@ async fn album_ids_stop_at_the_limit() {
     let filter = AlbumsFilter {
         artist_id: None,
         sources: Some(&tidal_only),
+        ..AlbumsFilter::default()
     };
 
     assert_eq!(db::count_albums(&db, &filter).await.unwrap(), 3);
@@ -427,6 +466,7 @@ async fn an_empty_source_list_matches_no_album() {
     let filter = AlbumsFilter {
         artist_id: None,
         sources: Some(&[]),
+        ..AlbumsFilter::default()
     };
 
     assert_eq!(db::count_albums(&db, &filter).await.unwrap(), 0);
@@ -456,4 +496,66 @@ async fn albums_by_ids_keep_the_given_order() {
     );
     assert_eq!(albums[1].versions.len(), 2);
     assert!(db::get_albums_by_ids(&db, &[]).await.unwrap().is_empty());
+}
+
+#[test_log::test(switchy_async::test)]
+async fn hidden_albums_are_left_out_of_database_paged_listings_and_their_totals() {
+    let db = seeded_library().await;
+    hide_some(&db).await;
+
+    let page = |sort, filters| AlbumsRequest {
+        sort,
+        filters,
+        page: Some(PagingRequest {
+            offset: 0,
+            limit: 4,
+        }),
+        ..AlbumsRequest::default()
+    };
+    let listed = |request: AlbumsRequest| {
+        let db = db.clone();
+        async move {
+            let response = favorite_albums(&db, &request).await.unwrap();
+            (
+                response.items().iter().map(|x| x.id).collect::<Vec<_>>(),
+                response.total(),
+            )
+        }
+    };
+
+    // Twelve albums are listed, less "Afterglow" and Zappa's three
+    assert_eq!(listed(page(None, None)).await, (vec![12, 9, 6, 5], Some(8)));
+    assert_eq!(
+        listed(page(Some(AlbumSort::DateAddedDesc), None)).await,
+        (vec![12, 6, 4, 3], Some(8))
+    );
+    assert_eq!(
+        db::count_albums(&db, &AlbumsFilter::default())
+            .await
+            .unwrap(),
+        8
+    );
+    assert_eq!(
+        db::count_albums(
+            &db,
+            &AlbumsFilter {
+                hidden: Hidden::Include,
+                ..AlbumsFilter::default()
+            }
+        )
+        .await
+        .unwrap(),
+        12
+    );
+
+    // An artist's page leaves out their hidden album, and lists the albums of
+    // a hidden artist
+    let by = |id| {
+        Some(AlbumFilters {
+            artist_id: Some(Id::Number(id)),
+            ..AlbumFilters::default()
+        })
+    };
+    assert_eq!(listed(page(None, by(2))).await, (vec![4, 3], Some(2)));
+    assert_eq!(listed(page(None, by(4))).await, (vec![11, 8, 7], Some(3)));
 }

@@ -954,7 +954,7 @@ impl ScanOutput {
 
         populate_global_search_index(&artists, false).await?;
 
-        let albums = db::get_albums(db)
+        let albums = db::get_albums(db, db::Hidden::Exclude)
             .await?
             .into_iter()
             .map(TryInto::try_into)

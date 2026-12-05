@@ -348,3 +348,20 @@ impl From<ApiLibraryTrack> for Track {
         }
     }
 }
+
+/// The library items the user hid, each kind in title order.
+///
+/// Only items hidden themselves are listed: the albums and tracks of a hidden
+/// artist, and the tracks of a hidden album, are hidden with it but not
+/// listed on their own.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ApiHiddenItems {
+    /// The hidden artists.
+    pub artists: Vec<ApiArtist>,
+    /// The hidden albums.
+    pub albums: Vec<ApiAlbum>,
+    /// The hidden tracks.
+    pub tracks: Vec<ApiTrack>,
+}

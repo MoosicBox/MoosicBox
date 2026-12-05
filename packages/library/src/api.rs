@@ -15,10 +15,11 @@ use actix_web::{
     web::{self, Json},
 };
 use moosicbox_auth::NonTunnelRequestAuthorized;
+use moosicbox_json_utils::database::DatabaseFetchError;
 use moosicbox_music_api::{MusicApis, SourceToMusicApi as _};
 use moosicbox_music_api_models::{AlbumsRequest, search::api::ApiSearchResultsResponse};
 use moosicbox_music_models::{
-    AlbumSort, ApiSource, api::ApiAlbum, id::parse_integer_ranges_to_ids,
+    AlbumSort, ApiSource, Track, api::ApiAlbum, id::parse_integer_ranges_to_ids,
 };
 use moosicbox_paging::{Page, PagingRequest};
 use serde::{Deserialize, Serialize};
@@ -34,11 +35,12 @@ use crate::{
     LibraryFavoriteAlbumsError, LibraryFavoriteArtistsError, LibraryFavoriteTracksError,
     LibraryRemoveFavoriteAlbumError, LibraryRemoveFavoriteArtistError,
     LibraryRemoveFavoriteTrackError, LibraryTrack, LibraryTrackError, LibraryTrackFileUrlError,
-    LibraryTrackOrder, LibraryTrackOrderDirection, ReindexError, SearchType, add_favorite_album,
-    add_favorite_artist, add_favorite_track, album, album_tracks, artist, artist_albums,
-    clear_library, favorite_albums, favorite_artists, favorite_tracks, reindex_global_search_index,
-    remove_favorite_album, remove_favorite_artist, remove_favorite_track, search, track,
-    track_file_url,
+    LibraryTrackOrder, LibraryTrackOrderDirection, ReindexError, SearchType, SetHiddenError,
+    add_favorite_album, add_favorite_artist, add_favorite_track, album, album_tracks, artist,
+    artist_albums, clear_library, db, favorite_albums, favorite_artists, favorite_tracks,
+    models::{HiddenKind, api::ApiHiddenItems},
+    reindex_global_search_index, remove_favorite_album, remove_favorite_artist,
+    remove_favorite_track, search, set_hidden, track, track_file_url,
 };
 
 /// Binds all library API service endpoints to an Actix-web scope.
@@ -69,6 +71,9 @@ pub fn bind_services<
         .service(search_endpoint)
         .service(reindex_endpoint)
         .service(clear_library_endpoint)
+        .service(hidden_endpoint)
+        .service(hide_endpoint)
+        .service(unhide_endpoint)
 }
 
 #[cfg(feature = "openapi")]
@@ -94,6 +99,9 @@ pub fn bind_services<
         search_endpoint,
         reindex_endpoint,
         clear_library_endpoint,
+        hidden_endpoint,
+        hide_endpoint,
+        unhide_endpoint,
     ),
     components(schemas(
         LibraryTrackQuery,
@@ -117,6 +125,8 @@ pub fn bind_services<
         LibraryTrackOrderDirection,
         SearchType,
         LibraryAudioQuality,
+        HiddenKind,
+        ApiHiddenItems,
     ))
 )]
 /// `OpenAPI` documentation structure for the library API.
@@ -1336,6 +1346,151 @@ pub async fn clear_library_endpoint(
         "albums": cleared.albums,
         "tracks": cleared.tracks,
     })))
+}
+
+impl From<SetHiddenError> for actix_web::Error {
+    fn from(err: SetHiddenError) -> Self {
+        match err {
+            SetHiddenError::NotFound => ErrorNotFound(err.to_string()),
+            SetHiddenError::DatabaseFetch(_) => {
+                log::error!("{err:?}");
+                ErrorInternalServerError(err.to_string())
+            }
+        }
+    }
+}
+
+/// Query parameters naming a library item to hide or unhide.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HiddenItemQuery {
+    /// The kind of item.
+    kind: HiddenKind,
+    /// The item's library ID.
+    id: u64,
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Library"],
+        get,
+        path = "/hidden",
+        description = "List the artists, albums and tracks the user hid",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "The hidden items",
+                body = ApiHiddenItems,
+            )
+        )
+    )
+)]
+#[route("/hidden", method = "GET")]
+/// Lists the artists, albums and tracks the user hid.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn hidden_endpoint(db: LibraryDatabase) -> Result<Json<ApiHiddenItems>> {
+    Ok(Json(hidden_items(&db).await.map_err(|e| {
+        log::error!("{e:?}");
+        ErrorInternalServerError(e.to_string())
+    })?))
+}
+
+async fn hidden_items(db: &LibraryDatabase) -> Result<ApiHiddenItems, DatabaseFetchError> {
+    Ok(ApiHiddenItems {
+        artists: db::get_hidden_artists(db)
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+        albums: db::get_hidden_albums(db)
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+        tracks: db::get_hidden_tracks(db)
+            .await?
+            .into_iter()
+            .map(|track| Track::from(track).into())
+            .collect(),
+    })
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Library"],
+        post,
+        path = "/hidden",
+        description = "Hide an artist, album or track from the library's listings, search and shuffle",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("kind" = HiddenKind, Query, description = "The kind of item"),
+            ("id" = u64, Query, description = "The item's ID"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "Success message",
+                body = Value,
+            )
+        )
+    )
+)]
+#[route("/hidden", method = "POST")]
+/// Hides an artist, album or track.
+///
+/// # Errors
+///
+/// * If there's no such item
+/// * If there was a database error
+pub async fn hide_endpoint(
+    query: web::Query<HiddenItemQuery>,
+    db: LibraryDatabase,
+) -> Result<Json<Value>> {
+    set_hidden(&db, query.kind, query.id, true).await?;
+
+    Ok(Json(serde_json::json!({"success": true})))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Library"],
+        delete,
+        path = "/hidden",
+        description = "Show a hidden artist, album or track again",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("kind" = HiddenKind, Query, description = "The kind of item"),
+            ("id" = u64, Query, description = "The item's ID"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "Success message",
+                body = Value,
+            )
+        )
+    )
+)]
+#[route("/hidden", method = "DELETE")]
+/// Shows a hidden artist, album or track again.
+///
+/// # Errors
+///
+/// * If there's no such item
+/// * If there was a database error
+pub async fn unhide_endpoint(
+    query: web::Query<HiddenItemQuery>,
+    db: LibraryDatabase,
+) -> Result<Json<Value>> {
+    set_hidden(&db, query.kind, query.id, false).await?;
+
+    Ok(Json(serde_json::json!({"success": true})))
 }
 
 #[cfg(test)]
