@@ -10,16 +10,21 @@
 #![allow(clippy::module_name_repetitions)]
 
 use std::{
-    sync::{LazyLock, RwLock},
+    collections::BTreeMap,
+    sync::{Arc, LazyLock, RwLock},
     time::{Duration, SystemTime},
 };
 
+use futures_util::StreamExt as _;
 use hyperchad::renderer::{
     Color,
     canvas::{self, CanvasAction, Pos},
 };
 use moosicbox_music_models::{ApiSource, id::Id};
-use switchy::unsync::{futures::FutureExt, task::JoinHandle, util::CancellationToken};
+use serde::Deserialize;
+use switchy::unsync::{
+    futures::FutureExt, sync::RwLock as AsyncRwLock, task::JoinHandle, util::CancellationToken,
+};
 
 use crate::STATE;
 
@@ -310,139 +315,84 @@ async fn visualization_updated(
     }
 }
 
-async fn clear_canvas() {
-    use hyperchad::renderer::canvas;
+const CURSOR_WIDTH: f32 = 2.0;
+const BAR_WIDTH: f32 = 1.0;
+const GAP: f32 = 2.0;
 
-    use crate::RENDERER;
+/// A track's visualization as far as it has loaded.
+#[derive(Debug, Clone, Default)]
+struct Visualization {
+    /// The points loaded so far, from the start of the track.
+    points: Arc<[u8]>,
+    /// Whether every point is in.
+    complete: bool,
+    /// Whether a request for it is under way.
+    loading: bool,
+    /// When the last request failed, when to ask again.
+    retry: Option<Retry>,
+}
 
-    let Some(renderer) = RENDERER.get() else {
-        return;
-    };
-
-    let view = canvas::CanvasUpdate {
-        target: "visualization".to_string(),
-        canvas_actions: vec![canvas::CanvasAction::Clear],
-    };
-    let response = renderer.render_canvas(view).await;
-    if let Err(e) = response {
-        log::error!("Failed to render_canvas: {e:?}");
+impl Visualization {
+    /// Whether to ask the server for this visualization now.
+    fn wants_request(&self) -> bool {
+        !self.complete && !self.loading && !self.retry.is_some_and(Retry::waiting)
     }
 }
 
-#[allow(clippy::too_many_lines)]
-async fn update_visualization(
+/// Visualizations by track and canvas size (see [`visualization_key`]).
+static VISUALIZATIONS: LazyLock<AsyncRwLock<BTreeMap<String, Visualization>>> =
+    LazyLock::new(|| AsyncRwLock::new(BTreeMap::new()));
+
+/// One line of the server's streamed visualization: every point so far, and whether
+/// they're all of them.
+#[derive(Debug, Deserialize)]
+struct VisualizationUpdate {
+    points: Vec<u8>,
+    done: bool,
+}
+
+/// Why loading a visualization stopped short.
+#[derive(Debug)]
+enum LoadError {
+    /// Nothing arrived, as from a server without the streaming endpoint.
+    NothingLoaded(String),
+    /// Some points arrived before the response broke off.
+    Interrupted(String),
+}
+
+/// The key of `track`'s visualization on a canvas of this size.
+fn visualization_key(track: &CurrentTrack, width: f32, height: f32) -> String {
+    format!("{}|{}|{width}|{height}", track.api_source, track.id)
+}
+
+/// Removes and returns the first whole line of `buf` (with its newline), if it holds one.
+fn next_line(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
+    let end = buf.iter().position(|byte| *byte == b'\n')?;
+    Some(buf.drain(..=end).collect())
+}
+
+/// Draws the visualization for `track`, its points loaded so far, and the cursor.
+async fn draw(
     visualization_width: f32,
     visualization_height: f32,
-    track: CurrentTrack,
+    track: &CurrentTrack,
+    points: &[u8],
 ) {
-    use std::{collections::BTreeMap, sync::Arc};
-
-    use switchy::unsync::sync::RwLock;
-
-    static CURSOR_WIDTH: f32 = 2.0;
-    static BAR_WIDTH: f32 = 1.0;
-    static GAP: f32 = 2.0;
-
-    static CACHE: LazyLock<RwLock<BTreeMap<String, Arc<[u8]>>>> =
-        LazyLock::new(|| RwLock::new(BTreeMap::new()));
-    static RETRIES: LazyLock<RwLock<BTreeMap<String, Retry>>> =
-        LazyLock::new(|| RwLock::new(BTreeMap::new()));
-
-    if visualization_width <= 0.0 || visualization_height <= 0.0 {
-        return;
-    }
-
-    let track_id = track.id;
-    let api_source = track.api_source;
-    let seek = track.seek;
-    let duration = track.duration;
-    let playing = track.playing;
-    let last_update = track.time;
     let prev_cursor_x = *PREV_CURSOR_X.read().unwrap();
     let bar_height = (visualization_height - 5.0).max(1.0);
-    let cursor_height = visualization_height;
 
     #[allow(clippy::cast_possible_truncation)]
-    let progress_percent = if duration > 0.0 {
-        (seek / duration).clamp(0.0, 1.0) as f32
+    let progress_percent = if track.duration > 0.0 {
+        (track.seek / track.duration).clamp(0.0, 1.0) as f32
     } else {
         0.0
     };
     #[allow(clippy::cast_possible_truncation)]
-    let duration = duration as f32;
-
-    log::trace!(
-        "update_visualization: track_id={track_id} api_source={api_source} seek={seek} visualization_width={visualization_width} visualization_height={visualization_height}"
-    );
-
-    let key = format!("{api_source}|{track_id}|{visualization_width}|{visualization_height}");
-
-    let cached = CACHE.read().await.get(&key).cloned();
-    if let Some(data) = cached {
-        visualization_updated(
-            CURSOR_WIDTH,
-            cursor_height,
-            BAR_WIDTH,
-            bar_height,
-            GAP,
-            visualization_width,
-            visualization_height,
-            duration,
-            prev_cursor_x,
-            last_update,
-            playing,
-            progress_percent,
-            &data,
-        )
-        .await;
-        return;
-    }
-
-    // A visualization that just failed waits before it's asked for again
-    let retry = RETRIES.read().await.get(&key).copied();
-    if retry.is_some_and(Retry::waiting) {
-        return;
-    }
-
-    clear_canvas().await;
-
-    *PREV_CURSOR_X.write().unwrap() = None;
-    let prev_cursor_x = None;
-
-    #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-    let max = (visualization_width / (BAR_WIDTH + GAP)).round() as usize;
-
-    let resp = STATE
-        .api_proxy_get(
-            format!("files/track/visualization?trackId={track_id}&source={api_source}&max={max}"),
-            None,
-        )
-        .await;
-    let buf = resp.map_err(|e| e.to_string()).and_then(|value| {
-        serde_json::from_value::<Arc<[u8]>>(value)
-            .map_err(|e| format!("Invalid visualization data: {e}"))
-    });
-    let buf = match buf {
-        Ok(buf) => buf,
-        Err(e) => {
-            let retry = Retry::after(retry);
-            log::warn!(
-                "Failed to get visualization for {api_source} track {track_id} \
-                 ({} failures, trying again in {:?}): {e}",
-                retry.failures,
-                retry.at.remaining()
-            );
-            RETRIES.write().await.insert(key, retry);
-            return;
-        }
-    };
-
-    RETRIES.write().await.remove(&key);
-    CACHE.write().await.insert(key, buf.clone());
+    let duration = track.duration as f32;
 
     visualization_updated(
         CURSOR_WIDTH,
-        cursor_height,
+        visualization_height,
         BAR_WIDTH,
         bar_height,
         GAP,
@@ -450,12 +400,174 @@ async fn update_visualization(
         visualization_height,
         duration,
         prev_cursor_x,
-        last_update,
-        playing,
+        track.time,
+        track.playing,
         progress_percent,
-        &buf,
+        points,
     )
     .await;
+}
+
+/// Repaints the whole visualization after its points under `key` changed, when it's
+/// the one showing.
+async fn redraw(key: &str) {
+    let Some(track) = CURRENT_TRACK.read().unwrap().clone() else {
+        return;
+    };
+    let (visualization_width, visualization_height) = get_dimensions();
+    if visualization_key(&track, visualization_width, visualization_height) != key {
+        return;
+    }
+    let Some(points) = VISUALIZATIONS
+        .read()
+        .await
+        .get(key)
+        .map(|x| Arc::clone(&x.points))
+    else {
+        return;
+    };
+
+    reset_canvas();
+    draw(visualization_width, visualization_height, &track, &points).await;
+}
+
+/// Stores the points loaded so far under `key` and shows them.
+async fn show_points(key: &str, points: Arc<[u8]>, complete: bool) {
+    if let Some(visualization) = VISUALIZATIONS.write().await.get_mut(key) {
+        visualization.points = points;
+        visualization.complete = complete;
+    }
+    redraw(key).await;
+}
+
+/// Loads a visualization from the server's streaming endpoint, showing its points as
+/// they arrive, so the start of the waveform shows while the server is still decoding
+/// the rest of the track.
+async fn stream_visualization(key: &str, query: &str, duration: f64) -> Result<(), LoadError> {
+    let response = STATE
+        .api_proxy_get_response(
+            format!("files/track/visualization/stream?{query}&duration={duration}"),
+            None,
+        )
+        .await
+        .map_err(|e| LoadError::NothingLoaded(e.to_string()))?;
+
+    let mut body = response.bytes_stream();
+    let mut buf = vec![];
+    let mut loaded = false;
+    let fail = |loaded: bool, error: String| {
+        if loaded {
+            LoadError::Interrupted(error)
+        } else {
+            LoadError::NothingLoaded(error)
+        }
+    };
+
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk.map_err(|e| fail(loaded, e.to_string()))?;
+        buf.extend_from_slice(&chunk);
+
+        while let Some(line) = next_line(&mut buf) {
+            if line.trim_ascii().is_empty() {
+                continue;
+            }
+            let update = serde_json::from_slice::<VisualizationUpdate>(&line)
+                .map_err(|e| fail(loaded, format!("Invalid visualization data: {e}")))?;
+            loaded = true;
+            show_points(key, update.points.into(), update.done).await;
+            if update.done {
+                return Ok(());
+            }
+        }
+    }
+
+    Err(fail(loaded, "The visualization ended early".to_string()))
+}
+
+/// Loads a whole visualization at once from the server's original endpoint.
+async fn fetch_visualization(key: &str, query: &str) -> Result<(), String> {
+    let value = STATE
+        .api_proxy_get(format!("files/track/visualization?{query}"), None)
+        .await
+        .map_err(|e| e.to_string())?;
+    let points = serde_json::from_value::<Arc<[u8]>>(value)
+        .map_err(|e| format!("Invalid visualization data: {e}"))?;
+    show_points(key, points, true).await;
+    Ok(())
+}
+
+/// Loads the visualization under `key`, streamed when the server can, and records when
+/// to ask again if it fails.
+async fn load_visualization(key: String, query: String, duration: f64) {
+    let result = match stream_visualization(&key, &query, duration).await {
+        Ok(()) => Ok(()),
+        Err(LoadError::NothingLoaded(e)) => {
+            log::debug!("Couldn't stream the visualization ({e}), asking for it whole");
+            fetch_visualization(&key, &query).await
+        }
+        Err(LoadError::Interrupted(e)) => Err(e),
+    };
+
+    let mut visualizations = VISUALIZATIONS.write().await;
+    let Some(visualization) = visualizations.get_mut(&key) else {
+        return;
+    };
+    visualization.loading = false;
+    match result {
+        Ok(()) => visualization.retry = None,
+        Err(e) => {
+            let retry = Retry::after(visualization.retry);
+            log::warn!(
+                "Failed to get visualization {key} ({} failures, trying again in {:?}): {e}",
+                retry.failures,
+                retry.at.remaining()
+            );
+            visualization.retry = Some(retry);
+        }
+    }
+    drop(visualizations);
+}
+
+async fn update_visualization(
+    visualization_width: f32,
+    visualization_height: f32,
+    track: CurrentTrack,
+) {
+    if visualization_width <= 0.0 || visualization_height <= 0.0 {
+        return;
+    }
+
+    log::trace!(
+        "update_visualization: track_id={} api_source={} seek={} visualization_width={visualization_width} visualization_height={visualization_height}",
+        track.id,
+        track.api_source,
+        track.seek,
+    );
+
+    let key = visualization_key(&track, visualization_width, visualization_height);
+
+    // Ask for the visualization when it isn't loaded or loading (a failure waits
+    // before it's asked for again), and meanwhile draw what's loaded so far.
+    let (points, request) = {
+        let mut visualizations = VISUALIZATIONS.write().await;
+        let visualization = visualizations.entry(key.clone()).or_default();
+        let request = visualization.wants_request();
+        if request {
+            visualization.loading = true;
+        }
+        let points = Arc::clone(&visualization.points);
+        drop(visualizations);
+        (points, request)
+    };
+
+    if request {
+        #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+        let max = (visualization_width / (BAR_WIDTH + GAP)).round() as usize;
+        let query = format!("trackId={}&source={}&max={max}", track.id, track.api_source);
+        switchy::unsync::task::spawn(load_visualization(key, query, track.duration));
+    }
+
+    draw(visualization_width, visualization_height, &track, &points).await;
 }
 
 async fn tick_visualization() {
@@ -606,5 +718,45 @@ mod tests {
         }
         assert!(delay(retry) <= MAX_RETRY_DELAY);
         assert!(delay(retry) > MAX_RETRY_DELAY / 2);
+    }
+
+    #[test]
+    fn streamed_lines_are_read_whole_across_chunks() {
+        let mut buf = br#"{"points":[1,2],"done":false}
+{"points":[1,"#
+            .to_vec();
+        let first = next_line(&mut buf).unwrap();
+        let update = serde_json::from_slice::<VisualizationUpdate>(&first).unwrap();
+        assert_eq!(update.points, vec![1, 2]);
+        assert!(!update.done);
+
+        // The second line isn't whole until the next chunk arrives.
+        assert!(next_line(&mut buf).is_none());
+        buf.extend_from_slice(b"2,3],\"progress\":1.0,\"done\":true}\n");
+        let second = next_line(&mut buf).unwrap();
+        let update = serde_json::from_slice::<VisualizationUpdate>(&second).unwrap();
+        assert_eq!(update.points, vec![1, 2, 3]);
+        assert!(update.done);
+        assert_eq!(buf, Vec::<u8>::new());
+    }
+
+    #[test]
+    fn a_visualization_is_asked_for_until_it_is_complete() {
+        let mut visualization = Visualization::default();
+        assert!(visualization.wants_request());
+
+        visualization.loading = true;
+        assert!(!visualization.wants_request(), "already asked for");
+
+        // A partly loaded visualization that broke off waits, then is asked for again.
+        visualization.loading = false;
+        visualization.points = Arc::from([1, 2, 3].as_slice());
+        visualization.retry = Some(Retry::after(None));
+        assert!(!visualization.wants_request(), "too soon after failing");
+        visualization.retry = None;
+        assert!(visualization.wants_request());
+
+        visualization.complete = true;
+        assert!(!visualization.wants_request(), "every point is in");
     }
 }

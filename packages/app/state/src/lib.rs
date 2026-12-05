@@ -2096,6 +2096,51 @@ impl AppState {
         body: Option<serde_json::Value>,
         headers: Option<BTreeMap<String, String>>,
     ) -> Result<serde_json::Value, AppStateError> {
+        let builder = self.api_proxy_request(method, url, body, headers).await?;
+        Ok(self.send_request_builder(builder).await?)
+    }
+
+    /// Makes a GET request to the `MoosicBox` API and returns the response as soon as
+    /// its status is in, so its body can be read as it arrives (with
+    /// `bytes_stream`) instead of all at once.
+    ///
+    /// # Errors
+    ///
+    /// * If the `api_url` is not set in the state
+    /// * If the request fails
+    /// * If the server responds with a failure status
+    ///
+    /// # Panics
+    ///
+    /// * If any of the required state properties are missing
+    pub async fn api_proxy_get_response(
+        &self,
+        url: String,
+        headers: Option<BTreeMap<String, String>>,
+    ) -> Result<switchy_http::Response, AppStateError> {
+        let builder = self.api_proxy_request("get", url, None, headers).await?;
+        let response = builder.send().await.map_err(ProxyRequestError::from)?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+        let text = response.text().await.map_err(ProxyRequestError::from)?;
+        Err(ProxyRequestError::FailureResponse {
+            status: status.into(),
+            text,
+        }
+        .into())
+    }
+
+    /// Builds an authenticated request to the `MoosicBox` API (see
+    /// [`Self::api_proxy`]).
+    async fn api_proxy_request(
+        &self,
+        method: &str,
+        url: String,
+        body: Option<serde_json::Value>,
+        headers: Option<BTreeMap<String, String>>,
+    ) -> Result<RequestBuilder, AppStateError> {
         let mut headers = headers.unwrap_or_default();
 
         if !headers.contains_key("moosicbox-profile") {
@@ -2149,7 +2194,7 @@ impl AppState {
             builder = builder.json(&body);
         }
 
-        Ok(self.send_request_builder(builder).await?)
+        Ok(builder)
     }
 
     /// Sends an HTTP request and parses the JSON response.

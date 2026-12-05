@@ -36,7 +36,7 @@ moosicbox_upnp = { workspace = true, optional = true, features = [
 ] }
 moosicbox_ws = { workspace = true }
 switchy_async = { workspace = true, features = ["macros", "sync", "tokio"] }
-switchy_http = { workspace = true, features = ["json", "reqwest"] }
+switchy_http = { workspace = true, features = ["json", "reqwest", "stream"] }
 switchy_time = { workspace = true, features = ["std"] }
 switchy_upnp = { workspace = true, optional = true }
 

@@ -98,6 +98,7 @@ switchy = { workspace = true, features = [
     "async-util",
     "fs-tokio",
     "http-json",
+    "http-stream",
     "http-reqwest",
     "random-rand",
     "time-std",
