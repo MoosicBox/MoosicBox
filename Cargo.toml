@@ -100,6 +100,7 @@ default-members = [
     "packages/openport",
     "packages/opus",
     "packages/opus_native",
+    "packages/os_interop",
     "packages/paging",
     "packages/parsing_utils",
     "packages/player",
@@ -304,6 +305,7 @@ members = [
     "packages/opus_native/libopus",
     "packages/opus_native/test_runner",
     "packages/opus_native/test_vectors",
+    "packages/os_interop",
     "packages/paging",
     "packages/parsing_utils",
     "packages/player",
@@ -508,6 +510,7 @@ moosicbox_opus                     = { version = "0.5.0", default-features = fal
 moosicbox_opus_native              = { version = "0.5.0", default-features = false, path = "packages/opus_native" }
 moosicbox_opus_native_libopus      = { version = "0.5.0", default-features = false, path = "packages/opus_native/libopus" }
 moosicbox_opus_native_test_vectors = { version = "0.5.0", default-features = false, path = "packages/opus_native/test_vectors" }
+moosicbox_os_interop               = { version = "0.1.0", default-features = false, path = "packages/os_interop" }
 moosicbox_paging                   = { version = "0.5.0", default-features = false, path = "packages/paging" }
 moosicbox_parsing_utils            = { version = "0.5.0", default-features = false, path = "packages/parsing_utils" }
 moosicbox_player                   = { version = "0.5.0", default-features = false, path = "packages/player" }

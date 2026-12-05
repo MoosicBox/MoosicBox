@@ -16,6 +16,8 @@ use actix_web::{
 };
 use moosicbox_auth::NonTunnelRequestAuthorized;
 use moosicbox_music_api::MusicApis;
+#[cfg(feature = "local")]
+use moosicbox_os_interop::path::to_native_path;
 use serde::Deserialize;
 use serde_json::Value;
 use switchy_database::profiles::LibraryDatabase;
@@ -57,28 +59,6 @@ fn validate_path(path: &str) -> Result<String, actix_web::Error> {
     }
 
     Ok(canonical_str.to_string())
-}
-
-/// Converts a path given in Unix form to this computer's form: on Windows,
-/// `/mnt/c/Music` becomes `C:\Music`.
-///
-/// # Panics
-///
-/// * If the internal path normalization regex fails to compile
-#[cfg(feature = "local")]
-fn local_path(path: &str) -> String {
-    static REGEX: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"/mnt/(\w+)").unwrap());
-
-    if std::env::consts::OS == "windows" {
-        REGEX
-            .replace(path, |caps: &regex::Captures| {
-                format!("{}:", caps[1].to_uppercase())
-            })
-            .replace('/', "\\")
-    } else {
-        path.to_string()
-    }
 }
 
 /// Binds all scan-related API endpoints to an Actix-Web scope.
@@ -536,10 +516,6 @@ pub struct AddScanPathQuery {
 )]
 /// Enables a local filesystem path for scanning.
 ///
-/// # Panics
-///
-/// * If the internal path normalization regex fails to compile
-///
 /// # Errors
 ///
 /// * If the provided path is invalid or unsafe
@@ -551,7 +527,7 @@ pub async fn add_scan_path_endpoint(
     _: NonTunnelRequestAuthorized,
 ) -> Result<Json<Value>> {
     // Validate and canonicalize the path to prevent path traversal attacks
-    let validated_path = validate_path(&local_path(&query.path))?;
+    let validated_path = validate_path(&to_native_path(&query.path))?;
 
     crate::add_scan_path(&db, &validated_path)
         .await
@@ -623,7 +599,7 @@ pub async fn estimate_scan_path_endpoint(
     query: web::Query<EstimateScanPathQuery>,
     _: NonTunnelRequestAuthorized,
 ) -> Result<Json<crate::models::api::ApiScanPathEstimate>> {
-    let path = std::path::PathBuf::from(validate_path(&local_path(&query.path))?);
+    let path = std::path::PathBuf::from(validate_path(&to_native_path(&query.path))?);
 
     let estimate = switchy_async::runtime::Handle::current()
         .spawn_blocking_with_name("scan: estimate_scan_path", move || {

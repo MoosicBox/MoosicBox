@@ -5,7 +5,7 @@
 
 #![allow(clippy::needless_for_each)]
 
-use std::{path::PathBuf, str::FromStr as _, sync::LazyLock};
+use std::{path::PathBuf, str::FromStr as _};
 
 use crate::{
     CreateDownloadTasksError, DOWNLOAD_QUEUE, DownloadApiSource, DownloadError, DownloadRequest,
@@ -34,8 +34,8 @@ use moosicbox_music_models::{
     ApiSource,
     id::{Id, parse_id_ranges},
 };
+use moosicbox_os_interop::path::to_native_path;
 use moosicbox_paging::Page;
-use regex::{Captures, Regex};
 use serde::Deserialize;
 use serde_json::Value;
 use switchy_database::profiles::LibraryDatabase;
@@ -653,19 +653,7 @@ pub async fn add_download_location_endpoint(
     query: web::Query<AddDownloadLocation>,
     db: LibraryDatabase,
 ) -> Result<Json<ApiDownloadLocation>> {
-    static REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/mnt/(\w+)").unwrap());
-
-    let path = if std::env::consts::OS == "windows" {
-        REGEX
-            .replace(&query.path, |caps: &Captures| {
-                format!("{}:", caps[1].to_uppercase())
-            })
-            .replace('/', "\\")
-    } else {
-        query.path.clone()
-    };
-
-    let path = PathBuf::from_str(&path)?.canonicalize()?;
+    let path = PathBuf::from_str(&to_native_path(&query.path))?.canonicalize()?;
 
     let location = create_download_location(
         &db,
@@ -720,19 +708,7 @@ pub async fn remove_download_location_endpoint(
     db: LibraryDatabase,
     _: NonTunnelRequestAuthorized,
 ) -> Result<Json<Option<ApiDownloadLocation>>> {
-    static REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/mnt/(\w+)").unwrap());
-
-    let path = if std::env::consts::OS == "windows" {
-        REGEX
-            .replace(&query.path, |caps: &Captures| {
-                format!("{}:", caps[1].to_uppercase())
-            })
-            .replace('/', "\\")
-    } else {
-        query.path.clone()
-    };
-
-    let path = PathBuf::from_str(&path)?.canonicalize()?;
+    let path = PathBuf::from_str(&to_native_path(&query.path))?.canonicalize()?;
 
     let location = delete_download_location(
         &db,

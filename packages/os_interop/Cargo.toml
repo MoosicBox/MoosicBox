@@ -1,0 +1,22 @@
+[package]
+authors     = { workspace = true }
+categories  = ["filesystem", "os"]
+description = "MoosicBox operating system interoperability utilities"
+edition     = { workspace = true }
+keywords    = ["interop", "path", "windows", "wsl"]
+license     = { workspace = true }
+name        = "moosicbox_os_interop"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.1.0"
+
+[package.metadata]
+examples = true
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = []

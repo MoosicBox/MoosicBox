@@ -19,6 +19,7 @@ moosicbox_files          = { workspace = true, features = ["files"] }
 moosicbox_json_utils     = { workspace = true, features = ["serde_json"] }
 moosicbox_music_api      = { workspace = true }
 moosicbox_music_models   = { workspace = true }
+moosicbox_os_interop     = { workspace = true }
 moosicbox_paging         = { workspace = true }
 moosicbox_remote_library = { workspace = true }
 moosicbox_scan           = { workspace = true, features = ["local"] }
@@ -40,7 +41,6 @@ hyper               = { version = "=1.6.0" }
 id3                 = { workspace = true }
 log                 = { workspace = true }
 moosicbox_audiotags = { workspace = true }
-regex               = { workspace = true }
 serde               = { workspace = true, features = ["derive"] }
 serde_json          = { workspace = true }
 strum               = { workspace = true }
@@ -71,6 +71,7 @@ fail-on-warnings = [
     "moosicbox_json_utils/fail-on-warnings",
     "moosicbox_music_api/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
+    "moosicbox_os_interop/fail-on-warnings",
     "moosicbox_paging/fail-on-warnings",
     "moosicbox_remote_library/fail-on-warnings",
     "moosicbox_scan/fail-on-warnings",

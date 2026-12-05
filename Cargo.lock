@@ -11238,12 +11238,12 @@ dependencies = [
  "moosicbox_json_utils",
  "moosicbox_music_api",
  "moosicbox_music_models",
+ "moosicbox_os_interop",
  "moosicbox_paging",
  "moosicbox_remote_library",
  "moosicbox_scan",
  "moosicbox_schema",
  "pretty_assertions",
- "regex",
  "serde",
  "serde_json",
  "strum 0.28.0",
@@ -11411,10 +11411,10 @@ dependencies = [
  "moosicbox_menu_models",
  "moosicbox_music_api",
  "moosicbox_music_models",
+ "moosicbox_os_interop",
  "moosicbox_paging",
  "moosicbox_profiles",
  "moosicbox_scan",
- "regex",
  "switchy_async",
  "switchy_database",
  "switchy_fs 0.5.0",
@@ -11750,6 +11750,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_os_interop"
+version = "0.1.0"
+dependencies = [
+ "pretty_assertions",
+]
+
+[[package]]
 name = "moosicbox_paging"
 version = "0.5.0"
 dependencies = [
@@ -11935,6 +11942,7 @@ dependencies = [
  "moosicbox_lofty",
  "moosicbox_music_api",
  "moosicbox_music_models",
+ "moosicbox_os_interop",
  "moosicbox_paging",
  "moosicbox_scan_models",
  "moosicbox_schema",

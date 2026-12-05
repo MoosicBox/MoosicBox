@@ -47,9 +47,9 @@ use moosicbox_music_models::{
     Album, ApiSource, Artist, AudioFormat, Track, TrackApiSource,
     id::{Id, ParseIdsError},
 };
+use moosicbox_os_interop::path::to_native_path;
 use moosicbox_remote_library::RemoteLibraryMusicApi;
 use queue::{DownloadQueue, ProgressListener};
-use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, EnumDiscriminants, EnumIter, EnumString};
 use switchy_async::sync::RwLock;
@@ -506,8 +506,6 @@ pub async fn get_create_download_tasks_for_tracks(
     let mut tasks = vec![];
 
     for track in tracks {
-        static REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/mnt/(\w+)").unwrap());
-
         let source = source
             .clone()
             .unwrap_or_else(|| track.track_source.clone().try_into().unwrap());
@@ -519,20 +517,8 @@ pub async fn get_create_download_tasks_for_tracks(
         let path = download_path
             .join(sanitize_filename(&track.artist))
             .join(sanitize_filename(&track.album))
-            .join(get_filename_for_track(track))
-            .to_str()
-            .unwrap()
-            .to_string();
-
-        let path = if std::env::consts::OS == "windows" {
-            REGEX
-                .replace(&path, |caps: &Captures| {
-                    format!("{}:", caps[1].to_uppercase())
-                })
-                .replace('/', "\\")
-        } else {
-            path
-        };
+            .join(get_filename_for_track(track));
+        let path = to_native_path(path.to_str().unwrap());
 
         tasks.push(CreateDownloadTask {
             file_path: path,
@@ -585,50 +571,26 @@ pub async fn get_create_download_tasks_for_album_ids(
             .ok_or(GetCreateDownloadTasksError::NotFound)?;
 
         if download_album_cover || download_artist_cover {
-            static REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/mnt/(\w+)").unwrap());
-
             let album_path = download_path
                 .join(sanitize_filename(&album.artist))
                 .join(sanitize_filename(&album.title));
 
-            let path = album_path.join("cover.jpg").to_str().unwrap().to_string();
-
-            let path = if std::env::consts::OS == "windows" {
-                REGEX
-                    .replace(&path, |caps: &Captures| {
-                        format!("{}:", caps[1].to_uppercase())
-                    })
-                    .replace('/', "\\")
-            } else {
-                path
-            };
+            let path = to_native_path(album_path.join("cover.jpg").to_str().unwrap());
 
             if download_artist_cover {
-                static REGEX: LazyLock<Regex> =
-                    LazyLock::new(|| Regex::new(r"/mnt/(\w+)").unwrap());
-
                 let artist = api
                     .artist(&album.artist_id)
                     .await?
                     .ok_or(GetCreateDownloadTasksError::NotFound)?;
 
-                let path = album_path
-                    .parent()
-                    .unwrap()
-                    .join("artist.jpg")
-                    .to_str()
-                    .unwrap()
-                    .to_string();
-
-                let path = if std::env::consts::OS == "windows" {
-                    REGEX
-                        .replace(&path, |caps: &Captures| {
-                            format!("{}:", caps[1].to_uppercase())
-                        })
-                        .replace('/', "\\")
-                } else {
-                    path
-                };
+                let path = to_native_path(
+                    album_path
+                        .parent()
+                        .unwrap()
+                        .join("artist.jpg")
+                        .to_str()
+                        .unwrap(),
+                );
 
                 if artist.cover.is_some() {
                     #[allow(unreachable_code)]

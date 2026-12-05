@@ -22,6 +22,7 @@ moosicbox_json_utils   = { workspace = true, features = ["serde_json"] }
 moosicbox_library      = { workspace = true }
 moosicbox_music_api    = { workspace = true }
 moosicbox_music_models = { workspace = true }
+moosicbox_os_interop   = { workspace = true, optional = true }
 moosicbox_paging       = { workspace = true }
 moosicbox_scan_models  = { workspace = true }
 moosicbox_search       = { workspace = true }
@@ -78,6 +79,7 @@ fail-on-warnings = [
     "moosicbox_library/fail-on-warnings",
     "moosicbox_music_api/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
+    "moosicbox_os_interop?/fail-on-warnings",
     "moosicbox_paging/fail-on-warnings",
     "moosicbox_scan_models/fail-on-warnings",
     "moosicbox_search/fail-on-warnings",
@@ -104,6 +106,7 @@ local = [
     "dep:async-recursion",
     "dep:moosicbox_audiotags",
     "dep:moosicbox_lofty",
+    "dep:moosicbox_os_interop",
     "dep:mp3-duration",
 ]
 openapi = [
