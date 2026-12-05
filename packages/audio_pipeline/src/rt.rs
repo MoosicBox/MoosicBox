@@ -428,7 +428,10 @@ impl RtConsumer {
         let target = self.ring.clock.volume();
         let mut done = 0;
         while done < frames {
-            if paused && self.gain <= 0.0 {
+            // Paused: fade out what was playing, then hold. Audio that nothing has played
+            // from since a flush (or the start) is held at once, so a seek or a new track
+            // while paused starts on resume at full level from its first frame.
+            if paused && (self.gain <= 0.0 || self.current.is_none()) {
                 break;
             }
             if !paused && self.gain <= 0.0 {
@@ -523,16 +526,27 @@ impl RtConsumer {
             match self.current {
                 Some(current) if current.mark.epoch.0 < self.seen_flush => {
                     // A stale run that arrived after the flush: skip to the next run.
-                    let end = if marker_read < ring.marker_write.load(Ordering::Acquire) {
+                    let (write, marker_write) = self.pushed();
+                    let end = if marker_read < marker_write {
                         ring.marker(marker_read).start
                     } else {
-                        ring.write.load(Ordering::Acquire)
+                        write
                     };
                     ring.read.store(end, Ordering::Release);
                 }
                 _ => return Some(read),
             }
         }
+    }
+
+    /// The write position and marker count, read in that order: the producer publishes a
+    /// run's marker before moving the write position past the run, so every run up to the
+    /// write position read here has its marker counted. (Read the other way round, a run
+    /// pushed between the two reads lies before the write position with no marker seen,
+    /// and skipping "to the write position" silently drops its first frames.)
+    fn pushed(&self) -> (u64, u64) {
+        let write = self.ring.write.load(Ordering::Acquire);
+        (write, self.ring.marker_write.load(Ordering::Acquire))
     }
 
     /// Discards everything older than a new flush epoch.
@@ -544,14 +558,14 @@ impl RtConsumer {
         self.seen_flush = flush;
         let ring = &*self.ring;
         let mut marker_read = ring.marker_read.load(Ordering::Relaxed);
-        let marker_write = ring.marker_write.load(Ordering::Acquire);
+        let (write, marker_write) = self.pushed();
         while marker_read < marker_write && ring.marker(marker_read).mark.epoch.0 < flush {
             marker_read += 1;
         }
         let read = if marker_read < marker_write {
             ring.marker(marker_read).start
         } else {
-            ring.write.load(Ordering::Acquire)
+            write
         };
         ring.marker_read.store(marker_read, Ordering::Release);
         ring.read.store(read, Ordering::Release);
@@ -663,6 +677,33 @@ mod tests {
         assert!(out[0] < out[9], "resume fades in");
         assert_eq!(out[20..], [1.0; 80]);
         assert_eq!(clock.consumed_frames(), held + 100);
+    }
+
+    /// Issue #40: audio that replaces the ring's while the device is paused (a seek or a
+    /// new track while paused) waits for the resume, then starts at full level from its
+    /// first frame: none of it is played into the pause fade or lost to the resume fade.
+    #[test]
+    fn audio_flushed_in_while_paused_starts_at_full_level_on_resume() {
+        let clock = SinkClock::new();
+        let (mut producer, mut consumer) = rt_ring(1_000, 1, 2_000, clock.clone());
+        producer.push(&[1.0; 500], mark(0, 0));
+        consumer.fill(&mut [0.0; 100]);
+        clock.pause();
+        consumer.fill(&mut [0.0; 100]);
+        let held = clock.consumed_frames();
+
+        clock.flush(Epoch(1));
+        let fresh: Vec<f32> = (1..=300u16).map(|i| f32::from(i) / 1_000.0).collect();
+        producer.push(&fresh, mark(1, 0));
+        let mut out = vec![9.0; 100];
+        consumer.fill(&mut out);
+        assert_eq!(out, [0.0; 100], "a paused device plays nothing");
+        assert_eq!(clock.consumed_frames(), held, "and consumes nothing");
+
+        clock.resume();
+        let mut out = vec![0.0; 100];
+        consumer.fill(&mut out);
+        assert_eq!(out, fresh[..100], "the new audio starts at its first frame");
     }
 
     #[test]
