@@ -6,12 +6,17 @@
 
 use std::env;
 
+use actix_web::{
+    HttpResponse, Scope, get, post,
+    web::{self, Json},
+};
 use moosicbox_auth::get_client_id_and_access_token;
 use moosicbox_tunnel::TunnelRequest;
 use moosicbox_tunnel_sender::{
     TunnelMessage,
     sender::{TunnelSender, TunnelSenderHandle},
 };
+use serde::Serialize;
 use switchy_async::task::JoinHandle;
 use switchy_database::config::ConfigDatabase;
 use thiserror::Error;
@@ -27,11 +32,28 @@ pub enum SetupTunnelError {
     IO(#[from] std::io::Error),
 }
 
+/// Whether the tunnel starts turned on. Set `TUNNEL_ENABLED` to `false` or `0`
+/// to start with it off and turn it on later through `POST /tunnel/enable`.
+fn tunnel_enabled_at_startup() -> bool {
+    env::var("TUNNEL_ENABLED").map_or(true, |value| parse_enabled(&value))
+}
+
+fn parse_enabled(value: &str) -> bool {
+    !matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "false" | "0" | "no" | "off"
+    )
+}
+
 /// Sets up a tunnel connection to the remote `MoosicBox` server for remote access.
 ///
 /// This function establishes a WebSocket connection to a remote tunnel server specified by
 /// the `WS_HOST` environment variable. The tunnel enables remote clients to access this server
 /// instance without requiring port forwarding or direct network access.
+///
+/// The tunnel starts turned on unless `TUNNEL_ENABLED` is `false`. It can be
+/// turned on and off while the server runs through the endpoints in
+/// [`bind_services`].
 ///
 /// # Returns
 ///
@@ -102,7 +124,9 @@ pub async fn setup_tunnel(
                 config_db.clone(),
             );
 
-            tunnel = tunnel.with_cancellation_token(CANCELLATION_TOKEN.clone());
+            tunnel = tunnel
+                .with_cancellation_token(CANCELLATION_TOKEN.clone())
+                .with_enabled(tunnel_enabled_at_startup());
 
             Ok((
                 Some(host),
@@ -191,5 +215,155 @@ pub async fn setup_tunnel(
         }
     } else {
         Ok((None, None, None))
+    }
+}
+
+/// The tunnel, if this server was started with one, shared with the tunnel
+/// endpoints.
+#[derive(Clone)]
+pub struct TunnelControl(pub Option<TunnelSenderHandle>);
+
+/// What the tunnel is doing right now.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TunnelStatus {
+    /// Whether a tunnel server is configured (`WS_HOST` was set at startup).
+    pub configured: bool,
+    /// Whether the tunnel is turned on.
+    pub enabled: bool,
+    /// Whether the tunnel is connected to the tunnel server.
+    pub connected: bool,
+    /// How many remote WebSocket clients are connected through the tunnel
+    /// server, if it has said.
+    pub remote_client_count: Option<u64>,
+}
+
+impl From<&TunnelControl> for TunnelStatus {
+    fn from(control: &TunnelControl) -> Self {
+        control.0.as_ref().map_or(
+            Self {
+                configured: false,
+                enabled: false,
+                connected: false,
+                remote_client_count: None,
+            },
+            |handle| Self {
+                configured: true,
+                enabled: handle.is_enabled(),
+                connected: handle.is_connected(),
+                remote_client_count: handle.remote_client_count(),
+            },
+        )
+    }
+}
+
+/// Adds the tunnel endpoints to `scope`:
+///
+/// * `GET status` - what the tunnel is doing
+/// * `POST enable` - turn the tunnel on
+/// * `POST disable` - turn the tunnel off
+///
+/// The endpoints read the [`TunnelControl`] app data.
+pub fn bind_services<
+    T: actix_web::dev::ServiceFactory<
+            actix_web::dev::ServiceRequest,
+            Config = (),
+            Error = actix_web::Error,
+            InitError = (),
+        >,
+>(
+    scope: Scope<T>,
+) -> Scope<T> {
+    scope
+        .service(status_endpoint)
+        .service(enable_endpoint)
+        .service(disable_endpoint)
+}
+
+/// Reports what the tunnel is doing.
+#[get("/status")]
+pub async fn status_endpoint(control: web::Data<TunnelControl>) -> Json<TunnelStatus> {
+    Json(control.get_ref().into())
+}
+
+/// Turns the tunnel on, so it connects to the tunnel server.
+///
+/// Responds `409 Conflict` when no tunnel server is configured.
+#[post("/enable")]
+pub async fn enable_endpoint(control: web::Data<TunnelControl>) -> HttpResponse {
+    set_enabled(&control, true)
+}
+
+/// Turns the tunnel off, so it disconnects from the tunnel server.
+///
+/// Responds `409 Conflict` when no tunnel server is configured.
+#[post("/disable")]
+pub async fn disable_endpoint(control: web::Data<TunnelControl>) -> HttpResponse {
+    set_enabled(&control, false)
+}
+
+fn set_enabled(control: &TunnelControl, enabled: bool) -> HttpResponse {
+    let Some(handle) = &control.0 else {
+        return HttpResponse::Conflict().json(serde_json::json!({
+            "error": "No tunnel server is configured. Set WS_HOST and restart the server."
+        }));
+    };
+    if enabled {
+        log::info!("Turning the tunnel on");
+        handle.enable();
+    } else {
+        log::info!("Turning the tunnel off");
+        handle.disable();
+    }
+    HttpResponse::Ok().json(TunnelStatus::from(control))
+}
+
+#[cfg(test)]
+mod tests {
+    use actix_web::{App, http::StatusCode, test as actix_test};
+
+    use super::*;
+
+    #[test]
+    fn enabled_values() {
+        assert!(parse_enabled("true"));
+        assert!(parse_enabled("1"));
+        assert!(parse_enabled("anything"));
+        assert!(!parse_enabled("false"));
+        assert!(!parse_enabled(" FALSE "));
+        assert!(!parse_enabled("0"));
+        assert!(!parse_enabled("off"));
+    }
+
+    #[actix_web::test]
+    async fn without_a_tunnel_server_status_says_so_and_toggling_is_a_conflict() {
+        let app = actix_test::init_service(
+            App::new()
+                .app_data(web::Data::new(TunnelControl(None)))
+                .service(bind_services(web::scope("/tunnel"))),
+        )
+        .await;
+
+        for uri in ["/tunnel/enable", "/tunnel/disable"] {
+            let req = actix_test::TestRequest::post().uri(uri).to_request();
+            let resp = actix_test::call_service(&app, req).await;
+            assert_eq!(resp.status(), StatusCode::CONFLICT, "{uri}");
+        }
+
+        let req = actix_test::TestRequest::get()
+            .uri("/tunnel/status")
+            .to_request();
+        let resp = actix_test::call_service(&app, req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: serde_json::Value = actix_test::read_body_json(resp).await;
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "configured": false,
+                "enabled": false,
+                "connected": false,
+                "remoteClientCount": null,
+            })
+        );
     }
 }

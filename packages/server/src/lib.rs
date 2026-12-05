@@ -644,6 +644,10 @@ pub async fn run<T>(
     #[cfg(feature = "openapi")]
     let openapi = api::openapi::init();
 
+    #[cfg(feature = "tunnel")]
+    let tunnel_control =
+        actix_web::web::Data::new(crate::tunnel::TunnelControl(tunnel_handle.clone()));
+
     let app = {
         move || {
             let cors = Cors::default()
@@ -699,6 +703,13 @@ pub async fn run<T>(
                     host: Arc::new(tunnel_host.clone()),
                 },
             ));
+
+            #[cfg(feature = "tunnel")]
+            let app = app
+                .app_data(tunnel_control.clone())
+                .service(crate::tunnel::bind_services(actix_web::web::scope(
+                    "/tunnel",
+                )));
 
             let app = app.app_data(moosicbox_middleware::service_info::init(
                 moosicbox_middleware::service_info::ServiceInfo { port: service_port },

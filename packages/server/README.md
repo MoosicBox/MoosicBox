@@ -120,6 +120,23 @@ async fn start() -> std::io::Result<()> {
 | `STATIC_TOKEN`        | Static authentication token (compile-time; requires `static-token-auth` feature) | -         |
 | `WS_HOST`             | WebSocket tunnel host (requires `tunnel` feature)                                | -         |
 | `TUNNEL_ACCESS_TOKEN` | Tunnel server access token (requires `tunnel` feature)                           | -         |
+| `TUNNEL_ENABLED`      | Set to `false` to start with the tunnel turned off (requires `tunnel` feature)   | `true`    |
+
+### Turning the Tunnel On and Off
+
+When `WS_HOST` is set, the tunnel can be turned on and off while the server
+runs, without a restart:
+
+- `GET /tunnel/status` - whether a tunnel server is configured, whether the
+  tunnel is on, whether it is connected, and how many remote clients are
+  connected through it
+- `POST /tunnel/enable` - turn the tunnel on and connect
+- `POST /tunnel/disable` - disconnect and leave the tunnel off
+
+Both `POST` endpoints respond `409 Conflict` when `WS_HOST` wasn't set at
+startup. Turning the tunnel off doesn't persist across restarts; use
+`TUNNEL_ENABLED=false` for that. Turning it off through the tunnel itself cuts
+off remote clients, including the one that asked.
 
 ### Database Setup
 

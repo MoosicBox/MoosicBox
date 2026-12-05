@@ -112,6 +112,7 @@ futures-util     = { workspace = true }
 local-ip-address = { workspace = true }
 log              = { workspace = true }
 openssl          = { workspace = true, optional = true }
+serde            = { workspace = true, features = ["derive"], optional = true }
 serde_json       = { workspace = true }
 strum            = { workspace = true }
 strum_macros     = { workspace = true }
@@ -211,6 +212,7 @@ tunnel = [
     "dep:moosicbox_auth",
     "dep:moosicbox_tunnel",
     "dep:moosicbox_tunnel_sender",
+    "dep:serde",
     "moosicbox_middleware/tunnel",
 ]
 
