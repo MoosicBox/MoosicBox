@@ -280,12 +280,18 @@ fn production_settings_exact_mouse_targets_activate() {
     assert_eq!(targets.len(), 2);
     let mut outcomes = Vec::new();
     for (label, key) in targets {
-        let point = if label == "gear" {
-            Point::new(17, 1)
-        } else {
-            Point::new(80, 11)
-        };
+        // Click the middle of each control's laid-out bounds so the test follows
+        // the Settings layout instead of fixed coordinates.
         let node = tree.get(&key).unwrap();
+        let target = node.bounds.intersection(node.clip);
+        assert!(
+            target.width > 0 && target.height > 0,
+            "{label} is not visible: {target:?}"
+        );
+        let point = Point::new(
+            u16::try_from(target.x + i64::try_from(target.width / 2).unwrap()).unwrap(),
+            u16::try_from(target.y + i64::try_from(target.height / 2).unwrap()).unwrap(),
+        );
         eprintln!(
             "{label}: key={key} bounds={:?} content={:?} clip={:?} regions={:?} top={:?}",
             node.bounds,
