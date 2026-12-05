@@ -103,6 +103,14 @@ impl AudioFormatFormat for AudioFormat {
     }
 }
 
+/// Formats a sample rate in Hz as kHz, such as "44.1 kHz".
+#[must_use]
+pub fn format_sample_rate(sample_rate: u32) -> String {
+    let sample_rate = Decimal::from(sample_rate) / dec!(1000);
+    let sample_rate = sample_rate.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
+    format!("{} kHz", sample_rate.normalize())
+}
+
 /// Formats album version quality information into display strings.
 ///
 /// Includes format, sample rate, and bit depth information.
@@ -124,12 +132,7 @@ impl AlbumVersionQualityFormat for AlbumVersionQuality {
             TrackApiSource::Api(source) => source.as_display().to_string(),
         };
 
-        let sample_rate = self.sample_rate.map(|sample_rate| {
-            let sample_rate = Decimal::from(sample_rate) / dec!(1000);
-            let sample_rate =
-                sample_rate.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
-            format!("{} kHz", sample_rate.normalize())
-        });
+        let sample_rate = self.sample_rate.map(format_sample_rate);
         let bit_depth = self.bit_depth.map(|bit_depth| format!("{bit_depth}-bit"));
 
         [Some(label), sample_rate, bit_depth]

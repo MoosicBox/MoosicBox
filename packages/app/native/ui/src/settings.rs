@@ -10,12 +10,16 @@ use hyperchad::{
     transformer::models::Selector,
 };
 use moosicbox_app_models::{
-    AuthMethod, Connection, DownloadSettings, MusicApiSettings, ScanSettings,
+    AccountDetails, AuthMethod, Connection, DownloadSettings, MusicApiSettings, ScanSettings,
 };
 use moosicbox_scan_models::api::ApiScanPathEstimate;
 use strum::{AsRefStr, EnumString};
 
-use crate::{formatting::classify_name, page, state::State};
+use crate::{
+    formatting::{classify_name, format_sample_rate},
+    page,
+    state::State,
+};
 
 /// Renders the settings page content.
 ///
@@ -721,26 +725,69 @@ fn auth_state_status(settings: &MusicApiSettings, id: &str) -> Containers {
 /// answers with the settings in `id`.
 fn signed_in(settings: &MusicApiSettings, id: &str) -> Containers {
     container! {
-        div direction=row gap=10 align-items=center {
-            @if let Some(account) = &settings.account {
-                div { "Signed in as " (account) }
-            } @else {
-                div { "Signed in" }
-            }
-            @if settings.auth_method.is_some() {
-                button
-                    type=button
-                    hx-delete={"/music-api/auth?apiSource="(settings.id)}
-                    hx-target=(Selector::Id(id.to_string()))
-                    border-radius=5
-                    background=#111
-                    border="2, #222"
-                    padding-x=10
-                    padding-y=5
-                {
-                    "Sign out"
+        div gap=5 {
+            div direction=row gap=10 align-items=center {
+                @if let Some(account) = &settings.account {
+                    div { "Signed in as " (account) }
+                } @else {
+                    div { "Signed in" }
+                }
+                @if settings.auth_method.is_some() {
+                    button
+                        type=button
+                        hx-delete={"/music-api/auth?apiSource="(settings.id)}
+                        hx-target=(Selector::Id(id.to_string()))
+                        border-radius=5
+                        background=#111
+                        border="2, #222"
+                        padding-x=10
+                        padding-y=5
+                    {
+                        "Sign out"
+                    }
                 }
             }
+            @for (label, value) in account_details(&settings.account_details) {
+                (account_detail(label, &value))
+            }
+        }
+    }
+}
+
+/// What a music service says about the signed-in account, as labeled
+/// values, leaving out what it doesn't say.
+fn account_details(details: &AccountDetails) -> Vec<(&'static str, String)> {
+    // In the order track qualities show theirs
+    let best_quality = [
+        details.max_sample_rate.map(format_sample_rate),
+        details
+            .max_bit_depth
+            .map(|bit_depth| format!("{bit_depth}-bit")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+
+    [
+        ("Subscription", details.subscription.clone()),
+        ("Status", details.status.clone()),
+        ("Country", details.country.clone()),
+        (
+            "Best quality",
+            (!best_quality.is_empty()).then(|| best_quality.join(" ")),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(label, value)| value.map(|value| (label, value)))
+    .collect()
+}
+
+/// Renders one labeled value about a signed-in account.
+fn account_detail(label: &str, value: &str) -> Containers {
+    container! {
+        div direction=row gap=5 {
+            span color=#888 { (label) ":" }
+            span { (value) }
         }
     }
 }
@@ -1304,6 +1351,7 @@ mod tests {
             name: "Qobuz".to_string(),
             logged_in: true,
             account: account.map(ToString::to_string),
+            account_details: AccountDetails::default(),
             auth_state: moosicbox_app_models::AuthState::Authenticated,
             supports_scan: false,
             scan_enabled: false,
@@ -1327,6 +1375,66 @@ mod tests {
 
         let unknown = markup(settings(None));
         assert!(unknown.contains("Signed in"), "{unknown}");
+        assert!(!unknown.contains("Subscription"), "{unknown}");
+    }
+
+    #[test]
+    fn a_signed_in_music_service_shows_what_it_says_about_the_account() {
+        let details = AccountDetails {
+            subscription: Some("Studio".to_string()),
+            country: Some("FR".to_string()),
+            status: None,
+            max_bit_depth: Some(24),
+            max_sample_rate: Some(192_000),
+        };
+
+        assert_eq!(
+            account_details(&details),
+            vec![
+                ("Subscription", "Studio".to_string()),
+                ("Country", "FR".to_string()),
+                ("Best quality", "192 kHz 24-bit".to_string()),
+            ]
+        );
+
+        let markup = format!(
+            "{:?}",
+            Container {
+                children: signed_in(
+                    &MusicApiSettings {
+                        id: "Qobuz".to_string(),
+                        name: "Qobuz".to_string(),
+                        logged_in: true,
+                        account: Some("me@example.com".to_string()),
+                        account_details: details,
+                        auth_state: moosicbox_app_models::AuthState::Authenticated,
+                        supports_scan: false,
+                        scan_enabled: false,
+                        run_scan_endpoint: None,
+                        auth_method: Some(AuthMethod::UsernamePassword),
+                        settings: vec![],
+                    },
+                    "settings-qobuz",
+                ),
+                ..Container::default()
+            }
+        );
+        assert!(markup.contains("Studio"), "{markup}");
+        assert!(markup.contains("192 kHz"), "{markup}");
+        assert!(!markup.contains("Status"), "{markup}");
+    }
+
+    #[test]
+    fn a_quality_limit_shows_what_the_service_says_of_it() {
+        let details = AccountDetails {
+            max_sample_rate: Some(44_100),
+            ..AccountDetails::default()
+        };
+
+        assert_eq!(
+            account_details(&details),
+            vec![("Best quality", "44.1 kHz".to_string())]
+        );
     }
 
     #[test]
@@ -1520,6 +1628,7 @@ mod tests {
             name: "Tidal".to_string(),
             logged_in: false,
             account: None,
+            account_details: AccountDetails::default(),
             auth_state: moosicbox_app_models::AuthState::AwaitingAuthorization {
                 url: "https://example.com/sign-in".to_string(),
                 needs_pasted_url: true,
@@ -1561,6 +1670,7 @@ mod tests {
             name: "Tidal".to_string(),
             logged_in: true,
             account: None,
+            account_details: AccountDetails::default(),
             auth_state: moosicbox_app_models::AuthState::Authenticated,
             supports_scan: false,
             scan_enabled: false,
@@ -1609,6 +1719,7 @@ mod tests {
             name: id.to_string(),
             logged_in: false,
             account: None,
+            account_details: AccountDetails::default(),
             auth_state: moosicbox_app_models::AuthState::NotConfigured,
             supports_scan: true,
             scan_enabled,

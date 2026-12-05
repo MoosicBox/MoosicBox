@@ -53,7 +53,7 @@ sha2            = { workspace = true }
 sshenv_vault    = { workspace = true, optional = true }
 strum           = { workspace = true }
 strum_macros    = { workspace = true }
-switchy_async   = { workspace = true, features = ["sync", "tokio"] }
+switchy_async   = { workspace = true, features = ["sync", "time", "tokio"] }
 thiserror       = { workspace = true }
 url             = { workspace = true }
 

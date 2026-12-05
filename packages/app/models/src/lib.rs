@@ -87,7 +87,7 @@ impl AsRef<Self> for Connection {
 }
 
 #[cfg(feature = "music-api-api")]
-pub use moosicbox_music_api_api::models::{AuthState, SourceSetting};
+pub use moosicbox_music_api_api::models::{AccountDetails, AuthState, SourceSetting};
 
 /// Settings for a music API integration.
 ///
@@ -104,6 +104,11 @@ pub struct MusicApiSettings {
     /// Which account is signed in, such as its user name or email address,
     /// where the API says
     pub account: Option<String>,
+    /// What the API says about the signed-in account besides who it is,
+    /// such as its subscription
+    #[cfg(feature = "music-api-api")]
+    #[serde(default)]
+    pub account_details: AccountDetails,
     /// Observable authentication lifecycle state.
     #[cfg(feature = "music-api-api")]
     pub auth_state: AuthState,
@@ -148,6 +153,7 @@ pub mod music_api_api {
             Self {
                 logged_in: value.logged_in,
                 account: value.account,
+                account_details: value.account_details,
                 auth_state: value.auth_state,
                 supports_scan: value.supports_scan,
                 scan_enabled: value.scan_enabled,

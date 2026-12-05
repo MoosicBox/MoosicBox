@@ -198,6 +198,7 @@ fn a_waiting_sign_in_s_check_replaces_the_music_services_section() {
             name: "Tidal".to_string(),
             logged_in: false,
             account: None,
+            account_details: moosicbox_app_models::AccountDetails::default(),
             auth_state,
             supports_scan: true,
             scan_enabled: false,

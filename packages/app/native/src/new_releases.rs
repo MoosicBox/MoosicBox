@@ -159,7 +159,7 @@ fn new_release_sources(music_apis: impl IntoIterator<Item = ApiMusicApi>) -> New
 
 #[cfg(test)]
 mod tests {
-    use moosicbox_music_api_api::models::AuthState;
+    use moosicbox_music_api_api::models::{AccountDetails, AuthState};
 
     use super::*;
 
@@ -169,6 +169,7 @@ mod tests {
             name: source.to_string_display(),
             logged_in,
             account: None,
+            account_details: AccountDetails::default(),
             auth_state: AuthState::NotConfigured,
             supports_scan: false,
             scan_enabled: false,

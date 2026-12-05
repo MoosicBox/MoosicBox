@@ -5,7 +5,10 @@
 //! to their HTTP API equivalents.
 
 pub use moosicbox_music_api::models::SourceSetting;
-use moosicbox_music_api::{MusicApi, auth::Auth};
+use moosicbox_music_api::{
+    MusicApi,
+    auth::{Account, Auth},
+};
 use serde::{Deserialize, Serialize};
 
 /// Observable authentication lifecycle for a music source.
@@ -62,6 +65,54 @@ impl From<moosicbox_music_api::auth::AuthState> for AuthState {
     }
 }
 
+/// What a music API says about the signed-in account besides who it is.
+/// Each part is `None` where the API doesn't say.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct AccountDetails {
+    /// The account's subscription, such as "Studio"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<String>,
+    /// The country the account belongs to, as an ISO 3166-1 two-letter code
+    /// such as "US"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    /// The state of the account's subscription, such as "Active"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// The highest bit depth the account can stream
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bit_depth: Option<u8>,
+    /// The highest sample rate the account can stream, in Hz
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_sample_rate: Option<u32>,
+}
+
+impl AccountDetails {
+    /// Whether the API said nothing about the account.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.subscription.is_none()
+            && self.country.is_none()
+            && self.status.is_none()
+            && self.max_bit_depth.is_none()
+            && self.max_sample_rate.is_none()
+    }
+}
+
+impl From<Account> for AccountDetails {
+    fn from(value: Account) -> Self {
+        Self {
+            subscription: value.subscription,
+            country: value.country,
+            status: value.status,
+            max_bit_depth: value.max_bit_depth,
+            max_sample_rate: value.max_sample_rate,
+        }
+    }
+}
+
 /// API representation of a music service provider.
 ///
 /// Contains the current state and capabilities of a music API provider,
@@ -81,6 +132,10 @@ pub struct ApiMusicApi {
     /// where the API says
     #[serde(default)]
     pub account: Option<String>,
+    /// What the API says about the signed-in account besides who it is,
+    /// such as its subscription
+    #[serde(default)]
+    pub account_details: AccountDetails,
     /// Observable authentication lifecycle state.
     pub auth_state: AuthState,
     /// Whether this API supports library scanning
@@ -129,7 +184,9 @@ pub async fn convert_to_api_music_api(
             None
         }),
         None => None,
-    };
+    }
+    .unwrap_or_default();
+    let name = account.name.clone();
     Ok(ApiMusicApi {
         id: api.source().to_string(),
         name: api.source().to_string_display(),
@@ -140,7 +197,8 @@ pub async fn convert_to_api_music_api(
         } else {
             false
         },
-        account,
+        account: name,
+        account_details: account.into(),
         supports_scan: api.supports_scan(),
         scan_enabled: if api.supports_scan() {
             api.scan_enabled().await?
@@ -218,6 +276,12 @@ mod tests {
             name: "Qobuz".to_string(),
             logged_in: true,
             account: Some("me@example.com".to_string()),
+            account_details: AccountDetails {
+                subscription: Some("Studio".to_string()),
+                max_bit_depth: Some(24),
+                max_sample_rate: Some(192_000),
+                ..AccountDetails::default()
+            },
             auth_state: AuthState::Authenticated,
             supports_scan: true,
             scan_enabled: false,
@@ -246,6 +310,7 @@ mod tests {
             name: "Tidal".to_string(),
             logged_in: false,
             account: None,
+            account_details: AccountDetails::default(),
             auth_state: AuthState::NotConfigured,
             supports_scan: true,
             scan_enabled: true,
@@ -262,6 +327,33 @@ mod tests {
         assert!(json.contains("\"supportsScan\":true"));
         assert!(json.contains("\"scanEnabled\":true"));
         assert!(json.contains("\"authMethod\":null"));
+    }
+
+    #[test_log::test]
+    fn a_listing_without_account_details_still_reads() {
+        let json = r#"{"id":"tidal","name":"Tidal","loggedIn":true,"account":"me",
+            "authState":{"type":"AUTHENTICATED"},"supportsScan":false,
+            "scanEnabled":false,"authMethod":null}"#;
+
+        let api: ApiMusicApi = serde_json::from_str(json).unwrap();
+
+        assert_eq!(api.account.as_deref(), Some("me"));
+        assert!(api.account_details.is_empty());
+    }
+
+    #[test_log::test]
+    fn account_details_leave_out_what_the_api_does_not_say() {
+        let details = AccountDetails::from(Account {
+            name: Some("me@example.com".to_string()),
+            country: Some("US".to_string()),
+            ..Account::default()
+        });
+
+        assert_eq!(
+            serde_json::to_string(&details).unwrap(),
+            r#"{"country":"US"}"#
+        );
+        assert!(!details.is_empty());
     }
 
     #[test_log::test]

@@ -74,7 +74,7 @@ use moosicbox_menu_models::AlbumVersion;
 use moosicbox_music_api::{
     MusicApi, TrackOrId,
     auth::{
-        ApiAuth,
+        Account, ApiAuth,
         poll::{DeviceAuthorization, PollAuth},
     },
     models::{
@@ -187,6 +187,7 @@ enum TidalApiEndpoint {
     TrackLyrics,
     Search,
     NewReleases,
+    UserSubscription,
 }
 
 static CLIENT: LazyLock<switchy::http::Client> =
@@ -238,6 +239,7 @@ impl ToUrl for TidalApiEndpoint {
             Self::TrackLyrics => format!("{TIDAL_API_BASE_URL}/tracks/:trackId/lyrics"),
             Self::Search => format!("{TIDAL_API_BASE_URL}/search/top-hits"),
             Self::NewReleases => format!("{TIDAL_API_BASE_URL}/featured/new/albums"),
+            Self::UserSubscription => format!("{TIDAL_API_BASE_URL}/users/:userId/subscription"),
         }
     }
 }
@@ -2773,19 +2775,183 @@ pub enum TidalConfigError {
     GetTidalConfig(#[from] db::GetTidalConfigError),
 }
 
-/// The name to show for the signed-in account, from the user Tidal returned
-/// at sign-in (stored as JSON): its user name, else its email address, else
-/// its name. `None` where the sign-in returned none of them.
-#[cfg_attr(not(feature = "db"), allow(dead_code))]
-fn account_name(user: &str) -> Option<String> {
-    let user: serde_json::Value = serde_json::from_str(user).ok()?;
+/// A Tidal user's subscription, as `users/{userId}/subscription` answers.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct TidalSubscription {
+    /// The state of the subscription, like `ACTIVE`.
+    #[serde(default)]
+    pub status: Option<String>,
+    /// The plan the subscription is for.
+    #[serde(default)]
+    pub subscription: Option<TidalSubscriptionPlan>,
+    /// The best quality the subscription can stream, like `HI_RES_LOSSLESS`.
+    #[serde(default)]
+    pub highest_sound_quality: Option<String>,
+}
 
-    ["username", "email", "fullName", "nickname"]
-        .into_iter()
-        .filter_map(|field| user.get(field).and_then(serde_json::Value::as_str))
-        .map(str::trim)
-        .find(|name| !name.is_empty())
-        .map(ToString::to_string)
+/// The plan a [`TidalSubscription`] is for.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct TidalSubscriptionPlan {
+    /// The kind of plan, like `HIFI` or `FREE`.
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+}
+
+/// Retrieves the signed-in user's subscription from Tidal.
+///
+/// # Errors
+///
+/// * If the HTTP request failed
+/// * If the JSON response failed to parse
+/// * If a database error occurred
+/// * If no user ID is available
+pub async fn user_subscription(
+    #[cfg(feature = "db")] db: &LibraryDatabase,
+    country_code: Option<String>,
+    access_token: Option<String>,
+    user_id: Option<u64>,
+) -> Result<TidalSubscription, Error> {
+    #[cfg(feature = "db")]
+    let user_id = if let Some(user_id) = user_id {
+        Some(user_id)
+    } else {
+        db::get_tidal_config(db).await?.map(|config| config.user_id)
+    };
+
+    let user_id = user_id.ok_or(Error::NoUserIdAvailable)?;
+
+    let url = tidal_api_endpoint!(
+        UserSubscription,
+        &[(":userId", &user_id.to_string())],
+        &[("countryCode", &country_code.unwrap_or_else(|| "US".into()))]
+    );
+
+    let value = authenticated_request(
+        #[cfg(feature = "db")]
+        db,
+        &url,
+        access_token,
+    )
+    .await?;
+
+    log::trace!("Received user subscription response: {value:?}");
+
+    Ok(serde_json::from_value(value)?)
+}
+
+/// What the user Tidal returned at sign-in (stored as JSON) says about the
+/// account: who it is, by its user name, else its email address, else its
+/// name, and its country.
+#[cfg_attr(not(feature = "db"), allow(dead_code))]
+fn sign_in_account(user: &str) -> Account {
+    let Ok(user) = serde_json::from_str::<serde_json::Value>(user) else {
+        return Account::default();
+    };
+    let field = |field: &str| {
+        user.get(field)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToString::to_string)
+    };
+
+    Account {
+        name: ["username", "email", "fullName", "nickname"]
+            .into_iter()
+            .find_map(field),
+        country: field("countryCode"),
+        ..Account::default()
+    }
+}
+
+/// Turns one of Tidal's constants, like `HIFI_PLUS`, into words, like
+/// `HiFi Plus`.
+fn tidal_words(value: &str) -> Option<String> {
+    let words = value
+        .split('_')
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            if word.eq_ignore_ascii_case("hifi") {
+                "HiFi".to_string()
+            } else {
+                let word = word.to_ascii_lowercase();
+                let mut chars = word.chars();
+                chars.next().map_or_else(String::new, |first| {
+                    first.to_ascii_uppercase().to_string() + chars.as_str()
+                })
+            }
+        })
+        .collect::<Vec<_>>();
+
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+impl TidalSubscription {
+    /// Adds the subscription's plan, its status and the best quality it
+    /// streams to `account`. Tidal says the best quality as a tier: hi-res
+    /// lossless streams up to 24-bit 192 kHz and lossless up to 16-bit
+    /// 44.1 kHz; other tiers have no bit depth to show.
+    #[must_use]
+    pub fn add_to(self, account: Account) -> Account {
+        let (max_bit_depth, max_sample_rate) = match self.highest_sound_quality.as_deref() {
+            Some("HI_RES_LOSSLESS") => (Some(24), Some(192_000)),
+            Some("LOSSLESS") => (Some(16), Some(44_100)),
+            _ => (None, None),
+        };
+
+        Account {
+            subscription: self
+                .subscription
+                .and_then(|plan| plan.kind)
+                .as_deref()
+                .and_then(tidal_words),
+            status: self.status.as_deref().and_then(tidal_words),
+            max_bit_depth,
+            max_sample_rate,
+            ..account
+        }
+    }
+}
+
+/// How long the music API listing waits for Tidal to say the account's
+/// subscription before showing the account without it.
+#[cfg(feature = "db")]
+const ACCOUNT_DETAILS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// What Tidal says about the signed-in account: who it is and its country
+/// from what sign-in saved, and its subscription from Tidal. The account
+/// still shows what sign-in saved where Tidal won't say its subscription.
+///
+/// # Errors
+///
+/// * If reading the saved sign-in fails
+#[cfg(feature = "db")]
+async fn signed_in_account(db: &LibraryDatabase) -> Result<Account, Error> {
+    let Some(config) = db::get_tidal_config(db).await? else {
+        return Ok(Account::default());
+    };
+    let account = sign_in_account(&config.user);
+
+    let subscription = switchy_async::time::timeout(
+        ACCOUNT_DETAILS_TIMEOUT,
+        user_subscription(db, account.country.clone(), None, Some(config.user_id)),
+    )
+    .await;
+    match subscription {
+        Ok(Ok(subscription)) => Ok(subscription.add_to(account)),
+        Ok(Err(e)) => {
+            log::warn!("Failed to get the Tidal subscription: {e}");
+            Ok(account)
+        }
+        Err(_) => {
+            log::warn!("Tidal didn't say the account's subscription in time");
+            Ok(account)
+        }
+    }
 }
 
 /// Builder for configuring and constructing a [`TidalMusicApi`] instance.
@@ -2871,10 +3037,9 @@ impl TidalMusicApiBuilder {
             move || {
                 let db = db.clone();
                 async move {
-                    let config = crate::db::get_tidal_config(&db)
+                    signed_in_account(&db)
                         .await
-                        .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)?;
-                    Ok(config.and_then(|config| account_name(&config.user)))
+                        .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)
                 }
             }
         });
@@ -3815,18 +3980,89 @@ mod tests {
 
     #[test]
     fn the_account_is_the_sign_in_user_s_name_or_email() {
+        let name = |user| sign_in_account(user).name;
+
         assert_eq!(
-            account_name(r#"{"userId":1,"username":"me@example.com","email":"other@example.com"}"#)
+            name(r#"{"userId":1,"username":"me@example.com","email":"other@example.com"}"#)
                 .as_deref(),
             Some("me@example.com")
         );
         assert_eq!(
-            account_name(r#"{"userId":1,"username":" ","email":"me@example.com"}"#).as_deref(),
+            name(r#"{"userId":1,"username":" ","email":"me@example.com"}"#).as_deref(),
             Some("me@example.com")
         );
         // A sign-in that didn't return the user stores an empty object
-        assert_eq!(account_name("{}"), None);
-        assert_eq!(account_name(""), None);
+        assert_eq!(sign_in_account("{}"), Account::default());
+        assert_eq!(sign_in_account(""), Account::default());
+    }
+
+    #[test]
+    fn the_account_s_country_is_the_sign_in_user_s() {
+        let account =
+            sign_in_account(r#"{"userId":1,"email":"me@example.com","countryCode":"NO"}"#);
+
+        assert_eq!(account.country.as_deref(), Some("NO"));
+    }
+
+    #[test]
+    fn a_subscription_adds_its_plan_status_and_best_quality_to_the_account() {
+        let subscription: TidalSubscription = serde_json::from_value(serde_json::json!({
+            "startDate": "2024-01-01T00:00:00.000+0000",
+            "validUntil": "2027-01-01T00:00:00.000+0000",
+            "status": "ACTIVE",
+            "subscription": { "type": "HIFI_PLUS", "offlineGracePeriod": 30 },
+            "highestSoundQuality": "HI_RES_LOSSLESS",
+            "premiumAccess": true,
+        }))
+        .unwrap();
+        let account = Account {
+            name: Some("me@example.com".to_string()),
+            country: Some("US".to_string()),
+            ..Account::default()
+        };
+
+        assert_eq!(
+            subscription.add_to(account),
+            Account {
+                name: Some("me@example.com".to_string()),
+                subscription: Some("HiFi Plus".to_string()),
+                country: Some("US".to_string()),
+                status: Some("Active".to_string()),
+                max_bit_depth: Some(24),
+                max_sample_rate: Some(192_000),
+            }
+        );
+    }
+
+    #[test]
+    fn a_lossy_subscription_has_no_bit_depth_to_show() {
+        let subscription: TidalSubscription = serde_json::from_value(serde_json::json!({
+            "status": "CANCELLED",
+            "subscription": { "type": "FREE" },
+            "highestSoundQuality": "HIGH",
+        }))
+        .unwrap();
+
+        let account = subscription.add_to(Account::default());
+
+        assert_eq!(account.subscription.as_deref(), Some("Free"));
+        assert_eq!(account.status.as_deref(), Some("Cancelled"));
+        assert_eq!(account.max_bit_depth, None);
+        assert_eq!(account.max_sample_rate, None);
+    }
+
+    #[test]
+    fn a_lossless_subscription_streams_cd_quality() {
+        let subscription = TidalSubscription {
+            highest_sound_quality: Some("LOSSLESS".to_string()),
+            ..TidalSubscription::default()
+        };
+
+        let account = subscription.add_to(Account::default());
+
+        assert_eq!(account.max_bit_depth, Some(16));
+        assert_eq!(account.max_sample_rate, Some(44_100));
+        assert_eq!(account.subscription, None);
     }
 
     #[test]

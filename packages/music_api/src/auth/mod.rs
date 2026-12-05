@@ -44,6 +44,25 @@ pub enum AuthState {
     },
 }
 
+/// What a music service says about the signed-in account. Each part is
+/// `None` where the service doesn't say.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Account {
+    /// Who is signed in, such as a user name or email address
+    pub name: Option<String>,
+    /// The account's subscription, such as "Studio"
+    pub subscription: Option<String>,
+    /// The country the account belongs to, as an ISO 3166-1 two-letter code
+    /// such as "US"
+    pub country: Option<String>,
+    /// The state of the account's subscription, such as "Active"
+    pub status: Option<String>,
+    /// The highest bit depth the account can stream
+    pub max_bit_depth: Option<u8>,
+    /// The highest sample rate the account can stream, in Hz
+    pub max_sample_rate: Option<u32>,
+}
+
 /// Poll-based authentication implementation.
 #[cfg(feature = "auth-poll")]
 pub mod poll;
@@ -166,13 +185,10 @@ type LogoutHook = Arc<
         + Sync,
 >;
 
-/// A source's hook that answers which account is signed in, if it knows.
+/// A source's hook that answers what it knows about the signed-in account.
 type AccountHook = Arc<
     dyn Fn() -> Pin<
-            Box<
-                dyn Future<Output = Result<Option<String>, Box<dyn std::error::Error + Send>>>
-                    + Send,
-            >,
+            Box<dyn Future<Output = Result<Account, Box<dyn std::error::Error + Send>>> + Send>,
         > + Send
         + Sync,
 >;
@@ -287,11 +303,11 @@ impl ApiAuthBuilder {
         self
     }
 
-    /// Sets a function that answers which account is signed in, such as its
-    /// user name or email address, or `None` if the source doesn't know.
+    /// Sets a function that answers what the source knows about the
+    /// signed-in account, such as who it is and its subscription.
     #[must_use]
     pub fn with_account<
-        Fut: Future<Output = Result<Option<String>, Box<dyn std::error::Error + Send>>> + Send + 'static,
+        Fut: Future<Output = Result<Account, Box<dyn std::error::Error + Send>>> + Send + 'static,
         Func: Fn() -> Fut + Send + Sync + 'static,
     >(
         mut self,
@@ -439,18 +455,19 @@ impl ApiAuth {
         Ok(self.logged_in.load(std::sync::atomic::Ordering::SeqCst))
     }
 
-    /// Which account is signed in, such as its user name or email address.
-    /// `None` when signed out, or when the source doesn't say.
+    /// What the source knows about the signed-in account, such as who it is
+    /// and its subscription. `None` when signed out, or when the source has
+    /// no account hook.
     ///
     /// # Errors
     ///
     /// * If the source fails to look up the account
-    pub async fn account(&self) -> Result<Option<String>, Box<dyn std::error::Error + Send>> {
+    pub async fn account(&self) -> Result<Option<Account>, Box<dyn std::error::Error + Send>> {
         if !self.logged_in.load(std::sync::atomic::Ordering::SeqCst) {
             return Ok(None);
         }
         match &self.account {
-            Some(account) => account().await,
+            Some(account) => account().await.map(Some),
             None => Ok(None),
         }
     }
@@ -680,7 +697,7 @@ mod test {
         atomic::{AtomicBool, Ordering},
     };
 
-    use super::{ApiAuth, Auth, AuthState};
+    use super::{Account, ApiAuth, Auth, AuthState};
 
     #[test_log::test(switchy_async::test)]
     async fn logout_forgets_credentials_through_the_source_hook() {
@@ -713,13 +730,18 @@ mod test {
         let auth = ApiAuth::builder()
             .without_auth()
             .with_logged_in(true)
-            .with_account(|| async { Ok(Some("me@example.com".to_string())) })
+            .with_account(|| async {
+                Ok(Account {
+                    name: Some("me@example.com".to_string()),
+                    subscription: Some("Studio".to_string()),
+                    ..Account::default()
+                })
+            })
             .build();
 
-        assert_eq!(
-            auth.account().await.unwrap().as_deref(),
-            Some("me@example.com")
-        );
+        let account = auth.account().await.unwrap().unwrap();
+        assert_eq!(account.name.as_deref(), Some("me@example.com"));
+        assert_eq!(account.subscription.as_deref(), Some("Studio"));
 
         auth.set_logged_in(false);
         assert_eq!(auth.account().await.unwrap(), None);

@@ -57,7 +57,7 @@ use moosicbox_json_utils::{
 use moosicbox_menu_models::AlbumVersion;
 use moosicbox_music_api::{
     MusicApi, TrackOrId,
-    auth::ApiAuth,
+    auth::{Account, ApiAuth},
     models::{
         AlbumOrder, AlbumOrderDirection, AlbumsRequest, ArtistOrder, ArtistOrderDirection,
         ImageCoverSize, ImageCoverSource, TrackAudioQuality, TrackOrder, TrackOrderDirection,
@@ -2479,9 +2479,12 @@ impl QobuzMusicApiBuilder {
                     let config = crate::db::get_qobuz_config(&db)
                         .await
                         .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)?;
-                    Ok(config
-                        .map(|config| config.user_email)
-                        .filter(|email| !email.trim().is_empty()))
+                    Ok(Account {
+                        name: config
+                            .map(|config| config.user_email)
+                            .filter(|email| !email.trim().is_empty()),
+                        ..Account::default()
+                    })
                 }
             }
         });
