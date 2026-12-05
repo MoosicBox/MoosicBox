@@ -4,6 +4,8 @@
 //! artists, albums, tracks, and their relationships. It handles CRUD operations and
 //! complex queries for the library database.
 
+use std::collections::BTreeMap;
+
 use moosicbox_json_utils::{
     ParseError, ToValueType,
     database::{AsModelResultMapped as _, DatabaseFetchError, ToValue as _},
@@ -15,8 +17,9 @@ use switchy_database::{
     DatabaseError, DatabaseValue, Row, boxed,
     profiles::LibraryDatabase,
     query::{
-        FilterableQuery, JoinCondition, SortDirection, coalesce, identifier, qualified_column,
-        schema_predicate, select, where_in, where_not_eq,
+        BooleanExpression, FilterableQuery, JoinCondition, SelectQuery, SortDirection, coalesce,
+        count_all, identifier, qualified_column, schema_predicate, select, where_eq, where_in,
+        where_not_eq,
     },
     schema::SchemaExpression,
 };
@@ -159,7 +162,44 @@ pub async fn get_artists(db: &LibraryDatabase) -> Result<Vec<LibraryArtist>, Dat
 ///
 /// * If there was a database error
 pub async fn get_albums(db: &LibraryDatabase) -> Result<Vec<LibraryAlbum>, DatabaseFetchError> {
-    db.select("albums")
+    albums_with_versions()
+        .execute(&**db)
+        .await?
+        .as_model_mapped()
+}
+
+/// Retrieves the albums with the given IDs, with audio format information, in
+/// the order the IDs are given.
+///
+/// IDs that don't name an album [`get_albums`] would return are left out.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn get_albums_by_ids(
+    db: &LibraryDatabase,
+    ids: &[u64],
+) -> Result<Vec<LibraryAlbum>, DatabaseFetchError> {
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+
+    let mut albums: BTreeMap<u64, LibraryAlbum> = albums_with_versions()
+        .where_in("albums.id", ids.to_vec())
+        .execute(&**db)
+        .await?
+        .as_model_mapped()?
+        .into_iter()
+        .map(|album| (album.id, album))
+        .collect();
+
+    Ok(ids.iter().filter_map(|id| albums.remove(id)).collect())
+}
+
+/// Every album joined with each distinct quality of its playable tracks, one
+/// album after another, highest album ID first.
+fn albums_with_versions() -> SelectQuery<'static> {
+    select("albums")
         .distinct()
         .columns(&[
             "albums.*",
@@ -194,13 +234,162 @@ pub async fn get_albums(db: &LibraryDatabase) -> Result<Vec<LibraryAlbum>, Datab
             ),
         )
         .sort("albums.id", SortDirection::Desc)
-        .where_or(boxed![
-            where_not_eq("track_sizes.format", AudioFormat::Source.as_ref()),
-            where_not_eq("tracks.source", TrackApiSource::Local.to_string())
+        .where_or(playable_track())
+}
+
+/// The condition a joined `tracks`/`track_sizes` row meets when it gives its
+/// album a version: anything but a local source-format file.
+///
+/// An album without tracks never meets it, so it isn't listed.
+fn playable_track() -> Vec<Box<dyn BooleanExpression>> {
+    boxed![
+        where_not_eq("track_sizes.format", AudioFormat::Source.as_ref()),
+        where_not_eq("tracks.source", TrackApiSource::Local.to_string())
+    ]
+}
+
+/// IDs of the albums that have a playable track, counting only tracks from
+/// `sources` when given.
+///
+/// These are exactly the albums [`albums_with_versions`] lists, and with
+/// `sources`, exactly those with a version from one of them.
+fn playable_album_ids(sources: Option<&[TrackApiSource]>) -> SelectQuery<'static> {
+    select("tracks")
+        .project(qualified_column("tracks", "album_id"))
+        .left_join(
+            "track_sizes",
+            (
+                qualified_column("track_sizes", "track_id"),
+                qualified_column("tracks", "id"),
+            ),
+        )
+        .where_or(playable_track())
+        .filter_if_some(sources.map(|sources| {
+            where_in(
+                "tracks.source",
+                sources.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            )
+        }))
+}
+
+/// Which library albums an album listing holds.
+///
+/// A listing only ever holds albums with a playable track, the albums
+/// [`get_albums`] returns.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AlbumsFilter<'a> {
+    /// Only albums by this artist.
+    pub artist_id: Option<u64>,
+    /// Only albums with a version from one of these sources.
+    ///
+    /// Leave it out rather than passing an empty list, which matches nothing
+    /// and which some databases reject.
+    pub sources: Option<&'a [TrackApiSource]>,
+}
+
+/// An order the database lists library albums in by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AlbumsOrder {
+    /// Highest album ID first, the order [`get_albums`] uses.
+    #[default]
+    Newest,
+    /// Earliest added first; among albums added at the same time, highest ID first.
+    DateAddedAsc,
+    /// Latest added first; among albums added at the same time, highest ID first.
+    DateAddedDesc,
+}
+
+/// One row per album matching `filter`, joined with its artist.
+fn albums_matching(filter: &AlbumsFilter<'_>) -> SelectQuery<'static> {
+    select("albums")
+        .join(
+            "artists",
+            (
+                qualified_column("artists", "id"),
+                qualified_column("albums", "artist_id"),
+            ),
+        )
+        .where_in("albums.id", playable_album_ids(filter.sources))
+        .filter_if_some(filter.artist_id.map(|id| where_eq("albums.artist_id", id)))
+}
+
+/// Sorts an [`albums_matching`] query into `order`.
+fn in_order(query: SelectQuery<'static>, order: AlbumsOrder) -> SelectQuery<'static> {
+    let query = match order {
+        AlbumsOrder::Newest => query,
+        AlbumsOrder::DateAddedAsc => query.sort("albums.date_added", SortDirection::Asc),
+        AlbumsOrder::DateAddedDesc => query.sort("albums.date_added", SortDirection::Desc),
+    };
+
+    query.sort("albums.id", SortDirection::Desc)
+}
+
+/// Retrieves the albums matching `filter` in `order`, without their versions.
+///
+/// This reads one row per album, so it stays cheap on large libraries; use
+/// [`get_albums_by_ids`] to load the versions of the albums a page shows.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn get_album_summaries(
+    db: &LibraryDatabase,
+    filter: &AlbumsFilter<'_>,
+    order: AlbumsOrder,
+) -> Result<Vec<LibraryAlbum>, DatabaseFetchError> {
+    Ok(in_order(albums_matching(filter), order)
+        .columns(&[
+            "albums.*",
+            "artists.title as artist",
+            "artists.api_sources as artist_api_sources",
         ])
         .execute(&**db)
         .await?
-        .as_model_mapped()
+        .to_value_type()?)
+}
+
+/// Retrieves the IDs of the first `limit` albums matching `filter` in `order`,
+/// or of all of them without a limit.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn get_album_ids(
+    db: &LibraryDatabase,
+    filter: &AlbumsFilter<'_>,
+    order: AlbumsOrder,
+    limit: Option<usize>,
+) -> Result<Vec<u64>, DatabaseFetchError> {
+    let query = in_order(albums_matching(filter), order).columns(&["albums.id"]);
+    let query = match limit {
+        Some(limit) => query.limit(limit),
+        None => query,
+    };
+
+    Ok(query
+        .execute(&**db)
+        .await?
+        .iter()
+        .map(|row| row.to_value::<u64>("id"))
+        .collect::<Result<_, _>>()?)
+}
+
+/// Counts the albums matching `filter`.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn count_albums(
+    db: &LibraryDatabase,
+    filter: &AlbumsFilter<'_>,
+) -> Result<u64, DatabaseFetchError> {
+    let row = albums_matching(filter)
+        .project_as(count_all(), "count")
+        .execute_first(&**db)
+        .await?
+        .ok_or(DatabaseFetchError::InvalidRequest)?;
+
+    Ok(row.to_value("count")?)
 }
 
 /// Retrieves a specific artist by ID from a given API source.

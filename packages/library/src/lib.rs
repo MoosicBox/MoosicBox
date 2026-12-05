@@ -50,10 +50,13 @@ use moosicbox_json_utils::database::DatabaseFetchError;
 use moosicbox_library_models::LibraryAlbumType;
 use moosicbox_menu_models::AlbumVersion;
 use moosicbox_music_api_models::{
-    AlbumOrder, AlbumOrderDirection, AlbumsRequest, ArtistOrder, ArtistOrderDirection, TrackOrder,
-    TrackOrderDirection, TrackSource, search::api::ApiSearchResultsResponse,
+    AlbumFilters, AlbumOrder, AlbumOrderDirection, AlbumsRequest, ArtistOrder,
+    ArtistOrderDirection, TrackOrder, TrackOrderDirection, TrackSource,
+    search::api::ApiSearchResultsResponse,
 };
-use moosicbox_music_models::{Album, AlbumSort, ApiSource, Artist, AudioFormat, Track, id::Id};
+use moosicbox_music_models::{
+    Album, AlbumSort, ApiSource, Artist, AudioFormat, Track, TrackApiSource, id::Id,
+};
 use moosicbox_paging::{Page, PagingRequest, PagingResponse, PagingResult};
 use moosicbox_search::{
     PopulateIndexError, RecreateIndexError, SearchIndexError, data::AsDataValues as _,
@@ -389,6 +392,121 @@ pub enum LibraryFavoriteAlbumsError {
     DatabaseFetch(#[from] DatabaseFetchError),
 }
 
+/// The order the database sorts `request`'s albums in, when it can also filter
+/// them all by itself.
+///
+/// Name, artist and search filters and the name, artist and release date orders
+/// compare text the way [`filter_albums`] and [`sort_albums`] do, which SQL
+/// can't match exactly across databases, so those are left to them.
+fn database_order(request: &AlbumsRequest) -> Option<db::AlbumsOrder> {
+    if let Some(AlbumFilters {
+        name,
+        artist,
+        search,
+        album_type,
+        artist_id,
+        artist_api_id,
+    }) = &request.filters
+    {
+        let artist_id_in_database = artist_id
+            .as_ref()
+            .is_none_or(|id| matches!(id, Id::Number(_)));
+
+        if name.is_some()
+            || artist.is_some()
+            || search.is_some()
+            || album_type.is_some()
+            || artist_api_id.is_some()
+            || !artist_id_in_database
+        {
+            return None;
+        }
+    }
+
+    match request.sort {
+        None => Some(db::AlbumsOrder::Newest),
+        Some(AlbumSort::DateAddedAsc) => Some(db::AlbumsOrder::DateAddedAsc),
+        Some(AlbumSort::DateAddedDesc) => Some(db::AlbumsOrder::DateAddedDesc),
+        Some(
+            AlbumSort::ArtistAsc
+            | AlbumSort::ArtistDesc
+            | AlbumSort::NameAsc
+            | AlbumSort::NameDesc
+            | AlbumSort::ReleaseDateAsc
+            | AlbumSort::ReleaseDateDesc,
+        ) => None,
+    }
+}
+
+/// Finds the IDs of the albums on the page `request` asks for, in order, and
+/// how many albums match it in all.
+///
+/// The database always filters by artist and source. When it can also do the
+/// rest (see [`database_order`]) it sorts, counts and reads only as many IDs as
+/// the page reaches. Otherwise [`filter_albums`] and [`sort_albums`] run over
+/// one summary row per album, which skips the per-track rows the full albums
+/// need; only the albums on the page are loaded in full.
+async fn album_page_ids(
+    db: &LibraryDatabase,
+    request: &AlbumsRequest,
+) -> Result<(Vec<u64>, u32), DatabaseFetchError> {
+    let sources = request.sources.as_ref().map(|sources| {
+        sources
+            .iter()
+            .cloned()
+            .map(TrackApiSource::from)
+            .collect::<Vec<_>>()
+    });
+    if sources.as_ref().is_some_and(Vec::is_empty) {
+        // An empty source list matches no album, and some databases reject
+        // the empty `IN ()` it would take to ask them.
+        return Ok((vec![], 0));
+    }
+    let filter = db::AlbumsFilter {
+        artist_id: match request.filters.as_ref().and_then(|x| x.artist_id.as_ref()) {
+            Some(Id::Number(id)) => Some(*id),
+            _ => None,
+        },
+        sources: sources.as_deref(),
+    };
+    let offset = request.page.as_ref().map_or(0, |x| x.offset as usize);
+    let limit = request.page.as_ref().map(|x| x.limit as usize);
+
+    if let Some(order) = database_order(request) {
+        let total = db::count_albums(db, &filter).await?;
+        let ids = db::get_album_ids(
+            db,
+            &filter,
+            order,
+            limit.map(|limit| offset.saturating_add(limit)),
+        )
+        .await?;
+
+        return Ok((
+            ids.into_iter().skip(offset).collect(),
+            u32::try_from(total).unwrap_or(u32::MAX),
+        ));
+    }
+
+    let summaries = db::get_album_summaries(db, &filter, db::AlbumsOrder::Newest).await?;
+    // The database already kept the albums with a version from the requested
+    // sources, and summaries carry no versions to check again.
+    let rest = AlbumsRequest {
+        sources: None,
+        ..request.clone()
+    };
+    let albums = sort_albums(filter_albums(&summaries, &rest).collect(), &rest);
+    let total = u32::try_from(albums.len()).unwrap_or(u32::MAX);
+    let ids = albums
+        .into_iter()
+        .skip(offset)
+        .take(limit.unwrap_or(usize::MAX))
+        .map(|album| album.id)
+        .collect();
+
+    Ok((ids, total))
+}
+
 /// Retrieves a paginated list of favorite albums from the library with filtering and sorting.
 ///
 /// # Errors
@@ -401,24 +519,11 @@ pub async fn favorite_albums(
     db: &LibraryDatabase,
     request: &AlbumsRequest,
 ) -> PagingResult<LibraryAlbum, LibraryFavoriteAlbumsError> {
-    let albums = db::get_albums(db).await?; // TODO: should this be cached?
-    let items = sort_albums(filter_albums(&albums, request).collect::<Vec<_>>(), request);
+    let (ids, total) = album_page_ids(db, request).await?;
+    let items = db::get_albums_by_ids(db, &ids).await?;
 
-    #[allow(clippy::cast_possible_truncation)]
-    let total = items.len() as u32;
     let offset = request.page.as_ref().map_or(0, |x| x.offset);
     let limit = request.page.as_ref().map_or(total, |x| x.limit);
-
-    let items = if offset != 0 || limit != total {
-        items
-            .into_iter()
-            .skip(offset as usize)
-            .take(limit as usize)
-            .cloned()
-            .collect::<Vec<_>>()
-    } else {
-        items.into_iter().cloned().collect::<Vec<_>>()
-    };
 
     log::trace!("Received favorite albums response: {items:?}");
 
