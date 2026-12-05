@@ -11,6 +11,20 @@ os = "ubuntu"
 command  = "sudo apt-get update && sudo apt-get install libsqlite3-dev"
 features = ["default", "sqlite", "sqlite-rusqlite", "sqlite-sqlx"]
 
+# Checks the `slim` feature set on its own, with nothing else turned on, so it
+# keeps building as the server changes. The other configs only ever see it
+# mixed in with other features.
+[[config]]
+name = "slim"
+os   = "ubuntu"
+rust = { skip-features = ["*"], required-features = ["slim"] }
+
+# Listed here rather than picked up from the dependencies' configs, because
+# those match on the features of each check and this one has none besides
+# `slim`.
+[[config.dependencies]]
+command = "sudo apt-get update && sudo apt-get install libasound2-dev libsqlite3-dev"
+
 [[config]]
 os   = "windows"
 rust = { skip-features = ["asio"] }

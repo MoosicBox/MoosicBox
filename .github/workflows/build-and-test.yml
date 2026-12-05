@@ -459,7 +459,8 @@ jobs:
             verify-case-plan: true
 
     # Records release binary sizes and per-crate `.rlib` sizes with Bloaty's
-    # `size-snapshot`, read from the JSON output of two ordinary release builds.
+    # `size-snapshot`, read from the JSON output of ordinary release builds of the
+    # server, the slim server (`--features slim`) and the terminal app.
     # Branch runs upload `size-snapshot-<branch>` (kept 90 days), which is the
     # history pull requests compare with; pull request runs upload
     # `size-snapshot-pr`. Pull requests get one size comment, updated on each push.
@@ -498,6 +499,12 @@ jobs:
               run: |
                   cargo build --locked --release --package moosicbox_server \
                       --message-format=json-render-diagnostics > server.jsonl
+                  # The slim server builds into its own target directory, since
+                  # sizes are read after all the builds and it would otherwise
+                  # overwrite the default server's binary.
+                  cargo build --locked --release --package moosicbox_server \
+                      --no-default-features --features slim --target-dir target/slim \
+                      --message-format=json-render-diagnostics > server-slim.jsonl
                   cargo build --locked --release --package moosicbox_app_native \
                       --no-default-features --features bmux,all-sources \
                       --message-format=json-render-diagnostics > app.jsonl
@@ -508,6 +515,7 @@ jobs:
               run: |
                   cargo run --locked --quiet --package bloaty -- size-snapshot \
                       --build server=server.jsonl \
+                      --build server-slim=server-slim.jsonl \
                       --build app=app.jsonl \
                       --revision "$REVISION" \
                       --output sizes.json

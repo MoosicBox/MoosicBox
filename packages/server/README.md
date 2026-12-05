@@ -44,6 +44,42 @@ end-to-end server configurations.
 cargo install --path packages/server --features "all-apis,all-formats,all-sources"
 ```
 
+### Slim server
+
+If you only want to play your own music on the machine the server runs on, build
+with the `slim` feature set instead of the defaults:
+
+```bash
+cargo install --path packages/server --no-default-features --features slim
+```
+
+`slim` keeps what a local setup needs:
+
+- your library, scanning, search, and the album and artist menus
+- file and artwork serving, in every audio format (`all-formats`)
+- playback through the computer's audio output (`cpal`), with sessions, audio
+  zones, and audio output settings
+- playlists, backups, and the config and music API endpoints the app uses
+- SQLite (`sqlite-sqlx`)
+
+It leaves out everything that reaches other services or is only for development:
+Tidal, Qobuz, and YouTube Music, the tunnel (so there is no remote access),
+UPnP, the downloader, the audio pipeline API, the OpenAPI docs, telemetry, and
+profiling.
+
+On Linux x86_64 the stripped release binary is about 42 MB with `slim` against
+about 64 MB with the defaults (roughly a third smaller), and the build compiles
+about 520 crates instead of about 700.
+
+Anything left out can be added back on top. For remote access, add the tunnel
+together with the sign-in endpoints that magic links use and the tunnel's base64
+encoding, as the defaults do: `--features slim,tunnel,auth-api,base64`. For
+Tidal, use `--features slim,tidal,tidal-api`. To use PostgreSQL, add `postgres-sqlx` (the SQLite support stays in,
+which is harmless).
+
+CI builds `slim` on its own on Linux, and the binary size report on pull
+requests lists it as `server-slim` next to the default `server`.
+
 ### Dependency selection
 
 Codec dependencies depend on enabled features; the default server already enables
