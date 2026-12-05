@@ -21,13 +21,16 @@ use hyperchad::{
     template::Containers,
     transformer::html::ParseError,
 };
-use moosicbox_app_models::{Connection, DownloadSettings, MusicApiSettings, ScanSettings};
+use moosicbox_app_models::{
+    Connection, DownloadSettings, MusicApiSettings, ScanSettings, TunnelSettings,
+};
 use moosicbox_app_native_ui::{
     DialogChoice,
     downloads::DownloadTab,
     search::results_content,
     settings::{
         ServerData, ServerProfiles, SignIn, download_settings_content, scan_settings_content,
+        tunnel_settings_content,
     },
     state::State,
 };
@@ -3999,6 +4002,98 @@ async fn scan_settings(host: &str, fragments: Containers) -> Result<Content, Rou
         .with_fragments(markup)
         .with_fragments(fragments)
         .build())
+}
+
+/// Form for choosing the server's tunnel server.
+#[derive(Deserialize)]
+pub struct TunnelServerUrlForm {
+    /// The tunnel server's WebSocket URL.
+    pub url: String,
+}
+
+/// Handles the tunnel settings: shows them (`GET`), turns the tunnel on or
+/// off (`POST` with `enabled` in the query), or uses another tunnel server
+/// (`POST` with the `url` form field). Answers with the refreshed settings,
+/// saying why a tunnel server the server couldn't use was refused.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET or POST
+/// * [`RouteError::ParseBody`] if the form data can't be read
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if the HTTP request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn settings_tunnel_route(req: RouteRequest) -> Result<Content, RouteError> {
+    let state = convert_state(&STATE).await;
+    let connection = require_ready_connection(&state)?;
+    let host = &connection.api_url;
+
+    let error = match req.method {
+        Method::Get => None,
+        Method::Post => {
+            let request = if let Some(enabled) = req.query.get("enabled") {
+                let action = if enabled == "true" {
+                    "enable"
+                } else {
+                    "disable"
+                };
+                CLIENT.post(&format!("{host}/tunnel/{action}"))
+            } else {
+                let url = req.parse_form::<TunnelServerUrlForm>()?.url;
+                CLIENT
+                    .post(&format!("{host}/tunnel/server-url"))
+                    .query_param("url", url.trim())
+            };
+            let response = request.for_server().send().await?;
+            let status = response.status();
+            if status.is_success() {
+                None
+            } else if matches!(status.as_u16(), 400 | 502) {
+                // The server says what was wrong with the tunnel server
+                let body = response.json::<serde_json::Value>().await.ok();
+                Some(
+                    body.as_ref()
+                        .and_then(|body| body.get("error"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("The server couldn't use that tunnel server")
+                        .to_string(),
+                )
+            } else {
+                let message = format!("Error: {status} {}", response.text().await?);
+                log::error!("{message}");
+                return Err(RouteError::RouteFailed(message.into()));
+            }
+        }
+        _ => return Err(RouteError::UnsupportedMethod),
+    };
+
+    let tunnel = fetch_tunnel_settings(host).await;
+    Ok(Content::builder()
+        .with_fragments(tunnel_settings_content(tunnel.as_ref(), error.as_deref()))
+        .build())
+}
+
+/// Fetches what the server's tunnel is doing, or `None` for a server
+/// without a tunnel, such as one built without it or an older one.
+async fn fetch_tunnel_settings(host: &str) -> Option<TunnelSettings> {
+    let response = CLIENT
+        .get(&format!("{host}/tunnel/status"))
+        .for_server()
+        .send()
+        .await
+        .inspect_err(|e| log::debug!("fetch_tunnel_settings: {e:?}"))
+        .ok()?;
+
+    if !response.status().is_success() {
+        log::debug!("fetch_tunnel_settings: {}", response.status());
+        return None;
+    }
+
+    response
+        .json()
+        .await
+        .inspect_err(|e| log::debug!("fetch_tunnel_settings: invalid status: {e:?}"))
+        .ok()
 }
 
 /// Request body for scan path operations.

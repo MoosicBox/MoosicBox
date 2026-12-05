@@ -11,6 +11,7 @@ use hyperchad::{
 };
 use moosicbox_app_models::{
     AccountDetails, AuthMethod, Connection, DownloadSettings, MusicApiSettings, ScanSettings,
+    TunnelSettings,
 };
 use moosicbox_scan_models::api::ApiScanPathEstimate;
 use strum::{AsRefStr, EnumString};
@@ -98,6 +99,10 @@ pub fn settings_page_content(
 
             section hx-get="/settings/scan-settings" hx-trigger="load" {
                 div #settings-scan-settings-section {}
+            }
+
+            section hx-get=(TUNNEL_ROUTE) hx-trigger="load" {
+                div id=(TUNNEL_SETTINGS_ID) {}
             }
 
             section hx-get="/settings/music-api-settings" hx-trigger="load" {
@@ -483,6 +488,78 @@ pub const SCAN_PATH_ROUTE: &str = "/settings/scan/scan-path";
 /// Where whether folders are scanned again when their files change is
 /// changed.
 pub const AUTO_SCAN_ROUTE: &str = "/settings/scan/auto-scan";
+
+/// Where the tunnel settings are shown, turned on and off, and given
+/// another tunnel server.
+pub const TUNNEL_ROUTE: &str = "/settings/tunnel";
+
+/// DOM element ID for the tunnel settings section.
+pub const TUNNEL_SETTINGS_ID: &str = "settings-tunnel-section";
+
+/// Renders the tunnel settings section.
+///
+/// Shows what the server's tunnel is doing, a switch to turn it on and off,
+/// and the tunnel server it uses, which can be changed. `tunnel` is `None`
+/// for a server without a tunnel, which shows nothing. `error` says why the
+/// last change didn't work.
+#[must_use]
+pub fn tunnel_settings_content(tunnel: Option<&TunnelSettings>, error: Option<&str>) -> Containers {
+    container! {
+        div id=(TUNNEL_SETTINGS_ID) gap=10 {
+            @if let Some(tunnel) = tunnel {
+                h2 { "Tunnel" }
+                div color=#aaa {
+                    "The tunnel lets your apps reach this server from anywhere through a tunnel server, without opening ports on your network."
+                }
+                div { "Status: " (tunnel_status(tunnel)) }
+                (setting_switch("Use the tunnel", TUNNEL_ROUTE, "enabled", tunnel.enabled))
+                form hx-post=(TUNNEL_ROUTE) direction=row gap=5 align-items=center {
+                    div { "Tunnel server:" }
+                    input
+                        type=text
+                        name="url"
+                        value=(tunnel.server_url.as_deref().unwrap_or_default())
+                        placeholder="wss://tunnel.example.com/ws"
+                        flex=1;
+                    (settings_button("Save", None))
+                }
+                @if let Some(error) = error {
+                    div color=#c66 { (error) }
+                }
+            }
+        }
+    }
+}
+
+/// Says what the tunnel is doing, in a few words.
+fn tunnel_status(tunnel: &TunnelSettings) -> String {
+    match tunnel {
+        TunnelSettings { enabled: false, .. } => "Off".to_string(),
+        TunnelSettings {
+            configured: false,
+            server_url: None,
+            ..
+        } => "No tunnel server is set".to_string(),
+        TunnelSettings {
+            configured: false, ..
+        } => "Can't reach the tunnel server".to_string(),
+        TunnelSettings {
+            connected: false, ..
+        } => "Connecting…".to_string(),
+        TunnelSettings {
+            remote_client_count: Some(1),
+            ..
+        } => "Connected, with 1 app using it".to_string(),
+        TunnelSettings {
+            remote_client_count: Some(count),
+            ..
+        } => format!("Connected, with {count} apps using it"),
+        TunnelSettings {
+            remote_client_count: None,
+            ..
+        } => "Connected".to_string(),
+    }
+}
 
 /// Renders the dialog that asks whether to add the music folder at `path`
 /// anyway, now that counting it showed it's very large.
@@ -1435,6 +1512,110 @@ mod tests {
             account_details(&details),
             vec![("Best quality", "44.1 kHz".to_string())]
         );
+    }
+
+    fn tunnel_markup(tunnel: Option<&TunnelSettings>, error: Option<&str>) -> String {
+        format!(
+            "{:?}",
+            Container {
+                children: tunnel_settings_content(tunnel, error),
+                ..Container::default()
+            }
+        )
+    }
+
+    #[test]
+    fn the_tunnel_switch_turns_it_the_other_way() {
+        let on = TunnelSettings {
+            configured: true,
+            server_url: Some("wss://tunnel.example.com/ws".to_string()),
+            enabled: true,
+            connected: true,
+            remote_client_count: Some(2),
+        };
+        let markup = tunnel_markup(Some(&on), None);
+        assert!(
+            markup.contains("/settings/tunnel?enabled=false"),
+            "{markup}"
+        );
+        assert!(markup.contains("wss://tunnel.example.com/ws"), "{markup}");
+        assert!(
+            markup.contains("Connected, with 2 apps using it"),
+            "{markup}"
+        );
+
+        let off = TunnelSettings {
+            enabled: false,
+            connected: false,
+            ..on
+        };
+        let markup = tunnel_markup(Some(&off), None);
+        assert!(markup.contains("/settings/tunnel?enabled=true"), "{markup}");
+    }
+
+    #[test]
+    fn the_tunnel_status_says_what_it_is_doing() {
+        let tunnel = TunnelSettings {
+            configured: true,
+            server_url: Some("wss://tunnel.example.com/ws".to_string()),
+            enabled: true,
+            connected: false,
+            remote_client_count: None,
+        };
+        assert_eq!(tunnel_status(&tunnel), "Connecting…");
+        assert_eq!(
+            tunnel_status(&TunnelSettings {
+                connected: true,
+                ..tunnel.clone()
+            }),
+            "Connected"
+        );
+        assert_eq!(
+            tunnel_status(&TunnelSettings {
+                connected: true,
+                remote_client_count: Some(1),
+                ..tunnel.clone()
+            }),
+            "Connected, with 1 app using it"
+        );
+        assert_eq!(
+            tunnel_status(&TunnelSettings {
+                enabled: false,
+                ..tunnel.clone()
+            }),
+            "Off"
+        );
+        assert_eq!(
+            tunnel_status(&TunnelSettings {
+                configured: false,
+                ..tunnel.clone()
+            }),
+            "Can't reach the tunnel server"
+        );
+        assert_eq!(
+            tunnel_status(&TunnelSettings {
+                configured: false,
+                server_url: None,
+                ..tunnel
+            }),
+            "No tunnel server is set"
+        );
+    }
+
+    #[test]
+    fn a_server_without_a_tunnel_shows_no_tunnel_settings() {
+        let markup = tunnel_markup(None, None);
+        assert!(markup.contains(TUNNEL_SETTINGS_ID), "{markup}");
+        assert!(!markup.contains(TUNNEL_ROUTE), "{markup}");
+    }
+
+    #[test]
+    fn a_tunnel_server_that_didnt_work_says_why() {
+        let markup = tunnel_markup(
+            Some(&TunnelSettings::default()),
+            Some("'x' must start with ws:// or wss://"),
+        );
+        assert!(markup.contains("must start with ws://"), "{markup}");
     }
 
     #[test]

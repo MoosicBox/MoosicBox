@@ -9,6 +9,7 @@
 //! * [`MusicApiSettings`] - Music API integration settings
 //! * [`DownloadSettings`] - Download location management
 //! * [`ScanSettings`] - Library scanning configuration
+//! * [`TunnelSettings`] - The server's tunnel for remote access
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
@@ -210,4 +211,24 @@ impl AsRef<Self> for ScanSettings {
     fn as_ref(&self) -> &Self {
         self
     }
+}
+
+/// What a server's tunnel to its tunnel server is doing, as the server's
+/// `GET /tunnel/status` reports it.
+///
+/// The tunnel lets apps reach the server from anywhere, through the tunnel
+/// server, without port forwarding.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TunnelSettings {
+    /// Whether the tunnel has a tunnel server it can connect to
+    pub configured: bool,
+    /// The tunnel server's WebSocket URL, if one is set
+    pub server_url: Option<String>,
+    /// Whether the tunnel is turned on
+    pub enabled: bool,
+    /// Whether the tunnel is connected to the tunnel server
+    pub connected: bool,
+    /// How many apps are connected through the tunnel server, if known
+    pub remote_client_count: Option<u64>,
 }

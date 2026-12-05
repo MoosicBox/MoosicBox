@@ -415,6 +415,10 @@ impl AppRoutes for Router {
             moosicbox_app_native_ui::settings::AUTO_SCAN_ROUTE,
             |req| async move { routes::answer(req, routes::settings_scan_auto_scan_route).await },
         )
+        .with_route_result(
+            moosicbox_app_native_ui::settings::TUNNEL_ROUTE,
+            |req| async move { routes::answer(req, routes::settings_tunnel_route).await },
+        )
         .with_route_result("/settings/scan/pick-folder", |req| async move {
             routes::answer(req, routes::settings_scan_pick_folder_route).await
         })
