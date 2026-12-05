@@ -22,7 +22,7 @@ use futures::{Stream, StreamExt};
 use sqlx::{
     Column, Executor, PgPool, Postgres, Row, Statement, Transaction, TypeInfo, Value, ValueRef,
     pool::PoolConnection,
-    postgres::{PgArguments, PgRow, PgValueRef},
+    postgres::{PgArguments, PgRow, PgStatement, PgTypeInfo, PgValueRef},
     query::Query,
 };
 use sqlx_postgres::PgConnection;
@@ -35,6 +35,7 @@ use super::postgres_introspection::{
     postgres_sqlx_list_tables, postgres_sqlx_table_exists,
 };
 
+use crate::postgres_common::{IntWidth, IntegerParam, integer_param};
 #[cfg(feature = "raw-sql")]
 use crate::sql_interval::SqlInterval;
 
@@ -1953,21 +1954,25 @@ async fn postgres_sqlx_exec_create_table(
                 query.push(')');
             }
             crate::schema::DataType::Bool => query.push_str("BOOLEAN"),
-            crate::schema::DataType::TinyInt | crate::schema::DataType::SmallInt => {
+            crate::schema::DataType::TinyInt
+            | crate::schema::DataType::SmallInt
+            | crate::schema::DataType::TinyIntUnsigned => {
                 if column.auto_increment {
                     query.push_str("SMALLSERIAL");
                 } else {
                     query.push_str("SMALLINT");
                 }
             }
-            crate::schema::DataType::Int => {
+            crate::schema::DataType::Int | crate::schema::DataType::SmallIntUnsigned => {
                 if column.auto_increment {
                     query.push_str("SERIAL");
                 } else {
                     query.push_str("INTEGER");
                 }
             }
-            crate::schema::DataType::BigInt => {
+            crate::schema::DataType::BigInt
+            | crate::schema::DataType::IntUnsigned
+            | crate::schema::DataType::BigIntUnsigned => {
                 if column.auto_increment {
                     query.push_str("BIGSERIAL");
                 } else {
@@ -1999,8 +2004,12 @@ async fn postgres_sqlx_exec_create_table(
             crate::schema::DataType::Uuid => query.push_str("UUID"),
             crate::schema::DataType::Xml => query.push_str("XML"),
             crate::schema::DataType::Array(ref inner_type) => match **inner_type {
-                crate::schema::DataType::Int => query.push_str("INTEGER[]"),
-                crate::schema::DataType::BigInt => query.push_str("BIGINT[]"),
+                crate::schema::DataType::Int | crate::schema::DataType::SmallIntUnsigned => {
+                    query.push_str("INTEGER[]");
+                }
+                crate::schema::DataType::BigInt
+                | crate::schema::DataType::IntUnsigned
+                | crate::schema::DataType::BigIntUnsigned => query.push_str("BIGINT[]"),
                 _ => query.push_str("TEXT[]"),
             },
             crate::schema::DataType::Inet => query.push_str("INET"),
@@ -2387,11 +2396,15 @@ pub(crate) async fn postgres_sqlx_exec_alter_table(
                     crate::schema::DataType::Text => "TEXT".to_string(),
                     crate::schema::DataType::Char(len) => format!("CHAR({len})"),
                     crate::schema::DataType::Bool => "BOOLEAN".to_string(),
-                    crate::schema::DataType::TinyInt | crate::schema::DataType::SmallInt => {
-                        "SMALLINT".to_string()
+                    crate::schema::DataType::TinyInt
+                    | crate::schema::DataType::SmallInt
+                    | crate::schema::DataType::TinyIntUnsigned => "SMALLINT".to_string(),
+                    crate::schema::DataType::Int | crate::schema::DataType::SmallIntUnsigned => {
+                        "INTEGER".to_string()
                     }
-                    crate::schema::DataType::Int => "INTEGER".to_string(),
-                    crate::schema::DataType::BigInt => "BIGINT".to_string(),
+                    crate::schema::DataType::BigInt
+                    | crate::schema::DataType::IntUnsigned
+                    | crate::schema::DataType::BigIntUnsigned => "BIGINT".to_string(),
                     crate::schema::DataType::Serial => "SERIAL".to_string(),
                     crate::schema::DataType::BigSerial => "BIGSERIAL".to_string(),
                     crate::schema::DataType::Real => "REAL".to_string(),
@@ -2412,8 +2425,11 @@ pub(crate) async fn postgres_sqlx_exec_alter_table(
                     crate::schema::DataType::Uuid => "UUID".to_string(),
                     crate::schema::DataType::Xml => "XML".to_string(),
                     crate::schema::DataType::Array(inner_type) => match **inner_type {
-                        crate::schema::DataType::Int => "INTEGER[]".to_string(),
-                        crate::schema::DataType::BigInt => "BIGINT[]".to_string(),
+                        crate::schema::DataType::Int
+                        | crate::schema::DataType::SmallIntUnsigned => "INTEGER[]".to_string(),
+                        crate::schema::DataType::BigInt
+                        | crate::schema::DataType::IntUnsigned
+                        | crate::schema::DataType::BigIntUnsigned => "BIGINT[]".to_string(),
                         _ => "TEXT[]".to_string(),
                     },
                     crate::schema::DataType::Inet => "INET".to_string(),
@@ -2524,11 +2540,15 @@ pub(crate) async fn postgres_sqlx_exec_alter_table(
                     crate::schema::DataType::Text => "TEXT".to_string(),
                     crate::schema::DataType::Char(len) => format!("CHAR({len})"),
                     crate::schema::DataType::Bool => "BOOLEAN".to_string(),
-                    crate::schema::DataType::TinyInt | crate::schema::DataType::SmallInt => {
-                        "SMALLINT".to_string()
+                    crate::schema::DataType::TinyInt
+                    | crate::schema::DataType::SmallInt
+                    | crate::schema::DataType::TinyIntUnsigned => "SMALLINT".to_string(),
+                    crate::schema::DataType::Int | crate::schema::DataType::SmallIntUnsigned => {
+                        "INTEGER".to_string()
                     }
-                    crate::schema::DataType::Int => "INTEGER".to_string(),
-                    crate::schema::DataType::BigInt => "BIGINT".to_string(),
+                    crate::schema::DataType::BigInt
+                    | crate::schema::DataType::IntUnsigned
+                    | crate::schema::DataType::BigIntUnsigned => "BIGINT".to_string(),
                     crate::schema::DataType::Serial => "SERIAL".to_string(),
                     crate::schema::DataType::BigSerial => "BIGSERIAL".to_string(),
                     crate::schema::DataType::Real => "REAL".to_string(),
@@ -2549,8 +2569,11 @@ pub(crate) async fn postgres_sqlx_exec_alter_table(
                     crate::schema::DataType::Uuid => "UUID".to_string(),
                     crate::schema::DataType::Xml => "XML".to_string(),
                     crate::schema::DataType::Array(inner_type) => match **inner_type {
-                        crate::schema::DataType::Int => "INTEGER[]".to_string(),
-                        crate::schema::DataType::BigInt => "BIGINT[]".to_string(),
+                        crate::schema::DataType::Int
+                        | crate::schema::DataType::SmallIntUnsigned => "INTEGER[]".to_string(),
+                        crate::schema::DataType::BigInt
+                        | crate::schema::DataType::IntUnsigned
+                        | crate::schema::DataType::BigIntUnsigned => "BIGINT[]".to_string(),
                         _ => "TEXT[]".to_string(),
                     },
                     crate::schema::DataType::Inet => "INET".to_string(),
@@ -2770,6 +2793,7 @@ fn bind_extended_value<'q>(
 fn bind_raw_param<'q>(
     query: Query<'q, Postgres, PgArguments>,
     param: &'q DatabaseValue,
+    param_type: Option<&PgTypeInfo>,
 ) -> Result<Query<'q, Postgres, PgArguments>, DatabaseError> {
     Ok(match param {
         DatabaseValue::Null => query.bind(Option::<String>::None),
@@ -2777,26 +2801,38 @@ fn bind_raw_param<'q>(
         DatabaseValue::StringOpt(s) => query.bind(s.as_deref()),
         DatabaseValue::Bool(b) => query.bind(*b),
         DatabaseValue::BoolOpt(b) => query.bind(*b),
-        DatabaseValue::Int8(n) => query.bind(i16::from(*n)),
-        DatabaseValue::Int8Opt(n) => query.bind(n.map(i16::from)),
-        DatabaseValue::Int16(n) => query.bind(*n),
-        DatabaseValue::Int16Opt(n) => query.bind(*n),
-        DatabaseValue::Int32(n) => query.bind(*n),
-        DatabaseValue::Int32Opt(n) => query.bind(*n),
-        DatabaseValue::Int64(n) => query.bind(*n),
-        DatabaseValue::Int64Opt(n) => query.bind(*n),
-        DatabaseValue::UInt8(n) => query.bind(i16::from(*n)),
-        DatabaseValue::UInt8Opt(n) => query.bind(n.map(i16::from)),
-        DatabaseValue::UInt16(n) => {
-            query.bind(i16::try_from(*n).map_err(|_| DatabaseError::UInt16Overflow(*n))?)
+        DatabaseValue::Int8Opt(None)
+        | DatabaseValue::Int16Opt(None)
+        | DatabaseValue::Int32Opt(None)
+        | DatabaseValue::Int64Opt(None)
+        | DatabaseValue::UInt8Opt(None)
+        | DatabaseValue::UInt16Opt(None)
+        | DatabaseValue::UInt32Opt(None)
+        | DatabaseValue::UInt64Opt(None) => query.bind(Option::<i64>::None),
+        DatabaseValue::Int8(n) | DatabaseValue::Int8Opt(Some(n)) => {
+            bind_integer(query, i128::from(*n), IntWidth::Two, param_type)?
         }
-        DatabaseValue::UInt16Opt(n) => query.bind(n.and_then(|v| i16::try_from(v).ok())),
-        DatabaseValue::UInt32(n) => {
-            query.bind(i32::try_from(*n).map_err(|_| DatabaseError::UInt32Overflow(*n))?)
+        DatabaseValue::Int16(n) | DatabaseValue::Int16Opt(Some(n)) => {
+            bind_integer(query, i128::from(*n), IntWidth::Two, param_type)?
         }
-        DatabaseValue::UInt32Opt(n) => query.bind(n.and_then(|v| i32::try_from(v).ok())),
-        DatabaseValue::UInt64(n) => query.bind(i64::try_from(*n).unwrap_or(i64::MAX)),
-        DatabaseValue::UInt64Opt(n) => query.bind(n.map(|x| i64::try_from(x).unwrap_or(i64::MAX))),
+        DatabaseValue::Int32(n) | DatabaseValue::Int32Opt(Some(n)) => {
+            bind_integer(query, i128::from(*n), IntWidth::Four, param_type)?
+        }
+        DatabaseValue::Int64(n) | DatabaseValue::Int64Opt(Some(n)) => {
+            bind_integer(query, i128::from(*n), IntWidth::Eight, param_type)?
+        }
+        DatabaseValue::UInt8(n) | DatabaseValue::UInt8Opt(Some(n)) => {
+            bind_integer(query, i128::from(*n), IntWidth::Two, param_type)?
+        }
+        DatabaseValue::UInt16(n) | DatabaseValue::UInt16Opt(Some(n)) => {
+            bind_integer(query, i128::from(*n), IntWidth::Four, param_type)?
+        }
+        DatabaseValue::UInt32(n) | DatabaseValue::UInt32Opt(Some(n)) => {
+            bind_integer(query, i128::from(*n), IntWidth::Eight, param_type)?
+        }
+        DatabaseValue::UInt64(n) | DatabaseValue::UInt64Opt(Some(n)) => {
+            bind_integer(query, i128::from(*n), IntWidth::Eight, param_type)?
+        }
         DatabaseValue::Real64(r) => query.bind(*r),
         DatabaseValue::Real64Opt(r) => query.bind(*r),
         DatabaseValue::Real32(r) => query.bind(*r),
@@ -2847,9 +2883,13 @@ async fn query_raw_result_on(
             }
         })
         .collect();
+    let param_types = match statement.parameters() {
+        Some(sqlx::Either::Left(types)) => types,
+        _ => &[],
+    };
     let mut query_builder = statement.query();
-    for param in &filtered_params {
-        query_builder = bind_raw_param(query_builder, param)?;
+    for (index, param) in filtered_params.iter().enumerate() {
+        query_builder = bind_raw_param(query_builder, param, param_types.get(index))?;
     }
     let rows = query_builder
         .fetch_all(&mut *connection)
@@ -2954,7 +2994,7 @@ async fn update_and_get_row(
         .map(|x| x.name().to_string())
         .collect::<Vec<_>>();
 
-    let query = bind_values(statement.query(), Some(&all_values))?;
+    let query = bind_values(&statement, Some(&all_values))?;
 
     let mut stream = query.fetch(connection);
     let pg_row: Option<PgRow> = stream.next().await.transpose()?;
@@ -3035,7 +3075,7 @@ async fn update_and_get_rows(
         .map(|x| x.name().to_string())
         .collect::<Vec<_>>();
 
-    let query = bind_values(statement.query(), Some(&all_values))?;
+    let query = bind_values(&statement, Some(&all_values))?;
 
     Ok(to_rows(&column_names, query.fetch(connection)).await?)
 }
@@ -3164,94 +3204,114 @@ fn format_identifier(identifier: &str) -> String {
     crate::query::format_postgres_identifier(identifier)
 }
 
+/// Bind an integer as the type the server inferred for its parameter (see
+/// [`integer_param`]).
+fn bind_integer<'q>(
+    query: Query<'q, Postgres, PgArguments>,
+    value: i128,
+    native: IntWidth,
+    param_type: Option<&PgTypeInfo>,
+) -> Result<Query<'q, Postgres, PgArguments>, DatabaseError> {
+    let param_oid = param_type.and_then(PgTypeInfo::oid).map(|oid| oid.0);
+    Ok(match integer_param(value, native, param_oid)? {
+        IntegerParam::Int2(value) => query.bind(value),
+        IntegerParam::Int4(value) => query.bind(value),
+        IntegerParam::Int8(value) => query.bind(value),
+        IntegerParam::Oid(value) => query.bind(sqlx::postgres::types::Oid(value)),
+        IntegerParam::Float4(value) => query.bind(value),
+        IntegerParam::Float8(value) => query.bind(value),
+        #[cfg(feature = "decimal")]
+        IntegerParam::Numeric(value) => query.bind(
+            rust_decimal::Decimal::try_from_i128_with_scale(value, 0)
+                .map_err(|e| DatabaseError::QueryFailed(e.to_string()))?,
+        ),
+        #[cfg(not(feature = "decimal"))]
+        IntegerParam::Numeric(value) => query.bind(value.to_string()),
+        IntegerParam::Text(value) => query.bind(value),
+    })
+}
+
+/// Bind `values` to a prepared statement, in order, skipping the values that
+/// are rendered inline in the SQL (nulls and `Now`/`NowPlus`).
 fn bind_values<'a, 'b>(
-    mut query: Query<'a, Postgres, PgArguments>,
+    statement: &'a PgStatement,
     values: Option<&'b [PgDatabaseValue]>,
 ) -> Result<Query<'a, Postgres, PgArguments>, DatabaseError>
 where
     'b: 'a,
 {
-    if let Some(values) = values {
-        for value in values {
-            match &**value {
-                DatabaseValue::String(value) | DatabaseValue::StringOpt(Some(value)) => {
-                    query = query.bind(value);
-                }
-                DatabaseValue::Null
-                | DatabaseValue::StringOpt(None)
-                | DatabaseValue::BoolOpt(None)
-                | DatabaseValue::Int8Opt(None)
-                | DatabaseValue::Int16Opt(None)
-                | DatabaseValue::Int32Opt(None)
-                | DatabaseValue::Int64Opt(None)
-                | DatabaseValue::UInt8Opt(None)
-                | DatabaseValue::UInt16Opt(None)
-                | DatabaseValue::UInt32Opt(None)
-                | DatabaseValue::UInt64Opt(None)
-                | DatabaseValue::Real64Opt(None)
-                | DatabaseValue::Real32Opt(None)
-                | DatabaseValue::Now => (),
-                #[cfg(feature = "decimal")]
-                DatabaseValue::DecimalOpt(None) => (),
-                #[cfg(feature = "uuid")]
-                DatabaseValue::UuidOpt(None) => (),
-                DatabaseValue::Bool(value) | DatabaseValue::BoolOpt(Some(value)) => {
-                    query = query.bind(value);
-                }
-                DatabaseValue::Int8(value) | DatabaseValue::Int8Opt(Some(value)) => {
-                    query = query.bind(i16::from(*value));
-                }
-                DatabaseValue::Int16(value) | DatabaseValue::Int16Opt(Some(value)) => {
-                    query = query.bind(*value);
-                }
-                DatabaseValue::Int32(value) | DatabaseValue::Int32Opt(Some(value)) => {
-                    query = query.bind(*value);
-                }
-                DatabaseValue::Int64(value) | DatabaseValue::Int64Opt(Some(value)) => {
-                    query = query.bind(*value);
-                }
-                DatabaseValue::UInt8(value) | DatabaseValue::UInt8Opt(Some(value)) => {
-                    let signed = i16::from(*value);
-                    query = query.bind(signed);
-                }
-                DatabaseValue::UInt16(value) | DatabaseValue::UInt16Opt(Some(value)) => {
-                    let signed =
-                        i16::try_from(*value).map_err(|_| DatabaseError::UInt16Overflow(*value))?;
-                    query = query.bind(signed);
-                }
-                DatabaseValue::UInt32(value) | DatabaseValue::UInt32Opt(Some(value)) => {
-                    let signed =
-                        i32::try_from(*value).map_err(|_| DatabaseError::UInt32Overflow(*value))?;
-                    query = query.bind(signed);
-                }
-                DatabaseValue::UInt64(value) | DatabaseValue::UInt64Opt(Some(value)) => {
-                    query = query.bind(
-                        i64::try_from(*value).map_err(|_| SqlxDatabaseError::InvalidRequest)?,
-                    );
-                }
-                DatabaseValue::Real64(value) | DatabaseValue::Real64Opt(Some(value)) => {
-                    query = query.bind(*value);
-                }
-                DatabaseValue::Real32(value) | DatabaseValue::Real32Opt(Some(value)) => {
-                    query = query.bind(*value);
-                }
-                #[cfg(feature = "decimal")]
-                DatabaseValue::Decimal(value) | DatabaseValue::DecimalOpt(Some(value)) => {
-                    query = query.bind(*value);
-                }
-                #[cfg(feature = "uuid")]
-                DatabaseValue::Uuid(value) | DatabaseValue::UuidOpt(Some(value)) => {
-                    query = query.bind(value);
-                }
-                DatabaseValue::NowPlus(_interval) => (),
-                DatabaseValue::DateTime(value) => {
-                    query = query.bind(value);
-                }
-                other => {
-                    query = bind_extended_value(query, other)?;
-                }
+    let mut query = statement.query();
+    let param_types = match statement.parameters() {
+        Some(sqlx::Either::Left(types)) => types,
+        _ => &[],
+    };
+    let mut index = 0;
+    for value in values.unwrap_or_default() {
+        let param_type = param_types.get(index);
+        query = match &**value {
+            DatabaseValue::Null
+            | DatabaseValue::StringOpt(None)
+            | DatabaseValue::BoolOpt(None)
+            | DatabaseValue::Int8Opt(None)
+            | DatabaseValue::Int16Opt(None)
+            | DatabaseValue::Int32Opt(None)
+            | DatabaseValue::Int64Opt(None)
+            | DatabaseValue::UInt8Opt(None)
+            | DatabaseValue::UInt16Opt(None)
+            | DatabaseValue::UInt32Opt(None)
+            | DatabaseValue::UInt64Opt(None)
+            | DatabaseValue::Real64Opt(None)
+            | DatabaseValue::Real32Opt(None)
+            | DatabaseValue::Now
+            | DatabaseValue::NowPlus(_) => continue,
+            #[cfg(feature = "decimal")]
+            DatabaseValue::DecimalOpt(None) => continue,
+            #[cfg(feature = "uuid")]
+            DatabaseValue::UuidOpt(None) => continue,
+            DatabaseValue::String(value) | DatabaseValue::StringOpt(Some(value)) => {
+                query.bind(value)
             }
-        }
+            DatabaseValue::Bool(value) | DatabaseValue::BoolOpt(Some(value)) => query.bind(value),
+            DatabaseValue::Int8(value) | DatabaseValue::Int8Opt(Some(value)) => {
+                bind_integer(query, i128::from(*value), IntWidth::Two, param_type)?
+            }
+            DatabaseValue::Int16(value) | DatabaseValue::Int16Opt(Some(value)) => {
+                bind_integer(query, i128::from(*value), IntWidth::Two, param_type)?
+            }
+            DatabaseValue::Int32(value) | DatabaseValue::Int32Opt(Some(value)) => {
+                bind_integer(query, i128::from(*value), IntWidth::Four, param_type)?
+            }
+            DatabaseValue::Int64(value) | DatabaseValue::Int64Opt(Some(value)) => {
+                bind_integer(query, i128::from(*value), IntWidth::Eight, param_type)?
+            }
+            DatabaseValue::UInt8(value) | DatabaseValue::UInt8Opt(Some(value)) => {
+                bind_integer(query, i128::from(*value), IntWidth::Two, param_type)?
+            }
+            DatabaseValue::UInt16(value) | DatabaseValue::UInt16Opt(Some(value)) => {
+                bind_integer(query, i128::from(*value), IntWidth::Four, param_type)?
+            }
+            DatabaseValue::UInt32(value) | DatabaseValue::UInt32Opt(Some(value)) => {
+                bind_integer(query, i128::from(*value), IntWidth::Eight, param_type)?
+            }
+            DatabaseValue::UInt64(value) | DatabaseValue::UInt64Opt(Some(value)) => {
+                bind_integer(query, i128::from(*value), IntWidth::Eight, param_type)?
+            }
+            DatabaseValue::Real64(value) | DatabaseValue::Real64Opt(Some(value)) => {
+                query.bind(*value)
+            }
+            DatabaseValue::Real32(value) | DatabaseValue::Real32Opt(Some(value)) => {
+                query.bind(*value)
+            }
+            #[cfg(feature = "decimal")]
+            DatabaseValue::Decimal(value) | DatabaseValue::DecimalOpt(Some(value)) => {
+                query.bind(*value)
+            }
+            #[cfg(feature = "uuid")]
+            DatabaseValue::Uuid(value) | DatabaseValue::UuidOpt(Some(value)) => query.bind(value),
+            DatabaseValue::DateTime(value) => query.bind(value),
+            other => bind_extended_value(query, other)?,
+        };
+        index += 1;
     }
     Ok(query)
 }
@@ -3344,7 +3404,7 @@ async fn stream_select(
         .cloned()
         .map(Into::into)
         .collect::<Vec<_>>();
-    let mut rows = bind_values(statement.query(), Some(&params))?.fetch(connection);
+    let mut rows = bind_values(&statement, Some(&params))?.fetch(connection);
     while let Some(row) = rows
         .next()
         .await
@@ -3455,7 +3515,7 @@ async fn select(
             )
         },
     );
-    let query = bind_values(statement.query(), filters.as_deref())?;
+    let query = bind_values(&statement, filters.as_deref())?;
 
     Ok(to_rows(&column_names, query.fetch(connection)).await?)
 }
@@ -3509,7 +3569,7 @@ async fn delete(
         filters
     };
 
-    let query = bind_values(statement.query(), all_filters.as_deref())?;
+    let query = bind_values(&statement, all_filters.as_deref())?;
 
     Ok(to_rows(&column_names, query.fetch(connection)).await?)
 }
@@ -3584,7 +3644,7 @@ async fn find_row(
             )
         },
     );
-    let query = bind_values(statement.query(), filters.as_deref())?;
+    let query = bind_values(&statement, filters.as_deref())?;
 
     let mut query = query.fetch(connection);
 
@@ -3638,7 +3698,7 @@ async fn insert_and_get_row(
         .collect::<Vec<_>>();
 
     let values = exprs_to_values(values);
-    let query = bind_values(statement.query(), Some(&values))?;
+    let query = bind_values(&statement, Some(&values))?;
 
     let mut stream = query.fetch(connection);
 
@@ -3806,7 +3866,7 @@ async fn update_chunk(
         .map(|x| x.name().to_string())
         .collect::<Vec<_>>();
 
-    let query = bind_values(statement.query(), Some(&all_values))?;
+    let query = bind_values(&statement, Some(&all_values))?;
 
     Ok(to_rows(&column_names, query.fetch(connection)).await?)
 }
@@ -3937,7 +3997,7 @@ async fn upsert_chunk(
         .map(|x| x.name().to_string())
         .collect::<Vec<_>>();
 
-    let query = bind_values(statement.query(), Some(all_values))?;
+    let query = bind_values(&statement, Some(all_values))?;
 
     Ok(to_rows(&column_names, query.fetch(connection)).await?)
 }
@@ -4595,20 +4655,6 @@ impl PostgresSqlxDatabase {
                 crate::DatabaseValue::StringOpt(s) => query_builder.bind(s),
                 crate::DatabaseValue::Int64(n) => query_builder.bind(*n),
                 crate::DatabaseValue::Int64Opt(n) => query_builder.bind(n),
-                // DatabaseValue::UInt8(value) | DatabaseValue::UInt8Opt(Some(value)) => {
-                //     let signed = i16::from(*value);
-                //     query = query.bind(signed);
-                // }
-                // DatabaseValue::UInt16(value) | DatabaseValue::UInt16Opt(Some(value)) => {
-                //     let signed =
-                //         i16::try_from(*value).map_err(|_| DatabaseError::UInt16Overflow(*value))?;
-                //     query = query.bind(signed);
-                // }
-                // DatabaseValue::UInt32(value) | DatabaseValue::UInt32Opt(Some(value)) => {
-                //     let signed =
-                //         i32::try_from(*value).map_err(|_| DatabaseError::UInt32Overflow(*value))?;
-                //     query = query.bind(signed);
-                // }
                 crate::DatabaseValue::UInt8(n) => {
                     let signed = i16::from(*n);
                     query_builder.bind(signed)
@@ -4618,28 +4664,24 @@ impl PostgresSqlxDatabase {
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt16(n) => {
-                    let signed =
-                        i16::try_from(*n).map_err(|_| DatabaseError::UInt16Overflow(*n))?;
+                    let signed = i32::from(*n);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt16Opt(n) => {
-                    let signed = n.and_then(|v| i16::try_from(v).ok());
+                    let signed = n.map(i32::from);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt32(n) => {
-                    let signed =
-                        i32::try_from(*n).map_err(|_| DatabaseError::UInt32Overflow(*n))?;
+                    let signed = i64::from(*n);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt32Opt(n) => {
-                    let signed = n.and_then(|v| i32::try_from(v).ok());
+                    let signed = n.map(i64::from);
                     query_builder.bind(signed)
                 }
-                crate::DatabaseValue::UInt64(n) => {
-                    query_builder.bind(i64::try_from(*n).unwrap_or(i64::MAX))
-                }
+                crate::DatabaseValue::UInt64(n) => query_builder.bind(crate::u64_to_i64(*n)?),
                 crate::DatabaseValue::UInt64Opt(n) => {
-                    query_builder.bind(n.map(|x| i64::try_from(x).unwrap_or(i64::MAX)))
+                    query_builder.bind(n.map(crate::u64_to_i64).transpose()?)
                 }
                 crate::DatabaseValue::Real64(r) => query_builder.bind(*r),
                 crate::DatabaseValue::Real64Opt(r) => query_builder.bind(r),
@@ -4718,28 +4760,24 @@ impl PostgresSqlxDatabase {
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt16(n) => {
-                    let signed =
-                        i16::try_from(*n).map_err(|_| DatabaseError::UInt16Overflow(*n))?;
+                    let signed = i32::from(*n);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt16Opt(n) => {
-                    let signed = n.and_then(|v| i16::try_from(v).ok());
+                    let signed = n.map(i32::from);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt32(n) => {
-                    let signed =
-                        i32::try_from(*n).map_err(|_| DatabaseError::UInt32Overflow(*n))?;
+                    let signed = i64::from(*n);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt32Opt(n) => {
-                    let signed = n.and_then(|v| i32::try_from(v).ok());
+                    let signed = n.map(i64::from);
                     query_builder.bind(signed)
                 }
-                crate::DatabaseValue::UInt64(n) => {
-                    query_builder.bind(i64::try_from(*n).unwrap_or(i64::MAX))
-                }
+                crate::DatabaseValue::UInt64(n) => query_builder.bind(crate::u64_to_i64(*n)?),
                 crate::DatabaseValue::UInt64Opt(n) => {
-                    query_builder.bind(n.map(|x| i64::try_from(x).unwrap_or(i64::MAX)))
+                    query_builder.bind(n.map(crate::u64_to_i64).transpose()?)
                 }
                 crate::DatabaseValue::Real64(r) => query_builder.bind(*r),
                 crate::DatabaseValue::Real64Opt(r) => query_builder.bind(r),
@@ -4880,36 +4918,32 @@ impl PostgresSqlxTransaction {
                 crate::DatabaseValue::Int64(n) => query_builder.bind(*n),
                 crate::DatabaseValue::Int64Opt(n) => query_builder.bind(n),
                 crate::DatabaseValue::UInt8(n) => {
-                    let signed = i8::try_from(*n).map_err(|_| DatabaseError::UInt8Overflow(*n))?;
+                    let signed = i16::from(*n);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt8Opt(n) => {
-                    let signed = n.and_then(|v| i8::try_from(v).ok());
+                    let signed = n.map(i16::from);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt16(n) => {
-                    let signed =
-                        i16::try_from(*n).map_err(|_| DatabaseError::UInt16Overflow(*n))?;
+                    let signed = i32::from(*n);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt16Opt(n) => {
-                    let signed = n.and_then(|v| i16::try_from(v).ok());
+                    let signed = n.map(i32::from);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt32(n) => {
-                    let signed =
-                        i32::try_from(*n).map_err(|_| DatabaseError::UInt32Overflow(*n))?;
+                    let signed = i64::from(*n);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt32Opt(n) => {
-                    let signed = n.and_then(|v| i32::try_from(v).ok());
+                    let signed = n.map(i64::from);
                     query_builder.bind(signed)
                 }
-                crate::DatabaseValue::UInt64(n) => {
-                    query_builder.bind(i64::try_from(*n).unwrap_or(i64::MAX))
-                }
+                crate::DatabaseValue::UInt64(n) => query_builder.bind(crate::u64_to_i64(*n)?),
                 crate::DatabaseValue::UInt64Opt(n) => {
-                    query_builder.bind(n.map(|x| i64::try_from(x).unwrap_or(i64::MAX)))
+                    query_builder.bind(n.map(crate::u64_to_i64).transpose()?)
                 }
                 crate::DatabaseValue::Real64(r) => query_builder.bind(*r),
                 crate::DatabaseValue::Real64Opt(r) => query_builder.bind(r),
@@ -4976,36 +5010,32 @@ impl PostgresSqlxTransaction {
                 crate::DatabaseValue::Int64(n) => query_builder.bind(*n),
                 crate::DatabaseValue::Int64Opt(n) => query_builder.bind(n),
                 crate::DatabaseValue::UInt8(n) => {
-                    let signed = i8::try_from(*n).map_err(|_| DatabaseError::UInt8Overflow(*n))?;
+                    let signed = i16::from(*n);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt8Opt(n) => {
-                    let signed = n.and_then(|v| i8::try_from(v).ok());
+                    let signed = n.map(i16::from);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt16(n) => {
-                    let signed =
-                        i16::try_from(*n).map_err(|_| DatabaseError::UInt16Overflow(*n))?;
+                    let signed = i32::from(*n);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt16Opt(n) => {
-                    let signed = n.and_then(|v| i16::try_from(v).ok());
+                    let signed = n.map(i32::from);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt32(n) => {
-                    let signed =
-                        i32::try_from(*n).map_err(|_| DatabaseError::UInt32Overflow(*n))?;
+                    let signed = i64::from(*n);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt32Opt(n) => {
-                    let signed = n.and_then(|v| i32::try_from(v).ok());
+                    let signed = n.map(i64::from);
                     query_builder.bind(signed)
                 }
-                crate::DatabaseValue::UInt64(n) => {
-                    query_builder.bind(i64::try_from(*n).unwrap_or(i64::MAX))
-                }
+                crate::DatabaseValue::UInt64(n) => query_builder.bind(crate::u64_to_i64(*n)?),
                 crate::DatabaseValue::UInt64Opt(n) => {
-                    query_builder.bind(n.map(|x| i64::try_from(x).unwrap_or(i64::MAX)))
+                    query_builder.bind(n.map(crate::u64_to_i64).transpose()?)
                 }
                 crate::DatabaseValue::Real64(r) => query_builder.bind(*r),
                 crate::DatabaseValue::Real64Opt(r) => query_builder.bind(r),

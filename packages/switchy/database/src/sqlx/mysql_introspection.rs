@@ -805,6 +805,16 @@ fn mysql_column_type_to_data_type(
         _ => {}
     }
 
+    if mysql_column_type_is_unsigned(column_type) {
+        match base {
+            "TINYINT" => return DataType::TinyIntUnsigned,
+            "SMALLINT" => return DataType::SmallIntUnsigned,
+            "MEDIUMINT" | "INT" | "INTEGER" => return DataType::IntUnsigned,
+            "BIGINT" => return DataType::BigIntUnsigned,
+            _ => {}
+        }
+    }
+
     mysql_type_to_data_type(data_type, char_max_length)
         .or_else(|| mysql_type_to_data_type(base, char_max_length))
         .unwrap_or_else(|| DataType::Custom(column_type.to_string()))
@@ -915,8 +925,24 @@ mod tests {
     fn maps_column_types() {
         assert_eq!(map("tinyint(1)", "tinyint"), DataType::Bool);
         assert_eq!(map("tinyint(4)", "tinyint"), DataType::SmallInt);
-        assert_eq!(map("int(10) unsigned", "int"), DataType::Int);
-        assert_eq!(map("bigint unsigned", "bigint"), DataType::BigInt);
+        assert_eq!(map("int(10) unsigned", "int"), DataType::IntUnsigned);
+        assert_eq!(map("bigint unsigned", "bigint"), DataType::BigIntUnsigned);
+        assert_eq!(
+            map("tinyint(3) unsigned", "tinyint"),
+            DataType::TinyIntUnsigned
+        );
+        assert_eq!(
+            map("smallint unsigned zerofill", "smallint"),
+            DataType::SmallIntUnsigned
+        );
+        assert_eq!(
+            map("mediumint unsigned", "mediumint"),
+            DataType::IntUnsigned
+        );
+        assert_eq!(
+            map("decimal(10,2) unsigned", "decimal"),
+            DataType::Decimal(10, 2)
+        );
         assert_eq!(map("varchar(255)", "varchar"), DataType::VarChar(255));
         assert_eq!(map("char(3)", "char"), DataType::Char(3));
         assert_eq!(map("decimal(10,2)", "decimal"), DataType::Decimal(10, 2));

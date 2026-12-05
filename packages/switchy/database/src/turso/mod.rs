@@ -2040,6 +2040,10 @@ async fn exec_create_table(
             | crate::schema::DataType::SmallInt
             | crate::schema::DataType::Int
             | crate::schema::DataType::BigInt
+            | crate::schema::DataType::TinyIntUnsigned
+            | crate::schema::DataType::SmallIntUnsigned
+            | crate::schema::DataType::IntUnsigned
+            | crate::schema::DataType::BigIntUnsigned
             | crate::schema::DataType::Serial
             | crate::schema::DataType::BigSerial => query.push_str("INTEGER"),
             crate::schema::DataType::Real
@@ -2477,6 +2481,10 @@ fn modify_create_table_sql(
         | crate::schema::DataType::SmallInt
         | crate::schema::DataType::Int
         | crate::schema::DataType::BigInt
+        | crate::schema::DataType::TinyIntUnsigned
+        | crate::schema::DataType::SmallIntUnsigned
+        | crate::schema::DataType::IntUnsigned
+        | crate::schema::DataType::BigIntUnsigned
         | crate::schema::DataType::Serial
         | crate::schema::DataType::BigSerial => "INTEGER",
         crate::schema::DataType::Real
@@ -2618,6 +2626,10 @@ async fn exec_modify_column_workaround(
         | crate::schema::DataType::SmallInt
         | crate::schema::DataType::Int
         | crate::schema::DataType::BigInt
+        | crate::schema::DataType::TinyIntUnsigned
+        | crate::schema::DataType::SmallIntUnsigned
+        | crate::schema::DataType::IntUnsigned
+        | crate::schema::DataType::BigIntUnsigned
         | crate::schema::DataType::Serial
         | crate::schema::DataType::BigSerial => "INTEGER".to_string(),
         crate::schema::DataType::Real
@@ -2934,6 +2946,10 @@ async fn exec_table_recreation_workaround(
                         | crate::schema::DataType::SmallInt
                         | crate::schema::DataType::Int
                         | crate::schema::DataType::BigInt
+                        | crate::schema::DataType::TinyIntUnsigned
+                        | crate::schema::DataType::SmallIntUnsigned
+                        | crate::schema::DataType::IntUnsigned
+                        | crate::schema::DataType::BigIntUnsigned
                         | crate::schema::DataType::Serial
                         | crate::schema::DataType::BigSerial => "INTEGER",
                         crate::schema::DataType::Real
@@ -3067,6 +3083,10 @@ async fn exec_alter_table(
                     | crate::schema::DataType::SmallInt
                     | crate::schema::DataType::Int
                     | crate::schema::DataType::BigInt
+                    | crate::schema::DataType::TinyIntUnsigned
+                    | crate::schema::DataType::SmallIntUnsigned
+                    | crate::schema::DataType::IntUnsigned
+                    | crate::schema::DataType::BigIntUnsigned
                     | crate::schema::DataType::Serial
                     | crate::schema::DataType::BigSerial => "INTEGER".to_string(),
                     crate::schema::DataType::Real

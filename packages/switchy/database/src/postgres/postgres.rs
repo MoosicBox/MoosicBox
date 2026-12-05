@@ -27,6 +27,7 @@ use super::introspection::{
     postgres_list_tables, postgres_table_exists,
 };
 
+use crate::postgres_common::{IntWidth, IntegerParam, integer_param};
 #[cfg(feature = "raw-sql")]
 use crate::sql_interval::SqlInterval;
 
@@ -1889,21 +1890,25 @@ async fn postgres_exec_create_table(
                 query.push(')');
             }
             crate::schema::DataType::Bool => query.push_str("BOOLEAN"),
-            crate::schema::DataType::TinyInt | crate::schema::DataType::SmallInt => {
+            crate::schema::DataType::TinyInt
+            | crate::schema::DataType::SmallInt
+            | crate::schema::DataType::TinyIntUnsigned => {
                 if column.auto_increment {
                     query.push_str("SMALLSERIAL");
                 } else {
                     query.push_str("SMALLINT");
                 }
             }
-            crate::schema::DataType::Int => {
+            crate::schema::DataType::Int | crate::schema::DataType::SmallIntUnsigned => {
                 if column.auto_increment {
                     query.push_str("SERIAL");
                 } else {
                     query.push_str("INTEGER");
                 }
             }
-            crate::schema::DataType::BigInt => {
+            crate::schema::DataType::BigInt
+            | crate::schema::DataType::IntUnsigned
+            | crate::schema::DataType::BigIntUnsigned => {
                 if column.auto_increment {
                     query.push_str("BIGSERIAL");
                 } else {
@@ -1938,8 +1943,12 @@ async fn postgres_exec_create_table(
                 // Recursively handle the inner type
                 match **inner_type {
                     crate::schema::DataType::Text => query.push_str("TEXT[]"),
-                    crate::schema::DataType::Int => query.push_str("INTEGER[]"),
-                    crate::schema::DataType::BigInt => query.push_str("BIGINT[]"),
+                    crate::schema::DataType::Int | crate::schema::DataType::SmallIntUnsigned => {
+                        query.push_str("INTEGER[]");
+                    }
+                    crate::schema::DataType::BigInt
+                    | crate::schema::DataType::IntUnsigned
+                    | crate::schema::DataType::BigIntUnsigned => query.push_str("BIGINT[]"),
                     _ => {
                         // For complex nested types, fall back to Custom
                         query.push_str("TEXT[]");
@@ -2318,11 +2327,15 @@ pub(crate) async fn postgres_exec_alter_table(
                     crate::schema::DataType::Text => "TEXT".to_string(),
                     crate::schema::DataType::Char(len) => format!("CHAR({len})"),
                     crate::schema::DataType::Bool => "BOOLEAN".to_string(),
-                    crate::schema::DataType::TinyInt | crate::schema::DataType::SmallInt => {
-                        "SMALLINT".to_string()
+                    crate::schema::DataType::TinyInt
+                    | crate::schema::DataType::SmallInt
+                    | crate::schema::DataType::TinyIntUnsigned => "SMALLINT".to_string(),
+                    crate::schema::DataType::Int | crate::schema::DataType::SmallIntUnsigned => {
+                        "INTEGER".to_string()
                     }
-                    crate::schema::DataType::Int => "INTEGER".to_string(),
-                    crate::schema::DataType::BigInt => "BIGINT".to_string(),
+                    crate::schema::DataType::BigInt
+                    | crate::schema::DataType::IntUnsigned
+                    | crate::schema::DataType::BigIntUnsigned => "BIGINT".to_string(),
                     crate::schema::DataType::Serial => "SERIAL".to_string(),
                     crate::schema::DataType::BigSerial => "BIGSERIAL".to_string(),
                     crate::schema::DataType::Real => "REAL".to_string(),
@@ -2343,8 +2356,11 @@ pub(crate) async fn postgres_exec_alter_table(
                     crate::schema::DataType::Uuid => "UUID".to_string(),
                     crate::schema::DataType::Xml => "XML".to_string(),
                     crate::schema::DataType::Array(inner_type) => match **inner_type {
-                        crate::schema::DataType::Int => "INTEGER[]".to_string(),
-                        crate::schema::DataType::BigInt => "BIGINT[]".to_string(),
+                        crate::schema::DataType::Int
+                        | crate::schema::DataType::SmallIntUnsigned => "INTEGER[]".to_string(),
+                        crate::schema::DataType::BigInt
+                        | crate::schema::DataType::IntUnsigned
+                        | crate::schema::DataType::BigIntUnsigned => "BIGINT[]".to_string(),
                         _ => "TEXT[]".to_string(),
                     },
                     crate::schema::DataType::Inet => "INET".to_string(),
@@ -2445,11 +2461,15 @@ pub(crate) async fn postgres_exec_alter_table(
                     crate::schema::DataType::Text => "TEXT".to_string(),
                     crate::schema::DataType::Char(len) => format!("CHAR({len})"),
                     crate::schema::DataType::Bool => "BOOLEAN".to_string(),
-                    crate::schema::DataType::TinyInt | crate::schema::DataType::SmallInt => {
-                        "SMALLINT".to_string()
+                    crate::schema::DataType::TinyInt
+                    | crate::schema::DataType::SmallInt
+                    | crate::schema::DataType::TinyIntUnsigned => "SMALLINT".to_string(),
+                    crate::schema::DataType::Int | crate::schema::DataType::SmallIntUnsigned => {
+                        "INTEGER".to_string()
                     }
-                    crate::schema::DataType::Int => "INTEGER".to_string(),
-                    crate::schema::DataType::BigInt => "BIGINT".to_string(),
+                    crate::schema::DataType::BigInt
+                    | crate::schema::DataType::IntUnsigned
+                    | crate::schema::DataType::BigIntUnsigned => "BIGINT".to_string(),
                     crate::schema::DataType::Serial => "SERIAL".to_string(),
                     crate::schema::DataType::BigSerial => "BIGSERIAL".to_string(),
                     crate::schema::DataType::Real => "REAL".to_string(),
@@ -2470,8 +2490,11 @@ pub(crate) async fn postgres_exec_alter_table(
                     crate::schema::DataType::Uuid => "UUID".to_string(),
                     crate::schema::DataType::Xml => "XML".to_string(),
                     crate::schema::DataType::Array(inner_type) => match **inner_type {
-                        crate::schema::DataType::Int => "INTEGER[]".to_string(),
-                        crate::schema::DataType::BigInt => "BIGINT[]".to_string(),
+                        crate::schema::DataType::Int
+                        | crate::schema::DataType::SmallIntUnsigned => "INTEGER[]".to_string(),
+                        crate::schema::DataType::BigInt
+                        | crate::schema::DataType::IntUnsigned
+                        | crate::schema::DataType::BigIntUnsigned => "BIGINT[]".to_string(),
                         _ => "TEXT[]".to_string(),
                     },
                     crate::schema::DataType::Inet => "INET".to_string(),
@@ -3710,6 +3733,33 @@ impl<'a> tokio_postgres::types::FromSql<'a> for DatabaseValue {
     }
 }
 
+/// Encode an integer as the type the server inferred for its parameter (see
+/// [`integer_param`]).
+fn integer_to_sql(
+    value: i128,
+    native: IntWidth,
+    ty: &tokio_postgres::types::Type,
+    out: &mut tokio_util::bytes::BytesMut,
+) -> Result<IsNull, Box<dyn std::error::Error + Sync + Send>> {
+    use tokio_postgres::types::ToSql as _;
+
+    match integer_param(value, native, Some(ty.oid()))? {
+        IntegerParam::Int2(value) => value.to_sql(ty, out),
+        IntegerParam::Int4(value) => value.to_sql(ty, out),
+        IntegerParam::Int8(value) => value.to_sql(ty, out),
+        IntegerParam::Oid(value) => value.to_sql(ty, out),
+        IntegerParam::Float4(value) => value.to_sql(ty, out),
+        IntegerParam::Float8(value) => value.to_sql(ty, out),
+        #[cfg(feature = "decimal")]
+        IntegerParam::Numeric(value) => {
+            rust_decimal::Decimal::try_from_i128_with_scale(value, 0)?.to_sql(ty, out)
+        }
+        #[cfg(not(feature = "decimal"))]
+        IntegerParam::Numeric(value) => value.to_string().as_str().to_sql(ty, out),
+        IntegerParam::Text(value) => value.as_str().to_sql(ty, out),
+    }
+}
+
 impl tokio_postgres::types::ToSql for PgDatabaseValue {
     fn accepts(ty: &tokio_postgres::types::Type) -> bool
     where
@@ -3750,25 +3800,33 @@ impl tokio_postgres::types::ToSql for PgDatabaseValue {
             DatabaseValue::StringOpt(value) => value.to_sql(ty, out)?,
             DatabaseValue::Bool(value) => value.to_sql(ty, out)?,
             DatabaseValue::BoolOpt(value) => value.to_sql(ty, out)?,
-            DatabaseValue::Int8(value) => i16::from(*value).to_sql(ty, out)?,
-            DatabaseValue::Int8Opt(value) => value.map(i16::from).to_sql(ty, out)?,
-            DatabaseValue::Int16(value) => value.to_sql(ty, out)?,
-            DatabaseValue::Int16Opt(value) => value.to_sql(ty, out)?,
-            DatabaseValue::Int32(value) => value.to_sql(ty, out)?,
-            DatabaseValue::Int32Opt(value) => value.to_sql(ty, out)?,
-            DatabaseValue::Int64(value) => value.to_sql(ty, out)?,
-            DatabaseValue::Int64Opt(value) => value.to_sql(ty, out)?,
+            DatabaseValue::Int8Opt(None)
+            | DatabaseValue::Int16Opt(None)
+            | DatabaseValue::Int32Opt(None)
+            | DatabaseValue::Int64Opt(None) => IsNull::Yes,
+            DatabaseValue::Int8(value) | DatabaseValue::Int8Opt(Some(value)) => {
+                integer_to_sql(i128::from(*value), IntWidth::Two, ty, out)?
+            }
+            DatabaseValue::Int16(value) | DatabaseValue::Int16Opt(Some(value)) => {
+                integer_to_sql(i128::from(*value), IntWidth::Two, ty, out)?
+            }
+            DatabaseValue::Int32(value) | DatabaseValue::Int32Opt(Some(value)) => {
+                integer_to_sql(i128::from(*value), IntWidth::Four, ty, out)?
+            }
+            DatabaseValue::Int64(value) | DatabaseValue::Int64Opt(Some(value)) => {
+                integer_to_sql(i128::from(*value), IntWidth::Eight, ty, out)?
+            }
             DatabaseValue::UInt8(value) | DatabaseValue::UInt8Opt(Some(value)) => {
-                i16::from(*value).to_sql(ty, out)?
+                integer_to_sql(i128::from(*value), IntWidth::Two, ty, out)?
             }
             DatabaseValue::UInt16(value) | DatabaseValue::UInt16Opt(Some(value)) => {
-                i16::try_from(*value)?.to_sql(ty, out)?
+                integer_to_sql(i128::from(*value), IntWidth::Four, ty, out)?
             }
             DatabaseValue::UInt32(value) | DatabaseValue::UInt32Opt(Some(value)) => {
-                i32::try_from(*value)?.to_sql(ty, out)?
+                integer_to_sql(i128::from(*value), IntWidth::Eight, ty, out)?
             }
             DatabaseValue::UInt64(value) | DatabaseValue::UInt64Opt(Some(value)) => {
-                i64::try_from(*value)?.to_sql(ty, out)?
+                integer_to_sql(i128::from(*value), IntWidth::Eight, ty, out)?
             }
             DatabaseValue::Real64(value) => value.to_sql(ty, out)?,
             DatabaseValue::Real64Opt(value) => value.to_sql(ty, out)?,

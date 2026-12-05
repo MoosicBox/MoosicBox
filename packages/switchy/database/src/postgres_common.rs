@@ -202,6 +202,106 @@ pub fn canonical_type_name(type_oid: Option<u32>, driver_name: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Integer parameters
+// ---------------------------------------------------------------------------
+
+/// The width an integer is sent as when its parameter's type isn't one an
+/// integer can be written as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntWidth {
+    /// `int2`
+    Two,
+    /// `int4`
+    Four,
+    /// `int8`
+    Eight,
+}
+
+/// An integer value in the representation its statement parameter expects.
+#[derive(Debug, Clone, PartialEq)]
+pub enum IntegerParam {
+    /// `int2`
+    Int2(i16),
+    /// `int4`
+    Int4(i32),
+    /// `int8`
+    Int8(i64),
+    /// `oid`
+    Oid(u32),
+    /// `float4`
+    Float4(f32),
+    /// `float8`
+    Float8(f64),
+    /// `numeric` (only chosen with the `decimal` feature)
+    Numeric(i128),
+    /// `text`, `varchar`, `bpchar` or `name`
+    Text(String),
+}
+
+/// Choose how to send an integer to a prepared statement parameter.
+///
+/// Both `PostgreSQL` backends prepare statements, so the server decides each
+/// parameter's type from its context (the column it is stored in or compared
+/// with) and expects exactly that binary representation. Unsigned values are
+/// stored one size up (a `u16` in an `INTEGER` column, and so on) and integers
+/// are often compared with columns of another width, so the value is written
+/// as the parameter's type rather than its own. `native` is used when the
+/// parameter type is unknown or not numeric.
+///
+/// # Errors
+///
+/// * [`crate::DatabaseError::UInt64Overflow`] if a value above `i64::MAX` is
+///   sent as a signed 64-bit integer
+/// * [`crate::DatabaseError::QueryFailed`] if the value doesn't fit the
+///   parameter's integer type
+pub fn integer_param(
+    value: i128,
+    native: IntWidth,
+    param_oid: Option<u32>,
+) -> Result<IntegerParam, crate::DatabaseError> {
+    fn fit<T: TryFrom<i128>>(value: i128, type_name: &str) -> Result<T, crate::DatabaseError> {
+        T::try_from(value).map_err(|_| {
+            u64::try_from(value)
+                .ok()
+                .filter(|_| type_name == "bigint")
+                .map_or_else(
+                    || {
+                        crate::DatabaseError::QueryFailed(format!(
+                            "integer {value} is out of range for type {type_name}"
+                        ))
+                    },
+                    crate::DatabaseError::UInt64Overflow,
+                )
+        })
+    }
+
+    let by_width = |width| {
+        Ok(match width {
+            IntWidth::Two => IntegerParam::Int2(fit(value, "smallint")?),
+            IntWidth::Four => IntegerParam::Int4(fit(value, "integer")?),
+            IntWidth::Eight => IntegerParam::Int8(fit(value, "bigint")?),
+        })
+    };
+
+    match param_oid {
+        Some(oid::INT2) => by_width(IntWidth::Two),
+        Some(oid::INT4) => by_width(IntWidth::Four),
+        Some(oid::INT8) => by_width(IntWidth::Eight),
+        Some(oid::OID) => Ok(IntegerParam::Oid(fit(value, "oid")?)),
+        #[allow(clippy::cast_precision_loss)]
+        Some(oid::FLOAT4) => Ok(IntegerParam::Float4(value as f32)),
+        #[allow(clippy::cast_precision_loss)]
+        Some(oid::FLOAT8) => Ok(IntegerParam::Float8(value as f64)),
+        #[cfg(feature = "decimal")]
+        Some(oid::NUMERIC) => Ok(IntegerParam::Numeric(value)),
+        Some(oid::TEXT | oid::VARCHAR | oid::BPCHAR | oid::NAME) => {
+            Ok(IntegerParam::Text(value.to_string()))
+        }
+        _ => by_width(native),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Binary value decoding
 // ---------------------------------------------------------------------------
 
@@ -1728,6 +1828,51 @@ mod tests {
 
     fn be32(v: i32) -> [u8; 4] {
         v.to_be_bytes()
+    }
+
+    #[test]
+    fn integer_params_follow_the_parameter_type() {
+        // Written at the parameter's width, not the value's.
+        assert_eq!(
+            integer_param(40_000, IntWidth::Two, Some(oid::INT4)).unwrap(),
+            IntegerParam::Int4(40_000)
+        );
+        assert_eq!(
+            integer_param(7, IntWidth::Eight, Some(oid::INT2)).unwrap(),
+            IntegerParam::Int2(7)
+        );
+        assert_eq!(
+            integer_param(3, IntWidth::Four, Some(oid::FLOAT8)).unwrap(),
+            IntegerParam::Float8(3.0)
+        );
+        assert_eq!(
+            integer_param(-5, IntWidth::Four, Some(oid::TEXT)).unwrap(),
+            IntegerParam::Text("-5".to_string())
+        );
+        #[cfg(feature = "decimal")]
+        assert_eq!(
+            integer_param(i128::from(u64::MAX), IntWidth::Eight, Some(oid::NUMERIC)).unwrap(),
+            IntegerParam::Numeric(i128::from(u64::MAX))
+        );
+        // Unknown or non-numeric parameter types fall back to the value's width.
+        assert_eq!(
+            integer_param(1, IntWidth::Two, None).unwrap(),
+            IntegerParam::Int2(1)
+        );
+        assert_eq!(
+            integer_param(1, IntWidth::Four, Some(oid::BOOL)).unwrap(),
+            IntegerParam::Int4(1)
+        );
+
+        // Values that don't fit are errors, never truncated.
+        assert!(matches!(
+            integer_param(40_000, IntWidth::Four, Some(oid::INT2)),
+            Err(crate::DatabaseError::QueryFailed(_))
+        ));
+        assert!(matches!(
+            integer_param(i128::from(u64::MAX), IntWidth::Eight, None),
+            Err(crate::DatabaseError::UInt64Overflow(u64::MAX))
+        ));
     }
 
     #[test]

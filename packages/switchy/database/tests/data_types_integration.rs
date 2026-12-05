@@ -19,6 +19,10 @@ mod duckdb_data_type_tests {
     impl DataTypeTestSuite for DuckDbDataTypeTests {
         type DatabaseType = DuckDbDatabase;
 
+        fn supports_full_u64(&self) -> bool {
+            true
+        }
+
         async fn get_database(&self) -> Option<Arc<Self::DatabaseType>> {
             let conn = Connection::open_in_memory().ok()?;
             let shared = Arc::new(Mutex::new(conn));
@@ -97,6 +101,24 @@ mod duckdb_data_type_tests {
     async fn test_duckdb_uuid_storage() {
         DuckDbDataTypeTests.test_uuid_storage().await;
     }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_duckdb_unsigned_schema_types() {
+        let suite = DuckDbDataTypeTests;
+        suite.test_unsigned_schema_types().await;
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_duckdb_binary_type() {
+        let suite = DuckDbDataTypeTests;
+        suite.test_binary_type().await;
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_duckdb_date_and_time_types() {
+        let suite = DuckDbDataTypeTests;
+        suite.test_date_and_time_types().await;
+    }
 }
 
 // ===== RUSQLITE BACKEND TESTS =====
@@ -111,6 +133,10 @@ mod rusqlite_data_type_tests {
 
     impl DataTypeTestSuite for RusqliteDataTypeTests {
         type DatabaseType = RusqliteDatabase;
+
+        fn typed_blob_results(&self) -> bool {
+            false
+        }
 
         async fn get_database(&self) -> Option<Arc<Self::DatabaseType>> {
             let test_id = std::thread::current().id();
@@ -207,6 +233,24 @@ mod rusqlite_data_type_tests {
     async fn test_rusqlite_int16_specific_type_and_retrieval() {
         let suite = RusqliteDataTypeTests;
         suite.test_int16_specific_type_and_retrieval().await;
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_rusqlite_unsigned_schema_types() {
+        let suite = RusqliteDataTypeTests;
+        suite.test_unsigned_schema_types().await;
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_rusqlite_binary_type() {
+        let suite = RusqliteDataTypeTests;
+        suite.test_binary_type().await;
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_rusqlite_date_and_time_types() {
+        let suite = RusqliteDataTypeTests;
+        suite.test_date_and_time_types().await;
     }
 }
 
@@ -345,6 +389,24 @@ mod sqlite_sqlx_data_type_tests {
         let suite = SqliteSqlxDataTypeTests;
         suite.test_int16_specific_type_and_retrieval().await;
     }
+
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn test_sqlite_sqlx_unsigned_schema_types() {
+        let suite = SqliteSqlxDataTypeTests;
+        suite.test_unsigned_schema_types().await;
+    }
+
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn test_sqlite_sqlx_binary_type() {
+        let suite = SqliteSqlxDataTypeTests;
+        suite.test_binary_type().await;
+    }
+
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn test_sqlite_sqlx_date_and_time_types() {
+        let suite = SqliteSqlxDataTypeTests;
+        suite.test_date_and_time_types().await;
+    }
 }
 
 #[cfg(feature = "turso")]
@@ -440,6 +502,24 @@ mod turso_data_type_tests {
     async fn test_turso_int16_specific_type_and_retrieval() {
         let suite = TursoDataTypeTests;
         suite.test_int16_specific_type_and_retrieval().await;
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_turso_unsigned_schema_types() {
+        let suite = TursoDataTypeTests;
+        suite.test_unsigned_schema_types().await;
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_turso_binary_type() {
+        let suite = TursoDataTypeTests;
+        suite.test_binary_type().await;
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_turso_date_and_time_types() {
+        let suite = TursoDataTypeTests;
+        suite.test_date_and_time_types().await;
     }
 }
 
@@ -575,6 +655,24 @@ mod postgres_data_type_tests {
         let suite = PostgresDataTypeTests;
         suite.test_int16_specific_type_and_retrieval().await;
     }
+
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn test_postgres_unsigned_schema_types() {
+        let suite = PostgresDataTypeTests;
+        suite.test_unsigned_schema_types().await;
+    }
+
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn test_postgres_binary_type() {
+        let suite = PostgresDataTypeTests;
+        suite.test_binary_type().await;
+    }
+
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn test_postgres_date_and_time_types() {
+        let suite = PostgresDataTypeTests;
+        suite.test_date_and_time_types().await;
+    }
 }
 
 // ===== POSTGRES SQLX BACKEND TESTS =====
@@ -700,6 +798,24 @@ mod postgres_sqlx_data_type_tests {
         let suite = PostgresSqlxDataTypeTests;
         suite.test_int16_specific_type_and_retrieval().await;
     }
+
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn test_postgres_sqlx_unsigned_schema_types() {
+        let suite = PostgresSqlxDataTypeTests;
+        suite.test_unsigned_schema_types().await;
+    }
+
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn test_postgres_sqlx_binary_type() {
+        let suite = PostgresSqlxDataTypeTests;
+        suite.test_binary_type().await;
+    }
+
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn test_postgres_sqlx_date_and_time_types() {
+        let suite = PostgresSqlxDataTypeTests;
+        suite.test_date_and_time_types().await;
+    }
 }
 
 // ===== MYSQL SQLX BACKEND TESTS =====
@@ -715,6 +831,10 @@ mod mysql_sqlx_data_type_tests {
 
     impl DataTypeTestSuite for MysqlSqlxDataTypeTests {
         type DatabaseType = MySqlSqlxDatabase;
+
+        fn supports_full_u64(&self) -> bool {
+            true
+        }
 
         async fn get_database(&self) -> Option<Arc<Self::DatabaseType>> {
             let url = std::env::var("MYSQL_TEST_URL").ok()?;
@@ -820,5 +940,23 @@ mod mysql_sqlx_data_type_tests {
     async fn test_mysql_sqlx_int16_specific_type_and_retrieval() {
         let suite = MysqlSqlxDataTypeTests;
         suite.test_int16_specific_type_and_retrieval().await;
+    }
+
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn test_mysql_sqlx_unsigned_schema_types() {
+        let suite = MysqlSqlxDataTypeTests;
+        suite.test_unsigned_schema_types().await;
+    }
+
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn test_mysql_sqlx_binary_type() {
+        let suite = MysqlSqlxDataTypeTests;
+        suite.test_binary_type().await;
+    }
+
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn test_mysql_sqlx_date_and_time_types() {
+        let suite = MysqlSqlxDataTypeTests;
+        suite.test_date_and_time_types().await;
     }
 }

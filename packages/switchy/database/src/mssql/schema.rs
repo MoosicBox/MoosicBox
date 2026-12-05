@@ -38,8 +38,11 @@ fn type_sql(data_type: &DataType) -> Result<String, DatabaseError> {
         DataType::Text | DataType::Json | DataType::Jsonb => "NVARCHAR(MAX)".to_string(),
         // tinyint is unsigned (0-255) in SQL Server; DataType::TinyInt is signed.
         DataType::TinyInt | DataType::SmallInt => "SMALLINT".to_string(),
-        DataType::Int | DataType::Serial => "INT".to_string(),
-        DataType::BigInt | DataType::BigSerial => "BIGINT".to_string(),
+        DataType::TinyIntUnsigned => "TINYINT".to_string(),
+        // Wider unsigned types use the next signed size so their whole range fits.
+        DataType::Int | DataType::Serial | DataType::SmallIntUnsigned => "INT".to_string(),
+        DataType::BigInt | DataType::BigSerial | DataType::IntUnsigned => "BIGINT".to_string(),
+        DataType::BigIntUnsigned => "DECIMAL(20, 0)".to_string(),
         DataType::Real => "REAL".to_string(),
         DataType::Double => "FLOAT".to_string(),
         DataType::Decimal(precision, scale) => format!("DECIMAL({precision}, {scale})"),
@@ -585,6 +588,15 @@ mod tests {
             "{sql}"
         );
         assert!(sql.contains("PRIMARY KEY ("), "{sql}");
+    }
+
+    #[test]
+    fn unsigned_types_fit_their_whole_range() {
+        let sql = |data_type| type_sql(&data_type).unwrap();
+        assert_eq!(sql(DataType::TinyIntUnsigned), "TINYINT");
+        assert_eq!(sql(DataType::SmallIntUnsigned), "INT");
+        assert_eq!(sql(DataType::IntUnsigned), "BIGINT");
+        assert_eq!(sql(DataType::BigIntUnsigned), "DECIMAL(20, 0)");
     }
 
     #[test]

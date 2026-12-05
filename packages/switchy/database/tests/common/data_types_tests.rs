@@ -1588,4 +1588,298 @@ pub trait DataTypeTestSuite {
             .unwrap();
         assert_eq!(val2, 100_000u32);
     }
+
+    /// Whether the backend stores the whole `u64` range in a
+    /// [`DataType::BigIntUnsigned`] column (others reject values above
+    /// `i64::MAX`).
+    fn supports_full_u64(&self) -> bool {
+        false
+    }
+
+    async fn test_unsigned_schema_types(&self) {
+        let Some(db) = self.get_database().await else {
+            return;
+        };
+
+        let table_name = self.get_table_name("unsigned_schema_test");
+        recreate_table(
+            &*db,
+            &table_name,
+            vec![
+                value_column("u8_col", DataType::TinyIntUnsigned),
+                value_column("u16_col", DataType::SmallIntUnsigned),
+                value_column("u32_col", DataType::IntUnsigned),
+                value_column("u64_col", DataType::BigIntUnsigned),
+            ],
+        )
+        .await;
+
+        let largest_u64 = if self.supports_full_u64() {
+            u64::MAX
+        } else {
+            i64::MAX.unsigned_abs()
+        };
+        let rows: [(i64, u8, u16, u32, u64); 3] = [
+            (1, 0, 0, 0, 0),
+            (2, u8::MAX, u16::MAX, u32::MAX, largest_u64),
+            (3, 200, 40_000, 3_000_000_000, 10_000_000_000),
+        ];
+        for (id, a, b, c, d) in rows {
+            db.insert(&table_name)
+                .value("id", id)
+                .value("u8_col", a)
+                .value("u16_col", b)
+                .value("u32_col", c)
+                .value("u64_col", d)
+                .execute(&*db)
+                .await
+                .unwrap_or_else(|e| panic!("insert row {id}: {e:?}"));
+        }
+
+        let stored = db
+            .select(&table_name)
+            .sort("id", SortDirection::Asc)
+            .execute(&*db)
+            .await
+            .unwrap();
+        assert_eq!(stored.len(), rows.len());
+        for (row, (id, a, b, c, d)) in stored.iter().zip(rows) {
+            assert_eq!(
+                u8::try_from(row.get("u8_col").unwrap()).unwrap(),
+                a,
+                "row {id}"
+            );
+            assert_eq!(
+                u16::try_from(row.get("u16_col").unwrap()).unwrap(),
+                b,
+                "row {id}"
+            );
+            assert_eq!(
+                u32::try_from(row.get("u32_col").unwrap()).unwrap(),
+                c,
+                "row {id}"
+            );
+            assert_eq!(
+                u64::try_from(row.get("u64_col").unwrap()).unwrap(),
+                d,
+                "row {id}"
+            );
+        }
+
+        // Filtering by an unsigned value finds the row it was stored in.
+        let found = db
+            .select(&table_name)
+            .where_eq("u16_col", 40_000u16)
+            .where_eq("u32_col", 3_000_000_000u32)
+            .execute(&*db)
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(i64::try_from(found[0].get("id").unwrap()).unwrap(), 3);
+
+        if !self.supports_full_u64() {
+            let result = db
+                .insert(&table_name)
+                .value("id", 4i64)
+                .value("u8_col", 0u8)
+                .value("u16_col", 0u16)
+                .value("u32_col", 0u32)
+                .value("u64_col", u64::MAX)
+                .execute(&*db)
+                .await;
+            assert!(
+                result.is_err(),
+                "u64::MAX must be rejected rather than truncated"
+            );
+        }
+    }
+
+    /// Whether typed query-builder results may contain `BLOB` values. The
+    /// rusqlite backend refuses them on purpose (callers read blobs through a
+    /// bounded projection or raw SQL), so its round trip uses raw SQL with `?`
+    /// placeholders.
+    fn typed_blob_results(&self) -> bool {
+        true
+    }
+
+    async fn test_binary_type(&self) {
+        let Some(db) = self.get_database().await else {
+            return;
+        };
+
+        let table_name = self.get_table_name("binary_test");
+        recreate_table(
+            &*db,
+            &table_name,
+            vec![value_column("data_col", DataType::Blob)],
+        )
+        .await;
+
+        let values: [(i64, Option<Vec<u8>>); 4] = [
+            (1, Some(vec![0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff])),
+            (2, Some(b"plain text bytes".to_vec())),
+            (3, Some((0..=255).collect())),
+            (4, None),
+        ];
+        let stored = if self.typed_blob_results() {
+            for (id, data) in &values {
+                db.insert(&table_name)
+                    .value("id", *id)
+                    .value("data_col", DatabaseValue::BytesOpt(data.clone()))
+                    .execute(&*db)
+                    .await
+                    .unwrap_or_else(|e| panic!("insert row {id}: {e:?}"));
+            }
+            db.select(&table_name)
+                .sort("id", SortDirection::Asc)
+                .execute(&*db)
+                .await
+                .unwrap()
+        } else {
+            for (id, data) in &values {
+                db.exec_raw_params(
+                    &format!("INSERT INTO {table_name} (id, data_col) VALUES (?, ?)"),
+                    &[
+                        DatabaseValue::Int64(*id),
+                        DatabaseValue::BytesOpt(data.clone()),
+                    ],
+                )
+                .await
+                .unwrap_or_else(|e| panic!("insert row {id}: {e:?}"));
+            }
+            db.query_raw_params(
+                &format!("SELECT data_col FROM {table_name} ORDER BY id"),
+                &[],
+            )
+            .await
+            .unwrap()
+        };
+        assert_eq!(stored.len(), values.len());
+        for (row, (id, data)) in stored.iter().zip(values) {
+            let value = row.get("data_col").unwrap();
+            match data {
+                Some(data) => assert_eq!(Vec::<u8>::try_from(value).unwrap(), data, "row {id}"),
+                None => assert!(value.is_null(), "row {id}: {value:?}"),
+            }
+        }
+    }
+
+    async fn test_date_and_time_types(&self) {
+        use chrono::{FixedOffset, NaiveDate, NaiveTime};
+
+        let Some(db) = self.get_database().await else {
+            return;
+        };
+
+        let table_name = self.get_table_name("date_time_test");
+        recreate_table(
+            &*db,
+            &table_name,
+            vec![
+                value_column("date_col", DataType::Date),
+                value_column("time_col", DataType::Time),
+                value_column("tz_col", DataType::DateTime),
+            ],
+        )
+        .await;
+
+        let date = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
+        let time = NaiveTime::from_hms_opt(23, 59, 58).unwrap();
+        let moment = NaiveDate::from_ymd_opt(2024, 7, 1)
+            .unwrap()
+            .and_hms_opt(18, 30, 0)
+            .unwrap()
+            .and_utc()
+            .with_timezone(&FixedOffset::east_opt(2 * 3600).unwrap());
+
+        db.insert(&table_name)
+            .value("id", 1i64)
+            .value("date_col", date)
+            .value("time_col", time)
+            .value("tz_col", moment)
+            .execute(&*db)
+            .await
+            .unwrap();
+        db.insert(&table_name)
+            .value("id", 2i64)
+            .value("date_col", DatabaseValue::DateOpt(None))
+            .value("time_col", DatabaseValue::TimeOpt(None))
+            .value("tz_col", DatabaseValue::DateTimeTzOpt(None))
+            .execute(&*db)
+            .await
+            .unwrap();
+
+        let stored = db
+            .select(&table_name)
+            .sort("id", SortDirection::Asc)
+            .execute(&*db)
+            .await
+            .unwrap();
+        assert_eq!(stored.len(), 2);
+
+        let row = &stored[0];
+        assert_eq!(
+            NaiveDate::try_from(row.get("date_col").unwrap()).unwrap(),
+            date
+        );
+        assert_eq!(
+            NaiveTime::try_from(row.get("time_col").unwrap()).unwrap(),
+            time
+        );
+        // The offset may be normalized to UTC; the instant must not change.
+        assert_eq!(
+            chrono::DateTime::<FixedOffset>::try_from(row.get("tz_col").unwrap()).unwrap(),
+            moment
+        );
+
+        let row = &stored[1];
+        assert!(row.get("date_col").unwrap().is_null());
+        assert!(row.get("time_col").unwrap().is_null());
+        assert!(row.get("tz_col").unwrap().is_null());
+
+        let found = db
+            .select(&table_name)
+            .where_eq("date_col", date)
+            .execute(&*db)
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+    }
+}
+
+/// A nullable, non-key column named `name`.
+fn value_column(name: &str, data_type: DataType) -> Column {
+    Column {
+        name: name.to_string(),
+        data_type,
+        nullable: true,
+        auto_increment: false,
+        default: None,
+    }
+}
+
+/// Drop and create `table_name` with a `BIGINT` `id` primary key followed by
+/// `columns`.
+async fn recreate_table<D: Database>(db: &D, table_name: &str, columns: Vec<Column>) {
+    drop_table(table_name)
+        .if_exists(true)
+        .execute(db)
+        .await
+        .ok();
+
+    let mut create = create_table(table_name).column(Column {
+        name: "id".to_string(),
+        data_type: DataType::BigInt,
+        nullable: false,
+        auto_increment: false,
+        default: None,
+    });
+    for column in columns {
+        create = create.column(column);
+    }
+    create
+        .primary_key("id")
+        .execute(db)
+        .await
+        .unwrap_or_else(|e| panic!("create {table_name}: {e:?}"));
 }

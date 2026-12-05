@@ -48,6 +48,10 @@ fn type_sql(data_type: &DataType) -> String {
         | DataType::SmallInt
         | DataType::Int
         | DataType::BigInt
+        | DataType::TinyIntUnsigned
+        | DataType::SmallIntUnsigned
+        | DataType::IntUnsigned
+        | DataType::BigIntUnsigned
         | DataType::Serial
         | DataType::BigSerial => "INTEGER".to_string(),
         DataType::Real | DataType::Double | DataType::Money => "REAL".to_string(),

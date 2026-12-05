@@ -71,6 +71,19 @@
 //! | `Real` | `REAL` | `REAL` | `FLOAT` |
 //! | `Double` | `DOUBLE` | `DOUBLE PRECISION` | `DOUBLE` |
 //! | `DateTime` | `DATETIME` | `TIMESTAMP` | `DATETIME` |
+//! | `TinyIntUnsigned` | `INTEGER` | `SMALLINT` | `TINYINT UNSIGNED` |
+//! | `SmallIntUnsigned` | `INTEGER` | `INTEGER` | `SMALLINT UNSIGNED` |
+//! | `IntUnsigned` | `INTEGER` | `BIGINT` | `INT UNSIGNED` |
+//! | `BigIntUnsigned` | `INTEGER` | `BIGINT` | `BIGINT UNSIGNED` |
+//!
+//! `PostgreSQL` and `SQLite` have no unsigned types, so unsigned columns use the
+//! next wider signed type and keep their whole range, except `BigIntUnsigned`:
+//! there, values above `i64::MAX` are rejected with
+//! [`DatabaseError::UInt64Overflow`] instead of being truncated.
+//!
+//! `SQLite` stores dates, times, JSON, UUIDs and decimals as text. Converting a
+//! value with `TryFrom` (for example `chrono::NaiveDate::try_from(value)`)
+//! parses that text, so the same code reads these columns on every backend.
 //!
 //! ### Known Limitations
 //!
@@ -1016,6 +1029,15 @@ impl TryFrom<DatabaseValue> for i64 {
                 Ok(Self::from(value))
             }
             DatabaseValue::Int64(value) | DatabaseValue::Int64Opt(Some(value)) => Ok(value),
+            DatabaseValue::UInt8(value) | DatabaseValue::UInt8Opt(Some(value)) => {
+                Ok(Self::from(value))
+            }
+            DatabaseValue::UInt16(value) | DatabaseValue::UInt16Opt(Some(value)) => {
+                Ok(Self::from(value))
+            }
+            DatabaseValue::UInt32(value) | DatabaseValue::UInt32Opt(Some(value)) => {
+                Ok(Self::from(value))
+            }
             DatabaseValue::UInt64(value) | DatabaseValue::UInt64Opt(Some(value)) => {
                 Ok(Self::try_from(value)?)
             }
@@ -1037,6 +1059,15 @@ impl TryFrom<DatabaseValue> for i8 {
                 Ok(Self::try_from(value)?)
             }
             DatabaseValue::Int64(value) | DatabaseValue::Int64Opt(Some(value)) => {
+                Ok(Self::try_from(value)?)
+            }
+            DatabaseValue::UInt8(value) | DatabaseValue::UInt8Opt(Some(value)) => {
+                Ok(Self::try_from(value)?)
+            }
+            DatabaseValue::UInt16(value) | DatabaseValue::UInt16Opt(Some(value)) => {
+                Ok(Self::try_from(value)?)
+            }
+            DatabaseValue::UInt32(value) | DatabaseValue::UInt32Opt(Some(value)) => {
                 Ok(Self::try_from(value)?)
             }
             DatabaseValue::UInt64(value) | DatabaseValue::UInt64Opt(Some(value)) => {
@@ -1062,6 +1093,15 @@ impl TryFrom<DatabaseValue> for i16 {
             DatabaseValue::Int64(value) | DatabaseValue::Int64Opt(Some(value)) => {
                 Ok(Self::try_from(value)?)
             }
+            DatabaseValue::UInt8(value) | DatabaseValue::UInt8Opt(Some(value)) => {
+                Ok(Self::from(value))
+            }
+            DatabaseValue::UInt16(value) | DatabaseValue::UInt16Opt(Some(value)) => {
+                Ok(Self::try_from(value)?)
+            }
+            DatabaseValue::UInt32(value) | DatabaseValue::UInt32Opt(Some(value)) => {
+                Ok(Self::try_from(value)?)
+            }
             DatabaseValue::UInt64(value) | DatabaseValue::UInt64Opt(Some(value)) => {
                 Ok(Self::try_from(value)?)
             }
@@ -1083,6 +1123,15 @@ impl TryFrom<DatabaseValue> for i32 {
             }
             DatabaseValue::Int32(value) | DatabaseValue::Int32Opt(Some(value)) => Ok(value),
             DatabaseValue::Int64(value) | DatabaseValue::Int64Opt(Some(value)) => {
+                Ok(Self::try_from(value)?)
+            }
+            DatabaseValue::UInt8(value) | DatabaseValue::UInt8Opt(Some(value)) => {
+                Ok(Self::from(value))
+            }
+            DatabaseValue::UInt16(value) | DatabaseValue::UInt16Opt(Some(value)) => {
+                Ok(Self::from(value))
+            }
+            DatabaseValue::UInt32(value) | DatabaseValue::UInt32Opt(Some(value)) => {
                 Ok(Self::try_from(value)?)
             }
             DatabaseValue::UInt64(value) | DatabaseValue::UInt64Opt(Some(value)) => {
@@ -1122,14 +1171,40 @@ impl TryFrom<DatabaseValue> for f64 {
     }
 }
 
+impl TryFrom<DatabaseValue> for bool {
+    type Error = TryFromError;
+
+    /// Integers convert as `0` = `false`, anything else = `true`, which is how
+    /// backends without a boolean type (`SQLite`, `MySQL`, Oracle) store them.
+    fn try_from(value: DatabaseValue) -> Result<Self, Self::Error> {
+        match value {
+            DatabaseValue::Bool(value) | DatabaseValue::BoolOpt(Some(value)) => Ok(value),
+            other => i64::try_from(other)
+                .map(|value| value != 0)
+                .map_err(|_| TryFromError::CouldNotConvert("bool".into())),
+        }
+    }
+}
+
 #[cfg(feature = "decimal")]
 impl TryFrom<DatabaseValue> for rust_decimal::Decimal {
     type Error = TryFromError;
 
+    /// Integers and decimal text (how `SQLite` stores `DECIMAL` columns)
+    /// convert exactly; floating point values are not accepted.
     fn try_from(value: DatabaseValue) -> Result<Self, Self::Error> {
         match value {
             DatabaseValue::Decimal(value) | DatabaseValue::DecimalOpt(Some(value)) => Ok(value),
-            _ => Err(TryFromError::CouldNotConvert("Decimal".into())),
+            DatabaseValue::String(text) | DatabaseValue::StringOpt(Some(text)) => text
+                .trim()
+                .parse()
+                .map_err(|_| TryFromError::CouldNotConvert("Decimal".into())),
+            DatabaseValue::UInt64(value) | DatabaseValue::UInt64Opt(Some(value)) => {
+                Ok(Self::from(value))
+            }
+            other => i64::try_from(other)
+                .map(Self::from)
+                .map_err(|_| TryFromError::CouldNotConvert("Decimal".into())),
         }
     }
 }
@@ -1138,11 +1213,12 @@ impl TryFrom<DatabaseValue> for rust_decimal::Decimal {
 impl TryFrom<DatabaseValue> for uuid::Uuid {
     type Error = TryFromError;
 
+    /// Also parses UUID text, which is how backends without a UUID type store
+    /// them.
     fn try_from(value: DatabaseValue) -> Result<Self, Self::Error> {
-        match value {
-            DatabaseValue::Uuid(value) | DatabaseValue::UuidOpt(Some(value)) => Ok(value),
-            _ => Err(TryFromError::CouldNotConvert("Uuid".into())),
-        }
+        value
+            .as_uuid()
+            .ok_or_else(|| TryFromError::CouldNotConvert("Uuid".into()))
     }
 }
 
@@ -1157,13 +1233,48 @@ impl TryFrom<DatabaseValue> for Vec<u8> {
     }
 }
 
+/// Text stored by backends without a native temporal type (`SQLite` and its
+/// relatives, Oracle `TIME`).
+fn text_value(value: &DatabaseValue) -> Option<&str> {
+    match value {
+        DatabaseValue::String(text) | DatabaseValue::StringOpt(Some(text)) => Some(text.trim()),
+        _ => None,
+    }
+}
+
+fn parse_date(text: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()
+}
+
+fn parse_time(text: &str) -> Option<NaiveTime> {
+    NaiveTime::parse_from_str(text, "%H:%M:%S%.f")
+        .or_else(|_| NaiveTime::parse_from_str(text, "%H:%M"))
+        .ok()
+}
+
+fn parse_datetime_tz(text: &str) -> Option<DateTime<FixedOffset>> {
+    DateTime::parse_from_rfc3339(text)
+        .or_else(|_| DateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f%#z"))
+        .ok()
+}
+
+fn parse_datetime(text: &str) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f")
+        .or_else(|_| NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f"))
+        .ok()
+        .or_else(|| parse_datetime_tz(text).map(|value| value.naive_utc()))
+}
+
 impl TryFrom<DatabaseValue> for NaiveDate {
     type Error = TryFromError;
 
+    /// Also parses `YYYY-MM-DD` text, which is how `SQLite` stores dates.
     fn try_from(value: DatabaseValue) -> Result<Self, Self::Error> {
         match value {
             DatabaseValue::Date(value) | DatabaseValue::DateOpt(Some(value)) => Ok(value),
-            _ => Err(TryFromError::CouldNotConvert("NaiveDate".into())),
+            other => text_value(&other)
+                .and_then(parse_date)
+                .ok_or_else(|| TryFromError::CouldNotConvert("NaiveDate".into())),
         }
     }
 }
@@ -1171,10 +1282,33 @@ impl TryFrom<DatabaseValue> for NaiveDate {
 impl TryFrom<DatabaseValue> for NaiveTime {
     type Error = TryFromError;
 
+    /// Also parses `HH:MM[:SS[.fraction]]` text, which is how `SQLite` and
+    /// Oracle store times of day.
     fn try_from(value: DatabaseValue) -> Result<Self, Self::Error> {
         match value {
             DatabaseValue::Time(value) | DatabaseValue::TimeOpt(Some(value)) => Ok(value),
-            _ => Err(TryFromError::CouldNotConvert("NaiveTime".into())),
+            other => text_value(&other)
+                .and_then(parse_time)
+                .ok_or_else(|| TryFromError::CouldNotConvert("NaiveTime".into())),
+        }
+    }
+}
+
+impl TryFrom<DatabaseValue> for NaiveDateTime {
+    type Error = TryFromError;
+
+    /// Offset-aware values convert to UTC. Also parses `YYYY-MM-DD HH:MM:SS`
+    /// (with an optional `T` separator, fraction and offset) text, which is
+    /// how `SQLite` stores date/times.
+    fn try_from(value: DatabaseValue) -> Result<Self, Self::Error> {
+        match value {
+            DatabaseValue::DateTime(value) => Ok(value),
+            DatabaseValue::DateTimeTz(value) | DatabaseValue::DateTimeTzOpt(Some(value)) => {
+                Ok(value.naive_utc())
+            }
+            other => text_value(&other)
+                .and_then(parse_datetime)
+                .ok_or_else(|| TryFromError::CouldNotConvert("NaiveDateTime".into())),
         }
     }
 }
@@ -1182,14 +1316,21 @@ impl TryFrom<DatabaseValue> for NaiveTime {
 impl TryFrom<DatabaseValue> for DateTime<FixedOffset> {
     type Error = TryFromError;
 
+    /// Date/times without an offset are taken to be UTC. Also parses
+    /// RFC 3339 text, which is how `SQLite` stores offset-aware values.
     fn try_from(value: DatabaseValue) -> Result<Self, Self::Error> {
         match value {
             DatabaseValue::DateTimeTz(value) | DatabaseValue::DateTimeTzOpt(Some(value)) => {
                 Ok(value)
             }
-            _ => Err(TryFromError::CouldNotConvert(
-                "DateTime<FixedOffset>".into(),
-            )),
+            DatabaseValue::DateTime(value) => Ok(value.and_utc().fixed_offset()),
+            other => text_value(&other)
+                .and_then(|text| {
+                    parse_datetime_tz(text).or_else(|| {
+                        parse_datetime(text).map(|value| value.and_utc().fixed_offset())
+                    })
+                })
+                .ok_or_else(|| TryFromError::CouldNotConvert("DateTime<FixedOffset>".into())),
         }
     }
 }
@@ -1198,9 +1339,14 @@ impl TryFrom<DatabaseValue> for DateTime<FixedOffset> {
 impl TryFrom<DatabaseValue> for serde_json::Value {
     type Error = TryFromError;
 
+    /// Also parses JSON text, which is how `SQLite` stores JSON columns.
     fn try_from(value: DatabaseValue) -> Result<Self, Self::Error> {
         match value {
             DatabaseValue::Json(value) | DatabaseValue::JsonOpt(Some(value)) => Ok(value),
+            DatabaseValue::String(text) | DatabaseValue::StringOpt(Some(text)) => {
+                serde_json::from_str(&text)
+                    .map_err(|_| TryFromError::CouldNotConvert("serde_json::Value".into()))
+            }
             _ => Err(TryFromError::CouldNotConvert("serde_json::Value".into())),
         }
     }
@@ -1378,6 +1524,19 @@ pub enum DatabaseError {
     /// `UInt32` value overflow (value > `i32::MAX` on `PostgreSQL`/`SQLite`)
     #[error("UInt32 overflow: value {0} exceeds i32::MAX (2147483647) for this database backend")]
     UInt32Overflow(u32),
+    /// `UInt64` value overflow (value > `i64::MAX` on backends that store
+    /// unsigned 64-bit integers as signed 64-bit integers)
+    #[error(
+        "UInt64 overflow: value {0} exceeds i64::MAX (9223372036854775807) for this database backend"
+    )]
+    UInt64Overflow(u64),
+}
+
+/// Convert a `u64` to the `i64` a signed 64-bit column stores, rejecting
+/// values that don't fit instead of silently truncating them.
+#[allow(unused)]
+pub(crate) fn u64_to_i64(value: u64) -> Result<i64, DatabaseError> {
+    i64::try_from(value).map_err(|_| DatabaseError::UInt64Overflow(value))
 }
 
 /// Closed SQLite journal policies.
@@ -4196,6 +4355,141 @@ mod tests {
             let val = DatabaseValue::Real64Opt(Some(std::f64::consts::PI));
             let result: f64 = val.try_into().unwrap();
             assert!((result - std::f64::consts::PI).abs() < 0.00001);
+        }
+
+        #[test_log::test]
+        fn signed_targets_accept_unsigned_values() {
+            assert_eq!(
+                i64::try_from(DatabaseValue::UInt32(u32::MAX)).unwrap(),
+                4_294_967_295
+            );
+            assert_eq!(
+                i32::try_from(DatabaseValue::UInt16(u16::MAX)).unwrap(),
+                65_535
+            );
+            assert_eq!(
+                i16::try_from(DatabaseValue::UInt8Opt(Some(255))).unwrap(),
+                255
+            );
+            assert_eq!(i8::try_from(DatabaseValue::UInt8(127)).unwrap(), 127);
+            assert!(matches!(
+                i8::try_from(DatabaseValue::UInt8(128)),
+                Err(TryFromError::TryFromInt(_))
+            ));
+            assert!(matches!(
+                i32::try_from(DatabaseValue::UInt32(u32::MAX)),
+                Err(TryFromError::TryFromInt(_))
+            ));
+        }
+
+        #[test_log::test]
+        fn bool_accepts_integers() {
+            assert!(bool::try_from(DatabaseValue::Bool(true)).unwrap());
+            assert!(bool::try_from(DatabaseValue::Int64(1)).unwrap());
+            assert!(!bool::try_from(DatabaseValue::Int32(0)).unwrap());
+            assert!(bool::try_from(DatabaseValue::String("true".into())).is_err());
+            assert!(bool::try_from(DatabaseValue::BoolOpt(None)).is_err());
+        }
+
+        #[test_log::test]
+        fn temporal_values_parse_from_text() {
+            let date = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
+            let time = NaiveTime::from_hms_micro_opt(13, 45, 7, 250_000).unwrap();
+            let datetime = date.and_time(time);
+
+            assert_eq!(
+                NaiveDate::try_from(DatabaseValue::String("2024-02-29".into())).unwrap(),
+                date
+            );
+            assert!(NaiveDate::try_from(DatabaseValue::String("2024-02-30".into())).is_err());
+
+            assert_eq!(
+                NaiveTime::try_from(DatabaseValue::String("13:45:07.25".into())).unwrap(),
+                time
+            );
+            assert_eq!(
+                NaiveTime::try_from(DatabaseValue::String("13:45".into())).unwrap(),
+                NaiveTime::from_hms_opt(13, 45, 0).unwrap()
+            );
+
+            for text in [
+                "2024-02-29 13:45:07.25",
+                "2024-02-29T13:45:07.250",
+                "2024-02-29T15:45:07.25+02:00",
+            ] {
+                assert_eq!(
+                    NaiveDateTime::try_from(DatabaseValue::String(text.into())).unwrap(),
+                    datetime,
+                    "{text}"
+                );
+            }
+            assert_eq!(
+                NaiveDateTime::try_from(DatabaseValue::DateTime(datetime)).unwrap(),
+                datetime
+            );
+
+            let offset = FixedOffset::east_opt(2 * 3600).unwrap();
+            let tz = datetime.and_utc().with_timezone(&offset);
+            assert_eq!(
+                NaiveDateTime::try_from(DatabaseValue::DateTimeTz(tz)).unwrap(),
+                datetime
+            );
+            assert_eq!(
+                DateTime::<FixedOffset>::try_from(DatabaseValue::String(tz.to_rfc3339())).unwrap(),
+                tz
+            );
+            assert_eq!(
+                DateTime::<FixedOffset>::try_from(DatabaseValue::String(
+                    "2024-02-29 15:45:07.25+02".into()
+                ))
+                .unwrap(),
+                tz
+            );
+            assert_eq!(
+                DateTime::<FixedOffset>::try_from(DatabaseValue::DateTime(datetime)).unwrap(),
+                datetime.and_utc().fixed_offset()
+            );
+            assert!(NaiveDateTime::try_from(DatabaseValue::String("yesterday".into())).is_err());
+        }
+
+        #[cfg(feature = "decimal")]
+        #[test_log::test]
+        fn decimal_accepts_text_and_integers() {
+            assert_eq!(
+                rust_decimal::Decimal::try_from(DatabaseValue::String("12.340".into())).unwrap(),
+                "12.340".parse::<rust_decimal::Decimal>().unwrap()
+            );
+            assert_eq!(
+                rust_decimal::Decimal::try_from(DatabaseValue::UInt64(u64::MAX)).unwrap(),
+                rust_decimal::Decimal::from(u64::MAX)
+            );
+            assert_eq!(
+                rust_decimal::Decimal::try_from(DatabaseValue::Int32(-7)).unwrap(),
+                rust_decimal::Decimal::from(-7)
+            );
+            assert!(rust_decimal::Decimal::try_from(DatabaseValue::Real64(1.5)).is_err());
+        }
+
+        #[cfg(feature = "uuid")]
+        #[test_log::test]
+        fn uuid_parses_text() {
+            let id = uuid::Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+            assert_eq!(
+                uuid::Uuid::try_from(DatabaseValue::String(id.to_string())).unwrap(),
+                id
+            );
+            assert!(uuid::Uuid::try_from(DatabaseValue::String("nope".into())).is_err());
+        }
+
+        #[cfg(feature = "json")]
+        #[test_log::test]
+        fn json_parses_text() {
+            assert_eq!(
+                serde_json::Value::try_from(DatabaseValue::String(r#"{"a":[1,2]}"#.into()))
+                    .unwrap(),
+                serde_json::json!({"a": [1, 2]})
+            );
+            assert!(serde_json::Value::try_from(DatabaseValue::String("{".into())).is_err());
         }
     }
 

@@ -52,9 +52,13 @@ fn type_sql(data_type: &DataType) -> Result<String, DatabaseError> {
         DataType::VarChar(size) => format!("VARCHAR2({size} CHAR)"),
         DataType::Char(size) => format!("CHAR({size} CHAR)"),
         DataType::Text | DataType::Json | DataType::Jsonb => "CLOB".to_string(),
-        DataType::TinyInt | DataType::SmallInt => "NUMBER(5)".to_string(),
-        DataType::Int | DataType::Serial => "NUMBER(10)".to_string(),
+        DataType::TinyInt | DataType::SmallInt | DataType::SmallIntUnsigned => {
+            "NUMBER(5)".to_string()
+        }
+        DataType::Int | DataType::Serial | DataType::IntUnsigned => "NUMBER(10)".to_string(),
         DataType::BigInt | DataType::BigSerial => "NUMBER(19)".to_string(),
+        DataType::TinyIntUnsigned => "NUMBER(3)".to_string(),
+        DataType::BigIntUnsigned => "NUMBER(20)".to_string(),
         DataType::Real => "BINARY_FLOAT".to_string(),
         DataType::Double => "BINARY_DOUBLE".to_string(),
         DataType::Decimal(precision, scale) => format!("NUMBER({precision}, {scale})"),
@@ -564,6 +568,15 @@ mod tests {
             sql.contains("TIMESTAMP DEFAULT SYS_EXTRACT_UTC(SYSTIMESTAMP) NOT NULL"),
             "{sql}"
         );
+    }
+
+    #[test]
+    fn unsigned_types_fit_their_whole_range() {
+        let sql = |data_type| type_sql(&data_type).unwrap();
+        assert_eq!(sql(DataType::TinyIntUnsigned), "NUMBER(3)");
+        assert_eq!(sql(DataType::SmallIntUnsigned), "NUMBER(5)");
+        assert_eq!(sql(DataType::IntUnsigned), "NUMBER(10)");
+        assert_eq!(sql(DataType::BigIntUnsigned), "NUMBER(20)");
     }
 
     #[test]

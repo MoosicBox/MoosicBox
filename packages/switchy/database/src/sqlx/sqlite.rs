@@ -1527,15 +1527,15 @@ where
                     query = query.bind(*value);
                 }
                 DatabaseValue::UInt8(value) | DatabaseValue::UInt8Opt(Some(value)) => {
-                    let signed = i8::try_from(*value).ok();
+                    let signed = i64::from(*value);
                     query = query.bind(signed);
                 }
                 DatabaseValue::UInt16(value) | DatabaseValue::UInt16Opt(Some(value)) => {
-                    let signed = i16::try_from(*value).ok();
+                    let signed = i64::from(*value);
                     query = query.bind(signed);
                 }
                 DatabaseValue::UInt32(value) | DatabaseValue::UInt32Opt(Some(value)) => {
-                    let signed = i32::try_from(*value).ok();
+                    let signed = i64::from(*value);
                     query = query.bind(signed);
                 }
                 DatabaseValue::UInt64(value) | DatabaseValue::UInt64Opt(Some(value)) => {
@@ -1660,6 +1660,10 @@ async fn sqlite_sqlx_exec_create_table(
             | crate::schema::DataType::SmallInt
             | crate::schema::DataType::Int
             | crate::schema::DataType::BigInt
+            | crate::schema::DataType::TinyIntUnsigned
+            | crate::schema::DataType::SmallIntUnsigned
+            | crate::schema::DataType::IntUnsigned
+            | crate::schema::DataType::BigIntUnsigned
             | crate::schema::DataType::Serial
             | crate::schema::DataType::BigSerial => query.push_str("INTEGER"), // SQLite uses INTEGER for many numeric types
             crate::schema::DataType::Real
@@ -2155,6 +2159,10 @@ pub(crate) async fn sqlite_sqlx_exec_alter_table(
                     | crate::schema::DataType::SmallInt
                     | crate::schema::DataType::Int
                     | crate::schema::DataType::BigInt
+                    | crate::schema::DataType::TinyIntUnsigned
+                    | crate::schema::DataType::SmallIntUnsigned
+                    | crate::schema::DataType::IntUnsigned
+                    | crate::schema::DataType::BigIntUnsigned
                     | crate::schema::DataType::Serial
                     | crate::schema::DataType::BigSerial => "INTEGER".to_string(),
                     crate::schema::DataType::Real
@@ -2375,6 +2383,10 @@ async fn sqlite_sqlx_exec_modify_column_workaround(
         | crate::schema::DataType::SmallInt
         | crate::schema::DataType::Int
         | crate::schema::DataType::BigInt
+        | crate::schema::DataType::TinyIntUnsigned
+        | crate::schema::DataType::SmallIntUnsigned
+        | crate::schema::DataType::IntUnsigned
+        | crate::schema::DataType::BigIntUnsigned
         | crate::schema::DataType::Serial
         | crate::schema::DataType::BigSerial => "INTEGER".to_string(),
         crate::schema::DataType::Real
@@ -2579,6 +2591,10 @@ fn sqlite_modify_create_table_sql(
         | crate::schema::DataType::SmallInt
         | crate::schema::DataType::Int
         | crate::schema::DataType::BigInt
+        | crate::schema::DataType::TinyIntUnsigned
+        | crate::schema::DataType::SmallIntUnsigned
+        | crate::schema::DataType::IntUnsigned
+        | crate::schema::DataType::BigIntUnsigned
         | crate::schema::DataType::Serial
         | crate::schema::DataType::BigSerial => "INTEGER",
         crate::schema::DataType::Real
@@ -2793,6 +2809,10 @@ async fn sqlite_sqlx_exec_table_recreation_workaround(
                         crate::schema::DataType::SmallInt |
                         crate::schema::DataType::Int |
                         crate::schema::DataType::BigInt |
+                        crate::schema::DataType::TinyIntUnsigned |
+                        crate::schema::DataType::SmallIntUnsigned |
+                        crate::schema::DataType::IntUnsigned |
+                        crate::schema::DataType::BigIntUnsigned |
                         crate::schema::DataType::Serial |
                         crate::schema::DataType::BigSerial => "INTEGER",
                         crate::schema::DataType::Real |
@@ -5284,6 +5304,10 @@ mod introspection_tests {
                 | DataType::SmallInt
                 | DataType::Int
                 | DataType::BigInt
+                | DataType::TinyIntUnsigned
+                | DataType::SmallIntUnsigned
+                | DataType::IntUnsigned
+                | DataType::BigIntUnsigned
                 | DataType::Serial
                 | DataType::BigSerial
                 | DataType::Real
@@ -5373,34 +5397,32 @@ fn sqlite_bind_raw_params<'q>(
             crate::DatabaseValue::Int64(n) => query_builder.bind(*n),
             crate::DatabaseValue::Int64Opt(n) => query_builder.bind(n),
             crate::DatabaseValue::UInt8(n) => {
-                let signed = i8::try_from(*n).map_err(|_| DatabaseError::UInt8Overflow(*n))?;
+                let signed = i64::from(*n);
                 query_builder.bind(signed)
             }
             crate::DatabaseValue::UInt8Opt(n) => {
-                let signed = n.and_then(|v| i8::try_from(v).ok());
+                let signed = n.map(i64::from);
                 query_builder.bind(signed)
             }
             crate::DatabaseValue::UInt16(n) => {
-                let signed = i16::try_from(*n).map_err(|_| DatabaseError::UInt16Overflow(*n))?;
+                let signed = i64::from(*n);
                 query_builder.bind(signed)
             }
             crate::DatabaseValue::UInt16Opt(n) => {
-                let signed = n.and_then(|v| i16::try_from(v).ok());
+                let signed = n.map(i64::from);
                 query_builder.bind(signed)
             }
             crate::DatabaseValue::UInt32(n) => {
-                let signed = i32::try_from(*n).map_err(|_| DatabaseError::UInt32Overflow(*n))?;
+                let signed = i64::from(*n);
                 query_builder.bind(signed)
             }
             crate::DatabaseValue::UInt32Opt(n) => {
-                let signed = n.and_then(|v| i32::try_from(v).ok());
+                let signed = n.map(i64::from);
                 query_builder.bind(signed)
             }
-            crate::DatabaseValue::UInt64(n) => {
-                query_builder.bind(i64::try_from(*n).unwrap_or(i64::MAX))
-            }
+            crate::DatabaseValue::UInt64(n) => query_builder.bind(crate::u64_to_i64(*n)?),
             crate::DatabaseValue::UInt64Opt(n) => {
-                query_builder.bind(n.map(|x| i64::try_from(x).unwrap_or(i64::MAX)))
+                query_builder.bind(n.map(crate::u64_to_i64).transpose()?)
             }
             crate::DatabaseValue::Real64(r) => query_builder.bind(*r),
             crate::DatabaseValue::Real64Opt(r) => query_builder.bind(r),
@@ -5622,36 +5644,32 @@ impl SqliteSqlxDatabase {
                 crate::DatabaseValue::Int64(n) => query_builder.bind(*n),
                 crate::DatabaseValue::Int64Opt(n) => query_builder.bind(n),
                 crate::DatabaseValue::UInt8(n) => {
-                    let signed = i8::try_from(*n).map_err(|_| DatabaseError::UInt8Overflow(*n))?;
+                    let signed = i64::from(*n);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt8Opt(n) => {
-                    let signed = n.and_then(|v| i8::try_from(v).ok());
+                    let signed = n.map(i64::from);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt16(n) => {
-                    let signed =
-                        i16::try_from(*n).map_err(|_| DatabaseError::UInt16Overflow(*n))?;
+                    let signed = i64::from(*n);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt16Opt(n) => {
-                    let signed = n.and_then(|v| i16::try_from(v).ok());
+                    let signed = n.map(i64::from);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt32(n) => {
-                    let signed =
-                        i32::try_from(*n).map_err(|_| DatabaseError::UInt32Overflow(*n))?;
+                    let signed = i64::from(*n);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt32Opt(n) => {
-                    let signed = n.and_then(|v| i32::try_from(v).ok());
+                    let signed = n.map(i64::from);
                     query_builder.bind(signed)
                 }
-                crate::DatabaseValue::UInt64(n) => {
-                    query_builder.bind(i64::try_from(*n).unwrap_or(i64::MAX))
-                }
+                crate::DatabaseValue::UInt64(n) => query_builder.bind(crate::u64_to_i64(*n)?),
                 crate::DatabaseValue::UInt64Opt(n) => {
-                    query_builder.bind(n.map(|x| i64::try_from(x).unwrap_or(i64::MAX)))
+                    query_builder.bind(n.map(crate::u64_to_i64).transpose()?)
                 }
                 crate::DatabaseValue::Real64(r) => query_builder.bind(*r),
                 crate::DatabaseValue::Real64Opt(r) => query_builder.bind(r),
@@ -5826,36 +5844,32 @@ impl SqliteSqlxTransaction {
                 crate::DatabaseValue::Int64(n) => query_builder.bind(*n),
                 crate::DatabaseValue::Int64Opt(n) => query_builder.bind(n),
                 crate::DatabaseValue::UInt8(n) => {
-                    let signed = i8::try_from(*n).map_err(|_| DatabaseError::UInt8Overflow(*n))?;
+                    let signed = i64::from(*n);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt8Opt(n) => {
-                    let signed = n.and_then(|v| i8::try_from(v).ok());
+                    let signed = n.map(i64::from);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt16(n) => {
-                    let signed =
-                        i16::try_from(*n).map_err(|_| DatabaseError::UInt16Overflow(*n))?;
+                    let signed = i64::from(*n);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt16Opt(n) => {
-                    let signed = n.and_then(|v| i16::try_from(v).ok());
+                    let signed = n.map(i64::from);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt32(n) => {
-                    let signed =
-                        i32::try_from(*n).map_err(|_| DatabaseError::UInt32Overflow(*n))?;
+                    let signed = i64::from(*n);
                     query_builder.bind(signed)
                 }
                 crate::DatabaseValue::UInt32Opt(n) => {
-                    let signed = n.and_then(|v| i32::try_from(v).ok());
+                    let signed = n.map(i64::from);
                     query_builder.bind(signed)
                 }
-                crate::DatabaseValue::UInt64(n) => {
-                    query_builder.bind(i64::try_from(*n).unwrap_or(i64::MAX))
-                }
+                crate::DatabaseValue::UInt64(n) => query_builder.bind(crate::u64_to_i64(*n)?),
                 crate::DatabaseValue::UInt64Opt(n) => {
-                    query_builder.bind(n.map(|x| i64::try_from(x).unwrap_or(i64::MAX)))
+                    query_builder.bind(n.map(crate::u64_to_i64).transpose()?)
                 }
                 crate::DatabaseValue::Real64(r) => query_builder.bind(*r),
                 crate::DatabaseValue::Real64Opt(r) => query_builder.bind(r),

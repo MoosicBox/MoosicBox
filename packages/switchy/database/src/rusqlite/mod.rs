@@ -2504,6 +2504,10 @@ fn rusqlite_exec_create_table(
                     | crate::schema::DataType::SmallInt
                     | crate::schema::DataType::Int
                     | crate::schema::DataType::BigInt
+                    | crate::schema::DataType::TinyIntUnsigned
+                    | crate::schema::DataType::SmallIntUnsigned
+                    | crate::schema::DataType::IntUnsigned
+                    | crate::schema::DataType::BigIntUnsigned
                     | crate::schema::DataType::Serial
                     | crate::schema::DataType::BigSerial
             )
@@ -2545,6 +2549,10 @@ fn rusqlite_exec_create_table(
             | crate::schema::DataType::SmallInt
             | crate::schema::DataType::Int
             | crate::schema::DataType::BigInt
+            | crate::schema::DataType::TinyIntUnsigned
+            | crate::schema::DataType::SmallIntUnsigned
+            | crate::schema::DataType::IntUnsigned
+            | crate::schema::DataType::BigIntUnsigned
             | crate::schema::DataType::Serial
             | crate::schema::DataType::BigSerial => query.push_str("INTEGER"),
             crate::schema::DataType::Real
@@ -3090,6 +3098,10 @@ pub(crate) fn rusqlite_exec_alter_table(
                     | crate::schema::DataType::SmallInt
                     | crate::schema::DataType::Int
                     | crate::schema::DataType::BigInt
+                    | crate::schema::DataType::TinyIntUnsigned
+                    | crate::schema::DataType::SmallIntUnsigned
+                    | crate::schema::DataType::IntUnsigned
+                    | crate::schema::DataType::BigIntUnsigned
                     | crate::schema::DataType::Serial
                     | crate::schema::DataType::BigSerial => "INTEGER".to_string(),
                     crate::schema::DataType::Real
@@ -3317,6 +3329,10 @@ fn rusqlite_exec_modify_column_workaround(
         | crate::schema::DataType::SmallInt
         | crate::schema::DataType::Int
         | crate::schema::DataType::BigInt
+        | crate::schema::DataType::TinyIntUnsigned
+        | crate::schema::DataType::SmallIntUnsigned
+        | crate::schema::DataType::IntUnsigned
+        | crate::schema::DataType::BigIntUnsigned
         | crate::schema::DataType::Serial
         | crate::schema::DataType::BigSerial => "INTEGER".to_string(),
         crate::schema::DataType::Real
@@ -3572,6 +3588,10 @@ fn modify_create_table_sql(
         | crate::schema::DataType::SmallInt
         | crate::schema::DataType::Int
         | crate::schema::DataType::BigInt
+        | crate::schema::DataType::TinyIntUnsigned
+        | crate::schema::DataType::SmallIntUnsigned
+        | crate::schema::DataType::IntUnsigned
+        | crate::schema::DataType::BigIntUnsigned
         | crate::schema::DataType::Serial
         | crate::schema::DataType::BigSerial => "INTEGER",
         crate::schema::DataType::Real
@@ -3843,6 +3863,10 @@ fn rusqlite_exec_table_recreation_workaround(
                         | crate::schema::DataType::SmallInt
                         | crate::schema::DataType::Int
                         | crate::schema::DataType::BigInt
+                        | crate::schema::DataType::TinyIntUnsigned
+                        | crate::schema::DataType::SmallIntUnsigned
+                        | crate::schema::DataType::IntUnsigned
+                        | crate::schema::DataType::BigIntUnsigned
                         | crate::schema::DataType::Serial
                         | crate::schema::DataType::BigSerial => "INTEGER",
                         crate::schema::DataType::Real
@@ -4328,21 +4352,21 @@ fn bind_values_inner(
                     }
                 }
                 DatabaseValue::UInt8(value) | DatabaseValue::UInt8Opt(Some(value)) => {
-                    let signed = i8::try_from(*value).ok();
+                    let signed = i64::from(*value);
                     statement.raw_bind_parameter(i, signed)?;
                     if !constant_inc {
                         i += 1;
                     }
                 }
                 DatabaseValue::UInt16(value) | DatabaseValue::UInt16Opt(Some(value)) => {
-                    let signed = i16::try_from(*value).ok();
+                    let signed = i64::from(*value);
                     statement.raw_bind_parameter(i, signed)?;
                     if !constant_inc {
                         i += 1;
                     }
                 }
                 DatabaseValue::UInt32(value) | DatabaseValue::UInt32Opt(Some(value)) => {
-                    let signed = i32::try_from(*value).ok();
+                    let signed = i64::from(*value);
                     statement.raw_bind_parameter(i, signed)?;
                     if !constant_inc {
                         i += 1;

@@ -319,11 +319,25 @@ pub enum DataType {
     /// Auto-incrementing 64-bit integer (`PostgreSQL` `BIGSERIAL`)
     BigSerial,
 
-    // TODO: Unsigned integer types - schema support pending
-    // TinyIntUnsigned,  // 0-255 (MySQL) or 0-127 (PostgreSQL/SQLite)
-    // SmallIntUnsigned, // 0-65535 (MySQL) or 0-32767 (PostgreSQL/SQLite)
-    // IntUnsigned,      // 0-4294967295 (MySQL) or 0-2147483647 (PostgreSQL/SQLite)
-    // BigIntUnsigned,   // 0-18446744073709551615 (MySQL only)
+    // Unsigned integer types
+    //
+    // Backends with native unsigned integers (`MySQL`, `DuckDB`, `ClickHouse`) use
+    // them. The others store the value in the next wider signed type so the
+    // whole unsigned range fits (`TINYINT UNSIGNED` -> `SMALLINT`, and so on).
+    /// 8-bit unsigned integer (0 to 255)
+    TinyIntUnsigned,
+    /// 16-bit unsigned integer (0 to 65,535)
+    SmallIntUnsigned,
+    /// 32-bit unsigned integer (0 to 4,294,967,295)
+    IntUnsigned,
+    /// 64-bit unsigned integer (0 to 18,446,744,073,709,551,615)
+    ///
+    /// The full range is only available on backends with a native unsigned
+    /// 64-bit type (`MySQL`, `DuckDB`, `ClickHouse`) or a wide decimal type (SQL
+    /// Server, Oracle). `PostgreSQL` and the `SQLite` family store it as a
+    /// signed 64-bit integer, so values above `i64::MAX` are rejected when
+    /// bound instead of being silently truncated.
+    BigIntUnsigned,
 
     // Floating point types
     /// Single-precision floating point (32-bit)

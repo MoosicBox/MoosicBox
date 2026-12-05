@@ -1204,9 +1204,14 @@ fn duckdb_text_param(value: &DatabaseValue) -> Option<String> {
             Some(v.format("%H:%M:%S%.f").to_string())
         }
         DatabaseValue::DateTime(v) => Some(v.format("%Y-%m-%d %H:%M:%S%.f").to_string()),
-        DatabaseValue::DateTimeTz(v) | DatabaseValue::DateTimeTzOpt(Some(v)) => {
-            Some(v.format("%Y-%m-%d %H:%M:%S%.f%:z").to_string())
-        }
+        // Written in UTC: casting to a plain `TIMESTAMP` keeps the wall-clock
+        // time and drops the offset, so only UTC keeps the instant (as
+        // `MySQL` does); `TIMESTAMPTZ` reads the offset either way.
+        DatabaseValue::DateTimeTz(v) | DatabaseValue::DateTimeTzOpt(Some(v)) => Some(
+            v.naive_utc()
+                .format("%Y-%m-%d %H:%M:%S%.f+00:00")
+                .to_string(),
+        ),
         #[cfg(feature = "json")]
         DatabaseValue::Json(v) | DatabaseValue::JsonOpt(Some(v)) => Some(v.to_string()),
         DatabaseValue::Other { text, .. } => Some(text.clone()),
@@ -1673,6 +1678,10 @@ fn duckdb_data_type_to_sql(data_type: &crate::schema::DataType) -> String {
         DataType::SmallInt => "SMALLINT".to_string(),
         DataType::Int | DataType::Serial => "INTEGER".to_string(),
         DataType::BigInt | DataType::BigSerial => "BIGINT".to_string(),
+        DataType::TinyIntUnsigned => "UTINYINT".to_string(),
+        DataType::SmallIntUnsigned => "USMALLINT".to_string(),
+        DataType::IntUnsigned => "UINTEGER".to_string(),
+        DataType::BigIntUnsigned => "UBIGINT".to_string(),
         DataType::Real => "REAL".to_string(),
         DataType::Double => "DOUBLE".to_string(),
         DataType::Decimal(p, s) => format!("DECIMAL({p},{s})"),
@@ -1988,6 +1997,10 @@ fn duckdb_type_str_to_data_type(type_str: &str) -> crate::schema::DataType {
         "SMALLINT" | "INT2" | "SHORT" => DataType::SmallInt,
         "INTEGER" | "INT" | "INT4" | "SIGNED" => DataType::Int,
         "BIGINT" | "INT8" | "LONG" => DataType::BigInt,
+        "UTINYINT" => DataType::TinyIntUnsigned,
+        "USMALLINT" => DataType::SmallIntUnsigned,
+        "UINTEGER" => DataType::IntUnsigned,
+        "UBIGINT" => DataType::BigIntUnsigned,
         "REAL" | "FLOAT" | "FLOAT4" => DataType::Real,
         "DOUBLE" | "FLOAT8" => DataType::Double,
         "TEXT" | "STRING" | "VARCHAR" | "BPCHAR" | "CHAR" => DataType::Text,

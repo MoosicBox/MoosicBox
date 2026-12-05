@@ -1868,6 +1868,10 @@ async fn mysql_sqlx_exec_create_table(
             crate::schema::DataType::Bool => query.push_str("BOOLEAN"),
             crate::schema::DataType::TinyInt => query.push_str("TINYINT"),
             crate::schema::DataType::SmallInt => query.push_str("SMALLINT"),
+            crate::schema::DataType::TinyIntUnsigned => query.push_str("TINYINT UNSIGNED"),
+            crate::schema::DataType::SmallIntUnsigned => query.push_str("SMALLINT UNSIGNED"),
+            crate::schema::DataType::IntUnsigned => query.push_str("INT UNSIGNED"),
+            crate::schema::DataType::BigIntUnsigned => query.push_str("BIGINT UNSIGNED"),
             crate::schema::DataType::Int | crate::schema::DataType::Serial => query.push_str("INT"), // MySQL doesn't have SERIAL, use INT with AUTO_INCREMENT
             crate::schema::DataType::BigInt | crate::schema::DataType::BigSerial => {
                 query.push_str("BIGINT");
@@ -2344,6 +2348,10 @@ pub(crate) async fn mysql_sqlx_exec_alter_table(
                     crate::schema::DataType::Bool => "BOOLEAN".to_string(),
                     crate::schema::DataType::TinyInt => "TINYINT".to_string(),
                     crate::schema::DataType::SmallInt => "SMALLINT".to_string(),
+                    crate::schema::DataType::TinyIntUnsigned => "TINYINT UNSIGNED".to_string(),
+                    crate::schema::DataType::SmallIntUnsigned => "SMALLINT UNSIGNED".to_string(),
+                    crate::schema::DataType::IntUnsigned => "INT UNSIGNED".to_string(),
+                    crate::schema::DataType::BigIntUnsigned => "BIGINT UNSIGNED".to_string(),
                     crate::schema::DataType::Int => "INTEGER".to_string(),
                     crate::schema::DataType::BigInt | crate::schema::DataType::BigSerial => {
                         "BIGINT".to_string()
@@ -2541,6 +2549,10 @@ pub(crate) async fn mysql_sqlx_exec_alter_table(
                     crate::schema::DataType::Bool => "BOOLEAN".to_string(),
                     crate::schema::DataType::TinyInt => "TINYINT".to_string(),
                     crate::schema::DataType::SmallInt => "SMALLINT".to_string(),
+                    crate::schema::DataType::TinyIntUnsigned => "TINYINT UNSIGNED".to_string(),
+                    crate::schema::DataType::SmallIntUnsigned => "SMALLINT UNSIGNED".to_string(),
+                    crate::schema::DataType::IntUnsigned => "INT UNSIGNED".to_string(),
+                    crate::schema::DataType::BigIntUnsigned => "BIGINT UNSIGNED".to_string(),
                     crate::schema::DataType::Int => "INTEGER".to_string(),
                     crate::schema::DataType::BigInt | crate::schema::DataType::BigSerial => {
                         "BIGINT".to_string()
