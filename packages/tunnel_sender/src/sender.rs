@@ -66,7 +66,10 @@ use super::{
     GetTrackInfoQuery, GetTrackQuery, SendBytesError, SendMessageError, TunnelMessage,
     TunnelRequestError,
 };
-use crate::websocket_sender::TunnelWebsocketSender;
+use crate::{
+    priority::{PriorityPolicy, TrafficClass},
+    websocket_sender::TunnelWebsocketSender,
+};
 
 /// Error type for closing tunnel connections.
 #[derive(Debug, Error)]
@@ -295,6 +298,47 @@ pub enum TunnelResponseMessage {
     Ping,
 }
 
+impl TunnelResponseMessage {
+    /// What kind of message this is, which decides how soon it's sent.
+    #[must_use]
+    pub const fn class(&self) -> TrafficClass {
+        match self {
+            Self::Packet(packet) => packet.class,
+            Self::Ws(_) => TrafficClass::Ws,
+            Self::Ping => TrafficClass::Control,
+        }
+    }
+
+    /// How many bytes this message is.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Packet(packet) => packet.message.len(),
+            Self::Ws(ws) => ws.message.len(),
+            Self::Ping => 0,
+        }
+    }
+
+    /// Whether this message has no bytes, such as a ping.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Wraps `sender` so the waiting messages go out in the order `policy` says.
+fn prioritized(
+    sender: PrioritizedSender<TunnelResponseMessage>,
+    policy: PriorityPolicy,
+) -> PrioritizedSender<TunnelResponseMessage> {
+    sender.with_priority(move |message: &TunnelResponseMessage| {
+        let class = message.class();
+        let len = message.len();
+        log::trace!("determining priority for {class} message: len={len}");
+        policy.priority(class, len)
+    })
+}
+
 /// A packet response for a specific tunnel request.
 pub struct TunnelResponsePacket {
     /// The unique identifier for the tunnel request.
@@ -309,6 +353,8 @@ pub struct TunnelResponsePacket {
     pub except_id: Option<u64>,
     /// Optional connection ID to send exclusively to.
     pub only_id: Option<u64>,
+    /// What kind of response this packet is part of.
+    pub class: TrafficClass,
 }
 
 /// A websocket response with connection filtering options.
@@ -338,6 +384,9 @@ pub struct TunnelSender {
     player_actions: Arc<RwLock<Vec<(u64, PlayerAction)>>>,
     config_db: ConfigDatabase,
     state: Arc<TunnelState>,
+    priority_policy: PriorityPolicy,
+    /// The [`TrafficClass`] of each HTTP request being answered.
+    request_classes: Arc<RwLock<BTreeMap<u64, TrafficClass>>>,
 }
 
 /// Turns a WebSocket message for the remote clients into the frame the tunnel
@@ -437,9 +486,18 @@ impl TunnelSender {
                 player_actions,
                 config_db,
                 state,
+                priority_policy: PriorityPolicy::default(),
+                request_classes: Arc::new(RwLock::new(BTreeMap::new())),
             },
             handle,
         )
+    }
+
+    /// Sets which waiting messages are sent first. See [`PriorityPolicy`].
+    #[must_use]
+    pub const fn with_priority_policy(mut self, policy: PriorityPolicy) -> Self {
+        self.priority_policy = policy;
+        self
     }
 
     /// Sets a custom cancellation token for the tunnel sender.
@@ -524,6 +582,7 @@ impl TunnelSender {
         let abort_request_tokens = self.abort_request_tokens.clone();
         let cancellation_token = self.cancellation_token.clone();
         let state = self.state.clone();
+        let priority_policy = self.priority_policy.clone();
 
         switchy_async::runtime::Handle::current().spawn_with_name("tunnel_sender", async move {
             let mut enabled_rx = state.enabled.subscribe();
@@ -582,24 +641,7 @@ impl TunnelSender {
                 let close_token = CancellationToken::new();
 
                 let (txf, rxf) = moosicbox_channel_utils::futures_channel::unbounded();
-                let txf = txf.with_priority(|message: &TunnelResponseMessage| match message {
-                    TunnelResponseMessage::Packet(packet) => {
-                        log::debug!(
-                            "determining priority for packet: packet_id={} len={}",
-                            packet.packet_id,
-                            packet.message.len()
-                        );
-                        usize::MAX - packet.message.len()
-                    }
-                    TunnelResponseMessage::Ws(ws) => {
-                        log::debug!("determining priority for ws: len={}", ws.message.len());
-                        usize::MAX - ws.message.len()
-                    }
-                    TunnelResponseMessage::Ping => {
-                        log::debug!("determining priority for ping");
-                        usize::MAX
-                    }
-                });
+                let txf = prioritized(txf, priority_policy.clone());
 
                 sender_arc.write().unwrap().replace(txf.clone());
                 // A new connection hears its client count from the tunnel
@@ -804,6 +846,18 @@ impl TunnelSender {
         rx
     }
 
+    /// The [`TrafficClass`] of the response to `request_id`: what its path
+    /// says, or [`TrafficClass::Api`] for a request that isn't being
+    /// answered by [`Self::tunnel_request`].
+    fn request_class(&self, request_id: u64) -> TrafficClass {
+        self.request_classes
+            .read()
+            .unwrap()
+            .get(&request_id)
+            .copied()
+            .unwrap_or(TrafficClass::Api)
+    }
+
     /// Sends raw bytes through the tunnel for a specific request.
     ///
     /// # Panics
@@ -829,6 +883,7 @@ impl TunnelSender {
                     except_id: None,
                     only_id: None,
                     message: Message::Binary(Bytes::from(bytes.into())),
+                    class: self.request_class(request_id),
                 }))
                 .map_err(|err| SendBytesError::Unknown(format!("Failed to send_bytes: {err:?}")))?;
         } else {
@@ -865,6 +920,7 @@ impl TunnelSender {
                     except_id: None,
                     only_id: None,
                     message: Message::Text(Utf8Bytes::from(message.into())),
+                    class: self.request_class(request_id),
                 }))
                 .map_err(|err| {
                     SendMessageError::Unknown(format!("Failed to send_message: {err:?}"))
@@ -1441,12 +1497,51 @@ impl TunnelSender {
     /// # Ok(())
     /// # }
     /// ```
+    #[allow(clippy::too_many_arguments)]
+    pub async fn tunnel_request(
+        &self,
+        service_port: u16,
+        request_id: u64,
+        method: Method,
+        path: String,
+        query: Value,
+        payload: Option<Value>,
+        headers: Option<Value>,
+        profile: Option<String>,
+        encoding: TunnelEncoding,
+    ) -> Result<(), TunnelRequestError> {
+        // Its packets are prioritized by what's asked for. Each is
+        // prioritized as it's queued, so the class can go once all are.
+        self.request_classes
+            .write()
+            .unwrap()
+            .insert(request_id, TrafficClass::for_path(&path));
+
+        let result = self
+            .answer_tunnel_request(
+                service_port,
+                request_id,
+                method,
+                path,
+                query,
+                payload,
+                headers,
+                profile,
+                encoding,
+            )
+            .await;
+
+        self.request_classes.write().unwrap().remove(&request_id);
+
+        result
+    }
+
     #[allow(
         clippy::too_many_arguments,
         clippy::too_many_lines,
         clippy::cognitive_complexity
     )]
-    pub async fn tunnel_request(
+    async fn answer_tunnel_request(
         &self,
         service_port: u16,
         request_id: u64,
@@ -2128,6 +2223,123 @@ mod tests {
                 bytes: Bytes::from_static(&[1, 2, 3]),
             }
         );
+    }
+
+    fn packet(
+        request_id: u64,
+        packet_id: u32,
+        size: usize,
+        class: TrafficClass,
+    ) -> TunnelResponseMessage {
+        TunnelResponseMessage::Packet(TunnelResponsePacket {
+            request_id,
+            packet_id,
+            message: Message::Binary(Bytes::from(vec![0; size])),
+            broadcast: true,
+            except_id: None,
+            only_id: None,
+            class,
+        })
+    }
+
+    fn ws_event(text: &str) -> TunnelResponseMessage {
+        TunnelResponseMessage::Ws(TunnelResponseWs {
+            message: text.into(),
+            exclude_connection_ids: None,
+            to_connection_ids: None,
+        })
+    }
+
+    /// What each queued message is, in the order it came out.
+    fn describe(messages: &[TunnelResponseMessage]) -> Vec<String> {
+        messages
+            .iter()
+            .map(|message| match message {
+                TunnelResponseMessage::Packet(packet) => {
+                    format!(
+                        "{}:{}:{}",
+                        packet.class, packet.request_id, packet.packet_id
+                    )
+                }
+                TunnelResponseMessage::Ws(ws) => format!("ws:{}", ws.message.len()),
+                TunnelResponseMessage::Ping => "ping".to_string(),
+            })
+            .collect()
+    }
+
+    #[test_log::test]
+    fn live_updates_go_ahead_of_a_queued_file_transfer() {
+        let (tx, mut rx) = moosicbox_channel_utils::futures_channel::unbounded();
+        let tx = prioritized(tx, PriorityPolicy::default());
+
+        for packet_id in 1..=3 {
+            tx.send(packet(1, packet_id, 65536, TrafficClass::Audio))
+                .unwrap();
+        }
+        tx.send(packet(2, 1, 65536, TrafficClass::Image)).unwrap();
+        tx.send(packet(3, 1, 300, TrafficClass::Api)).unwrap();
+        tx.send(ws_event("{\"type\":\"SESSION_UPDATED\"}")).unwrap();
+        tx.send(TunnelResponseMessage::Ping).unwrap();
+
+        // The first packet was already on its way before the rest queued up
+        assert_eq!(
+            describe(&queued(&mut rx)),
+            vec![
+                "audio:1:1",
+                "ping",
+                "ws:26",
+                "api:3:1",
+                "image:2:1",
+                "audio:1:2",
+                "audio:1:3",
+            ]
+        );
+    }
+
+    #[test_log::test]
+    fn the_size_only_policy_sends_the_smallest_first() {
+        let (tx, mut rx) = moosicbox_channel_utils::futures_channel::unbounded();
+        let tx = prioritized(tx, PriorityPolicy::size_only());
+
+        tx.send(TunnelResponseMessage::Ping).unwrap();
+        tx.send(packet(1, 1, 65536, TrafficClass::Audio)).unwrap();
+        tx.send(ws_event("{\"type\":\"SESSION_UPDATED\"}")).unwrap();
+        tx.send(packet(1, 2, 100, TrafficClass::Audio)).unwrap();
+
+        assert_eq!(
+            describe(&queued(&mut rx)),
+            vec!["ping", "ws:26", "audio:1:2", "audio:1:1"]
+        );
+    }
+
+    /// An empty config database.
+    async fn config_db() -> ConfigDatabase {
+        ConfigDatabase {
+            database: Arc::new(
+                switchy::database_connection::init_sqlite_sqlx(None)
+                    .await
+                    .unwrap(),
+            ),
+        }
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn packets_are_classed_by_their_request() {
+        let (sender, _handle) = TunnelSender::new(
+            "http://127.0.0.1".to_string(),
+            "ws://127.0.0.1/ws".to_string(),
+            "client".to_string(),
+            "token".to_string(),
+            config_db().await,
+        );
+        sender
+            .request_classes
+            .write()
+            .unwrap()
+            .insert(7, TrafficClass::for_path("files/track"));
+
+        assert_eq!(sender.request_class(7), TrafficClass::Audio);
+        assert_eq!(sender.request_class(8), TrafficClass::Api);
     }
 
     #[test_log::test]

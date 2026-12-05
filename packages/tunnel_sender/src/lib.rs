@@ -56,6 +56,10 @@ use serde_aux::prelude::*;
 use thiserror::Error;
 use tokio_tungstenite::tungstenite::protocol::frame::Frame;
 
+/// Which outgoing tunnel messages go first. See
+/// [`PriorityPolicy`](priority::PriorityPolicy).
+pub mod priority;
+
 /// Core tunnel sender implementation and connection management.
 ///
 /// This module provides the main [`TunnelSender`] type for establishing

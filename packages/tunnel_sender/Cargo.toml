@@ -54,6 +54,7 @@ tokio-tungstenite = { workspace = true }
 [dev-dependencies]
 futures-util      = { workspace = true }
 pretty_assertions = { workspace = true }
+switchy           = { workspace = true, features = ["database-connection-sqlite-sqlx"] }
 switchy_async     = { workspace = true, features = ["macros", "tokio"] }
 test-log          = { workspace = true }
 tokio             = { workspace = true }

@@ -124,6 +124,34 @@ sender
 sender.abort_request(42);
 ```
 
+### Which Messages Go First
+
+Everything the tunnel sends shares one WebSocket connection. While it's busy,
+waiting messages queue up, and a `PriorityPolicy` picks which goes next. Each
+message has a `TrafficClass`:
+
+- `control`: pings that keep the connection alive
+- `ws`: WebSocket events, such as playback updates, and replies to WebSocket requests
+- `api`: HTTP responses that aren't pictures or audio
+- `image`: album and artist pictures
+- `audio`: tracks being played or downloaded
+
+The default policy sends them in that order, so a large file transfer doesn't
+hold up live updates. Within a class, smaller messages go first. HTTP
+responses are split into numbered packets that the tunnel server puts back in
+order, so sending them out of order is safe.
+
+```rust
+use moosicbox_tunnel_sender::priority::PriorityPolicy;
+
+// Audio first, then WebSocket events, then the rest in the default order
+let policy: PriorityPolicy = "audio,ws".parse()?;
+// Or only by size, smallest first, whatever the class
+let policy = PriorityPolicy::size_only();
+
+let sender = sender.with_priority_policy(policy);
+```
+
 The library also provides:
 
 - `TunnelSenderHandle`: Handle for controlling active tunnel connections

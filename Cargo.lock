@@ -12381,6 +12381,7 @@ dependencies = [
  "serde",
  "serde-aux",
  "serde_json",
+ "switchy",
  "switchy_async",
  "switchy_database",
  "switchy_http",

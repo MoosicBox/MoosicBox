@@ -12,7 +12,10 @@ use moosicbox_ws::{WebsocketSendError, WebsocketSender};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::sender::{TunnelResponseMessage, TunnelResponsePacket};
+use crate::{
+    priority::TrafficClass,
+    sender::{TunnelResponseMessage, TunnelResponsePacket},
+};
 
 /// Websocket sender that routes messages through both local and tunnel connections.
 ///
@@ -70,6 +73,7 @@ where
                 except_id,
                 only_id,
                 message: Message::Text(value.to_string().into()),
+                class: TrafficClass::Ws,
             }))
     }
 }
