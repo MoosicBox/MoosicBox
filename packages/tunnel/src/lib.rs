@@ -97,9 +97,11 @@ pub enum TunnelRequest {
     /// The number of remote WebSocket clients connected to the tunnel server
     /// for this sender changed.
     ///
-    /// The tunnel server sends this right after a sender connects and again
-    /// whenever a client connects or disconnects, so the sender can skip
-    /// WebSocket events when nobody would receive them.
+    /// The tunnel server sends this to senders that connect with
+    /// `clientCounts=true`: right after they connect, and again whenever one
+    /// of their clients connects or disconnects, so the sender can skip
+    /// WebSocket events when nobody would receive them. Senders that don't ask
+    /// never get it, since older ones can't read it.
     ClientCount(TunnelClientCount),
 }
 

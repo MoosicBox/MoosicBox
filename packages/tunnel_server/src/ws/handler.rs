@@ -18,7 +18,7 @@ use moosicbox_tunnel::{TunnelResponse, TunnelWsBinaryMessage, TunnelWsResponse};
 use switchy_async::sync::mpsc;
 use tokio::{pin, time::interval};
 
-use super::{Msg, server::service::CommanderError};
+use super::{ConnectionRole, Msg, server::service::CommanderError};
 
 /// How often heartbeat pings are sent
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
@@ -48,9 +48,10 @@ pub async fn handle_ws(
     mut session: actix_ws::Session,
     mut msg_stream: actix_ws::MessageStream,
     client_id: String,
-    sender: bool,
+    role: ConnectionRole,
     profile: Option<String>,
 ) -> Result<(), CommanderError> {
+    let sender = role.is_sender();
     log::debug!("Connected");
 
     let mut last_heartbeat = switchy_time::instant_now();
@@ -59,7 +60,7 @@ pub async fn handle_ws(
     let (conn_tx, mut conn_rx) = mpsc::unbounded();
 
     // unwrap: ws server is not dropped before the HTTP server
-    let conn_id = ws_server.connect(&client_id, sender, conn_tx).await?;
+    let conn_id = ws_server.connect(&client_id, role, conn_tx).await?;
 
     log::debug!("Connection id: {conn_id}");
 

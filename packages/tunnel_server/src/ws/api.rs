@@ -6,7 +6,7 @@
 
 use crate::WS_SERVER_HANDLE;
 use crate::auth::SignatureAuthorized;
-use crate::ws::handler;
+use crate::ws::{ConnectionRole, handler};
 use actix_web::HttpResponse;
 use actix_web::{
     Result, get,
@@ -26,6 +26,21 @@ pub struct ConnectRequest {
     /// Whether this connection is acting as a sender (true) or receiver (false).
     /// Defaults to false if not specified.
     sender: Option<bool>,
+    /// Whether a sender wants to be told how many clients are connected for
+    /// it. Defaults to false, since older senders can't read those messages.
+    client_counts: Option<bool>,
+}
+
+impl ConnectRequest {
+    fn role(&self) -> ConnectionRole {
+        if self.sender.unwrap_or(false) {
+            ConnectionRole::Sender {
+                client_counts: self.client_counts.unwrap_or(false),
+            }
+        } else {
+            ConnectionRole::Client
+        }
+    }
 }
 
 /// WebSocket endpoint for establishing tunnel connections.
@@ -58,7 +73,7 @@ pub async fn websocket(
             session,
             msg_stream,
             query.client_id.clone(),
-            query.sender.unwrap_or(false),
+            query.role(),
             profile.map(|x| x.0),
         ),
     );

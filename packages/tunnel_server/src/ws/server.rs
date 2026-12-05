@@ -8,7 +8,7 @@
 #![allow(clippy::module_name_repetitions)]
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, LazyLock,
         atomic::{AtomicUsize, Ordering},
@@ -31,7 +31,7 @@ use switchy_async::util::CancellationToken;
 use thiserror::Error;
 
 use crate::db::{DatabaseError, delete_connection, select_connection, upsert_connection};
-use crate::ws::{ConnId, Msg};
+use crate::ws::{ConnId, ConnectionRole, Msg};
 
 use self::service::{Commander, CommanderError};
 
@@ -49,8 +49,8 @@ pub enum Command {
         res_tx: oneshot::Sender<ConnId>,
         /// The unique identifier for the client.
         client_id: String,
-        /// Whether this connection is acting as a sender.
-        sender: bool,
+        /// What the connection is for.
+        role: ConnectionRole,
     },
 
     /// Close an existing WebSocket connection.
@@ -163,10 +163,10 @@ impl service::Processor for service::Service {
                 client_id,
                 conn_tx,
                 res_tx,
-                sender,
+                role,
             } => {
                 let mut binding = ctx.write().await;
-                let response = binding.connect(client_id, sender, conn_tx).await;
+                let response = binding.connect(client_id, role, conn_tx).await;
                 drop(binding);
                 match response {
                     Ok(id) => {
@@ -395,6 +395,8 @@ pub struct WsServer {
     /// Map of client connection IDs to the client ID (the `MoosicBox` server)
     /// they are connected to.
     client_ids: BTreeMap<ConnId, String>,
+    /// Sender connections that asked to be told their client count.
+    client_count_senders: BTreeSet<ConnId>,
     /// Map of request IDs to their response data senders.
     senders: BTreeMap<u64, UnboundedSender<TunnelResponse>>,
     /// Map of request IDs to their response headers senders.
@@ -431,6 +433,7 @@ impl WsServer {
             sessions: BTreeMap::new(),
             clients: BTreeMap::new(),
             client_ids: BTreeMap::new(),
+            client_count_senders: BTreeSet::new(),
             senders: BTreeMap::new(),
             headers_senders: BTreeMap::new(),
             abort_request_tokens: BTreeMap::new(),
@@ -515,25 +518,28 @@ impl WsServer {
     async fn connect(
         &mut self,
         client_id: String,
-        sender: bool,
+        role: ConnectionRole,
         tx: UnboundedSender<Msg>,
     ) -> Result<ConnId, DatabaseError> {
         // register session with random connection ID
         let id = switchy_random::rng().next_u64();
 
-        log::debug!("connect: Someone joined {id} sender={sender}");
+        log::debug!("connect: Someone joined {id} role={role:?}");
 
         self.sessions.insert(id, tx.clone());
 
-        if sender {
+        if let ConnectionRole::Sender { client_counts } = role {
             log::info!("connect: Adding sender connection client_id={client_id} conn_id={id}");
             upsert_connection(&client_id, &id.to_string()).await?;
             CACHE_CONNECTIONS_MAP
                 .write()
                 .unwrap()
                 .insert(client_id.clone(), id);
-            // Let the sender know straight away whether anyone is listening.
-            self.send_client_count(id, &client_id);
+            if client_counts {
+                self.client_count_senders.insert(id);
+                // Let the sender know straight away whether anyone is listening.
+                self.send_client_count(id, &client_id);
+            }
         } else {
             log::info!("connect: Adding client connection client_id={client_id} conn_id={id}");
             self.add_client(id, client_id, tx);
@@ -594,6 +600,7 @@ impl WsServer {
         if self.clients.remove(&conn_id).is_some() {
             log::info!("disconnect: Removed client connection conn_id={conn_id}");
         }
+        self.client_count_senders.remove(&conn_id);
         if let Some(client_id) = self.client_ids.remove(&conn_id) {
             self.notify_client_count(&client_id);
         }
@@ -620,8 +627,12 @@ impl WsServer {
         }
     }
 
-    /// Send the sender connection `sender_conn_id` its current client count.
+    /// Send the sender connection `sender_conn_id` its current client count,
+    /// if it asked for client counts.
     fn send_client_count(&self, sender_conn_id: ConnId, client_id: &str) {
+        if !self.client_count_senders.contains(&sender_conn_id) {
+            return;
+        }
         let count = self.client_count(client_id);
         log::debug!(
             "Sending client count client_id={client_id} conn_id={sender_conn_id} count={count}"
@@ -677,7 +688,7 @@ impl service::Handle {
     pub async fn connect(
         &self,
         client_id: &str,
-        sender: bool,
+        role: ConnectionRole,
         conn_tx: UnboundedSender<Msg>,
     ) -> Result<ConnId, CommanderError> {
         let (res_tx, res_rx) = oneshot::channel();
@@ -686,7 +697,7 @@ impl service::Handle {
             conn_tx,
             res_tx,
             client_id: client_id.to_string(),
-            sender,
+            role,
         })
         .await?;
 
@@ -877,6 +888,7 @@ mod tests {
     fn add_sender(server: &mut WsServer, conn_id: ConnId, client_id: &str) -> mpsc::Receiver<Msg> {
         let (tx, rx) = mpsc::unbounded();
         server.sessions.insert(conn_id, tx);
+        server.client_count_senders.insert(conn_id);
         CACHE_CONNECTIONS_MAP
             .write()
             .unwrap()
@@ -940,6 +952,18 @@ mod tests {
         server.send_client_count(3, "count-test-c");
 
         assert_eq!(received_counts(&mut sender_rx), vec![1]);
+    }
+
+    #[test]
+    fn senders_that_did_not_ask_get_no_counts() {
+        let mut server = WsServer::new();
+        let mut sender_rx = add_sender(&mut server, 5, "count-test-e");
+        server.client_count_senders.remove(&5);
+
+        let _client = add_client(&mut server, 40, "count-test-e");
+        server.remove_connection(40);
+
+        assert!(sender_rx.try_recv().is_err());
     }
 
     #[test]

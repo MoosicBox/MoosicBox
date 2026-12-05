@@ -612,7 +612,7 @@ impl TunnelSender {
 
                 match select!(
                     resp = connect_async(
-                        format!("{url}?clientId={client_id}&sender=true&signature={token}"),
+                        format!("{url}?clientId={client_id}&sender=true&clientCounts=true&signature={token}"),
                     ) => resp,
                     () = cancellation_token.cancelled() => {
                         log::debug!("Cancelling connect");
