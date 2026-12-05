@@ -378,6 +378,7 @@ async fn assert_pages_match_in_memory(db: &LibraryDatabase) {
             for sources in sources() {
                 for page in pages() {
                     let request = AlbumsRequest {
+                        include_hidden: false,
                         sources: sources.clone(),
                         sort,
                         filters: filters.clone(),

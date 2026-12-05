@@ -242,6 +242,7 @@ impl MusicApi for LibraryMusicApi {
             limit,
             order.map(Into::into),
             order_direction.map(Into::into),
+            db::Hidden::Exclude,
         )
         .await
         .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))?
@@ -445,13 +446,7 @@ impl MusicApi for LibraryMusicApi {
                 ]
                 .into_iter()
                 .map(|album_type| {
-                    artist_albums(
-                        &self.db,
-                        artist_id,
-                        Some(offset),
-                        limit,
-                        Some(album_type),
-                    )
+                    artist_albums(&self.db, artist_id, Some(offset), limit, Some(album_type))
                 }),
             )
             .await
@@ -545,6 +540,7 @@ impl MusicApi for LibraryMusicApi {
             limit,
             order.map(Into::into),
             order_direction.map(Into::into),
+            db::Hidden::Exclude,
         )
         .await
         .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))?

@@ -224,10 +224,10 @@ async fn assert_artist_pages_match_in_memory(db: &LibraryDatabase) {
         vec![1, 2, 3, 4, 6, 7]
     );
     assert_eq!(db::get_artists(db).await.unwrap(), all);
-    assert_eq!(db::count_artists(db).await.unwrap(), 6);
+    assert_eq!(db::count_artists(db, Hidden::Exclude).await.unwrap(), 6);
 
     for (offset, limit) in pages() {
-        let response = favorite_artists(db, offset, limit, None, None)
+        let response = favorite_artists(db, offset, limit, None, None, Hidden::Exclude)
             .await
             .unwrap();
 
@@ -261,7 +261,9 @@ async fn assert_track_pages_match_in_memory(db: &LibraryDatabase) {
         let all = db::get_tracks(db, ids.as_deref()).await.unwrap();
         let total = u32::try_from(all.len()).unwrap();
         assert_eq!(
-            db::count_tracks(db, ids.as_deref()).await.unwrap(),
+            db::count_tracks(db, ids.as_deref(), Hidden::Exclude)
+                .await
+                .unwrap(),
             u64::from(total)
         );
 
@@ -270,9 +272,17 @@ async fn assert_track_pages_match_in_memory(db: &LibraryDatabase) {
         assert_eq!(sorted, all, "tracks are listed lowest ID first");
 
         for (offset, limit) in pages() {
-            let response = favorite_tracks(db, ids.as_deref(), offset, limit, None, None)
-                .await
-                .unwrap();
+            let response = favorite_tracks(
+                db,
+                ids.as_deref(),
+                offset,
+                limit,
+                None,
+                None,
+                Hidden::Exclude,
+            )
+            .await
+            .unwrap();
 
             assert_eq!(
                 response.total(),
@@ -488,6 +498,64 @@ async fn assert_album_contents_match_in_memory(db: &LibraryDatabase) {
     assert_eq!(albums[1].versions.len(), 2);
 }
 
+/// Artist, album and track listings keep hidden items when asked to, paged
+/// the same way.
+async fn assert_listings_include_hidden_when_asked(db: &LibraryDatabase) {
+    let artists = favorite_artists(db, Some(1), Some(10), None, None, Hidden::Include)
+        .await
+        .unwrap();
+    assert_eq!(artists.total(), Some(7));
+    assert_eq!(
+        artists.items().iter().map(|x| x.id).collect::<Vec<_>>(),
+        vec![2, 3, 4, 5, 6, 7]
+    );
+
+    let albums = favorite_albums(
+        db,
+        &AlbumsRequest {
+            include_hidden: true,
+            ..AlbumsRequest::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(albums.total(), Some(7));
+    assert_eq!(
+        albums.items().iter().map(|x| x.id).collect::<Vec<_>>(),
+        vec![7, 6, 5, 4, 3, 2, 1]
+    );
+
+    // Hidden tracks, and the tracks of the hidden album 6 and artist 5
+    let tracks = favorite_tracks(db, None, None, None, None, None, Hidden::Include)
+        .await
+        .unwrap();
+    assert_eq!(tracks.total(), Some(15));
+    let ids = tracks.items().iter().map(|x| x.id).collect::<Vec<_>>();
+    for id in [6, 7, 9] {
+        assert!(ids.contains(&id), "track {id} in {ids:?}");
+    }
+    let page = favorite_tracks(db, None, Some(13), Some(5), None, None, Hidden::Include)
+        .await
+        .unwrap();
+    assert_eq!(page.items(), &tracks.items()[13..]);
+
+    // Asking for tracks by ID is the same either way
+    let ids = [Id::Number(9), Id::Number(6)];
+    let by_id = |hidden| favorite_tracks(db, Some(&ids), None, None, None, None, hidden);
+    assert_eq!(
+        by_id(Hidden::Include).await.unwrap().items(),
+        by_id(Hidden::Exclude).await.unwrap().items()
+    );
+}
+
+#[test_log::test(switchy_async::test)]
+async fn listings_include_hidden_items_when_asked() {
+    let db = sqlite_library().await;
+    seed(&db).await;
+
+    assert_listings_include_hidden_when_asked(&db).await;
+}
+
 #[test_log::test(switchy_async::test)]
 async fn album_tracks_and_artist_albums_match_paging_in_memory() {
     let db = sqlite_library().await;
@@ -531,8 +599,8 @@ mod postgres {
 
     use super::{
         assert_album_contents_match_in_memory, assert_album_pages_match_in_memory,
-        assert_artist_pages_match_in_memory, assert_track_pages_match_in_memory, seed,
-        seed_artist_albums,
+        assert_artist_pages_match_in_memory, assert_listings_include_hidden_when_asked,
+        assert_track_pages_match_in_memory, seed, seed_artist_albums,
     };
 
     async fn fresh_library(name: &str) -> Option<LibraryDatabase> {
@@ -572,6 +640,7 @@ mod postgres {
         assert_artist_pages_match_in_memory(&db).await;
         assert_track_pages_match_in_memory(&db).await;
         assert_album_pages_match_in_memory(&db).await;
+        assert_listings_include_hidden_when_asked(&db).await;
     }
 
     #[test_log::test(switchy_async::test)]

@@ -320,6 +320,17 @@ pub struct LibraryFavoriteAlbumsQuery {
     order: Option<LibraryAlbumOrder>,
     /// Sort direction.
     order_direction: Option<LibraryAlbumOrderDirection>,
+    /// Whether to list hidden albums too.
+    include_hidden: Option<bool>,
+}
+
+/// Which hidden items a listing keeps, from its `includeHidden` parameter.
+fn listed_hidden(include_hidden: Option<bool>) -> db::Hidden {
+    if include_hidden == Some(true) {
+        db::Hidden::Include
+    } else {
+        db::Hidden::Exclude
+    }
 }
 
 #[cfg_attr(
@@ -334,6 +345,7 @@ pub struct LibraryFavoriteAlbumsQuery {
             ("limit" = Option<u32>, Query, description = "Page limit"),
             ("order" = Option<LibraryAlbumOrder>, Query, description = "Sort order"),
             ("orderDirection" = Option<LibraryAlbumOrderDirection>, Query, description = "Sort order direction"),
+            ("includeHidden" = Option<bool>, Query, description = "List hidden albums, and the albums of hidden artists, too"),
         ),
         responses(
             (
@@ -385,6 +397,7 @@ pub async fn favorite_albums_endpoint(
                 } else {
                     None
                 },
+                include_hidden: query.include_hidden == Some(true),
                 ..Default::default()
             },
         )
@@ -413,6 +426,8 @@ pub struct LibraryFavoriteArtistsQuery {
     order: Option<LibraryArtistOrder>,
     /// Sort direction.
     order_direction: Option<LibraryArtistOrderDirection>,
+    /// Whether to list hidden artists too.
+    include_hidden: Option<bool>,
 }
 
 #[cfg_attr(
@@ -427,6 +442,7 @@ pub struct LibraryFavoriteArtistsQuery {
             ("limit" = Option<u32>, Query, description = "Page limit"),
             ("order" = Option<LibraryArtistOrder>, Query, description = "Sort order"),
             ("orderDirection" = Option<LibraryArtistOrderDirection>, Query, description = "Sort order direction"),
+            ("includeHidden" = Option<bool>, Query, description = "List hidden artists too"),
         ),
         responses(
             (
@@ -454,6 +470,7 @@ pub async fn favorite_artists_endpoint(
         query.limit,
         query.order,
         query.order_direction,
+        listed_hidden(query.include_hidden),
     )
     .await?
     .into();
@@ -794,6 +811,8 @@ pub struct LibraryFavoriteTracksQuery {
     order: Option<LibraryTrackOrder>,
     /// Sort direction.
     order_direction: Option<LibraryTrackOrderDirection>,
+    /// Whether to list hidden tracks too.
+    include_hidden: Option<bool>,
 }
 
 #[cfg_attr(
@@ -809,6 +828,7 @@ pub struct LibraryFavoriteTracksQuery {
             ("limit" = Option<u32>, Query, description = "Page limit"),
             ("order" = Option<LibraryTrackOrder>, Query, description = "Sort order"),
             ("orderDirection" = Option<LibraryTrackOrderDirection>, Query, description = "Sort order direction"),
+            ("includeHidden" = Option<bool>, Query, description = "List hidden tracks, and the tracks of hidden albums and artists, too. Tracks asked for by ID come back either way"),
         ),
         responses(
             (
@@ -845,6 +865,7 @@ pub async fn favorite_tracks_endpoint(
         query.limit,
         query.order,
         query.order_direction,
+        listed_hidden(query.include_hidden),
     )
     .await?
     .into();

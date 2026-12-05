@@ -129,6 +129,7 @@ const fn rows_through(offset: u32, limit: u32) -> usize {
 ///
 /// The database counts the artists and reads only as many as the page
 /// reaches. Without a limit, the page holds every artist from `offset` on.
+/// Hidden artists are listed when `hidden` keeps them.
 ///
 /// # Errors
 ///
@@ -142,10 +143,11 @@ pub async fn favorite_artists(
     limit: Option<u32>,
     #[allow(clippy::used_underscore_binding)] _order: Option<LibraryArtistOrder>,
     #[allow(clippy::used_underscore_binding)] _order_direction: Option<LibraryArtistOrderDirection>,
+    hidden: db::Hidden,
 ) -> PagingResult<LibraryArtist, LibraryFavoriteArtistsError> {
     let offset = offset.unwrap_or(0);
-    let total = u32::try_from(db::count_artists(db).await?).unwrap_or(u32::MAX);
-    let items = db::get_first_artists(db, limit.map(|limit| rows_through(offset, limit)))
+    let total = u32::try_from(db::count_artists(db, hidden).await?).unwrap_or(u32::MAX);
+    let items = db::get_first_artists(db, hidden, limit.map(|limit| rows_through(offset, limit)))
         .await?
         .into_iter()
         .skip(offset as usize)
@@ -166,7 +168,15 @@ pub async fn favorite_artists(
             let db = db.clone();
 
             Box::pin(async move {
-                favorite_artists(&db, Some(offset), Some(limit), _order, _order_direction).await
+                favorite_artists(
+                    &db,
+                    Some(offset),
+                    Some(limit),
+                    _order,
+                    _order_direction,
+                    hidden,
+                )
+                .await
             })
         }))),
     })
@@ -479,7 +489,9 @@ async fn album_page_ids(
             _ => None,
         },
         sources: sources.as_deref(),
-        hidden: if for_artist {
+        hidden: if request.include_hidden {
+            db::Hidden::Include
+        } else if for_artist {
             db::Hidden::ExcludeOwn
         } else {
             db::Hidden::Exclude
@@ -663,6 +675,8 @@ pub enum LibraryFavoriteTracksError {
 ///
 /// The database counts the tracks and reads only as many as the page
 /// reaches. Without a limit, the page holds every track from `offset` on.
+/// Tracks asked for by ID come back whether they're hidden or not; without
+/// IDs, hidden tracks are listed when `hidden` keeps them.
 ///
 /// # Errors
 ///
@@ -677,12 +691,14 @@ pub async fn favorite_tracks(
     limit: Option<u32>,
     #[allow(clippy::used_underscore_binding)] _order: Option<LibraryTrackOrder>,
     #[allow(clippy::used_underscore_binding)] _order_direction: Option<LibraryTrackOrderDirection>,
+    hidden: db::Hidden,
 ) -> PagingResult<LibraryTrack, LibraryFavoriteTracksError> {
     let offset = offset.unwrap_or(0);
-    let total = u32::try_from(db::count_tracks(db, track_ids).await?).unwrap_or(u32::MAX);
+    let total = u32::try_from(db::count_tracks(db, track_ids, hidden).await?).unwrap_or(u32::MAX);
     let items = db::get_first_tracks(
         db,
         track_ids,
+        hidden,
         limit.map(|limit| rows_through(offset, limit)),
     )
     .await?
@@ -715,6 +731,7 @@ pub async fn favorite_tracks(
                         Some(limit),
                         _order,
                         _order_direction,
+                        hidden,
                     )
                     .await
                 })
@@ -1444,6 +1461,7 @@ mod test {
         let result = filter_albums(
             &albums,
             &AlbumsRequest {
+                include_hidden: false,
                 sources: None,
                 sort: None,
                 filters: None,
@@ -1500,6 +1518,7 @@ mod test {
             let result = filter_albums(
                 &albums,
                 &AlbumsRequest {
+                    include_hidden: false,
                     sources: Some(vec![AlbumSource::Local]),
                     sort: None,
                     filters: None,
@@ -1545,6 +1564,7 @@ mod test {
         let result = filter_albums(
             &albums,
             &AlbumsRequest {
+                include_hidden: false,
                 sources: None,
                 sort: None,
                 filters: Some(AlbumFilters {
@@ -1592,6 +1612,7 @@ mod test {
         let result = filter_albums(
             &albums,
             &AlbumsRequest {
+                include_hidden: false,
                 sources: None,
                 sort: None,
                 filters: Some(AlbumFilters {
@@ -1639,6 +1660,7 @@ mod test {
         let result = filter_albums(
             &albums,
             &AlbumsRequest {
+                include_hidden: false,
                 sources: None,
                 sort: None,
                 filters: Some(AlbumFilters {
@@ -1686,6 +1708,7 @@ mod test {
         let result = filter_albums(
             &albums,
             &AlbumsRequest {
+                include_hidden: false,
                 sources: None,
                 sort: None,
                 filters: Some(AlbumFilters {
@@ -1733,6 +1756,7 @@ mod test {
         let result = filter_albums(
             &albums,
             &AlbumsRequest {
+                include_hidden: false,
                 sources: None,
                 sort: None,
                 filters: Some(AlbumFilters {
@@ -1780,6 +1804,7 @@ mod test {
         let result = filter_albums(
             &albums,
             &AlbumsRequest {
+                include_hidden: false,
                 sources: None,
                 sort: None,
                 filters: Some(AlbumFilters {
@@ -1827,6 +1852,7 @@ mod test {
         let result = filter_albums(
             &albums,
             &AlbumsRequest {
+                include_hidden: false,
                 sources: None,
                 sort: None,
                 filters: Some(AlbumFilters {
@@ -1874,6 +1900,7 @@ mod test {
         let result = filter_albums(
             &albums,
             &AlbumsRequest {
+                include_hidden: false,
                 sources: None,
                 sort: None,
                 filters: Some(AlbumFilters {
@@ -1921,6 +1948,7 @@ mod test {
         let result = filter_albums(
             &albums,
             &AlbumsRequest {
+                include_hidden: false,
                 sources: None,
                 sort: None,
                 filters: Some(AlbumFilters {
@@ -2550,6 +2578,7 @@ mod test {
             another_first_artist_album,
         ];
         let request = AlbumsRequest {
+            include_hidden: false,
             sources: None,
             sort: None,
             filters: Some(AlbumFilters {
@@ -2600,6 +2629,7 @@ mod test {
 
             let albums = vec![lp, single, compilation];
             let request = AlbumsRequest {
+                include_hidden: false,
                 sources: None,
                 sort: None,
                 filters: Some(AlbumFilters {
@@ -2647,6 +2677,7 @@ mod test {
         let album_list = vec![rock_album, jazz_album, rock_songs_album];
         // Filter for artist_id=100 AND name contains "rock"
         let request = AlbumsRequest {
+            include_hidden: false,
             sources: None,
             sort: None,
             filters: Some(AlbumFilters {
@@ -2682,6 +2713,7 @@ mod test {
         let result1_count = filter_albums(
             &albums,
             &AlbumsRequest {
+                include_hidden: false,
                 sources: None,
                 sort: None,
                 filters: Some(AlbumFilters {
@@ -2698,6 +2730,7 @@ mod test {
         let result2_count = filter_albums(
             &albums,
             &AlbumsRequest {
+                include_hidden: false,
                 sources: None,
                 sort: None,
                 filters: Some(AlbumFilters {
@@ -2796,6 +2829,7 @@ mod test {
 
             // Filter for the specific Tidal artist API ID
             let request = AlbumsRequest {
+                include_hidden: false,
                 sources: None,
                 sort: None,
                 filters: Some(AlbumFilters {
@@ -2842,6 +2876,7 @@ mod test {
             // Filter for a Qobuz source with the same ID string - should NOT match
             // because the source is different
             let request = AlbumsRequest {
+                include_hidden: false,
                 sources: None,
                 sort: None,
                 filters: Some(AlbumFilters {
@@ -2882,6 +2917,7 @@ mod test {
 
             // Filter for the correct source but wrong ID - should NOT match
             let request = AlbumsRequest {
+                include_hidden: false,
                 sources: None,
                 sort: None,
                 filters: Some(AlbumFilters {
@@ -2928,6 +2964,7 @@ mod test {
 
             // No artist_api_id filter - should return all
             let request = AlbumsRequest {
+                include_hidden: false,
                 sources: None,
                 sort: None,
                 filters: Some(AlbumFilters {
@@ -2967,6 +3004,7 @@ mod test {
 
             // Filter for Tidal source should match
             let tidal_request = AlbumsRequest {
+                include_hidden: false,
                 sources: None,
                 sort: None,
                 filters: Some(AlbumFilters {
@@ -2983,6 +3021,7 @@ mod test {
 
             // Filter for Qobuz source should also match
             let qobuz_request = AlbumsRequest {
+                include_hidden: false,
                 sources: None,
                 sort: None,
                 filters: Some(AlbumFilters {

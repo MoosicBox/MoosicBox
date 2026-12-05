@@ -33,6 +33,7 @@
 //!         offset: 0,
 //!         limit: 20,
 //!     }),
+//!     include_hidden: false,
 //! };
 //! ```
 
@@ -71,6 +72,10 @@ pub struct AlbumsRequest {
     pub filters: Option<AlbumFilters>,
     /// Optional pagination parameters
     pub page: Option<PagingRequest>,
+    /// Whether to list hidden albums, and the albums of hidden artists, too.
+    /// Only library albums can be hidden.
+    #[serde(default)]
+    pub include_hidden: bool,
 }
 
 /// Filter criteria for album queries.

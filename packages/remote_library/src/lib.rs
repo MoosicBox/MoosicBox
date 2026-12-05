@@ -398,7 +398,7 @@ impl MusicApi for RemoteLibraryMusicApi {
         request: &AlbumsRequest,
     ) -> PagingResult<Album, moosicbox_music_api::Error> {
         let url = format!(
-            "{host}/menu/albums?offset={offset}&limit={limit}{sort}{sources}{filters}",
+            "{host}/menu/albums?offset={offset}&limit={limit}{sort}{sources}{filters}{hidden}",
             host = self.host,
             offset = request.page.as_ref().map_or(0, |x| x.offset),
             limit = request.page.as_ref().map_or(100, |x| x.limit),
@@ -448,6 +448,11 @@ impl MusicApi for RemoteLibraryMusicApi {
                         )),
                 )
             }),
+            hidden = if request.include_hidden {
+                "&includeHidden=true"
+            } else {
+                ""
+            },
         );
 
         let req = CLIENT
@@ -636,6 +641,7 @@ impl MusicApi for RemoteLibraryMusicApi {
         _order_direction: Option<AlbumOrderDirection>,
     ) -> PagingResult<Album, moosicbox_music_api::Error> {
         let request = AlbumsRequest {
+            include_hidden: false,
             page: Some(PagingRequest {
                 offset: offset.unwrap_or(0),
                 limit: limit.unwrap_or(100),

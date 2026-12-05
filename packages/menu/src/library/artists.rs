@@ -6,7 +6,10 @@
 #![allow(clippy::module_name_repetitions)]
 
 use moosicbox_json_utils::database::DatabaseFetchError;
-use moosicbox_library::{db::get_artists, models::LibraryArtist};
+use moosicbox_library::{
+    db::{Hidden, get_first_artists},
+    models::LibraryArtist,
+};
 use moosicbox_music_models::{AlbumSource, ArtistSort};
 use serde::{Deserialize, Serialize};
 use switchy_database::profiles::LibraryDatabase;
@@ -22,6 +25,9 @@ pub struct ArtistsRequest {
     pub sort: Option<ArtistSort>,
     /// Filters to apply to the artist query
     pub filters: ArtistFilters,
+    /// Whether to list hidden artists too
+    #[serde(default)]
+    pub include_hidden: bool,
 }
 
 /// Filter criteria for artist queries.
@@ -84,7 +90,8 @@ pub enum GetArtistsError {
 
 /// Retrieves all artists from the library with filtering and sorting.
 ///
-/// Fetches all artists from the database, applies the specified filters (name, search),
+/// Fetches all artists from the database, hidden ones too when the request
+/// includes them, applies the specified filters (name, search),
 /// and sorts them according to the requested sort order. This is the main entry point
 /// for querying artists from the library.
 ///
@@ -95,7 +102,12 @@ pub async fn get_all_artists(
     db: &LibraryDatabase,
     request: &ArtistsRequest,
 ) -> Result<Vec<LibraryArtist>, GetArtistsError> {
-    let artists = get_artists(db).await?;
+    let hidden = if request.include_hidden {
+        Hidden::Include
+    } else {
+        Hidden::Exclude
+    };
+    let artists = get_first_artists(db, hidden, None).await?;
 
     Ok(sort_artists(filter_artists(artists, request), request))
 }
@@ -130,6 +142,7 @@ mod tests {
                 name: Some("the".to_string()),
                 search: None,
             },
+            include_hidden: false,
         };
 
         let filtered = filter_artists(artists, &request);
@@ -154,6 +167,7 @@ mod tests {
                 name: Some("metal".to_string()),
                 search: None,
             },
+            include_hidden: false,
         };
 
         let filtered = filter_artists(artists, &request);
@@ -176,6 +190,7 @@ mod tests {
                 name: None,
                 search: Some("ac/dc".to_string()),
             },
+            include_hidden: false,
         };
 
         let filtered = filter_artists(artists, &request);
@@ -199,6 +214,7 @@ mod tests {
                 name: None,
                 search: None,
             },
+            include_hidden: false,
         };
 
         let filtered = filter_artists(artists, &request);
@@ -220,6 +236,7 @@ mod tests {
                 name: Some("nonexistent".to_string()),
                 search: None,
             },
+            include_hidden: false,
         };
 
         let filtered = filter_artists(artists, &request);
@@ -242,6 +259,7 @@ mod tests {
                 name: None,
                 search: None,
             },
+            include_hidden: false,
         };
 
         let sorted = sort_artists(artists, &request);
@@ -266,6 +284,7 @@ mod tests {
                 name: None,
                 search: None,
             },
+            include_hidden: false,
         };
 
         let sorted = sort_artists(artists, &request);
@@ -289,6 +308,7 @@ mod tests {
                 name: None,
                 search: None,
             },
+            include_hidden: false,
         };
 
         let sorted = sort_artists(artists, &request);
@@ -313,6 +333,7 @@ mod tests {
                 name: None,
                 search: None,
             },
+            include_hidden: false,
         };
 
         let sorted = sort_artists(artists, &request);
@@ -338,6 +359,7 @@ mod tests {
                 name: Some("the".to_string()),
                 search: Some("rock".to_string()),
             },
+            include_hidden: false,
         };
 
         let filtered = filter_artists(artists, &request);
@@ -368,6 +390,7 @@ mod tests {
                 name: Some("band".to_string()),
                 search: None,
             },
+            include_hidden: false,
         };
 
         // First filter, then sort (matching the get_all_artists behavior)
@@ -398,6 +421,7 @@ mod tests {
                 name: Some("神起".to_string()),
                 search: None,
             },
+            include_hidden: false,
         };
 
         let filtered = filter_artists(artists, &request);
@@ -422,6 +446,7 @@ mod tests {
                 name: Some("björk".to_string()),
                 search: None,
             },
+            include_hidden: false,
         };
 
         let filtered = filter_artists(artists, &request);
@@ -446,6 +471,7 @@ mod tests {
                 name: Some(String::new()),
                 search: None,
             },
+            include_hidden: false,
         };
 
         let filtered = filter_artists(artists, &request);
@@ -469,6 +495,7 @@ mod tests {
                 name: Some(" ".to_string()),
                 search: None,
             },
+            include_hidden: false,
         };
 
         let filtered = filter_artists(artists, &request);
@@ -493,6 +520,7 @@ mod tests {
                 name: None,
                 search: None,
             },
+            include_hidden: false,
         };
 
         let sorted = sort_artists(artists, &request);
@@ -520,6 +548,7 @@ mod tests {
                 name: None,
                 search: None,
             },
+            include_hidden: false,
         };
 
         let sorted = sort_artists(artists, &request);
@@ -546,6 +575,7 @@ mod tests {
                 name: None,
                 search: None,
             },
+            include_hidden: false,
         };
 
         let sorted = sort_artists(artists, &request);
@@ -568,6 +598,7 @@ mod tests {
                 name: None,
                 search: None,
             },
+            include_hidden: false,
         };
 
         let sorted = sort_artists(artists, &request);
@@ -587,6 +618,7 @@ mod tests {
                 name: None,
                 search: None,
             },
+            include_hidden: false,
         };
 
         let sorted = sort_artists(artists, &request);
@@ -605,6 +637,7 @@ mod tests {
                 name: Some("test".to_string()),
                 search: None,
             },
+            include_hidden: false,
         };
 
         let filtered = filter_artists(artists, &request);

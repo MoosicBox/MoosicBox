@@ -290,6 +290,8 @@ pub struct GetArtistsQuery {
     name: Option<String>,
     /// Generic search query
     search: Option<String>,
+    /// Whether to list hidden artists too
+    include_hidden: Option<bool>,
 }
 
 /// HTTP endpoint for retrieving artists based on query criteria.
@@ -312,6 +314,7 @@ pub struct GetArtistsQuery {
             ("sort" = Option<String>, Query, description = "Order to sort by"),
             ("name" = Option<String>, Query, description = "Name to filter by"),
             ("search" = Option<String>, Query, description = "Query to generically search by"),
+            ("includeHidden" = Option<bool>, Query, description = "List hidden artists too"),
         ),
         responses(
             (
@@ -354,6 +357,7 @@ pub async fn get_artists_endpoint(
             name: query.name.clone().map(|s| s.to_lowercase()),
             search: query.search.clone().map(|s| s.to_lowercase()),
         },
+        include_hidden: query.include_hidden == Some(true),
     };
 
     Ok(Json(
@@ -392,6 +396,8 @@ pub struct GetAlbumsQuery {
     offset: Option<u32>,
     /// Page limit for pagination
     limit: Option<u32>,
+    /// Whether to list hidden albums, and the albums of hidden artists, too
+    include_hidden: Option<bool>,
 }
 
 /// HTTP endpoint for retrieving albums based on query criteria.
@@ -421,6 +427,7 @@ pub struct GetAlbumsQuery {
             ("apiSource" = Option<ApiSource>, Query, description = "ApiSource to search the artist by"),
             ("offset" = Option<u32>, Query, description = "Page offset"),
             ("limit" = Option<u32>, Query, description = "Page limit"),
+            ("includeHidden" = Option<bool>, Query, description = "List hidden albums, and the albums of hidden artists, too"),
         ),
         responses(
             (
@@ -493,6 +500,7 @@ pub async fn get_albums_endpoint(
                 })
                 .transpose()?,
         }),
+        include_hidden: query.include_hidden == Some(true),
     };
 
     let api = music_apis

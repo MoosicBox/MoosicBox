@@ -316,6 +316,9 @@ and tracks, and hiding an album hides its tracks. A hidden album or artist
 still opens by its ID, and lists what it holds apart from items hidden
 themselves. Tracks asked for by ID, like those in a queue or playlist, come
 back whether they're hidden or not.
+Listings show hidden items too when asked: `AlbumsRequest::include_hidden`,
+or `includeHidden=true` on the `/favorites/albums`, `/favorites/artists`
+and `/favorites/tracks` endpoints.
 
 ### API Integration (`api` feature)
 
