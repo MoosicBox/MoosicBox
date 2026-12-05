@@ -11,14 +11,12 @@ use hyperchad::{renderer::Content, router::RouteRequest};
 use moosicbox_app_native_ui::{TrackList, dialog_slot, playlists as ui, toast};
 use moosicbox_music_models::{ApiSource, api::ApiTrack};
 use moosicbox_playlist_models::{AddPlaylistTracks, ApiPlaylist, CreatePlaylist, UpdatePlaylist};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Deserialize;
 use switchy::http::models::Method;
 
 use crate::{
     STATE, convert_state,
-    routes::{
-        CLIENT, ForServer as _, RouteError, album_music_api, require_ready_connection, titled,
-    },
+    routes::{CLIENT, RouteError, album_music_api, server_host, server_json, server_ok, titled},
 };
 
 /// A form naming a playlist.
@@ -46,7 +44,7 @@ struct NameForm {
 /// * [`RouteError::Reqwest`] if a request to the server fails
 /// * [`RouteError::RouteFailed`] if the server returns an error response
 pub async fn playlists_route(req: RouteRequest) -> Result<Option<Content>, RouteError> {
-    let host = host().await?;
+    let host = server_host().await?;
 
     Ok(Some(match req.method {
         Method::Get => {
@@ -129,7 +127,7 @@ pub async fn playlists_route(req: RouteRequest) -> Result<Option<Content>, Route
 /// * [`RouteError::Reqwest`] if a request to the server fails
 /// * [`RouteError::RouteFailed`] if the server returns an error response
 pub async fn playlist_tracks_route(req: RouteRequest) -> Result<Content, RouteError> {
-    let host = host().await?;
+    let host = server_host().await?;
     let id = playlist_id(&req)?;
 
     match req.method {
@@ -180,7 +178,7 @@ pub async fn move_track(
     from: u16,
     to: u16,
 ) -> Result<hyperchad::template::Containers, RouteError> {
-    let host = host().await?;
+    let host = server_host().await?;
     server_ok(
         CLIENT
             .post(&format!("{host}/playlist/playlist-tracks/move"))
@@ -207,7 +205,7 @@ pub async fn add_to_playlist_route(req: RouteRequest) -> Result<Content, RouteEr
     if !matches!(req.method, Method::Get) {
         return Err(RouteError::UnsupportedMethod);
     }
-    let host = host().await?;
+    let host = server_host().await?;
 
     let selection = ["queue", "source", "albumId", "trackId"]
         .into_iter()
@@ -246,7 +244,7 @@ pub async fn add_to_playlist_route(req: RouteRequest) -> Result<Content, RouteEr
 /// * [`RouteError::Reqwest`] if a request to the server fails
 /// * [`RouteError::RouteFailed`] if the server returns an error response
 pub async fn liked_tracks_route(req: RouteRequest) -> Result<Content, RouteError> {
-    let host = host().await?;
+    let host = server_host().await?;
 
     let track = match req.method {
         Method::Get => {
@@ -315,7 +313,7 @@ pub async fn liked_tracks_route(req: RouteRequest) -> Result<Content, RouteError
 /// * [`RouteError::Reqwest`] if the request to the server fails
 /// * [`RouteError::RouteFailed`] if the server returns an error response
 pub async fn fetch_liked_tracks() -> Result<ui::LikedTracks, RouteError> {
-    let host = host().await?;
+    let host = server_host().await?;
     Ok(ui::LikedTracks::new(&fetch_liked(&host).await?))
 }
 
@@ -327,7 +325,7 @@ pub async fn fetch_liked_tracks() -> Result<ui::LikedTracks, RouteError> {
 /// * [`RouteError::Reqwest`] if the request to the server fails
 /// * [`RouteError::RouteFailed`] if the server returns an error response
 pub async fn fetch_track_list(list: TrackList) -> Result<Vec<ApiTrack>, RouteError> {
-    let host = host().await?;
+    let host = server_host().await?;
     match list {
         TrackList::Playlist { id } => fetch_tracks(&host, id).await,
         TrackList::Liked => fetch_liked(&host).await,
@@ -399,11 +397,6 @@ fn playlist_id(req: &RouteRequest) -> Result<u64, RouteError> {
         .parse::<u64>()?)
 }
 
-async fn host() -> Result<String, RouteError> {
-    let state = convert_state(&STATE).await;
-    Ok(require_ready_connection(&state)?.api_url.clone())
-}
-
 async fn fetch_playlists(host: &str) -> Result<Vec<ApiPlaylist>, RouteError> {
     server_json(CLIENT.get(&format!("{host}/playlist/playlists"))).await
 }
@@ -430,27 +423,4 @@ async fn fetch_tracks(host: &str, id: u64) -> Result<Vec<ApiTrack>, RouteError> 
             .query_param("playlistId", &id.to_string()),
     )
     .await
-}
-
-/// Sends `request` to the server and parses its JSON answer.
-async fn server_json<T: DeserializeOwned>(
-    request: switchy::http::RequestBuilder,
-) -> Result<T, RouteError> {
-    let response = server_ok(request).await?;
-    Ok(response.json().await?)
-}
-
-/// Sends `request` to the server, failing unless it succeeds.
-async fn server_ok(
-    request: switchy::http::RequestBuilder,
-) -> Result<switchy::http::Response, RouteError> {
-    let response = request.for_server().send().await?;
-
-    if !response.status().is_success() {
-        let message = format!("Error: {} {}", response.status(), response.text().await?);
-        log::error!("{message}");
-        return Err(RouteError::RouteFailed(message.into()));
-    }
-
-    Ok(response)
 }

@@ -77,7 +77,8 @@ pub fn artist_cover_url(
 
 /// Renders an artist's cover `size` pixels wide, sized for the screen's pixel
 /// density. See [`crate::cover_img`].
-fn artist_cover_img(host: &str, artist: &ApiArtist, size: u16) -> Containers {
+#[must_use]
+pub fn artist_cover_img(host: &str, artist: &ApiArtist, size: u16) -> Containers {
     crate::cover_img(
         size,
         artist

@@ -81,6 +81,51 @@ impl ForServer for switchy::http::RequestBuilder {
 pub static CLIENT: LazyLock<switchy::http::Client> =
     LazyLock::new(|| switchy::http::Client::builder().build().unwrap());
 
+/// The API URL of the connected server.
+///
+/// # Errors
+///
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::BackendUnavailable`] if the connection isn't ready
+pub async fn server_host() -> Result<String, RouteError> {
+    let state = convert_state(&STATE).await;
+    Ok(require_ready_connection(&state)?.api_url.clone())
+}
+
+/// Sends `request` to the server and parses its JSON answer.
+///
+/// # Errors
+///
+/// * [`RouteError::Reqwest`] if the request fails or the answer isn't the
+///   expected JSON
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn server_json<T: serde::de::DeserializeOwned>(
+    request: switchy::http::RequestBuilder,
+) -> Result<T, RouteError> {
+    let response = server_ok(request).await?;
+    Ok(response.json().await?)
+}
+
+/// Sends `request` to the server, failing unless it succeeds.
+///
+/// # Errors
+///
+/// * [`RouteError::Reqwest`] if the request fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn server_ok(
+    request: switchy::http::RequestBuilder,
+) -> Result<switchy::http::Response, RouteError> {
+    let response = request.for_server().send().await?;
+
+    if !response.status().is_success() {
+        let message = format!("Error: {} {}", response.status(), response.text().await?);
+        log::error!("{message}");
+        return Err(RouteError::RouteFailed(message.into()));
+    }
+
+    Ok(response)
+}
+
 /// Errors that can occur during route handling.
 #[derive(Debug, thiserror::Error)]
 pub enum RouteError {

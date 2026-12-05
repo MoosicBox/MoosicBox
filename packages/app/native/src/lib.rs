@@ -38,6 +38,7 @@ pub mod actions;
 mod backups;
 mod downloads;
 mod events;
+mod hidden;
 pub mod host;
 mod lyrics;
 mod new_releases;
@@ -254,6 +255,9 @@ impl AppRoutes for Router {
         })
         .with_route_result("/liked-tracks", |req| async move {
             routes::answer(req, playlists::liked_tracks_route).await
+        })
+        .with_route_result("/hidden", |req| async move {
+            routes::answer(req, hidden::hidden_route).await
         })
         .with_route_result("/playlists/add", |req| async move {
             routes::answer(req, playlists::add_to_playlist_route).await

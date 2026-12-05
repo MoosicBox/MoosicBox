@@ -100,6 +100,8 @@ pub fn settings_page_content(
                 (music_api_settings_section(&music_api_settings, None))
             }
 
+            (hidden_items())
+
             section {
                 (crate::backups::backups_section_loader())
             }
@@ -110,6 +112,30 @@ pub fn settings_page_content(
 
             (reset())
             (about(version))
+        }
+    }
+}
+
+/// Renders a link to the hidden artists, albums and tracks.
+fn hidden_items() -> Containers {
+    container! {
+        section #settings-hidden gap=10 {
+            h2 { "Hidden" }
+            div color=#aaa {
+                "Artists, albums and tracks you hide stay out of your library, search and shuffle."
+            }
+            div direction=row {
+                anchor
+                    href=(crate::hidden::HIDDEN_ROUTE)
+                    border-radius=5
+                    background=#111
+                    border="2, #222"
+                    padding-x=10
+                    padding-y=5
+                {
+                    "See hidden items"
+                }
+            }
         }
     }
 }

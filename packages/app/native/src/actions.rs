@@ -13,6 +13,7 @@ use hyperchad::{
 use moosicbox_app_native_ui::{Action, DialogChoice, TrackList, confirm_dialog, menus};
 use moosicbox_app_state::AppStateError;
 use moosicbox_app_state::REMOTE_MUSIC_APIS;
+use moosicbox_library_models::HiddenKind;
 use moosicbox_music_api::SourceToMusicApi as _;
 use moosicbox_music_models::api::{ApiAlbum, ApiArtist, ApiTrack};
 use moosicbox_session_models::{PlaybackTarget, UpdateSession, UpdateSessionPlaylist};
@@ -235,7 +236,8 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
             let liked = crate::playlists::fetch_liked_tracks()
                 .await
                 .is_ok_and(|liked| liked.contains(&track));
-            show(menus::track_menu(&track, liked)).await;
+            let hidden = is_hidden(HiddenKind::Track, &track.track_id, &track.api_source).await;
+            show(menus::track_menu(&track, liked, hidden)).await;
             Ok(())
         }
         Action::ShowAlbumMenu {
@@ -251,7 +253,8 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                 .map_err(|e| AppStateError::unknown(e.to_string()))?
                 .ok_or_else(|| AppStateError::unknown("that album no longer exists"))?
                 .into();
-            show(menus::album_menu(&album)).await;
+            let hidden = is_hidden(HiddenKind::Album, &album.album_id, &album.api_source).await;
+            show(menus::album_menu(&album, hidden)).await;
             Ok(())
         }
         Action::ShowArtistMenu {
@@ -267,7 +270,8 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                 .map_err(|e| AppStateError::unknown(e.to_string()))?
                 .ok_or_else(|| AppStateError::unknown("that artist no longer exists"))?
                 .into();
-            show(menus::artist_menu(&artist)).await;
+            let hidden = is_hidden(HiddenKind::Artist, &artist.artist_id, &artist.api_source).await;
+            show(menus::artist_menu(&artist, hidden)).await;
             Ok(())
         }
         Action::TogglePlayback
@@ -819,6 +823,26 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                     .await
                 }
             }
+        }
+    }
+}
+
+/// Whether the item of `kind` with `id` from `source` is hidden. Items that
+/// can't be hidden, and items whose state can't be fetched, aren't.
+async fn is_hidden(
+    kind: HiddenKind,
+    id: &moosicbox_music_models::id::Id,
+    source: &moosicbox_music_models::ApiSource,
+) -> bool {
+    if !moosicbox_app_native_ui::hidden::can_hide(source) {
+        return false;
+    }
+
+    match crate::hidden::fetch_hidden_items().await {
+        Ok(hidden) => hidden.contains(kind, id),
+        Err(e) => {
+            log::warn!("Couldn't load the hidden items: {e:?}");
+            false
         }
     }
 }

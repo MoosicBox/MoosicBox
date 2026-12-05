@@ -11,6 +11,7 @@ use hyperchad::{
     actions::{ActionEffect, ActionType},
     template::{Containers, IntoActionEffect, container},
 };
+use moosicbox_library_models::HiddenKind;
 use moosicbox_music_models::{
     ApiSource, TrackApiSource,
     api::{ApiAlbum, ApiArtist, ApiTrack},
@@ -19,7 +20,7 @@ use moosicbox_music_models::{
 
 use crate::{
     Action, DIALOG_ID, DialogChoice, albums, artists::artist_page_url, dialog, dialog_button,
-    playlists, public_img,
+    hidden, playlists, public_img,
 };
 
 const ICON_SIZE: u16 = 16;
@@ -53,9 +54,10 @@ pub fn show_artist_menu(artist_id: &Id, api_source: &ApiSource) -> Action {
 }
 
 /// Renders a track's menu: queue it, add it to a playlist, like it, download
-/// it, or go to its album or artist. `liked` is whether it's liked.
+/// it, hide it, or go to its album or artist. `liked` is whether it's liked,
+/// and `hidden` whether it's hidden.
 #[must_use]
-pub fn track_menu(track: &ApiTrack, liked: bool) -> Containers {
+pub fn track_menu(track: &ApiTrack, liked: bool, hidden: bool) -> Containers {
     let queue = |next| Action::QueueTracks {
         track_ids: vec![track.track_id.clone()],
         api_source: track.api_source.clone(),
@@ -98,6 +100,7 @@ pub fn track_menu(track: &ApiTrack, liked: bool) -> Containers {
                     albums::encode_query_value(&track.track_id.to_string()),
                 )))
             }
+            (hide_item(HiddenKind::Track, &track.track_id, &track.api_source, hidden))
             (link_item("Go to album", public_img!("album.svg"), &album_url))
             (link_item("Go to artist", public_img!("speaker-white.svg"), &artist_url))
         },
@@ -105,9 +108,10 @@ pub fn track_menu(track: &ApiTrack, liked: bool) -> Containers {
 }
 
 /// Renders an album's menu: play or queue it, add it to a playlist,
-/// download it, or go to its artist.
+/// download it, hide it, or go to its artist. `hidden` is whether it's
+/// hidden.
 #[must_use]
-pub fn album_menu(album: &ApiAlbum) -> Containers {
+pub fn album_menu(album: &ApiAlbum, hidden: bool) -> Containers {
     let album_query = format!(
         "source={}&albumId={}",
         album.api_source,
@@ -148,15 +152,17 @@ pub fn album_menu(album: &ApiAlbum) -> Containers {
             @if !album.api_source.is_library() {
                 (post_item("Download", public_img!("download-white.svg"), &format!("/download?{album_query}")))
             }
+            (hide_item(HiddenKind::Album, &album.album_id, &album.api_source, hidden))
             (link_item("Go to artist", public_img!("speaker-white.svg"), &artist_url))
         },
     )
 }
 
 /// Renders an artist's menu: play or shuffle their albums and singles, queue
-/// them, or go to the artist's page.
+/// them, hide the artist, or go to the artist's page. `hidden` is whether
+/// the artist is hidden.
 #[must_use]
-pub fn artist_menu(artist: &ApiArtist) -> Containers {
+pub fn artist_menu(artist: &ApiArtist, hidden: bool) -> Containers {
     let play = |shuffle| Action::PlayArtist {
         artist_id: artist.artist_id.clone(),
         api_source: artist.api_source.clone(),
@@ -181,9 +187,26 @@ pub fn artist_menu(artist: &ApiArtist) -> Containers {
             (action_item("Shuffle", public_img!("playlist-white.svg"), play(true)))
             (action_item("Play next", public_img!("next-button-white.svg"), queue(true)))
             (action_item("Add to queue", public_img!("plus-white.svg"), queue(false)))
+            (hide_item(HiddenKind::Artist, &artist.artist_id, &artist.api_source, hidden))
             (link_item("Go to artist", public_img!("speaker-white.svg"), &artist_url))
         },
     )
+}
+
+/// Renders the item that hides the item of `kind` with `id`, or unhides it
+/// when `hidden`. Only library items can be hidden; others get no item.
+fn hide_item(kind: HiddenKind, id: &Id, source: &ApiSource, hidden: bool) -> Containers {
+    let url = hidden::hidden_item_url(kind, id);
+
+    container! {
+        @if hidden::can_hide(source) {
+            @if hidden {
+                (delete_item("Unhide", public_img!("eye-white.svg"), &url))
+            } @else {
+                (post_item("Hide", public_img!("eye-off-white.svg"), &url))
+            }
+        }
+    }
 }
 
 /// Renders a menu titled `title` over `subtitle`, with `items` and a way to
@@ -283,10 +306,10 @@ mod tests {
             ..ApiTrack::default()
         };
 
-        let unliked = render(&track_menu(&track, false));
+        let unliked = render(&track_menu(&track, false, false));
         assert!(unliked.contains("Song") && unliked.contains("Like"));
         assert!(unliked.contains("/playlists/add?source=Library&amp;trackId=5"));
-        assert!(render(&track_menu(&track, true)).contains("Unlike"));
+        assert!(render(&track_menu(&track, true, false)).contains("Unlike"));
     }
 
     #[test_log::test]
@@ -298,7 +321,7 @@ mod tests {
             ..ApiAlbum::default()
         };
 
-        let html = render(&album_menu(&album));
+        let html = render(&album_menu(&album, false));
         assert!(html.contains("Record") && html.contains("Add to playlist"));
         assert!(!html.contains("Download"));
     }
@@ -312,12 +335,58 @@ mod tests {
             ..ApiArtist::default()
         };
 
-        let html = render(&artist_menu(&artist));
+        let html = render(&artist_menu(&artist, false));
         assert!(html.contains("Band"));
         for label in ["Play", "Shuffle", "Play next", "Add to queue"] {
             assert!(html.contains(label), "missing {label}");
         }
         assert!(html.contains("QueueArtist"));
         assert!(html.contains("/artists?artistId=4&amp;source=Library"));
+    }
+
+    #[test_log::test]
+    fn test_library_items_hide_and_unhide_from_their_menus() {
+        let track = ApiTrack {
+            track_id: Id::Number(5),
+            api_source: ApiSource::library(),
+            ..ApiTrack::default()
+        };
+        let album = ApiAlbum {
+            album_id: Id::Number(3),
+            api_source: ApiSource::library(),
+            ..ApiAlbum::default()
+        };
+        let artist = ApiArtist {
+            artist_id: Id::Number(4),
+            api_source: ApiSource::library(),
+            ..ApiArtist::default()
+        };
+
+        for (menu, url) in [
+            (
+                track_menu(&track, false, false),
+                "/hidden?kind=TRACK&amp;id=5",
+            ),
+            (album_menu(&album, false), "/hidden?kind=ALBUM&amp;id=3"),
+            (artist_menu(&artist, false), "/hidden?kind=ARTIST&amp;id=4"),
+        ] {
+            let html = render(&menu);
+            assert!(html.contains(">Hide<") && html.contains(url), "{html}");
+            assert!(!html.contains("Unhide"));
+        }
+
+        let html = render(&album_menu(&album, true));
+        assert!(html.contains("Unhide") && !html.contains(">Hide<"));
+    }
+
+    #[test_log::test]
+    fn test_streaming_items_can_t_be_hidden() {
+        let album = ApiAlbum {
+            album_id: Id::Number(3),
+            api_source: ApiSource::register("Hide", "Hide"),
+            ..ApiAlbum::default()
+        };
+
+        assert!(!render(&album_menu(&album, false)).contains("/hidden"));
     }
 }
