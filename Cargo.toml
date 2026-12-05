@@ -728,6 +728,7 @@ home = "0.5.12"
 hostname = "0.4.2"
 html-escape = "0.3.0"
 http = "1.5.0"
+iana-time-zone = { version = "0.1.65", default-features = false }
 id3 = "1.17.2"
 ignore = { version = "0.4.33", default-features = false }
 image = "0.25.10"

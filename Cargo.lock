@@ -10923,6 +10923,7 @@ dependencies = [
  "bytesize",
  "hyperchad",
  "hyperchad_renderer_egui",
+ "iana-time-zone",
  "log 0.4.34",
  "moosicbox_app_models",
  "moosicbox_audio_pipeline_models",

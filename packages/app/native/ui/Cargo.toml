@@ -40,6 +40,7 @@ moosicbox_scan_models = { workspace = true, features = ["api"] }
 moosicbox_session_models = { workspace = true }
 
 bytesize            = { workspace = true }
+iana-time-zone      = { workspace = true }
 log                 = { workspace = true }
 rust_decimal        = { workspace = true }
 rust_decimal_macros = { workspace = true }
