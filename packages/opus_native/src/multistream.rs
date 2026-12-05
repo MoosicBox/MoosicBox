@@ -195,9 +195,6 @@ fn self_delimited(data: &[u8]) -> Result<(Vec<u8>, usize)> {
 
 fn duration(packet: &[u8], rate: SampleRate) -> Result<usize> {
     let frames = framing::parse_frames(packet)?;
-    if frames.iter().any(|x| x.len() > 1275) {
-        return Err(invalid("oversized Opus frame"));
-    }
     let tenths = usize::from(Toc::parse(packet[0]).frame_duration_tenths_ms()) * frames.len();
     if tenths == 0 || tenths > 1200 {
         return Err(invalid("invalid Opus packet duration"));

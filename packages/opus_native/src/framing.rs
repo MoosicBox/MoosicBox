@@ -10,6 +10,10 @@
 
 use crate::{Error, Result, Toc};
 
+/// Largest frame a packet may carry (RFC 6716 R2: no implicit frame length is
+/// larger than 1275 bytes; explicit lengths cannot exceed it).
+const MAX_FRAME_BYTES: usize = 1275;
+
 fn decode_frame_length(data: &[u8]) -> Result<(usize, usize)> {
     if data.is_empty() {
         return Err(Error::InvalidPacket("Empty frame length data".into()));
@@ -228,13 +232,19 @@ pub fn parse_frames(packet: &[u8]) -> Result<Vec<&[u8]>> {
 
     let toc = Toc::parse(packet[0]);
 
-    match toc.frame_count_code() {
+    let frames = match toc.frame_count_code() {
         0 => parse_code0(packet),
         1 => parse_code1(packet),
         2 => parse_code2(packet),
         3 => parse_code3(packet),
         _ => unreachable!("frame_count_code is 2 bits, max value 3"),
+    }?;
+    if frames.iter().any(|frame| frame.len() > MAX_FRAME_BYTES) {
+        return Err(Error::InvalidPacket(format!(
+            "Frame exceeds {MAX_FRAME_BYTES} bytes (R2)"
+        )));
     }
+    Ok(frames)
 }
 
 #[cfg(test)]
@@ -247,6 +257,34 @@ mod tests {
         let frames = parse_frames(packet).unwrap();
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0], &[0x01, 0x02, 0x03]);
+    }
+
+    #[test_log::test]
+    fn frames_longer_than_1275_bytes_are_rejected() {
+        // Code 0: one implicit frame.
+        let mut packet = vec![0_u8; 1 + 1275];
+        assert!(parse_frames(&packet).is_ok());
+        packet.push(0);
+        assert!(parse_frames(&packet).is_err());
+
+        // Code 1: two implicit frames of half the payload each.
+        let mut packet = vec![0b0000_0001; 1 + 2 * 1275];
+        assert!(parse_frames(&packet).is_ok());
+        packet.extend([0, 0]);
+        assert!(parse_frames(&packet).is_err());
+
+        // Code 2: the implicit second frame.
+        let mut packet = vec![0b0000_0010, 1, 0];
+        packet.resize(3 + 1276, 0);
+        assert!(parse_frames(&packet).is_err());
+
+        // Code 3 CBR and VBR (last frame implicit).
+        let mut packet = vec![0b0000_0011, 0b0000_0010];
+        packet.resize(2 + 2 * 1276, 0);
+        assert!(parse_frames(&packet).is_err());
+        let mut packet = vec![0b0000_0011, 0b1000_0010, 1, 0];
+        packet.resize(5 + 1276, 0);
+        assert!(parse_frames(&packet).is_err());
     }
 
     #[test_log::test]
