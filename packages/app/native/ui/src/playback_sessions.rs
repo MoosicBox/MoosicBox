@@ -1,14 +1,16 @@
 //! Playback session management UI components.
 //!
 //! This module provides UI templates for listing playback sessions and for
-//! switching between, renaming and deleting them.
+//! switching between, renaming and deleting them, and scheduling their start.
 
 #![allow(clippy::module_name_repetitions)]
 
 use hyperchad::template::{Containers, container};
 use moosicbox_session_models::ApiSession;
 
-use crate::{PLAYBACK_SESSIONS_CONTENT_ID, confirm_delete_url, public_img};
+use crate::{
+    PLAYBACK_SESSIONS_CONTENT_ID, confirm_delete_url, public_img, schedules::session_schedules,
+};
 
 const ICON_SIZE: u16 = 20;
 const PREVIEW_TRACKS: usize = 4;
@@ -98,6 +100,7 @@ fn session_card(host: &str, session: &ApiSession, current: bool) -> Containers {
                         src=(public_img!("trash-white.svg"));
                 }
             }
+            (session_schedules(session))
             div { (queued_tracks_label(upcoming.len())) }
             @for track in upcoming.iter().take(PREVIEW_TRACKS) {
                 div direction=row gap=10 align-items=center {

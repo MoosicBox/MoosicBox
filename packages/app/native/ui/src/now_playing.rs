@@ -20,7 +20,9 @@ use crate::{
     is_playing,
     lyrics::lyrics_slot,
     play_queue::play_queue_content,
-    playback_quality_button, player_current_progress_from_state, player_page, seek_bar,
+    playback_quality_button, player_current_progress_from_state, player_page,
+    schedules::sleep_timer_button,
+    seek_bar,
     signal_path::signal_path_dot_slot,
     spectrum::spectrum,
     state::State,
@@ -53,6 +55,7 @@ pub fn now_playing(state: &State) -> Containers {
                         div direction=row justify-content=center align-items=center {
                             (volume(state, FOOTER_ICON_SIZE))
                             (playback_quality_button())
+                            (sleep_timer_button())
                             (signal_path_dot_slot(is_playing(state)))
                         }
                     }

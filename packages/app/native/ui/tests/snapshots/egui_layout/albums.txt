@@ -151,6 +151,7 @@ div [0 0 1000x600]
     div#audio-zones hidden
     div#playback-sessions hidden
     div#playback-quality hidden
+    div#sleep-timer hidden
     div#signal-path-popover hidden
     div#signal-path-modal hidden
     div#dialog hidden

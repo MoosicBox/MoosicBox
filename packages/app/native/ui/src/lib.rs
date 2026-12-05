@@ -24,6 +24,7 @@ pub mod playback_quality;
 pub mod playback_sessions;
 pub mod playlists;
 pub mod profile;
+pub mod schedules;
 pub mod search;
 pub mod server;
 pub mod settings;
@@ -1287,6 +1288,7 @@ fn app_layout(state: &State, content: &Containers) -> Containers {
             (audio_zones())
             (playback_sessions())
             (playback_quality::playback_quality_modal())
+            (schedules::sleep_timer_modal())
             (signal_path::signal_path_popover_shell())
             (signal_path::signal_path_modal())
             (dialog_slot())

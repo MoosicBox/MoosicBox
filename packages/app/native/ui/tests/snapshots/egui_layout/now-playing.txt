@@ -77,16 +77,18 @@ div [0 0 1000x600]
                 button#repeat-button [567 536 30x30]
                   image [573 542 18x18]
               div [260 586 454x14]
-                div#volume-slider-container [445 586 25x14]
-                  button#mute-button [445 586 25x14]
-                    image [445 586 25x14]
+                div#volume-slider-container [428 586 25x14]
+                  button#mute-button [428 586 25x14]
+                    image [428 586 25x14]
                   div#volume-slider hidden
-                button [480 586 25x14]
-                  image [480 586 25x14]
-                div [505 591 24x10]
+                button [463 586 25x14]
+                  image [463 586 25x14]
+                button [498 586 25x14]
+                  image [498 586 25x14]
+                div [523 591 24x10]
                   div hidden
-                  button#signal-path-trigger [513 591 16x10]
-                    div#signal-path-dot [513 591 16x10]
+                  button#signal-path-trigger [531 591 16x10]
+                    div#signal-path-dot [531 591 16x10]
           div#now-playing-lyrics hidden
           div [734 0 266x600]
             div#play-queue-content [734 0 266x417]
@@ -147,6 +149,7 @@ div [0 0 1000x600]
     div#audio-zones hidden
     div#playback-sessions hidden
     div#playback-quality hidden
+    div#sleep-timer hidden
     div#signal-path-popover hidden
     div#signal-path-modal hidden
     div#dialog hidden
