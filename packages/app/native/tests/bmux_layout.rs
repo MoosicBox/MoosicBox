@@ -127,7 +127,9 @@ fn actual_album_action_button_paints_svg_and_legible_label_once() {
         .iter()
         .find(|cell| cell.symbol == "P")
         .unwrap();
-    assert_eq!(cell.style.fg, Some(Color::Black));
+    // The production button sets `color=#000` on its white background, so the
+    // label keeps that exact authored color rather than a renderer fallback.
+    assert_eq!(cell.style.fg, Some(Color::Rgb(0, 0, 0)));
     assert_eq!(cell.style.bg, Some(Color::Rgb(255, 255, 255)));
 }
 
