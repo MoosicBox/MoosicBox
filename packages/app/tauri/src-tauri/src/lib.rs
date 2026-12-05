@@ -970,16 +970,19 @@ pub fn run() {
                 runtime_handle.spawn(async move {
                     while let Ok((action, value)) = action_rx.recv_async().await {
                         log::debug!("Received action: action={action} value={value:?}");
-                        match Action::try_from(action) {
+                        // One failed action mustn't stop the ones after it
+                        let result = match Action::try_from(action) {
                             Ok(action) => {
-                                moosicbox_app_native::actions::handle_action(action, value).await?;
+                                moosicbox_app_native::actions::handle_action(action, value)
+                                    .await
+                                    .map_err(|e| format!("{e:?}"))
                             }
-                            Err(e) => {
-                                log::error!("Failed to handle action: {e:?}");
-                            }
+                            Err(e) => Err(format!("{e:?}")),
+                        };
+                        if let Err(e) = result {
+                            log::error!("Failed to handle action: {e}");
                         }
                     }
-                    Ok::<_, AppStateError>(())
                 });
 
                 HTTP_APP.set(app).unwrap();
