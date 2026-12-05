@@ -1,0 +1,51 @@
+[package]
+authors     = { workspace = true }
+categories  = ["gui", "multimedia"]
+description = "MoosicBox server tray icon, start at login and service files"
+edition     = { workspace = true }
+keywords    = ["autostart", "moosicbox", "server", "service", "tray"]
+license     = { workspace = true }
+name        = "moosicbox_server_service"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.5.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+log       = { workspace = true, optional = true }
+thiserror = { workspace = true }
+
+# autostart
+auto-launch = { workspace = true, optional = true }
+
+# tray
+flume     = { workspace = true, optional = true }
+open      = { workspace = true, optional = true }
+png       = { workspace = true, optional = true }
+tray-icon = { workspace = true, optional = true, features = ["ksni"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+tao = { workspace = true, optional = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = []
+
+# Registers the server with the platform's login items.
+autostart = ["dep:auto-launch"]
+
+# Shows a tray icon with the server's status and a menu.
+tray = [
+    "dep:flume",
+    "dep:log",
+    "dep:open",
+    "dep:png",
+    "dep:tao",
+    "dep:tray-icon",
+]

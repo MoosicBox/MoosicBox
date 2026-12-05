@@ -118,6 +118,7 @@ default-members = [
     "packages/schema/migrations",
     "packages/search",
     "packages/server",
+    "packages/server/service",
     "packages/server/simulator",
     "packages/session",
     "packages/session/models",
@@ -326,6 +327,7 @@ members = [
     "packages/schema/migrations",
     "packages/search",
     "packages/server",
+    "packages/server/service",
     "packages/server/simulator",
     "packages/session",
     "packages/session/models",
@@ -534,6 +536,7 @@ moosicbox_schema                   = { version = "0.5.0", default-features = fal
 moosicbox_schema_migrations        = { version = "0.5.0", default-features = false, path = "packages/schema/migrations" }
 moosicbox_search                   = { version = "0.5.0", default-features = false, path = "packages/search" }
 moosicbox_server                   = { version = "0.5.0", default-features = false, path = "packages/server" }
+moosicbox_server_service           = { version = "0.5.0", default-features = false, path = "packages/server/service" }
 moosicbox_session                  = { version = "0.5.0", default-features = false, path = "packages/session" }
 moosicbox_session_models           = { version = "0.5.0", default-features = false, path = "packages/session/models" }
 moosicbox_stream_utils             = { version = "0.5.0", default-features = false, path = "packages/stream_utils" }
@@ -659,6 +662,7 @@ assert_cmd = "2.2.2"
 async-recursion = "1.2.0"
 async-trait = "0.1.92"
 atomic_float = "1.1.0"
+auto-launch = { version = "0.6.1", default-features = false }
 aws-config = "1.13.0"
 aws-sdk-ssm = "1.131.0"
 base64 = "0.23.1"
@@ -778,6 +782,7 @@ pingora-core = "0.9.0"
 pingora-http = "0.9.0"
 pingora-load-balancing = "0.9.0"
 pingora-proxy = "0.9.0"
+png = { version = "0.18.1", default-features = false }
 postgres-native-tls = "0.5.3"
 postgres-openssl = "0.5.3"
 postgres-protocol = "0.6.12"
@@ -870,6 +875,7 @@ symphonia = { version = "0.6.1", default-features = false, features = ["all"] }
 syn = "3.0.9"
 syntect = "5.3.0"
 tantivy = "0.27.0"
+tao = { version = "0.38.0", default-features = false }
 tar = { version = "0.4.46", default-features = false }
 tauri = { version = "2.12.5", features = ["protocol-asset"] }
 tauri-build = { version = "2.7.4", features = [] }
@@ -905,6 +911,7 @@ tracing-log = "0.2.0"
 tracing-opentelemetry = { version = "0.34.0" }
 tracing-subscriber = "0.3.23"
 tracy-client = { version = "0.19.0", default-features = false }
+tray-icon = { version = "0.28.0", default-features = false }
 trybuild = "1.0.122"
 # Keep Turso allocator-neutral by default. switchy_database exposes an explicit
 # turso-mimalloc opt-in for applications that intend whole-artifact allocation.
