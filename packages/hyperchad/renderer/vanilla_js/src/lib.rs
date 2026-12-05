@@ -93,6 +93,14 @@ const SCRIPT_NAME_EXTENSION: &str = "min.js";
 /// In debug builds, this is `"hyperchad.js"`. In release builds, this is `"hyperchad.min.js"`.
 pub const SCRIPT_NAME: &str = concatcp!(SCRIPT_NAME_STEM, ".", SCRIPT_NAME_EXTENSION);
 
+/// The request header that also carries a request's body, base64-encoded.
+///
+/// Android's `WebView` hands requests to an app's custom protocol over without
+/// their body, so on Android the `plugin-tauri-event` script copies the body of
+/// every request it sends to the app into this header. A Tauri protocol handler
+/// reads the body from here when the request's own body is empty.
+pub const TAURI_BODY_HEADER: &str = "x-hyperchad-body";
+
 /// The embedded hyperchad JavaScript runtime source code.
 ///
 /// This constant contains the full JavaScript source that implements the hyperchad

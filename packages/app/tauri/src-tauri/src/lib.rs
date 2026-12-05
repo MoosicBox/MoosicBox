@@ -643,6 +643,18 @@ fn init_log() {
     }
 }
 
+/// The body of a request Android's `WebView` delivered without one, from the
+/// header the page's script copied it into.
+fn carried_body(headers: &std::collections::BTreeMap<String, String>) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+
+    let encoded = headers.get(hyperchad::renderer_vanilla_js::TAURI_BODY_HEADER)?;
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .inspect_err(|e| log::warn!("Ignoring a request body that isn't base64: {e}"))
+        .ok()
+}
+
 /// HTTP request structure for the native app's custom URI scheme handler.
 ///
 /// This type represents an HTTP request received via Tauri's custom protocol
@@ -828,7 +840,11 @@ pub fn run() {
                 let query = std::collections::BTreeMap::from_iter(query.into_pairs());
 
                 let body = request.into_body();
-                let body = if body.is_empty() { None } else { Some(body) };
+                let body = if body.is_empty() {
+                    carried_body(&headers)
+                } else {
+                    Some(body)
+                };
                 let http_request = HttpRequest {
                     method,
                     path,
@@ -1463,6 +1479,23 @@ mod native_app {
 mod tests {
     use super::*;
     use moosicbox_music_models::api::ApiTrack;
+
+    #[test_log::test]
+    fn a_body_android_dropped_is_read_from_its_header() {
+        let headers = |value: &str| {
+            std::collections::BTreeMap::from([(
+                hyperchad::renderer_vanilla_js::TAURI_BODY_HEADER.to_string(),
+                value.to_string(),
+            )])
+        };
+
+        assert_eq!(
+            carried_body(&headers("eyJhY3Rpb24iOiJ4In0=")),
+            Some(br#"{"action":"x"}"#.to_vec())
+        );
+        assert_eq!(carried_body(&headers("not base64!")), None);
+        assert_eq!(carried_body(&std::collections::BTreeMap::new()), None);
+    }
 
     #[test_log::test]
     fn test_album_cover_url_generates_correct_format() {

@@ -1,4 +1,5 @@
 import { triggerMessage } from './core';
+import './tauri-request-body';
 
 type EventName = string & Record<never, never>;
 
