@@ -49,11 +49,18 @@
 //! # }
 //! ```
 //!
-//! ## Hybrid limitations
+//! ## Hybrid, transitions and loss
 //!
-//! Ordinary hybrid frames use shared entropy and reference-order CELT deemphasis,
-//! conversion and saturating accumulation onto SILK PCM. Redundant transition
-//! synthesis remains unsupported, as do FEC and packet-loss concealment.
+//! Hybrid frames decode SILK and CELT from one shared entropy coder and add the
+//! CELT high band onto the resampled SILK output, as the reference decoder does.
+//! Mode switches decode their redundant CELT frames (RFC 6716 section 4.5.1)
+//! and cross-fade as the reference does; switches without redundancy fade in
+//! from concealed audio. Lost packets use SILK, CELT or hybrid concealment, and
+//! `fec = true` decodes SILK in-band redundancy (LBRR). These paths are checked
+//! sample-for-sample against the pinned C decoder in the `decoder_sweep` tests.
+//!
+//! Malformed input returns an error rather than panicking; the `decoder_fuzz`
+//! property tests decode arbitrary and mutated packet sequences to check this.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
@@ -1455,12 +1462,8 @@ impl Decoder {
         )
     }
 
-    /// Decode hybrid mode frame (SILK low-freq + CELT high-freq)
-    ///
-    /// This path is incomplete: reference-equivalent SILK/CELT accumulation before
-    /// deemphasis and output conversion is not implemented. Successful execution
-    /// is not a claim of PCM parity; do not reuse the CELT-only output stage here
-    /// after independent i16 clipping.
+    /// Decode a SILK-only or hybrid frame, including any redundant CELT frame
+    /// that marks a switch to or from CELT-only mode.
     ///
     /// # RFC Reference
     /// * Lines 481-487: Hybrid overview
@@ -1483,7 +1486,8 @@ impl Decoder {
     ///
     /// # Errors
     /// * Returns error if SILK or CELT decode fails
-    /// * Returns unsupported for redundant transition synthesis
+    /// * Returns [`Error::InvalidPacket`] if the redundant frame does not fit in
+    ///   the payload
     #[cfg(all(feature = "silk", feature = "celt"))]
     #[allow(clippy::too_many_lines)] // Reference transition ordering keeps shared entropy and synthesis scheduling together.
     fn decode_hybrid(

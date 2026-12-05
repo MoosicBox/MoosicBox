@@ -62,6 +62,16 @@ Passing unit tests do not establish end-to-end waveform correctness.
   cover the previously failing hybrid-to-CELT FEC/PLC transition and assert actual
   TOCs; mode requests alone do not establish that a transition was exercised.
   This coverage remains bounded, including selected long-duration LBRR cases.
+* Hybrid mode switches decode their redundant CELT frames and cross-fade as
+  libopus does; SILK, CELT and hybrid packet loss concealment and SILK in-band
+  FEC are implemented. The `decoder_sweep` tests compare these paths with the
+  pinned C decoder sample for sample.
+* Malformed input returns an error, never a panic. The `decoder_fuzz` property
+  tests decode arbitrary and mutated packet sequences (with losses, FEC, gain
+  changes and resets) and check that no call panics, writes past the samples it
+  reports, or publishes partial output on error. Packets whose frames exceed
+  RFC 6716's 1275-byte limit are rejected. For a longer run:
+  `PROPTEST_CASES=100000 cargo test --release -p moosicbox_opus_native --test decoder_fuzz`.
 * `reset_state` reconstructs decoder state while preserving configured Q8 gain.
   `decode_float` converts integer decoder output. The Symphonia adapter preserves
   its existing normalized-float gain contract separately from integer codec gain.
