@@ -16,6 +16,38 @@ use super::{
 
 const BLOCK: usize = 4_096;
 
+/// The highest compression level, as in libFLAC (`flac -8`).
+const MAX_LEVEL: u8 = 8;
+
+/// The encoder settings for compression `level` (0 fastest to 8 smallest), in the spirit
+/// of libFLAC's presets: 0 to 2 use only fixed predictors (0 codes stereo channels
+/// independently), 3 to 8 add LPC of rising order. `None` keeps flacenc's defaults.
+fn level_config(level: Option<u8>) -> config::Encoder {
+    let mut config = config::Encoder::default();
+    config.block_size = BLOCK;
+    let Some(level) = level else {
+        return config;
+    };
+    let stereo = &mut config.stereo_coding;
+    let independent = level == 0;
+    stereo.use_leftside = !independent;
+    stereo.use_rightside = !independent;
+    stereo.use_midside = !independent;
+    let subframe = &mut config.subframe_coding;
+    if level <= 2 {
+        subframe.use_lpc = false;
+        subframe.fixed.max_order = if level < 2 { 2 } else { 4 };
+    } else {
+        subframe.use_lpc = true;
+        subframe.qlpc.lpc_order = match level {
+            3 => 6,
+            4..=6 => 8,
+            _ => 12,
+        };
+    }
+    config
+}
+
 /// A single native FLAC stream (flacenc): one `fLaC` header, then one frame per block
 /// (fixes K5, where every batch was a whole stream).
 pub struct FlacEncoder {
@@ -32,8 +64,20 @@ pub struct FlacEncoder {
 }
 
 impl FlacEncoder {
-    pub const fn new(format: OutputFormat) -> Self {
-        Self {
+    /// An encoder for `format`, at its compression level.
+    ///
+    /// # Errors
+    ///
+    /// * If the compression level is above 8
+    pub fn new(format: OutputFormat) -> Result<Self> {
+        if let Some(level) = format.params.compression_level
+            && level > MAX_LEVEL
+        {
+            return Err(encode_error(format!(
+                "FLAC compression levels are 0 to {MAX_LEVEL}, not {level}"
+            )));
+        }
+        Ok(Self {
             format,
             config: None,
             info: None,
@@ -44,7 +88,7 @@ impl FlacEncoder {
             frame_number: 0,
             header_written: false,
             output: ByteOut::starting_at(0, 0),
-        }
+        })
     }
 
     fn flac_error(error: impl std::fmt::Debug) -> moosicbox_audio_pipeline::PipelineError {
@@ -97,8 +141,12 @@ impl FlacEncoder {
 
 impl Processor for FlacEncoder {
     fn descriptor(&self) -> NodeDescriptor {
-        processor_descriptor("flac_encoder", PortKind::Pcm, PortKind::Bytes)
-            .with_config("bits", &self.bits)
+        let descriptor = processor_descriptor("flac_encoder", PortKind::Pcm, PortKind::Bytes)
+            .with_config("bits", &self.bits);
+        match self.format.params.compression_level {
+            Some(level) => descriptor.with_config("compression_level", &level),
+            None => descriptor,
+        }
     }
 
     fn negotiate(&mut self, input: &FormatInfo) -> Result<Negotiated> {
@@ -114,10 +162,8 @@ impl Processor for FlacEncoder {
             SampleFormat::U8 | SampleFormat::S16 => 16,
             SampleFormat::S24 | SampleFormat::S32 | SampleFormat::F32 | SampleFormat::F64 => 24,
         };
-        let mut config = config::Encoder::default();
-        config.block_size = BLOCK;
         self.config = Some(
-            config
+            level_config(self.format.params.compression_level)
                 .into_verified()
                 .map_err(|(_, e)| Self::flac_error(e))?,
         );

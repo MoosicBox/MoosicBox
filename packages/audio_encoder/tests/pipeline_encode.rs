@@ -12,7 +12,8 @@ use moosicbox_audio_encoder::pipeline::{encoder, supports};
 use moosicbox_audio_pipeline::{
     Chain, ErrorKind, Item, StreamEvent,
     models::{
-        ChannelLayout, Codec, Container, Format, OutputFormat, PortKind, SampleFormat, StreamSpec,
+        ChannelLayout, Codec, Container, Format, OutputFormat, PortKind, RateControl, SampleFormat,
+        StreamSpec,
     },
     nodes::{CaptureSink, Signal, ToneSource},
 };
@@ -300,4 +301,85 @@ fn unsupported_formats_are_errors_not_panics() {
     let error = encoder(&format).err().unwrap();
     assert_eq!(error.kind, ErrorKind::Unsupported);
     assert!(encoder(&OutputFormat::new(Codec::Pcm(SampleFormat::U8))).is_err());
+}
+
+#[test]
+fn every_flac_compression_level_is_lossless_and_higher_levels_are_smaller() {
+    let input = spec(44_100, ChannelLayout::Stereo, SampleFormat::S16);
+    let frames = 44_100;
+    let reference = encode_reference(input, frames);
+    let step = 1.0 / f64::from(i16::MAX);
+    let mut sizes = vec![];
+    for level in 0..=8 {
+        let mut format = OutputFormat::new(Codec::Flac);
+        format.params.compression_level = Some(level);
+        let bytes = encode(&format, input, frames);
+        sizes.push(bytes.len());
+        let decoded = decode(bytes, "flac");
+        assert_eq!(decoded.frames() as u64, frames, "level {level}");
+        let worst = decoded
+            .samples
+            .iter()
+            .zip(&reference)
+            .map(|(a, b)| (f64::from(*a) - f64::from(*b)).abs())
+            .fold(0.0, f64::max);
+        assert!(worst <= step, "level {level}: off by {worst}");
+    }
+    assert!(sizes[8] < sizes[0], "sizes by level: {sizes:?}");
+}
+
+#[test]
+fn flac_compression_levels_above_8_are_rejected() {
+    let mut format = OutputFormat::new(Codec::Flac);
+    format.params.compression_level = Some(9);
+    let error = encoder(&format).err().unwrap();
+    assert_eq!(error.kind, ErrorKind::Encode);
+}
+
+/// The encoded size of three seconds of tone as `codec` at `kbps` (`None` for the
+/// encoder's default).
+fn encoded_size(codec: Codec, kbps: Option<u32>) -> usize {
+    let mut format = OutputFormat::new(codec);
+    format.params.rate_control = kbps.map(|kbps| RateControl::ConstantBitrate {
+        bits_per_second: kbps * 1_000,
+    });
+    encode(
+        &format,
+        spec(48_000, ChannelLayout::Stereo, SampleFormat::S16),
+        3 * 48_000,
+    )
+    .len()
+}
+
+#[test]
+fn mp3_encodes_at_the_bitrate_asked_for() {
+    for kbps in [128, 192, 256, 320] {
+        let bytes = encoded_size(Codec::Mp3, Some(kbps));
+        // Three seconds at `kbps`, give or take the encoder's start and end frames.
+        let expected = (3 * kbps * 1_000 / 8) as usize;
+        assert!(
+            bytes.abs_diff(expected) < expected / 10,
+            "{kbps} kbps: {bytes} bytes, expected about {expected}"
+        );
+    }
+    assert_eq!(
+        encoded_size(Codec::Mp3, None),
+        encoded_size(Codec::Mp3, Some(320))
+    );
+}
+
+#[test]
+fn aac_and_opus_spend_fewer_bytes_at_lower_bitrates() {
+    #[allow(unused_mut)]
+    let mut codecs = vec![Codec::Aac];
+    #[cfg(feature = "opus")]
+    codecs.push(Codec::Opus);
+    for codec in codecs {
+        let low = encoded_size(codec, Some(64));
+        let high = encoded_size(codec, Some(256));
+        assert!(
+            low < high,
+            "{codec:?}: {low} bytes at 64 kbps, {high} at 256 kbps"
+        );
+    }
 }

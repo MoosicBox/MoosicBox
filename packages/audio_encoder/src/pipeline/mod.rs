@@ -154,7 +154,7 @@ pub fn encoder(format: &OutputFormat) -> Result<Box<dyn Processor>> {
             Ok(Box::new(mp3::Mp3Encoder::new(format.clone())))
         }
         #[cfg(feature = "flac")]
-        (Codec::Flac, Container::Flac) => Ok(Box::new(flac::FlacEncoder::new(format.clone()))),
+        (Codec::Flac, Container::Flac) => Ok(Box::new(flac::FlacEncoder::new(format.clone())?)),
         #[cfg(feature = "opus")]
         (Codec::Opus, Container::Ogg) => Ok(Box::new(opus::OpusEncoder::new(format.clone()))),
         (Codec::Pcm(sample_format), Container::Wav) => Ok(Box::new(wav::WavEncoder::new(
