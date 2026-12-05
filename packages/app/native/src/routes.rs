@@ -299,6 +299,26 @@ fn parse_track_sources(value: &str) -> Result<Vec<TrackApiSource>, RouteError> {
         .map_err(|e| RouteError::RouteFailed(e.into()))
 }
 
+/// Whether a listing page shows hidden items too (`hidden=true`).
+fn shows_hidden(req: &RouteRequest) -> bool {
+    req.query.get("hidden").is_some_and(|x| x == "true")
+}
+
+/// Which library items are hidden, for a listing that shows hidden items
+/// too, or `None` when it doesn't.
+///
+/// # Errors
+///
+/// * Any error fetching the hidden items from the server
+async fn listing_hidden_items(
+    req: &RouteRequest,
+) -> Result<Option<moosicbox_app_native_ui::hidden::HiddenItems>, RouteError> {
+    if !shows_hidden(req) {
+        return Ok(None);
+    }
+    Ok(Some(crate::hidden::fetch_hidden_items().await?))
+}
+
 /// Handles the initial load of the albums list with pagination.
 ///
 /// # Errors
@@ -344,6 +364,7 @@ pub async fn albums_list_start_route(req: RouteRequest) -> Result<Content, Route
     let state = convert_state(&STATE).await;
     let connection = require_ready_connection(&state)?;
     let host = &connection.api_url;
+    let hidden = listing_hidden_items(&req).await?;
 
     let sources = filtered_sources
         .iter()
@@ -357,6 +378,7 @@ pub async fn albums_list_start_route(req: RouteRequest) -> Result<Content, Route
         .query_param("sort", &sort.to_string())
         .query_param_opt("sources", (!sources.is_empty()).then_some(sources.as_str()))
         .query_param_opt("search", search.map(String::as_str))
+        .query_param_opt("includeHidden", hidden.is_some().then_some("true"))
         .for_server()
         .send()
         .await?;
@@ -377,6 +399,7 @@ pub async fn albums_list_start_route(req: RouteRequest) -> Result<Content, Route
             &albums,
             &filtered_sources,
             sort,
+            hidden.as_ref(),
             size,
             search.map_or("", |search| search),
         ))
@@ -1882,33 +1905,44 @@ pub async fn albums_route(req: RouteRequest) -> Result<View, RouteError> {
             )
         }
     } else {
-        let filtered_sources =
-            parse_track_sources(req.query.get("sources").map_or_default(String::as_str))?;
-
-        let sort = req
-            .query
-            .get("sort")
-            .map(String::as_str)
-            .map(FromStr::from_str)
-            .and_then(Result::ok)
-            .unwrap_or(AlbumSort::NameAsc);
-
-        let search = req
-            .query
-            .get("search")
-            .filter(|x| !x.is_empty())
-            .map(String::as_str);
-
-        titled(
-            moosicbox_app_native_ui::albums::albums(
-                &convert_state(&STATE).await,
-                &filtered_sources,
-                sort,
-                search,
-            ),
-            "Albums",
-        )
+        albums_page(&req).await?
     })
+}
+
+/// The albums page, with the sources, sort, search and hidden albums
+/// `req` asks for.
+///
+/// # Errors
+///
+/// * [`RouteError::RouteFailed`] if `sources` names an unknown source
+async fn albums_page(req: &RouteRequest) -> Result<View, RouteError> {
+    let filtered_sources =
+        parse_track_sources(req.query.get("sources").map_or_default(String::as_str))?;
+
+    let sort = req
+        .query
+        .get("sort")
+        .map(String::as_str)
+        .map(FromStr::from_str)
+        .and_then(Result::ok)
+        .unwrap_or(AlbumSort::NameAsc);
+
+    let search = req
+        .query
+        .get("search")
+        .filter(|x| !x.is_empty())
+        .map(String::as_str);
+
+    Ok(titled(
+        moosicbox_app_native_ui::albums::albums(
+            &convert_state(&STATE).await,
+            &filtered_sources,
+            sort,
+            shows_hidden(req),
+            search,
+        ),
+        "Albums",
+    ))
 }
 
 /// Handles displaying either a specific artist or the artists list.
@@ -1963,17 +1997,25 @@ pub async fn artist_route(req: RouteRequest) -> Result<View, RouteError> {
             .get("sort")
             .is_some_and(|sort| sort == "name-desc");
         let search = req.query.get("search").map(String::as_str);
-        let artists = fetch_artists(host, descending, search).await?;
+        let hidden = listing_hidden_items(&req).await?;
+        let artists = fetch_artists(host, descending, hidden.is_some(), search).await?;
 
         titled(
-            moosicbox_app_native_ui::artists::artists(&state, &artists, descending, search),
+            moosicbox_app_native_ui::artists::artists(
+                &state,
+                &artists,
+                descending,
+                hidden.as_ref(),
+                search,
+            ),
             "Artists",
         )
     })
 }
 
 /// Handles the artist grid, sorted by name (`sort` is `name-asc` or
-/// `name-desc`) and filtered by `search`. Answers with the grid's cards and
+/// `name-desc`), filtered by `search` and listing hidden artists too with
+/// `hidden=true`. Answers with the grid's cards and
 /// the updated artist count.
 ///
 /// # Errors
@@ -1996,11 +2038,14 @@ pub async fn artists_list_route(req: RouteRequest) -> Result<Content, RouteError
         .get("sort")
         .is_some_and(|sort| sort == "name-desc");
     let search = req.query.get("search").map(String::as_str);
-    let artists = fetch_artists(host, descending, search).await?;
+    let hidden = listing_hidden_items(&req).await?;
+    let artists = fetch_artists(host, descending, hidden.is_some(), search).await?;
 
     Ok(Content::builder()
         .with_primary_fragment(moosicbox_app_native_ui::artists::artists_grid(
-            host, &artists,
+            host,
+            &artists,
+            hidden.as_ref(),
         ))
         .with_fragments(moosicbox_app_native_ui::artists::artists_count(
             artists.len(),
@@ -2008,16 +2053,19 @@ pub async fn artists_list_route(req: RouteRequest) -> Result<Content, RouteError
         .build())
 }
 
-/// Fetches every artist sorted by name, optionally filtered by `search`.
+/// Fetches every artist sorted by name, hidden ones too with `show_hidden`,
+/// optionally filtered by `search`.
 async fn fetch_artists(
     host: &str,
     descending: bool,
+    show_hidden: bool,
     search: Option<&str>,
 ) -> Result<Vec<ApiArtist>, RouteError> {
     let response = CLIENT
         .get(&format!("{host}/menu/artists"))
         .query_param("sort", if descending { "name-desc" } else { "name-asc" })
         .query_param_opt("search", search.filter(|search| !search.is_empty()))
+        .query_param_opt("includeHidden", show_hidden.then_some("true"))
         .for_server()
         .send()
         .await?;

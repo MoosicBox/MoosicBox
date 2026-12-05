@@ -181,30 +181,38 @@ fn set_visibility(root: &mut Container, id: &str, visibility: Visibility) {
         .visibility = Some(visibility);
 }
 
+/// The albums page with its grid loaded with `albums`.
+fn albums_grid(connected: &State, albums: &[ApiAlbum]) -> Container {
+    let sort = AlbumSort::NameAsc;
+    let mut grid = root(albums::albums(connected, &[], sort, false, None));
+    fill(
+        &mut grid,
+        "albums",
+        albums::albums_list_page(
+            connected,
+            &Page::WithTotal {
+                items: albums.to_vec(),
+                offset: 0,
+                limit: 100,
+                total: 4,
+            },
+            &[],
+            sort,
+            None,
+            moosicbox_app_native_ui::ALBUM_ART_SIZE,
+            "",
+        ),
+    );
+    grid
+}
+
 fn views() -> Vec<(&'static str, Container)> {
     let library = library();
     let connected = state(false);
 
     let home = root(moosicbox_app_native_ui::home(&connected));
 
-    let mut albums_grid = root(albums::albums(&connected, &[], AlbumSort::NameAsc, None));
-    fill(
-        &mut albums_grid,
-        "albums",
-        albums::albums_list_page(
-            &connected,
-            &Page::WithTotal {
-                items: library.albums.clone(),
-                offset: 0,
-                limit: 100,
-                total: 4,
-            },
-            &[],
-            AlbumSort::NameAsc,
-            moosicbox_app_native_ui::ALBUM_ART_SIZE,
-            "",
-        ),
-    );
+    let albums_grid = albums_grid(&connected, &library.albums);
 
     let album = root(moosicbox_app_native_ui::page(
         &connected,
@@ -217,7 +225,13 @@ fn views() -> Vec<(&'static str, Container)> {
         ),
     ));
 
-    let artists_page = root(artists::artists(&connected, &library.artists, false, None));
+    let artists_page = root(artists::artists(
+        &connected,
+        &library.artists,
+        false,
+        None,
+        None,
+    ));
     let artist = root(moosicbox_app_native_ui::page(
         &connected,
         &artists::artist_page_content(&connected, &library.artist),

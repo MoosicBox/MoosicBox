@@ -493,7 +493,8 @@ fn fixture(pages: u32) -> Container {
         .collect();
     let state = moosicbox_app_native_ui::state::State::default();
     let mut root: Container =
-        moosicbox_app_native_ui::albums::albums(&state, &[], AlbumSort::NameAsc, None).into();
+        moosicbox_app_native_ui::albums::albums(&state, &[], AlbumSort::NameAsc, false, None)
+            .into();
     let cards =
         moosicbox_app_native_ui::albums::show_albums("https://fixture.invalid", albums.iter(), 200);
     // Only populate the production grid slot; do not reproduce card/shell layout.

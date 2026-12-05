@@ -74,6 +74,85 @@ pub fn can_hide(source: &ApiSource) -> bool {
     source.is_library()
 }
 
+/// The listing that unhides an item from its card there, which answers
+/// with the card shown again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnhideFrom {
+    /// The albums page, with album cards `size` wide.
+    Albums {
+        /// Width of the album cards.
+        size: u16,
+    },
+    /// The artists page.
+    Artists,
+}
+
+impl UnhideFrom {
+    /// The query that tells the hidden route which listing unhid the item.
+    fn query(self) -> String {
+        match self {
+            Self::Albums { size } => format!("from=albums&size={size}"),
+            Self::Artists => "from=artists".to_string(),
+        }
+    }
+}
+
+/// The element ID of the card of the item of `kind` with `id` in a listing
+/// that shows hidden items.
+#[must_use]
+pub fn card_id(kind: HiddenKind, id: &Id) -> String {
+    format!("hidden-{}-{id}", kind.as_ref().to_lowercase())
+}
+
+/// Renders the `card` of an item of `kind` with `id` in a listing that
+/// shows hidden items.
+///
+/// A hidden item's card is dimmed, with a button that unhides it, which
+/// answers with [`shown_card`] in its place. When the item isn't hidden but
+/// what holds it is, like the artist of an album, the card is dimmed and
+/// says what's hidden.
+#[must_use]
+pub fn listed_card(
+    kind: HiddenKind,
+    id: &Id,
+    card: &Containers,
+    hidden: &HiddenItems,
+    holder_hidden: Option<&str>,
+    from: UnhideFrom,
+) -> Containers {
+    if hidden.contains(kind, id) {
+        let url = format!("{}&{}", hidden_item_url(kind, id), from.query());
+        dimmed_card(&card_id(kind, id), card, &unhide_button(&url))
+    } else if let Some(holder) = holder_hidden {
+        dimmed_card(
+            &card_id(kind, id),
+            card,
+            &container! { div color=#888 { (holder) " hidden" } },
+        )
+    } else {
+        shown_card(kind, id, card)
+    }
+}
+
+/// Renders the `card` of an item that's shown, in a listing that shows
+/// hidden items.
+#[must_use]
+pub fn shown_card(kind: HiddenKind, id: &Id, card: &Containers) -> Containers {
+    container! {
+        div id=(card_id(kind, id)) { (card) }
+    }
+}
+
+/// Renders `card` dimmed, with `note` under it.
+fn dimmed_card(id: &str, card: &Containers, note: &Containers) -> Containers {
+    container! {
+        div id=(id) gap=5 align-items=center {
+            div opacity=0.5 { (card) }
+            (note)
+        }
+    }
+}
+
 /// Renders the hidden items page.
 #[must_use]
 pub fn hidden_page(state: &State, host: &str, items: &ApiHiddenItems) -> Containers {
@@ -169,16 +248,23 @@ fn item_row(
                     div color=#888 { (subtitle) }
                 }
             }
-            button
-                hx-delete=(unhide_url)
-                border-radius=5
-                background=#111
-                border="2, #222"
-                padding-x=10
-                padding-y=5
-            {
-                "Unhide"
-            }
+            (unhide_button(unhide_url))
+        }
+    }
+}
+
+/// Renders a button that unhides an item with a `DELETE` to `unhide_url`.
+fn unhide_button(unhide_url: &str) -> Containers {
+    container! {
+        button
+            hx-delete=(unhide_url)
+            border-radius=5
+            background=#111
+            border="2, #222"
+            padding-x=10
+            padding-y=5
+        {
+            "Unhide"
         }
     }
 }

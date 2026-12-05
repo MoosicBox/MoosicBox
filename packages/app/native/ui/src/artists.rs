@@ -9,6 +9,7 @@ use hyperchad::{
     template::{Containers, container},
     transformer::models::{LayoutOverflow, Selector},
 };
+use moosicbox_library_models::HiddenKind;
 use moosicbox_music_models::{
     AlbumType, ApiSource,
     api::{ApiAlbum, ApiArtist},
@@ -18,6 +19,7 @@ use moosicbox_music_models::{
 use crate::{
     Action, action_button, cover_with_controls,
     formatting::{AlbumTypeFormat as _, ApiSourceFormat},
+    hidden::{self, HiddenItems, UnhideFrom},
     menus, page, public_img,
     state::State,
 };
@@ -186,16 +188,27 @@ pub const ARTISTS_ID: &str = "artists";
 /// DOM element ID for the artist count.
 pub const ARTISTS_COUNT_ID: &str = "artists-count";
 
-/// Builds the URL for the artist grid, sorted by name in either direction.
-/// Without a `search`, the filter input appends its own value as it changes.
+/// The URL of the artists page, sorted by name in either direction and
+/// listing hidden artists too with `show_hidden`.
 #[must_use]
-pub fn artists_list_url(descending: bool, search: Option<&str>) -> String {
+pub fn artists_page_url(descending: bool, show_hidden: bool) -> String {
     let sort = if descending { "name-desc" } else { "name-asc" };
+    let hidden = if show_hidden { "&hidden=true" } else { "" };
+    format!("/artists?sort={sort}{hidden}")
+}
+
+/// Builds the URL for the artist grid, sorted by name in either direction
+/// and listing hidden artists too with `show_hidden`. Without a `search`,
+/// the filter input appends its own value as it changes.
+#[must_use]
+pub fn artists_list_url(descending: bool, show_hidden: bool, search: Option<&str>) -> String {
+    let sort = if descending { "name-desc" } else { "name-asc" };
+    let hidden = if show_hidden { "&hidden=true" } else { "" };
     search.map_or_else(
-        || format!("/artists-list?sort={sort}"),
+        || format!("/artists-list?sort={sort}{hidden}"),
         |search| {
             format!(
-                "/artists-list?sort={sort}&search={}",
+                "/artists-list?sort={sort}{hidden}&search={}",
                 crate::albums::encode_query_value(search)
             )
         },
@@ -203,18 +216,23 @@ pub fn artists_list_url(descending: bool, search: Option<&str>) -> String {
 }
 
 /// Renders the artists page: a header with the artist count, a name sort
-/// that flips direction, a filter that applies as you type, and the grid.
+/// that flips direction, a switch that shows hidden artists, a filter that
+/// applies as you type, and the grid.
+///
+/// With `hidden`, the page lists hidden artists, dimming the ones in it.
 #[must_use]
 pub fn artists_page_content(
     state: &State,
     artists: &[ApiArtist],
     descending: bool,
+    hidden: Option<&HiddenItems>,
     search: Option<&str>,
 ) -> Containers {
     let Some(connection) = &state.connection else {
         return container! {};
     };
     let icon_size = 12;
+    let show_hidden = hidden.is_some();
 
     container! {
         div padding-x=30 padding-y=15 gap=10 {
@@ -222,10 +240,7 @@ pub fn artists_page_content(
                 h1 { "Artists" }
                 (artists_count(artists.len()))
                 anchor
-                    href=(format!(
-                        "/artists?sort={}",
-                        if descending { "name-asc" } else { "name-desc" }
-                    ))
+                    href=(artists_page_url(!descending, show_hidden))
                     direction=row
                     gap=5
                     align-items=center
@@ -240,6 +255,13 @@ pub fn artists_page_content(
                             public_img!("chevron-up-white.svg")
                         });
                 }
+                div direction=row gap=5 align-items=center {
+                    "Show hidden"
+                    input
+                        fx-change=fx { navigate(artists_page_url(descending, !show_hidden)) }
+                        type=checkbox
+                        checked=(show_hidden);
+                }
             }
             input
                 #artists-filter
@@ -247,7 +269,7 @@ pub fn artists_page_content(
                 name="search"
                 placeholder="Filter..."
                 value=[search]
-                hx-get=(artists_list_url(descending, None))
+                hx-get=(artists_list_url(descending, show_hidden, None))
                 hx-trigger="input delay:200ms"
                 hx-target=(Selector::Id(ARTISTS_ID.to_string()))
                 hx-swap="children";
@@ -262,7 +284,7 @@ pub fn artists_page_content(
             padding-x=30
             padding-y=15
         {
-            (artists_grid(&connection.api_url, artists))
+            (artists_grid(&connection.api_url, artists, hidden))
         }
     }
 }
@@ -272,28 +294,50 @@ const ARTIST_SIZE: u16 = 200;
 
 /// Renders the artist cards of the grid. Hovering a card shows buttons to
 /// play the artist or open their menu, which a right-click opens too.
+///
+/// With `hidden`, the grid lists hidden artists: a hidden artist's card is
+/// dimmed, with a button that unhides them.
 #[must_use]
-pub fn artists_grid(host: &str, artists: &[ApiArtist]) -> Containers {
+pub fn artists_grid(host: &str, artists: &[ApiArtist], hidden: Option<&HiddenItems>) -> Containers {
     container! {
         @for artist in artists {
-            anchor
-                href=(artist_page_url(&artist.artist_id.to_string()))
-                width=(ARTIST_SIZE)
-                fx-context-menu=(menus::show_artist_menu(&artist.artist_id, &artist.api_source))
-            {
-                div width=(ARTIST_SIZE) {
-                    (cover_with_controls(
-                        ARTIST_SIZE,
-                        &artist_cover_img(host, artist, ARTIST_SIZE),
-                        Action::PlayArtist {
-                            artist_id: artist.artist_id.clone(),
-                            api_source: artist.api_source.clone(),
-                            shuffle: false,
-                        },
-                        menus::show_artist_menu(&artist.artist_id, &artist.api_source),
-                    ))
-                    (artist.title)
-                }
+            @if let Some(hidden) = hidden.filter(|_| hidden::can_hide(&artist.api_source)) {
+                (hidden::listed_card(
+                    HiddenKind::Artist,
+                    &artist.artist_id,
+                    &artist_card(host, artist),
+                    hidden,
+                    None,
+                    UnhideFrom::Artists,
+                ))
+            } @else {
+                (artist_card(host, artist))
+            }
+        }
+    }
+}
+
+/// Renders an artist's card in the grid.
+#[must_use]
+pub fn artist_card(host: &str, artist: &ApiArtist) -> Containers {
+    container! {
+        anchor
+            href=(artist_page_url(&artist.artist_id.to_string()))
+            width=(ARTIST_SIZE)
+            fx-context-menu=(menus::show_artist_menu(&artist.artist_id, &artist.api_source))
+        {
+            div width=(ARTIST_SIZE) {
+                (cover_with_controls(
+                    ARTIST_SIZE,
+                    &artist_cover_img(host, artist, ARTIST_SIZE),
+                    Action::PlayArtist {
+                        artist_id: artist.artist_id.clone(),
+                        api_source: artist.api_source.clone(),
+                        shuffle: false,
+                    },
+                    menus::show_artist_menu(&artist.artist_id, &artist.api_source),
+                ))
+                (artist.title)
             }
         }
     }
@@ -312,17 +356,19 @@ pub fn artists_count(count: usize) -> Containers {
     }
 }
 
-/// Renders the complete artists page within the application layout.
+/// Renders the complete artists page within the application layout. With
+/// `hidden`, it lists hidden artists, dimming the ones in it.
 #[must_use]
 pub fn artists(
     state: &State,
     artists: &[ApiArtist],
     descending: bool,
+    hidden: Option<&HiddenItems>,
     search: Option<&str>,
 ) -> Containers {
     page(
         state,
-        &artists_page_content(state, artists, descending, search),
+        &artists_page_content(state, artists, descending, hidden, search),
     )
 }
 
@@ -369,6 +415,64 @@ pub fn albums_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod artists_grid_tests {
+        use moosicbox_library_models::api::ApiHiddenItems;
+
+        use super::*;
+
+        fn artist(id: u64) -> ApiArtist {
+            ApiArtist {
+                artist_id: Id::Number(id),
+                title: format!("Artist {id}"),
+                api_source: ApiSource::library(),
+                ..ApiArtist::default()
+            }
+        }
+
+        fn render(hidden: Option<&HiddenItems>) -> String {
+            artists_grid("http://host", &[artist(1), artist(2)], hidden)
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        }
+
+        #[test_log::test]
+        fn test_showing_hidden_artists_dims_them_with_a_way_to_unhide() {
+            let hidden = HiddenItems::new(&ApiHiddenItems {
+                artists: vec![artist(2)],
+                ..ApiHiddenItems::default()
+            });
+            let html = render(Some(&hidden));
+
+            assert!(html.contains("hidden-artist-1"), "{html}");
+            assert!(
+                html.contains("/hidden?kind=ARTIST&amp;id=2&amp;from=artists"),
+                "{html}"
+            );
+            assert_eq!(html.matches("Unhide").count(), 1, "{html}");
+        }
+
+        #[test_log::test]
+        fn test_the_grid_is_unchanged_when_not_showing_hidden_artists() {
+            let html = render(None);
+
+            assert!(!html.contains("hidden-artist"), "{html}");
+            assert!(!html.contains("Unhide"), "{html}");
+        }
+
+        #[test_log::test]
+        fn test_page_urls_keep_showing_hidden_artists() {
+            assert_eq!(
+                artists_page_url(true, true),
+                "/artists?sort=name-desc&hidden=true"
+            );
+            assert_eq!(
+                artists_list_url(false, true, Some("a b")),
+                "/artists-list?sort=name-asc&hidden=true&search=a%20b"
+            );
+        }
+    }
 
     mod artist_page_url_tests {
         use super::*;

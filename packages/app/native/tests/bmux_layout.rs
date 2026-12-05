@@ -148,7 +148,7 @@ fn production_hundred_album_document_fits_history_snapshot_budget() {
         }),
         ..State::default()
     };
-    let root: Container = albums::albums(&state, &[], AlbumSort::NameAsc, None).into();
+    let root: Container = albums::albums(&state, &[], AlbumSort::NameAsc, false, None).into();
     let page = Page::WithTotal {
         items: (0..100)
             .map(|index| ApiAlbum {
@@ -166,7 +166,7 @@ fn production_hundred_album_document_fits_history_snapshot_budget() {
         total: 100,
     };
     let response: View =
-        albums::albums_list_start(&state, &page, &[], AlbumSort::NameAsc, 200, "").into();
+        albums::albums_list_start(&state, &page, &[], AlbumSort::NameAsc, None, 200, "").into();
     let mut document = ViewState::from_root(root).unwrap();
     document
         .apply_response(response, Some("albums"), SwapStrategy::Children)
@@ -291,7 +291,8 @@ fn actual_populated_albums_scroll_reuses_committed_geometry() {
         .into_iter()
         .flat_map(|(width, height)| [false, true].map(|shown| (width, height, shown)))
     {
-        let mut root: Container = albums::albums(&state, &[], AlbumSort::NameAsc, None).into();
+        let mut root: Container =
+            albums::albums(&state, &[], AlbumSort::NameAsc, false, None).into();
         fn set_menu_visibility(node: &mut Container, shown: bool) {
             if node.str_id.as_deref() == Some("albums-menu") {
                 node.visibility = Some(if shown {
@@ -310,6 +311,7 @@ fn actual_populated_albums_scroll_reuses_committed_geometry() {
             &page,
             &[],
             AlbumSort::NameAsc,
+            None,
             moosicbox_app_native_ui::ALBUM_ART_SIZE,
             "",
         )
@@ -604,7 +606,7 @@ fn host_cell_metrics_are_sensitivity_checks_not_production_layout_metrics() {
     use hyperchad::renderer_bmux::layout::TerminalMetrics;
     moosicbox_app_native::register_api_sources();
     let state = State::default();
-    let root: Container = albums::albums(&state, &[], AlbumSort::NameAsc, None).into();
+    let root: Container = albums::albums(&state, &[], AlbumSort::NameAsc, false, None).into();
     let mut controls = Controls::new();
     controls.reconcile(&root);
     // Production still uses virtual8x16 regardless of the host terminal font.
@@ -664,6 +666,7 @@ fn actual_named_producer_containers_preserve_shell_and_untouched_siblings() {
             moosicbox_app_native_ui::ALBUM_ART_SIZE,
             AlbumSort::NameAsc,
             &[],
+            false,
             "",
         ),
         search::results_content("http://example.invalid", &source, &[]),
@@ -766,7 +769,8 @@ fn actual_named_producer_containers_preserve_shell_and_untouched_siblings() {
 fn unsolicited_modal_fragments_target_loading_slots_before_routes_settle() {
     use moosicbox_app_native_ui::{AUDIO_ZONES_CONTENT_ID, PLAYBACK_SESSIONS_CONTENT_ID};
     moosicbox_app_native::register_api_sources();
-    let root: Container = albums::albums(&State::default(), &[], AlbumSort::NameAsc, None).into();
+    let root: Container =
+        albums::albums(&State::default(), &[], AlbumSort::NameAsc, false, None).into();
     // No route resolution or manual loader replacement occurs before callbacks.
     for id in [AUDIO_ZONES_CONTENT_ID, PLAYBACK_SESSIONS_CONTENT_ID] {
         let slot = key_for(&root, |node| {
@@ -852,7 +856,7 @@ fn populated_session_partials_preserve_production_shell() {
         }),
         ..Default::default()
     };
-    let root: Container = albums::albums(&state, &[], AlbumSort::NameAsc, None).into();
+    let root: Container = albums::albums(&state, &[], AlbumSort::NameAsc, false, None).into();
     let mut document = ViewState::from_root(root.clone()).unwrap();
     for position in [0, 15, 39] {
         state.player = PlayerState {
@@ -923,7 +927,8 @@ fn populated_session_partials_preserve_production_shell() {
             after.str_id, root.str_id,
             "second fragment render must preserve application root"
         );
-        let settled: Container = albums::albums(&state, &[], AlbumSort::NameAsc, None).into();
+        let settled: Container =
+            albums::albums(&state, &[], AlbumSort::NameAsc, false, None).into();
         assert_eq!(
             after.children.len(),
             root.children.len(),
@@ -1014,7 +1019,7 @@ fn assert_album_shell(width: u16, height: u16, columns: usize) {
         }),
         ..State::default()
     };
-    let root: Container = albums::albums(&state, &[], AlbumSort::NameAsc, None).into();
+    let root: Container = albums::albums(&state, &[], AlbumSort::NameAsc, false, None).into();
     let sidebar_key = key_for(&root, |node| matches!(node.element, Element::Aside));
     let main_key = key_for(&root, |node| matches!(node.element, Element::Main));
     let footer_key = key_for(&root, |node| matches!(node.element, Element::Footer));
@@ -1067,6 +1072,7 @@ fn assert_album_shell(width: u16, height: u16, columns: usize) {
         &page,
         &[],
         AlbumSort::NameAsc,
+        None,
         moosicbox_app_native_ui::ALBUM_ART_SIZE,
         "",
     )

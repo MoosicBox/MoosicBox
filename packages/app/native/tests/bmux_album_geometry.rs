@@ -18,6 +18,7 @@ fn explicit_album_and_shell_geometry_is_independent_of_decoded_pixel_sizes() {
         &state,
         &[],
         moosicbox_music_models::AlbumSort::NameAsc,
+        false,
         None,
     )
     .into();

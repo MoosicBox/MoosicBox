@@ -52,6 +52,9 @@ div [0 0 1000x600]
             anchor href=/artists?sort=name-desc [420 42 54x16]
               text [420 42 37x16] "Name"
               image [462 44 12x12]
+            div [484 42 100x16]
+              text [484 42 81x16] "Show hidden"
+              input [570 43 14x14]
           input#artists-filter [270 95 700x22]
         div#artists [240 132 760x246]
           anchor href=/artists?artistId=1 [288 147 200x216]

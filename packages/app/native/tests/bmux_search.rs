@@ -38,7 +38,8 @@ fn terminal_album_scale_keeps_wide_and_narrow_layouts_usable() {
     use moosicbox_app_native_ui::{ALBUM_ART_SIZE, albums, state::State};
     use moosicbox_music_models::{AlbumSort, api::ApiAlbum};
 
-    let root: Container = albums::albums(&State::default(), &[], AlbumSort::NameAsc, None).into();
+    let root: Container =
+        albums::albums(&State::default(), &[], AlbumSort::NameAsc, false, None).into();
     let mut state = ViewState::from_root(root).unwrap();
     let cards: Container = albums::show_albums(
         "http://example.invalid",
@@ -159,6 +160,7 @@ fn album_filter_retains_text_focus_and_editing_across_grid_updates() {
     let root: Container = moosicbox_app_native_ui::albums::albums_page_content(
         &[],
         moosicbox_music_models::AlbumSort::NameAsc,
+        false,
         None,
     )
     .into();
@@ -197,6 +199,7 @@ fn album_filter_retains_text_focus_and_editing_across_grid_updates() {
             96,
             moosicbox_music_models::AlbumSort::NameAsc,
             &[],
+            false,
             "abc",
         )
         .into();
@@ -250,6 +253,7 @@ fn album_filter_change_sends_search_query_param() {
     let mut root: Container = moosicbox_app_native_ui::albums::albums_page_content(
         &[],
         moosicbox_music_models::AlbumSort::NameAsc,
+        false,
         None,
     )
     .into();
@@ -586,7 +590,7 @@ fn artist_filter_retains_text_focus_and_editing_across_grid_updates() {
         }),
         ..State::default()
     };
-    let root: Container = artists::artists_page_content(&state, &[], false, None).into();
+    let root: Container = artists::artists_page_content(&state, &[], false, None, None).into();
     let mut view_state = ViewState::from_root(root).unwrap();
     let mut controls = Controls::new();
     controls.reconcile(view_state.root());
@@ -606,7 +610,7 @@ fn artist_filter_retains_text_focus_and_editing_across_grid_updates() {
         // Same response shape returned by artists_list_route: primary fragment
         // targeting #artists plus #artists-count fragment.
         let view = View::builder()
-            .with_primary_fragment(artists::artists_grid("http://127.0.0.1:8006", &[]))
+            .with_primary_fragment(artists::artists_grid("http://127.0.0.1:8006", &[], None))
             .with_fragments(artists::artists_count(0))
             .build();
         let report = view_state

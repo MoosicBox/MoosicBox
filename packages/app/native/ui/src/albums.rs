@@ -12,6 +12,7 @@ use hyperchad::{
     template::{Containers, container},
     transformer::models::{ImageLoading, LayoutOverflow, Visibility},
 };
+use moosicbox_library_models::HiddenKind;
 use moosicbox_menu_models::api::ApiAlbumVersion;
 use moosicbox_music_models::{
     AlbumSort, AlbumVersionQuality, ApiSource, TrackApiSource,
@@ -27,6 +28,7 @@ use crate::{
         AlbumVersionQualityFormat as _, TimeFormat as _, display_album_version_qualities,
         format_date_string, tracks_summary,
     },
+    hidden::{self, HiddenItems, UnhideFrom},
     menus, page,
     playlists::{LikedTracks, like_button},
     public_img,
@@ -590,16 +592,19 @@ pub fn album(
 }
 
 /// Renders the initial album page using the shared demand-driven continuation.
+///
+/// With `hidden`, the albums page shows hidden albums, dimming the ones in it.
 #[must_use]
 pub fn albums_list_start(
     state: &State,
     albums: &Page<ApiAlbum>,
     filtered_sources: &[TrackApiSource],
     sort: AlbumSort,
+    hidden: Option<&HiddenItems>,
     size: u16,
     search: &str,
 ) -> Containers {
-    albums_list_page(state, albums, filtered_sources, sort, size, search)
+    albums_list_page(state, albums, filtered_sources, sort, hidden, size, search)
 }
 
 /// Percent-encodes `value` for use in a URL query.
@@ -629,12 +634,15 @@ pub fn encode_query_value(value: &str) -> String {
 /// Empty pages with a continuation still advance by the server's page limit, or
 /// one if that limit is zero. A successor is omitted only at the end of results
 /// or when no larger offset can be represented.
+///
+/// With `hidden`, the page shows hidden albums, dimming the ones in it.
 #[must_use]
 pub fn albums_list_page(
     state: &State,
     albums: &Page<ApiAlbum>,
     filtered_sources: &[TrackApiSource],
     sort: AlbumSort,
+    hidden: Option<&HiddenItems>,
     size: u16,
     search: &str,
 ) -> Containers {
@@ -644,22 +652,35 @@ pub fn albums_list_page(
     let sources = encode_query_value(&filtered_sources_to_string(filtered_sources));
     let search = encode_query_value(search);
 
-    album_cards_page(&connection.api_url, albums, size, |offset, limit| {
-        format!(
-            "/albums-list-start{}",
-            build_query(
-                '?',
-                &[
-                    ("offset", &offset.to_string()),
-                    ("limit", &limit.to_string()),
-                    ("size", &size.to_string()),
-                    ("sources", &sources),
-                    ("sort", &sort.to_string()),
-                    ("search", &search),
-                ]
-            ),
-        )
-    })
+    album_cards_page(
+        &connection.api_url,
+        albums,
+        size,
+        hidden,
+        |offset, limit| {
+            format!(
+                "/albums-list-start{}",
+                build_query(
+                    '?',
+                    &[
+                        ("offset", &offset.to_string()),
+                        ("limit", &limit.to_string()),
+                        ("size", &size.to_string()),
+                        ("sources", &sources),
+                        ("sort", &sort.to_string()),
+                        ("hidden", show_hidden_value(hidden.is_some())),
+                        ("search", &search),
+                    ]
+                ),
+            )
+        },
+    )
+}
+
+/// The `hidden` query value of a listing that shows hidden items, or nothing
+/// when it doesn't, which leaves the parameter out.
+const fn show_hidden_value(show_hidden: bool) -> &'static str {
+    if show_hidden { "true" } else { "" }
 }
 
 /// Renders a page of album cards for a demand-driven grid.
@@ -671,18 +692,27 @@ pub fn albums_list_page(
 /// Empty pages with a continuation still advance by the page's limit, or
 /// one if that limit is zero. The button is left out at the end of the
 /// results, or when no larger offset can be represented.
+///
+/// With `hidden`, the grid shows hidden albums: see [`listed_album`].
 #[must_use]
 pub fn album_cards_page(
     host: &str,
     albums: &Page<ApiAlbum>,
     size: u16,
+    hidden: Option<&HiddenItems>,
     next: impl FnOnce(u32, u32) -> String,
 ) -> Containers {
     let limit = albums.limit().clamp(1, 100);
     let offset = albums.offset().saturating_add(albums.limit().max(1));
 
     container! {
-        (show_albums(host, albums.iter(), size))
+        @if let Some(hidden) = hidden {
+            @for album in albums.iter() {
+                (listed_album(host, album, size, hidden))
+            }
+        } @else {
+            (show_albums(host, albums.iter(), size))
+        }
         @if albums.has_more() && offset > albums.offset() {
             button
                 width=(size.max(1))
@@ -854,9 +884,14 @@ fn build_query(start: char, values: &[(&str, &str)]) -> String {
     query
 }
 
-/// Constructs a URL for the albums page with filters and sort order.
+/// Constructs a URL for the albums page with filters and sort order, showing
+/// hidden albums too with `show_hidden`.
 #[must_use]
-pub fn albums_page_url(filtered_sources: &[TrackApiSource], sort: AlbumSort) -> String {
+pub fn albums_page_url(
+    filtered_sources: &[TrackApiSource],
+    sort: AlbumSort,
+    show_hidden: bool,
+) -> String {
     format!(
         "/albums{}",
         build_query(
@@ -864,6 +899,7 @@ pub fn albums_page_url(filtered_sources: &[TrackApiSource], sort: AlbumSort) -> 
             &[
                 ("sort", &sort.to_string()),
                 ("sources", &filtered_sources_to_string(filtered_sources)),
+                ("hidden", show_hidden_value(show_hidden)),
             ]
         )
     )
@@ -903,6 +939,28 @@ pub fn show_albums<'a>(
             (album_display(host, album, size, true, true))
         }
     }
+}
+
+/// Renders an album card in a grid that shows hidden albums. A hidden album
+/// is dimmed with a button that unhides it, and an album whose artist is
+/// hidden is dimmed and says so.
+#[must_use]
+pub fn listed_album(host: &str, album: &ApiAlbum, size: u16, hidden: &HiddenItems) -> Containers {
+    let card = album_display(host, album, size, true, true);
+    if !hidden::can_hide(&album.api_source) {
+        return card;
+    }
+
+    hidden::listed_card(
+        HiddenKind::Album,
+        &album.album_id,
+        &card,
+        hidden,
+        hidden
+            .contains(HiddenKind::Artist, &album.artist_id)
+            .then_some("Artist"),
+        UnhideFrom::Albums { size },
+    )
 }
 
 /// Renders the albums of recently played tracks, most recent first, each
@@ -986,9 +1044,10 @@ fn sort_option(
     second: AlbumSort,
     current: AlbumSort,
     filtered_sources: &[TrackApiSource],
+    show_hidden: bool,
 ) -> Containers {
     let next = if current == first { second } else { first };
-    let url = albums_page_url(filtered_sources, next);
+    let url = albums_page_url(filtered_sources, next, show_hidden);
     let icon_size = 12;
 
     container! {
@@ -1014,14 +1073,29 @@ fn sort_option(
     }
 }
 
+/// Renders a checkbox in the albums menu that opens `url` when it changes.
+fn menu_checkbox(label: &str, checked: bool, url: &str) -> Containers {
+    container! {
+        div direction=row {
+            (label)
+            input
+                fx-change=fx { navigate(url) }
+                type=checkbox
+                checked=(checked);
+        }
+    }
+}
+
 /// Renders the albums page content with filters and sort controls.
 ///
 /// Includes a filter menu, search box, and album grid with lazy loading.
+/// With `show_hidden`, hidden albums are listed too.
 #[allow(clippy::too_many_lines)]
 #[must_use]
 pub fn albums_page_content(
     filtered_sources: &[TrackApiSource],
     sort: AlbumSort,
+    show_hidden: bool,
     search: Option<&str>,
 ) -> Containers {
     let size: u16 = crate::ALBUM_ART_SIZE;
@@ -1061,28 +1135,20 @@ pub fn albums_page_content(
                         {
                             div {
                                 @for (label, ascending, descending) in SORT_OPTIONS {
-                                    (sort_option(label, *ascending, *descending, sort, filtered_sources))
+                                    (sort_option(label, *ascending, *descending, sort, filtered_sources, show_hidden))
                                 }
                             }
                             div {
                                 @for source in TrackApiSource::all() {
-                                    div direction=row {
-                                        @let checked = filtered_sources.iter().any(|x| x == source);
-                                        (source.to_string())
-                                        input
-                                            fx-change=fx {
-                                                navigate(
-                                                    albums_page_url(&if checked {
-                                                        filtered_sources.iter().filter(|x| *x != source).cloned().collect::<Vec<_>>()
-                                                    } else {
-                                                        [filtered_sources, slice::from_ref(source)].concat()
-                                                    }, sort)
-                                                )
-                                            }
-                                            type=checkbox
-                                            checked=(checked);
-                                    }
+                                    @let checked = filtered_sources.iter().any(|x| x == source);
+                                    @let sources = if checked {
+                                        filtered_sources.iter().filter(|x| *x != source).cloned().collect::<Vec<_>>()
+                                    } else {
+                                        [filtered_sources, slice::from_ref(source)].concat()
+                                    };
+                                    (menu_checkbox(&source.to_string(), checked, &albums_page_url(&sources, sort, show_hidden)))
                                 }
+                                (menu_checkbox("Show hidden", show_hidden, &albums_page_url(filtered_sources, sort, !show_hidden)))
                             }
                         }
                     }
@@ -1093,28 +1159,34 @@ pub fn albums_page_content(
                     name="search"
                     placeholder="Filter..."
                     value=[search]
-                    hx-get=(albums_list_start_url(size, sort, filtered_sources, None))
+                    hx-get=(albums_list_start_url(size, sort, filtered_sources, show_hidden, None))
                     hx-trigger="input delay:200ms"
                     hx-target="#albums"
                     hx-swap="children";
             }
         }
-        (load_albums(size, sort, filtered_sources, search.unwrap_or("")))
+        (load_albums(size, sort, filtered_sources, show_hidden, search.unwrap_or("")))
     }
 }
 
-/// Renders the complete albums page within the application layout.
+/// Renders the complete albums page within the application layout, listing
+/// hidden albums too with `show_hidden`.
 #[must_use]
 pub fn albums(
     state: &State,
     filtered_sources: &[TrackApiSource],
     sort: AlbumSort,
+    show_hidden: bool,
     search: Option<&str>,
 ) -> Containers {
-    page(state, &albums_page_content(filtered_sources, sort, search))
+    page(
+        state,
+        &albums_page_content(filtered_sources, sort, show_hidden, search),
+    )
 }
 
-/// Builds the URL for the first page of the album grid.
+/// Builds the URL for the first page of the album grid, listing hidden
+/// albums too with `show_hidden`.
 ///
 /// Without a `search`, the filter input appends its own value as it changes.
 #[must_use]
@@ -1122,6 +1194,7 @@ pub fn albums_list_start_url(
     size: u16,
     sort: AlbumSort,
     filtered_sources: &[TrackApiSource],
+    show_hidden: bool,
     search: Option<&str>,
 ) -> String {
     let size = size.to_string();
@@ -1134,6 +1207,7 @@ pub fn albums_list_start_url(
         ("size", size.as_str()),
         ("sources", sources.as_str()),
         ("sort", sort.as_str()),
+        ("hidden", show_hidden_value(show_hidden)),
     ];
     if let Some(search) = &search {
         params.push(("search", search));
@@ -1150,11 +1224,12 @@ pub fn load_albums(
     size: u16,
     sort: AlbumSort,
     filtered_sources: &[TrackApiSource],
+    show_hidden: bool,
     search: &str,
 ) -> Containers {
     album_grid(
         "albums",
-        &albums_list_start_url(size, sort, filtered_sources, Some(search)),
+        &albums_list_start_url(size, sort, filtered_sources, show_hidden, Some(search)),
         size,
     )
 }
@@ -1474,14 +1549,85 @@ mod tests {
 
         #[test_log::test]
         fn test_url_with_empty_sources() {
-            let result = albums_page_url(&[], AlbumSort::ArtistAsc);
+            let result = albums_page_url(&[], AlbumSort::ArtistAsc, false);
             assert_eq!(result, "/albums?sort=artist");
         }
 
         #[test_log::test]
         fn test_url_with_sources() {
-            let result = albums_page_url(&[TrackApiSource::Local], AlbumSort::NameDesc);
+            let result = albums_page_url(&[TrackApiSource::Local], AlbumSort::NameDesc, false);
             assert_eq!(result, "/albums?sort=name-desc&sources=LOCAL");
+        }
+
+        #[test_log::test]
+        fn test_url_showing_hidden_albums() {
+            let result = albums_page_url(&[], AlbumSort::NameAsc, true);
+            assert_eq!(result, "/albums?sort=name&hidden=true");
+        }
+    }
+
+    mod listed_album_tests {
+        use moosicbox_library_models::api::ApiHiddenItems;
+        use moosicbox_music_models::api::ApiArtist;
+
+        use super::*;
+
+        fn album(id: u64, artist_id: u64, api_source: ApiSource) -> ApiAlbum {
+            ApiAlbum {
+                album_id: Id::Number(id),
+                title: format!("Album {id}"),
+                artist_id: Id::Number(artist_id),
+                api_source,
+                ..ApiAlbum::default()
+            }
+        }
+
+        fn render(album: &ApiAlbum, hidden: &HiddenItems) -> String {
+            listed_album("http://host", album, 100, hidden)
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        }
+
+        /// Album 2 and artist 3 are hidden.
+        fn hidden() -> HiddenItems {
+            HiddenItems::new(&ApiHiddenItems {
+                artists: vec![ApiArtist {
+                    artist_id: Id::Number(3),
+                    ..ApiArtist::default()
+                }],
+                albums: vec![album(2, 1, ApiSource::library())],
+                tracks: vec![],
+            })
+        }
+
+        #[test_log::test]
+        fn test_a_hidden_album_is_dimmed_with_a_way_to_unhide_it() {
+            let html = render(&album(2, 1, ApiSource::library()), &hidden());
+
+            assert!(html.contains("opacity"), "{html}");
+            assert!(
+                html.contains("/hidden?kind=ALBUM&amp;id=2&amp;from=albums&amp;size=100"),
+                "{html}"
+            );
+        }
+
+        #[test_log::test]
+        fn test_an_album_of_a_hidden_artist_is_dimmed_and_says_so() {
+            let html = render(&album(4, 3, ApiSource::library()), &hidden());
+
+            assert!(html.contains("opacity"), "{html}");
+            assert!(html.contains("Artist hidden"), "{html}");
+            assert!(!html.contains("Unhide"), "{html}");
+        }
+
+        #[test_log::test]
+        fn test_a_shown_album_is_not_dimmed() {
+            let html = render(&album(5, 1, ApiSource::library()), &hidden());
+
+            assert!(html.contains("hidden-album-5"), "{html}");
+            assert!(!html.contains("opacity"), "{html}");
+            assert!(!html.contains("Unhide"), "{html}");
         }
     }
 

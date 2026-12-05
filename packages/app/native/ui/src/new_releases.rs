@@ -145,7 +145,7 @@ pub fn new_releases_albums(
         ));
     }
 
-    let cards = album_cards_page(host, albums, size, |offset, limit| {
+    let cards = album_cards_page(host, albums, size, None, |offset, limit| {
         new_releases_albums_url(source, offset, limit, size)
     });
 

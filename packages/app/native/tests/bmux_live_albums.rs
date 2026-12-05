@@ -242,6 +242,7 @@ fn terminal_album_pagination_reveals_one_successor_and_retains_filters() {
             &page,
             sources,
             AlbumSort::NameDesc,
+            None,
             200,
             "A & B+é?=/#",
         )
@@ -317,6 +318,7 @@ fn terminal_album_sentinel_handles_unknown_totals_and_initial_search_encoding() 
             &page,
             &[],
             AlbumSort::NameAsc,
+            None,
             0,
             "",
         )
@@ -350,7 +352,8 @@ fn terminal_album_sentinel_handles_unknown_totals_and_initial_search_encoding() 
     }
     let search = "A & B+é?=/#";
     let root: Container =
-        moosicbox_app_native_ui::albums::load_albums(64, AlbumSort::NameAsc, &[], search).into();
+        moosicbox_app_native_ui::albums::load_albums(64, AlbumSort::NameAsc, &[], false, search)
+            .into();
     let routes = visit(&root, &|node| node.route.is_some());
     assert_eq!(
         routes.len(),
@@ -401,6 +404,7 @@ fn terminal_empty_album_pages_advance_without_discarding_continuations() {
             &page,
             &[],
             AlbumSort::NameAsc,
+            None,
             64,
             "",
         )
@@ -707,7 +711,7 @@ fn live_albums_load_while_websocket_is_connecting_or_reconnecting() {
         let search = &first.iter().next().unwrap().title;
         for sources in [vec![], vec![moosicbox_music_models::TrackApiSource::Local]] {
             let skeleton: Container = moosicbox_app_native_ui::albums::load_albums(
-                64, moosicbox_music_models::AlbumSort::NameDesc, &sources, search,
+                64, moosicbox_music_models::AlbumSort::NameDesc, &sources, false, search,
             ).into();
             let loads = visit(&skeleton, &|node| node.route.is_some());
             assert_eq!(loads.len(), 1);

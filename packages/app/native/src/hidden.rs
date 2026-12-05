@@ -7,8 +7,9 @@
 use std::str::FromStr as _;
 
 use hyperchad::{renderer::Content, router::RouteRequest};
-use moosicbox_app_native_ui::{hidden as ui, toast};
+use moosicbox_app_native_ui::{albums, artists, hidden as ui, toast};
 use moosicbox_library_models::{HiddenKind, api::ApiHiddenItems};
+use moosicbox_music_models::api::{ApiAlbum, ApiArtist};
 use switchy::http::models::Method;
 
 use crate::{
@@ -22,14 +23,18 @@ use crate::{
 /// * `POST` hides the item named by `kind` and `id`.
 /// * `DELETE` unhides it.
 ///
-/// Hiding and unhiding answer with a message, or with the hidden items when
-/// `from=hidden`.
+/// Hiding and unhiding answer with a message. Unhiding from the hidden items
+/// page (`from=hidden`) answers with the hidden items instead, and from a
+/// card in the albums (`from=albums`, with the card `size`) or artists
+/// (`from=artists`) listing, with the message and the card shown again. An
+/// album card stays dimmed while the album's artist is hidden.
 ///
 /// # Errors
 ///
 /// * [`RouteError::UnsupportedMethod`] for any other method
 /// * [`RouteError::MissingQueryParam`] if `kind` or `id` is missing
 /// * [`RouteError::StrumParse`] if `kind` isn't a kind of item
+/// * [`RouteError::ParseInt`] if `size` isn't a number
 /// * [`RouteError::MissingConnection`] if no server connection is configured
 /// * [`RouteError::Reqwest`] if a request to the server fails
 /// * [`RouteError::RouteFailed`] if the server returns an error response
@@ -54,25 +59,60 @@ pub async fn hidden_route(req: RouteRequest) -> Result<Content, RouteError> {
             .ok_or(RouteError::MissingQueryParam(name))
     };
     let kind = HiddenKind::from_str(query("kind")?)?;
+    let id = query("id")?;
     let request = request
         .query_param("kind", kind.as_ref())
-        .query_param("id", query("id")?);
+        .query_param("id", id);
     server_ok(request).await?;
-
-    if req.query.get("from").is_some_and(|from| from == "hidden") {
-        let items = fetch(&host).await?;
-        return Ok(Content::builder()
-            .with_fragments(ui::hidden_content(&host, &items))
-            .build());
-    }
 
     let message = if matches!(req.method, Method::Post) {
         "Hidden. Unhide it from Settings."
     } else {
         "Unhidden."
     };
+    let answer = Content::builder().with_fragments(toast(message));
 
-    Ok(Content::builder().with_fragments(toast(message)).build())
+    // A listing that unhid an item from its card gets the card back in place
+    Ok(match req.query.get("from").map(String::as_str) {
+        Some("hidden") => {
+            let items = fetch(&host).await?;
+            Content::builder()
+                .with_fragments(ui::hidden_content(&host, &items))
+                .build()
+        }
+        Some("albums") => {
+            let size = req
+                .query
+                .get("size")
+                .map(|x| x.parse::<u16>())
+                .transpose()?
+                .unwrap_or(moosicbox_app_native_ui::ALBUM_ART_SIZE);
+            let album: ApiAlbum = server_json(
+                CLIENT
+                    .get(&format!("{host}/menu/album"))
+                    .query_param("albumId", id),
+            )
+            .await?;
+            // The album stays dimmed while its artist is hidden
+            let hidden = ui::HiddenItems::new(&fetch(&host).await?);
+            answer
+                .with_fragments(albums::listed_album(&host, &album, size, &hidden))
+                .build()
+        }
+        Some("artists") => {
+            let artist: ApiArtist = server_json(
+                CLIENT
+                    .get(&format!("{host}/menu/artist"))
+                    .query_param("artistId", id),
+            )
+            .await?;
+            let card = artists::artist_card(&host, &artist);
+            answer
+                .with_fragments(ui::shown_card(HiddenKind::Artist, &artist.artist_id, &card))
+                .build()
+        }
+        _ => answer.build(),
+    })
 }
 
 /// Fetches which library items are hidden, for the menus.
