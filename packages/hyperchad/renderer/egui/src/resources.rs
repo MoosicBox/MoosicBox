@@ -144,8 +144,8 @@ impl SceneResourceReadiness {
 /// A resolver must cap streamed bytes at `max_encoded_bytes` and complete failures.
 #[must_use = "an admitted image load must be completed or explicitly cancelled"]
 pub struct LoadRequest {
-    /// Full document generation to validate before texture installation.
-    pub stamp: ElementStamp,
+    /// What the load is for, validated before texture installation.
+    owner: LoadOwner,
     /// Selected opaque source for the backend resolver.
     pub source: String,
     /// Maximum body bytes; enforce while fetching, not only after buffering.
@@ -156,7 +156,29 @@ pub struct LoadRequest {
     cancelled: Arc<AtomicBool>,
 }
 
+/// What a load installs into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadOwner {
+    /// The image node at this full document generation.
+    Image(ElementStamp),
+    /// The shared placeholder named by the request's source.
+    Placeholder,
+}
+
 impl LoadRequest {
+    /// The image node this load is for, or `None` for a shared placeholder,
+    /// which belongs to every image naming it rather than to one node.
+    #[allow(
+        clippy::must_use_candidate,
+        reason = "repository forbids function-level must_use on Option"
+    )]
+    pub const fn stamp(&self) -> Option<ElementStamp> {
+        match self.owner {
+            LoadOwner::Image(stamp) => Some(stamp),
+            LoadOwner::Placeholder => None,
+        }
+    }
+
     /// Whether removal, replacement, retry, or source selection retired this job.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
@@ -235,9 +257,8 @@ impl ResourceWorker {
     }
 }
 
-struct Entry {
-    stamp: ElementStamp,
-    source: Option<String>,
+/// One source's load and installed texture.
+struct Load {
     status: ResourceStatus,
     ticket: u64,
     cancelled: Option<Arc<AtomicBool>>,
@@ -253,7 +274,22 @@ struct Entry {
     vector: bool,
 }
 
-impl Entry {
+impl Default for Load {
+    fn default() -> Self {
+        Self {
+            status: ResourceStatus::Deferred,
+            ticket: 0,
+            cancelled: None,
+            texture: None,
+            bytes: 0,
+            natural: None,
+            target: [0, 0],
+            vector: false,
+        }
+    }
+}
+
+impl Load {
     fn cancel(&mut self) {
         if let Some(cancelled) = self.cancelled.take() {
             cancelled.store(true, Ordering::Release);
@@ -261,19 +297,117 @@ impl Entry {
         self.texture = None;
         self.bytes = 0;
     }
+
+    /// Records the outcome of offering this load's request to the worker.
+    fn admitted(&mut self, admission: Admission) {
+        match admission {
+            Admission::Sent { ticket, cancelled } => {
+                self.cancelled = Some(cancelled);
+                self.ticket = ticket;
+                self.status = ResourceStatus::Queued;
+            }
+            Admission::Full => {}
+            Admission::Disconnected => {
+                self.status = ResourceStatus::Failed("image worker disconnected".into());
+            }
+        }
+    }
+
+    /// Whether `request` is this load's current, live request.
+    fn awaits(&self, request: &LoadRequest) -> bool {
+        self.ticket == request.ticket
+            && !request.is_cancelled()
+            && self.status == ResourceStatus::Queued
+    }
+
+    /// Installs a decoded image as this load's texture, or fails the load
+    /// when it doesn't fit. `used` is every installed texture's bytes,
+    /// including this load's current one, which the new texture replaces.
+    /// Returns whether the natural size changed.
+    fn install(
+        &mut self,
+        request: &LoadRequest,
+        result: Result<Decoded, String>,
+        used: usize,
+        limits: ResourceLimits,
+        context: &egui::Context,
+    ) -> bool {
+        self.cancelled = None;
+        let Decoded { image, vector } = match result {
+            Ok(decoded) => decoded,
+            Err(error) => {
+                self.status = ResourceStatus::Failed(error);
+                return false;
+            }
+        };
+        let bytes = image.pixels.len().saturating_mul(4);
+        let max_side = context.input(|input| input.max_texture_side);
+        let available = limits
+            .max_texture_bytes
+            .saturating_sub(used.saturating_sub(self.bytes));
+        if image.size.iter().any(|side| *side > max_side) {
+            self.status = ResourceStatus::Failed("image exceeds GPU texture dimensions".into());
+            return false;
+        }
+        if bytes > available {
+            self.status = ResourceStatus::Failed("image texture budget exhausted".into());
+            return false;
+        }
+        let natural = image.source_size;
+        let changed = natural.x > 0.0 && natural.y > 0.0 && self.natural != Some(natural);
+        if changed {
+            self.natural = Some(natural);
+        }
+        self.vector = vector;
+        self.target = request.target;
+        self.texture = Some(context.load_texture(
+            format!("hyperchad-image-{}", request.ticket),
+            image,
+            egui::TextureOptions::LINEAR,
+        ));
+        self.bytes = bytes;
+        self.status = ResourceStatus::Ready;
+        changed
+    }
 }
 
-impl Drop for Entry {
+impl Drop for Load {
     fn drop(&mut self) {
         self.cancel();
     }
 }
 
+/// The outcome of offering a request to the worker.
+enum Admission {
+    Sent {
+        ticket: u64,
+        cancelled: Arc<AtomicBool>,
+    },
+    /// Every permit is in use, or the request queue is full; try again later.
+    Full,
+    Disconnected,
+}
+
+/// An image node's selected source and its load.
+struct Entry {
+    stamp: ElementStamp,
+    source: Option<String>,
+    load: Load,
+}
+
 /// Persistent image adapter. It must be reconciled before painting a document.
 /// No orphan texture cache: removal/replacement drops its texture handle at once.
+///
+/// An image naming a `placeholder` draws it while its own texture loads and
+/// in its place when its load fails. Each placeholder loads once, into one
+/// texture shared by every current image naming it, through the same permits
+/// and texture budget as the images. It is dropped once no current image
+/// names it.
 pub struct ImageResources {
     limits: ResourceLimits,
     entries: BTreeMap<ElementKey, Entry>,
+    /// Shared placeholder loads by source.
+    placeholders: BTreeMap<String, Load>,
     requests: flume::Sender<LoadRequest>,
     completions: flume::Receiver<LoadCompletion>,
     permits: Vec<Weak<AtomicBool>>,
@@ -298,6 +432,7 @@ impl ImageResources {
             Self {
                 limits,
                 entries: BTreeMap::new(),
+                placeholders: BTreeMap::new(),
                 requests,
                 completions,
                 permits: Vec::new(),
@@ -316,17 +451,29 @@ impl ImageResources {
     }
 
     /// Capture exact membership, failures, and installed texture memory.
+    ///
+    /// Placeholders are not entries: an image is ready only once its own
+    /// texture is installed. Their textures do count toward `texture_bytes`.
     #[must_use]
     pub fn snapshot(&self) -> ResourceSnapshot {
         ResourceSnapshot {
             entries: self
                 .entries
                 .values()
-                .map(|entry| (entry.stamp, entry.source.clone(), entry.status.clone()))
+                .map(|entry| (entry.stamp, entry.source.clone(), entry.load.status.clone()))
                 .collect(),
-            texture_bytes: self.entries.values().map(|entry| entry.bytes).sum(),
+            texture_bytes: self.texture_bytes(),
             diagnostic: self.diagnostic.clone(),
         }
+    }
+
+    /// Bytes of every installed texture, images and placeholders alike.
+    fn texture_bytes(&self) -> usize {
+        self.entries
+            .values()
+            .map(|entry| entry.load.bytes)
+            .chain(self.placeholders.values().map(|load| load.bytes))
+            .sum()
     }
 
     /// Assess exactly the host's current post-frame required image stamps.
@@ -376,7 +523,11 @@ impl ImageResources {
             }
             if let Some(Entry {
                 source,
-                status: ResourceStatus::Failed(error),
+                load:
+                    Load {
+                        status: ResourceStatus::Failed(error),
+                        ..
+                    },
                 ..
             }) = entry
             {
@@ -407,8 +558,8 @@ impl ImageResources {
                 result.unobserved.push(stamp);
                 continue;
             };
-            match &entry.status {
-                ResourceStatus::Ready if entry.texture.is_some() => {
+            match &entry.load.status {
+                ResourceStatus::Ready if entry.load.texture.is_some() => {
                     result.ready.push((stamp, source.clone()));
                 }
                 ResourceStatus::Ready => result.failed.push((
@@ -435,8 +586,8 @@ impl ImageResources {
         let Some(entry) = self.entries.get_mut(&key) else {
             return false;
         };
-        entry.cancel();
-        entry.status = ResourceStatus::Deferred;
+        entry.load.cancel();
+        entry.load.status = ResourceStatus::Deferred;
         true
     }
 
@@ -446,48 +597,23 @@ impl ImageResources {
     pub fn install_completions(&mut self, document: &Document, context: &egui::Context) -> usize {
         let mut accepted = 0;
         while let Ok(completion) = self.completions.try_recv() {
-            let request = &completion.request;
-            let used: usize = self.entries.values().map(|entry| entry.bytes).sum();
-            let Some(entry) = self.entries.get_mut(&request.stamp.key) else {
+            let LoadCompletion { request, result } = completion;
+            let used = self.texture_bytes();
+            let load = match request.owner {
+                LoadOwner::Image(stamp) => self
+                    .entries
+                    .get_mut(&stamp.key)
+                    .filter(|entry| document.is_current(stamp) && entry.stamp == stamp)
+                    .map(|entry| &mut entry.load),
+                LoadOwner::Placeholder => self.placeholders.get_mut(&request.source),
+            };
+            let Some(load) = load.filter(|load| load.awaits(&request)) else {
                 continue;
             };
-            if !document.is_current(request.stamp)
-                || entry.stamp != request.stamp
-                || entry.ticket != request.ticket
-                || request.is_cancelled()
-                || entry.status != ResourceStatus::Queued
-            {
-                continue;
-            }
-            entry.cancelled = None;
-            match completion.result {
-                Ok(Decoded { image, vector }) => {
-                    let bytes = image.pixels.len().saturating_mul(4);
-                    let max_side = context.input(|input| input.max_texture_side);
-                    if image.size.iter().any(|side| *side > max_side) {
-                        entry.status =
-                            ResourceStatus::Failed("image exceeds GPU texture dimensions".into());
-                    } else if bytes > self.limits.max_texture_bytes.saturating_sub(used) {
-                        entry.status =
-                            ResourceStatus::Failed("image texture budget exhausted".into());
-                    } else {
-                        let natural = image.source_size;
-                        if natural.x > 0.0 && natural.y > 0.0 && entry.natural != Some(natural) {
-                            entry.natural = Some(natural);
-                            self.natural_changed = true;
-                        }
-                        entry.vector = vector;
-                        entry.target = request.target;
-                        entry.texture = Some(context.load_texture(
-                            format!("hyperchad-image-{}", request.ticket),
-                            image,
-                            egui::TextureOptions::LINEAR,
-                        ));
-                        entry.bytes = bytes;
-                        entry.status = ResourceStatus::Ready;
-                    }
-                }
-                Err(error) => entry.status = ResourceStatus::Failed(error),
+            let natural_changed = load.install(&request, result, used, self.limits, context);
+            // A placeholder's size never lays its images out.
+            if natural_changed && matches!(request.owner, LoadOwner::Image(_)) {
+                self.natural_changed = true;
             }
             accepted += 1;
         }
@@ -496,7 +622,8 @@ impl ImageResources {
     }
 
     /// Selects the responsive source for the box in `geometry` and queues
-    /// its load when the image is eager or `visible`.
+    /// its load, and its placeholder's while it has no texture, when the
+    /// image is eager or `visible`.
     fn select_and_queue(
         &mut self,
         stamp: ElementStamp,
@@ -509,6 +636,7 @@ impl ImageResources {
             source_set,
             sizes,
             loading,
+            placeholder,
             ..
         } = element
         else {
@@ -531,16 +659,16 @@ impl ImageResources {
         match selected {
             Ok(source) => {
                 if entry.source.as_deref() != Some(&source) {
-                    entry.cancel();
+                    entry.load.cancel();
                     entry.source = Some(source);
-                    entry.natural = None;
-                    entry.status = ResourceStatus::Deferred;
+                    entry.load.natural = None;
+                    entry.load.status = ResourceStatus::Deferred;
                 }
             }
             Err(error) => {
-                entry.cancel();
+                entry.load.cancel();
                 entry.source = None;
-                entry.status = ResourceStatus::Failed(error);
+                entry.load.status = ResourceStatus::Failed(error);
             }
         }
         let lazy = *loading == Some(ImageLoading::Lazy);
@@ -555,11 +683,17 @@ impl ImageResources {
                     // A vector image rasterizes again for a new box size (say,
                     // once its natural size laid it out), keeping the old
                     // texture until the new one is installed.
-                    if entry.vector
-                        && entry.status == ResourceStatus::Ready
-                        && entry.target != target
+                    if entry.load.vector
+                        && entry.load.status == ResourceStatus::Ready
+                        && entry.load.target != target
                     {
-                        entry.status = ResourceStatus::Deferred;
+                        entry.load.status = ResourceStatus::Deferred;
+                    }
+                    let shows_placeholder = entry.load.texture.is_none();
+                    // The placeholder goes first: it is shared, so it is
+                    // usually one small load in front of many images.
+                    if shows_placeholder && let Some(placeholder) = placeholder {
+                        self.queue_placeholder(placeholder, target)?;
                     }
                     self.queue(stamp.key, target)?;
                 }
@@ -568,8 +702,8 @@ impl ImageResources {
                         .entries
                         .get_mut(&stamp.key)
                         .ok_or("image state missing")?;
-                    entry.cancel();
-                    entry.status = ResourceStatus::Failed(error);
+                    entry.load.cancel();
+                    entry.load.status = ResourceStatus::Failed(error);
                 }
             }
         }
@@ -577,47 +711,90 @@ impl ImageResources {
     }
 
     fn queue(&mut self, key: ElementKey, target: [u32; 2]) -> Result<(), String> {
-        self.permits.retain(|permit| permit.strong_count() > 0);
-        if self.permits.len() >= self.limits.max_inflight {
-            return Ok(());
-        }
-        let entry = self
-            .entries
-            .get_mut(&key)
-            .ok_or("image was not reconciled")?;
-        if entry.status != ResourceStatus::Deferred {
+        let entry = self.entries.get(&key).ok_or("image was not reconciled")?;
+        if entry.load.status != ResourceStatus::Deferred {
             return Ok(());
         }
         let Some(source) = entry.source.clone() else {
             return Ok(());
         };
-        self.next_ticket = self
+        let admission = self.send(LoadOwner::Image(entry.stamp), source, target)?;
+        self.entries
+            .get_mut(&key)
+            .ok_or("image was not reconciled")?
+            .load
+            .admitted(admission);
+        Ok(())
+    }
+
+    /// Queues the shared placeholder `source` for a box rasterized at
+    /// `target`. A vector placeholder rasterizes for the largest box that
+    /// shows it, so it rasterizes again, keeping its texture until the new
+    /// one is installed, when a larger box needs it.
+    fn queue_placeholder(&mut self, source: &str, target: [u32; 2]) -> Result<(), String> {
+        let Some(load) = self.placeholders.get_mut(source) else {
+            return Ok(());
+        };
+        let installed = load.target;
+        let target = [target[0].max(installed[0]), target[1].max(installed[1])];
+        if load.vector && load.status == ResourceStatus::Ready && target != installed {
+            load.status = ResourceStatus::Deferred;
+        }
+        if load.status != ResourceStatus::Deferred {
+            return Ok(());
+        }
+        let admission = self.send(LoadOwner::Placeholder, source.to_owned(), target)?;
+        if let Some(load) = self.placeholders.get_mut(source) {
+            load.admitted(admission);
+        }
+        Ok(())
+    }
+
+    /// Offers a request to the worker when a permit is free.
+    fn send(
+        &mut self,
+        owner: LoadOwner,
+        source: String,
+        target: [u32; 2],
+    ) -> Result<Admission, String> {
+        self.permits.retain(|permit| permit.strong_count() > 0);
+        if self.permits.len() >= self.limits.max_inflight {
+            return Ok(Admission::Full);
+        }
+        let ticket = self
             .next_ticket
             .checked_add(1)
             .ok_or("image ticket exhausted")?;
+        self.next_ticket = ticket;
         let cancelled = Arc::new(AtomicBool::new(false));
         let request = LoadRequest {
-            stamp: entry.stamp,
+            owner,
             source,
             max_encoded_bytes: self.limits.max_encoded_bytes,
-            ticket: self.next_ticket,
+            ticket,
             target,
             limits: self.limits,
             cancelled: cancelled.clone(),
         };
-        match self.requests.try_send(request) {
+        Ok(match self.requests.try_send(request) {
             Ok(()) => {
                 self.permits.push(Arc::downgrade(&cancelled));
-                entry.cancelled = Some(cancelled);
-                entry.ticket = self.next_ticket;
-                entry.status = ResourceStatus::Queued;
+                Admission::Sent { ticket, cancelled }
             }
-            Err(flume::TrySendError::Full(_)) => {}
-            Err(flume::TrySendError::Disconnected(_)) => {
-                entry.status = ResourceStatus::Failed("image worker disconnected".into());
-            }
-        }
-        Ok(())
+            Err(flume::TrySendError::Full(_)) => Admission::Full,
+            Err(flume::TrySendError::Disconnected(_)) => Admission::Disconnected,
+        })
+    }
+}
+
+/// The placeholder an image names, unless it names none or a blank one.
+fn placeholder_of(container: &Container) -> Option<&str> {
+    match &container.element {
+        Element::Image {
+            placeholder: Some(placeholder),
+            ..
+        } if !placeholder.trim().is_empty() => Some(placeholder),
+        _ => None,
     }
 }
 
@@ -642,6 +819,7 @@ impl WidgetAdapter for ImageResources {
         if count > self.limits.max_entries {
             // Refuse the entire snapshot: never claim partial image membership is ready.
             self.entries.clear();
+            self.placeholders.clear();
             let diagnostic = format!(
                 "image entry budget exceeded: {count} > {}",
                 self.limits.max_entries
@@ -649,6 +827,7 @@ impl WidgetAdapter for ImageResources {
             self.diagnostic = Some(diagnostic.clone());
             return Err(diagnostic);
         }
+        let mut placeholders = BTreeMap::new();
         for key in keys {
             let Some(node) = document.get(key) else {
                 continue;
@@ -660,16 +839,15 @@ impl WidgetAdapter for ImageResources {
             self.entries.entry(key).or_insert_with(|| Entry {
                 stamp,
                 source: None,
-                status: ResourceStatus::Deferred,
-                ticket: 0,
-                cancelled: None,
-                texture: None,
-                bytes: 0,
-                natural: None,
-                target: [0, 0],
-                vector: false,
+                load: Load::default(),
             });
+            if let Some(placeholder) = placeholder_of(node) {
+                let load = self.placeholders.remove(placeholder).unwrap_or_default();
+                placeholders.insert(placeholder.to_owned(), load);
+            }
         }
+        // Placeholders no current image names drop here, cancelling their loads.
+        self.placeholders = placeholders;
         Ok(())
     }
 
@@ -714,16 +892,18 @@ impl WidgetAdapter for ImageResources {
                 geometry.border_box,
                 geometry.transform.scale,
             ));
+            let placeholder = placeholder_of(authored).and_then(|name| self.placeholders.get(name));
             paint_entry(
                 &painter,
                 entry,
+                placeholder,
                 rect,
                 fit.unwrap_or_default(),
                 alt.as_deref(),
                 &clips,
             );
         }
-        if let ResourceStatus::Failed(error) = &entry.status {
+        if let ResourceStatus::Failed(error) = &entry.load.status {
             // Surface failure through FramePainter as well as the exact capture snapshot.
             return Err(format!("image {:?}: {error}", entry.source));
         }
@@ -752,37 +932,60 @@ impl WidgetAdapter for ImageResources {
     }
 
     fn intrinsic_size(&self, key: ElementKey) -> Option<Vec2> {
-        self.entries.get(&key).and_then(|entry| entry.natural)
+        self.entries.get(&key).and_then(|entry| entry.load.natural)
     }
 
     fn take_layout_invalidation(&mut self) -> bool {
         std::mem::take(&mut self.natural_changed)
     }
 
+    /// Images still loading, plus placeholders in flight, which change what
+    /// their images show once installed.
     fn pending_resources(&self) -> usize {
-        self.entries
+        let images = self
+            .entries
             .values()
             .filter(|entry| {
                 matches!(
-                    entry.status,
+                    entry.load.status,
                     ResourceStatus::Queued | ResourceStatus::Deferred
                 )
             })
-            .count()
+            .count();
+        let placeholders = self
+            .placeholders
+            .values()
+            .filter(|load| load.status == ResourceStatus::Queued)
+            .count();
+        images + placeholders
     }
 }
 
-/// Paints the texture, or a placeholder with the alt text or failure, clipped.
+/// The texture an image shows and the load it belongs to: its own, else
+/// its placeholder's while it loads or after it fails.
+fn shown<'a>(
+    entry: &'a Entry,
+    placeholder: Option<&'a Load>,
+) -> Option<(&'a TextureHandle, &'a Load)> {
+    [Some(&entry.load), placeholder]
+        .into_iter()
+        .flatten()
+        .find_map(|load| Some((load.texture.as_ref()?, load)))
+}
+
+/// Paints what [`shown`] picks, else a box with the alt text or failure,
+/// clipped.
 fn paint_entry(
     painter: &egui::Painter,
     entry: &Entry,
+    placeholder: Option<&Load>,
     rect: Rect,
     fit: ImageFit,
     alt: Option<&str>,
     clips: &[RoundedClip],
 ) {
-    if let Some(texture) = &entry.texture {
-        let natural = entry.natural.unwrap_or_else(|| texture.size_vec2());
+    if let Some((texture, load)) = shown(entry, placeholder) {
+        let natural = load.natural.unwrap_or_else(|| texture.size_vec2());
         let (destination, uv) = fitted(rect, natural, fit);
         painter.add(clipped_image(
             texture.id(),
@@ -793,7 +996,7 @@ fn paint_entry(
         ));
     } else {
         painter.add(clipped_rect(rect, Color32::from_gray(40), clips));
-        let label = match &entry.status {
+        let label = match &entry.load.status {
             ResourceStatus::Failed(error) => {
                 format!("{}: {error}", alt.unwrap_or("Image failed"))
             }
@@ -1095,7 +1298,7 @@ mod tests {
             );
             assert_eq!(resources.install_completions(&document, &context), 1);
             assert!(matches!(
-                resources.entries[&key].status,
+                resources.entries[&key].load.status,
                 ResourceStatus::Failed(_)
             ));
             assert_eq!(resources.pending_resources(), 0);
@@ -1110,7 +1313,7 @@ mod tests {
         );
         resources.install_completions(&document, &context);
         assert_eq!(
-            resources.entries[&key].status,
+            resources.entries[&key].load.status,
             ResourceStatus::Failed("HTTP 404".into())
         );
     }
@@ -1170,7 +1373,7 @@ mod tests {
         submit(&worker, worker.try_request().unwrap().decode(SVG), &context);
         resources.install_completions(&document, &context);
         assert!(matches!(
-            resources.entries[&key].status,
+            resources.entries[&key].load.status,
             ResourceStatus::Failed(_)
         ));
         assert_eq!(resources.snapshot().texture_bytes, 0);
@@ -1178,7 +1381,7 @@ mod tests {
         resources.retry(key);
         resources.queue(key, [8, 4]).unwrap();
         assert_eq!(
-            resources.entries[&key].status,
+            resources.entries[&key].load.status,
             ResourceStatus::Failed("image worker disconnected".into())
         );
         assert!(
@@ -1210,7 +1413,7 @@ mod tests {
         let (mut document, key, mut resources, worker) = fixture(ResourceLimits::default());
         resources.queue(key, [8, 4]).unwrap();
         let request = worker.try_request().unwrap();
-        let stale_stamp = request.stamp;
+        let stale_stamp = request.stamp().unwrap();
         document
             .apply_view(
                 View {
@@ -1470,7 +1673,7 @@ mod tests {
             [(stamp, "retina.svg".into())]
         );
         assert!(resources.scene_readiness(&document, &stamps).is_ready());
-        resources.entries.get_mut(&stamp.key).unwrap().texture = None;
+        resources.entries.get_mut(&stamp.key).unwrap().load.texture = None;
         let inconsistent = resources.scene_readiness(&document, &stamps);
         assert!(!inconsistent.is_ready());
         assert_eq!(inconsistent.failed[0].2, "ready image texture missing");
@@ -1670,6 +1873,369 @@ mod tests {
         assert_eq!(resources.intrinsic_size(key), Some(egui::vec2(8.0, 4.0)));
         assert!(resources.take_layout_invalidation());
         assert!(!resources.take_layout_invalidation());
-        assert!(resources.entries[&key].vector);
+        assert!(resources.entries[&key].load.vector);
+    }
+
+    /// A document of eager images of `cover-N.svg`, each naming the given
+    /// placeholder, reconciled.
+    fn placeholder_fixture(
+        placeholders: &[Option<&str>],
+        limits: ResourceLimits,
+    ) -> (Document, Vec<ElementStamp>, ImageResources, ResourceWorker) {
+        let children = placeholders
+            .iter()
+            .enumerate()
+            .map(|(index, placeholder)| image(&format!("cover-{index}.svg"), *placeholder))
+            .collect();
+        let mut document = Document::new();
+        document
+            .apply_view(
+                View {
+                    primary: Some(Container {
+                        children,
+                        ..Container::default()
+                    }),
+                    ..View::default()
+                },
+                ViewOrigin::Navigation,
+            )
+            .unwrap();
+        let stamps = document
+            .keys()
+            .into_iter()
+            .filter_map(|key| {
+                document
+                    .get(key)
+                    .filter(|node| matches!(node.element, Element::Image { .. }))?;
+                document.stamp(key)
+            })
+            .collect();
+        let (mut resources, worker) = ImageResources::new(limits);
+        resources.reconcile(&document, &[]).unwrap();
+        (document, stamps, resources, worker)
+    }
+
+    fn image(source: &str, placeholder: Option<&str>) -> Container {
+        Container {
+            element: Element::Image {
+                source: Some(source.into()),
+                alt: None,
+                fit: None,
+                source_set: None,
+                sizes: None,
+                loading: None,
+                placeholder: placeholder.map(str::to_owned),
+            },
+            ..Container::default()
+        }
+    }
+
+    /// Navigates `document` to a page of just `image`, and reconciles.
+    fn navigate(resources: &mut ImageResources, document: &mut Document, image: Container) {
+        document
+            .apply_view(
+                View {
+                    primary: Some(image),
+                    ..View::default()
+                },
+                ViewOrigin::Navigation,
+            )
+            .unwrap();
+        resources.reconcile(document, &[]).unwrap();
+    }
+
+    fn geometry(key: ElementKey, size: Vec2) -> NodeGeometry<ElementKey> {
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, size);
+        NodeGeometry {
+            key,
+            container_id: 0,
+            parent: None,
+            containing_block: None,
+            margin_box: rect,
+            padding_box: rect,
+            content_box: rect,
+            border_box: rect,
+            scrollbar_gutter: Vec2::ZERO,
+            paint_clip: rect,
+            descendant_clip: rect,
+            transform: crate::geometry::GeometryTransform {
+                origin: rect.min,
+                scale: 1.0,
+            },
+            scroll_extent: rect,
+            scroll_max: Vec2::ZERO,
+            scroll_offset: Vec2::ZERO,
+            visible: true,
+            fixed: false,
+        }
+    }
+
+    /// Selects and queues each image's load in a `size` box, as painting does.
+    fn paint_at(
+        resources: &mut ImageResources,
+        document: &Document,
+        stamps: &[ElementStamp],
+        size: Vec2,
+    ) {
+        for stamp in stamps {
+            let element = &document.get(stamp.key).unwrap().element;
+            resources
+                .select_and_queue(*stamp, element, &geometry(stamp.key, size), true)
+                .unwrap();
+        }
+    }
+
+    fn paint(resources: &mut ImageResources, document: &Document, stamps: &[ElementStamp]) {
+        paint_at(resources, document, stamps, egui::vec2(8.0, 4.0));
+    }
+
+    /// The source whose texture the image at `stamp` shows.
+    fn shown_source<'a>(
+        resources: &'a ImageResources,
+        document: &'a Document,
+        stamp: ElementStamp,
+    ) -> Option<&'a str> {
+        let entry = &resources.entries[&stamp.key];
+        let placeholder = placeholder_of(document.get(stamp.key).unwrap());
+        let (texture, _) = shown(
+            entry,
+            placeholder.and_then(|name| resources.placeholders.get(name)),
+        )?;
+        let own = entry.load.texture.as_ref();
+        if own.is_some_and(|own| own.id() == texture.id()) {
+            entry.source.as_deref()
+        } else {
+            placeholder
+        }
+    }
+
+    #[test]
+    fn images_share_one_placeholder_load_shown_until_their_own_textures_install() {
+        let (document, stamps, mut resources, worker) = placeholder_fixture(
+            &[Some("album.svg"), Some("album.svg")],
+            ResourceLimits::default(),
+        );
+        let context = egui::Context::default();
+        paint(&mut resources, &document, &stamps);
+        let mut requests: Vec<_> = std::iter::from_fn(|| worker.try_request()).collect();
+        // The placeholder queues once, ahead of the images naming it.
+        assert_eq!(
+            requests
+                .iter()
+                .map(|request| (request.stamp(), request.source.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (None, "album.svg"),
+                (Some(stamps[0]), "cover-0.svg"),
+                (Some(stamps[1]), "cover-1.svg"),
+            ]
+        );
+        assert_eq!(resources.pending_resources(), 3);
+        submit(&worker, requests.remove(0).decode(SVG), &context);
+        assert_eq!(resources.install_completions(&document, &context), 1);
+        assert_eq!(
+            resources.placeholders["album.svg"].status,
+            ResourceStatus::Ready
+        );
+        // Its texture counts, but no image is ready on its placeholder alone.
+        assert_eq!(resources.snapshot().texture_bytes, 8 * 4 * 4);
+        assert!(!resources.snapshot().all_ready());
+        assert!(!resources.scene_readiness(&document, &stamps).is_ready());
+        assert_eq!(resources.pending_resources(), 2);
+        // Its size never lays the images out.
+        assert!(!resources.take_layout_invalidation());
+        assert_eq!(resources.intrinsic_size(stamps[0].key), None);
+        for stamp in &stamps {
+            assert_eq!(
+                shown_source(&resources, &document, *stamp),
+                Some("album.svg")
+            );
+        }
+        // Painting again doesn't load it again.
+        paint(&mut resources, &document, &stamps);
+        assert!(worker.try_request().is_none());
+
+        submit(&worker, requests.remove(0).decode(SVG), &context);
+        resources.install_completions(&document, &context);
+        assert_eq!(
+            shown_source(&resources, &document, stamps[0]),
+            Some("cover-0.svg")
+        );
+        assert_eq!(
+            shown_source(&resources, &document, stamps[1]),
+            Some("album.svg")
+        );
+        submit(&worker, requests.remove(0).fail("HTTP 404"), &context);
+        resources.install_completions(&document, &context);
+        // A failed image shows its placeholder, yet is still a failure.
+        assert_eq!(
+            shown_source(&resources, &document, stamps[1]),
+            Some("album.svg")
+        );
+        assert_eq!(
+            resources.scene_readiness(&document, &stamps[1..]).failed,
+            [(stamps[1], Some("cover-1.svg".into()), "HTTP 404".into())]
+        );
+        assert_eq!(resources.pending_resources(), 0);
+    }
+
+    #[test]
+    fn placeholder_is_not_loaded_for_an_image_that_has_its_texture() {
+        let (document, stamps, mut resources, worker) =
+            placeholder_fixture(&[None, Some("album.svg")], ResourceLimits::default());
+        let context = egui::Context::default();
+        paint(&mut resources, &document, &stamps[..1]);
+        submit(&worker, worker.try_request().unwrap().decode(SVG), &context);
+        resources.install_completions(&document, &context);
+        // Only images naming a placeholder have one.
+        assert_eq!(resources.placeholders.len(), 1);
+        assert_eq!(
+            shown_source(&resources, &document, stamps[0]),
+            Some("cover-0.svg")
+        );
+        select_and_queue(&mut resources, stamps[1], "cover-1.svg");
+        submit(&worker, worker.try_request().unwrap().decode(SVG), &context);
+        resources.install_completions(&document, &context);
+        paint(&mut resources, &document, &stamps);
+        assert!(worker.try_request().is_none());
+        assert_eq!(
+            resources.placeholders["album.svg"].status,
+            ResourceStatus::Deferred
+        );
+    }
+
+    #[test]
+    fn placeholder_drops_with_the_last_image_naming_it() {
+        let (mut document, stamps, mut resources, worker) =
+            placeholder_fixture(&[Some("album.svg")], ResourceLimits::default());
+        let context = egui::Context::default();
+        paint(&mut resources, &document, &stamps);
+        let placeholder = worker.try_request().unwrap();
+        let _image = worker.try_request().unwrap();
+        // The same placeholder on the next page keeps its load.
+        navigate(
+            &mut resources,
+            &mut document,
+            image("next.svg", Some("album.svg")),
+        );
+        assert!(!placeholder.is_cancelled());
+        submit(&worker, placeholder.decode(SVG), &context);
+        assert_eq!(resources.install_completions(&document, &context), 1);
+        assert_eq!(resources.snapshot().texture_bytes, 8 * 4 * 4);
+        // A page without it drops it and frees its texture.
+        navigate(&mut resources, &mut document, image("plain.svg", None));
+        assert!(resources.placeholders.is_empty());
+        assert_eq!(resources.snapshot().texture_bytes, 0);
+    }
+
+    #[test]
+    fn dropped_placeholder_cancels_its_load_and_its_completion_is_ignored() {
+        let (mut document, stamps, mut resources, worker) =
+            placeholder_fixture(&[Some("album.svg")], ResourceLimits::default());
+        let context = egui::Context::default();
+        paint(&mut resources, &document, &stamps);
+        let placeholder = worker.try_request().unwrap();
+        navigate(&mut resources, &mut document, image("plain.svg", None));
+        assert!(placeholder.is_cancelled());
+        // Back on a page naming it, the old load can't install.
+        navigate(
+            &mut resources,
+            &mut document,
+            image("cover.svg", Some("album.svg")),
+        );
+        submit(&worker, placeholder.decode(SVG), &context);
+        assert_eq!(resources.install_completions(&document, &context), 0);
+        assert_eq!(
+            resources.placeholders["album.svg"].status,
+            ResourceStatus::Deferred
+        );
+    }
+
+    #[test]
+    fn placeholders_share_the_permits_and_texture_budget() {
+        let (document, stamps, mut resources, worker) = placeholder_fixture(
+            &[Some("album.svg")],
+            ResourceLimits {
+                max_inflight: 1,
+                max_texture_bytes: 8 * 4 * 4,
+                ..ResourceLimits::default()
+            },
+        );
+        let context = egui::Context::default();
+        paint(&mut resources, &document, &stamps);
+        // One permit: the placeholder takes it and the image waits.
+        let placeholder = worker.try_request().unwrap();
+        assert!(worker.try_request().is_none());
+        assert_eq!(
+            resources.entries[&stamps[0].key].load.status,
+            ResourceStatus::Deferred
+        );
+        submit(&worker, placeholder.decode(SVG), &context);
+        resources.install_completions(&document, &context);
+        paint(&mut resources, &document, &stamps);
+        let image = worker.try_request().unwrap();
+        submit(&worker, image.decode(SVG), &context);
+        resources.install_completions(&document, &context);
+        // The placeholder's texture used the whole budget.
+        assert_eq!(
+            resources.entries[&stamps[0].key].load.status,
+            ResourceStatus::Failed("image texture budget exhausted".into())
+        );
+        assert_eq!(
+            shown_source(&resources, &document, stamps[0]),
+            Some("album.svg")
+        );
+        assert_eq!(resources.snapshot().texture_bytes, 8 * 4 * 4);
+    }
+
+    #[test]
+    fn failed_placeholder_falls_back_to_the_loading_box() {
+        let (document, stamps, mut resources, worker) =
+            placeholder_fixture(&[Some("missing.svg")], ResourceLimits::default());
+        let context = egui::Context::default();
+        paint(&mut resources, &document, &stamps);
+        submit(
+            &worker,
+            worker.try_request().unwrap().fail("HTTP 404"),
+            &context,
+        );
+        assert_eq!(resources.install_completions(&document, &context), 1);
+        assert_eq!(
+            resources.placeholders["missing.svg"].status,
+            ResourceStatus::Failed("HTTP 404".into())
+        );
+        assert!(shown_source(&resources, &document, stamps[0]).is_none());
+        // No retry loop: painting again doesn't load it again.
+        let _image = worker.try_request().unwrap();
+        paint(&mut resources, &document, &stamps);
+        assert!(worker.try_request().is_none());
+    }
+
+    #[test]
+    fn vector_placeholder_rasterizes_again_for_a_larger_box() {
+        let (document, stamps, mut resources, worker) =
+            placeholder_fixture(&[Some("album.svg")], ResourceLimits::default());
+        let context = egui::Context::default();
+        paint(&mut resources, &document, &stamps);
+        let placeholder = worker.try_request().unwrap();
+        let _image = worker.try_request().unwrap();
+        submit(&worker, placeholder.decode(SVG), &context);
+        resources.install_completions(&document, &context);
+        // A smaller box reuses its texture.
+        paint_at(&mut resources, &document, &stamps, egui::vec2(4.0, 2.0));
+        assert!(worker.try_request().is_none());
+        // A larger one rasterizes it again, showing the old texture meanwhile.
+        paint_at(&mut resources, &document, &stamps, egui::vec2(16.0, 8.0));
+        let larger = worker.try_request().unwrap();
+        assert_eq!(larger.source, "album.svg");
+        assert_eq!(larger.target, [16, 8]);
+        assert_eq!(
+            shown_source(&resources, &document, stamps[0]),
+            Some("album.svg")
+        );
+        submit(&worker, larger.decode(SVG), &context);
+        resources.install_completions(&document, &context);
+        // The new texture replaces the old one within the budget.
+        assert_eq!(resources.snapshot().texture_bytes, 16 * 8 * 4);
     }
 }

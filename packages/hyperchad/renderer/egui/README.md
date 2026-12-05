@@ -19,7 +19,7 @@ The HyperChad Egui Renderer provides:
 - **Cross-platform**: Works on Windows, macOS, and Linux
 - **Layout Engine**: Complete CSS-like layout system with flexbox support
 - **Interactive Elements**: Full support for forms, buttons, and user interactions
-- **Image Loading**: Async image loading with caching
+- **Image Loading**: Async image loading with caching; an image's placeholder shows until it loads, and in its place if it fails to
 - **Viewport Management**: Scrolling and viewport-aware rendering
 - **Event System**: Complete action and event handling
 
