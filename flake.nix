@@ -80,19 +80,24 @@
             jack2
           ];
 
-        # Android SDK packages (for mobile development)
+        # Android SDK packages (for mobile development). These match
+        # packages/app/tauri/src-tauri/gen/android/app/build.gradle.kts (compileSdk,
+        # ndkVersion and the Android Gradle plugin's default build tools) and the
+        # Android job in .github/workflows/tauri-prepare-release.yml.
         androidPackages = pkgs.androidenv.composeAndroidPackages {
+          # The locked nixpkgs predates the NDK r30 (2026 LTS) release, so read the
+          # SDK package list from a newer nixpkgs. Drop this once the nixpkgs input
+          # is updated past it.
+          repoJson = builtins.fetchurl {
+            url = "https://raw.githubusercontent.com/NixOS/nixpkgs/c555305170f8bdcc9d420912c04cdf3d6d61d08c/pkgs/development/mobile/androidenv/repo.json";
+            sha256 = "07i9cvp8ijs084s7ixrkhg3fbvkjiypgml2dv3029s4py3ba8id4";
+          };
           cmdLineToolsVersion = "13.0";
           toolsVersion = "26.1.1";
-          platformToolsVersion = "35.0.2";
-          buildToolsVersions = [
-            "30.0.3"
-            "34.0.0"
-          ];
-          platformVersions = [
-            "33"
-            "34"
-          ];
+          platformToolsVersion = "37.0.3";
+          buildToolsVersions = [ "35.0.0" ];
+          platformVersions = [ "36" ];
+          ndkVersions = [ "30.0.16248370" ];
           includeEmulator = false;
           includeSystemImages = false;
           systemImageTypes = [ "default" ];
@@ -802,6 +807,10 @@
               export ANDROID_HOME="${androidPackages.androidsdk}/libexec/android-sdk"
               export ANDROID_SDK_ROOT="$ANDROID_HOME"
               export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk-bundle"
+              export NDK_HOME="$ANDROID_NDK_ROOT"
+              # The aapt2 the Android Gradle plugin downloads from Maven is a generic
+              # Linux binary that NixOS can't run, so point it at the SDK's own.
+              export GRADLE_OPTS="-Dorg.gradle.project.android.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/35.0.0/aapt2 ''${GRADLE_OPTS:-}"
               export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/tools:$ANDROID_HOME/tools/bin:$PATH"
 
               # Install Android targets for Rust if rustup is available
