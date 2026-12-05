@@ -424,14 +424,14 @@
     "seeded-now-playing": {
       "captures": {
         "now-playing": {
-          "sha256": "4d923f12d1cad832b5916df3d91b17eaeaa342cd6cb6c35bbfef497ebcebaa36",
+          "sha256": "9858bf149bcd7bc7953b8e0bd31c15e6a1855df5ce8dd8bbe913316c512750e6",
           "size": [
             1000,
             600
           ]
         },
         "now-playing-tall": {
-          "sha256": "64dfee5498ef473886a270a7e98cdd6b29201ef6a577e297712ef2ca881b3af7",
+          "sha256": "d045851328b01845f727e254f1553b8cf56fb1c291788225242a85540ff7628a",
           "size": [
             1000,
             900
@@ -646,28 +646,28 @@
           ]
         },
         "name-blurred": {
-          "sha256": "98ad6143fbb0ef6c856d8cdd6acd32155169803bcff796f7e79a33b9ff1dcceb",
+          "sha256": "abecad9cb3323dd116d225cd06630d722960613d172f84d4f0ff1f4d217e0dd6",
           "size": [
             1000,
             600
           ]
         },
         "name-typed": {
-          "sha256": "16326ab10e60fb1edf9b96ad13df5cdd72e8a161358978bdab7008e2a600871d",
+          "sha256": "6e0450c69ca7627fae7748828fff6623f11a8af271130209ae2089038e5fa1b7",
           "size": [
             1000,
             600
           ]
         },
         "settings": {
-          "sha256": "67f2f0b2455510e2e05702e285d69aed364603b39faedb539961881f80de0498",
+          "sha256": "20e56939ac2f9f4b2884c70ca88fed4ccf056b7ac06e582b838836ed84b2e07e",
           "size": [
             1000,
             600
           ]
         },
         "settings-reset": {
-          "sha256": "67f2f0b2455510e2e05702e285d69aed364603b39faedb539961881f80de0498",
+          "sha256": "20e56939ac2f9f4b2884c70ca88fed4ccf056b7ac06e582b838836ed84b2e07e",
           "size": [
             1000,
             600
