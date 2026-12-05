@@ -168,6 +168,29 @@ pub fn encoder(format: &OutputFormat) -> Result<Box<dyn Processor>> {
     }
 }
 
+/// How many priming samples (per channel) the encoder for `format` puts before the audio.
+///
+/// For a stream at `sample_rate` with `channels`, the decoded stream starts with that many
+/// samples that aren't the audio's, which a player skips for gapless playback.
+///
+/// # Errors
+///
+/// * If the codec's priming isn't known, or its feature is not enabled
+/// * If the encoder refuses the rate, channel count or bitrate
+pub fn priming_samples(format: &OutputFormat, sample_rate: u32, channels: u16) -> Result<u32> {
+    match (format.codec, format.container) {
+        #[cfg(feature = "aac")]
+        (Codec::Aac, Container::Adts) => aac::priming_samples(format, sample_rate, channels),
+        (codec, container) => {
+            let _ = (sample_rate, channels);
+            Err(PipelineError::new(
+                ErrorKind::Unsupported,
+                format!("the priming of {codec:?} in {container:?} is not known in this build"),
+            ))
+        }
+    }
+}
+
 /// Whether [`encoder`] can build an encoder for `format` in this build.
 #[must_use]
 pub fn supports(format: &OutputFormat) -> bool {

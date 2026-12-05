@@ -24,6 +24,31 @@ pub struct AacEncoder {
     output: ByteOut,
 }
 
+/// How many samples (per channel) of silence the encoder puts before the audio: the
+/// decoded stream starts with this many priming samples, then the audio.
+///
+/// # Errors
+///
+/// * If fdk-aac refuses the rate, channel count or bitrate
+pub fn priming_samples(format: &OutputFormat, sample_rate: u32, channels: u16) -> Result<u32> {
+    let encoder = Encoder::new(EncoderParams {
+        audio_object_type: AudioObjectType::Mpeg4LowComplexity,
+        bit_rate: bitrate(format).map_or(BitRate::VbrVeryHigh, BitRate::Cbr),
+        sample_rate,
+        transport: Transport::Adts,
+        channels: if channels == 1 {
+            ChannelMode::Mono
+        } else {
+            ChannelMode::Stereo
+        },
+    })
+    .map_err(|e| encode_error(format!("AAC: {e:?}")))?;
+    let info = encoder
+        .info()
+        .map_err(|e| encode_error(format!("AAC: {e:?}")))?;
+    Ok(info.nDelay)
+}
+
 impl AacEncoder {
     pub const fn new(format: OutputFormat) -> Self {
         Self {
@@ -116,5 +141,23 @@ impl Processor for AacEncoder {
             self.samples_in = 0;
         }
         out.emit_event(event.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use moosicbox_audio_pipeline::models::{Codec, RateControl};
+
+    use super::*;
+
+    #[test]
+    fn primes_with_two_frames_of_silence() {
+        let mut format = OutputFormat::new(Codec::Aac);
+        format.params.rate_control = Some(RateControl::ConstantBitrate {
+            bits_per_second: 128_000,
+        });
+
+        assert_eq!(priming_samples(&format, 44_100, 2).unwrap(), 2_048);
+        assert_eq!(priming_samples(&format, 48_000, 1).unwrap(), 2_048);
     }
 }
