@@ -1805,6 +1805,10 @@ pub trait Database: Send + Sync + std::fmt::Debug {
     ///   database as the stream is polled. The stream holds its connection
     ///   until it ends or is dropped, so finish or drop it before running
     ///   other statements on the same handle.
+    /// * **`SQLite` (rusqlite)**: the statement is stepped on its own thread,
+    ///   which holds the connection and reads a few rows ahead of the
+    ///   consumer. Dropping the stream interrupts the statement and releases
+    ///   the connection before the drop returns.
     /// * **Every other backend**: the query runs on the first poll and its rows
     ///   are handed out one at a time, so memory use matches
     ///   [`query`](Self::query).

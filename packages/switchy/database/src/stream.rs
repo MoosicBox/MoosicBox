@@ -2,9 +2,9 @@
 //!
 //! [`Database::query_stream`](crate::Database::query_stream) hands back a
 //! [`RowStream`] instead of a `Vec<Row>`, so a caller can walk a large result
-//! set one row at a time. Backends with a cursor-capable driver (`SQLite` and
-//! `PostgreSQL` through `sqlx`, and `PostgreSQL` through `tokio-postgres`) read
-//! rows from the database as the stream is polled. The others run the query
+//! set one row at a time. `SQLite` (through `sqlx` or `rusqlite`) and
+//! `PostgreSQL` (through `sqlx` or `tokio-postgres`) read rows from the
+//! database as the stream is polled. The others run the query
 //! up front and then hand its rows out one by one, so the API is the same
 //! everywhere even where the memory savings aren't.
 //!

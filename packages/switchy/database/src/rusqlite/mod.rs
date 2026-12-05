@@ -125,6 +125,7 @@ use crate::{
     SelectQuery, UpdateStatement, UpsertMultiStatement, UpsertStatement,
     query::{BooleanExpression, Expression, ExpressionType, Join, Sort, SortDirection},
     sql_interval::SqlInterval,
+    stream::RowStream,
 };
 
 /// Format `SqlInterval` as `SQLite` datetime modifiers
@@ -1197,6 +1198,10 @@ impl Database for RusqliteDatabase {
         Ok(())
     }
 
+    fn query_stream<'a>(&'a self, query: &'a SelectQuery<'a>) -> RowStream<'a> {
+        stream_select(self.get_connection(), query)
+    }
+
     async fn query(&self, query: &SelectQuery<'_>) -> Result<Vec<crate::Row>, DatabaseError> {
         let connection = self.get_connection()?;
         Ok(select(
@@ -1804,6 +1809,10 @@ impl Database for RusqliteTransaction {
             statement.filters.as_deref(),
             statement.limit,
         )?)
+    }
+
+    fn query_stream<'a>(&'a self, query: &'a SelectQuery<'a>) -> RowStream<'a> {
+        stream_select(Ok(Arc::clone(&self.connection)), query)
     }
 
     async fn query(&self, query: &SelectQuery<'_>) -> Result<Vec<crate::Row>, DatabaseError> {
@@ -4775,6 +4784,144 @@ fn select(
     to_rows(&column_names, statement.raw_query())
 }
 
+/// How many rows a streaming SELECT reads ahead of its consumer.
+const STREAM_READ_AHEAD: usize = 16;
+
+/// Streams a typed SELECT's rows from `connection`, reading them as the
+/// stream is polled.
+///
+/// The connection is locked on the first poll and handed to a [`RowReader`],
+/// which steps the statement on its own thread. The lock is released when the
+/// rows run out, when the query fails, or when the stream is dropped.
+fn stream_select<'a>(
+    connection: Result<Arc<Mutex<Connection>>, DatabaseError>,
+    query: &'a SelectQuery<'a>,
+) -> RowStream<'a> {
+    crate::stream::generate(move |mut sink| async move {
+        let connection = connection?;
+        let sql = query.to_sql();
+        let params = query
+            .params()
+            .unwrap_or_default()
+            .into_iter()
+            .cloned()
+            .map(RusqliteDatabaseValue::from)
+            .collect::<Vec<_>>();
+        log::trace!("Streaming select query: {sql} with params: {params:?}");
+        let mut reader = RowReader::spawn(connection.lock_owned().await, sql, params)?;
+        while let Some(row) = reader.next().await {
+            if !sink.send(row?).await {
+                break;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Steps a SELECT statement on a dedicated thread and hands its rows over
+/// through a bounded channel.
+///
+/// `rusqlite` statements can't be held across an `.await`, so the thread owns
+/// the connection's lock for as long as the statement runs, and reads at most
+/// [`STREAM_READ_AHEAD`] rows ahead of the consumer. Dropping the reader stops
+/// the statement (interrupting it if it is mid-step) and waits for the thread
+/// to release the connection, so the connection is free again once the drop
+/// returns.
+struct RowReader {
+    rows: futures::channel::mpsc::Receiver<Result<crate::Row, DatabaseError>>,
+    /// Interrupts the running statement. The thread clears it before it
+    /// releases the connection, so a late drop can't interrupt whatever runs on
+    /// the connection next.
+    interrupt: Arc<std::sync::Mutex<Option<rusqlite::InterruptHandle>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl RowReader {
+    fn spawn(
+        connection: switchy_async::sync::OwnedMutexGuard<Connection>,
+        sql: String,
+        params: Vec<RusqliteDatabaseValue>,
+    ) -> Result<Self, DatabaseError> {
+        let (mut sender, rows) = futures::channel::mpsc::channel(STREAM_READ_AHEAD);
+        let interrupt = Arc::new(std::sync::Mutex::new(Some(
+            connection.get_interrupt_handle(),
+        )));
+        let running = Arc::clone(&interrupt);
+        let thread = std::thread::Builder::new()
+            .name("rusqlite-row-reader".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    read_rows(&connection, &sql, &params, &mut sender)
+                }))
+                .unwrap_or_else(|_| {
+                    Err(DatabaseError::QueryFailed(
+                        "the SQLite row reader panicked".into(),
+                    ))
+                });
+                if let Ok(mut interrupt) = running.lock() {
+                    *interrupt = None;
+                }
+                drop(connection);
+                if let Err(error) = result {
+                    // The consumer may already be gone; then nobody needs the error.
+                    let _ = futures::executor::block_on(futures::SinkExt::send(
+                        &mut sender,
+                        Err(error),
+                    ));
+                }
+            })
+            .map_err(|e| {
+                DatabaseError::QueryFailed(format!("failed to start the SQLite row reader: {e}"))
+            })?;
+        Ok(Self {
+            rows,
+            interrupt,
+            thread: Some(thread),
+        })
+    }
+
+    async fn next(&mut self) -> Option<Result<crate::Row, DatabaseError>> {
+        futures::StreamExt::next(&mut self.rows).await
+    }
+}
+
+impl Drop for RowReader {
+    fn drop(&mut self) {
+        // Closing the channel fails the thread's next send, so it stops reading.
+        self.rows.close();
+        if let Ok(interrupt) = self.interrupt.lock()
+            && let Some(interrupt) = interrupt.as_ref()
+        {
+            interrupt.interrupt();
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Runs a SELECT on `connection` and sends its rows until they run out or the
+/// receiver is gone.
+fn read_rows(
+    connection: &Connection,
+    sql: &str,
+    params: &[RusqliteDatabaseValue],
+    sender: &mut futures::channel::mpsc::Sender<Result<crate::Row, DatabaseError>>,
+) -> Result<(), DatabaseError> {
+    let mut statement = connection
+        .prepare_cached(sql)
+        .map_err(RusqliteDatabaseError::from)?;
+    bind_values(&mut statement, Some(params), false, 0)?;
+    let mut rows = statement.raw_query();
+    while let Some(row) = rows.next().map_err(RusqliteDatabaseError::from)? {
+        let row = from_row(&[], row)?;
+        if futures::executor::block_on(futures::SinkExt::send(sender, Ok(row))).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn delete(
     connection: &Connection,
     table_name: &str,
@@ -6298,6 +6445,143 @@ mod tests {
     }
 
     const CONNECTION_POOL_SIZE: u8 = 5;
+
+    /// A one-connection database with an endless `numbers` view (1, 2, 3, ...)
+    /// and a `failing` view whose third row raises an integer overflow.
+    fn create_stream_test_db() -> RusqliteDatabase {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE VIEW numbers AS
+                     WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n)
+                     SELECT x FROM n;
+                 CREATE VIEW failing AS
+                     SELECT CASE WHEN x <= 2 THEN x ELSE abs(-9223372036854775807 - 1) END AS x
+                     FROM numbers;",
+            )
+            .unwrap();
+        RusqliteDatabase::new(vec![Arc::new(Mutex::new(connection))])
+    }
+
+    fn number(row: &crate::Row) -> i64 {
+        match row.get("x") {
+            Some(DatabaseValue::Int64(x)) => x,
+            other => panic!("expected an integer, got {other:?}"),
+        }
+    }
+
+    #[switchy_async::test(real_time)]
+    async fn query_stream_hands_out_rows_before_the_query_finishes() {
+        use futures::StreamExt as _;
+
+        let db = create_stream_test_db();
+        let query = crate::query::select("numbers");
+        // The view never ends, so collecting it first would never return.
+        let rows = switchy_async::time::timeout(
+            Duration::from_secs(10),
+            db.query_stream(&query).take(1000).collect::<Vec<_>>(),
+        )
+        .await
+        .expect("rows should arrive while the query is still running");
+        let numbers = rows
+            .iter()
+            .map(|row| number(row.as_ref().unwrap()))
+            .collect::<Vec<_>>();
+        assert_eq!(numbers, (1..=1000).collect::<Vec<_>>());
+    }
+
+    #[switchy_async::test(real_time)]
+    async fn dropping_a_query_stream_releases_the_connection() {
+        use futures::StreamExt as _;
+
+        let db = create_stream_test_db();
+        let query = crate::query::select("numbers");
+        let mut stream = db.query_stream(&query);
+        assert_eq!(number(&stream.next().await.unwrap().unwrap()), 1);
+        assert_eq!(number(&stream.next().await.unwrap().unwrap()), 2);
+        drop(stream);
+
+        // A transaction needs a connection nothing else holds, so this only
+        // succeeds once the stream has let go of the only one.
+        let tx = db.begin_transaction().await.unwrap();
+        let rows = tx
+            .query(&crate::query::select("numbers").limit(3))
+            .await
+            .unwrap();
+        assert_eq!(rows.iter().map(number).collect::<Vec<_>>(), vec![1, 2, 3]);
+        tx.commit().await.unwrap();
+    }
+
+    #[switchy_async::test(real_time)]
+    async fn dropping_a_query_stream_interrupts_a_statement_still_computing() {
+        use futures::StreamExt as _;
+
+        let db = create_stream_test_db();
+        // Sorting an endless view never produces a row.
+        let query = crate::query::select("numbers").sort("x", SortDirection::Desc);
+        let mut stream = db.query_stream(&query);
+        assert!(
+            switchy_async::time::timeout(Duration::from_millis(50), stream.next())
+                .await
+                .is_err()
+        );
+        drop(stream);
+
+        let rows = switchy_async::time::timeout(
+            Duration::from_secs(10),
+            db.query(&crate::query::select("numbers").limit(2)),
+        )
+        .await
+        .expect("the connection should be free once the stream is dropped")
+        .unwrap();
+        assert_eq!(rows.iter().map(number).collect::<Vec<_>>(), vec![1, 2]);
+    }
+
+    #[switchy_async::test(real_time)]
+    async fn query_stream_ends_with_the_error_that_stopped_the_query() {
+        use futures::StreamExt as _;
+
+        let db = create_stream_test_db();
+        let query = crate::query::select("failing");
+        let mut stream = db.query_stream(&query);
+        assert_eq!(number(&stream.next().await.unwrap().unwrap()), 1);
+        assert_eq!(number(&stream.next().await.unwrap().unwrap()), 2);
+        assert!(stream.next().await.unwrap().is_err());
+        assert!(stream.next().await.is_none());
+        drop(stream);
+
+        let missing = crate::query::select("missing");
+        let mut stream = db.query_stream(&missing);
+        assert!(stream.next().await.unwrap().is_err());
+        assert!(stream.next().await.is_none());
+        drop(stream);
+
+        // The failed queries left the connection usable.
+        assert_eq!(
+            db.query(&crate::query::select("numbers").limit(1))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[switchy_async::test(real_time)]
+    async fn transaction_query_stream_reads_lazily_and_releases_on_drop() {
+        use futures::StreamExt as _;
+
+        let db = create_stream_test_db();
+        let tx = db.begin_transaction().await.unwrap();
+        let query = crate::query::select("numbers");
+        let mut stream = tx.query_stream(&query);
+        assert_eq!(number(&stream.next().await.unwrap().unwrap()), 1);
+        drop(stream);
+        tx.commit().await.unwrap();
+
+        // The transaction's connection went back to the pool.
+        let tx = db.begin_transaction().await.unwrap();
+        tx.rollback().await.unwrap();
+    }
 
     fn create_test_db() -> RusqliteDatabase {
         // Use unique in-memory database name for each test to avoid conflicts
