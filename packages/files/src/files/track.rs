@@ -1042,44 +1042,212 @@ pub async fn get_or_init_track_visualization(
     Ok(shape_visualization(&levels, max))
 }
 
+/// How often a streamed visualization reports the points decoded since its last update.
+const VISUALIZATION_UPDATE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// A track visualization as far as it has been made (see
+/// [`stream_track_visualization`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct VisualizationUpdate {
+    /// The points so far, from the start of the track, shaped like
+    /// [`shape_visualization`] shapes a whole track. Each update holds every point so
+    /// far, not only new ones: the points are stretched to the range of every point so
+    /// far, so earlier points can change as later ones arrive.
+    pub points: Vec<u8>,
+    /// How much of the track the points cover, from 0 to 1, when the track's length is
+    /// known.
+    pub progress: Option<f64>,
+    /// Whether this is the whole visualization: the last update, with the same points
+    /// [`get_or_init_track_visualization`] returns.
+    pub done: bool,
+}
+
+/// Visualizes a track while it decodes, a few times a second.
+///
+/// Updates start before the whole track is decoded. They need the track's length: the
+/// length its container states, or else `duration`; when neither is known, the only
+/// update is the whole visualization at the end. Dropping the stream stops the decode.
+///
+/// # Errors
+///
+/// * `TrackInfoError::Pipeline` - If the track cannot be opened, or (as the stream's
+///   last item) if decoding fails partway
+pub fn stream_track_visualization(
+    source: &TrackSource,
+    max: u16,
+    duration: Option<std::time::Duration>,
+) -> Result<
+    impl Stream<Item = Result<VisualizationUpdate, TrackInfoError>> + Send + use<>,
+    TrackInfoError,
+> {
+    log::debug!(
+        "Streaming track visualization track_id={:?} max={max}",
+        source.track_id()
+    );
+    let recording = super::track_stream::record_frame_levels(source)
+        .map_err(|error| TrackInfoError::Pipeline(Box::new(error)))?;
+
+    Ok(futures::stream::unfold(
+        Some(VisualizationProgress {
+            recording,
+            max,
+            duration,
+            downsampler: None,
+            sent: 0,
+        }),
+        |progress| async move {
+            let mut progress = progress?;
+            loop {
+                let finished = switchy_async::time::timeout(
+                    VISUALIZATION_UPDATE_INTERVAL,
+                    progress.recording.finished(),
+                )
+                .await;
+                match finished {
+                    Ok(Ok(())) => {
+                        let levels = progress.recording.into_levels().await;
+                        let update = VisualizationUpdate {
+                            points: shape_visualization(&levels, progress.max),
+                            progress: Some(1.0),
+                            done: true,
+                        };
+                        return Some((Ok(update), None));
+                    }
+                    Ok(Err(error)) => {
+                        return Some((Err(TrackInfoError::Pipeline(Box::new(error))), None));
+                    }
+                    Err(_elapsed) => {
+                        if let Some(update) = progress.update() {
+                            return Some((Ok(update), Some(progress)));
+                        }
+                    }
+                }
+            }
+        },
+    ))
+}
+
+/// A visualization being streamed: the decode, and the points made from it so far.
+struct VisualizationProgress {
+    recording: super::track_stream::LevelRecording,
+    max: u16,
+    /// The track's length, when its container doesn't state it.
+    duration: Option<std::time::Duration>,
+    /// Made once the track's length is known.
+    downsampler: Option<Downsampler>,
+    /// How many points the last update had.
+    sent: usize,
+}
+
+impl VisualizationProgress {
+    /// The points decoded so far, when there are more than in the last update.
+    fn update(&mut self) -> Option<VisualizationUpdate> {
+        let max = usize::from(self.max);
+        let (points, progress) = self.recording.with_levels(|levels| {
+            let expected = levels.expected_frames(self.duration).filter(|x| *x > 0)?;
+            #[allow(clippy::cast_precision_loss)]
+            let progress = (levels.levels.len() as f64 / expected as f64).min(1.0);
+            let points = if expected > u64::from(self.max) && self.max > 0 {
+                #[allow(clippy::cast_precision_loss)]
+                let offset = expected as f64 / f64::from(self.max);
+                let downsampler = self
+                    .downsampler
+                    .get_or_insert_with(|| Downsampler::new(offset));
+                downsampler.advance(&levels.levels);
+                downsampler.points[..downsampler.points.len().min(max)].to_vec()
+            } else {
+                levels.levels[..levels.levels.len().min(max)].to_vec()
+            };
+            Some((points, progress))
+        })?;
+
+        if points.len() <= self.sent {
+            return None;
+        }
+        self.sent = points.len();
+
+        Some(VisualizationUpdate {
+            points: stretch_and_smooth(points),
+            progress: Some(progress),
+            done: false,
+        })
+    }
+}
+
 /// Shapes per-frame levels into at most `max` points: averaged down, stretched to the
 /// full byte range, and smoothed so neighbours differ by at most 50.
 #[must_use]
 pub fn shape_visualization(levels: &[u8], max: u16) -> Vec<u8> {
-    const MAX_DELTA: i16 = 50;
-
-    let count = std::cmp::min(max as usize, levels.len());
-    let mut ret_viz = Vec::with_capacity(count);
-
-    if levels.len() > max as usize && max > 0 {
+    let points = if levels.len() > max as usize && max > 0 {
         #[allow(clippy::cast_precision_loss)]
         let offset = (levels.len() as f64) / f64::from(max);
         log::debug!("Trimming visualization: offset={offset}");
-        let mut last_pos = 0_usize;
-        let mut pos = offset;
+        let mut downsampler = Downsampler::new(offset);
+        downsampler.advance(levels);
+        let mut points = downsampler.points;
 
+        if points.len() < max as usize {
+            points.push(levels[levels.len() - 1]);
+        }
+        points
+    } else {
+        levels[..std::cmp::min(max as usize, levels.len())].to_vec()
+    };
+
+    stretch_and_smooth(points)
+}
+
+/// Averages levels down to one point per `offset` levels, a piece at a time: fed a
+/// growing prefix of a track's levels, it makes the same points as fed the whole track
+/// at once, so a visualization can be drawn while the track is still decoding.
+#[derive(Debug, Clone)]
+struct Downsampler {
+    /// Levels per point.
+    offset: f64,
+    /// Where the next point ends (exclusive of the fraction).
+    pos: f64,
+    /// The first level of the next point.
+    last_pos: usize,
+    /// The points so far.
+    points: Vec<u8>,
+}
+
+impl Downsampler {
+    const fn new(offset: f64) -> Self {
+        Self {
+            offset,
+            pos: offset,
+            last_pos: 0,
+            points: vec![],
+        }
+    }
+
+    /// Adds every point whose levels are all in `levels` (the track's levels so far,
+    /// from its start) and not yet added.
+    fn advance(&mut self, levels: &[u8]) {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        while (pos as usize) < levels.len() {
-            let pos_usize = pos as usize;
-            let mut sum = levels[last_pos] as usize;
+        while (self.pos as usize) < levels.len() {
+            let pos_usize = self.pos as usize;
+            let mut sum = levels[self.last_pos] as usize;
             let mut count = 1_usize;
 
-            while pos_usize > last_pos {
-                last_pos += 1;
+            while pos_usize > self.last_pos {
+                self.last_pos += 1;
                 count += 1;
-                sum += levels[last_pos] as usize;
+                sum += levels[self.last_pos] as usize;
             }
 
-            ret_viz.push((sum / count) as u8);
-            pos += offset;
+            self.points.push((sum / count) as u8);
+            self.pos += self.offset;
         }
-
-        if ret_viz.len() < max as usize {
-            ret_viz.push(levels[levels.len() - 1]);
-        }
-    } else {
-        ret_viz.extend_from_slice(&levels[..count]);
     }
+}
+
+/// Stretches points to the full byte range and smooths them so neighbours differ by at
+/// most 50.
+fn stretch_and_smooth(mut ret_viz: Vec<u8>) -> Vec<u8> {
+    const MAX_DELTA: i16 = 50;
 
     let (Some(min_value), Some(max_value)) =
         (ret_viz.iter().copied().min(), ret_viz.iter().copied().max())
@@ -1781,5 +1949,53 @@ mod tests {
                 assert_eq!(*value, 127);
             }
         }
+    }
+
+    /// A track's levels: a slow ramp up and down, so points differ.
+    fn ramp(len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|i| u8::try_from((i * 7 / 13) % 128).unwrap())
+            .collect()
+    }
+
+    #[test_log::test]
+    fn downsampling_a_piece_at_a_time_makes_the_same_points_as_all_at_once() {
+        let levels = ramp(10_007);
+        #[allow(clippy::cast_precision_loss)]
+        let offset = levels.len() as f64 / 333.0;
+
+        let mut whole = Downsampler::new(offset);
+        whole.advance(&levels);
+
+        let mut pieces = Downsampler::new(offset);
+        for end in (0..levels.len()).step_by(97).chain([levels.len()]) {
+            pieces.advance(&levels[..end]);
+        }
+
+        assert_eq!(pieces.points, whole.points);
+    }
+
+    #[test_log::test]
+    fn the_points_of_a_partly_decoded_track_are_the_start_of_the_whole_tracks() {
+        let levels = ramp(10_007);
+        #[allow(clippy::cast_precision_loss)]
+        let offset = levels.len() as f64 / 333.0;
+
+        let mut partial = Downsampler::new(offset);
+        partial.advance(&levels[..levels.len() / 3]);
+
+        let mut whole = Downsampler::new(offset);
+        whole.advance(&levels);
+
+        assert!(partial.points.len() > 100, "{}", partial.points.len());
+        assert_eq!(partial.points, whole.points[..partial.points.len()]);
+        // The whole visualization averages the same way, plus its last level.
+        let mut expected = whole.points;
+        expected.push(levels[levels.len() - 1]);
+        expected.truncate(333);
+        assert_eq!(
+            shape_visualization(&levels, 333),
+            stretch_and_smooth(expected)
+        );
     }
 }

@@ -38,7 +38,7 @@ use crate::files::{
     track::{
         GetSilenceBytesError, GetTrackBytesError, TrackInfo, TrackInfoError, TrackSourceError,
         get_or_init_track_visualization, get_silence_bytes, get_track_id_source, get_track_info,
-        get_tracks_info,
+        get_tracks_info, stream_track_visualization,
     },
 };
 
@@ -54,6 +54,7 @@ pub fn bind_services<
     scope
         .service(get_silence_endpoint)
         .service(track_endpoint)
+        .service(track_visualization_stream_endpoint)
         .service(track_visualization_endpoint)
         .service(track_info_endpoint)
         .service(tracks_info_endpoint)
@@ -74,6 +75,7 @@ pub fn bind_services<
     tags((name = "Files")),
     paths(
         track_visualization_endpoint,
+        track_visualization_stream_endpoint,
         get_silence_endpoint,
         track_endpoint,
         track_info_endpoint,
@@ -85,6 +87,8 @@ pub fn bind_services<
     ),
     components(schemas(
         GetTrackVisualizationQuery,
+        GetTrackVisualizationStreamQuery,
+        crate::files::track::VisualizationUpdate,
         GetTrackQuery,
         GetTrackInfoQuery,
         GetTracksInfoQuery,
@@ -172,6 +176,99 @@ pub async fn track_visualization_endpoint(
     Ok(Json(
         get_or_init_track_visualization(&source, query.max.unwrap_or(333)).await?,
     ))
+}
+
+/// Query parameters for streaming track visualization data.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct GetTrackVisualizationStreamQuery {
+    /// Track ID to visualize
+    pub track_id: u64,
+    /// Maximum number of visualization data points to return
+    pub max: Option<u16>,
+    /// API source for the track
+    pub source: Option<ApiSource>,
+    /// The track's length in seconds, used for the partial updates when the track's
+    /// container doesn't state its length
+    pub duration: Option<f64>,
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Files"],
+        get,
+        path = "/track/visualization/stream",
+        description = "Stream the track visualization data points while the track decodes, \
+            as newline-delimited JSON. Each line holds every point so far, how much of the \
+            track they cover, and whether they are the whole visualization (the last line).",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("trackId" = u64, Query,
+                description = "The track ID"),
+            ("max" = Option<u16>, Query,
+                description = "The maximum number of visualization data points to return"),
+            ("source" = Option<ApiSource>, Query,
+                description = "The track API source"),
+            ("duration" = Option<f64>, Query,
+                description = "The track's length in seconds, for tracks whose container \
+                    doesn't state it"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "Visualization updates, one JSON object per line",
+                content_type = "application/x-ndjson",
+                body = crate::files::track::VisualizationUpdate,
+            )
+        )
+    )
+)]
+#[route("/track/visualization/stream", method = "GET")]
+/// Streams waveform visualization data for a track while it decodes.
+///
+/// The response is newline-delimited JSON, one
+/// [`VisualizationUpdate`](crate::files::track::VisualizationUpdate) per line. A decode
+/// that fails partway ends the response early, without a `done` update.
+///
+/// # Errors
+///
+/// * If `trackId` or `source` cannot be resolved to a valid track source
+/// * If the track cannot be opened for decoding
+pub async fn track_visualization_stream_endpoint(
+    query: web::Query<GetTrackVisualizationStreamQuery>,
+    music_apis: MusicApis,
+) -> Result<HttpResponse> {
+    let source = get_track_id_source(
+        music_apis,
+        &query.track_id.into(),
+        query.source.clone().unwrap_or_else(ApiSource::library),
+        Some(TrackAudioQuality::Low),
+    )
+    .await?;
+
+    let duration = query
+        .duration
+        .and_then(|secs| Duration::try_from_secs_f64(secs).ok());
+    let updates = stream_track_visualization(&source, query.max.unwrap_or(333), duration)?;
+    let lines = updates.map(|update| {
+        let update = update.map_err(|e| {
+            log::error!("Failed to stream track visualization: {e:?}");
+            std::io::Error::other(e)
+        })?;
+        let mut line = serde_json::to_vec(&update).map_err(std::io::Error::other)?;
+        line.push(b'\n');
+        Ok::<_, std::io::Error>(Bytes::from(line))
+    });
+
+    Ok(HttpResponse::Ok()
+        .content_type("application/x-ndjson")
+        // Compressing would hold the lines back until the compressor's buffer fills
+        .insert_header(actix_web::http::header::ContentEncoding::Identity)
+        .insert_header(actix_web::http::header::CacheControl(vec![
+            actix_web::http::header::CacheDirective::NoCache,
+        ]))
+        .streaming(lines))
 }
 
 impl From<GetSilenceBytesError> for actix_web::Error {

@@ -58,6 +58,7 @@ log                 = { workspace = true }
 moosicbox_audiotags = { workspace = true }
 regex               = { workspace = true }
 serde               = { workspace = true, features = ["derive"] }
+serde_json          = { workspace = true, optional = true }
 strum               = { workspace = true, optional = true }
 strum_macros        = { workspace = true, optional = true }
 symphonia           = { workspace = true, optional = true }
@@ -113,6 +114,7 @@ libvips = ["moosicbox_image/libvips"]
 api = [
     "dep:actix-files",
     "dep:actix-web",
+    "dep:serde_json",
     "dep:moosicbox_async_service",
     "dep:moosicbox_audio_decoder",
     "files",
