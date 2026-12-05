@@ -104,6 +104,10 @@ pub fn settings_page_content(
                 (crate::backups::backups_section_loader())
             }
 
+            section hx-get=(SERVER_DATA_ROUTE) hx-trigger="load" {
+                div id=(SERVER_DATA_ID) {}
+            }
+
             (reset())
             (about(version))
         }
@@ -127,6 +131,156 @@ fn reset() -> Containers {
             }
         }
     }
+}
+
+/// Where the settings show what of the server's data can be cleared, ask
+/// whether to clear some, and clear it.
+pub const SERVER_DATA_ROUTE: &str = "/settings/server-data";
+
+/// DOM element ID for the server data section.
+pub const SERVER_DATA_ID: &str = "settings-server-data";
+
+/// Something of the server's that the settings can clear.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerData {
+    /// Everything in the library: the artists, albums and tracks that were
+    /// scanned or added from a music service.
+    Library,
+    /// The downloads that finished, failed or were cancelled.
+    DownloadHistory,
+    /// A profile other than the one in use, with its library and settings.
+    Profile(String),
+}
+
+impl ServerData {
+    /// Reads which data a request to [`SERVER_DATA_ROUTE`] is about from its
+    /// `clear` and `profile` query values, or `None` if it isn't about any.
+    #[must_use]
+    pub fn from_query(clear: Option<&str>, profile: Option<&str>) -> Option<Self> {
+        match (clear?, profile) {
+            ("library", _) => Some(Self::Library),
+            ("download-history", _) => Some(Self::DownloadHistory),
+            ("profile", Some(profile)) => Some(Self::Profile(profile.to_string())),
+            _ => None,
+        }
+    }
+
+    /// Where to ask whether to clear this, and clear it.
+    #[must_use]
+    pub fn route(&self) -> String {
+        match self {
+            Self::Library => format!("{SERVER_DATA_ROUTE}?clear=library"),
+            Self::DownloadHistory => format!("{SERVER_DATA_ROUTE}?clear=download-history"),
+            Self::Profile(profile) => format!(
+                "{SERVER_DATA_ROUTE}?clear=profile&profile={}",
+                crate::albums::encode_query_value(profile)
+            ),
+        }
+    }
+}
+
+/// Renders what of the server's data can be cleared, each of which asks first.
+///
+/// That's the library, the download history, and the server's profiles other
+/// than the `active` one. `profiles` is all of them, or `None` where they
+/// aren't known. `done` says what was just cleared.
+#[must_use]
+pub fn server_data_content(
+    active: &str,
+    profiles: Option<&[String]>,
+    done: Option<&str>,
+) -> Containers {
+    let others = profiles.map(|profiles| {
+        profiles
+            .iter()
+            .filter(|profile| *profile != active)
+            .collect::<Vec<_>>()
+    });
+
+    container! {
+        div id=(SERVER_DATA_ID) gap=10 {
+            h2 { "Server Data" }
+            div color=#aaa {
+                "Clear what the server keeps for the profile " (active) ". Each asks first, and none of it can be undone."
+            }
+            @if let Some(done) = done {
+                div color=#8c8 { (done) }
+            }
+            (server_data_row(
+                "Library",
+                "The artists, albums and tracks that were scanned or added from a music service. Scanning again brings back what's in your scan paths.",
+                "Clear the library…",
+                &ServerData::Library,
+            ))
+            (server_data_row(
+                "Download history",
+                "The downloads that finished, failed or were cancelled. The downloaded files stay.",
+                "Clear download history…",
+                &ServerData::DownloadHistory,
+            ))
+            h3 { "Other profiles" }
+            @if let Some(others) = &others {
+                @if others.is_empty() {
+                    div color=#888 { "There are no other profiles. The one in use can't be deleted." }
+                }
+                @for profile in others {
+                    (server_data_row(
+                        profile,
+                        "Its library, playlists, downloads and settings.",
+                        "Delete…",
+                        &ServerData::Profile((*profile).clone()),
+                    ))
+                }
+            } @else {
+                div color=#888 { "Couldn't get the server's profiles." }
+            }
+        }
+    }
+}
+
+/// Renders one thing of the server's that can be cleared: its `name`, what
+/// clearing it means, and a button labelled `action` that asks first.
+fn server_data_row(name: &str, description: &str, action: &str, data: &ServerData) -> Containers {
+    container! {
+        div direction=row gap=10 align-items=center {
+            div gap=2 flex=1 {
+                div { (name) }
+                div color=#888 { (description) }
+            }
+            (settings_danger_button(action, &data.route()))
+        }
+    }
+}
+
+/// Renders the dialog that asks whether to clear `data` on the server.
+#[must_use]
+pub fn confirm_clear_server_data(data: &ServerData) -> Containers {
+    let (question, details, choice) = match data {
+        ServerData::Library => (
+            "Clear the library?".to_string(),
+            "This deletes every artist, album and track in the server's library, including what you added from music services. Your music files, scan paths, playlists and liked tracks stay, and scanning again brings back what's in your scan paths.".to_string(),
+            "Clear",
+        ),
+        ServerData::DownloadHistory => (
+            "Clear the download history?".to_string(),
+            "This forgets the downloads that finished, failed or were cancelled. The downloaded files stay, as do downloads still to come.".to_string(),
+            "Clear",
+        ),
+        ServerData::Profile(profile) => (
+            format!("Delete the profile {profile}?"),
+            format!("This deletes {profile} from the server, with its library, playlists, downloads and settings. Apps using it will need to choose another profile. Your music files stay."),
+            "Delete",
+        ),
+    };
+
+    crate::confirm_dialog_with_details(
+        &question,
+        &details,
+        vec![
+            crate::DialogChoice::Dismiss("Cancel"),
+            crate::DialogChoice::Delete(choice, data.route()),
+        ],
+    )
 }
 
 /// Renders the dialog that asks whether to reset the app, which then starts
@@ -181,6 +335,7 @@ pub fn reload_server_sections() -> Containers {
             hx-trigger="load"
         {}
         (crate::backups::backups_section_loader())
+        div id=(SERVER_DATA_ID) hx-get=(SERVER_DATA_ROUTE) hx-trigger="load" {}
     }
 }
 
@@ -1214,6 +1369,75 @@ mod tests {
         );
         assert!(dialog.contains("Cancel"), "{dialog}");
         assert!(dialog.contains("/setup"), "{dialog}");
+    }
+
+    #[test]
+    fn server_data_is_cleared_after_asking_and_never_the_profile_in_use() {
+        let render = |children| {
+            format!(
+                "{:?}",
+                Container {
+                    children,
+                    ..Container::default()
+                }
+            )
+        };
+
+        let page = render(settings_page_content("", &[], None, &[], "1.2.3"));
+        assert!(page.contains(SERVER_DATA_ROUTE), "{page}");
+        // Choosing another profile shows that profile's
+        let reload = render(reload_server_sections());
+        assert!(reload.contains(SERVER_DATA_ROUTE), "{reload}");
+
+        let profiles = ["home".to_string(), "guest & co".to_string()];
+        let section = render(server_data_content("home", Some(&profiles), None));
+        assert!(section.contains(&ServerData::Library.route()), "{section}");
+        assert!(
+            section.contains(&ServerData::DownloadHistory.route()),
+            "{section}"
+        );
+        let guest = ServerData::Profile("guest & co".to_string());
+        assert!(section.contains(&guest.route()), "{section}");
+        let home = ServerData::Profile("home".to_string());
+        assert!(!section.contains(&home.route()), "{section}");
+
+        let alone = render(server_data_content("home", Some(&profiles[..1]), None));
+        assert!(alone.contains("no other profiles"), "{alone}");
+        let unknown = render(server_data_content(
+            "home",
+            None,
+            Some("Cleared the library"),
+        ));
+        assert!(unknown.contains("Couldn't get"), "{unknown}");
+        assert!(unknown.contains("Cleared the library"), "{unknown}");
+
+        let dialog = render(confirm_clear_server_data(&guest));
+        assert!(dialog.contains("Cancel"), "{dialog}");
+        assert!(dialog.contains(&guest.route()), "{dialog}");
+    }
+
+    #[test]
+    fn server_data_is_read_back_from_its_route() {
+        for data in [
+            ServerData::Library,
+            ServerData::DownloadHistory,
+            ServerData::Profile("guest".to_string()),
+        ] {
+            let route = data.route();
+            let query = route.split_once('?').unwrap().1;
+            let value = |name: &str| {
+                query
+                    .split('&')
+                    .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+            };
+            assert_eq!(
+                ServerData::from_query(value("clear"), value("profile")),
+                Some(data)
+            );
+        }
+        assert_eq!(ServerData::from_query(None, None), None);
+        assert_eq!(ServerData::from_query(Some("profile"), None), None);
+        assert_eq!(ServerData::from_query(Some("everything"), None), None);
     }
 
     #[test]

@@ -26,7 +26,9 @@ use moosicbox_app_native_ui::{
     DialogChoice,
     downloads::DownloadTab,
     search::results_content,
-    settings::{ServerProfiles, SignIn, download_settings_content, scan_settings_content},
+    settings::{
+        ServerData, ServerProfiles, SignIn, download_settings_content, scan_settings_content,
+    },
     state::State,
 };
 use moosicbox_app_state::AppStateError;
@@ -2103,6 +2105,105 @@ pub async fn settings_reset_route(req: RouteRequest) -> Result<Content, RouteErr
         }
         _ => Err(RouteError::UnsupportedMethod),
     }
+}
+
+/// Handles clearing the connected server's data for the active profile.
+///
+/// * `GET` without a `clear` shows what can be cleared.
+/// * `GET` with one asks whether to clear it: `clear=library`,
+///   `clear=download-history`, or `clear=profile&profile=…` for a profile
+///   other than the active one.
+/// * `DELETE` with one clears it, and says so. Where the server won't, the
+///   answer says why instead.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the method is not GET or DELETE
+/// * [`RouteError::MissingQueryParam`] if a DELETE doesn't say what to clear
+/// * [`RouteError::BackendUnavailable`] if the server isn't connected
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if the server can't be reached
+pub async fn settings_server_data_route(req: RouteRequest) -> Result<Content, RouteError> {
+    let data = ServerData::from_query(
+        req.query.get("clear").map(String::as_str),
+        req.query.get("profile").map(String::as_str),
+    );
+
+    let state = convert_state(&STATE).await;
+    let connection = require_ready_connection(&state)?;
+
+    match (&req.method, data) {
+        (Method::Get, None) => Ok(Content::builder()
+            .with_fragments(server_data(connection, None).await)
+            .build()),
+        (Method::Get, Some(data)) => Ok(Content::builder()
+            .with_fragments(moosicbox_app_native_ui::settings::confirm_clear_server_data(&data))
+            .build()),
+        (Method::Delete, Some(data)) => clear_server_data(connection, &data).await,
+        (Method::Delete, None) => Err(RouteError::MissingQueryParam("clear")),
+        _ => Err(RouteError::UnsupportedMethod),
+    }
+}
+
+/// Clears `data` on the connection's server, closing the dialog that asked
+/// and saying what happened.
+async fn clear_server_data(
+    connection: &Connection,
+    data: &ServerData,
+) -> Result<Content, RouteError> {
+    let host = &connection.api_url;
+    let (request, done) = match data {
+        ServerData::Library => (
+            CLIENT.delete(&format!("{host}/library/contents")),
+            "Cleared the library".to_string(),
+        ),
+        ServerData::DownloadHistory => (
+            CLIENT.delete(&format!("{host}/downloader/download-history")),
+            "Cleared the download history".to_string(),
+        ),
+        ServerData::Profile(profile) => (
+            CLIENT
+                .delete(&format!("{host}/config/profiles"))
+                .query_param("name", profile),
+            format!("Deleted the profile {profile}"),
+        ),
+    };
+    let response = request
+        .query_param("confirm", "true")
+        .for_server()
+        .send()
+        .await?;
+
+    let content = Content::builder().with_fragments(moosicbox_app_native_ui::dialog_slot());
+    if !response.status().is_success() {
+        let status = response.status();
+        let reason = response.text().await?;
+        log::error!("clear_server_data: {data:?}: {status} {reason}");
+        return Ok(content
+            .with_fragments(moosicbox_app_native_ui::toast(&format!(
+                "The server didn't do it: {reason}"
+            )))
+            .build());
+    }
+
+    Ok(content
+        .with_fragments(server_data(connection, Some(&done)).await)
+        .build())
+}
+
+/// Renders what of the connection's server's data can be cleared, saying
+/// what was just `done`.
+async fn server_data(connection: &Connection, done: Option<&str>) -> Containers {
+    let profiles = fetch_profiles(connection).await;
+    if let Err(e) = &profiles {
+        log::debug!("server_data: no profiles: {e:?}");
+    }
+
+    moosicbox_app_native_ui::settings::server_data_content(
+        &moosicbox_app_native_ui::server::profile(),
+        profiles.ok().as_deref(),
+        done,
+    )
 }
 
 #[derive(Deserialize)]
