@@ -150,6 +150,9 @@ async fn set(
                 session_id,
                 action,
                 when,
+                time_zone: None,
+                fade_in_seconds: None,
+                stop_after_minutes: None,
             }),
     )
     .await

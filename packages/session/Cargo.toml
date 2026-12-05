@@ -29,6 +29,8 @@ actix-web        = { workspace = true, optional = true }
 moosicbox_paging = { workspace = true, optional = true }
 utoipa           = { workspace = true, optional = true }
 
+chrono     = { workspace = true }
+chrono-tz  = { workspace = true, features = ["std"] }
 log        = { workspace = true }
 serde      = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

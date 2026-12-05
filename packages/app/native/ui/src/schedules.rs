@@ -286,6 +286,10 @@ mod tests {
             session_id: 1,
             action: ScheduleAction::Stop,
             trigger,
+            repeat: None,
+            time_zone: None,
+            fade_in_seconds: None,
+            stop_after_minutes: None,
         };
         assert_eq!(sleep_timer_label(None, now), "The sleep timer is off");
         assert_eq!(

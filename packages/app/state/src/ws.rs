@@ -895,6 +895,7 @@ mod tests {
             repeat: moosicbox_session::models::RepeatMode::Off,
             shuffle: moosicbox_session::models::Shuffle::Off,
             schedules: vec![],
+            schedule_runs: vec![],
         }
     }
 

@@ -45,10 +45,12 @@ use actix_web::{
 use moosicbox_audio_zone::models::{ApiAudioZone, ApiPlayer};
 use moosicbox_music_models::api::ApiTrack;
 use moosicbox_paging::Page;
-#[cfg(feature = "openapi")]
-use moosicbox_session_models::{ScheduleTrigger, ScheduleWhen};
 use moosicbox_session_models::{
     ApiConnection, CreateSessionSchedule, RegisterConnection, ScheduleAction, SessionSchedule,
+};
+#[cfg(feature = "openapi")]
+use moosicbox_session_models::{
+    ScheduleDay, ScheduleRepeat, ScheduleRun, ScheduleRunResult, ScheduleTrigger, ScheduleWhen,
 };
 use serde::Deserialize;
 use switchy_database::{config::ConfigDatabase, profiles::LibraryDatabase};
@@ -107,6 +109,10 @@ pub fn bind_services<
     components(schemas(
         CreateSessionSchedule,
         ScheduleAction,
+        ScheduleDay,
+        ScheduleRepeat,
+        ScheduleRun,
+        ScheduleRunResult,
         ScheduleTrigger,
         ScheduleWhen,
         SessionSchedule,
@@ -666,7 +672,13 @@ impl From<ScheduleError> for actix_web::Error {
     fn from(e: ScheduleError) -> Self {
         match e {
             ScheduleError::NoSession(_) => ErrorNotFound(e),
-            ScheduleError::EndOfTrackStart | ScheduleError::NoCurrentTrack(_) => ErrorBadRequest(e),
+            ScheduleError::EndOfTrackStart
+            | ScheduleError::NoCurrentTrack(_)
+            | ScheduleError::InvalidTime { .. }
+            | ScheduleError::MissingTimeZone
+            | ScheduleError::UnknownTimeZone(_)
+            | ScheduleError::StartOnlyOption
+            | ScheduleError::FadeInTooLong => ErrorBadRequest(e),
             ScheduleError::Db(_) => ErrorInternalServerError(e),
         }
     }
@@ -729,7 +741,7 @@ pub async fn schedules_endpoint(
         ),
         responses(
             (status = 200, description = "The schedule", body = SessionSchedule),
-            (status = 400, description = "A start can't wait for the end of a track, and a sleep timer can only wait for one while there's a current track"),
+            (status = 400, description = "A start can't wait for the end of a track, and a sleep timer can only wait for one while there's a current track. A time of day needs a valid time and an IANA time zone. Only a start can fade in or stop after a while, and a fade-in lasts at most 30 minutes"),
             (status = 404, description = "No such session"),
         )
     )

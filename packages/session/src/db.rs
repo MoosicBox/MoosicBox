@@ -196,6 +196,7 @@ pub async fn create_session(
             .map(|audio_zone_id| PlaybackTarget::AudioZone { audio_zone_id }),
         playlist,
         schedules: vec![],
+        schedule_runs: vec![],
     })
 }
 
@@ -635,7 +636,8 @@ async fn session_as_model_query(
                 None => None,
             },
             playlist,
-            schedules: crate::schedule::get_schedules(&db.into(), id).await?,
+            schedules: crate::schedule::get_schedules(&db.clone().into(), id).await?,
+            schedule_runs: crate::schedule::get_schedule_runs(&db.into(), id).await?,
         }),
         None => Err(DatabaseFetchError::InvalidRequest),
     }

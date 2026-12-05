@@ -247,6 +247,42 @@ async fn sleep_in_half_an_hour(db: &LibraryDatabase) -> Result<(), Box<dyn std::
             session_id: 1,
             action: ScheduleAction::Stop,
             when: ScheduleWhen::InMinutes { minutes: 30 },
+            time_zone: None,
+            fade_in_seconds: None,
+            stop_after_minutes: None,
+        },
+    )
+    .await?;
+    Ok(())
+}
+```
+
+A schedule can also run at a time of day, read in the time zone the client
+gives (an IANA name like `Europe/London`, kept with the schedule). With days
+of the week it repeats on each of them; without, it runs once. A start can
+fade the volume in over some seconds and stop the session again after some
+minutes, like an alarm:
+
+```rust
+use moosicbox_session::{
+    models::{CreateSessionSchedule, ScheduleAction, ScheduleDay, ScheduleWhen},
+    set_session_schedule,
+};
+
+async fn weekday_alarm(db: &LibraryDatabase) -> Result<(), Box<dyn std::error::Error>> {
+    set_session_schedule(
+        db,
+        &CreateSessionSchedule {
+            session_id: 1,
+            action: ScheduleAction::Start,
+            when: ScheduleWhen::TimeOfDay {
+                hour: 7,
+                minute: 30,
+                days: ScheduleDay::WEEKDAYS.to_vec(),
+            },
+            time_zone: Some("Europe/London".into()),
+            fade_in_seconds: Some(60),
+            stop_after_minutes: Some(45),
         },
     )
     .await?;
@@ -257,8 +293,12 @@ async fn sleep_in_half_an_hour(db: &LibraryDatabase) -> Result<(), Box<dyn std::
 Something has to run them: the server takes the due ones with
 `schedule::take_due_schedules` when `schedule::next_run_at` comes, or when the
 `events` feature's schedules-updated event fires, and sends each session the
-update from `schedule::schedule_update`. Starts missed by more than ten minutes,
-such as while the server was off, are dropped.
+update from `schedule::schedule_update`, then records how each run went with
+`schedule::record_run`. A start that fades in starts silent, and the server
+raises its volume with `schedule::Fade`. Starts missed by more than ten
+minutes, such as while the server was off, are skipped and recorded as missed.
+Each session keeps its last five runs, which `Session` carries as
+`schedule_runs`.
 
 ### API Endpoints (`api` feature)
 

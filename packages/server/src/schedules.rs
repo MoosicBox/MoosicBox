@@ -4,16 +4,20 @@
 //! [`moosicbox_session::schedule`]), so they survive restarts. This loop sleeps
 //! until the next one is due, or until the schedules change, then sends each
 //! due session its update through the websocket server, which plays or stops
-//! it on whichever player it's on and tells every client. Whenever a
-//! profile's schedules change, its sessions are broadcast again so clients
-//! show the change.
+//! it on whichever player it's on and tells every client, and records how
+//! each run went. A start that fades in starts silent, and the loop raises
+//! its volume a step at a time. Whenever a profile's schedules change, its
+//! sessions are broadcast again so clients show the change.
 
 use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
 
 use moosicbox_json_utils::database::DatabaseFetchError;
 use moosicbox_session::{
-    models::SessionSchedule,
-    schedule::{next_run_at, now_millis, schedule_update, take_due_schedules},
+    models::{ScheduleRunResult, SessionSchedule},
+    schedule::{
+        Fade, FadeStep, next_run_at, now_millis, record_run, schedule_update, take_due_schedules,
+        volume_update,
+    },
 };
 use switchy_async::util::CancellationToken;
 use switchy_database::profiles::{LibraryDatabase, PROFILES};
@@ -23,6 +27,12 @@ use crate::ws::server::WsServerHandle;
 /// The longest the loop sleeps without looking again, so it notices
 /// changes to the clock.
 const MAX_WAIT: Duration = Duration::from_secs(60);
+
+/// How often a fade-in raises the volume.
+const FADE_STEP: Duration = Duration::from_millis(500);
+
+/// The fade-ins under way, by profile and session.
+type Fades = BTreeMap<(String, u64), Fade>;
 
 /// Wakes the loop when a session's schedules change.
 static WAKE: LazyLock<(flume::Sender<()>, flume::Receiver<()>)> = LazyLock::new(flume::unbounded);
@@ -39,6 +49,7 @@ pub async fn init() {
 /// Runs due schedules until `token` is cancelled.
 pub async fn run(handle: WsServerHandle, token: CancellationToken) {
     let mut seen: BTreeMap<String, Vec<SessionSchedule>> = BTreeMap::new();
+    let mut fades = Fades::new();
 
     loop {
         // Changes made before this look are seen by it; any made during it
@@ -50,15 +61,19 @@ pub async fn run(handle: WsServerHandle, token: CancellationToken) {
             let Some(db) = PROFILES.get(&profile) else {
                 continue;
             };
-            match run_due(&handle, &profile, &db, &mut seen).await {
+            match run_due(&handle, &profile, &db, &mut seen, &mut fades).await {
                 Ok(at) => next = next.into_iter().chain(at).min(),
                 Err(e) => log::error!("Failed to run profile '{profile}'s schedules: {e:?}"),
             }
         }
+        step_fades(&handle, &mut fades).await;
 
-        let wait = next.map_or(MAX_WAIT, |at| {
+        let mut wait = next.map_or(MAX_WAIT, |at| {
             Duration::from_millis(at.saturating_sub(now_millis())).min(MAX_WAIT)
         });
+        if !fades.is_empty() {
+            wait = wait.min(FADE_STEP);
+        }
         log::trace!("Next schedule check in {}ms", wait.as_millis());
 
         switchy_async::select! {
@@ -79,29 +94,22 @@ async fn run_due(
     profile: &str,
     db: &LibraryDatabase,
     seen: &mut BTreeMap<String, Vec<SessionSchedule>>,
+    fades: &mut Fades,
 ) -> Result<Option<u64>, DatabaseFetchError> {
     for schedule in take_due_schedules(db).await? {
-        // The schedule is already taken, so one session failing to load
-        // mustn't stop the others from running
-        let session = match moosicbox_session::get_session(db, schedule.session_id).await {
-            Ok(Some(session)) => session,
-            Ok(None) => continue,
-            Err(e) => {
-                log::error!(
-                    "Failed to get session {} to run its schedule: {e:?}",
-                    schedule.session_id
-                );
-                continue;
-            }
+        // The schedule is already taken, so one session failing mustn't stop
+        // the others from running
+        let result = run_schedule(handle, profile, db, &schedule, fades).await;
+        let (outcome, error) = match &result {
+            Ok(()) => (ScheduleRunResult::Ran, None),
+            Err(e) => (ScheduleRunResult::Failed, Some(e.as_str())),
         };
-        log::info!(
-            "Running session {}'s scheduled {}",
-            session.id,
-            schedule.action.as_ref().to_lowercase()
-        );
-        handle
-            .update_session(schedule_update(&schedule, &session, profile))
-            .await;
+        if let Err(e) = record_run(db, &schedule, outcome, error).await {
+            log::error!(
+                "Failed to record session {}'s schedule run: {e:?}",
+                schedule.session_id
+            );
+        }
     }
 
     let schedules = moosicbox_session::schedule::get_all_schedules(db).await?;
@@ -122,4 +130,105 @@ async fn run_due(
     }
 
     next_run_at(db).await
+}
+
+/// Runs one of a profile's due schedules, starting its fade-in if it has
+/// one. Returns why it failed, if it did.
+async fn run_schedule(
+    handle: &WsServerHandle,
+    profile: &str,
+    db: &LibraryDatabase,
+    schedule: &SessionSchedule,
+    fades: &mut Fades,
+) -> Result<(), String> {
+    let session = moosicbox_session::get_session(db, schedule.session_id)
+        .await
+        .map_err(|e| {
+            log::error!(
+                "Failed to get session {} to run its schedule: {e:?}",
+                schedule.session_id
+            );
+            "Couldn't load the session".to_string()
+        })?
+        .ok_or_else(|| "The session no longer exists".to_string())?;
+
+    log::info!(
+        "Running session {}'s scheduled {}",
+        session.id,
+        schedule.action.as_ref().to_lowercase()
+    );
+    let fade = Fade::for_start(schedule, &session, now_millis());
+    if let Err(e) = handle
+        .update_session(schedule_update(schedule, &session, profile))
+        .await
+    {
+        // The start may have got as far as silencing the session, so put its
+        // volume back rather than leave it silent for the next play
+        if let Some(fade) = fade
+            && let Err(e) = handle
+                .update_session(volume_update(&session, profile, fade.target))
+                .await
+        {
+            log::error!("Failed to restore session {}'s volume: {e}", session.id);
+        }
+        return Err(e);
+    }
+
+    let key = (profile.to_string(), session.id);
+    match fade {
+        Some(fade) => {
+            fades.insert(key, fade);
+        }
+        // A new start or stop ends a fade still under way
+        None => {
+            fades.remove(&key);
+        }
+    }
+
+    Ok(())
+}
+
+/// Raises the volume of each session fading in, and forgets the fades that
+/// are over.
+async fn step_fades(handle: &WsServerHandle, fades: &mut Fades) {
+    let mut done = vec![];
+
+    for ((profile, session_id), fade) in fades.iter_mut() {
+        let session = match PROFILES.get(profile) {
+            Some(db) => moosicbox_session::get_session(&db, *session_id).await,
+            None => Ok(None),
+        };
+        let session = match session {
+            Ok(Some(session)) => session,
+            Ok(None) => {
+                done.push((profile.clone(), *session_id));
+                continue;
+            }
+            Err(e) => {
+                log::error!("Failed to get session {session_id} to fade it in: {e:?}");
+                done.push((profile.clone(), *session_id));
+                continue;
+            }
+        };
+
+        let volume = match fade.step(&session, now_millis()) {
+            FadeStep::Volume(volume) => Some(volume),
+            FadeStep::Done(volume) => {
+                done.push((profile.clone(), *session_id));
+                volume
+            }
+        };
+        if let Some(volume) = volume
+            && let Err(e) = handle
+                .update_session(volume_update(&session, profile, volume))
+                .await
+        {
+            log::error!("Failed to fade session {session_id} in: {e}");
+            done.push((profile.clone(), *session_id));
+        }
+    }
+
+    for key in done {
+        fades.remove(&key);
+    }
 }

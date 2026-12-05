@@ -888,6 +888,7 @@ fn populated_session_partials_preserve_production_shell() {
             repeat: moosicbox_session_models::RepeatMode::Off,
             shuffle: moosicbox_session_models::Shuffle::Off,
             schedules: vec![],
+            schedule_runs: vec![],
         };
         let update = ApiUpdateSession {
             session_id: 1,
@@ -1262,6 +1263,7 @@ fn now_playing_follows_session_updates_and_fits_the_terminal() {
         repeat: moosicbox_session_models::RepeatMode::Off,
         shuffle: moosicbox_session_models::Shuffle::Off,
         schedules: vec![],
+        schedule_runs: vec![],
     };
     let loading = ApiUpdateSession {
         session_id: 1,

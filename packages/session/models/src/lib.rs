@@ -17,7 +17,8 @@ use switchy_database::{AsId, DatabaseValue};
 pub mod schedule;
 
 pub use schedule::{
-    CreateSessionSchedule, ScheduleAction, ScheduleTrigger, ScheduleWhen, SessionSchedule,
+    CreateSessionSchedule, ScheduleAction, ScheduleDay, ScheduleRepeat, ScheduleRun,
+    ScheduleRunResult, ScheduleTrigger, ScheduleWhen, SessionSchedule,
 };
 
 /// Request to associate a session with an audio zone.
@@ -550,6 +551,9 @@ pub struct Session {
     /// The session's sleep timer and scheduled start, if it has them.
     #[serde(default)]
     pub schedules: Vec<SessionSchedule>,
+    /// The latest runs of the session's schedules, the latest first.
+    #[serde(default)]
+    pub schedule_runs: Vec<ScheduleRun>,
 }
 
 /// Converts a database row into a `Session`.
@@ -638,6 +642,9 @@ pub struct ApiSession {
     /// The session's sleep timer and scheduled start, if it has them.
     #[serde(default)]
     pub schedules: Vec<SessionSchedule>,
+    /// The latest runs of the session's schedules, the latest first.
+    #[serde(default)]
+    pub schedule_runs: Vec<ScheduleRun>,
 }
 
 impl ApiSession {
@@ -667,6 +674,7 @@ impl From<Session> for ApiSession {
             shuffle: value.shuffle,
             playlist: value.playlist.into(),
             schedules: value.schedules,
+            schedule_runs: value.schedule_runs,
         }
     }
 }

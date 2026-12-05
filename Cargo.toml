@@ -680,6 +680,7 @@ chrono = { version = "0.4.45", default-features = false, features = [
     "clock",
     "serde",
 ] }
+chrono-tz = { version = "0.10.4", default-features = false }
 clap = { version = "4.6.7", features = ["derive"] }
 cmake = "0.1.58"
 color-backtrace = { version = "0.7.4", default-features = false, features = [
