@@ -78,6 +78,10 @@ pub enum AuthError {
     /// Request was unauthorized.
     #[error("Unauthorized")]
     Unauthorized,
+    /// `TUNNEL_ACCESS_TOKEN` isn't set, so this server can't register with
+    /// the tunnel server.
+    #[error("TUNNEL_ACCESS_TOKEN is not set")]
+    MissingTunnelAccessToken,
 }
 
 /// Retrieves credentials from a magic token (public crate wrapper).
@@ -182,6 +186,8 @@ fn create_client_id() -> String {
 /// * Client registration with the host fails
 /// * HTTP requests to the host fail
 /// * Response parsing fails
+/// * [`AuthError::MissingTunnelAccessToken`] if it has to register and
+///   `TUNNEL_ACCESS_TOKEN` is not set
 pub async fn get_client_id_and_access_token(
     db: &ConfigDatabase,
     host: &str,
@@ -210,20 +216,16 @@ pub async fn get_client_id_and_access_token(
 ///
 /// * HTTP request to the host fails
 /// * Response parsing fails
-/// * Authorization token is not set in the environment
-///
-/// # Panics
-///
-/// Panics if the `TUNNEL_ACCESS_TOKEN` environment variable is not set.
+/// * [`AuthError::MissingTunnelAccessToken`] if `TUNNEL_ACCESS_TOKEN` is not
+///   set
 async fn register_client(host: &str, client_id: &str) -> Result<Option<String>, AuthError> {
+    let access_token =
+        switchy_env::var("TUNNEL_ACCESS_TOKEN").map_err(|_| AuthError::MissingTunnelAccessToken)?;
     let url = format!("{host}/auth/register-client?clientId={client_id}");
 
     Ok(switchy_http::Client::new()
         .post(&url)
-        .header(
-            switchy_http::Header::Authorization.as_ref(),
-            &switchy_env::var("TUNNEL_ACCESS_TOKEN").expect("TUNNEL_ACCESS_TOKEN not set"),
-        )
+        .header(switchy_http::Header::Authorization.as_ref(), &access_token)
         .send()
         .await?
         .json::<Value>()

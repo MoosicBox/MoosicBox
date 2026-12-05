@@ -577,14 +577,19 @@ pub async fn run<T>(
     events::session_event::init().await;
 
     #[cfg(feature = "tunnel")]
-    let (tunnel_host, tunnel_join_handle, tunnel_handle) =
-        crate::tunnel::setup_tunnel(config_database.clone(), service_port)
-            .await
-            .expect("Failed to setup tunnel connection");
+    let (tunnel_control, tunnel_join_handle) =
+        crate::tunnel::setup_tunnel(config_database.clone(), service_port).await;
+    #[cfg(feature = "tunnel")]
+    let tunnel_handle = Some(tunnel_control.handle().clone());
+    #[cfg(feature = "tunnel")]
+    let tunnel_join_handle = Some(tunnel_join_handle);
 
     #[cfg(feature = "tunnel")]
-    if let Some(tunnel_handle) = &tunnel_handle {
-        ws_server.add_sender(Box::new(tunnel_handle.clone()));
+    {
+        ws_server.add_sender(Box::new(tunnel_control.handle().clone()));
+        if moosicbox_middleware::tunnel_info::init(tunnel_control.tunnel_info().clone()).is_err() {
+            log::warn!("Tunnel info was already initialized");
+        }
     }
 
     let ws_server_handle = switchy_async::runtime::Handle::current()
@@ -652,8 +657,7 @@ pub async fn run<T>(
     let openapi = api::openapi::init();
 
     #[cfg(feature = "tunnel")]
-    let tunnel_control =
-        actix_web::web::Data::new(crate::tunnel::TunnelControl(tunnel_handle.clone()));
+    let tunnel_control = actix_web::web::Data::new(tunnel_control);
 
     let app = {
         move || {
@@ -702,13 +706,6 @@ pub async fn run<T>(
             #[cfg(feature = "static-token-auth")]
             let app = app.wrap(crate::auth::StaticTokenAuth::new(
                 std::env!("STATIC_TOKEN").into(),
-            ));
-
-            #[cfg(feature = "tunnel")]
-            let app = app.app_data(moosicbox_middleware::tunnel_info::init(
-                moosicbox_middleware::tunnel_info::TunnelInfo {
-                    host: Arc::new(tunnel_host.clone()),
-                },
             ));
 
             #[cfg(feature = "tunnel")]

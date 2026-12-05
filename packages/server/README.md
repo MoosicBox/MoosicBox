@@ -135,32 +135,50 @@ format and where else the file is looked for.
 
 ### Environment Variables
 
-| Variable              | Description                                                                      | Default   |
-| --------------------- | -------------------------------------------------------------------------------- | --------- |
-| `BIND_ADDR`           | Network address to bind to                                                       | `0.0.0.0` |
-| `PORT`                | Service port (can also be passed as first argument)                              | `8000`    |
-| `ACTIX_WORKERS`       | Number of Actix worker threads                                                   | Auto      |
-| `MAX_THREADS`         | Maximum blocking threads                                                         | `64`      |
-| `STATIC_TOKEN`        | Static authentication token (compile-time; requires `static-token-auth` feature) | -         |
-| `WS_HOST`             | WebSocket tunnel host (requires `tunnel` feature)                                | -         |
-| `TUNNEL_ACCESS_TOKEN` | Tunnel server access token (requires `tunnel` feature)                           | -         |
-| `TUNNEL_ENABLED`      | Set to `false` to start with the tunnel turned off (requires `tunnel` feature)   | `true`    |
+| Variable              | Description                                                                       | Default                      |
+| --------------------- | --------------------------------------------------------------------------------- | ---------------------------- |
+| `BIND_ADDR`           | Network address to bind to                                                        | `0.0.0.0`                    |
+| `PORT`                | Service port (can also be passed as first argument)                               | `8000`                       |
+| `ACTIX_WORKERS`       | Number of Actix worker threads                                                    | Auto                         |
+| `MAX_THREADS`         | Maximum blocking threads                                                          | `64`                         |
+| `STATIC_TOKEN`        | Static authentication token (compile-time; requires `static-token-auth` feature)  | -                            |
+| `WS_HOST`             | WebSocket tunnel host (requires `tunnel` feature)                                 | -                            |
+| `TUNNEL_ACCESS_TOKEN` | Tunnel server access token (requires `tunnel` feature)                            | -                            |
+| `TUNNEL_ENABLED`      | Set to `false` to start with the tunnel turned off (requires `tunnel` feature)    | `true`                       |
+| `TUNNEL_PRIORITY`     | Which tunnel messages go first, such as `audio,ws`, or `size` (requires `tunnel`) | `control,ws,api,image,audio` |
 
 ### Turning the Tunnel On and Off
 
-When `WS_HOST` is set, the tunnel can be turned on and off while the server
-runs, without a restart:
+With the `tunnel` feature, the tunnel can be turned on and off, and pointed at
+another tunnel server, while the server runs, without a restart:
 
-- `GET /tunnel/status` - whether a tunnel server is configured, whether the
-  tunnel is on, whether it is connected, and how many remote clients are
-  connected through it
+- `GET /tunnel/status` - the tunnel server's URL, whether the tunnel can
+  connect to it (`configured`), whether the tunnel is on, whether it is
+  connected, and how many remote clients are connected through it
 - `POST /tunnel/enable` - turn the tunnel on and connect
 - `POST /tunnel/disable` - disconnect and leave the tunnel off
+- `POST /tunnel/server-url?url=wss://tunnel.example.com/ws` - use another
+  tunnel server. A connected tunnel reconnects to it. This server registers
+  with the tunnel server first if it has no credentials yet. It responds
+  `400 Bad Request` for a URL that isn't `ws://` or `wss://`, and
+  `502 Bad Gateway` when registering fails; nothing changes then.
 
-Both `POST` endpoints respond `409 Conflict` when `WS_HOST` wasn't set at
-startup. Turning the tunnel off doesn't persist across restarts; use
-`TUNNEL_ENABLED=false` for that. Turning it off through the tunnel itself cuts
-off remote clients, including the one that asked.
+These choices are kept in the config database and survive restarts. Until
+they're made through the API, the tunnel uses `WS_HOST` and `TUNNEL_ENABLED`;
+after that, the saved choices win. A tunnel server that can't be used at
+startup, such as one this server can't register with yet, doesn't stop the
+server: it is tried again every 30 seconds until it works or another one is
+set. Turning the tunnel off
+through the tunnel itself cuts off remote clients, including the one that
+asked.
+
+Everything the tunnel sends shares one connection, so waiting messages are
+sent in order of priority: pings, then WebSocket events, then API responses,
+then pictures, then audio, and smaller messages first within each. A large
+download then doesn't hold up live updates. `TUNNEL_PRIORITY` changes the
+order: list the classes (`control`, `ws`, `api`, `image`, `audio`) highest
+first, and any left out follow in the default order, or use `size` to order by
+size alone.
 
 Database backups are set up with `MOOSICBOX_BACKUPS`, `MOOSICBOX_BACKUP_INTERVAL_MINUTES`,
 `MOOSICBOX_BACKUP_KEEP` and `MOOSICBOX_BACKUP_DIR`: see the

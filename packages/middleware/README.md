@@ -90,14 +90,12 @@ The `tunnel` feature is enabled by default:
 ```rust
 use moosicbox_middleware::tunnel_info::{TunnelInfo, init};
 use actix_web::{web, App, HttpServer, HttpResponse};
-use std::sync::Arc;
 
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
     // Initialize tunnel info globally
-    init(TunnelInfo {
-        host: Arc::new(Some("tunnel.example.com".to_string()))
-    }).expect("Failed to initialize tunnel info");
+    init(TunnelInfo::new(Some("tunnel.example.com".to_string())))
+        .expect("Failed to initialize tunnel info");
 
     HttpServer::new(|| {
         App::new()
@@ -109,7 +107,7 @@ async fn main() -> std::io::Result<()> {
 }
 
 async fn tunnel_handler(tunnel_info: TunnelInfo) -> HttpResponse {
-    match tunnel_info.host.as_ref() {
+    match tunnel_info.host() {
         Some(host) => HttpResponse::Ok().json(format!("Tunnel host: {}", host)),
         None => HttpResponse::Ok().json("No tunnel host configured"),
     }
@@ -140,7 +138,8 @@ The `ServiceInfo` extractor provides access to service metadata (e.g., port numb
 
 ### TunnelInfo
 
-The `TunnelInfo` extractor provides access to tunnel host configuration via Actix Web's request extraction mechanism. Enabled by default via the `tunnel` feature. Initialize once at startup, then extract in handlers.
+The `TunnelInfo` extractor provides access to tunnel host configuration via Actix Web's request extraction mechanism. Enabled by default via the `tunnel` feature. Initialize once at startup, then extract in handlers. The host can change later
+with `set_host`, which every clone sees.
 
 ## Core Components
 
@@ -157,7 +156,8 @@ pub struct ServiceInfo {
 // Tunnel Info (request extractor, feature-gated)
 #[cfg(feature = "tunnel")]
 pub struct TunnelInfo {
-    pub host: Arc<Option<String>>,
+    // The tunnel host, read with `host()` and changed with `set_host(...)`
+    host: Arc<RwLock<Option<String>>>,
 }
 ```
 
