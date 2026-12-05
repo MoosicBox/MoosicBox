@@ -183,6 +183,7 @@ enum TidalApiEndpoint {
     TrackUrl,
     TrackPlaybackInfo,
     Search,
+    NewReleases,
 }
 
 static CLIENT: LazyLock<switchy::http::Client> =
@@ -232,6 +233,7 @@ impl ToUrl for TidalApiEndpoint {
                 format!("{TIDAL_API_BASE_URL}/tracks/:trackId/playbackinfopostpaywall")
             }
             Self::Search => format!("{TIDAL_API_BASE_URL}/search/top-hits"),
+            Self::NewReleases => format!("{TIDAL_API_BASE_URL}/featured/new/albums"),
         }
     }
 }
@@ -1797,11 +1799,7 @@ pub async fn artist_albums(
 
     log::trace!("Received artist albums response: {value:?}");
 
-    let items = value
-        .to_value::<Option<_>>("items")?
-        .ok_or_else(|| Error::RequestFailed(format!("{value:?}")))?;
-
-    let total = value.to_value("totalNumberOfItems")?;
+    let (items, total) = album_page(&value)?;
 
     #[cfg(feature = "db")]
     let db = db.clone();
@@ -1839,6 +1837,103 @@ pub async fn artist_albums(
             })
         }))),
     })
+}
+
+/// Fetches the albums Tidal features as new releases, in the order Tidal
+/// gives them.
+///
+/// # Errors
+///
+/// * If the HTTP request failed
+/// * If the JSON response failed to parse
+/// * If a database error occurred
+#[allow(clippy::too_many_arguments)]
+#[async_recursion]
+#[must_use = "the album query must be awaited to retrieve its results"]
+pub async fn new_releases(
+    #[cfg(feature = "db")] db: &LibraryDatabase,
+    offset: Option<u32>,
+    limit: Option<u32>,
+    country_code: Option<String>,
+    locale: Option<String>,
+    device_type: Option<TidalDeviceType>,
+    access_token: Option<String>,
+) -> PagingResult<TidalAlbum, Error> {
+    let offset = offset.unwrap_or(0);
+    let limit = limit.unwrap_or(100);
+
+    let url = tidal_api_endpoint!(
+        NewReleases,
+        &[],
+        &[
+            ("offset", &offset.to_string()),
+            ("limit", &limit.to_string()),
+            (
+                "countryCode",
+                &country_code.clone().unwrap_or_else(|| "US".into())
+            ),
+            ("locale", &locale.clone().unwrap_or_else(|| "en_US".into())),
+            (
+                "deviceType",
+                device_type.unwrap_or(TidalDeviceType::Browser).as_ref(),
+            ),
+        ]
+    );
+
+    let value = authenticated_request(
+        #[cfg(feature = "db")]
+        db,
+        &url,
+        access_token.clone(),
+    )
+    .await?;
+
+    log::trace!("Received new releases response: {value:?}");
+
+    let (items, total) = album_page(&value)?;
+
+    #[cfg(feature = "db")]
+    let db = db.clone();
+
+    Ok(PagingResponse {
+        page: Page::WithTotal {
+            items,
+            offset,
+            limit,
+            total,
+        },
+        fetch: Arc::new(Mutex::new(Box::new(move |offset, limit| {
+            #[cfg(feature = "db")]
+            let db = db.clone();
+            let country_code = country_code.clone();
+            let locale = locale.clone();
+            let access_token = access_token.clone();
+
+            Box::pin(async move {
+                new_releases(
+                    #[cfg(feature = "db")]
+                    &db,
+                    Some(offset),
+                    Some(limit),
+                    country_code,
+                    locale,
+                    device_type,
+                    access_token,
+                )
+                .await
+            })
+        }))),
+    })
+}
+
+/// Reads a page of albums, with the total count, from a Tidal list response.
+fn album_page(value: &Value) -> Result<(Vec<TidalAlbum>, u32), Error> {
+    let items = value
+        .to_value::<Option<_>>("items")?
+        .ok_or_else(|| Error::RequestFailed(format!("{value:?}")))?;
+    let total = value.to_value("totalNumberOfItems")?;
+
+    Ok((items, total))
 }
 
 /// Fetches tracks from an album on Tidal.
@@ -3512,6 +3607,30 @@ impl MusicApi for TidalMusicApi {
         .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))
     }
 
+    fn supports_new_releases(&self) -> bool {
+        true
+    }
+
+    async fn new_releases(
+        &self,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<Album, moosicbox_music_api::Error> {
+        Ok(new_releases(
+            #[cfg(feature = "db")]
+            &self.db,
+            offset,
+            limit,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await?
+        .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))
+        .inner_try_into_map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))?)
+    }
+
     fn supports_search(&self) -> bool {
         true
     }
@@ -3565,6 +3684,54 @@ mod tests {
         // A sign-in that didn't return the user stores an empty object
         assert_eq!(account_name("{}"), None);
         assert_eq!(account_name(""), None);
+    }
+
+    #[test]
+    fn a_page_of_new_releases_reads_its_albums_and_total() {
+        let value = serde_json::json!({
+            "limit": 1,
+            "offset": 0,
+            "totalNumberOfItems": 250,
+            "items": [{
+                "id": 12,
+                "title": "New Album",
+                "type": "ALBUM",
+                "artist": { "id": 34, "name": "Someone" },
+                "audioQuality": "LOSSLESS",
+                "copyright": null,
+                "cover": "aa-bb",
+                "duration": 2400,
+                "explicit": false,
+                "numberOfTracks": 10,
+                "popularity": 50,
+                "releaseDate": "2026-11-27",
+                "mediaMetadata": { "tags": ["LOSSLESS"] },
+            }],
+        });
+
+        let (albums, total) = album_page(&value).unwrap();
+
+        assert_eq!(total, 250);
+        assert_eq!(albums.len(), 1);
+        assert_eq!(albums[0].id, 12);
+        assert_eq!(albums[0].title, "New Album");
+        assert_eq!(albums[0].artist, "Someone");
+        assert_eq!(albums[0].release_date.as_deref(), Some("2026-11-27"));
+    }
+
+    #[test]
+    fn a_list_response_without_items_is_a_failed_request() {
+        let value = serde_json::json!({ "status": 401, "userMessage": "Unauthorized" });
+
+        assert!(album_page(&value).is_err());
+    }
+
+    #[test]
+    fn new_releases_come_from_tidal_s_featured_new_albums() {
+        assert_eq!(
+            TidalApiEndpoint::NewReleases.to_url(),
+            "https://api.tidal.com/v1/featured/new/albums"
+        );
     }
 
     fn playback_info(

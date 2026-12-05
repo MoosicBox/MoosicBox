@@ -69,6 +69,7 @@ impl From<moosicbox_music_api::auth::AuthState> for AuthState {
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[allow(clippy::struct_excessive_bools)]
 pub struct ApiMusicApi {
     /// Unique identifier for the music API source
     pub id: String,
@@ -86,6 +87,9 @@ pub struct ApiMusicApi {
     pub supports_scan: bool,
     /// Whether library scanning is currently enabled for this API
     pub scan_enabled: bool,
+    /// Whether this API lists the service's new releases
+    #[serde(default)]
+    pub supports_new_releases: bool,
     /// The authentication method supported by this API, if any
     pub auth_method: Option<AuthMethod>,
     /// The settings the API offers
@@ -143,6 +147,7 @@ pub async fn convert_to_api_music_api(
         } else {
             false
         },
+        supports_new_releases: api.supports_new_releases(),
         settings: api.settings().await?,
     })
 }
@@ -216,6 +221,7 @@ mod tests {
             auth_state: AuthState::Authenticated,
             supports_scan: true,
             scan_enabled: false,
+            supports_new_releases: true,
             auth_method: Some(AuthMethod::UsernamePassword),
             settings: vec![SourceSetting {
                 name: "client".to_string(),
@@ -243,12 +249,14 @@ mod tests {
             auth_state: AuthState::NotConfigured,
             supports_scan: true,
             scan_enabled: true,
+            supports_new_releases: false,
             auth_method: None,
             settings: vec![],
         };
 
         let json = serde_json::to_string(&api).unwrap();
 
+        assert!(json.contains("\"supportsNewReleases\":false"));
         assert!(json.contains("\"loggedIn\":false"));
         assert!(json.contains("\"authState\":{\"type\":\"NOT_CONFIGURED\"}"));
         assert!(json.contains("\"supportsScan\":true"));

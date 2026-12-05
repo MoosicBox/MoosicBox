@@ -524,6 +524,7 @@ enum QobuzApiEndpoint {
     AddFavorites,
     RemoveFavorites,
     Search,
+    FeaturedAlbums,
 }
 
 impl ToUrl for QobuzApiEndpoint {
@@ -545,6 +546,7 @@ impl ToUrl for QobuzApiEndpoint {
             Self::AddFavorites => format!("{QOBUZ_API_BASE_URL}/favorite/create"),
             Self::RemoveFavorites => format!("{QOBUZ_API_BASE_URL}/favorite/delete"),
             Self::Search => format!("{QOBUZ_API_BASE_URL}/catalog/search"),
+            Self::FeaturedAlbums => format!("{QOBUZ_API_BASE_URL}/album/getFeatured"),
         }
     }
 }
@@ -1480,6 +1482,89 @@ pub async fn favorite_albums(
             })
         }))),
     })
+}
+
+/// Retrieves a page of the albums Qobuz features as new releases, in the
+/// order Qobuz gives them.
+///
+/// # Errors
+///
+/// * If the API request failed
+/// * If there is a database error while saving the configuration
+/// * If there is no access token available
+/// * If there is no app ID available
+/// * If failed to parse the JSON response
+#[async_recursion]
+#[must_use = "the album query must be awaited to retrieve its results"]
+pub async fn new_releases(
+    #[cfg(feature = "db")] db: &LibraryDatabase,
+    offset: Option<u32>,
+    limit: Option<u32>,
+    access_token: Option<String>,
+    app_id: Option<String>,
+) -> PagingResult<QobuzAlbum, Error> {
+    let offset = offset.unwrap_or(0);
+    let limit = limit.unwrap_or(100);
+
+    let url = qobuz_api_endpoint!(
+        FeaturedAlbums,
+        &[],
+        &[
+            ("type", "new-releases"),
+            ("offset", &offset.to_string()),
+            ("limit", &limit.to_string()),
+        ]
+    );
+
+    let value = authenticated_request(
+        #[cfg(feature = "db")]
+        db,
+        &url,
+        app_id.clone(),
+        access_token.clone(),
+    )
+    .await?;
+
+    let (items, total) = album_page(&value)?;
+
+    #[cfg(feature = "db")]
+    let db = db.clone();
+
+    Ok(PagingResponse {
+        page: Page::WithTotal {
+            items,
+            offset,
+            limit,
+            total,
+        },
+        fetch: Arc::new(Mutex::new(Box::new(move |offset, limit| {
+            #[cfg(feature = "db")]
+            let db = db.clone();
+            let access_token = access_token.clone();
+            let app_id = app_id.clone();
+
+            Box::pin(async move {
+                new_releases(
+                    #[cfg(feature = "db")]
+                    &db,
+                    Some(offset),
+                    Some(limit),
+                    access_token,
+                    app_id,
+                )
+                .await
+            })
+        }))),
+    })
+}
+
+/// Reads a page of albums, with the total count, from a Qobuz response that
+/// lists albums under `albums`.
+fn album_page(value: &Value) -> Result<(Vec<QobuzAlbum>, u32), Error> {
+    Ok((
+        value.to_nested_value(&["albums", "items"])?,
+        value.to_nested_value(&["albums", "total"])?,
+    ))
 }
 
 /// Retrieves all of the user's favorite albums from Qobuz without pagination.
@@ -2906,6 +2991,27 @@ impl MusicApi for QobuzMusicApi {
         Some(&self.auth)
     }
 
+    fn supports_new_releases(&self) -> bool {
+        true
+    }
+
+    async fn new_releases(
+        &self,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<Album, moosicbox_music_api::Error> {
+        Ok(new_releases(
+            #[cfg(feature = "db")]
+            &self.db,
+            offset,
+            limit,
+            None,
+            None,
+        )
+        .await?
+        .inner_try_into_map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))?)
+    }
+
     fn supports_search(&self) -> bool {
         true
     }
@@ -3368,6 +3474,61 @@ mod tests {
             url,
             "https://www.qobuz.com/api.json/0.2/artist/getReleasesList"
         );
+    }
+
+    #[test_log::test]
+    fn test_qobuz_api_endpoint_featured_albums_url() {
+        assert_eq!(
+            QobuzApiEndpoint::FeaturedAlbums.to_url(),
+            "https://www.qobuz.com/api.json/0.2/album/getFeatured"
+        );
+    }
+
+    #[test_log::test]
+    fn test_album_page_reads_the_albums_and_total() {
+        let value = serde_json::json!({
+            "albums": {
+                "offset": 0,
+                "limit": 1,
+                "total": 500,
+                "items": [{
+                    "id": "abc123",
+                    "qobuz_id": 42,
+                    "title": "New Album",
+                    "version": null,
+                    "artist": { "id": 7, "name": "Someone" },
+                    "maximum_bit_depth": 24,
+                    "maximum_channel_count": 2,
+                    "maximum_sampling_rate": 96.0,
+                    "image": {
+                        "thumbnail": "https://img/t.jpg",
+                        "small": "https://img/s.jpg",
+                        "large": "https://img/l.jpg",
+                    },
+                    "released_at": 1_764_201_600,
+                    "release_date_original": "2026-11-27",
+                    "duration": 2400,
+                    "tracks_count": 10,
+                    "parental_warning": false,
+                    "popularity": 0,
+                    "genre": { "id": 1, "name": "Pop", "slug": "pop" },
+                }],
+            },
+        });
+
+        let (albums, total) = album_page(&value).unwrap();
+
+        assert_eq!(total, 500);
+        assert_eq!(albums.len(), 1);
+        assert_eq!(albums[0].id, "abc123");
+        assert_eq!(albums[0].title, "New Album");
+        assert_eq!(albums[0].artist, "Someone");
+        assert_eq!(albums[0].release_date_original, "2026-11-27");
+    }
+
+    #[test_log::test]
+    fn test_album_page_without_albums_is_an_error() {
+        assert!(album_page(&serde_json::json!({ "message": "Invalid app" })).is_err());
     }
 
     #[test_log::test]

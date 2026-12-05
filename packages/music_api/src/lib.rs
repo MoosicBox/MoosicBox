@@ -535,6 +535,27 @@ pub trait MusicApi: Send + Sync {
     /// is cleared. Without a cache it does nothing.
     async fn clear_cache(&self) {}
 
+    /// Returns whether this API lists the service's new releases.
+    #[must_use]
+    fn supports_new_releases(&self) -> bool {
+        false
+    }
+
+    /// Lists the service's new releases: the albums it features as newly
+    /// out, in the order the service gives them.
+    ///
+    /// # Errors
+    ///
+    /// * If the API doesn't list new releases
+    /// * If the new releases could not be retrieved
+    async fn new_releases(
+        &self,
+        _offset: Option<u32>,
+        _limit: Option<u32>,
+    ) -> PagingResult<Album, Error> {
+        Err(Error::UnsupportedAction("new_releases"))
+    }
+
     /// Wraps this API with caching for artists, albums, and tracks.
     #[must_use]
     fn cached(self) -> impl MusicApi
@@ -1122,6 +1143,18 @@ impl<T: MusicApi> MusicApi for CachedMusicApi<T> {
         limit: Option<u32>,
     ) -> Result<ApiSearchResultsResponse, Error> {
         self.inner.search(query, offset, limit).await
+    }
+
+    fn supports_new_releases(&self) -> bool {
+        self.inner.supports_new_releases()
+    }
+
+    async fn new_releases(
+        &self,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<Album, Error> {
+        self.inner.new_releases(offset, limit).await
     }
 
     fn cached(self) -> impl MusicApi
@@ -1980,6 +2013,28 @@ mod test {
     fn music_api_default_supports_search_returns_false() {
         let api = TestMusicApi {};
         assert!(!api.supports_search());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn music_api_default_lists_no_new_releases() {
+        let api = TestMusicApi {};
+        assert!(!api.supports_new_releases());
+        let result = api.new_releases(None, None).await;
+        assert!(matches!(
+            result,
+            Err(Error::UnsupportedAction("new_releases"))
+        ));
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn cached_music_api_passes_new_releases_through() {
+        let api = CachedMusicApi::new(TestMusicApi {});
+        assert!(!api.supports_new_releases());
+        let result = api.new_releases(Some(0), Some(10)).await;
+        assert!(matches!(
+            result,
+            Err(Error::UnsupportedAction("new_releases"))
+        ));
     }
 
     #[test_log::test]

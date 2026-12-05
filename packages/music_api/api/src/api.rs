@@ -9,14 +9,14 @@ use std::collections::BTreeMap;
 use actix_web::{
     Result, Scope,
     dev::{ConnectionInfo, ServiceFactory, ServiceRequest},
-    error::{ErrorBadRequest, ErrorInternalServerError, ErrorNotFound},
+    error::{ErrorBadRequest, ErrorInternalServerError, ErrorNotFound, ErrorUnauthorized},
     route,
     web::{self, Json},
 };
 use moosicbox_music_api::{
     MusicApis, SourceToMusicApi as _, models::search::api::ApiSearchResultsResponse,
 };
-use moosicbox_music_models::ApiSource;
+use moosicbox_music_models::{ApiSource, api::ApiAlbum};
 use moosicbox_paging::Page;
 use moosicbox_profiles::api::ProfileName;
 use serde::Deserialize;
@@ -52,6 +52,7 @@ pub fn bind_services<
         .service(scan_music_api_endpoint)
         .service(enable_scan_origin_music_api_endpoint)
         .service(search_music_apis_endpoint)
+        .service(new_releases_music_api_endpoint)
 }
 
 /// `OpenAPI` specification for music API endpoints.
@@ -69,6 +70,7 @@ pub fn bind_services<
         scan_music_api_endpoint,
         enable_scan_origin_music_api_endpoint,
         search_music_apis_endpoint,
+        new_releases_music_api_endpoint,
     ),
     components(schemas(
         ApiMusicApi,
@@ -610,4 +612,85 @@ pub async fn search_music_apis_endpoint(
         .collect::<BTreeMap<_, _>>();
 
     Ok(Json(search_results))
+}
+
+/// Query parameters for a music API's new releases.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewReleasesMusicApi {
+    /// The music API to list the new releases of
+    api_source: ApiSource,
+    /// Starting offset for pagination (default: 0)
+    offset: Option<u32>,
+    /// Maximum number of albums to return (default: 50)
+    limit: Option<u32>,
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["MusicApi"],
+        get,
+        path = "/new-releases",
+        description = "Get the albums a music API features as new releases",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("apiSource" = ApiSource, Query, description = "ApiSource to list the new releases of"),
+            ("offset" = Option<u32>, Query, description = "Page offset"),
+            ("limit" = Option<u32>, Query, description = "Page limit"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "A paginated response of the new release albums",
+                body = Value,
+            )
+        )
+    )
+)]
+#[route("/new-releases", method = "GET")]
+/// Lists the albums a music API features as new releases, in the order the
+/// service gives them.
+///
+/// # Errors
+///
+/// * Returns a 404 error if the specified music API is not found
+/// * Returns a 400 error if the music API doesn't list new releases
+/// * Returns a 401 error if the music API isn't signed in
+/// * Returns a 500 error if fetching the new releases fails
+///
+/// # Examples
+///
+/// ```text
+/// GET /music-api/new-releases?apiSource=QOBUZ&offset=0&limit=50
+/// moosicbox-profile: default
+/// ```
+pub async fn new_releases_music_api_endpoint(
+    query: web::Query<NewReleasesMusicApi>,
+    music_apis: MusicApis,
+) -> Result<Json<Page<ApiAlbum>>> {
+    let music_api = music_apis
+        .get(&query.api_source)
+        .ok_or_else(|| ErrorNotFound(format!("MusicApi '{}' not found", query.api_source)))?;
+    let name = query.api_source.to_string_display();
+
+    if !music_api.supports_new_releases() {
+        return Err(ErrorBadRequest(format!("{name} doesn't list new releases")));
+    }
+    if let Some(auth) = music_api.auth()
+        && !auth
+            .is_logged_in()
+            .await
+            .map_err(ErrorInternalServerError)?
+    {
+        return Err(ErrorUnauthorized(format!(
+            "Sign in to {name} to see its new releases"
+        )));
+    }
+
+    let albums = music_api
+        .new_releases(query.offset.or(Some(0)), query.limit.or(Some(50)))
+        .await
+        .map_err(|e| ErrorInternalServerError(format!("Failed to fetch new releases: {e}")))?;
+
+    Ok(Json(albums.page.map(Into::into)))
 }
