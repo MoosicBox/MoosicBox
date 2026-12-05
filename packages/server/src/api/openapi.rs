@@ -58,6 +58,8 @@ pub fn init() -> OpenApi {
     );
     #[cfg(feature = "auth-api")]
     let api = nest_api(api, "/auth", moosicbox_auth::api::Api::openapi());
+    #[cfg(feature = "backup-api")]
+    let api = nest_api(api, "/backup", moosicbox_backup::api::Api::openapi());
     #[cfg(feature = "downloader-api")]
     let api = nest_api(
         api,

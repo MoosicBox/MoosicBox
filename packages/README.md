@@ -133,6 +133,8 @@ Selected package and example directories. This is a navigation aid, not a count 
 
 - **[switchy_database](switchy/database)** - Database abstraction layer
 - **[switchy_database_connection](switchy/database_connection)** - Database connection management
+- **[moosicbox_backup](backup)** - Scheduled and on-request database backups, and restoring them
+- **[moosicbox_backup_models](backup/models)** - Data models for database backups
 - **[switchy_schema](switchy/schema)** - Database schema and migration framework
 - **[switchy_schema_cli](switchy/schema/cli)** - CLI tool for schema migrations
 - **[moosicbox_schema](schema)** - Database migration system

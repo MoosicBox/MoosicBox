@@ -162,6 +162,12 @@ startup. Turning the tunnel off doesn't persist across restarts; use
 `TUNNEL_ENABLED=false` for that. Turning it off through the tunnel itself cuts
 off remote clients, including the one that asked.
 
+Database backups are set up with `MOOSICBOX_BACKUPS`, `MOOSICBOX_BACKUP_INTERVAL_MINUTES`,
+`MOOSICBOX_BACKUP_KEEP` and `MOOSICBOX_BACKUP_DIR`: see the
+[backup package](../backup/README.md). Scheduled backups are off unless
+`MOOSICBOX_BACKUPS=true`; backups can be made and restored through
+`/backup` either way.
+
 ### Database Setup
 
 #### SQLite (Default)

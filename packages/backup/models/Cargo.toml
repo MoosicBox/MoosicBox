@@ -1,0 +1,31 @@
+[package]
+authors     = { workspace = true }
+categories  = ["database"]
+description = "MoosicBox backup models package"
+edition     = { workspace = true }
+keywords    = ["backup", "database", "models", "restore"]
+license     = { workspace = true }
+name        = "moosicbox_backup_models"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.5.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+
+# API Dependencies
+utoipa = { workspace = true, optional = true }
+
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[features]
+default = ["openapi"]
+
+fail-on-warnings = []
+
+openapi = ["dep:utoipa"]

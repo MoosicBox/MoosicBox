@@ -56,6 +56,7 @@
 mod api;
 #[cfg(feature = "static-token-auth")]
 mod auth;
+mod backup;
 #[cfg(feature = "sqlite")]
 pub(crate) mod db;
 mod events;
@@ -546,6 +547,12 @@ pub async fn run<T>(
         .await
         .expect("Failed to initialize profiles");
 
+    let backups = Arc::new(backup::init(app_type));
+    switchy_async::runtime::Handle::current().spawn_with_name("server: scheduled backups", {
+        let backups = backups.clone();
+        async move { backups.run_schedule(CANCELLATION_TOKEN.clone()).await }
+    });
+
     #[cfg(feature = "tunnel")]
     let (mut ws_server, server_tx) = ws::server::WsServer::new(config_database.clone());
     #[cfg(not(feature = "tunnel"))]
@@ -747,6 +754,13 @@ pub async fn run<T>(
             let app = app.service(moosicbox_auth::api::bind_services(actix_web::web::scope(
                 "/auth",
             )));
+
+            #[cfg(feature = "backup-api")]
+            let app = app
+                .app_data(actix_web::web::Data::from(backups.clone()))
+                .service(moosicbox_backup::api::bind_services(actix_web::web::scope(
+                    "/backup",
+                )));
 
             #[cfg(feature = "config-api")]
             let app = app.service(moosicbox_config::api::bind_services(actix_web::web::scope(

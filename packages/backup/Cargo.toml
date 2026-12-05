@@ -1,0 +1,60 @@
+[package]
+authors     = { workspace = true }
+categories  = ["database"]
+description = "MoosicBox database backups: scheduled and on-request copies of the server's databases, and restoring them"
+edition     = { workspace = true }
+keywords    = ["backup", "database", "restore", "sqlite"]
+license     = { workspace = true }
+name        = "moosicbox_backup"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.5.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+moosicbox_backup_models = { workspace = true }
+
+switchy_async    = { workspace = true, features = ["macros", "sync", "time", "tokio", "util"] }
+switchy_database = { workspace = true, features = ["raw-sql"] }
+switchy_env      = { workspace = true, features = ["std"] }
+switchy_time     = { workspace = true, features = ["std"] }
+
+async-trait = { workspace = true }
+log         = { workspace = true }
+thiserror   = { workspace = true }
+
+# SQLite dependencies
+rusqlite = { workspace = true, optional = true, features = ["backup"] }
+
+# API dependencies
+actix-web = { workspace = true, optional = true }
+serde     = { workspace = true, optional = true, features = ["derive"] }
+utoipa    = { workspace = true, optional = true }
+
+[dev-dependencies]
+actix-web                   = { workspace = true, features = ["macros"] }
+pretty_assertions           = { workspace = true }
+serde_json                  = { workspace = true }
+switchy_async               = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "tokio", "util"] }
+switchy_database_connection = { workspace = true, features = ["sqlite-rusqlite", "sqlite-sqlx"] }
+tempfile                    = { workspace = true }
+test-log                    = { workspace = true }
+
+[features]
+default = ["api", "openapi", "sqlite"]
+
+fail-on-warnings = [
+    "moosicbox_backup_models/fail-on-warnings",
+    "switchy_async/fail-on-warnings",
+    "switchy_database/fail-on-warnings",
+    "switchy_env/fail-on-warnings",
+    "switchy_time/fail-on-warnings",
+]
+
+# Backing up and restoring databases kept in SQLite files
+sqlite = ["dep:rusqlite", "switchy_database/sqlite"]
+
+api     = ["dep:actix-web", "dep:serde", "switchy_database/api"]
+openapi = ["api", "dep:utoipa", "moosicbox_backup_models/openapi"]

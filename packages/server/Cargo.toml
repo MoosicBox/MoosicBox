@@ -30,6 +30,7 @@ moosicbox_audio_output = { workspace = true }
 moosicbox_audio_pipeline = { workspace = true, optional = true }
 moosicbox_audio_zone = { workspace = true, features = ["api", "events"] }
 moosicbox_auth = { workspace = true, optional = true }
+moosicbox_backup = { workspace = true }
 moosicbox_config = { workspace = true, features = ["api", "db", "file"] }
 moosicbox_files = { workspace = true, features = [
     "files",
@@ -107,6 +108,7 @@ rcgen = { workspace = true, optional = true }
 actix-cors       = { workspace = true }
 actix-web        = { workspace = true }
 actix-ws         = { workspace = true }
+async-trait      = { workspace = true }
 flume            = { workspace = true }
 futures-util     = { workspace = true }
 local-ip-address = { workspace = true }
@@ -152,6 +154,7 @@ fail-on-warnings = [
     "moosicbox_audio_pipeline?/fail-on-warnings",
     "moosicbox_audio_zone/fail-on-warnings",
     "moosicbox_auth?/fail-on-warnings",
+    "moosicbox_backup/fail-on-warnings",
     "moosicbox_config/fail-on-warnings",
     "moosicbox_downloader?/fail-on-warnings",
     "moosicbox_files/fail-on-warnings",
@@ -417,6 +420,7 @@ postgres-sqlx = [
 ]
 sqlite = [
     "dep:moosicbox_schema",
+    "moosicbox_backup/sqlite",
     "moosicbox_schema?/sqlite",
     "switchy_database/sqlite",
     "switchy_database_connection/sqlite",
@@ -472,6 +476,7 @@ app-apis = [
     "audio-pipeline-api",
     "audio-zone-api",
     "auth-api",
+    "backup-api",
     "config-api",
     "downloader-api",
     "files-api",
@@ -494,6 +499,7 @@ audio-pipeline-api = [
 ]
 audio-zone-api = ["moosicbox_audio_zone/api"]
 auth-api = ["dep:moosicbox_auth", "moosicbox_auth?/api"]
+backup-api = ["moosicbox_backup/api"]
 config-api = []
 downloader-api = ["dep:moosicbox_downloader", "downloader"]
 files-api = ["moosicbox_files/api"]
@@ -519,6 +525,7 @@ openapi = [
     "moosicbox_audio_output/openapi",
     "moosicbox_audio_zone/openapi",
     "moosicbox_auth?/openapi",
+    "moosicbox_backup/openapi",
     "moosicbox_config/openapi",
     "moosicbox_downloader?/openapi",
     "moosicbox_files/openapi",
