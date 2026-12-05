@@ -84,12 +84,30 @@ pub enum CloseError {
 /// never say, so an unknown count is treated as "someone may be listening".
 const UNKNOWN_CLIENT_COUNT: u64 = u64::MAX;
 
+/// Which tunnel server the tunnel connects to, and the credentials it
+/// connects with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TunnelTarget {
+    /// The tunnel server's HTTP address, such as `https://tunnel.example.com`.
+    pub host: String,
+    /// The tunnel server's WebSocket URL, such as
+    /// `wss://tunnel.example.com/ws`.
+    pub url: String,
+    /// This server's client ID with the tunnel server.
+    pub client_id: String,
+    /// This server's access token with the tunnel server.
+    pub access_token: String,
+}
+
 /// Connection state shared between a [`TunnelSender`] and its handles.
 #[derive(Debug)]
 struct TunnelState {
     /// Whether the tunnel should be connected. The connection loop watches
     /// this to connect and disconnect at runtime.
     enabled: watch::Sender<bool>,
+    /// Where the tunnel connects, or `None` until a tunnel server is set.
+    /// The connection loop reconnects when this changes.
+    target: watch::Sender<Option<TunnelTarget>>,
     /// Whether the tunnel is connected to the tunnel server right now.
     connected: AtomicBool,
     /// How many remote WebSocket clients the tunnel server has for this
@@ -98,9 +116,10 @@ struct TunnelState {
 }
 
 impl TunnelState {
-    fn new(enabled: bool) -> Self {
+    fn new(enabled: bool, target: Option<TunnelTarget>) -> Self {
         Self {
             enabled: watch::Sender::new(enabled),
+            target: watch::Sender::new(target),
             connected: AtomicBool::new(false),
             remote_client_count: AtomicU64::new(UNKNOWN_CLIENT_COUNT),
         }
@@ -152,6 +171,25 @@ impl TunnelSenderHandle {
     #[must_use]
     pub fn is_enabled(&self) -> bool {
         *self.state.enabled.borrow()
+    }
+
+    /// Points the tunnel at another tunnel server, or at none. A connected
+    /// tunnel disconnects and, if it's turned on, connects to the new one.
+    pub fn set_target(&self, target: Option<TunnelTarget>) {
+        self.state.target.send_if_modified(|current| {
+            if *current == target {
+                false
+            } else {
+                *current = target;
+                true
+            }
+        });
+    }
+
+    /// Which tunnel server the tunnel connects to, if one is set.
+    #[must_use]
+    pub fn target(&self) -> Option<TunnelTarget> {
+        self.state.target.borrow().clone()
     }
 
     /// Whether the tunnel is connected to the tunnel server right now.
@@ -374,10 +412,6 @@ pub struct TunnelResponseWs {
 #[derive(Clone)]
 pub struct TunnelSender {
     id: u64,
-    host: String,
-    url: String,
-    client_id: String,
-    access_token: String,
     sender: Arc<RwLock<Option<PrioritizedSender<TunnelResponseMessage>>>>,
     cancellation_token: CancellationToken,
     abort_request_tokens: Arc<RwLock<BTreeMap<u64, CancellationToken>>>,
@@ -439,6 +473,18 @@ fn encode_ws_message(ws: TunnelResponseWs) -> Result<Message, serde_json::Error>
     }
 }
 
+/// Resolves once the tunnel is turned off or pointed at another tunnel
+/// server, so a connection, or an attempt at one, should stop.
+async fn interrupted(
+    enabled: &mut watch::Receiver<bool>,
+    target: &mut watch::Receiver<Option<TunnelTarget>>,
+) {
+    select!(
+        _ = enabled.wait_for(|enabled| !*enabled) => {}
+        _ = target.changed() => {}
+    );
+}
+
 static BINARY_REQUEST_BUFFER_OFFSET: LazyLock<usize> = LazyLock::new(|| {
     std::mem::size_of::<usize>() + // request_id
     std::mem::size_of::<u32>() + // packet_id
@@ -461,11 +507,31 @@ impl TunnelSender {
         access_token: String,
         config_db: ConfigDatabase,
     ) -> (Self, TunnelSenderHandle) {
+        Self::with_target(
+            Some(TunnelTarget {
+                host,
+                url,
+                client_id,
+                access_token,
+            }),
+            config_db,
+        )
+    }
+
+    /// Creates a new tunnel sender that connects to `target`, or that waits
+    /// for one to be set with [`TunnelSenderHandle::set_target`].
+    ///
+    /// Returns both the sender and a handle for controlling it.
+    #[must_use]
+    pub fn with_target(
+        target: Option<TunnelTarget>,
+        config_db: ConfigDatabase,
+    ) -> (Self, TunnelSenderHandle) {
         let sender = Arc::new(RwLock::new(None));
         let cancellation_token = CancellationToken::new();
         let id = switchy_random::rng().next_u64();
         let player_actions = Arc::new(RwLock::new(vec![]));
-        let state = Arc::new(TunnelState::new(true));
+        let state = Arc::new(TunnelState::new(true, target));
         let handle = TunnelSenderHandle {
             sender: sender.clone(),
             cancellation_token: cancellation_token.clone(),
@@ -476,10 +542,6 @@ impl TunnelSender {
         (
             Self {
                 id,
-                host,
-                url,
-                client_id,
-                access_token,
                 sender,
                 cancellation_token,
                 abort_request_tokens: Arc::new(RwLock::new(BTreeMap::new())),
@@ -574,10 +636,6 @@ impl TunnelSender {
     {
         let (tx, rx) = channel(1024);
 
-        let host = self.host.clone();
-        let url = self.url.clone();
-        let client_id = self.client_id.clone();
-        let access_token = self.access_token.clone();
         let sender_arc = self.sender.clone();
         let abort_request_tokens = self.abort_request_tokens.clone();
         let cancellation_token = self.cancellation_token.clone();
@@ -586,35 +644,43 @@ impl TunnelSender {
 
         switchy_async::runtime::Handle::current().spawn_with_name("tunnel_sender", async move {
             let mut enabled_rx = state.enabled.subscribe();
-            let mut token: Option<String> = None;
+            let mut target_rx = state.target.subscribe();
+            // The signature token, and the tunnel server it's for
+            let mut token: Option<(TunnelTarget, String)> = None;
             let mut just_retried = false;
 
             loop {
-                if !*enabled_rx.borrow_and_update() {
-                    log::info!("Tunnel is turned off; waiting for it to be turned on");
-                    let enabled = select!(
-                        enabled = enabled_rx.wait_for(|enabled| *enabled) => enabled.is_ok(),
-                        () = cancellation_token.cancelled() => false,
-                    );
-                    if !enabled {
-                        break;
+                let enabled = *enabled_rx.borrow_and_update();
+                let target = target_rx.borrow_and_update().clone();
+                let Some(target) = target.filter(|_| enabled) else {
+                    sender_arc.write().unwrap().take();
+                    if enabled {
+                        log::info!("No tunnel server is set; waiting for one");
+                    } else {
+                        log::info!("Tunnel is turned off; waiting for it to be turned on");
                     }
-                    log::info!("Tunnel turned on");
+                    select!(
+                        _ = enabled_rx.changed() => {}
+                        _ = target_rx.changed() => {}
+                        () = cancellation_token.cancelled() => break,
+                    );
                     just_retried = false;
-                }
+                    continue;
+                };
+                let TunnelTarget { host, url, client_id, access_token } = &target;
 
-                let token = if let Some(token) = &token {
+                let token = if let Some((_, token)) = token.as_ref().filter(|(for_target, _)| *for_target == target) {
                     token.clone()
                 } else {
-                    log::debug!("Fetching signature token...");
+                    log::debug!("Fetching signature token from {host}...");
                     match select!(
-                        resp = moosicbox_auth::fetch_signature_token(&host, &client_id, &access_token) => resp,
+                        resp = moosicbox_auth::fetch_signature_token(host, client_id, access_token) => resp,
                         () = cancellation_token.cancelled() => {
                             log::debug!("Cancelling fetch");
                             break;
                         }
                     ) {
-                        Ok(Some(fetched)) => token.insert(fetched).clone(),
+                        Ok(Some(fetched)) => token.insert((target.clone(), fetched)).1.clone(),
                         result => {
                             match result {
                                 Ok(_) => log::error!("Failed to fetch token, no response"),
@@ -629,8 +695,8 @@ impl TunnelSender {
                                     log::debug!("Cancelling retry");
                                     break;
                                 }
-                                _ = enabled_rx.wait_for(|enabled| !*enabled) => {
-                                    log::info!("Tunnel turned off while fetching its token");
+                                () = interrupted(&mut enabled_rx, &mut target_rx) => {
+                                    log::info!("Tunnel turned off or changed while fetching its token");
                                 }
                             );
                             continue;
@@ -660,8 +726,8 @@ impl TunnelSender {
                         log::debug!("Cancelling connect");
                         break;
                     }
-                    _ = enabled_rx.wait_for(|enabled| !*enabled) => {
-                        log::info!("Tunnel turned off while connecting");
+                    () = interrupted(&mut enabled_rx, &mut target_rx) => {
+                        log::info!("Tunnel turned off or changed while connecting");
                         sender_arc.write().unwrap().take();
                         continue;
                     }
@@ -780,13 +846,16 @@ impl TunnelSender {
                         });
 
                         pin_mut!(ws_writer, ws_reader);
-                        select!(
-                            () = close_token.cancelled() => {}
-                            () = cancellation_token.cancelled() => {}
-                            _ = enabled_rx.wait_for(|enabled| !*enabled) => {
-                                log::info!("Tunnel turned off; closing connection");
+                        // Turned off or pointed elsewhere, so reconnect (or
+                        // wait) right away rather than after a retry delay
+                        let switched = select!(
+                            () = close_token.cancelled() => false,
+                            () = cancellation_token.cancelled() => false,
+                            () = interrupted(&mut enabled_rx, &mut target_rx) => {
+                                log::info!("Tunnel turned off or changed; closing connection");
+                                true
                             }
-                            _ = future::select(ws_writer, ws_reader) => {}
+                            _ = future::select(ws_writer, ws_reader) => false,
                         );
                         if !close_token.is_cancelled() {
                             close_token.cancel();
@@ -802,8 +871,9 @@ impl TunnelSender {
                             .store(UNKNOWN_CLIENT_COUNT, Ordering::SeqCst);
                         log::info!("WebSocket connection closed");
 
-                        if !*enabled_rx.borrow() {
+                        if switched {
                             sender_arc.write().unwrap().take();
+                            just_retried = false;
                             continue;
                         }
                     }
@@ -829,8 +899,8 @@ impl TunnelSender {
                             log::debug!("Cancelling retry");
                             break;
                         }
-                        _ = enabled_rx.wait_for(|enabled| !*enabled) => {
-                            log::info!("Tunnel turned off while waiting to reconnect");
+                        () = interrupted(&mut enabled_rx, &mut target_rx) => {
+                            log::info!("Tunnel turned off or changed while waiting to reconnect");
                             sender_arc.write().unwrap().take();
                         }
                     );
@@ -2103,7 +2173,7 @@ mod tests {
             sender: Arc::new(RwLock::new(Some(tx))),
             cancellation_token: CancellationToken::new(),
             player_actions: Arc::new(RwLock::new(vec![])),
-            state: Arc::new(TunnelState::new(true)),
+            state: Arc::new(TunnelState::new(true, None)),
         };
         (handle, rx)
     }
@@ -2138,6 +2208,58 @@ mod tests {
         handle.enable();
         assert!(handle.is_enabled());
         assert!(!handle.is_connected());
+    }
+
+    fn target(url: &str) -> TunnelTarget {
+        TunnelTarget {
+            host: "https://tunnel.example.com".to_string(),
+            url: url.to_string(),
+            client_id: "client".to_string(),
+            access_token: "token".to_string(),
+        }
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn the_tunnel_server_can_be_changed() {
+        let (_sender, handle) = TunnelSender::with_target(None, config_db().await);
+        assert_eq!(handle.target(), None);
+
+        let mut changes = handle.state.target.subscribe();
+        let first = target("wss://tunnel.example.com/ws");
+        handle.set_target(Some(first.clone()));
+        assert_eq!(handle.target(), Some(first.clone()));
+        assert!(changes.has_changed().unwrap());
+        changes.mark_unchanged();
+
+        // Setting the same one again doesn't make the tunnel reconnect
+        handle.set_target(Some(first));
+        assert!(!changes.has_changed().unwrap());
+
+        handle.set_target(None);
+        assert_eq!(handle.target(), None);
+        assert!(changes.has_changed().unwrap());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn changing_the_tunnel_server_interrupts_the_connection() {
+        let (_sender, handle) =
+            TunnelSender::with_target(Some(target("wss://one.example.com/ws")), config_db().await);
+        let mut enabled = handle.state.enabled.subscribe();
+        let mut targets = handle.state.target.subscribe();
+        enabled.mark_unchanged();
+        targets.mark_unchanged();
+
+        let waiting = switchy_async::runtime::Handle::current().spawn_with_name(
+            "test: interrupted",
+            async move {
+                interrupted(&mut enabled, &mut targets).await;
+            },
+        );
+        handle.set_target(Some(target("wss://two.example.com/ws")));
+        tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[test_log::test]

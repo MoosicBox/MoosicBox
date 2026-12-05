@@ -92,6 +92,14 @@ fn setup_tunnel(config_db: ConfigDatabase) {
 }
 ```
 
+The handle turns the tunnel on and off with `enable()` and `disable()`, and
+points it at another tunnel server with `set_target(...)`: a connected tunnel
+disconnects and connects to the new one. `TunnelSender::with_target(None, ...)`
+makes a tunnel that waits for a tunnel server to be set.
+
+The `settings` module keeps those choices in the config database, in the
+`tunnel_settings` table, with `get_tunnel_settings` and `set_tunnel_settings`.
+
 ### Handling Tunnel Requests
 
 In addition to `start()`, the main request-processing entry points are:

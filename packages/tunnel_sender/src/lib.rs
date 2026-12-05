@@ -70,6 +70,10 @@ pub mod priority;
 /// [`TunnelSenderHandle`]: sender::TunnelSenderHandle
 pub mod sender;
 
+/// The tunnel settings kept in the config database. See
+/// [`TunnelSettings`](settings::TunnelSettings).
+pub mod settings;
+
 /// WebSocket message routing through tunnel connections.
 ///
 /// This module provides [`TunnelWebsocketSender`] for routing WebSocket messages

@@ -25,6 +25,7 @@ moosicbox_files = { workspace = true, features = [
     "track-range",
 ] }
 moosicbox_image = { workspace = true, features = ["image"] }
+moosicbox_json_utils = { workspace = true, features = ["database"] }
 moosicbox_music_api = { workspace = true }
 moosicbox_music_models = { workspace = true }
 
@@ -52,12 +53,14 @@ tokio             = { workspace = true, features = ["sync", "tracing"] }
 tokio-tungstenite = { workspace = true }
 
 [dev-dependencies]
-futures-util      = { workspace = true }
-pretty_assertions = { workspace = true }
-switchy           = { workspace = true, features = ["database-connection-sqlite-sqlx"] }
-switchy_async     = { workspace = true, features = ["macros", "tokio"] }
-test-log          = { workspace = true }
-tokio             = { workspace = true }
+futures-util              = { workspace = true }
+moosicbox_schema          = { workspace = true, features = ["sqlite"] }
+pretty_assertions         = { workspace = true }
+switchy                   = { workspace = true, features = ["database-connection-sqlite-sqlx"] }
+switchy_async             = { workspace = true, features = ["macros", "tokio"] }
+switchy_schema_test_utils = { workspace = true, features = ["sqlite"] }
+test-log                  = { workspace = true }
+tokio                     = { workspace = true }
 
 [features]
 default = ["all-encoders", "base64"]
@@ -69,6 +72,7 @@ fail-on-warnings = [
     "moosicbox_env_utils/fail-on-warnings",
     "moosicbox_files/fail-on-warnings",
     "moosicbox_image/fail-on-warnings",
+    "moosicbox_json_utils/fail-on-warnings",
     "moosicbox_music_api/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
     "moosicbox_tunnel/fail-on-warnings",
