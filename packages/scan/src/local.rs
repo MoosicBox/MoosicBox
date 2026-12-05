@@ -5,7 +5,7 @@
 
 use async_recursion::async_recursion;
 use futures::Future;
-use moosicbox_audiotags::Tag;
+use moosicbox_audiotags::{AudioTag, Tag};
 use moosicbox_files::{sanitize_filename, search_for_cover};
 use moosicbox_json_utils::database::DatabaseFetchError;
 use moosicbox_lofty::{
@@ -222,22 +222,11 @@ fn scan_track(
                     e
                 })?;
 
-                let duration = if std::path::Path::new(path.clone().to_str().unwrap())
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("mp3"))
-                {
-                    mp3_duration::from_path(path.as_path())
-                        .unwrap()
-                        .as_secs_f64()
-                } else {
-                    match tag {
-                        Some(Ok(ref tag)) => tag.duration().unwrap(),
-                        Some(Err(err)) => return Err(ScanError::Tag(err)),
-                        None => 10.0,
-                    }
+                let tag = match tag {
+                    Some(Err(err)) if extension != "MP3" => return Err(ScanError::Tag(err)),
+                    tag => tag.and_then(Result::ok),
                 };
-
-                let tag = tag.and_then(Result::ok);
+                let duration = track_duration(&path, tag.as_deref(), &moosicbox_lofty_tag);
 
                 let path_artist = path.clone().parent().unwrap().parent().unwrap().to_owned();
                 let artist_dir_name = path_artist
@@ -529,6 +518,37 @@ static MUSIC_FILE_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r".+\.(flac|m4a|mp3|opus)").unwrap());
 static MULTI_ARTIST_PATTERN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\S,\S").unwrap());
 
+/// The length of the track at `path` in seconds.
+///
+/// MP3 frames are counted, since an MP3's headers often only estimate its length.
+/// Otherwise it is the length `tag` states, or failing that the length in the stream
+/// headers `file` read (Opus files have no `tag`).
+fn track_duration(
+    path: &Path,
+    tag: Option<&(dyn AudioTag + Send + Sync)>,
+    file: &TaggedFile,
+) -> f64 {
+    let stream = file.properties().duration().as_secs_f64();
+    if path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("mp3"))
+    {
+        return mp3_duration::from_path(path).map_or_else(
+            |error| {
+                log::warn!(
+                    "Could not count the MP3 frames of {}, using its stated length: {error:?}",
+                    path.display()
+                );
+                stream
+            },
+            |duration| duration.as_secs_f64(),
+        );
+    }
+    tag.and_then(moosicbox_audiotags::AudioTagEdit::duration)
+        .filter(|seconds| *seconds > 0.0)
+        .unwrap_or(stream)
+}
+
 /// Reads an audio file's properties and tags, along with whether the tags
 /// mark it as explicit.
 ///
@@ -752,6 +772,35 @@ mod tests {
     use super::*;
     use moosicbox_lofty::{TagExt as _, id3::v2::Id3v2Tag, ogg::VorbisComments};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Issue #136: the duration a scan records must not be shorter than the audio, or a
+    /// player or renderer that trusts it stops early. Opus files were recorded as 10 s.
+    #[test]
+    fn scanned_durations_match_the_audio() {
+        // The fixtures' generated lengths (see the fixtures' generate.py).
+        for (name, seconds) in [
+            ("sine_s16_44100_stereo.flac", 2.0),
+            ("chirp_s24_96000_stereo.flac", 1.0),
+            ("sine_s16_48000_mono.flac", 2.0),
+            ("sine_44100_stereo_cbr320.mp3", 2.0),
+            ("sine_44100_stereo_vbr.mp3", 2.0),
+            ("sine_44100_stereo.m4a", 2.0),
+            ("sine_48000_stereo.opus", 2.0),
+        ] {
+            let path = PathBuf::from(format!(
+                "{}/../audio_pipeline/test_fixtures/{name}",
+                env!("CARGO_MANIFEST_DIR")
+            ));
+            let tag = Tag::new().read_from_path(&path).ok();
+            let (file, _) = read_audio_file(&path).unwrap();
+            let duration = track_duration(&path, tag.as_deref(), &file);
+            // MP3 frame counts include the encoder's priming and padding (about 38 ms).
+            assert!(
+                (seconds - 0.001..=seconds + 0.05).contains(&duration),
+                "{name}: scanned {duration} s of {seconds} s"
+            );
+        }
+    }
 
     #[test_log::test]
     fn estimating_a_folder_counts_its_files_and_music() {
