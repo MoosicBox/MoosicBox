@@ -71,9 +71,22 @@ Addresses in playlists and manifests are relative and keep the query they were r
 with (so a `moosicboxProfile` or credentials there carry over), so a player only needs the
 first URL, for example `/files/track/hls/master.m3u8?trackId=123&moosicboxProfile=master`.
 
-The first request for a bitrate encodes the whole track before it answers (the DASH manifest
-encodes the first bitrate it lists). Encoded tracks are kept in memory, up to 256 MiB, and
-the least recently used are dropped first. MPEG-TS and WebM segments aren't offered.
+The first request for a bitrate starts encoding the track, and every request for that track and
+bitrate shares the encode. Where the segments are cut follows from the track's length, so the
+playlists, the manifest and the initialization segment are answered as soon as the encode has
+started, and a media segment as soon as its own audio is encoded. A segment far ahead of the
+encode (a player seeking) starts an encode of its own from there, which lines up with
+the one from the start. A track whose container doesn't state its length is encoded whole
+before its playlists are answered. Encoded tracks are kept in memory, up to 256 MiB, and the
+least recently used are dropped first.
+
+The encoder starts its output with a little silence (its priming). The initialization segment
+has an edit list that skips it, so players that honor edit lists (browsers playing through
+Media Source Extensions, such as hls.js and dash.js) start at the track's first sample and play
+consecutive tracks without a gap. HLS and DASH have no playlist or manifest setting of their own
+for it.
+
+MPEG-TS and WebM segments aren't offered.
 
 ## Installation
 

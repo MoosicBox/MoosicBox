@@ -2,10 +2,15 @@
 //!
 //! A track is encoded to AAC-LC at a bitrate on the audio pipeline (the same
 //! transcode `/track` uses), once per bitrate, and kept in memory
-//! ([`cache`]). Its frames are cut into numbered segments of about the
-//! requested duration and packaged as fragmented MP4 ([`fmp4`]): an
+//! ([`encoding`], [`cache`]). Its frames are cut into numbered segments of
+//! about the requested duration and packaged as fragmented MP4 ([`fmp4`]): an
 //! initialization segment (`init.mp4`) and media segments (`1.m4s`, `2.m4s`,
 //! ...), which played in order are the whole track.
+//!
+//! Where the segments are cut follows from the track's length, which its
+//! container states, so playlists and manifests are answered as soon as the
+//! encode has started, and each segment as soon as its frames are encoded. A
+//! segment far ahead of the encode starts an encode of its own there.
 //!
 //! The playlists and manifests describe those segments:
 //!
@@ -21,26 +26,23 @@
 
 use std::{ops::Range, sync::Arc, time::Duration};
 
-use bytes::{Bytes, BytesMut};
-use futures::StreamExt as _;
+use bytes::Bytes;
 use moosicbox_audio_pipeline::PipelineError;
 use moosicbox_music_api::models::TrackSource;
 use moosicbox_music_models::{AudioFormat, PlaybackQuality};
 use thiserror::Error;
 
-use crate::files::{
-    shared_run::track_key,
-    track::TrackSourceError,
-    track_stream::{self, TranscodeOptions},
-};
+use crate::files::{shared_run::track_key, track::TrackSourceError};
 
 pub mod adts;
 pub mod cache;
+pub mod encoding;
 pub mod fmp4;
 pub mod hls;
 
-use adts::{AacTrack, FRAME_SAMPLES};
+use adts::FRAME_SAMPLES;
 use cache::EncodedTracks;
+use encoding::{Encoding, Header};
 
 /// The content type of HLS playlists.
 pub const HLS_CONTENT_TYPE: &str = "application/vnd.apple.mpegurl";
@@ -79,6 +81,9 @@ pub enum SegmentedError {
     /// The encoder's output isn't the ADTS stream it should be.
     #[error("Invalid AAC stream: {0}")]
     Adts(String),
+    /// The track couldn't be encoded, or took too long.
+    #[error("Encoding failed: {0}")]
+    Encode(String),
 }
 
 impl SegmentedError {
@@ -92,7 +97,10 @@ impl SegmentedError {
                 moosicbox_audio_pipeline::ErrorKind::Unsupported => 400,
                 _ => 500,
             },
-            Self::Source(TrackSourceError::MusicApi(_)) | Self::Io(_) | Self::Adts(_) => 500,
+            Self::Source(TrackSourceError::MusicApi(_))
+            | Self::Io(_)
+            | Self::Adts(_)
+            | Self::Encode(_) => 500,
         }
     }
 }
@@ -195,8 +203,32 @@ pub fn parse_segment_duration(seconds: Option<f64>) -> Result<Duration, Segmente
         })
 }
 
+/// How a track's audio sits in its encoded frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timing {
+    /// Samples of silence the encoder put before the audio.
+    pub priming: u32,
+    /// How many samples (per channel) of audio there are, when the track's
+    /// container states it.
+    pub samples: Option<u64>,
+}
+
+impl Timing {
+    /// How many frames the encoder makes of the audio, when its length is
+    /// known: the priming and the audio, the last frame padded with silence.
+    #[must_use]
+    pub fn frames(&self) -> Option<usize> {
+        let samples = self.samples? + u64::from(self.priming);
+        usize::try_from(samples.div_ceil(u64::from(FRAME_SAMPLES))).ok()
+    }
+}
+
 /// Where a track's frames are cut into segments: every segment but the last
 /// holds the same whole number of frames.
+///
+/// The last segment holds at least a quarter of a segment: a shorter remainder
+/// joins the segment before. So the last segment isn't left empty when the
+/// encode comes out a few frames shorter than the track's stated length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SegmentLayout {
     frame_count: usize,
@@ -219,25 +251,38 @@ impl SegmentLayout {
         }
     }
 
-    /// `track` in segments of about `target`.
+    /// How many frames are cut into segments.
     #[must_use]
-    pub fn of(track: &AacTrack, target: Duration) -> Self {
-        Self::new(track.frame_count(), track.sample_rate, target)
+    pub const fn frame_count(&self) -> usize {
+        self.frame_count
     }
 
     /// How many segments there are.
     #[must_use]
     pub const fn count(&self) -> usize {
-        self.frame_count.div_ceil(self.frames_per_segment)
+        let whole = self.frame_count / self.frames_per_segment;
+        let rest = self.frame_count % self.frames_per_segment;
+        if rest == 0 || (whole > 0 && rest < self.frames_per_segment / 4) {
+            whole
+        } else {
+            whole + 1
+        }
     }
 
     /// The frames of segment `number` (from 1), if there is one.
     #[must_use]
     pub fn frames(&self, number: u64) -> Option<Range<usize>> {
         let index = usize::try_from(number.checked_sub(1)?).ok()?;
-        let start = index.checked_mul(self.frames_per_segment)?;
-        (start < self.frame_count)
-            .then(|| start..(start + self.frames_per_segment).min(self.frame_count))
+        if index >= self.count() {
+            return None;
+        }
+        let start = index * self.frames_per_segment;
+        let end = if index + 1 == self.count() {
+            self.frame_count
+        } else {
+            start + self.frames_per_segment
+        };
+        Some(start..end)
     }
 
     /// Each segment's length, in samples.
@@ -255,17 +300,23 @@ impl SegmentLayout {
     }
 }
 
-/// `source` encoded at `bitrate` kbps, from the cache or encoded now.
-///
-/// # Errors
-///
-/// * If the source can't be read or encoded
-pub async fn encoded(source: &TrackSource, bitrate: u32) -> Result<Arc<AacTrack>, SegmentedError> {
+/// `source` encoded at `bitrate` kbps: from the cache, or starting now.
+#[must_use]
+pub fn encoding(source: &TrackSource, bitrate: u32) -> Arc<Encoding> {
     let quality = PlaybackQuality::new(AudioFormat::Aac).with_bitrate(Some(bitrate));
     let key = cache_key(source, quality);
-    EncodedTracks::global()
-        .get_or_encode(&key, || encode(source, quality))
-        .await
+    EncodedTracks::global().get_or_start(&key, || Encoding::start(source.clone(), quality))
+}
+
+/// The header of an encoding, and its segments of about `segment_duration`.
+async fn layout(
+    encoding: &Encoding,
+    segment_duration: Duration,
+) -> Result<(Header, SegmentLayout), SegmentedError> {
+    let header = encoding.header().await?;
+    let frames = encoding.frame_count().await?;
+    let layout = SegmentLayout::new(frames, header.format.sample_rate, segment_duration);
+    Ok((header, layout))
 }
 
 /// The key `source` encoded to `quality` is cached under.
@@ -282,20 +333,6 @@ fn cache_key(source: &TrackSource, quality: PlaybackQuality) -> String {
     }
 }
 
-async fn encode(
-    source: &TrackSource,
-    quality: PlaybackQuality,
-) -> Result<AacTrack, SegmentedError> {
-    log::debug!("segmented: encoding {source:?} to {quality:?}");
-    let bytes = track_stream::transcode(source, quality, &TranscodeOptions::default()).await?;
-    let mut stream = bytes.stream;
-    let mut data = BytesMut::new();
-    while let Some(chunk) = stream.next().await {
-        data.extend_from_slice(&chunk.and_then(|chunk| chunk)?);
-    }
-    AacTrack::from_adts(data.freeze())
-}
-
 /// The HLS media playlist of `source` in `rendition`.
 ///
 /// # Errors
@@ -306,8 +343,8 @@ pub async fn hls_media_playlist(
     rendition: Rendition,
     request_query: &str,
 ) -> Result<String, SegmentedError> {
-    let track = encoded(source, rendition.bitrate).await?;
-    let layout = SegmentLayout::of(&track, rendition.segment_duration);
+    let encoding = encoding(source, rendition.bitrate);
+    let (_, layout) = layout(&encoding, rendition.segment_duration).await?;
     Ok(hls::media_playlist(
         &layout,
         rendition.bitrate,
@@ -318,8 +355,8 @@ pub async fn hls_media_playlist(
 /// The DASH manifest of `source` in `bitrates` (kbps, non-empty), in segments
 /// of about `segment_duration`.
 ///
-/// The segment timeline is the first bitrate's, which is encoded if it isn't
-/// cached; the other bitrates have the same segments.
+/// The segment timeline is the first bitrate's, whose encode starts if it
+/// isn't cached; the other bitrates have the same segments.
 ///
 /// # Errors
 ///
@@ -334,8 +371,13 @@ pub async fn dash_manifest(
     let first = *bitrates
         .first()
         .ok_or_else(|| SegmentedError::BadRequest("No bitrates".to_string()))?;
-    let track = encoded(source, first).await?;
-    let layout = SegmentLayout::of(&track, segment_duration);
+    let encoding = encoding(source, first);
+    let (header, layout) = layout(&encoding, segment_duration).await?;
+    let format = header.format;
+    let samples = header.timing.samples.unwrap_or_else(|| {
+        (layout.frame_count() as u64 * u64::from(FRAME_SAMPLES))
+            .saturating_sub(u64::from(header.timing.priming))
+    });
 
     // `$` starts a template identifier, so the query's own are doubled
     let query =
@@ -347,13 +389,13 @@ pub async fn dash_manifest(
     };
 
     Ok(moosicbox_dash::Manifest {
-        duration: track.duration(),
+        duration: adts::samples_duration(samples, format.sample_rate),
         min_buffer_time: segment_duration,
         mime_type: SEGMENT_CONTENT_TYPE.to_string(),
-        sample_rate: track.sample_rate,
-        channels: u16::from(track.channels),
+        sample_rate: format.sample_rate,
+        channels: u16::from(format.channels),
         segments: moosicbox_dash::SegmentTemplate {
-            timescale: u64::from(track.sample_rate),
+            timescale: u64::from(format.sample_rate),
             initialization: format!("init.mp4{suffix}"),
             media: format!("$Number$.m4s{suffix}"),
             start_number: 1,
@@ -364,7 +406,7 @@ pub async fn dash_manifest(
             .map(|bitrate| moosicbox_dash::Representation {
                 id: bitrate.to_string(),
                 bandwidth: u64::from(*bitrate) * 1_000,
-                codecs: track.codecs(),
+                codecs: format.codecs(),
             })
             .collect(),
     }
@@ -377,11 +419,16 @@ pub async fn dash_manifest(
 ///
 /// * If the source can't be read or encoded
 pub async fn init_segment(source: &TrackSource, bitrate: u32) -> Result<Bytes, SegmentedError> {
-    let track = encoded(source, bitrate).await?;
-    Ok(Bytes::from(fmp4::init_segment(&track)))
+    let header = encoding(source, bitrate).header().await?;
+    Ok(Bytes::from(fmp4::init_segment(
+        header.format,
+        &header.timing,
+        header.bitrate,
+    )))
 }
 
-/// Media segment `number` (from 1) of `source` in `rendition`.
+/// Media segment `number` (from 1) of `source` in `rendition`, once its
+/// frames are encoded.
 ///
 /// # Errors
 ///
@@ -392,11 +439,14 @@ pub async fn media_segment(
     rendition: Rendition,
     number: u64,
 ) -> Result<Bytes, SegmentedError> {
-    let track = encoded(source, rendition.bitrate).await?;
-    let layout = SegmentLayout::of(&track, rendition.segment_duration);
-    let frames = layout.frames(number).ok_or(SegmentedError::NotFound)?;
+    let encoding = encoding(source, rendition.bitrate);
+    let (_, layout) = layout(&encoding, rendition.segment_duration).await?;
+    let range = layout.frames(number).ok_or(SegmentedError::NotFound)?;
     let sequence = u32::try_from(number).map_err(|_| SegmentedError::NotFound)?;
-    Ok(Bytes::from(fmp4::media_segment(&track, sequence, frames)))
+    let last = range.end == layout.frame_count();
+    let first = range.start;
+    let frames = encoding.frames(range, last).await?;
+    Ok(Bytes::from(fmp4::media_segment(sequence, first, &frames)))
 }
 
 /// The query strings of the addresses in playlists and manifests.
@@ -450,6 +500,35 @@ mod tests {
             layout.samples().collect::<Vec<_>>(),
             [258 * 1_024, 258 * 1_024, 258 * 1_024, 226 * 1_024]
         );
+    }
+
+    #[test]
+    fn a_short_remainder_joins_the_last_segment() {
+        // 4 segments of 258 frames and 40 more, under a quarter of a segment
+        let layout = SegmentLayout::new(4 * 258 + 40, 44_100, Duration::from_secs(6));
+
+        assert_eq!(layout.count(), 4);
+        assert_eq!(layout.frames(3), Some(516..774));
+        assert_eq!(layout.frames(4), Some(774..1_072));
+        assert_eq!(layout.frames(5), None);
+        assert_eq!(layout.samples().sum::<u64>(), 1_072 * 1_024);
+
+        // A track shorter than a quarter of a segment is still one segment
+        let layout = SegmentLayout::new(10, 44_100, Duration::from_secs(6));
+        assert_eq!(layout.count(), 1);
+        assert_eq!(layout.frames(1), Some(0..10));
+    }
+
+    #[test]
+    fn counts_the_frames_of_the_priming_and_the_audio() {
+        let timing = |samples| Timing {
+            priming: 2_048,
+            samples,
+        };
+
+        assert_eq!(timing(Some(88_200)).frames(), Some(89));
+        assert_eq!(timing(Some(10 * 1_024 - 2_048)).frames(), Some(10));
+        assert_eq!(timing(None).frames(), None);
     }
 
     #[test]
