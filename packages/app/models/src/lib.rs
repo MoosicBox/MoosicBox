@@ -194,6 +194,9 @@ impl AsRef<Self> for DownloadSettings {
 pub struct ScanSettings {
     /// List of filesystem paths to scan for media files
     pub scan_paths: Vec<String>,
+    /// Whether folders whose files change are scanned again on their own,
+    /// or `None` where the server doesn't have the setting
+    pub auto_scan: Option<bool>,
 }
 
 impl AsRef<Self> for ScanSettings {

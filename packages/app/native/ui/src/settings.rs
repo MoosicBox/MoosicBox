@@ -395,7 +395,9 @@ fn setting_switch(label: &str, route: &str, name: &str, on: bool) -> Containers 
 
 /// Renders the scan settings section content.
 ///
-/// Displays the list of configured scan paths with delete controls.
+/// Displays the list of configured scan paths with delete controls, and a
+/// switch for scanning folders again when their files change where the
+/// server has it.
 #[must_use]
 pub fn scan_settings_content(scan_settings: &ScanSettings, can_pick: bool) -> Containers {
     container! {
@@ -433,12 +435,24 @@ pub fn scan_settings_content(scan_settings: &ScanSettings, can_pick: bool) -> Co
                 placeholder: "/path/to/music",
                 label: "Add folder",
             }))
+            @if let Some(on) = scan_settings.auto_scan {
+                (setting_switch(
+                    "Scan folders again when their files change",
+                    AUTO_SCAN_ROUTE,
+                    "autoScan",
+                    on,
+                ))
+            }
         }
     }
 }
 
 /// Where scan paths are added and deleted.
 pub const SCAN_PATH_ROUTE: &str = "/settings/scan/scan-path";
+
+/// Where whether folders are scanned again when their files change is
+/// changed.
+pub const AUTO_SCAN_ROUTE: &str = "/settings/scan/auto-scan";
 
 /// Renders the dialog that asks whether to add the music folder at `path`
 /// anyway, now that counting it showed it's very large.
@@ -1321,6 +1335,39 @@ mod tests {
 
         let without = markup(None, None);
         assert!(!without.contains(DOWNLOAD_COVERS_ROUTE), "{without}");
+    }
+
+    #[test]
+    fn auto_scan_switch_where_the_server_has_the_setting() {
+        let markup = |auto_scan| {
+            format!(
+                "{:?}",
+                Container {
+                    children: scan_settings_content(
+                        &ScanSettings {
+                            scan_paths: vec!["/music".to_string()],
+                            auto_scan,
+                        },
+                        false,
+                    ),
+                    ..Container::default()
+                }
+            )
+        };
+
+        let off = markup(Some(false));
+        assert!(
+            off.contains("/settings/scan/auto-scan?autoScan=true"),
+            "{off}"
+        );
+        let on = markup(Some(true));
+        assert!(
+            on.contains("/settings/scan/auto-scan?autoScan=false"),
+            "{on}"
+        );
+
+        let without = markup(None);
+        assert!(!without.contains(AUTO_SCAN_ROUTE), "{without}");
     }
 
     #[test]

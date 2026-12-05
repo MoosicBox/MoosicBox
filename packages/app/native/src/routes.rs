@@ -46,7 +46,7 @@ use moosicbox_music_models::{
     api::{ApiAlbum, ApiArtist},
 };
 use moosicbox_paging::Page;
-use moosicbox_scan_models::api::{ApiScanPath, ApiScanPathEstimate};
+use moosicbox_scan_models::api::{ApiScanPath, ApiScanPathEstimate, ApiScanSettings};
 use moosicbox_session_models::{
     ApiConnection, ApiPlayedTrack, ApiSession, CreateSession, CreateSessionPlaylist, DeleteSession,
     PlaybackTarget, UpdateSession,
@@ -3844,8 +3844,70 @@ pub async fn settings_scan_settings_route(req: RouteRequest) -> Result<Content, 
     scan_settings(&connection.api_url, vec![]).await
 }
 
-/// Renders the scan settings section from the server's scan paths, with
-/// `fragments` to apply along with it.
+/// Fetches how the server scans the library, or `None` where the server
+/// doesn't have the settings, such as an older one.
+async fn fetch_scan_settings(host: &str) -> Option<ApiScanSettings> {
+    let response = CLIENT
+        .get(&format!("{host}/scan/settings"))
+        .for_server()
+        .send()
+        .await
+        .inspect_err(|e| log::debug!("fetch_scan_settings: {e:?}"))
+        .ok()?;
+
+    if !response.status().is_success() {
+        log::debug!("fetch_scan_settings: {}", response.status());
+        return None;
+    }
+
+    response
+        .json()
+        .await
+        .inspect_err(|e| log::debug!("fetch_scan_settings: invalid settings: {e:?}"))
+        .ok()
+}
+
+/// Handles changing whether folders are scanned again when their files
+/// change: the server's `autoScan` setting, given in the query. Answers with
+/// the refreshed scan settings.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not POST
+/// * [`RouteError::MissingQueryParam`] if `autoScan` is not given
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if the HTTP request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn settings_scan_auto_scan_route(req: RouteRequest) -> Result<Content, RouteError> {
+    if !matches!(req.method, Method::Post) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+    let auto_scan = req
+        .query
+        .get("autoScan")
+        .ok_or(RouteError::MissingQueryParam("autoScan"))?;
+
+    let state = convert_state(&STATE).await;
+    let connection = require_ready_connection(&state)?;
+    let host = &connection.api_url;
+
+    let response = CLIENT
+        .post(&format!("{host}/scan/settings"))
+        .query_param("autoScan", auto_scan)
+        .for_server()
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        let message = format!("Error: {} {}", response.status(), response.text().await?);
+        log::error!("{message}");
+        return Err(RouteError::RouteFailed(message.into()));
+    }
+
+    scan_settings(host, vec![]).await
+}
+
+/// Renders the scan settings section from the server's scan paths and
+/// settings, with `fragments` to apply along with it.
 async fn scan_settings(host: &str, fragments: Containers) -> Result<Content, RouteError> {
     let response = CLIENT
         .get(&format!("{host}/scan/scan-paths"))
@@ -3862,7 +3924,10 @@ async fn scan_settings(host: &str, fragments: Containers) -> Result<Content, Rou
     let paths: Vec<ApiScanPath> = response.json().await?;
     let paths = paths.into_iter().map(|x| x.path).collect::<Vec<_>>();
 
-    let settings = ScanSettings { scan_paths: paths };
+    let settings = ScanSettings {
+        scan_paths: paths,
+        auto_scan: fetch_scan_settings(host).await.map(|x| x.auto_scan),
+    };
 
     let markup = scan_settings_content(&settings, crate::host::can_pick_folders());
 
