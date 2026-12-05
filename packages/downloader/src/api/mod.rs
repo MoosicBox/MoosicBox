@@ -14,8 +14,8 @@ use crate::{
         ApiDownloadLocation, ApiDownloadTask, ApiDownloadTaskState, ApiDownloaderSettings,
     },
     db::{
-        create_download_location, delete_download_location, delete_download_task,
-        get_download_locations, get_download_tasks, get_downloader_settings,
+        clear_download_history, create_download_location, delete_download_location,
+        delete_download_task, get_download_locations, get_download_tasks, get_downloader_settings,
         models::DownloadTaskState, set_downloader_settings,
     },
     download, get_download_path,
@@ -54,6 +54,7 @@ pub fn bind_services<
         .service(retry_download_endpoint)
         .service(cancel_download_endpoint)
         .service(delete_download_endpoint)
+        .service(clear_download_history_endpoint)
         .service(download_tasks_endpoint)
         .service(get_download_locations_endpoint)
         .service(add_download_location_endpoint)
@@ -72,6 +73,7 @@ pub fn bind_services<
         retry_download_endpoint,
         cancel_download_endpoint,
         delete_download_endpoint,
+        clear_download_history_endpoint,
         download_tasks_endpoint,
         get_download_locations_endpoint,
         add_download_location_endpoint,
@@ -418,6 +420,63 @@ pub async fn delete_download_endpoint(
             .ok_or_else(|| ErrorNotFound(format!("Download task not found: {}", query.task_id)))?
             .into(),
     ))
+}
+
+/// Query parameters for the clear download history endpoint.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearDownloadHistoryQuery {
+    /// Must be `true`: the history can't be brought back
+    #[serde(default)]
+    confirm: bool,
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Downloader"],
+        delete,
+        path = "/download-history",
+        description = "Delete the download history: the downloads that finished, failed or were cancelled. Downloads waiting or underway stay, as do the downloaded files.",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("confirm" = bool, Query, description = "Must be true"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "How many downloads were deleted from the history",
+                body = Value,
+            ),
+            (status = 400, description = "Not confirmed"),
+        )
+    )
+)]
+#[route("/download-history", method = "DELETE")]
+/// Deletes the download history: the downloads that finished, failed or were
+/// cancelled. Downloads waiting or underway stay, as do the downloaded files.
+/// It can't be reached through the tunnel.
+///
+/// # Errors
+///
+/// * If `confirm` isn't `true`
+/// * If the request comes through the tunnel
+/// * If deleting the history from the database fails
+pub async fn clear_download_history_endpoint(
+    query: web::Query<ClearDownloadHistoryQuery>,
+    db: LibraryDatabase,
+    _: NonTunnelRequestAuthorized,
+) -> Result<Json<Value>> {
+    if !query.confirm {
+        return Err(ErrorBadRequest(
+            "The download history can't be brought back; send confirm=true to delete it",
+        ));
+    }
+
+    let deleted = clear_download_history(&db)
+        .await
+        .map_err(ErrorInternalServerError)?;
+
+    Ok(Json(serde_json::json!({ "deleted": deleted.len() })))
 }
 
 /// Query parameters for the get download tasks endpoint.
@@ -814,4 +873,122 @@ pub async fn update_downloader_settings_endpoint(
         .map_err(ErrorInternalServerError)?;
 
     Ok(Json(settings.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use actix_web::{App, http::StatusCode, test};
+    use moosicbox_schema::get_sqlite_library_migrations;
+    use pretty_assertions::assert_eq;
+    use switchy_database::{profiles::PROFILES, query::FilterableQuery as _};
+    use switchy_schema_test_utils::MigrationTestBuilder;
+
+    use super::*;
+    use crate::db::{
+        create_download_task,
+        models::{CreateDownloadTask, DownloadItem},
+    };
+
+    /// A profile of its own with a migrated library database.
+    async fn profile(name: &str) -> LibraryDatabase {
+        let database: Arc<Box<dyn switchy_database::Database>> = Arc::new(
+            switchy::database_connection::init_sqlite_sqlx(None)
+                .await
+                .unwrap(),
+        );
+        MigrationTestBuilder::new(get_sqlite_library_migrations().await.unwrap())
+            .with_table_name("__moosicbox_schema_migrations")
+            .run(&**database)
+            .await
+            .unwrap();
+        PROFILES.add_fetch(name, database)
+    }
+
+    /// Adds a download task in `state`, for the artist `artist_id`'s cover.
+    async fn task(db: &LibraryDatabase, artist_id: u64, state: DownloadTaskState) {
+        let task = create_download_task(
+            db,
+            &CreateDownloadTask {
+                file_path: format!("/music/{artist_id}.jpg"),
+                item: DownloadItem::ArtistCover {
+                    source: ApiSource::library().into(),
+                    artist_id: artist_id.into(),
+                    album_id: artist_id.into(),
+                    title: format!("Artist {artist_id}"),
+                    contains_cover: true,
+                },
+            },
+        )
+        .await
+        .unwrap();
+        db.update("download_tasks")
+            .where_eq("id", task.id)
+            .value("state", state.as_ref())
+            .execute(&**db)
+            .await
+            .unwrap();
+    }
+
+    #[actix_web::test]
+    async fn clearing_the_download_history_keeps_downloads_still_to_come() {
+        const PROFILE: &str = "clearing_the_download_history";
+        let db = profile(PROFILE).await;
+        let states = [
+            DownloadTaskState::Pending,
+            DownloadTaskState::Paused,
+            DownloadTaskState::Cancelled,
+            DownloadTaskState::Started,
+            DownloadTaskState::Finished,
+            DownloadTaskState::Error,
+        ];
+        for (artist_id, state) in (1..).zip(states) {
+            task(&db, artist_id, state).await;
+        }
+
+        let app =
+            test::init_service(App::new().service(bind_services(web::scope("/downloader")))).await;
+        let clear = |query: &str| {
+            test::TestRequest::delete()
+                .uri(&format!("/downloader/download-history?{query}"))
+                .insert_header(("moosicbox-profile", PROFILE))
+        };
+
+        let response = test::call_service(&app, clear("").to_request()).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let response = test::call_service(
+            &app,
+            clear("confirm=true")
+                .insert_header(("user-agent", "MOOSICBOX_TUNNEL"))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(get_download_tasks(&db).await.unwrap().len(), states.len());
+
+        let response = test::call_service(&app, clear("confirm=true").to_request()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = test::read_body_json(response).await;
+        assert_eq!(body, serde_json::json!({ "deleted": 3 }));
+
+        let mut left = get_download_tasks(&db)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|task| task.state)
+            .collect::<Vec<_>>();
+        left.reverse();
+        assert_eq!(
+            left,
+            vec![
+                DownloadTaskState::Pending,
+                DownloadTaskState::Paused,
+                DownloadTaskState::Started,
+            ]
+        );
+
+        PROFILES.remove(PROFILE);
+    }
 }

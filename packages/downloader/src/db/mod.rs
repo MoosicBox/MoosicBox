@@ -210,6 +210,41 @@ pub async fn delete_download_task(
         .to_value_type()?)
 }
 
+/// The download task states that are history: done with, one way or
+/// another, rather than waiting or underway.
+pub const DOWNLOAD_HISTORY_STATES: [models::DownloadTaskState; 3] = [
+    models::DownloadTaskState::Finished,
+    models::DownloadTaskState::Error,
+    models::DownloadTaskState::Cancelled,
+];
+
+/// Deletes the download history: the tasks that finished, failed or were
+/// cancelled. Tasks waiting, paused or underway stay, as do the downloaded
+/// files.
+///
+/// Returns the deleted tasks.
+///
+/// # Errors
+///
+/// * If the database operation fails
+#[cfg(feature = "api")]
+pub async fn clear_download_history(
+    db: &LibraryDatabase,
+) -> Result<Vec<DownloadTask>, DatabaseFetchError> {
+    Ok(db
+        .delete("download_tasks")
+        .where_in(
+            "state",
+            DOWNLOAD_HISTORY_STATES
+                .iter()
+                .map(|state| state.as_ref().to_string())
+                .collect::<Vec<_>>(),
+        )
+        .execute(&**db)
+        .await?
+        .to_value_type()?)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

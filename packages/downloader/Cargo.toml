@@ -49,6 +49,7 @@ thiserror           = { workspace = true }
 tokio               = { workspace = true }
 
 [dev-dependencies]
+actix-web = { workspace = true }
 # Keep the mock's trait surface aligned when workspace tests unify raw SQL support.
 moosicbox_downloader      = { workspace = true, features = ["raw-sql"] }
 moosicbox_schema          = { workspace = true, features = ["sqlite"] }
