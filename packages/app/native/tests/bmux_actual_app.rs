@@ -388,12 +388,11 @@ fn production_settings_exact_mouse_targets_activate() {
         path: &mut Vec<usize>,
         tree: &hyperchad::renderer_bmux::layout::LayoutTree,
         controls: &Controls,
-    ) -> usize {
-        let mut count = 0;
+        saves: &mut Vec<String>,
+    ) {
         if matches!(node.element, hyperchad::transformer::Element::Button { .. })
             && has_text(node, "Save")
         {
-            count += 1;
             let key = hyperchad::renderer_bmux::layout::node_key(node, path);
             let resolved = tree.get(&key).unwrap();
             let bounds = resolved.content_bounds;
@@ -427,28 +426,52 @@ fn production_settings_exact_mouse_targets_activate() {
             }
             assert_eq!(native.width, bounds.width);
             assert_eq!(native.height, bounds.height);
+            saves.push(key);
         }
         for (index, child) in node.children.iter().enumerate() {
             path.push(index);
-            count += dump_saves(child, path, tree, controls);
+            dump_saves(child, path, tree, controls, saves);
             path.pop();
         }
-        count
     }
-    assert_eq!(
-        dump_saves(
-            &connected,
-            &mut Vec::new(),
-            &connected_tree,
-            &connected_controls
-        ),
-        2
+    let mut saves = Vec::new();
+    dump_saves(
+        &connected,
+        &mut Vec::new(),
+        &connected_tree,
+        &connected_controls,
+        &mut saves,
     );
-    fn row(buffer: &Buffer, y: u16) -> String {
-        (125..137)
-            .map(|x| buffer.get(Point::new(x, y)).unwrap().symbol.as_str())
+    assert_eq!(saves.len(), 2);
+    // The shared fixed search button sits over the top-right corner of the
+    // page; find it and the Save button it overlaps from the layout rather
+    // than from fixed keys and coordinates.
+    let cover = connected_tree
+        .nodes
+        .iter()
+        .find(|node| node.key == "search-button")
+        .unwrap();
+    let save = saves
+        .iter()
+        .map(|key| connected_tree.get(key).unwrap())
+        .find(|save| {
+            let overlap = save.bounds.intersection(cover.bounds);
+            overlap.width > 0 && overlap.height > 0
+        })
+        .expect("the search button overlaps the top Save button");
+    let label_y = u16::try_from(save.content_bounds.y).unwrap();
+    let columns = u16::try_from(save.bounds.x).unwrap()
+        ..u16::try_from(save.bounds.right().max(cover.bounds.right())).unwrap();
+    assert!(
+        cover.bounds.contains(cover.bounds.x, i64::from(label_y)),
+        "the search button covers the Save label row"
+    );
+    let row = |buffer: &Buffer| -> String {
+        columns
+            .clone()
+            .map(|x| buffer.get(Point::new(x, label_y)).unwrap().symbol.as_str())
             .collect()
-    }
+    };
     connected_controls.prepare(&connected_tree);
     let mut standalone = Buffer::empty(Rect::new(0, 0, 140, 60));
     {
@@ -469,17 +492,12 @@ fn production_settings_exact_mouse_targets_activate() {
     let embedded = commit(&mut painted_surface);
     eprintln!(
         "SAVE paint standalone={:?} embedded={:?}",
-        row(&standalone, 4),
-        row(&embedded, 4)
+        row(&standalone),
+        row(&embedded)
     );
     // Standalone native controls deliberately omit later source backgrounds.
     // The shared fixed search button is painted after the top Save and covers
     // its suffix. This asserts layer ordering, not real-app Settings acceptance.
-    let cover = connected_tree
-        .nodes
-        .iter()
-        .find(|node| node.key == "search-button")
-        .unwrap();
     let mut cover_source = painted_surface.program.state.root();
     for &index in &cover.path {
         cover_source = &cover_source.children[index];
@@ -490,22 +508,12 @@ fn production_settings_exact_mouse_targets_activate() {
     );
     let background = cover_source.background.unwrap();
     assert_eq!((background.r, background.g, background.b), (255, 255, 255));
-    assert_eq!(
-        cover.bounds,
-        hyperchad::renderer_bmux::layout::CellRect {
-            x: 130,
-            y: 1,
-            width: 7,
-            height: 5
-        }
-    );
-    let save = connected_tree.get("@0/0/1/0/0/1/0/0/1").unwrap();
     assert!(cover.paint_order > save.paint_order);
-    assert!(row(&standalone, 4).contains("Save"));
-    for x in 125..137 {
-        let point = Point::new(x, 4);
+    assert!(row(&standalone).contains("Save"));
+    for x in columns.clone() {
+        let point = Point::new(x, label_y);
         let cell = embedded.get(point).unwrap();
-        if cover.bounds.contains(i64::from(x), 4) {
+        if cover.bounds.contains(i64::from(x), i64::from(label_y)) {
             let on_edge =
                 i64::from(x) == cover.bounds.x || i64::from(x) == cover.bounds.right() - 1;
             assert_eq!(cell.symbol, if on_edge { "│" } else { " " });
@@ -535,8 +543,8 @@ fn production_settings_exact_mouse_targets_activate() {
         .apply_view(View::from(initial), None)
         .unwrap();
     let actual_initial = commit(&mut painted_surface);
-    eprintln!("SAVE paint empty-initial={:?}", row(&actual_initial, 4));
-    assert_eq!(row(&actual_initial, 4), row(&embedded, 4));
+    eprintln!("SAVE paint empty-initial={:?}", row(&actual_initial));
+    assert_eq!(row(&actual_initial), row(&embedded));
     for (label, key, mouse) in outcomes {
         assert!(
             mouse,
