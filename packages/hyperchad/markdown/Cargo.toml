@@ -26,7 +26,7 @@ thiserror = { workspace = true }
 
 gh-emoji       = { workspace = true, optional = true }
 pulldown-cmark = { workspace = true }
-syntect        = { workspace = true, optional = true }
+syntect        = { workspace = true, optional = true, features = ["yaml-load"] }
 
 [dev-dependencies]
 test-log = { workspace = true }

@@ -2463,6 +2463,39 @@ mod tests {
         }
 
         #[test_log::test]
+        fn test_syntax_highlighting_toml() {
+            let md = "```toml\n[general]\ndefault_mode = \"normal\"\nmouse_support = true\n```";
+            let options = MarkdownOptions {
+                syntax_highlighting: true,
+                ..Default::default()
+            };
+            let container = markdown_to_container_with_options(md, options);
+
+            let code_block = container.children.first().expect("code block");
+            assert!(
+                code_block
+                    .classes
+                    .contains(&"markdown-code-block".to_string())
+            );
+            assert!(
+                code_block
+                    .children
+                    .iter()
+                    .all(|c| matches!(c.element, Element::Span) && c.color.is_some())
+            );
+
+            // A plain-text fallback paints every token the same color, so TOML
+            // being highlighted shows up as more than one color in the block.
+            let colors: std::collections::BTreeSet<_> = code_block
+                .children
+                .iter()
+                .filter_map(|c| c.color)
+                .map(|c| (c.r, c.g, c.b))
+                .collect();
+            assert!(colors.len() > 1, "expected multiple colors, got {colors:?}");
+        }
+
+        #[test_log::test]
         fn test_syntax_highlighting_unknown_language() {
             let md = "```unknownlang\nsome code here\n```";
             let options = MarkdownOptions {

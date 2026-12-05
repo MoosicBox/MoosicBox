@@ -63,7 +63,7 @@ Headings automatically receive deterministic `str_id` values so `[link](#fragmen
 
 - `emoji` (default) - Enable emoji shortcode conversion using `gh-emoji`
 - `xss-protection` (default) - Enable XSS protection by escaping dangerous HTML tags and filtering dangerous URLs
-- `syntax-highlighting` - Enable syntax highlighting for fenced code blocks using `syntect`
+- `syntax-highlighting` - Enable syntax highlighting for fenced code blocks using `syntect`. Covers the languages in syntect's built-in syntax set plus TOML, whose grammar ships with this crate
 
 ## License
 
