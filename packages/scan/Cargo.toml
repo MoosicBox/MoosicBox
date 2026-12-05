@@ -58,11 +58,14 @@ thiserror    = { workspace = true }
 tokio        = { workspace = true, features = ["macros", "tracing"] }
 
 [dev-dependencies]
-moosicbox_schema = { workspace = true, features = ["sqlite"] }
+moosicbox_schema = { workspace = true, features = ["postgres", "sqlite"] }
 paste = { workspace = true }
 pretty_assertions = { workspace = true }
+serial_test = { workspace = true }
 switchy = { workspace = true, features = ["database-connection-sqlite-sqlx"] }
+switchy_async = { workspace = true, features = ["macros", "tokio"] }
 switchy_database_connection = { workspace = true, features = [
+    "postgres-sqlx",
     "sqlite-rusqlite",
     "sqlite-sqlx",
 ] }

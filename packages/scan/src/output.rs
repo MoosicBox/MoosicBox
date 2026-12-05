@@ -1069,9 +1069,15 @@ mod test {
                     .await
                     .expect("Failed to insert data");
 
-                    assert_eq!(update_api_sources(&db, "artists").await.expect("Failed to update artists api sources").len(), 4);
-                    assert_eq!(update_api_sources(&db, "albums").await.expect("Failed to update albums api sources").len(), 4);
-                    assert_eq!(update_api_sources(&db, "tracks").await.expect("Failed to update tracks api sources").len(), 5);
+                    // Only the rows that have sources change
+                    assert_eq!(update_api_sources(&db, "artists").await.expect("Failed to update artists api sources"), 3);
+                    assert_eq!(update_api_sources(&db, "albums").await.expect("Failed to update albums api sources"), 3);
+                    assert_eq!(update_api_sources(&db, "tracks").await.expect("Failed to update tracks api sources"), 4);
+
+                    // and running it again changes nothing
+                    assert_eq!(update_api_sources(&db, "artists").await.expect("Failed to update artists api sources"), 0);
+                    assert_eq!(update_api_sources(&db, "albums").await.expect("Failed to update albums api sources"), 0);
+                    assert_eq!(update_api_sources(&db, "tracks").await.expect("Failed to update tracks api sources"), 0);
 
                     // Verify artists migration
                     let artists = db

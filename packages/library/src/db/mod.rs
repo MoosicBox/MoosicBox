@@ -14,7 +14,7 @@ use moosicbox_music_models::{
     ApiSource, AudioFormat, PlaybackQuality, TrackApiSource, TrackSize, id::Id,
 };
 use switchy_database::{
-    DatabaseError, DatabaseValue, Row, boxed,
+    DatabaseError, DatabaseValue, boxed,
     profiles::LibraryDatabase,
     query::{
         BooleanExpression, FilterableQuery, JoinCondition, SelectQuery, SortDirection, coalesce,
@@ -1659,35 +1659,92 @@ pub struct UpdateApiSource {
     pub source_id: String,
 }
 
-/// Updates API source mappings for a table by regenerating the JSON array.
+/// One entry of the JSON copy of an entity's `api_sources` rows.
+#[derive(serde::Serialize)]
+struct ApiSourceJson {
+    id: String,
+    source: String,
+}
+
+/// Refreshes the JSON copy of the `api_sources` rows kept on each row of
+/// `table` (`artists`, `albums` or `tracks`).
+///
+/// The JSON is built here rather than in SQL so the same code works on every
+/// database backend, and only the rows whose sources changed are written.
+/// Returns how many rows were changed.
 ///
 /// # Errors
 ///
-/// * If there was a database error
+/// * If there was a database error, in which case nothing is changed
 pub async fn update_api_sources(
     db: &LibraryDatabase,
     table: &str,
-) -> Result<Vec<Row>, DatabaseFetchError> {
-    Ok(db
-        .update(table)
-        .value(
-            "api_sources",
-            Box::new(
-                select("api_sources")
-                    .columns(&["\
-                    json_group_array(
-                        json_object(
-                           'id', api_sources.source_id,
-                           'source', api_sources.source
-                        )
-                    )\
-                    "])
-                    .where_eq("api_sources.entity_type", table)
-                    .where_eq("api_sources.entity_id", identifier(&format!("{table}.id"))),
-            ) as Box<dyn switchy_database::query::Expression>,
-        )
+) -> Result<u64, DatabaseFetchError> {
+    let rows = db
+        .select("api_sources")
+        .columns(&["entity_id", "source", "source_id"])
+        .where_eq("entity_type", table)
+        .sort("id", SortDirection::Asc)
         .execute(&**db)
-        .await?)
+        .await?;
+    let mut sources: BTreeMap<u64, Vec<ApiSourceJson>> = BTreeMap::new();
+    for row in &rows {
+        sources
+            .entry(row.to_value("entity_id")?)
+            .or_default()
+            .push(ApiSourceJson {
+                id: row.to_value("source_id")?,
+                source: row.to_value("source")?,
+            });
+    }
+
+    let rows = db
+        .select(table)
+        .columns(&["id", "api_sources"])
+        .execute(&**db)
+        .await?;
+    let mut changes = vec![];
+    for row in &rows {
+        let id: u64 = row.to_value("id")?;
+        let current: Option<String> = row.to_value("api_sources")?;
+        let wanted = serde_json::to_value(sources.remove(&id).unwrap_or_default())
+            .map_err(|e| ParseError::Parse(e.to_string()))?;
+        let unchanged = current
+            .and_then(|current| serde_json::from_str::<serde_json::Value>(&current).ok())
+            .is_some_and(|current| current == wanted);
+        if !unchanged {
+            changes.push((id, wanted.to_string()));
+        }
+    }
+
+    if changes.is_empty() {
+        return Ok(0);
+    }
+
+    let tx = db.begin_transaction().await?;
+    let mut result = Ok(());
+    for (id, api_sources) in &changes {
+        if let Err(e) = tx
+            .update(table)
+            .value("api_sources", api_sources.as_str())
+            .where_eq("id", *id)
+            .execute(&*tx)
+            .await
+        {
+            result = Err(e);
+            break;
+        }
+    }
+
+    match result {
+        Ok(()) => tx.commit().await?,
+        Err(e) => {
+            tx.rollback().await?;
+            return Err(e.into());
+        }
+    }
+
+    Ok(changes.len() as u64)
 }
 
 #[cfg(test)]
