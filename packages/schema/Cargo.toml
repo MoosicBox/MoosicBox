@@ -29,6 +29,7 @@ pretty_assertions = { workspace = true }
 serial_test = { workspace = true }
 switchy_async = { workspace = true, features = ["macros", "tokio"] }
 switchy_database_connection = { workspace = true, features = [
+    "postgres-sqlx",
     "sqlite-rusqlite",
     "sqlite-sqlx",
 ] }

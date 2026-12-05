@@ -1511,3 +1511,208 @@ mod sqlite_tests {
         );
     }
 }
+
+/// Library migrations against a real `PostgreSQL` server.
+///
+/// Gated on `POSTGRES_TEST_URL`; each test creates its own database there and
+/// returns early when the variable is unset.
+#[cfg(feature = "postgres")]
+#[cfg(test)]
+mod postgres_tests {
+    use moosicbox_json_utils::ToValueType;
+    use moosicbox_music_models::{
+        ApiSource, ApiSources,
+        id::{ApiId, Id},
+    };
+    use pretty_assertions::assert_eq;
+    use switchy_database::{
+        Database, DatabaseValue,
+        query::{FilterableQuery as _, SortDirection},
+    };
+    use switchy_database_connection::{Credentials, init_postgres_sqlx};
+
+    use super::*;
+
+    async fn fresh_database(name: &str) -> Option<Box<dyn Database>> {
+        let url = std::env::var("POSTGRES_TEST_URL").ok()?;
+        let admin = Credentials::from_url(&url).unwrap();
+        let creds = Credentials::new(
+            admin.host().to_string(),
+            admin.port(),
+            name.to_string(),
+            admin.user().to_string(),
+            admin.password().map(ToString::to_string),
+        );
+        let admin = init_postgres_sqlx(admin).await.unwrap();
+        admin
+            .exec_raw(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+            .await
+            .unwrap();
+        admin
+            .exec_raw(&format!("CREATE DATABASE {name}"))
+            .await
+            .unwrap();
+        Some(init_postgres_sqlx(creds).await.unwrap())
+    }
+
+    async fn api_sources(db: &dyn Database, table: &str) -> Vec<(u64, ApiSources)> {
+        db.select(table)
+            .columns(&["id", "api_sources"])
+            .sort("id", SortDirection::Asc)
+            .execute(db)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row.get("id").unwrap().as_u64().unwrap(),
+                    <DatabaseValue as ToValueType<ApiSources>>::to_value_type(
+                        row.get("api_sources").unwrap(),
+                    )
+                    .unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    fn sources(ids: &[(&ApiSource, &str)]) -> ApiSources {
+        ids.iter()
+            .fold(ApiSources::default(), |sources, (source, id)| {
+                sources.with_api_id(ApiId {
+                    source: (*source).clone(),
+                    id: Id::String((*id).to_string()),
+                })
+            })
+    }
+
+    #[test_log::test(tokio::test)]
+    #[serial_test::serial]
+    async fn library_migrations_are_idempotent() {
+        let Some(db) = fresh_database("moosicbox_schema_idempotent").await else {
+            return;
+        };
+
+        migrate_library_postgres(&*db).await.unwrap();
+        migrate_library_postgres(&*db).await.unwrap();
+    }
+
+    #[test_log::test(tokio::test)]
+    #[serial_test::serial]
+    async fn tidal_and_qobuz_ids_move_to_api_sources() {
+        let tidal = ApiSource::register("Tidal", "Tidal");
+        let qobuz = ApiSource::register("Qobuz", "Qobuz");
+
+        let Some(db) = fresh_database("moosicbox_schema_api_sources").await else {
+            return;
+        };
+
+        migrate_library_postgres_until(
+            &*db,
+            Some("2024-09-16-113743_fix_ids_on_download_tasks_table"),
+        )
+        .await
+        .unwrap();
+
+        db.exec_raw(
+            "
+            INSERT INTO artists (id, title, cover, tidal_id, qobuz_id) VALUES
+                (1, 'title1', '', 123, 456),
+                (2, 'title2', '', 789, NULL),
+                (3, 'title3', '', NULL, 101112),
+                (4, 'title4', '', NULL, NULL);
+            INSERT INTO albums (id, artist_id, title, date_released, date_added, artwork, directory, blur, tidal_id, qobuz_id) VALUES
+                (1, 1, 'title1', '2022-01-01', '2022-01-01', '', '', 0, 1123, 'alb456'),
+                (2, 2, 'title2', '2022-01-01', '2022-01-01', '', '', 0, 1789, NULL),
+                (3, 3, 'title3', '2022-01-01', '2022-01-01', '', '', 0, NULL, 'alb101112'),
+                (4, 4, 'title4', '2022-01-01', '2022-01-01', '', '', 0, NULL, NULL);
+            INSERT INTO tracks (id, album_id, number, title, duration, file, format, source, tidal_id, qobuz_id) VALUES
+                (1, 1, 1, 'title1', 10, 'file1', 'FLAC', 'LOCAL', 123, 456),
+                (2, 2, 2, 'title2', 13, 'file2', 'FLAC', 'LOCAL', 789, NULL),
+                (3, 3, 3, 'title3', 19, 'file3', 'FLAC', 'LOCAL', NULL, 101112),
+                (4, 4, 4, 'title4', 15, 'file4', 'FLAC', 'LOCAL', NULL, NULL),
+                (5, 4, 4, 'title4', 15, NULL, 'SOURCE', 'TIDAL', 123, NULL),
+                (6, 4, 4, 'title4', 15, NULL, 'SOURCE', 'TIDAL', NULL, 123);
+            INSERT INTO session_playlist_tracks (session_playlist_id, track_id, type, data) VALUES
+                (1, '5', 'LIBRARY', NULL),
+                (1, '5', 'Library', NULL),
+                (1, '42', 'TIDAL', '{\"apiSource\":\"TIDAL\"}');
+            ",
+        )
+        .await
+        .unwrap();
+
+        migrate_library_postgres(&*db).await.unwrap();
+
+        assert_eq!(
+            api_sources(&*db, "artists").await,
+            vec![
+                (1, sources(&[(&tidal, "123"), (&qobuz, "456")])),
+                (2, sources(&[(&tidal, "789")])),
+                (3, sources(&[(&qobuz, "101112")])),
+                (4, ApiSources::default()),
+            ]
+        );
+        assert_eq!(
+            api_sources(&*db, "albums").await,
+            vec![
+                (1, sources(&[(&tidal, "1123"), (&qobuz, "alb456")])),
+                (2, sources(&[(&tidal, "1789")])),
+                (3, sources(&[(&qobuz, "alb101112")])),
+                (4, ApiSources::default()),
+            ]
+        );
+        // Tracks 5 and 6 only differed by their ids, so they merge into 6.
+        assert_eq!(
+            api_sources(&*db, "tracks").await,
+            vec![
+                (1, sources(&[(&tidal, "123"), (&qobuz, "456")])),
+                (2, sources(&[(&tidal, "789")])),
+                (3, sources(&[(&qobuz, "101112")])),
+                (4, ApiSources::default()),
+                (6, sources(&[(&qobuz, "123"), (&tidal, "123")])),
+            ]
+        );
+
+        let track_source = db
+            .select("tracks")
+            .columns(&["source"])
+            .where_eq("id", 6_i64)
+            .execute_first(&*db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            track_source.get("source").unwrap().as_str(),
+            Some("API:Tidal")
+        );
+
+        let session_tracks = db
+            .select("session_playlist_tracks")
+            .columns(&["track_id", "type", "data"])
+            .sort("id", SortDirection::Asc)
+            .execute(&*db)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row.get("track_id").unwrap().as_str().unwrap().to_string(),
+                    row.get("type").unwrap().as_str().unwrap().to_string(),
+                    row.get("data").unwrap().as_str().map(ToString::to_string),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            session_tracks,
+            vec![
+                ("6".to_string(), "Library".to_string(), None),
+                ("6".to_string(), "Library".to_string(), None),
+                (
+                    "42".to_string(),
+                    "Tidal".to_string(),
+                    Some("{\"apiSource\":\"Tidal\"}".to_string())
+                ),
+            ]
+        );
+    }
+}
