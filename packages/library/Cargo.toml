@@ -14,12 +14,14 @@ version     = "0.5.0"
 examples = false
 
 [dependencies]
+moosicbox_auth = { workspace = true, optional = true }
 moosicbox_json_utils = { workspace = true, features = [
     "database",
     "serde_json",
 ] }
 moosicbox_library_models = { workspace = true, features = ["db"] }
 moosicbox_menu_models = { workspace = true }
+moosicbox_music_api = { workspace = true, optional = true }
 moosicbox_music_api_models = { workspace = true, features = ["api-search"] }
 moosicbox_music_models = { workspace = true }
 moosicbox_paging = { workspace = true }
@@ -43,21 +45,28 @@ strum_macros    = { workspace = true }
 thiserror       = { workspace = true }
 
 [dev-dependencies]
+actix-web = { workspace = true }
+moosicbox_config = { workspace = true }
 moosicbox_schema = { workspace = true, features = ["sqlite"] }
+pretty_assertions = { workspace = true }
 serial_test = { workspace = true }
+switchy = { workspace = true, features = ["database-connection-sqlite-sqlx"] }
 switchy_async = { workspace = true, features = ["macros", "time", "tokio"] }
 switchy_database_connection = { workspace = true, features = [
     "sqlite-rusqlite",
 ] }
+switchy_schema_test_utils = { workspace = true, features = ["sqlite"] }
 test-log = { workspace = true }
 
 [features]
 default = ["all-encoders", "api", "openapi"]
 
 fail-on-warnings = [
+    "moosicbox_auth?/fail-on-warnings",
     "moosicbox_json_utils/fail-on-warnings",
     "moosicbox_library_models/fail-on-warnings",
     "moosicbox_menu_models/fail-on-warnings",
+    "moosicbox_music_api?/fail-on-warnings",
     "moosicbox_music_api_models/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
     "moosicbox_paging/fail-on-warnings",
@@ -69,8 +78,12 @@ fail-on-warnings = [
 
 api = [
     "dep:actix-web",
+    "dep:moosicbox_auth",
+    "dep:moosicbox_music_api",
+    "moosicbox_auth?/api",
     "moosicbox_library_models/api",
     "moosicbox_menu_models/api",
+    "moosicbox_music_api?/api",
     "moosicbox_music_api_models/api",
     "moosicbox_music_models/api",
     "moosicbox_search/api",
@@ -78,8 +91,10 @@ api = [
 ]
 openapi = [
     "dep:utoipa",
+    "moosicbox_auth?/openapi",
     "moosicbox_library_models/openapi",
     "moosicbox_menu_models/openapi",
+    "moosicbox_music_api?/openapi",
     "moosicbox_music_api_models/openapi",
     "moosicbox_music_models/openapi",
     "moosicbox_paging/openapi",

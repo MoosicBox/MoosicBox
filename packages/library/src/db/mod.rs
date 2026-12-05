@@ -1009,6 +1009,67 @@ pub async fn delete_track_sizes_by_track_id(
         .to_value_type()?)
 }
 
+/// How much [`clear_library`] deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ClearedLibrary {
+    /// How many artists were deleted.
+    pub artists: usize,
+    /// How many albums were deleted.
+    pub albums: usize,
+    /// How many tracks were deleted.
+    pub tracks: usize,
+}
+
+/// Deletes everything in the library: the artists, albums and tracks that
+/// were scanned or added from a music service, with what's known about them.
+/// It's all or nothing.
+///
+/// Where the library is scanned from stays, as do playlists, liked tracks,
+/// play history, downloads and music service sign-ins.
+///
+/// # Errors
+///
+/// * If there was a database error, in which case nothing is deleted
+pub async fn clear_library(db: &LibraryDatabase) -> Result<ClearedLibrary, DatabaseError> {
+    // Older databases don't have every table
+    let mut tables = vec![];
+    for table in ["api_sources", "track_sizes", "tracks", "albums", "artists"] {
+        if db.table_exists(table).await? {
+            tables.push(table);
+        }
+    }
+
+    let tx = db.begin_transaction().await?;
+    let mut cleared = ClearedLibrary::default();
+    let mut result = Ok(());
+    // Tracks before albums before artists, as each refers to the next
+    for table in tables {
+        match tx.delete(table).execute(&*tx).await {
+            Ok(rows) => match table {
+                "tracks" => cleared.tracks = rows.len(),
+                "albums" => cleared.albums = rows.len(),
+                "artists" => cleared.artists = rows.len(),
+                _ => {}
+            },
+            Err(e) => {
+                result = Err(e);
+                break;
+            }
+        }
+    }
+
+    match result {
+        Ok(()) => {
+            tx.commit().await?;
+            Ok(cleared)
+        }
+        Err(e) => {
+            tx.rollback().await?;
+            Err(e)
+        }
+    }
+}
+
 /// Adds a single artist to the database and returns the created/existing artist.
 ///
 /// # Errors

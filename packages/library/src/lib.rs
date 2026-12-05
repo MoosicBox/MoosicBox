@@ -19,6 +19,7 @@
 //! * [`artist_albums`], [`album_tracks`] - Get related items
 //! * [`search`] - Search library content
 //! * [`reindex_global_search_index`] - Rebuild search index
+//! * [`clear_library`] - Delete everything in the library
 //!
 //! # Examples
 //!
@@ -65,7 +66,7 @@ use moosicbox_search::{
 use serde::{Deserialize, Serialize};
 use strum_macros::{AsRefStr, EnumString};
 use switchy_async::sync::Mutex;
-use switchy_database::profiles::LibraryDatabase;
+use switchy_database::{DatabaseError, profiles::LibraryDatabase};
 use thiserror::Error;
 
 #[cfg(feature = "api")]
@@ -1309,6 +1310,38 @@ pub async fn reindex_global_search_index(db: &LibraryDatabase) -> Result<(), Rei
     );
 
     Ok(())
+}
+
+/// Errors that can occur when clearing the library.
+#[derive(Debug, Error)]
+pub enum ClearLibraryError {
+    /// Deleting the library failed, so nothing was deleted.
+    #[error(transparent)]
+    Database(#[from] DatabaseError),
+    /// The library was cleared, but searching still finds what was in it.
+    #[error(transparent)]
+    Reindex(#[from] ReindexError),
+}
+
+/// Deletes everything in the library: the artists, albums and tracks that
+/// were scanned or added from a music service. Searching stops finding
+/// them. Scanning again brings back what's in the scan paths.
+///
+/// Where the library is scanned from stays, as do playlists, liked tracks,
+/// play history, downloads and music service sign-ins.
+///
+/// # Errors
+///
+/// * [`ClearLibraryError::Database`] if deleting fails, in which case nothing is deleted
+/// * [`ClearLibraryError::Reindex`] if the search index can't be rebuilt
+pub async fn clear_library(db: &LibraryDatabase) -> Result<db::ClearedLibrary, ClearLibraryError> {
+    let cleared = db::clear_library(db).await?;
+    log::info!("clear_library: cleared {cleared:?}");
+
+    cache::clear_cache();
+    reindex_global_search_index(db).await?;
+
+    Ok(cleared)
 }
 
 #[cfg(test)]

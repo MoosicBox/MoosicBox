@@ -530,6 +530,11 @@ pub trait MusicApi: Send + Sync {
         Err(Error::UnsupportedAction("search"))
     }
 
+    /// Forgets any artists, albums and tracks this API keeps in memory, for
+    /// when what it has stored changes all at once, such as when a library
+    /// is cleared. Without a cache it does nothing.
+    async fn clear_cache(&self) {}
+
     /// Wraps this API with caching for artists, albums, and tracks.
     #[must_use]
     fn cached(self) -> impl MusicApi
@@ -1099,6 +1104,11 @@ impl<T: MusicApi> MusicApi for CachedMusicApi<T> {
         values: std::collections::BTreeMap<String, String>,
     ) -> Result<(), Error> {
         self.inner.set_settings(values).await
+    }
+
+    async fn clear_cache(&self) {
+        Self::clear_cache(self).await;
+        self.inner.clear_cache().await;
     }
 
     fn supports_search(&self) -> bool {
@@ -1723,6 +1733,23 @@ mod test {
         assert!(cached_artist.is_none());
         assert!(cached_album.is_none());
         assert!(cached_track.is_none());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_cached_music_api_clears_its_cache_through_the_trait() {
+        let api = CachedMusicApi::new(TestMusicApi {});
+        let artist = Artist {
+            id: 1.into(),
+            title: "artist".into(),
+            ..Default::default()
+        };
+        api.cache_artists(slice::from_ref(&artist)).await;
+
+        // As the music APIs of a profile hold it
+        let boxed: &dyn MusicApi = &api;
+        boxed.clear_cache().await;
+
+        assert!(api.get_artist_from_cache(&artist.id).await.is_none());
     }
 
     #[test_log::test(switchy_async::test)]

@@ -305,6 +305,7 @@ async fn example(db: &LibraryDatabase) -> Result<(), Box<dyn std::error::Error>>
 - `search()` - Search across library content
 - `track_file_url()` - Get file URL for track playback
 - `reindex_global_search_index()` - Rebuild the search index from library data
+- `clear_library()` - Delete every artist, album and track in the library; scan paths, playlists and likes stay
 
 ### API Integration (`api` feature)
 

@@ -14,8 +14,12 @@ use actix_web::{
     route,
     web::{self, Json},
 };
+use moosicbox_auth::NonTunnelRequestAuthorized;
+use moosicbox_music_api::{MusicApis, SourceToMusicApi as _};
 use moosicbox_music_api_models::{AlbumsRequest, search::api::ApiSearchResultsResponse};
-use moosicbox_music_models::{AlbumSort, api::ApiAlbum, id::parse_integer_ranges_to_ids};
+use moosicbox_music_models::{
+    AlbumSort, ApiSource, api::ApiAlbum, id::parse_integer_ranges_to_ids,
+};
 use moosicbox_paging::{Page, PagingRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,16 +27,16 @@ use strum_macros::{AsRefStr, EnumString};
 use switchy_database::profiles::LibraryDatabase;
 
 use crate::{
-    LibraryAddFavoriteAlbumError, LibraryAddFavoriteArtistError, LibraryAddFavoriteTrackError,
-    LibraryAlbumError, LibraryAlbumOrder, LibraryAlbumOrderDirection, LibraryAlbumTracksError,
-    LibraryAlbumType, LibraryArtist, LibraryArtistAlbumsError, LibraryArtistError,
-    LibraryArtistOrder, LibraryArtistOrderDirection, LibraryAudioQuality,
+    ClearLibraryError, LibraryAddFavoriteAlbumError, LibraryAddFavoriteArtistError,
+    LibraryAddFavoriteTrackError, LibraryAlbumError, LibraryAlbumOrder, LibraryAlbumOrderDirection,
+    LibraryAlbumTracksError, LibraryAlbumType, LibraryArtist, LibraryArtistAlbumsError,
+    LibraryArtistError, LibraryArtistOrder, LibraryArtistOrderDirection, LibraryAudioQuality,
     LibraryFavoriteAlbumsError, LibraryFavoriteArtistsError, LibraryFavoriteTracksError,
     LibraryRemoveFavoriteAlbumError, LibraryRemoveFavoriteArtistError,
     LibraryRemoveFavoriteTrackError, LibraryTrack, LibraryTrackError, LibraryTrackFileUrlError,
     LibraryTrackOrder, LibraryTrackOrderDirection, ReindexError, SearchType, add_favorite_album,
     add_favorite_artist, add_favorite_track, album, album_tracks, artist, artist_albums,
-    favorite_albums, favorite_artists, favorite_tracks, reindex_global_search_index,
+    clear_library, favorite_albums, favorite_artists, favorite_tracks, reindex_global_search_index,
     remove_favorite_album, remove_favorite_artist, remove_favorite_track, search, track,
     track_file_url,
 };
@@ -64,6 +68,7 @@ pub fn bind_services<
         .service(track_endpoint)
         .service(search_endpoint)
         .service(reindex_endpoint)
+        .service(clear_library_endpoint)
 }
 
 #[cfg(feature = "openapi")]
@@ -88,6 +93,7 @@ pub fn bind_services<
         track_endpoint,
         search_endpoint,
         reindex_endpoint,
+        clear_library_endpoint,
     ),
     components(schemas(
         LibraryTrackQuery,
@@ -1256,4 +1262,217 @@ pub async fn reindex_endpoint(
     reindex_global_search_index(&db).await?;
 
     Ok(Json(serde_json::json!({"success": true})))
+}
+
+impl From<ClearLibraryError> for actix_web::Error {
+    fn from(err: ClearLibraryError) -> Self {
+        log::error!("{err:?}");
+        ErrorInternalServerError(err.to_string())
+    }
+}
+
+/// Query parameters for the clear library endpoint.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearLibraryQuery {
+    /// Must be `true`: the library can't be brought back, only scanned again
+    #[serde(default)]
+    confirm: bool,
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Library"],
+        delete,
+        path = "/contents",
+        description = "Delete everything in the library: the artists, albums and tracks that were scanned or added from a music service. Scan paths, playlists, liked tracks, play history, downloads and music service sign-ins stay.",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("confirm" = bool, Query, description = "Must be true"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "How many artists, albums and tracks were deleted",
+                body = Value,
+            ),
+            (status = 400, description = "Not confirmed"),
+        )
+    )
+)]
+#[route("/contents", method = "DELETE")]
+/// Deletes everything in the library: the artists, albums and tracks that
+/// were scanned or added from a music service. Scanning again brings back
+/// what's in the scan paths. It can't be reached through the tunnel.
+///
+/// # Errors
+///
+/// * If `confirm` isn't `true`
+/// * If the request comes through the tunnel
+/// * If deleting the library fails, in which case nothing is deleted
+/// * If the search index can't be rebuilt afterwards
+pub async fn clear_library_endpoint(
+    query: web::Query<ClearLibraryQuery>,
+    db: LibraryDatabase,
+    music_apis: MusicApis,
+    _: NonTunnelRequestAuthorized,
+) -> Result<Json<Value>> {
+    if !query.confirm {
+        return Err(ErrorBadRequest(
+            "The library can't be brought back, only scanned again; send confirm=true to clear it",
+        ));
+    }
+
+    let cleared = clear_library(&db).await?;
+
+    // What the library's music API remembers is gone too, else it would
+    // answer with what was deleted, and with it for whatever reuses the ids
+    if let Some(api) = music_apis.get(&ApiSource::library()) {
+        api.clear_cache().await;
+    }
+
+    Ok(Json(serde_json::json!({
+        "artists": cleared.artists,
+        "albums": cleared.albums,
+        "tracks": cleared.tracks,
+    })))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeMap, sync::Arc};
+
+    use actix_web::{App, http::StatusCode, test};
+    use moosicbox_schema::get_sqlite_library_migrations;
+    use pretty_assertions::assert_eq;
+    use switchy_database::{Database, profiles::PROFILES};
+    use switchy_schema_test_utils::MigrationTestBuilder;
+
+    use super::*;
+
+    /// A profile of its own with a migrated library database.
+    async fn profile(name: &str) -> LibraryDatabase {
+        let database: Arc<Box<dyn Database>> = Arc::new(
+            switchy::database_connection::init_sqlite_sqlx(None)
+                .await
+                .unwrap(),
+        );
+        MigrationTestBuilder::new(get_sqlite_library_migrations().await.unwrap())
+            .with_table_name("__moosicbox_schema_migrations")
+            .run(&**database)
+            .await
+            .unwrap();
+        moosicbox_music_api::profiles::PROFILES.add(name.to_string(), Arc::new(BTreeMap::new()));
+        PROFILES.add_fetch(name, database)
+    }
+
+    async fn count(db: &LibraryDatabase, table: &str) -> usize {
+        db.select(table).execute(&**db).await.unwrap().len()
+    }
+
+    /// A library with an artist, an album of two tracks, and what's kept
+    /// apart from it: where it's scanned from and a liked track.
+    async fn fill(db: &LibraryDatabase) {
+        db.insert("artists")
+            .value("id", 1)
+            .value("title", "Artist")
+            .execute(&**db)
+            .await
+            .unwrap();
+        db.insert("albums")
+            .value("id", 1)
+            .value("artist_id", 1)
+            .value("title", "Album")
+            .execute(&**db)
+            .await
+            .unwrap();
+        for id in [1, 2] {
+            db.insert("tracks")
+                .value("id", id)
+                .value("album_id", 1)
+                .value("number", id)
+                .value("title", format!("Track {id}"))
+                .value("duration", 60.0)
+                .value("file", format!("/music/{id}.flac"))
+                .execute(&**db)
+                .await
+                .unwrap();
+            db.insert("track_sizes")
+                .value("track_id", id)
+                .value("bytes", 1000)
+                .value("format", "FLAC")
+                .execute(&**db)
+                .await
+                .unwrap();
+        }
+        db.insert("api_sources")
+            .value("entity_type", "albums")
+            .value("entity_id", 1)
+            .value("source", "Tidal")
+            .value("source_id", "123")
+            .execute(&**db)
+            .await
+            .unwrap();
+        db.insert("scan_locations")
+            .value("origin", "LOCAL")
+            .value("path", "/music")
+            .execute(&**db)
+            .await
+            .unwrap();
+        db.insert("liked_tracks")
+            .value("track_id", "1")
+            .value("type", "LIBRARY")
+            .value("data", "{}")
+            .execute(&**db)
+            .await
+            .unwrap();
+    }
+
+    #[actix_web::test]
+    async fn clearing_the_library_needs_confirming_and_keeps_scan_paths_and_likes() {
+        const PROFILE: &str = "clearing_the_library";
+        let db = profile(PROFILE).await;
+        fill(&db).await;
+
+        let app =
+            test::init_service(App::new().service(bind_services(web::scope("/library")))).await;
+        let clear = |query: &str| {
+            test::TestRequest::delete()
+                .uri(&format!("/library/contents?{query}"))
+                .insert_header(("moosicbox-profile", PROFILE))
+        };
+
+        let response = test::call_service(&app, clear("").to_request()).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let response = test::call_service(&app, clear("confirm=false").to_request()).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let response = test::call_service(
+            &app,
+            clear("confirm=true")
+                .insert_header(("user-agent", "MOOSICBOX_TUNNEL"))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(count(&db, "tracks").await, 2);
+
+        // Confirmed, the endpoint also rebuilds the search index, which goes
+        // in a folder of the test's own rather than the real config folder
+        moosicbox_config::set_root_dir(moosicbox_config::get_tests_dir_path());
+        let response = test::call_service(&app, clear("confirm=true").to_request()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = test::read_body_json(response).await;
+        assert_eq!(
+            body,
+            serde_json::json!({ "artists": 1, "albums": 1, "tracks": 2 })
+        );
+        for table in ["artists", "albums", "tracks", "track_sizes", "api_sources"] {
+            assert_eq!(count(&db, table).await, 0, "{table}");
+        }
+        assert_eq!(count(&db, "scan_locations").await, 1);
+        assert_eq!(count(&db, "liked_tracks").await, 1);
+
+        PROFILES.remove(PROFILE);
+        moosicbox_music_api::profiles::PROFILES.remove(PROFILE);
+    }
 }
