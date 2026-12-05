@@ -1020,6 +1020,19 @@ fn sign_in_token(value: &Value) -> Option<String> {
 /// * If saving the credentials fails
 #[cfg(feature = "db")]
 async fn token_login(db: &LibraryDatabase, app_id: &str, token: &str) -> Result<Value, Error> {
+    let value = fetch_token_login(app_id, token).await?;
+
+    save_login(db, &value, true).await
+}
+
+/// Signs in with an access token, answering with the signed-in user without
+/// saving anything.
+///
+/// # Errors
+///
+/// * If the request fails or Qobuz rejects the token
+#[cfg(feature = "db")]
+async fn fetch_token_login(app_id: &str, token: &str) -> Result<Value, Error> {
     let url = qobuz_api_endpoint!(UserLogin, &[], &[("extra", "partner")]);
 
     let response = CLIENT
@@ -1038,9 +1051,131 @@ async fn token_login(db: &LibraryDatabase, app_id: &str, token: &str) -> Result<
         return Err(Error::HttpRequestFailed(status.into(), message));
     }
 
-    let value: Value = response.json().await?;
+    Ok(response.json().await?)
+}
 
-    save_login(db, &value, true).await
+/// The text at `path` in `value`, if it isn't blank.
+#[cfg_attr(not(feature = "db"), allow(dead_code))]
+fn text_at(value: &Value, path: &[&str]) -> Option<String> {
+    path.iter()
+        .try_fold(value, |value, key| value.get(key))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(ToString::to_string)
+}
+
+/// Whether the flag at `path` in `value` is set.
+#[cfg_attr(not(feature = "db"), allow(dead_code))]
+fn flag_at(value: &Value, path: &[&str]) -> bool {
+    path.iter()
+        .try_fold(value, |value, key| value.get(key))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// Adds what the `user` of a Qobuz sign-in says about the account to
+/// `account`: its subscription, country and status, and the best quality it
+/// streams. A subscription that ended before `today` is expired.
+///
+/// Qobuz doesn't say the bit depth or sample rate the account streams, only
+/// whether it streams hi-res or lossless, which Qobuz offers up to 24-bit
+/// 192 kHz and 16-bit 44.1 kHz. An account that streams neither has no bit
+/// depth to show.
+#[cfg_attr(not(feature = "db"), allow(dead_code))]
+fn login_account(user: &Value, account: Account, today: chrono::NaiveDate) -> Account {
+    // Free accounts' parameters are an empty list rather than an object
+    let parameters = user
+        .get("credential")
+        .and_then(|credential| credential.get("parameters"))
+        .unwrap_or(&Value::Null);
+    let (max_bit_depth, max_sample_rate) = if flag_at(parameters, &["hires_streaming"]) {
+        (Some(24), Some(192_000))
+    } else if flag_at(parameters, &["lossless_streaming"]) {
+        (Some(16), Some(44_100))
+    } else {
+        (None, None)
+    };
+
+    let subscription = user.get("subscription").filter(|value| value.is_object());
+    let status = subscription.map(|subscription| {
+        let ended = text_at(subscription, &["end_date"])
+            .and_then(|date| chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").ok())
+            .is_some_and(|end| end < today);
+        if ended {
+            "Expired"
+        } else if flag_at(subscription, &["is_canceled"]) {
+            "Canceled"
+        } else {
+            "Active"
+        }
+        .to_string()
+    });
+
+    Account {
+        subscription: text_at(parameters, &["short_label"])
+            .or_else(|| text_at(parameters, &["label"]))
+            .or_else(|| {
+                subscription
+                    .and_then(|subscription| text_at(subscription, &["offer"]))
+                    .map(|offer| {
+                        let mut chars = offer.chars();
+                        chars.next().map_or_else(String::new, |first| {
+                            first.to_uppercase().collect::<String>() + chars.as_str()
+                        })
+                    })
+            }),
+        country: text_at(user, &["country_code"]).map(|code| code.to_ascii_uppercase()),
+        status,
+        max_bit_depth,
+        max_sample_rate,
+        ..account
+    }
+}
+
+/// How long the music API listing waits for Qobuz to say the account's
+/// subscription before showing the account without it.
+#[cfg(feature = "db")]
+const ACCOUNT_DETAILS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// What Qobuz says about the signed-in account: its email address, which
+/// sign-in saved, and its subscription, which Qobuz answers when signing in
+/// again with the saved token. The account still shows its email address
+/// where Qobuz won't say the rest.
+///
+/// # Errors
+///
+/// * If reading the saved sign-in fails
+#[cfg(feature = "db")]
+async fn signed_in_account(db: &LibraryDatabase) -> Result<Account, Error> {
+    let Some(config) = db::get_qobuz_config(db).await? else {
+        return Ok(Account::default());
+    };
+    let account = Account {
+        name: Some(config.user_email).filter(|email| !email.trim().is_empty()),
+        ..Account::default()
+    };
+
+    let login = switchy_async::time::timeout(ACCOUNT_DETAILS_TIMEOUT, async {
+        let app_config = app_config(db).await?;
+        fetch_token_login(&app_config.app_id, &config.access_token).await
+    })
+    .await;
+
+    Ok(match login {
+        Ok(Ok(login)) => {
+            let today = chrono::DateTime::<chrono::Utc>::from(switchy::time::now()).date_naive();
+            login_account(login.get("user").unwrap_or(&Value::Null), account, today)
+        }
+        Ok(Err(e)) => {
+            log::warn!("Failed to get the Qobuz subscription: {e}");
+            account
+        }
+        Err(_) => {
+            log::warn!("Qobuz didn't say the account's subscription in time");
+            account
+        }
+    })
 }
 
 /// Retrieves detailed information about a specific artist from Qobuz by ID.
@@ -2469,22 +2604,15 @@ impl QobuzMusicApiBuilder {
                 }
             }
         });
-        // Signing in saves the account's email address
         #[cfg(feature = "db")]
         let auth = auth.with_account({
             let db = db.clone();
             move || {
                 let db = db.clone();
                 async move {
-                    let config = crate::db::get_qobuz_config(&db)
+                    signed_in_account(&db)
                         .await
-                        .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)?;
-                    Ok(Account {
-                        name: config
-                            .map(|config| config.user_email)
-                            .filter(|email| !email.trim().is_empty()),
-                        ..Account::default()
-                    })
+                        .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)
                 }
             }
         });
@@ -3053,6 +3181,101 @@ mod tests {
         <script src="/resources/7.1.3-b011/bundle.js"></script>
         </body>"#;
     static TEST_BUNDLE_SOURCE: &str = r#"s,extra:o},production:{api:{appId:"123456789",appSecret{var e=window.__ENVIRONMENT__;return"recette"===e?d.initialSeed("YjBiMGIwYmQzYWRiMzNmY2Q2YTc0MD",window.utimezone.london):"integration"===e?d.initialSeed("MjBiMGIwYmQzYWRiMzNmY2Q2YTc0MD",window.utimezone.algier):d.initialSeed("MzBiMGIwYmQzYWRiMzNmY2Q2YTc0MD",window.utimezone.berlin)},d.string{offset:"GMT",name:"Europe/Dublin",info:"XXXXX",extras:"XXXXX"},{offset:"GMT",name:"Europe/Lisbon"},{offset:"GMT",name:"Europe/London",info:"VmMjU1NTU1NTU=YjBiMGIwYmQzMzMz",extras:"MzMzMzMzMzMzMDVmMjU4OTA1NTU="},{offset:"UTC",name:"UTC"},{offset:"GMT+01:00",name:"Africa/Algiers",info:"VmMjU1NTU1NTI=YjBiMGIwYmQzMzMz",extras:"MzMzMzMzMzMzMDVmMjU4OTA1NTU="},{offset:"GMT+01:00",name:"Africa/Windhoek"},{offset:"GMT+01:00",name:"Atlantic/Azores"},{offset:"GMT+01:00",name:"Atlantic/Stanley"},{offset:"GMT+01:00",name:"Europe/Amsterdam"},{offset:"GMT+01:00",name:"Europe/Paris",info:"XXXXX",extras:"XXXXX"},{offset:"GMT+01:00",name:"Europe/Belgrade"},{offset:"GMT+01:00",name:"Europe/Brussels"},{offset:"GMT+02:00",name:"Africa/Cairo"},{offset:"GMT+02:00",name:"Africa/Blantyre"},{offset:"GMT+02:00",name:"Asia/Beirut"},{offset:"GMT+02:00",name:"Asia/Damascus"},{offset:"GMT+02:00",name:"Asia/Gaza"},{offset:"GMT+02:00",name:"Asia/Jerusalem"},{offset:"GMT+02:00",name:"Europe/Berlin",info:"VmMjU1NTU1NTM=YjBiMGIwYmQzMzMz",extras:"MzMzMzMzMzMzMDVmMjU4OTA1NTU="},{offset:"GMT+03:00",name:"Africa/Addis_Ababa"},{offset:"GMT+03:00",name:"Asia/Riyadh89"},{offset:"GMT+03:00",name:"Europe/Minsk"},{offset:"GMT+03:30""#;
+
+    fn day(date: &str) -> chrono::NaiveDate {
+        chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap()
+    }
+
+    fn signed_in_as_me() -> Account {
+        Account {
+            name: Some("me@example.com".to_string()),
+            ..Account::default()
+        }
+    }
+
+    #[test]
+    fn a_hi_res_subscription_shows_its_plan_country_and_best_quality() {
+        let user = serde_json::json!({
+            "id": 1,
+            "email": "me@example.com",
+            "country_code": "fr",
+            "credential": {
+                "id": 2,
+                "label": "Studio",
+                "parameters": {
+                    "lossy_streaming": true,
+                    "lossless_streaming": true,
+                    "hires_streaming": true,
+                    "label": "Studio Premier",
+                    "short_label": "Studio",
+                },
+            },
+            "subscription": {
+                "offer": "studio",
+                "end_date": "2027-01-01",
+                "is_canceled": false,
+            },
+        });
+
+        assert_eq!(
+            login_account(&user, signed_in_as_me(), day("2026-12-05")),
+            Account {
+                name: Some("me@example.com".to_string()),
+                subscription: Some("Studio".to_string()),
+                country: Some("FR".to_string()),
+                status: Some("Active".to_string()),
+                max_bit_depth: Some(24),
+                max_sample_rate: Some(192_000),
+            }
+        );
+    }
+
+    #[test]
+    fn a_lossless_subscription_streams_cd_quality() {
+        let user = serde_json::json!({
+            "credential": {
+                "parameters": { "lossless_streaming": true, "hires_streaming": false },
+            },
+            "subscription": { "offer": "premium", "is_canceled": true },
+        });
+
+        let account = login_account(&user, Account::default(), day("2026-12-05"));
+
+        assert_eq!(account.subscription.as_deref(), Some("Premium"));
+        assert_eq!(account.status.as_deref(), Some("Canceled"));
+        assert_eq!(account.max_bit_depth, Some(16));
+        assert_eq!(account.max_sample_rate, Some(44_100));
+    }
+
+    #[test]
+    fn a_subscription_that_ended_is_expired() {
+        let user = serde_json::json!({
+            "subscription": { "offer": "studio", "end_date": "2026-01-01", "is_canceled": true },
+        });
+
+        let account = login_account(&user, Account::default(), day("2026-12-05"));
+
+        assert_eq!(account.status.as_deref(), Some("Expired"));
+    }
+
+    #[test]
+    fn a_free_account_shows_only_what_qobuz_says() {
+        // Qobuz answers an account without a subscription with empty lists
+        let user = serde_json::json!({
+            "country_code": "US",
+            "credential": { "parameters": [] },
+            "subscription": null,
+        });
+
+        assert_eq!(
+            login_account(&user, signed_in_as_me(), day("2026-12-05")),
+            Account {
+                name: Some("me@example.com".to_string()),
+                country: Some("US".to_string()),
+                ..Account::default()
+            }
+        );
+    }
 
     #[cfg(feature = "db")]
     #[test]

@@ -36,7 +36,7 @@ switchy = { workspace = true, features = [
     "http-reqwest",
     "time-std",
 ] }
-switchy_async = { workspace = true, features = ["sync", "tokio"] }
+switchy_async = { workspace = true, features = ["sync", "time", "tokio"] }
 
 # API Dependencies
 actix-web = { workspace = true, optional = true }
