@@ -247,6 +247,7 @@ The server supports various feature flags for customization:
 - `tls` - Enable TLS support
 - `console-subscriber` - Serve the [tokio console](https://github.com/tokio-rs/console); set `TOKIO_CONSOLE=0` to turn it off for a run
 - `telemetry` - Enable telemetry and metrics (enabled by default)
+- `otel` - Export traces and logs over OTLP, configured by the standard `OTEL_*` environment variables (see [`moosicbox_logging`](../logging/README.md#exporting-to-opentelemetry))
 - `profiling` - Enable profiling support (enabled by default)
 - `profiling-puffin` - Enable Puffin profiler
 - `profiling-tracy` - Enable Tracy profiler

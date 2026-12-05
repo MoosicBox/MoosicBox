@@ -68,7 +68,15 @@ fn main() -> std::io::Result<()> {
             layers.push(Box::new(layer));
         }
 
-        #[cfg(feature = "telemetry")]
+        #[cfg(feature = "otel")]
+        let _otel_guard = moosicbox_logging::otel_layers_from_env(env!("CARGO_PKG_NAME"))
+            .map_err(std::io::Error::other)?
+            .map(|otel| {
+                layers.extend(otel.layers);
+                otel.guard
+            });
+
+        #[cfg(all(feature = "telemetry", not(feature = "otel")))]
         layers.push(
             switchy_telemetry::init_tracer(env!("CARGO_PKG_NAME"))
                 .map_err(std::io::Error::other)?,
