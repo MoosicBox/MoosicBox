@@ -27,7 +27,7 @@ use subtle::ConstantTimeEq;
 /// * `Authorization` header (with or without "Bearer" prefix)
 /// * `authorization` query parameter
 ///
-/// Health check and OPTIONS requests bypass authentication.
+/// Health checks, the favicon and OPTIONS requests bypass authentication.
 #[allow(clippy::module_name_repetitions)]
 pub struct StaticTokenAuth {
     token: String,
@@ -86,7 +86,10 @@ where
     forward_ready!(service);
 
     fn call(&self, req: ServiceRequest) -> Self::Future {
-        if req.path() == "/health" || req.method() == http::Method::OPTIONS {
+        // The favicon is the public MoosicBox icon, and browsers fetch it
+        // without the token
+        if matches!(req.path(), "/health" | "/favicon.ico") || req.method() == http::Method::OPTIONS
+        {
             return Box::pin(self.service.call(req));
         }
 
@@ -163,4 +166,37 @@ fn is_query_authorized(req: &ServiceRequest, expected: &str) -> bool {
 /// occurs in the byte slices.
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.ct_eq(b).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use actix_web::{App, HttpResponse, http::StatusCode, test, web};
+
+    use super::StaticTokenAuth;
+
+    #[actix_web::test]
+    async fn lets_the_favicon_through_without_the_token() {
+        let app = test::init_service(
+            App::new()
+                .wrap(StaticTokenAuth::new("secret".into()))
+                .service(crate::api::favicon_endpoint)
+                .route("/private", web::get().to(HttpResponse::Ok)),
+        )
+        .await;
+
+        let favicon = test::TestRequest::get().uri("/favicon.ico").to_request();
+        let response = test::call_service(&app, favicon).await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let private = test::TestRequest::get().uri("/private").to_request();
+        let error = test::try_call_service(&app, private).await.err().unwrap();
+        assert_eq!(error.error_response().status(), StatusCode::UNAUTHORIZED);
+
+        let authorized = test::TestRequest::get()
+            .uri("/private")
+            .insert_header(("Authorization", "Bearer secret"))
+            .to_request();
+        let response = test::call_service(&app, authorized).await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
 }

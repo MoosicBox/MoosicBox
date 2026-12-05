@@ -82,3 +82,67 @@ pub async fn websocket(
 
     Ok(response)
 }
+
+/// The `MoosicBox` icon, the same one the app and the marketing site use.
+const FAVICON: &[u8] = include_bytes!("../../assets/favicon.ico");
+
+/// Serves the `MoosicBox` icon so browsers show it in the tab, for example on
+/// the `OpenAPI` pages.
+#[route("/favicon.ico", method = "GET", method = "HEAD")]
+pub async fn favicon_endpoint() -> HttpResponse {
+    HttpResponse::Ok()
+        .content_type("image/x-icon")
+        .insert_header((
+            actix_web::http::header::CACHE_CONTROL,
+            "public, max-age=86400",
+        ))
+        .body(FAVICON)
+}
+
+#[cfg(test)]
+mod tests {
+    use actix_web::{App, http::StatusCode, test};
+
+    use super::{FAVICON, favicon_endpoint};
+
+    #[actix_web::test]
+    async fn serves_the_favicon() {
+        let app = test::init_service(App::new().service(favicon_endpoint)).await;
+
+        let response = test::call_service(
+            &app,
+            test::TestRequest::get().uri("/favicon.ico").to_request(),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get("content-type").unwrap(),
+            "image/x-icon"
+        );
+        let body = test::read_body(response).await;
+        assert_eq!(body.as_ref(), FAVICON);
+        // Every .ico file starts with a reserved zero and the icon type, 1
+        assert_eq!(&body[..4], &[0, 0, 1, 0]);
+    }
+
+    #[actix_web::test]
+    async fn answers_head_requests_for_the_favicon() {
+        let app = test::init_service(App::new().service(favicon_endpoint)).await;
+
+        let response = test::call_service(
+            &app,
+            test::TestRequest::default()
+                .method(actix_web::http::Method::HEAD)
+                .uri("/favicon.ico")
+                .to_request(),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get("content-type").unwrap(),
+            "image/x-icon"
+        );
+    }
+}

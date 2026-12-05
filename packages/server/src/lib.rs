@@ -708,6 +708,7 @@ pub async fn run<T>(
                 .wrap(middleware::Compress::default())
                 .wrap(moosicbox_middleware::api_logger::ApiLogger::default())
                 .service(api::health_endpoint)
+                .service(api::favicon_endpoint)
                 .service(api::websocket);
 
             #[cfg(feature = "openapi")]
