@@ -7,7 +7,7 @@
 
 use hyperchad::{
     template::{Containers, container},
-    transformer::models::{ImageLoading, LayoutOverflow, Selector},
+    transformer::models::{LayoutOverflow, Selector},
 };
 use moosicbox_music_models::{
     AlbumType, ApiSource,
@@ -75,17 +75,15 @@ pub fn artist_cover_url(
     }
 }
 
-/// Renders an artist cover image element with lazy loading.
-///
-/// Requests a higher resolution image (1.33x) for better display quality.
+/// Renders an artist's cover `size` pixels wide, sized for the screen's pixel
+/// density. See [`crate::cover_img`].
 fn artist_cover_img(host: &str, artist: &ApiArtist, size: u16) -> Containers {
-    #[allow(clippy::cast_sign_loss)]
-    #[allow(clippy::cast_possible_truncation)]
-    let request_size = (f64::from(size) * 1.33).round() as u16;
-
-    container! {
-        image loading=(ImageLoading::Lazy) src=(artist_cover_url_from_artist(host, &artist, request_size, request_size)) width=(size) height=(size);
-    }
+    crate::cover_img(
+        size,
+        artist
+            .contains_cover
+            .then_some(|pixels| artist_cover_url_from_artist(host, artist, pixels, pixels)),
+    )
 }
 
 /// Renders the artist detail page content.
@@ -275,10 +273,6 @@ const ARTIST_SIZE: u16 = 200;
 /// play the artist or open their menu, which a right-click opens too.
 #[must_use]
 pub fn artists_grid(host: &str, artists: &[ApiArtist]) -> Containers {
-    #[allow(clippy::cast_sign_loss)]
-    #[allow(clippy::cast_possible_truncation)]
-    let request_size = (f64::from(ARTIST_SIZE) * 1.33).round() as u16;
-
     container! {
         @for artist in artists {
             anchor
@@ -289,13 +283,7 @@ pub fn artists_grid(host: &str, artists: &[ApiArtist]) -> Containers {
                 div width=(ARTIST_SIZE) {
                     (cover_with_controls(
                         ARTIST_SIZE,
-                        &container! {
-                            image
-                                loading=(ImageLoading::Lazy)
-                                src=(artist_cover_url_from_artist(host, artist, request_size, request_size))
-                                width=(ARTIST_SIZE)
-                                height=(ARTIST_SIZE);
-                        },
+                        &artist_cover_img(host, artist, ARTIST_SIZE),
                         Action::PlayArtist {
                             artist_id: artist.artist_id.clone(),
                             api_source: artist.api_source.clone(),

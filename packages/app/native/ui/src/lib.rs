@@ -34,7 +34,7 @@ use formatting::TimeFormat;
 use hyperchad::{
     actions::{ActionType, Key},
     template::{Containers, IntoActionEffect, container},
-    transformer::models::LayoutOverflow,
+    transformer::models::{ImageLoading, LayoutOverflow, SourceSet},
 };
 use moosicbox_music_models::{API_SOURCES, ApiSource, TrackApiSource, api::ApiTrack, id::Id};
 use moosicbox_session_models::{ApiSession, ApiUpdateSession, RepeatMode};
@@ -1426,6 +1426,43 @@ pub fn action_button(label: &str, icon: &str, on_click: impl Into<OnClick>) -> C
     }
 }
 
+/// The screen pixel densities cover art is offered at. Screens denser than
+/// 1x get the 2x art.
+const COVER_DENSITIES: [f32; 2] = [1.0, 2.0];
+
+/// Renders a lazily loaded square of cover art `size` pixels wide.
+///
+/// `url` gives the art's URL at a pixel size, so each screen loads the art
+/// at its own pixel density. The default album artwork shows until the art
+/// loads, and in its place if it fails to. With no `url` there is no art and
+/// the default artwork shows on its own.
+#[must_use]
+pub fn cover_img(size: u16, url: Option<impl Fn(u16) -> String>) -> Containers {
+    let placeholder = public_img!("album.svg");
+    let Some(url) = url else {
+        return container! {
+            image loading=(ImageLoading::Lazy) src=(placeholder) width=(size) height=(size);
+        };
+    };
+    // Renderers that don't read srcset load this, a little larger than the
+    // box so it stays sharp on denser screens
+    #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+    let fallback_size = (f64::from(size) * 1.33).round() as u16;
+    let source_set = SourceSet::densities(u32::from(size), COVER_DENSITIES, |pixels| {
+        url(u16::try_from(pixels).unwrap_or(u16::MAX))
+    });
+
+    container! {
+        image
+            loading=(ImageLoading::Lazy)
+            src=(url(fallback_size))
+            srcset=(source_set)
+            placeholder=(placeholder)
+            width=(size)
+            height=(size);
+    }
+}
+
 /// Renders `cover`, a `size` square like an album's cover, with buttons over
 /// it while hovered: one that runs `play`, and one that runs `more`, which
 /// opens a menu.
@@ -1857,6 +1894,47 @@ mod tests {
         assert_eq!(super::FOOTER_HEIGHT, 148);
         assert_eq!(super::ALBUM_ART_SIZE, 200);
         assert_eq!(super::CURRENT_ALBUM_SIZE, 70);
+    }
+
+    fn cover_image(cover: &super::Containers) -> &hyperchad::transformer::Element {
+        assert_eq!(cover.len(), 1);
+        &cover[0].element
+    }
+
+    #[test]
+    fn cover_img_offers_each_density_with_the_default_artwork_as_placeholder() {
+        let cover = super::cover_img(200, Some(|pixels| format!("/cover/{pixels}")));
+
+        let hyperchad::transformer::Element::Image {
+            source,
+            source_set,
+            placeholder,
+            ..
+        } = cover_image(&cover)
+        else {
+            panic!("expected an image");
+        };
+        assert_eq!(source.as_deref(), Some("/cover/266"));
+        assert_eq!(source_set.as_deref(), Some("/cover/200 1x, /cover/400 2x"));
+        assert_eq!(placeholder.as_deref(), Some(public_img!("album.svg")));
+    }
+
+    #[test]
+    fn cover_img_without_art_shows_the_default_artwork() {
+        let cover = super::cover_img(200, None::<fn(u16) -> String>);
+
+        let hyperchad::transformer::Element::Image {
+            source,
+            source_set,
+            placeholder,
+            ..
+        } = cover_image(&cover)
+        else {
+            panic!("expected an image");
+        };
+        assert_eq!(source.as_deref(), Some(public_img!("album.svg")));
+        assert_eq!(*source_set, None);
+        assert_eq!(*placeholder, None);
     }
 
     use super::*;

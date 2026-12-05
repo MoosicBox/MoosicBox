@@ -81,32 +81,28 @@ pub fn album_cover_url_from_track(host: &str, track: &ApiTrack, width: u16, heig
     )
 }
 
-/// Renders an album cover image element from an `ApiAlbum`.
-///
-/// Uses lazy loading and requests a higher resolution image for better display quality.
+/// Renders an album's cover `size` pixels wide from an `ApiAlbum`, sized for
+/// the screen's pixel density. See [`crate::cover_img`].
 #[must_use]
 pub fn album_cover_img_from_album(host: &str, album: &ApiAlbum, size: u16) -> Containers {
-    #[allow(clippy::cast_sign_loss)]
-    #[allow(clippy::cast_possible_truncation)]
-    let request_size = (f64::from(size) * 1.33).round() as u16;
-
-    container! {
-        image loading=(ImageLoading::Lazy) src=(album_cover_url_from_album(host, album, request_size, request_size)) width=(size) height=(size);
-    }
+    crate::cover_img(
+        size,
+        album
+            .contains_cover
+            .then_some(|pixels| album_cover_url_from_album(host, album, pixels, pixels)),
+    )
 }
 
-/// Renders an album cover image element from an `ApiTrack`.
-///
-/// Uses lazy loading and requests a higher resolution image for better display quality.
+/// Renders a track's album cover `size` pixels wide from an `ApiTrack`, sized
+/// for the screen's pixel density. See [`crate::cover_img`].
 #[must_use]
 pub fn album_cover_img_from_track(host: &str, track: &ApiTrack, size: u16) -> Containers {
-    #[allow(clippy::cast_sign_loss)]
-    #[allow(clippy::cast_possible_truncation)]
-    let request_size = (f64::from(size) * 1.33).round() as u16;
-
-    container! {
-        image loading=(ImageLoading::Lazy) src=(album_cover_url_from_track(host, track, request_size, request_size)) width=(size) height=(size);
-    }
+    crate::cover_img(
+        size,
+        track
+            .contains_cover
+            .then_some(|pixels| album_cover_url_from_track(host, track, pixels, pixels)),
+    )
 }
 
 /// Renders a loading placeholder for an album page.

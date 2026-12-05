@@ -257,13 +257,11 @@ pub fn results_content(
 #[must_use]
 fn artist_result(host: &str, artist: &ApiGlobalArtistSearchResult) -> Containers {
     let source = &artist.api_source;
-    let cover = artist_cover_url(
-        host,
-        &artist.artist_id,
-        source,
-        artist.contains_cover,
+    let cover = crate::cover_img(
         RESULT_COVER_SIZE,
-        RESULT_COVER_SIZE,
+        artist.contains_cover.then_some(|pixels| {
+            artist_cover_url(host, &artist.artist_id, source, true, pixels, pixels)
+        }),
     );
     let href = format!("/artists?artistId={}&source={source}", artist.artist_id);
 
@@ -290,13 +288,11 @@ fn artist_result(host: &str, artist: &ApiGlobalArtistSearchResult) -> Containers
 #[must_use]
 fn album_result(host: &str, album: &ApiGlobalAlbumSearchResult) -> Containers {
     let source = &album.api_source;
-    let cover = album_cover_url(
-        host,
-        &album.album_id,
-        source,
-        album.contains_cover,
+    let cover = crate::cover_img(
         RESULT_COVER_SIZE,
-        RESULT_COVER_SIZE,
+        album.contains_cover.then_some(|pixels| {
+            album_cover_url(host, &album.album_id, source, true, pixels, pixels)
+        }),
     );
     let href = format!("/albums?albumId={}&source={source}", album.album_id);
     let play = Action::PlayAlbum {
@@ -331,13 +327,11 @@ fn album_result(host: &str, album: &ApiGlobalAlbumSearchResult) -> Containers {
 #[must_use]
 fn track_result(host: &str, track: &ApiGlobalTrackSearchResult) -> Containers {
     let source = &track.api_source;
-    let cover = album_cover_url(
-        host,
-        &track.album_id,
-        source,
-        track.contains_cover,
+    let cover = crate::cover_img(
         RESULT_COVER_SIZE,
-        RESULT_COVER_SIZE,
+        track.contains_cover.then_some(|pixels| {
+            album_cover_url(host, &track.album_id, source, true, pixels, pixels)
+        }),
     );
     let href = format!("/albums?albumId={}&source={source}", track.album_id);
     let play = Action::PlayTracks {
@@ -369,7 +363,7 @@ const RESULT_COVER_SIZE: u16 = 70;
 /// Renders a search result: its cover and title linking to `href`, what
 /// kind of result it is, and its actions.
 fn result_row(
-    cover: &str,
+    cover: &Containers,
     href: &str,
     title: &str,
     kind: &str,
@@ -378,7 +372,7 @@ fn result_row(
     container! {
         div direction=row gap=10 align-items=center {
             anchor href=(href) width=(RESULT_COVER_SIZE) height=(RESULT_COVER_SIZE) {
-                image src=(cover) width=(RESULT_COVER_SIZE) height=(RESULT_COVER_SIZE);
+                (cover)
             }
             div flex=1 gap=3 {
                 anchor href=(href) { (title) }
