@@ -2824,17 +2824,7 @@ fn sanitize_value(identifier: &str) -> String {
 }
 
 fn format_identifier(identifier: &str) -> String {
-    use std::sync::LazyLock;
-    static NON_ALPHA_NUMERIC_REGEX: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"[^A-Za-z0-9_]").expect("Invalid Regex"));
-
-    if identifier == "*" {
-        identifier.to_string()
-    } else if NON_ALPHA_NUMERIC_REGEX.is_match(identifier) {
-        format!("\"{identifier}\"")
-    } else {
-        identifier.to_string()
-    }
+    crate::query::format_postgres_identifier(identifier)
 }
 
 async fn to_rows(

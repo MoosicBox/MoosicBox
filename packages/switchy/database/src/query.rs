@@ -130,6 +130,87 @@ pub(crate) fn render_columns(columns: &[&str], delimiter: char) -> String {
         .join(", ")
 }
 
+/// Format a column name for the Postgres backends.
+///
+/// With `raw-sql`, column strings are SQL fragments, as they are for `SQLite`.
+/// Column references keep their meaning: `albums.*`, `albums.id` and
+/// `artists.title as artist` stay a qualified wildcard, a qualified column and
+/// an aliased column, and only name parts that are not plain words get
+/// quoted. Any other fragment containing spaces, dots or parentheses (such as
+/// `COUNT(*)`) is passed through as written. A single name with other
+/// characters (such as `my-column`) is quoted.
+///
+/// Without `raw-sql`, any name that is not a plain word is quoted whole.
+#[cfg(any(feature = "postgres-raw", feature = "postgres-sqlx"))]
+pub(crate) fn format_postgres_identifier(identifier: &str) -> String {
+    fn is_word(value: &str) -> bool {
+        !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    }
+
+    fn quote(value: &str) -> String {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    }
+
+    if identifier == "*" || is_word(identifier) {
+        return identifier.to_string();
+    }
+
+    #[cfg(feature = "raw-sql")]
+    {
+        fn is_quoted(value: &str) -> bool {
+            value.len() >= 2
+                && value.starts_with('"')
+                && value.ends_with('"')
+                && !value[1..value.len() - 1].replace("\"\"", "").contains('"')
+        }
+
+        /// `table.column`, `schema.table.column` or `table.*`, rendered with
+        /// its parts kept apart.
+        fn render_reference(value: &str) -> Option<String> {
+            let parts = value.split('.').collect::<Vec<_>>();
+            let last = parts.len() - 1;
+            parts
+                .iter()
+                .enumerate()
+                .map(|(i, part)| {
+                    if is_word(part) || is_quoted(part) || (*part == "*" && i == last && i > 0) {
+                        Some((*part).to_string())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(|parts| parts.join("."))
+        }
+
+        /// `reference AS alias`, with `AS` in any case.
+        fn render_aliased(value: &str) -> Option<String> {
+            let lower = value.to_ascii_lowercase();
+            let at = lower.rfind(" as ")?;
+            let reference = value[..at].trim();
+            let alias = value[at + 4..].trim();
+            if !(is_word(alias) || is_quoted(alias)) {
+                return None;
+            }
+            Some(format!("{} AS {alias}", render_reference(reference)?))
+        }
+
+        if let Some(rendered) = render_reference(identifier).or_else(|| render_aliased(identifier))
+        {
+            return rendered;
+        }
+
+        if identifier
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '.' | '(' | ')' | '"' | '\'' | ','))
+        {
+            return identifier.to_string();
+        }
+    }
+
+    quote(identifier)
+}
+
 /// Sort direction for ORDER BY clauses
 #[derive(Debug, Clone, Copy)]
 pub enum SortDirection {
@@ -2816,6 +2897,68 @@ impl DeleteStatement<'_> {
 mod tests {
     use super::*;
     use crate::{DatabaseValue, sql_interval::SqlInterval};
+
+    #[cfg(any(feature = "postgres-raw", feature = "postgres-sqlx"))]
+    mod format_postgres_identifier_tests {
+        use super::format_postgres_identifier;
+
+        #[test_log::test]
+        fn leaves_plain_names_and_the_wildcard_alone() {
+            assert_eq!(format_postgres_identifier("*"), "*");
+            assert_eq!(format_postgres_identifier("album_id"), "album_id");
+        }
+
+        #[test_log::test]
+        fn quotes_a_single_name_with_other_characters() {
+            assert_eq!(format_postgres_identifier("my-column"), "\"my-column\"");
+        }
+
+        #[cfg(feature = "raw-sql")]
+        #[test_log::test]
+        fn keeps_qualified_columns_and_wildcards_apart() {
+            assert_eq!(format_postgres_identifier("albums.*"), "albums.*");
+            assert_eq!(format_postgres_identifier("tracks.id"), "tracks.id");
+            assert_eq!(
+                format_postgres_identifier("public.tracks.id"),
+                "public.tracks.id"
+            );
+            assert_eq!(
+                format_postgres_identifier("\"My Table\".id"),
+                "\"My Table\".id"
+            );
+        }
+
+        #[cfg(feature = "raw-sql")]
+        #[test_log::test]
+        fn keeps_aliases() {
+            assert_eq!(
+                format_postgres_identifier("artists.title as artist"),
+                "artists.title AS artist"
+            );
+            assert_eq!(
+                format_postgres_identifier("albums.id AS album_id"),
+                "albums.id AS album_id"
+            );
+            assert_eq!(format_postgres_identifier("title as name"), "title AS name");
+        }
+
+        #[cfg(feature = "raw-sql")]
+        #[test_log::test]
+        fn passes_other_fragments_through() {
+            assert_eq!(format_postgres_identifier("COUNT(*)"), "COUNT(*)");
+            assert_eq!(
+                format_postgres_identifier("CAST(id AS TEXT) as id_text"),
+                "CAST(id AS TEXT) as id_text"
+            );
+        }
+
+        #[cfg(not(feature = "raw-sql"))]
+        #[test_log::test]
+        fn quotes_anything_else_whole() {
+            assert_eq!(format_postgres_identifier("albums.*"), "\"albums.*\"");
+            assert_eq!(format_postgres_identifier("a\"b"), "\"a\"\"b\"");
+        }
+    }
 
     mod expression_params_tests {
         use super::*;
