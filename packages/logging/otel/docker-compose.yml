@@ -1,0 +1,35 @@
+# A local OpenTelemetry backend for MoosicBox builds with the `otel` feature.
+#
+# Grafana with Tempo (traces) and Loki (logs), behind one OTLP collector:
+#
+#     docker compose -f packages/logging/otel/docker-compose.yml --profile grafana up
+#
+# Then open http://localhost:3000 and use Explore with the Tempo or Loki
+# data source.
+#
+# Or Jaeger, which shows traces only (run the server with
+# `OTEL_LOGS_EXPORTER=none`):
+#
+#     docker compose -f packages/logging/otel/docker-compose.yml --profile jaeger up
+#
+# Then open http://localhost:16686.
+#
+# Both listen for OTLP on 4317 (gRPC) and 4318 (HTTP), which is where the
+# server sends by default, so run one at a time.
+
+services:
+    grafana:
+        image: grafana/otel-lgtm:0.42.0
+        profiles: [grafana]
+        ports:
+            - "3000:3000"
+            - "4317:4317"
+            - "4318:4318"
+
+    jaeger:
+        image: jaegertracing/jaeger:2.23.0
+        profiles: [jaeger]
+        ports:
+            - "16686:16686"
+            - "4317:4317"
+            - "4318:4318"

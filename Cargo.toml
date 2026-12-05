@@ -762,6 +762,7 @@ notify = { version = "9.0.0", default-features = false }
 open = "5.4.5"
 openssl = { version = "0.10.81", features = ["v110"] }
 opentelemetry = { version = "0.33.1", features = ["trace"] }
+opentelemetry-appender-tracing = { version = "0.33.1", default-features = false }
 opentelemetry-otlp = { version = "0.33.1", features = ["tonic"] }
 opentelemetry_sdk = { version = "0.33.1", features = ["rt-tokio"] }
 oracle = { version = "0.6.3", default-features = false }

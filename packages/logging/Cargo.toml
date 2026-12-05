@@ -29,8 +29,29 @@ tracing-subscriber = { workspace = true, optional = true, features = [
     "registry",
 ] }
 
+# OpenTelemetry export
+opentelemetry = { workspace = true, optional = true, features = [
+    "logs",
+    "trace",
+] }
+opentelemetry-appender-tracing = { workspace = true, optional = true }
+opentelemetry-otlp = { workspace = true, optional = true, features = [
+    "grpc-tonic",
+    "http-json",
+    "http-proto",
+    "logs",
+    "reqwest-blocking-client",
+    "trace",
+] }
+opentelemetry_sdk = { workspace = true, optional = true, features = [
+    "logs",
+    "trace",
+] }
+tracing-opentelemetry = { workspace = true, optional = true }
+
 [dev-dependencies]
-test-log = { workspace = true }
+test-log    = { workspace = true }
+tracing-log = { workspace = true }
 
 [features]
 default = ["api", "free_log", "macros"]
@@ -56,5 +77,18 @@ console-subscriber = [
     "dep:console-subscriber",
     "dep:switchy_env",
     "dep:tracing-core",
+    "dep:tracing-subscriber",
+]
+
+# Exports traces and logs over OTLP, configured by the standard `OTEL_*`
+# environment variables.
+otel = [
+    "dep:opentelemetry",
+    "dep:opentelemetry-appender-tracing",
+    "dep:opentelemetry-otlp",
+    "dep:opentelemetry_sdk",
+    "dep:switchy_env",
+    "dep:tracing-core",
+    "dep:tracing-opentelemetry",
     "dep:tracing-subscriber",
 ]

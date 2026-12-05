@@ -11575,10 +11575,16 @@ dependencies = [
  "log 0.4.34",
  "moosicbox_config",
  "moosicbox_env_utils",
+ "opentelemetry 0.33.1",
+ "opentelemetry-appender-tracing",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk 0.33.1",
  "switchy_env",
  "test-log",
  "thiserror 2.0.21",
  "tracing-core",
+ "tracing-log",
+ "tracing-opentelemetry",
  "tracing-subscriber",
 ]
 
@@ -13774,6 +13780,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "opentelemetry-appender-tracing"
+version = "0.33.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f01f1c53c46ce80e5fd8cb7a646f13766fd8f315a8a5b75b9bad59a08d2c5c7"
+dependencies = [
+ "opentelemetry 0.33.1",
+ "tracing",
+ "tracing-core",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "opentelemetry-http"
 version = "0.33.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13800,6 +13818,7 @@ dependencies = [
  "opentelemetry_sdk 0.33.1",
  "prost",
  "reqwest 0.13.5",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tonic",
@@ -13825,9 +13844,12 @@ version = "0.33.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d576f5dddc3299341bcd85a04be17b2564844c0c9563214f02d85f2524d1afae"
 dependencies = [
+ "base64 0.22.1",
+ "const-hex",
  "opentelemetry 0.33.1",
  "opentelemetry_sdk 0.33.1",
  "prost",
+ "serde",
  "tonic",
  "tonic-prost",
 ]

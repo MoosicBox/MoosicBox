@@ -21,6 +21,12 @@ pub mod console;
 #[cfg(feature = "console-subscriber")]
 pub use console::{console_subscriber_layer, tokio_console_enabled};
 
+#[cfg(feature = "otel")]
+pub mod otel;
+
+#[cfg(feature = "otel")]
+pub use otel::{OtelConfig, OtelGuard, OtelLayers, otel_layers, otel_layers_from_env};
+
 #[cfg(feature = "macros")]
 mod macros;
 
