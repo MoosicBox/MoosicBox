@@ -47,7 +47,7 @@ actix-web = { workspace = true, optional = true }
 
 async-trait = { workspace = true }
 chrono      = { workspace = true }
-futures     = { workspace = true, optional = true }
+futures     = { workspace = true }
 log         = { workspace = true }
 thiserror   = { workspace = true }
 tokio       = { workspace = true }
@@ -155,7 +155,7 @@ fail-on-warnings = [
 
 tls = ["sqlx?/tls-rustls"]
 
-api = ["dep:actix-web", "dep:futures", "moosicbox_profiles/api"]
+api = ["dep:actix-web", "moosicbox_profiles/api"]
 
 _any_backend = []
 
@@ -171,19 +171,12 @@ duckdb-bundled = ["duckdb", "duckdb/bundled"]
 mysql = ["_any_backend", "mysql-sqlx", "sqlx"]
 mysql-sqlx = [
     "_any_backend",
-    "dep:futures",
     "dep:sqlx",
     "placeholder-question-mark",
     "sqlx",
     "sqlx/mysql",
 ]
-postgres = [
-    "_any_backend",
-    "dep:futures",
-    "dep:regex",
-    "dep:tokio-util",
-    "postgres-raw",
-]
+postgres = ["_any_backend", "dep:regex", "dep:tokio-util", "postgres-raw"]
 postgres-raw = [
     "_any_backend",
     "dep:deadpool-postgres",
@@ -214,7 +207,6 @@ sqlite-rusqlite = [
 sqlite-sqlx = [
     "_any_backend",
     "_sqlite",
-    "dep:futures",
     "dep:regex",
     "dep:sqlx",
     "placeholder-question-mark",
@@ -251,7 +243,6 @@ clickhouse = ["_any_backend", "dep:reqwest", "dep:serde_json"]
 # Microsoft SQL Server (and Azure SQL) over TDS, with rustls TLS.
 mssql = [
     "_any_backend",
-    "dep:futures",
     "dep:tiberius",
     "dep:tokio-util",
     "dep:uuid",

@@ -2376,6 +2376,30 @@ impl<'a> SelectQuery<'a> {
 
         db.query_first(&this).await
     }
+
+    /// Executes the query and streams its rows instead of collecting them.
+    ///
+    /// See [`Database::query_stream`] for which backends read rows lazily and
+    /// what the stream holds while it is alive.
+    ///
+    /// # Errors
+    ///
+    /// The stream yields an error, then ends, if the select query execution
+    /// fails or a row cannot be decoded.
+    pub fn execute_stream<'b>(self, db: &'b dyn Database) -> crate::stream::RowStream<'b>
+    where
+        'a: 'b,
+    {
+        crate::stream::generate(move |mut sink| async move {
+            let mut rows = db.query_stream(&self);
+            while let Some(row) = futures::StreamExt::next(&mut rows).await {
+                if !sink.send(row?).await {
+                    break;
+                }
+            }
+            Ok(())
+        })
+    }
 }
 
 /// UPSERT statement for inserting multiple rows or updating on conflict

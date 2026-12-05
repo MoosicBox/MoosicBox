@@ -30,6 +30,7 @@ use super::introspection::{
 #[cfg(feature = "raw-sql")]
 use crate::sql_interval::SqlInterval;
 
+use crate::stream::RowSink;
 use crate::{
     Database, DatabaseError, DatabaseValue, DeleteStatement, InsertStatement, SelectQuery,
     UpdateStatement, UpsertMultiStatement, UpsertStatement,
@@ -596,30 +597,16 @@ impl From<PostgresDatabaseError> for DatabaseError {
 
 #[async_trait]
 impl Database for PostgresDatabase {
+    fn query_stream<'a>(&'a self, query: &'a SelectQuery<'a>) -> crate::stream::RowStream<'a> {
+        crate::stream::generate(move |mut sink| async move {
+            check_select(query)?;
+            let client = self.get_client().await?;
+            Ok(stream_select(&client, query, &mut sink).await?)
+        })
+    }
+
     async fn query(&self, query: &SelectQuery<'_>) -> Result<Vec<crate::Row>, DatabaseError> {
-        if query
-            .filters
-            .iter()
-            .flatten()
-            .any(|filter| matches!(filter.expression_type(), ExpressionType::JsonTypeIs(_)))
-        {
-            return Err(DatabaseError::UnsupportedOperation(
-                "SQLite JSON type predicate".into(),
-            ));
-        }
-        if query.table_alias.is_some()
-            || query.indexed_by.is_some()
-            || query.projections.iter().any(|projection| {
-                matches!(
-                    projection.expression.expression_type(),
-                    ExpressionType::BoundedText(_)
-                )
-            })
-        {
-            return Err(DatabaseError::UnsupportedOperation(
-                "SQLite-only selection policy".into(),
-            ));
-        }
+        check_select(query)?;
 
         let client = self.get_client().await?;
         Ok(select(
@@ -1091,30 +1078,16 @@ impl Database for PostgresDatabase {
 
 #[async_trait]
 impl Database for PostgresTransaction {
+    fn query_stream<'a>(&'a self, query: &'a SelectQuery<'a>) -> crate::stream::RowStream<'a> {
+        crate::stream::generate(move |mut sink| async move {
+            check_select(query)?;
+            let client = self.client.lock().await;
+            Ok(stream_select(&client, query, &mut sink).await?)
+        })
+    }
+
     async fn query(&self, query: &SelectQuery<'_>) -> Result<Vec<crate::Row>, DatabaseError> {
-        if query
-            .filters
-            .iter()
-            .flatten()
-            .any(|filter| matches!(filter.expression_type(), ExpressionType::JsonTypeIs(_)))
-        {
-            return Err(DatabaseError::UnsupportedOperation(
-                "SQLite JSON type predicate".into(),
-            ));
-        }
-        if query.table_alias.is_some()
-            || query.indexed_by.is_some()
-            || query.projections.iter().any(|projection| {
-                matches!(
-                    projection.expression.expression_type(),
-                    ExpressionType::BoundedText(_)
-                )
-            })
-        {
-            return Err(DatabaseError::UnsupportedOperation(
-                "SQLite-only selection policy".into(),
-            ));
-        }
+        check_select(query)?;
 
         Ok(select(
             &*self.client.lock().await,
@@ -2924,6 +2897,65 @@ fn exprs_to_params_opt(values: Option<&[(&str, Box<dyn Expression>)]>) -> Vec<Pg
 
 fn bexprs_to_params_opt(values: Option<&[Box<dyn BooleanExpression>]>) -> Vec<PgDatabaseValue> {
     values.map_or_default(bexprs_to_params)
+}
+
+/// Runs a typed SELECT and pushes its rows into `sink` as they arrive.
+async fn stream_select(
+    client: &Client,
+    query: &SelectQuery<'_>,
+    sink: &mut RowSink,
+) -> Result<(), PostgresDatabaseError> {
+    let sql = query.to_sql(&AtomicU16::new(0));
+    log::trace!("Streaming select query: {sql}");
+    let statement = client.prepare(&sql).await?;
+    let column_names = statement
+        .columns()
+        .iter()
+        .map(|x| x.name().to_string())
+        .collect::<Vec<_>>();
+    let params = query
+        .params()
+        .unwrap_or_default()
+        .into_iter()
+        .cloned()
+        .map(PgDatabaseValue::from)
+        .collect::<Vec<_>>();
+    let rows = client.query_raw(&statement, params).await?;
+    pin!(rows);
+    while let Some(row) = rows.next().await {
+        if !sink.send(from_row(&column_names, &row?)?).await {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Rejects SELECT options this backend cannot run.
+fn check_select(query: &SelectQuery<'_>) -> Result<(), DatabaseError> {
+    if query
+        .filters
+        .iter()
+        .flatten()
+        .any(|filter| matches!(filter.expression_type(), ExpressionType::JsonTypeIs(_)))
+    {
+        return Err(DatabaseError::UnsupportedOperation(
+            "SQLite JSON type predicate".into(),
+        ));
+    }
+    if query.table_alias.is_some()
+        || query.indexed_by.is_some()
+        || query.projections.iter().any(|projection| {
+            matches!(
+                projection.expression.expression_type(),
+                ExpressionType::BoundedText(_)
+            )
+        })
+    {
+        return Err(DatabaseError::UnsupportedOperation(
+            "SQLite-only selection policy".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -91,6 +91,33 @@ async fn query_examples(db: &dyn Database) -> Result<(), DatabaseError> {
 }
 ```
 
+### Streaming Rows
+
+`execute` collects every row into a `Vec`. For large result sets, stream them
+instead with `execute_stream` (or `Database::query_stream`):
+
+```rust
+use futures::StreamExt;
+use switchy_database::{Database, DatabaseError};
+
+async fn count_long_tracks(db: &dyn Database) -> Result<usize, DatabaseError> {
+    let mut rows = db.select("tracks").execute_stream(db);
+    let mut count = 0;
+    while let Some(row) = rows.next().await {
+        if row?.get("duration").and_then(|x| x.as_i64()).unwrap_or(0) > 600 {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+```
+
+`SQLite` through sqlx and `PostgreSQL` (sqlx and raw) read rows from the
+database as the stream is polled, and the stream holds its connection until it
+ends or is dropped, so finish or drop it before running other statements on the
+same handle. The other backends run the query on the first poll and hand its
+rows out one at a time.
+
 ### Transactions
 
 ```rust

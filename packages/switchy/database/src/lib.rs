@@ -227,6 +227,8 @@ pub mod query;
 pub mod query_transform;
 /// SQL interval value type used by time arithmetic expressions.
 pub mod sql_interval;
+/// Streams of query result rows.
+pub mod stream;
 /// Builder helpers for SQL values like `NOW()` and interval expressions.
 pub mod value_builders;
 
@@ -1791,6 +1793,32 @@ pub trait Database: Send + Sync + std::fmt::Debug {
     /// * If the query execution fails
     /// * If there are connection errors
     async fn query_first(&self, query: &SelectQuery<'_>) -> Result<Option<Row>, DatabaseError>;
+
+    /// Executes a SELECT query and streams its rows instead of collecting them
+    ///
+    /// Use this for result sets too large to hold in memory at once. Rows come
+    /// in the same order [`query`](Self::query) would return them.
+    ///
+    /// # Backend-Specific Behavior
+    ///
+    /// * **`SQLite` (sqlx), `PostgreSQL` (sqlx and raw)**: rows are read from the
+    ///   database as the stream is polled. The stream holds its connection
+    ///   until it ends or is dropped, so finish or drop it before running
+    ///   other statements on the same handle.
+    /// * **Every other backend**: the query runs on the first poll and its rows
+    ///   are handed out one at a time, so memory use matches
+    ///   [`query`](Self::query).
+    ///
+    /// # Errors
+    ///
+    /// The stream yields an error, then ends:
+    ///
+    /// * If the query execution fails
+    /// * If there are connection errors
+    /// * If a row cannot be decoded
+    fn query_stream<'a>(&'a self, query: &'a SelectQuery<'a>) -> stream::RowStream<'a> {
+        stream::collected(self.query(query))
+    }
 
     /// Executes an UPDATE statement and returns all affected rows
     ///

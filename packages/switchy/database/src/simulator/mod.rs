@@ -215,6 +215,10 @@ impl Database for SimulationDatabase {
         self.inner.query_first(query).await
     }
 
+    fn query_stream<'a>(&'a self, query: &'a SelectQuery<'a>) -> crate::stream::RowStream<'a> {
+        self.inner.query_stream(query)
+    }
+
     async fn exec_update(
         &self,
         statement: &UpdateStatement<'_>,
