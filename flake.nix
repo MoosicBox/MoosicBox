@@ -40,6 +40,17 @@
           ];
         };
 
+        # The same toolchain with the Rust std for every ABI the Android app ships
+        # (see abiFilters in packages/app/tauri/src-tauri/gen/android/app/build.gradle.kts).
+        rustToolchainAndroid = rustToolchain.override {
+          targets = [
+            "aarch64-linux-android"
+            "armv7-linux-androideabi"
+            "i686-linux-android"
+            "x86_64-linux-android"
+          ];
+        };
+
         rustToolchainNightly = pkgs.rust-bin.nightly.latest.default.override {
           extensions = [ "llvm-tools-preview" ];
         };
@@ -84,7 +95,7 @@
         # packages/app/tauri/src-tauri/gen/android/app/build.gradle.kts (compileSdk,
         # ndkVersion and the Android Gradle plugin's default build tools) and the
         # Android job in .github/workflows/tauri-prepare-release.yml.
-        androidPackages = pkgs.androidenv.composeAndroidPackages {
+        androidSdkArgs = {
           # The locked nixpkgs predates the NDK r30 (2026 LTS) release, so read the
           # SDK package list from a newer nixpkgs. Drop this once the nixpkgs input
           # is updated past it.
@@ -114,6 +125,20 @@
           includeExtras = [ ];
           extraLicenses = [ ];
         };
+        androidPackages = pkgs.androidenv.composeAndroidPackages androidSdkArgs;
+
+        # The same SDK plus the emulator and an x86_64 Android 16 system image, for
+        # running debug APKs headless (needs /dev/kvm). Kept out of the main
+        # Android shell because the image is a large download.
+        androidEmulatorPackages = pkgs.androidenv.composeAndroidPackages (
+          androidSdkArgs
+          // {
+            includeEmulator = true;
+            includeSystemImages = true;
+            systemImageTypes = [ "default" ];
+            abiVersions = [ "x86_64" ];
+          }
+        );
 
         # ===== GUI BACKEND-SPECIFIC PACKAGES =====
 
@@ -452,6 +477,58 @@
             '';
           };
 
+        # Android shell: builds the Tauri app's APK/AAB with
+        # `pnpm tauri android build` from packages/app/tauri.
+        mkAndroidShell =
+          {
+            name,
+            sdk,
+          }:
+          pkgs.mkShell {
+            buildInputs = [
+              rustToolchainAndroid
+              sdk.androidsdk
+              pkgs.jdk17
+              pkgs.gradle
+              pkgs.fish
+              pkgs.nodejs
+              pkgs.pnpm
+            ]
+            ++ baseBuildTools;
+
+            shellHook = ''
+              echo "📱 MoosicBox ${name} Environment"
+              echo "Rust: $(rustc --version)"
+              echo "Java: $(java --version | head -1)"
+
+              export TUNNEL_ACCESS_TOKEN=123
+              export STATIC_TOKEN=123
+
+              export ANDROID_HOME="${sdk.androidsdk}/libexec/android-sdk"
+              export ANDROID_SDK_ROOT="$ANDROID_HOME"
+              export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk-bundle"
+              export NDK_HOME="$ANDROID_NDK_ROOT"
+              # The aapt2 the Android Gradle plugin downloads from Maven is a generic
+              # Linux binary that NixOS can't run, so point it at the SDK's own.
+              export GRADLE_OPTS="-Dorg.gradle.project.android.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/35.0.0/aapt2 ''${GRADLE_OPTS:-}"
+              export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/${androidSdkArgs.cmdLineToolsVersion}/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/tools:$ANDROID_HOME/tools/bin:$PATH"
+              # The prebuilt @tauri-apps/cli addon links against liblzma.
+              export LD_LIBRARY_PATH="${
+                pkgs.lib.makeLibraryPath [ pkgs.xz ]
+              }''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+              echo "Android SDK: $ANDROID_HOME"
+              echo "Build the app: cd packages/app/tauri && pnpm install && pnpm tauri android build --debug --features android,bundled"
+
+              # Only exec fish if we're in an interactive shell (not running a command)
+              if [ -z "$IN_NIX_SHELL_FISH" ] && [ -z "$BASH_EXECUTION_STRING" ]; then
+                case "$-" in
+                  *i*) export IN_NIX_SHELL_FISH=1; exec fish ;;
+                esac
+              fi
+            '';
+          };
+
         # HyperChad web development shell (with Playwright for testing)
         mkHyperchadShell =
           {
@@ -531,7 +608,7 @@
               echo "  Tauri: .#tauri-hyperchad-vanilla-js"
               echo "  Tauri Bundled: .#tauri-hyperchad-vanilla-js-bundled"
               echo "  GUI: .#fltk-*, .#egui-*, .#gtk-*"
-              echo "  Android: .#android (compose with Tauri shells)"
+              echo "  Android: .#android (builds the app), .#android-emulator"
               echo "  Full: .#tauri-full (all Tauri variants)"
 
               export TUNNEL_ACCESS_TOKEN=123
@@ -789,53 +866,16 @@
 
           # ===== ANDROID DEVELOPMENT =====
 
-          android = pkgs.mkShell {
-            buildInputs = [
-              androidPackages.androidsdk
-              pkgs.jdk17
-              pkgs.gradle
-              pkgs.fish
-            ];
+          android = mkAndroidShell {
+            name = "Android";
+            sdk = androidPackages;
+          };
 
-            shellHook = ''
-              echo "📱 Android SDK Environment"
-              echo "Java: $(java --version | head -1)"
-
-              export TUNNEL_ACCESS_TOKEN=123
-              export STATIC_TOKEN=123
-
-              export ANDROID_HOME="${androidPackages.androidsdk}/libexec/android-sdk"
-              export ANDROID_SDK_ROOT="$ANDROID_HOME"
-              export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk-bundle"
-              export NDK_HOME="$ANDROID_NDK_ROOT"
-              # The aapt2 the Android Gradle plugin downloads from Maven is a generic
-              # Linux binary that NixOS can't run, so point it at the SDK's own.
-              export GRADLE_OPTS="-Dorg.gradle.project.android.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/35.0.0/aapt2 ''${GRADLE_OPTS:-}"
-              export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/tools:$ANDROID_HOME/tools/bin:$PATH"
-
-              # Install Android targets for Rust if rustup is available
-              if command -v rustup &> /dev/null; then
-                echo "Installing Rust Android targets..."
-                rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android 2>/dev/null || true
-              fi
-
-              echo ""
-              echo "Android SDK: $ANDROID_HOME"
-              echo "Available: adb, gradle, fastboot"
-              echo ""
-              echo "For Android development, first enter this shell:"
-              echo "  nix develop .#android"
-              echo "Then in a separate terminal for Tauri:"
-              echo "  nix develop .#tauri-hyperchad-vanilla-js"
-              echo "Or create a combined shell for your specific use case."
-
-              # Only exec fish if we're in an interactive shell (not running a command)
-              if [ -z "$IN_NIX_SHELL_FISH" ] && [ -z "$BASH_EXECUTION_STRING" ]; then
-                case "$-" in
-                  *i*) export IN_NIX_SHELL_FISH=1; exec fish ;;
-                esac
-              fi
-            '';
+          # `emulator` and `avdmanager` with an x86_64 Android 16 image, on top of
+          # everything in the Android shell.
+          android-emulator = mkAndroidShell {
+            name = "Android Emulator";
+            sdk = androidEmulatorPackages;
           };
 
         };
