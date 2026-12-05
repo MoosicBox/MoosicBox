@@ -129,6 +129,9 @@ pub enum RouteError {
     /// Search error
     #[error(transparent)]
     Search(#[from] SearchError),
+    /// A playback quality setting doesn't apply to its format.
+    #[error(transparent)]
+    InvalidPlaybackQuality(#[from] moosicbox_music_models::InvalidPlaybackQuality),
 }
 
 /// Converts expected backend readiness errors into intentional non-error content.
@@ -799,14 +802,18 @@ pub async fn playback_target_route(req: RouteRequest) -> Result<Content, RouteEr
 }
 
 /// Handles the playback quality picker. `GET` lists the formats and `POST
-/// ?format=` makes one the format playback is transcoded to, applying it to
-/// active players and remembering it. Both answer with the refreshed picker.
+/// ?format=` (with an optional `bitrate` in kbps or `compressionLevel`) makes
+/// one the format playback is transcoded to, applying it to active players and
+/// remembering it. Both answer with the refreshed picker.
 ///
 /// # Errors
 ///
 /// * [`RouteError::UnsupportedMethod`] for any other method
 /// * [`RouteError::MissingQueryParam`] if `format` is missing when choosing
 /// * [`RouteError::StrumParse`] if `format` isn't a known format
+/// * [`RouteError::ParseInt`] if `bitrate` or `compressionLevel` isn't a number
+/// * [`RouteError::InvalidPlaybackQuality`] if the bitrate or compression level
+///   doesn't apply to the format
 /// * [`RouteError::AppState`] if the choice can't be saved or applied
 pub async fn playback_quality_route(req: RouteRequest) -> Result<Content, RouteError> {
     match req.method {
@@ -817,9 +824,21 @@ pub async fn playback_quality_route(req: RouteRequest) -> Result<Content, RouteE
                 .get("format")
                 .ok_or(RouteError::MissingQueryParam("format"))?
                 .parse::<AudioFormat>()?;
-            STATE
-                .set_playback_quality(PlaybackQuality { format })
-                .await?;
+            let bitrate = req
+                .query
+                .get("bitrate")
+                .map(|x| x.parse::<u32>())
+                .transpose()?;
+            let compression_level = req
+                .query
+                .get("compressionLevel")
+                .map(|x| x.parse::<u8>())
+                .transpose()?;
+            let quality = PlaybackQuality::new(format)
+                .with_bitrate(bitrate)
+                .with_compression_level(compression_level);
+            quality.validate()?;
+            STATE.set_playback_quality(quality).await?;
         }
         _ => return Err(RouteError::UnsupportedMethod),
     }
