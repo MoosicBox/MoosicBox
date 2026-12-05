@@ -26,13 +26,22 @@ fn fixture(name: &str) -> String {
     )
 }
 
+/// The library format of the fixture `name` (the WAV fixtures play as files either way).
+fn format_of(name: &str) -> AudioFormat {
+    match name.rsplit_once('.') {
+        #[cfg(feature = "format-mp3")]
+        Some((_, "mp3")) => AudioFormat::Mp3,
+        _ => AudioFormat::Flac,
+    }
+}
+
 fn track(id: u64, name: &str, duration: f64) -> Track {
     Track {
         id: id.into(),
         title: name.to_string(),
         duration,
         file: Some(fixture(name)),
-        format: Some(AudioFormat::Flac),
+        format: Some(format_of(name)),
         track_source: TrackApiSource::Local,
         api_source: ApiSource::library(),
         ..Track::default()
@@ -41,11 +50,16 @@ fn track(id: u64, name: &str, duration: f64) -> Track {
 
 /// The file's audio, decoded on its own (left channel).
 fn decoded(name: &str) -> Vec<f32> {
+    decoded_interleaved(name).into_iter().step_by(2).collect()
+}
+
+/// The file's stereo audio, decoded on its own, interleaved.
+fn decoded_interleaved(name: &str) -> Vec<f32> {
     let mut chain = Chain::new(SymphoniaDemuxer::open(fixture(name)).unwrap());
     chain.push(SymphoniaDecoder::default());
     let (sink, captured) = CaptureSink::new(PortKind::Pcm);
     chain.into_segment(sink).unwrap().run_to_end().unwrap();
-    captured.take_interleaved().into_iter().step_by(2).collect()
+    captured.take_interleaved()
 }
 
 struct Rig {
@@ -392,5 +406,172 @@ async fn the_playing_pipeline_is_listed_by_session_and_can_be_monitored() {
 
     if let Some(session) = rig.player.current_session() {
         session.close().await;
+    }
+}
+
+/// Plays `tracks` to the end (from `start`, if given) and returns what the device played,
+/// interleaved.
+async fn played_to_the_end(tracks: Vec<Track>, start: Option<f64>) -> Vec<f32> {
+    let mut rig = rig(tracks).await;
+    rig.handler.play_playback(start, None).await.unwrap();
+    rig.wait_until("playback started", Rig::playing).await;
+    rig.wait_until("the track finished", |rig| !rig.playing())
+        .await;
+    let (capture, _) = rig.device();
+    if let Some(session) = rig.player.current_session() {
+        session.close().await;
+    }
+    capture.samples()
+}
+
+/// A track's first 32 stereo frames (interleaved): enough to find where it starts in what
+/// a device played.
+const OPENING: usize = 64;
+
+/// How many of the interleaved stereo frames of `expected` `played` holds in order from its
+/// start. Silent frames the device inserted when it ran dry are skipped: an underrun on a
+/// loaded machine delays audio, it loses none.
+fn frames_in_order(played: &[f32], expected: &[f32]) -> usize {
+    let mut played = played.as_chunks::<2>().0.iter();
+    expected
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .take_while(|frame| {
+            played
+                .find(|played| **played != [0.0, 0.0] || **frame == [0.0, 0.0])
+                .is_some_and(|played| played == *frame)
+        })
+        .count()
+}
+
+/// Asserts `played` holds the first `frames` stereo frames of `expected` in order, from
+/// the very first; returns where they start.
+fn assert_plays_from_the_start(
+    played: &[f32],
+    expected: &[f32],
+    frames: usize,
+    what: &str,
+) -> usize {
+    let first = [expected[0], expected[1]];
+    let start = (0..played.len() / 2)
+        .map(|frame| frame * 2)
+        .filter(|at| played[*at..*at + 2] == first)
+        .find(|at| frames_in_order(&played[*at..], &expected[..OPENING]) == OPENING / 2)
+        .unwrap_or_else(|| panic!("{what}: the device never played the first frames"));
+    let matched = frames_in_order(&played[start..], &expected[..frames * 2]);
+    assert_eq!(
+        matched, frames,
+        "{what}: the device played {matched} of the first {frames} frames before diverging"
+    );
+    start
+}
+
+/// Asserts the device played the whole of stereo `name`, from its first decoded frame to
+/// its last, in order and with nothing missing.
+fn assert_played_whole(played: &[f32], name: &str) {
+    let expected = decoded_interleaved(name);
+    assert_plays_from_the_start(played, &expected, expected.len() / 2, name);
+}
+
+/// Issue #40: playback skipped the first few milliseconds of a track. The device must
+/// play the very first decoded frames, with no fade-in, both from a plain start and from
+/// an explicit start at zero.
+#[test_log::test(switchy_async::test(real_fs, real_time))]
+async fn a_track_plays_from_its_first_sample() {
+    // The chirp's right channel starts at full level (0.4 cos 0), so a lost or faded
+    // start cannot hide in near-silence.
+    let wav = "chirp_s16_44100_stereo.wav";
+    let expected = decoded_interleaved(wav);
+    assert!((expected[1] - 0.4).abs() < 0.001, "{}", expected[1]);
+
+    let mut names = vec![wav, "sine_s16_44100_stereo.flac"];
+    if cfg!(feature = "decoder-mp3") {
+        names.push("sine_44100_stereo_cbr320.mp3");
+    }
+    for name in names {
+        for start in [None, Some(0.0)] {
+            let played = played_to_the_end(vec![track(1, name, 2.0)], start).await;
+            assert_played_whole(&played, name);
+        }
+    }
+}
+
+/// Issue #40: seeking back to the start plays the first frames again.
+#[test_log::test(switchy_async::test(real_fs, real_time))]
+async fn seeking_to_zero_plays_from_the_first_sample() {
+    let name = "chirp_s16_44100_stereo.wav";
+    let mut rig = rig(vec![track(1, name, 2.0)]).await;
+    rig.handler.play_playback(None, None).await.unwrap();
+    rig.wait_until("past half a second", |rig| rig.state().1 > 0.5)
+        .await;
+    rig.handler.seek(0.0, None).await.unwrap();
+    rig.wait_until("the track finished", |rig| !rig.playing())
+        .await;
+
+    let (capture, _) = rig.device();
+    let played = capture.samples();
+    let expected = decoded_interleaved(name);
+    // The first half second, then the whole track again from its first frame.
+    let first = assert_plays_from_the_start(&played, &expected, 22_050, "the first play") + OPENING;
+    assert_played_whole(&played[first..], name);
+    if let Some(session) = rig.player.current_session() {
+        session.close().await;
+    }
+}
+
+/// Issue #40: a paused device fades out and a resumed one fades in, but audio started over
+/// from a pause (seeking to zero, or playing again from zero) starts at full level from
+/// its first sample. Repeated, since the restart races the device's period.
+#[test_log::test(switchy_async::test(real_fs, real_time))]
+async fn starting_over_from_a_pause_plays_the_first_sample() {
+    let name = "chirp_s16_44100_stereo.wav";
+    let expected = decoded_interleaved(name);
+    let mut rig = rig(vec![track(1, name, 2.0)]).await;
+    rig.handler.play_playback(None, None).await.unwrap();
+    rig.wait_until("past half a second", |rig| rig.state().1 > 0.5)
+        .await;
+    let (capture, _) = rig.device();
+
+    for attempt in 0..6 {
+        rig.handler.pause(None).await.unwrap();
+        switchy_async::time::sleep(Duration::from_millis(30 + attempt * 20)).await;
+        let before = capture.samples().len();
+        if attempt == 0 {
+            rig.handler.seek(0.0, None).await.unwrap();
+            rig.handler.resume(None).await.unwrap();
+        } else {
+            rig.handler.play_playback(Some(0.0), None).await.unwrap();
+        }
+        // The device's own output, not the reported progress: a progress report from
+        // before a seek can arrive after it.
+        rig.wait_until("played over half a second more", |rig| {
+            rig.device().0.samples().len() > before + 2 * 30_000
+        })
+        .await;
+        assert_plays_from_the_start(
+            &capture.samples()[before..],
+            &expected,
+            22_050,
+            &format!("starting over from a pause, attempt {attempt}"),
+        );
+    }
+    if let Some(session) = rig.player.current_session() {
+        session.close().await;
+    }
+}
+
+/// Issue #136: playback ended early after a fresh scan. The player must play a track to
+/// the end of its audio whatever duration the library recorded for it.
+#[test_log::test(switchy_async::test(real_fs, real_time))]
+async fn a_track_plays_to_its_end_whatever_duration_the_library_states() {
+    let mut names = vec!["sine_s16_44100_stereo.flac"];
+    if cfg!(feature = "decoder-mp3") {
+        names.push("sine_44100_stereo_vbr.mp3");
+    }
+    for name in names {
+        // The files are 2 s long; the library says half a second.
+        let played = played_to_the_end(vec![track(1, name, 0.5)], None).await;
+        assert_played_whole(&played, name);
     }
 }
