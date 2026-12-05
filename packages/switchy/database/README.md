@@ -643,7 +643,7 @@ The `schema::DataType` enum provides database-agnostic type definitions:
   8/16/32/64-bit integers. MySQL, DuckDB and ClickHouse use their native unsigned
   types; PostgreSQL and SQLite use the next wider signed type, so the whole range
   fits except for `BigIntUnsigned`, where values above `i64::MAX` are rejected with
-  `DatabaseError::UInt64Overflow` rather than truncated.
+  an error rather than truncated.
 
 Reading a value with `TryFrom` works the same on every backend: SQLite stores
 dates, times, JSON, UUIDs and decimals as text, and converting the value (for

@@ -78,8 +78,9 @@
 //!
 //! `PostgreSQL` and `SQLite` have no unsigned types, so unsigned columns use the
 //! next wider signed type and keep their whole range, except `BigIntUnsigned`:
-//! there, values above `i64::MAX` are rejected with
-//! [`DatabaseError::UInt64Overflow`] instead of being truncated.
+//! there, values above `i64::MAX` are rejected with an error instead of being
+//! truncated ([`DatabaseError::UInt64Overflow`] on the `SQLx` backends; the
+//! other drivers report it through their own error variant).
 //!
 //! `SQLite` stores dates, times, JSON, UUIDs and decimals as text. Converting a
 //! value with `TryFrom` (for example `chrono::NaiveDate::try_from(value)`)
@@ -1515,13 +1516,22 @@ pub enum DatabaseError {
     /// Unsupported operation by backend
     #[error("Unsupported operation: {0}")]
     UnsupportedOperation(String),
-    /// `UInt8` value overflow (value > `i8::MAX` on `PostgreSQL`/`SQLite`)
+    /// `UInt8` value overflow.
+    ///
+    /// No backend raises this any more: unsigned values are bound in a wider
+    /// signed type, so every `u8` fits. Kept so existing matches still compile.
     #[error("UInt8 overflow: value {0} exceeds i8::MAX (127) for this database backend")]
     UInt8Overflow(u8),
-    /// `UInt16` value overflow (value > `i16::MAX` on `PostgreSQL`/`SQLite`)
+    /// `UInt16` value overflow.
+    ///
+    /// No backend raises this any more: unsigned values are bound in a wider
+    /// signed type, so every `u16` fits. Kept so existing matches still compile.
     #[error("UInt16 overflow: value {0} exceeds i16::MAX (32767) for this database backend")]
     UInt16Overflow(u16),
-    /// `UInt32` value overflow (value > `i32::MAX` on `PostgreSQL`/`SQLite`)
+    /// `UInt32` value overflow.
+    ///
+    /// No backend raises this any more: unsigned values are bound in a wider
+    /// signed type, so every `u32` fits. Kept so existing matches still compile.
     #[error("UInt32 overflow: value {0} exceeds i32::MAX (2147483647) for this database backend")]
     UInt32Overflow(u32),
     /// `UInt64` value overflow (value > `i64::MAX` on backends that store
@@ -1534,7 +1544,10 @@ pub enum DatabaseError {
 
 /// Convert a `u64` to the `i64` a signed 64-bit column stores, rejecting
 /// values that don't fit instead of silently truncating them.
-#[allow(unused)]
+#[cfg(all(
+    feature = "raw-sql",
+    any(feature = "sqlite-sqlx", feature = "postgres-sqlx")
+))]
 pub(crate) fn u64_to_i64(value: u64) -> Result<i64, DatabaseError> {
     i64::try_from(value).map_err(|_| DatabaseError::UInt64Overflow(value))
 }
