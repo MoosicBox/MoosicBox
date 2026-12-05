@@ -198,6 +198,38 @@ struct ImageSources {
     by_key: BTreeMap<String, usize>,
     keys: BTreeSet<String>,
     unique_sources: usize,
+    /// The placeholder of each image naming one, by image key, as its
+    /// resource key and source.
+    placeholders: BTreeMap<String, (String, String)>,
+    /// Every placeholder's resource key.
+    placeholder_keys: BTreeSet<String>,
+}
+
+impl ImageSources {
+    /// Whether `key` is the resource of a current image or placeholder.
+    fn contains(&self, key: &str) -> bool {
+        self.keys.contains(key) || self.placeholder_keys.contains(key)
+    }
+}
+
+/// The resource key of the placeholder image `source`.
+///
+/// A placeholder loads once into its own graphics entry, shared by every
+/// image naming it. The space keeps these keys apart from node keys, which
+/// are element IDs, numbers or structural paths and never contain one.
+fn placeholder_key(source: &str) -> String {
+    format!("placeholder {source}")
+}
+
+/// The placeholder `element` names, unless it names none or a blank one.
+fn image_placeholder(element: &Element) -> Option<&str> {
+    match element {
+        Element::Image {
+            placeholder: Some(placeholder),
+            ..
+        } if !placeholder.trim().is_empty() => Some(placeholder),
+        _ => None,
+    }
 }
 
 fn elapsed_us(started: Instant) -> u64 {
@@ -1109,8 +1141,9 @@ impl BmuxProgram {
                 _ => continue,
             };
             let placement_key = format!("{}:{}", self.namespace, node.key);
+            let resource = self.shown_resource(&node.key, &source.element);
             match self.graphics.placement_with_radii(
-                &node.key,
+                &resource,
                 &placement_key,
                 node.content_bounds.terminal(),
                 node.clip.terminal(),
@@ -1178,6 +1211,18 @@ impl BmuxProgram {
         for placement in deferred_corner_tiles {
             cx.push_image(ImageContribution::Present(placement));
         }
+    }
+
+    /// The graphics resource the media node `key` paints: its own pixels,
+    /// else, while those load or after they fail, its placeholder's.
+    fn shown_resource<'a>(&self, key: &'a str, element: &Element) -> std::borrow::Cow<'a, str> {
+        if self.graphics.rgba(key).is_none()
+            && let Some(placeholder) = image_placeholder(element).map(placeholder_key)
+            && self.graphics.rgba(&placeholder).is_some()
+        {
+            return std::borrow::Cow::Owned(placeholder);
+        }
+        std::borrow::Cow::Borrowed(key)
     }
 
     /// Detach the exact prepared scene before submitting its output.
@@ -1494,6 +1539,7 @@ impl BmuxProgram {
         }
         let snapshot = self.state.source_snapshot();
         let mut images = Vec::new();
+        let mut placeholders = BTreeMap::new();
         visit(self.state.root(), &mut Vec::new(), &mut |node, path| {
             if let Element::Image {
                 source: Some(source),
@@ -1501,8 +1547,15 @@ impl BmuxProgram {
                 ..
             } = &node.element
             {
+                let key = layout::node_key(node, path);
+                if let Some(placeholder) = image_placeholder(&node.element) {
+                    placeholders.insert(
+                        key.clone(),
+                        (placeholder_key(placeholder), placeholder.to_owned()),
+                    );
+                }
                 images.push((
-                    layout::node_key(node, path),
+                    key,
                     source.clone(),
                     *loading == Some(hyperchad_transformer_models::ImageLoading::Lazy),
                 ));
@@ -1521,6 +1574,8 @@ impl BmuxProgram {
                 .collect::<BTreeSet<_>>()
                 .len(),
             nodes: images,
+            placeholder_keys: placeholders.values().map(|(key, _)| key.clone()).collect(),
+            placeholders,
         });
         self.image_sources_cache = Some((snapshot, Arc::clone(&images)));
         images
@@ -1572,12 +1627,11 @@ impl BmuxProgram {
             );
             self.resource_scan_counts = Some(counts);
         }
-        let present = &images.keys;
         let projection = self.resource_projection().cloned();
         if projection.is_none() {
-            self.resources.retain(|key, _| present.contains(key));
-            self.resource_epochs.retain(|key, _| present.contains(key));
-            self.resource_loaded.retain(|key| present.contains(key));
+            self.resources.retain(|key, _| images.contains(key));
+            self.resource_epochs.retain(|key, _| images.contains(key));
+            self.resource_loaded.retain(|key| images.contains(key));
         }
         // Resident aliases are checked against graphics at lookup time. One final
         // sweep also catches entries evicted by alias insertion below.
@@ -1635,15 +1689,32 @@ impl BmuxProgram {
                 );
             }
         }
-        let interested: BTreeSet<_> = wanted.iter().cloned().collect();
+        // An image without pixels yet (or whose load failed) shows its
+        // placeholder, which loads just ahead of the first image needing it.
+        // Placeholders of visible images count as visible.
+        let mut loads = Vec::with_capacity(wanted.len());
+        let mut placeholders = BTreeSet::new();
+        let mut visible_loads = visible.clone();
+        for key in &wanted {
+            if let Some((placeholder, source)) = images.placeholders.get(key)
+                && self.graphics.rgba(key).is_none()
+            {
+                if placeholders.insert(placeholder) {
+                    loads.push((placeholder.clone(), source.clone()));
+                }
+                if visible.contains(key) {
+                    visible_loads.insert(placeholder.clone());
+                }
+            }
+            if let Some(&index) = images.by_key.get(key) {
+                let (key, source, _) = &images.nodes[index];
+                loads.push((key.clone(), source.clone()));
+            }
+        }
+        let interested: BTreeSet<_> = loads.iter().map(|(key, _)| key.clone()).collect();
         self.prune_resource_queue(&interested);
         phase.record("resource_queue_prune", self.state.generation());
-        for (key, source, _) in wanted
-            .iter()
-            .filter_map(|key| images.by_key.get(key).map(|&index| &images.nodes[index]))
-        {
-            let key = key.clone();
-            let source = source.clone();
+        for (key, source) in loads {
             let admitted = self.resources.get(&key) == Some(&source);
             // Explicit host registration is already-authorized resident artwork.
             // Bind it on first visible admission rather than scheduling a fetch
@@ -1694,11 +1765,11 @@ impl BmuxProgram {
         self.pending
             .make_contiguous()
             .sort_by_key(|work| match work {
-                Work::Resource { key, .. } if visible.contains(key) => 1,
+                Work::Resource { key, .. } if visible_loads.contains(key) => 1,
                 Work::Resource { .. } => 2,
                 _ => 0,
             });
-        self.resource_visible = visible;
+        self.resource_visible = visible_loads;
         self.resource_sources.retain(|key, _| {
             #[cfg(test)]
             count_resource_scan(0, 1);
@@ -3354,17 +3425,33 @@ impl BmuxProgram {
         Ok(())
     }
 
+    /// The pixel size to decode the resource `key` for: its node's box, or
+    /// for a placeholder the largest box of the images naming it.
     fn resource_display_size(&self, key: &str) -> Option<(u32, u32)> {
-        self.current_node(key)
-            .filter(|node| node.content_bounds.width > 0 && node.content_bounds.height > 0)
-            .map(|node| {
-                (
-                    u32::try_from(node.content_bounds.width.saturating_mul(8)).unwrap_or(u32::MAX),
-                    u32::try_from(node.content_bounds.height.saturating_mul(16))
-                        .unwrap_or(u32::MAX),
-                )
-            })
-            .or(Some((64, 64)))
+        let node_size = |key: &str| {
+            self.current_node(key)
+                .filter(|node| node.content_bounds.width > 0 && node.content_bounds.height > 0)
+                .map(|node| {
+                    (
+                        u32::try_from(node.content_bounds.width.saturating_mul(8))
+                            .unwrap_or(u32::MAX),
+                        u32::try_from(node.content_bounds.height.saturating_mul(16))
+                            .unwrap_or(u32::MAX),
+                    )
+                })
+        };
+        let size = match &self.image_sources_cache {
+            Some((_, images)) if images.placeholder_keys.contains(key) => images
+                .placeholders
+                .iter()
+                .filter(|(_, (placeholder, _))| placeholder == key)
+                .filter_map(|(image, _)| node_size(image))
+                .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1))),
+            _ => node_size(key),
+        };
+        // A completion can precede geometry after navigation. Do not rasterize
+        // a small UI icon at an 800/1707px intrinsic size in that window.
+        size.or(Some((64, 64)))
     }
 
     fn install_resource(&mut self, prepared: ResourcePreparation) -> Result<(), Error> {
@@ -3419,19 +3506,7 @@ impl BmuxProgram {
     // Synchronous compatibility path for callers/tests; runtime fetch commands
     // use immutable preparation and the stale-checked installer above.
     fn complete_resource(&mut self, key: String, source: String, bytes: &[u8]) {
-        let display_size = self
-            .current_node(&key)
-            .filter(|node| node.content_bounds.width > 0 && node.content_bounds.height > 0)
-            .map(|node| {
-                (
-                    u32::try_from(node.content_bounds.width.saturating_mul(8)).unwrap_or(u32::MAX),
-                    u32::try_from(node.content_bounds.height.saturating_mul(16))
-                        .unwrap_or(u32::MAX),
-                )
-            });
-        // A completion can precede geometry after navigation. Do not rasterize
-        // a small UI icon at an 800/1707px intrinsic size in that window.
-        let display_size = display_size.or(Some((64, 64)));
+        let display_size = self.resource_display_size(&key);
         // Synchronous wall time only: excludes fetch, input latency and presentation.
         // Do not read the clock or format diagnostics when debug logging is disabled.
         let decode_started = log::log_enabled!(log::Level::Debug).then(|| {
@@ -5301,6 +5376,9 @@ fn visit(root: &Container, path: &mut Vec<usize>, callback: &mut impl FnMut(&Con
 pub fn validate_view(view: &View, config: &BmuxConfig) -> Result<(), Error> {
     crate::admission::validate_view(view, config)
 }
+
+#[cfg(test)]
+mod placeholder_tests;
 
 #[cfg(test)]
 mod runtime_regressions {

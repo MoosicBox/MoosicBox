@@ -238,7 +238,7 @@ presentation candidates.
 | Details/Summary                            | Disclosure state feeds authoritative layout                                                                         |
 | Form                                       | Successful controls, submitter/reset, request serialization including authorized files; no implicit network         |
 | Table/THead/TBody/TR/TH/TD                 | Real table allocation, rich inline cells, row/column spans and structural validation                                |
-| Image                                      | Bounded decoded RGBA, clipped scene placement, alt fallback; protocol presentation is host-dependent                |
+| Image                                      | Bounded decoded RGBA, clipped scene placement, placeholder until loaded, alt fallback; protocol is host-dependent   |
 | Canvas                                     | StrokeSize, StrokeColor, Line, FillRect, Clear, ClearRect; bounded raster work and atomic update validation         |
 
 Layout resolves `Number` lengths/percentages, terminal cell metrics, row/column
