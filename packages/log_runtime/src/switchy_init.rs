@@ -103,12 +103,16 @@ pub fn install(registry: Registry) -> Result<(), InitError> {
 /// # Errors
 ///
 /// Returns [`InitError`] when initialization cannot complete:
-/// * [`InitError::EnsurePaths`] if required runtime directories cannot be created.
+/// * [`InitError::EnsurePaths`] if a file sink is configured and the runtime directories cannot be created.
 /// * [`InitError::CreateLogDir`] if the configured file sink directory cannot be created.
 /// * [`InitError::CreateLogFile`] if an exact file sink cannot open its output file.
 /// * [`InitError::Subscriber`] if a subscriber is already installed.
 pub fn init(config: InitConfig<'_>) -> Result<LoggingHandle, InitError> {
-    ensure_paths(config.paths).map_err(InitError::EnsurePaths)?;
+    // Only a log file needs the directories, which may not be writable: an
+    // Android app's home and working directory is the read-only `/`.
+    if config.sinks.file.is_some() {
+        ensure_paths(config.paths).map_err(InitError::EnsurePaths)?;
+    }
     let filter = Filter::new(&filter_directives(
         config.env_filter,
         config.use_moosicbox_log_env,
