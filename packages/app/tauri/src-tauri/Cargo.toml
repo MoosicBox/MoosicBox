@@ -59,7 +59,6 @@ moosicbox_app_client = { workspace = true, optional = true }
 app-tauri-plugin-player = { workspace = true }
 free_log_client         = { workspace = true }
 
-console-subscriber        = { workspace = true }
 kanal                     = { workspace = true }
 log                       = { workspace = true }
 serde                     = { workspace = true, features = ["derive"] }
@@ -127,6 +126,12 @@ fail-on-warnings = [
 # this feature is used for production builds or when `devPath` points to the filesystem
 # DO NOT REMOVE!!
 custom-protocol = ["tauri/custom-protocol"]
+
+# Serves the tokio console; `TOKIO_CONSOLE=0` turns it off for a run.
+console-subscriber = [
+    "moosicbox_app_native/console-subscriber",
+    "moosicbox_logging/console-subscriber",
+]
 
 android = []
 desktop = ["all-os-decoders", "moosicbox_app_tauri_bundled?/tunnel"]

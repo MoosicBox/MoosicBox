@@ -198,6 +198,7 @@ The server supports various feature flags for customization:
 - `tunnel` - Enable tunnel server integration for remote access (enabled by default)
 - `static-token-auth` - Enable static token authentication
 - `tls` - Enable TLS support
+- `console-subscriber` - Serve the [tokio console](https://github.com/tokio-rs/console); set `TOKIO_CONSOLE=0` to turn it off for a run
 - `telemetry` - Enable telemetry and metrics (enabled by default)
 - `profiling` - Enable profiling support (enabled by default)
 - `profiling-puffin` - Enable Puffin profiler

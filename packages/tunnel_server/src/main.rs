@@ -26,7 +26,7 @@ static WS_SERVER_HANDLE: LazyLock<
     switchy_async::sync::RwLock<Option<ws::server::service::Handle>>,
 > = LazyLock::new(|| switchy_async::sync::RwLock::new(None));
 
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::vec_init_then_push)]
 fn main() -> Result<(), std::io::Error> {
     let service_port = {
         let args: Vec<String> = env::args().collect();
@@ -50,13 +50,12 @@ fn main() -> Result<(), std::io::Error> {
             .unwrap()
     })
     .block_on(async move {
-        let mut layers = vec![];
+        #[allow(unused_mut)]
+        let mut layers: Vec<DynLayer> = vec![];
 
-        if matches!(
-            switchy_env::var("TOKIO_CONSOLE").as_deref(),
-            Ok("1" | "true")
-        ) {
-            layers.push(Box::new(console_subscriber::spawn()) as DynLayer);
+        #[cfg(feature = "console-subscriber")]
+        if let Some(layer) = moosicbox_logging::console_subscriber_layer() {
+            layers.push(Box::new(layer));
         }
 
         #[cfg(feature = "telemetry")]

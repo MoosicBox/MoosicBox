@@ -196,7 +196,7 @@ The web interface supports additional deployment options:
 | `WINDOW_X`      | Initial window X position                                    | -        |
 | `WINDOW_Y`      | Initial window Y position                                    | -        |
 | `MAX_THREADS`   | Maximum blocking threads                                     | `64`     |
-| `TOKIO_CONSOLE` | Enable tokio console (requires `console-subscriber` feature) | -        |
+| `TOKIO_CONSOLE` | `0` turns off the tokio console (`console-subscriber` only)  | -        |
 | `RUST_LOG`      | Logging configuration                                        | -        |
 
 Note: Server connection settings are configured through the in-app settings interface rather than environment variables.

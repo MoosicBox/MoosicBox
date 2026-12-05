@@ -10758,7 +10758,6 @@ version = "0.5.0"
 dependencies = [
  "app-tauri-plugin-player",
  "async-trait",
- "console-subscriber",
  "flume",
  "free_log_client",
  "http 1.5.0",
@@ -10817,7 +10816,6 @@ version = "0.5.0"
 dependencies = [
  "bmux_tui",
  "bmux_tui_runtime",
- "console-subscriber",
  "flume",
  "futures-util",
  "hyperchad",
@@ -11496,12 +11494,16 @@ dependencies = [
 name = "moosicbox_logging"
 version = "0.5.0"
 dependencies = [
+ "console-subscriber",
  "free_log_client",
  "log 0.4.34",
  "moosicbox_config",
  "moosicbox_env_utils",
+ "switchy_env",
  "test-log",
  "thiserror 2.0.21",
+ "tracing-core",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -11509,10 +11511,10 @@ name = "moosicbox_marketing_site"
 version = "0.5.0"
 dependencies = [
  "chrono",
- "console-subscriber",
  "hyperchad",
  "log 0.4.34",
  "moosicbox_log_runtime",
+ "moosicbox_logging",
  "moosicbox_marketing_site_ui",
  "regex",
  "serde",
@@ -12038,7 +12040,6 @@ dependencies = [
  "actix-cors",
  "actix-web",
  "actix-ws",
- "console-subscriber",
  "flume",
  "futures-util",
  "local-ip-address",
@@ -12056,6 +12057,7 @@ dependencies = [
  "moosicbox_library",
  "moosicbox_library_music_api",
  "moosicbox_log_runtime",
+ "moosicbox_logging",
  "moosicbox_menu",
  "moosicbox_middleware",
  "moosicbox_music_api",
@@ -12306,13 +12308,13 @@ dependencies = [
  "actix-ws",
  "bytes",
  "chrono",
- "console-subscriber",
  "futures-util",
  "hex",
  "log 0.4.34",
  "moosicbox_async_service",
  "moosicbox_json_utils",
  "moosicbox_log_runtime",
+ "moosicbox_logging",
  "moosicbox_middleware",
  "moosicbox_profiles",
  "moosicbox_tunnel",

@@ -13,7 +13,7 @@ use moosicbox_log_runtime::DynLayer;
 use switchy_env::{var_or, var_parse_opt, var_parse_or};
 
 #[cfg_attr(feature = "profiling", profiling::function)]
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::vec_init_then_push)]
 fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
 
@@ -38,13 +38,12 @@ fn main() -> std::io::Result<()> {
             .unwrap()
     })
     .block_on(async move {
-        let mut layers = vec![];
+        #[allow(unused_mut)]
+        let mut layers: Vec<DynLayer> = vec![];
 
-        if matches!(
-            switchy_env::var("TOKIO_CONSOLE").as_deref(),
-            Ok("1" | "true")
-        ) {
-            layers.push(Box::new(console_subscriber::spawn()) as DynLayer);
+        #[cfg(feature = "console-subscriber")]
+        if let Some(layer) = moosicbox_logging::console_subscriber_layer() {
+            layers.push(Box::new(layer));
         }
 
         #[cfg(feature = "telemetry")]

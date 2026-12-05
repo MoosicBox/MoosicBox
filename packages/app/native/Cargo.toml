@@ -107,17 +107,16 @@ switchy_env = { workspace = true, features = ["std"] }
 # Bundled dependencies
 moosicbox_app_native_bundled = { workspace = true, optional = true }
 
-console-subscriber = { workspace = true, optional = true }
-flume              = { workspace = true }
-futures-util       = { workspace = true }
-log                = { workspace = true }
-open               = { workspace = true, optional = true }
-reqwest            = { workspace = true, optional = true, features = ["stream"] }
-serde              = { workspace = true }
-serde_json         = { workspace = true }
-strum              = { workspace = true }
-thiserror          = { workspace = true }
-tokio-tungstenite  = { workspace = true }
+flume             = { workspace = true }
+futures-util      = { workspace = true }
+log               = { workspace = true }
+open              = { workspace = true, optional = true }
+reqwest           = { workspace = true, optional = true, features = ["stream"] }
+serde             = { workspace = true }
+serde_json        = { workspace = true }
+strum             = { workspace = true }
+thiserror         = { workspace = true }
+tokio-tungstenite = { workspace = true }
 
 [dev-dependencies]
 bmux_tui                 = { workspace = true }
@@ -128,7 +127,6 @@ moosicbox_remote_library = { workspace = true }
 default = [
     "all-decoders",
     "all-sources",
-    "console-subscriber",
     "cpal",
     "dev",
     "egui-wgpu",
@@ -167,7 +165,8 @@ fail-on-warnings = [
     "switchy_env/fail-on-warnings",
 ]
 
-console-subscriber = ["dep:console-subscriber"]
+# Serves the tokio console; `TOKIO_CONSOLE=0` turns it off for a run.
+console-subscriber = ["moosicbox_logging/console-subscriber"]
 
 _calculated_canvas = ["_canvas"]
 _canvas = []

@@ -15,6 +15,12 @@ mod free_log;
 #[cfg(feature = "free_log")]
 pub use free_log::*;
 
+#[cfg(feature = "console-subscriber")]
+pub mod console;
+
+#[cfg(feature = "console-subscriber")]
+pub use console::{console_subscriber_layer, tokio_console_enabled};
+
 #[cfg(feature = "macros")]
 mod macros;
 

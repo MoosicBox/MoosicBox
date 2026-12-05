@@ -21,6 +21,14 @@ free_log_client = { workspace = true, optional = true }
 log             = { workspace = true }
 thiserror       = { workspace = true }
 
+# Tokio console
+console-subscriber = { workspace = true, optional = true }
+switchy_env = { workspace = true, optional = true, features = ["std"] }
+tracing-core = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, optional = true, features = [
+    "registry",
+] }
+
 [dev-dependencies]
 test-log = { workspace = true }
 
@@ -30,8 +38,8 @@ default = ["api", "free_log", "macros"]
 fail-on-warnings = [
     "moosicbox_config?/fail-on-warnings",
     "moosicbox_env_utils?/fail-on-warnings",
+    "switchy_env?/fail-on-warnings",
 ]
-
 
 api = ["free_log_client?/api", "moosicbox_config?/api"]
 
@@ -42,3 +50,11 @@ free_log = [
 ]
 
 macros = []
+
+# Serves the tokio console by default; `TOKIO_CONSOLE=0` turns it off for a run.
+console-subscriber = [
+    "dep:console-subscriber",
+    "dep:switchy_env",
+    "dep:tracing-core",
+    "dep:tracing-subscriber",
+]

@@ -24,6 +24,7 @@ The `MoosicBox` Logging package provides:
 - **`api`**: Enables API features in `free_log_client` (enabled by default)
 - **`free_log`**: Enables `free_log` integration module with init function (enabled by default)
 - **`macros`**: Enables logging macro utilities (enabled by default)
+- **`console-subscriber`**: Serves the [tokio console](https://github.com/tokio-rs/console) (off by default)
 
 ## Installation
 
@@ -77,6 +78,23 @@ The `init` function:
 - Sets default log level to `trace` in debug builds, `info` in release builds
 - Optionally writes logs to a file in the config directory's `logs` subdirectory
 - Supports custom tracing layers
+
+### Serving the Tokio Console
+
+Binaries built with the `console-subscriber` feature serve the tokio console
+without any environment variable. Set `TOKIO_CONSOLE` to `0`, `false`, `no` or
+`off` to turn it off for a run. Add the layer next to your other layers:
+
+```rust,ignore
+let mut layers: Vec<DynLayer> = vec![];
+
+if let Some(layer) = moosicbox_logging::console_subscriber_layer() {
+    layers.push(Box::new(layer));
+}
+```
+
+Binaries forward the feature as their own `console-subscriber` feature, for
+example `cargo run -p moosicbox_server --features console-subscriber`.
 
 ### Using Logging Macros
 
@@ -201,6 +219,7 @@ Conditionally logs at trace level if enabled, otherwise logs at debug level.
 ```text
 src/
 ├── lib.rs           # Feature-gated module exports
+├── console.rs       # Tokio console layer (feature = "console-subscriber")
 ├── free_log.rs      # Free log initialization (feature = "free_log")
 └── macros.rs        # Logging macros (feature = "macros")
 ```

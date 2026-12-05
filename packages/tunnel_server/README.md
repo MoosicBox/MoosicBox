@@ -156,7 +156,7 @@ export ACTIX_WORKERS=4
 
 # Logging
 export RUST_LOG=info
-export TOKIO_CONSOLE=1  # For tokio console debugging
+export TOKIO_CONSOLE=0  # Turns off the tokio console in `console-subscriber` builds
 ```
 
 ## Development
@@ -178,7 +178,7 @@ TUNNEL_ACCESS_TOKEN=your-secure-token cargo build --release --bin moosicbox_tunn
 TUNNEL_ACCESS_TOKEN=your-secure-token RUST_LOG=debug cargo run --bin moosicbox_tunnel_server
 
 # Run with tokio console
-TUNNEL_ACCESS_TOKEN=your-secure-token TOKIO_CONSOLE=1 cargo run --bin moosicbox_tunnel_server
+TUNNEL_ACCESS_TOKEN=your-secure-token cargo run --bin moosicbox_tunnel_server --features console-subscriber
 ```
 
 ## Implementation Notes

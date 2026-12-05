@@ -11,7 +11,7 @@
 //! * `WINDOW_X` - Window X position in pixels (optional)
 //! * `WINDOW_Y` - Window Y position in pixels (optional)
 //! * `MAX_THREADS` - Maximum blocking threads for async runtime (default: 64)
-//! * `TOKIO_CONSOLE` - Enable tokio console subscriber when set to "1" or "true" (requires `console-subscriber` feature)
+//! * `TOKIO_CONSOLE` - Set to "0" or "false" to turn the tokio console off (it runs by default in builds with the `console-subscriber` feature)
 
 // hide console window on Windows in release
 #![cfg_attr(
@@ -52,13 +52,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut layers = vec![];
 
         #[cfg(feature = "console-subscriber")]
-        if matches!(
-            switchy_env::var("TOKIO_CONSOLE").as_deref(),
-            Ok("1" | "true")
-        ) {
-            use moosicbox_log_runtime::DynLayer;
-
-            layers.push(Box::new(console_subscriber::spawn()) as DynLayer);
+        if let Some(layer) = moosicbox_logging::console_subscriber_layer() {
+            layers.push(Box::new(layer) as moosicbox_log_runtime::DynLayer);
         }
 
         #[cfg(target_os = "android")]

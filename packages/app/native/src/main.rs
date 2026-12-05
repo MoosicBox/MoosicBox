@@ -57,13 +57,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut layers = vec![];
 
         #[cfg(feature = "console-subscriber")]
-        if matches!(
-            switchy_env::var("TOKIO_CONSOLE").as_deref(),
-            Ok("1" | "true")
-        ) {
-            use moosicbox_log_runtime::DynLayer;
-
-            layers.push(Box::new(console_subscriber::spawn()) as DynLayer);
+        if let Some(layer) = moosicbox_logging::console_subscriber_layer() {
+            layers.push(Box::new(layer) as moosicbox_log_runtime::DynLayer);
         }
 
         #[cfg(target_os = "android")]

@@ -73,7 +73,7 @@ cargo build --bin moosicbox_marketing_site_lambda_vanilla_js --features "lambda,
 | `WINDOW_X`      | Initial window X position        | (unset)  |
 | `WINDOW_Y`      | Initial window Y position        | (unset)  |
 | `MAX_THREADS`   | Max blocking threads             | `64`     |
-| `TOKIO_CONSOLE` | Enable tokio console (1 or true) | (unset)  |
+| `TOKIO_CONSOLE` | `0` turns off the tokio console  | (unset)  |
 | `RUST_LOG`      | Logging level                    | (unset)  |
 
 ### Runtime Configuration
@@ -225,7 +225,7 @@ cargo run --features "dev,console-subscriber,debug"
 cargo run --features "profiling-puffin,dev"
 
 # Enable Tokio console
-TOKIO_CONSOLE=1 cargo run --features "console-subscriber"
+cargo run --features "console-subscriber"
 ```
 
 ### Asset Management
@@ -338,7 +338,7 @@ RUST_LOG=moosicbox_marketing_site=debug cargo run
 cargo run --features "profiling-puffin"
 
 # Enable Tokio console for async debugging
-TOKIO_CONSOLE=1 cargo run --features "console-subscriber"
+cargo run --features "console-subscriber"
 ```
 
 ## See Also

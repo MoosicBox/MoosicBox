@@ -591,11 +591,9 @@ fn init_log() {
     );
     layers.push(Box::new(free_log_layer.clone()) as DynLayer);
 
-    if matches!(
-        switchy_env::var("TOKIO_CONSOLE").as_deref(),
-        Ok("1" | "true")
-    ) {
-        layers.push(Box::new(console_subscriber::spawn()) as DynLayer);
+    #[cfg(feature = "console-subscriber")]
+    if let Some(layer) = moosicbox_logging::console_subscriber_layer() {
+        layers.push(Box::new(layer) as DynLayer);
     }
 
     #[cfg(target_os = "android")]

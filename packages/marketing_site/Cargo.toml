@@ -41,6 +41,7 @@ moosicbox_log_runtime = { workspace = true, features = [
     "layer-ext",
     "log-compat",
 ] }
+moosicbox_logging = { workspace = true, optional = true }
 moosicbox_marketing_site_ui = { workspace = true }
 switchy_async = { workspace = true, features = [
     "net",
@@ -51,17 +52,15 @@ switchy_async = { workspace = true, features = [
 switchy_env = { workspace = true, features = ["std"] }
 switchy_http = { workspace = true, features = ["reqwest"] }
 
-chrono             = { workspace = true }
-console-subscriber = { workspace = true, optional = true }
-log                = { workspace = true }
-regex              = { workspace = true }
-serde              = { workspace = true }
-serde_json         = { workspace = true }
+chrono     = { workspace = true }
+log        = { workspace = true }
+regex      = { workspace = true }
+serde      = { workspace = true }
+serde_json = { workspace = true }
 
 [features]
 default = [
     "actix",
-    "console-subscriber",
     "dev",
     "egui-wgpu",
     "fltk",
@@ -75,13 +74,15 @@ default = [
 fail-on-warnings = [
     "hyperchad/fail-on-warnings",
     "moosicbox_log_runtime/fail-on-warnings",
+    "moosicbox_logging?/fail-on-warnings",
     "moosicbox_marketing_site_ui/fail-on-warnings",
     "switchy_async/fail-on-warnings",
     "switchy_env/fail-on-warnings",
     "switchy_http/fail-on-warnings",
 ]
 
-console-subscriber = ["dep:console-subscriber"]
+# Serves the tokio console; `TOKIO_CONSOLE=0` turns it off for a run.
+console-subscriber = ["moosicbox_logging/console-subscriber"]
 
 _egui = []
 egui-glow = ["_egui", "hyperchad/renderer-egui-glow"]
