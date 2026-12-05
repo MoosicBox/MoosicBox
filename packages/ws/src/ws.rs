@@ -693,6 +693,44 @@ pub async fn update_session(
     context: Option<&WebsocketContext>,
     payload: &UpdateSession,
 ) -> Result<(), UpdateSessionError> {
+    match context {
+        Some(context) => {
+            update_session_with_actions(
+                config_db,
+                db,
+                sender,
+                Some(&context.player_actions),
+                Some(&context.connection_id),
+                payload,
+            )
+            .await
+        }
+        None => update_session_with_actions(config_db, db, sender, None, None, payload).await,
+    }
+}
+
+/// Updates a session, runs the `player_actions` of the session's audio zone
+/// players, and broadcasts the changes to every websocket client but
+/// `except_connection_id`.
+///
+/// Use this to update a session for no client, such as when its sleep timer
+/// stops it.
+///
+/// # Errors
+///
+/// * If updating the session in the library database fails
+/// * If fetching the updated session or playlist fails
+/// * If fetching audio-zone players for playback updates fails
+/// * If serializing [`OutboundPayload::SessionUpdated`] fails
+/// * If websocket delivery fails
+pub async fn update_session_with_actions(
+    config_db: &ConfigDatabase,
+    db: &LibraryDatabase,
+    sender: &impl WebsocketSender,
+    player_actions: Option<&[(u64, PlayerAction)]>,
+    except_connection_id: Option<&str>,
+    payload: &UpdateSession,
+) -> Result<(), UpdateSessionError> {
     moosicbox_logging::debug_or_trace!(
         ("Updating session id={}", payload.session_id),
         (
@@ -702,7 +740,7 @@ pub async fn update_session(
     );
     moosicbox_session::update_session(db, payload).await?;
 
-    if let Some(actions) = context.map(|x| &x.player_actions)
+    if let Some(actions) = player_actions
         && payload.playback_updated()
         && let Some(session) = moosicbox_session::get_session(db, payload.session_id).await?
     {
@@ -785,9 +823,9 @@ pub async fn update_session(
         }))?
         .to_string();
 
-    if let Some(context) = context {
+    if let Some(connection_id) = except_connection_id {
         sender
-            .send_all_except(&context.connection_id, &session_updated)
+            .send_all_except(connection_id, &session_updated)
             .await?;
     } else {
         sender.send_all(&session_updated).await?;

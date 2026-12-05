@@ -62,6 +62,7 @@ pub(crate) mod db;
 mod events;
 #[cfg(feature = "player")]
 mod players;
+mod schedules;
 #[cfg(feature = "tunnel")]
 mod tunnel;
 mod ws;
@@ -559,6 +560,11 @@ pub async fn run<T>(
     let (ws_server, server_tx) = ws::server::WsServer::new(config_database.clone());
     #[cfg(feature = "player")]
     let handle = server_tx.clone();
+    schedules::init().await;
+    switchy_async::runtime::Handle::current().spawn_with_name(
+        "server: session schedules",
+        schedules::run(server_tx.clone(), CANCELLATION_TOKEN.clone()),
+    );
     WS_SERVER_HANDLE.write().await.replace(server_tx);
 
     #[cfg(feature = "player")]

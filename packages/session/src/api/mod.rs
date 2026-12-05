@@ -14,6 +14,9 @@
 //! * GET `/session-audio-zone` - Get a session's audio zone
 //! * GET `/session-playing` - Check if a session is currently playing
 //! * GET `/play-history` - The most recently played tracks
+//! * GET `/schedules` - A session's sleep timer and scheduled start
+//! * POST `/schedules` - Set a session's sleep timer or scheduled start
+//! * DELETE `/schedules` - Cancel a session's sleep timer or scheduled start
 //!
 //! Connection and player operations:
 //! * POST `/register-connection` - Register a new connection
@@ -35,20 +38,25 @@
 use actix_web::{
     Result, Scope,
     dev::{ServiceFactory, ServiceRequest},
-    error::{ErrorInternalServerError, ErrorNotFound},
+    error::{ErrorBadRequest, ErrorInternalServerError, ErrorNotFound},
     route,
     web::{self, Json},
 };
 use moosicbox_audio_zone::models::{ApiAudioZone, ApiPlayer};
 use moosicbox_music_models::api::ApiTrack;
 use moosicbox_paging::Page;
-use moosicbox_session_models::{ApiConnection, RegisterConnection};
+#[cfg(feature = "openapi")]
+use moosicbox_session_models::{ScheduleTrigger, ScheduleWhen};
+use moosicbox_session_models::{
+    ApiConnection, CreateSessionSchedule, RegisterConnection, ScheduleAction, SessionSchedule,
+};
 use serde::Deserialize;
 use switchy_database::{config::ConfigDatabase, profiles::LibraryDatabase};
 
 use crate::{
     CreatePlayersError,
     models::{ApiPlayedTrack, ApiSession, ApiSessionPlaylist, RegisterPlayer},
+    schedule::ScheduleError,
 };
 
 /// API data models for session endpoints.
@@ -72,6 +80,9 @@ pub fn bind_services<
         .service(register_players_endpoint)
         .service(register_connection_endpoint)
         .service(forget_connection_endpoint)
+        .service(schedules_endpoint)
+        .service(set_schedule_endpoint)
+        .service(delete_schedule_endpoint)
 }
 
 /// `OpenAPI` documentation structure for session-related endpoints.
@@ -89,8 +100,16 @@ pub fn bind_services<
         sessions_endpoint,
         register_players_endpoint,
         forget_connection_endpoint,
+        schedules_endpoint,
+        set_schedule_endpoint,
+        delete_schedule_endpoint,
     ),
     components(schemas(
+        CreateSessionSchedule,
+        ScheduleAction,
+        ScheduleTrigger,
+        ScheduleWhen,
+        SessionSchedule,
         ApiPlayedTrack,
         ApiSessionPlaylist,
         ApiPlayer,
@@ -619,6 +638,135 @@ pub async fn forget_connection_endpoint(
     db: ConfigDatabase,
 ) -> Result<actix_web::HttpResponse> {
     crate::forget_connection(&db, &query.connection_id)
+        .await
+        .map_err(ErrorInternalServerError)?;
+
+    Ok(actix_web::HttpResponse::NoContent().finish())
+}
+
+/// Query parameters naming a session.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSchedulesQuery {
+    /// The session's ID.
+    session_id: u64,
+}
+
+/// Query parameters naming a session's schedule.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionScheduleQuery {
+    /// The session's ID.
+    session_id: u64,
+    /// Which of its schedules: its start or its stop.
+    action: ScheduleAction,
+}
+
+impl From<ScheduleError> for actix_web::Error {
+    fn from(e: ScheduleError) -> Self {
+        match e {
+            ScheduleError::NoSession(_) => ErrorNotFound(e),
+            ScheduleError::EndOfTrackStart | ScheduleError::NoCurrentTrack(_) => ErrorBadRequest(e),
+            ScheduleError::Db(_) => ErrorInternalServerError(e),
+        }
+    }
+}
+
+/// Lists a session's sleep timer and scheduled start.
+///
+/// # Errors
+///
+/// * If reading the schedules from the database fails
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Session"],
+        get,
+        path = "/schedules",
+        description = "Get a session's sleep timer and scheduled start, the earliest first",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("sessionId" = u64, Query, description = "The session's ID"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "The session's schedules",
+                body = Vec<SessionSchedule>,
+            )
+        )
+    )
+)]
+#[route("/schedules", method = "GET")]
+pub async fn schedules_endpoint(
+    query: web::Query<SessionSchedulesQuery>,
+    db: LibraryDatabase,
+) -> Result<Json<Vec<SessionSchedule>>> {
+    Ok(Json(
+        crate::schedule::get_schedules(&db, query.session_id)
+            .await
+            .map_err(ErrorInternalServerError)?,
+    ))
+}
+
+/// Sets a session's sleep timer or scheduled start, replacing the one it had.
+///
+/// # Errors
+///
+/// * If the session doesn't exist
+/// * If a start is asked to wait for the end of a track
+/// * If a sleep timer is asked to wait for the end of the current track and
+///   the session has none
+/// * If saving the schedule fails
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Session"],
+        post,
+        path = "/schedules",
+        description = "Set a session's sleep timer (STOP) or scheduled start (START), replacing the one it had",
+        request_body = CreateSessionSchedule,
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+        ),
+        responses(
+            (status = 200, description = "The schedule", body = SessionSchedule),
+            (status = 400, description = "A start can't wait for the end of a track, and a sleep timer can only wait for one while there's a current track"),
+            (status = 404, description = "No such session"),
+        )
+    )
+)]
+#[route("/schedules", method = "POST")]
+pub async fn set_schedule_endpoint(
+    request: web::Json<CreateSessionSchedule>,
+    db: LibraryDatabase,
+) -> Result<Json<SessionSchedule>> {
+    Ok(Json(crate::set_session_schedule(&db, &request).await?))
+}
+
+/// Cancels a session's sleep timer or scheduled start.
+///
+/// # Errors
+///
+/// * If deleting the schedule from the database fails
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Session"],
+        delete,
+        path = "/schedules",
+        description = "Cancel a session's sleep timer (STOP) or scheduled start (START)",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("sessionId" = u64, Query, description = "The session's ID"),
+            ("action" = ScheduleAction, Query, description = "START or STOP"),
+        ),
+        responses((status = 204, description = "The schedule is cancelled, or there was none"))
+    )
+)]
+#[route("/schedules", method = "DELETE")]
+pub async fn delete_schedule_endpoint(
+    query: web::Query<SessionScheduleQuery>,
+    db: LibraryDatabase,
+) -> Result<actix_web::HttpResponse> {
+    crate::delete_session_schedule(&db, query.session_id, query.action)
         .await
         .map_err(ErrorInternalServerError)?;
 

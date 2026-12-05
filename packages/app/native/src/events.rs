@@ -422,6 +422,7 @@ mod tests {
             },
             repeat: RepeatMode::Off,
             shuffle: Shuffle::Off,
+            schedules: vec![],
         }];
 
         let rollover = UpdateSession {

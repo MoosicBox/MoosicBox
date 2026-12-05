@@ -53,6 +53,8 @@ use switchy_database::{config::ConfigDatabase, profiles::LibraryDatabase};
 
 mod db;
 
+pub mod schedule;
+
 /// Session data models and types.
 ///
 /// This module re-exports types from `moosicbox_session_models`, including:
@@ -192,6 +194,61 @@ pub async fn update_session(
     if session.playing.is_some() || session.position.is_some() || session.playlist.is_some() {
         record_current_track(db, session.session_id).await?;
     }
+
+    if schedule::on_session_updated(db, session).await? {
+        #[cfg(feature = "events")]
+        trigger_schedules_updated();
+    }
+
+    Ok(())
+}
+
+/// Tells the schedules-updated listeners that a session's schedules changed.
+#[cfg(feature = "events")]
+fn trigger_schedules_updated() {
+    switchy_async::runtime::Handle::current().spawn_with_name(
+        "session: schedules updated event",
+        async move {
+            if let Err(e) = crate::events::trigger_schedules_updated_event().await {
+                moosicbox_assert::die_or_error!("Failed to trigger event: {e:?}");
+            }
+        },
+    );
+}
+
+/// Schedules a session's start or stop, replacing the one it had, and tells
+/// the schedules-updated listeners.
+///
+/// # Errors
+///
+/// * See [`schedule::set_schedule`]
+pub async fn set_session_schedule(
+    db: &LibraryDatabase,
+    request: &models::CreateSessionSchedule,
+) -> Result<models::SessionSchedule, schedule::ScheduleError> {
+    let schedule = schedule::set_schedule(db, request).await?;
+
+    #[cfg(feature = "events")]
+    trigger_schedules_updated();
+
+    Ok(schedule)
+}
+
+/// Cancels a session's start or stop, if it has one, and tells the
+/// schedules-updated listeners.
+///
+/// # Errors
+///
+/// * If a database error occurs
+pub async fn delete_session_schedule(
+    db: &LibraryDatabase,
+    session_id: u64,
+    action: models::ScheduleAction,
+) -> Result<(), DatabaseFetchError> {
+    schedule::delete_schedule(db, session_id, action).await?;
+
+    #[cfg(feature = "events")]
+    trigger_schedules_updated();
 
     Ok(())
 }

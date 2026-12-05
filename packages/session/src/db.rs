@@ -195,6 +195,7 @@ pub async fn create_session(
             .audio_zone_id
             .map(|audio_zone_id| PlaybackTarget::AudioZone { audio_zone_id }),
         playlist,
+        schedules: vec![],
     })
 }
 
@@ -364,6 +365,9 @@ pub async fn delete_session(
         .where_eq("session_id", session_id)
         .execute(&**db)
         .await?;
+
+    log::debug!("Deleting session_schedules for session_id={session_id}");
+    crate::schedule::delete_session_schedules(db, session_id).await?;
 
     log::debug!("Deleting session for session_id={session_id}");
     db.delete("sessions")
@@ -601,7 +605,7 @@ async fn session_as_model_query(
     let playback_target_type =
         playback_target_type.and_then(|x| PlaybackTarget::default_from_str(&x));
 
-    match get_session_playlist(&db.into(), id).await? {
+    match get_session_playlist(&db.clone().into(), id).await? {
         Some(playlist) => Ok(Session {
             id,
             name: row.to_value("name")?,
@@ -631,6 +635,7 @@ async fn session_as_model_query(
                 None => None,
             },
             playlist,
+            schedules: crate::schedule::get_schedules(&db.into(), id).await?,
         }),
         None => Err(DatabaseFetchError::InvalidRequest),
     }

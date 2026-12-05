@@ -14,6 +14,7 @@ use std::{
 };
 
 use moosicbox_async_service::async_trait;
+use moosicbox_session::models::UpdateSession;
 use moosicbox_ws::{
     PlayerAction, WebsocketContext, WebsocketDisconnectError, WebsocketMessageError,
     WebsocketSendError, WebsocketSender,
@@ -123,6 +124,15 @@ pub enum Command {
         msg: Msg,
         /// Connection ID to exclude from the broadcast.
         conn: ConnId,
+        /// Channel to signal completion.
+        res_tx: oneshot::Sender<()>,
+    },
+
+    /// Updates a session for no client, such as when its sleep timer stops
+    /// it: runs its audio zone's player actions and tells every client.
+    UpdateSession {
+        /// The update.
+        update: UpdateSession,
         /// Channel to signal completion.
         res_tx: oneshot::Sender<()>,
     },
@@ -311,6 +321,27 @@ impl WsServer {
         Ok(())
     }
 
+    /// Updates a session for no client: runs its audio zone's player actions
+    /// and tells every client.
+    async fn update_session(&self, update: &UpdateSession) {
+        let Some(db) = PROFILES.get(&update.profile) else {
+            log::error!("No database for profile '{}'", update.profile);
+            return;
+        };
+        if let Err(e) = moosicbox_ws::update_session_with_actions(
+            &self.config_db,
+            &db,
+            self,
+            Some(&self.player_actions),
+            None,
+            update,
+        )
+        .await
+        {
+            log::error!("Failed to update session {}: {e:?}", update.session_id);
+        }
+    }
+
     /// Register new session and assign unique ID to this session
     fn connect(&mut self, profile: String, tx: mpsc::Sender<Msg>) -> ConnId {
         log::debug!("Someone joined");
@@ -442,6 +473,11 @@ impl WsServer {
                 let _ = res_tx.send(());
             }
 
+            Command::UpdateSession { update, res_tx } => {
+                ctx.read().await.update_session(&update).await;
+                let _ = res_tx.send(());
+            }
+
             Command::Message { conn, msg, res_tx } => {
                 let response = ctx.read().await.on_message(conn, msg.clone()).await;
                 if let Err(error) = response {
@@ -569,6 +605,23 @@ impl WsServerHandle {
         {
             moosicbox_assert::die_or_error!("Failed to send command: {e:?}");
         }
+    }
+
+    /// Updates a session for no client, such as when its sleep timer stops it,
+    /// and waits for the update to be made.
+    pub async fn update_session(&self, update: UpdateSession) {
+        let (res_tx, res_rx) = oneshot::channel();
+
+        if let Err(e) = self
+            .cmd_tx
+            .send_async(Command::UpdateSession { update, res_tx })
+            .await
+        {
+            moosicbox_assert::die_or_error!("Failed to send command: {e:?}");
+            return;
+        }
+
+        let _ = res_rx.await;
     }
 
     /// Register client message sender and obtain connection ID.

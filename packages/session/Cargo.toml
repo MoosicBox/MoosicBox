@@ -22,6 +22,7 @@ moosicbox_music_models   = { workspace = true, features = ["api"] }
 moosicbox_session_models = { workspace = true }
 switchy_async            = { workspace = true, features = ["sync", "tokio"] }
 switchy_database         = { workspace = true }
+switchy_time             = { workspace = true, features = ["std"] }
 
 # API Dependencies
 actix-web        = { workspace = true, optional = true }
@@ -35,9 +36,11 @@ thiserror  = { workspace = true }
 
 [dev-dependencies]
 moosicbox_schema            = { workspace = true, features = ["sqlite"] }
+pretty_assertions           = { workspace = true }
 serial_test                 = { workspace = true }
 switchy_async               = { workspace = true, features = ["macros", "tokio"] }
 switchy_database_connection = { workspace = true, features = ["sqlite-rusqlite"] }
+switchy_time                = { workspace = true, features = ["simulator", "std"] }
 test-log                    = { workspace = true }
 
 [features]
@@ -53,6 +56,7 @@ fail-on-warnings = [
     "moosicbox_session_models/fail-on-warnings",
     "switchy_async/fail-on-warnings",
     "switchy_database/fail-on-warnings",
+    "switchy_time/fail-on-warnings",
 ]
 
 api = [

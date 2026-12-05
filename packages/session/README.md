@@ -226,6 +226,40 @@ async fn query_sessions(db: &LibraryDatabase) -> Result<(), Box<dyn std::error::
 }
 ```
 
+### Sleep Timers and Scheduled Starts
+
+A session can have a sleep timer, which stops it after some minutes or at the
+end of its current track, and a scheduled start, which plays its queue at a
+time. They're kept in the library database, so they survive restarts, and a
+session has at most one of each. An end-of-track sleep timer is dropped when
+the session pauses or stops, since there's nothing left for it to stop.
+
+```rust
+use moosicbox_session::{
+    models::{CreateSessionSchedule, ScheduleAction, ScheduleWhen},
+    set_session_schedule,
+};
+
+async fn sleep_in_half_an_hour(db: &LibraryDatabase) -> Result<(), Box<dyn std::error::Error>> {
+    set_session_schedule(
+        db,
+        &CreateSessionSchedule {
+            session_id: 1,
+            action: ScheduleAction::Stop,
+            when: ScheduleWhen::InMinutes { minutes: 30 },
+        },
+    )
+    .await?;
+    Ok(())
+}
+```
+
+Something has to run them: the server takes the due ones with
+`schedule::take_due_schedules` when `schedule::next_run_at` comes, or when the
+`events` feature's schedules-updated event fires, and sends each session the
+update from `schedule::schedule_update`. Starts missed by more than ten minutes,
+such as while the server was off, are dropped.
+
 ### API Endpoints (`api` feature)
 
 When the `api` feature is enabled, mount the session endpoints with `api::bind_services`:
@@ -237,7 +271,7 @@ use moosicbox_session::api::bind_services;
 let app = App::new().service(bind_services(web::scope("/session")));
 ```
 
-This binds session routes including `/session`, `/sessions`, `/session-playlist`, `/session-playlist-tracks`, `/session-audio-zone`, `/session-playing`, `/register-players`, and `/register-connection`.
+This binds session routes including `/session`, `/sessions`, `/session-playlist`, `/session-playlist-tracks`, `/session-audio-zone`, `/session-playing`, `/register-players`, `/register-connection`, and `/schedules` (GET, POST and DELETE a session's sleep timer and scheduled start).
 
 ### OpenAPI Documentation (`api` + `openapi` features)
 

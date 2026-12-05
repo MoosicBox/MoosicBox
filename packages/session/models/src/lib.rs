@@ -14,6 +14,12 @@ use serde::{Deserialize, Serialize};
 use strum_macros::{AsRefStr, EnumString};
 use switchy_database::{AsId, DatabaseValue};
 
+pub mod schedule;
+
+pub use schedule::{
+    CreateSessionSchedule, ScheduleAction, ScheduleTrigger, ScheduleWhen, SessionSchedule,
+};
+
 /// Request to associate a session with an audio zone.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -541,6 +547,9 @@ pub struct Session {
     pub shuffle: Shuffle,
     /// The session's playlist.
     pub playlist: SessionPlaylist,
+    /// The session's sleep timer and scheduled start, if it has them.
+    #[serde(default)]
+    pub schedules: Vec<SessionSchedule>,
 }
 
 /// Converts a database row into a `Session`.
@@ -626,6 +635,19 @@ pub struct ApiSession {
     pub shuffle: Shuffle,
     /// The session's playlist.
     pub playlist: ApiSessionPlaylist,
+    /// The session's sleep timer and scheduled start, if it has them.
+    #[serde(default)]
+    pub schedules: Vec<SessionSchedule>,
+}
+
+impl ApiSession {
+    /// The session's schedule that does `action`, if it has one.
+    #[must_use]
+    pub fn schedule(&self, action: ScheduleAction) -> Option<&SessionSchedule> {
+        self.schedules
+            .iter()
+            .find(|schedule| schedule.action == action)
+    }
 }
 
 /// Converts a `Session` to an `ApiSession`.
@@ -644,6 +666,7 @@ impl From<Session> for ApiSession {
             repeat: value.repeat,
             shuffle: value.shuffle,
             playlist: value.playlist.into(),
+            schedules: value.schedules,
         }
     }
 }
