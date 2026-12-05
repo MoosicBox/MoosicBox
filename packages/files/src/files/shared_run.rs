@@ -359,7 +359,7 @@ fn output_key(quality: PlaybackQuality) -> String {
 
 /// The cache key of a run: the source (by track id, else path or URL, with any request
 /// headers) and the output format.
-fn track_key(source: &TrackSource, quality: PlaybackQuality) -> String {
+pub(crate) fn track_key(source: &TrackSource, quality: PlaybackQuality) -> String {
     let output_format = output_key(quality);
     match source {
         TrackSource::LocalFilePath {

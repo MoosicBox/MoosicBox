@@ -51,19 +51,31 @@ pub fn bind_services<
 >(
     scope: Scope<T>,
 ) -> Scope<T> {
-    scope
+    let scope = scope
         .service(get_silence_endpoint)
         .service(track_endpoint)
         .service(track_visualization_stream_endpoint)
         .service(track_visualization_endpoint)
         .service(track_info_endpoint)
         .service(tracks_info_endpoint)
-        .service(track_urls_endpoint)
+        .service(track_urls_endpoint);
+    #[cfg(feature = "encoder-aac")]
+    let scope = scope
+        .service(segmented::hls_master_playlist_endpoint)
+        .service(segmented::hls_media_playlist_endpoint)
+        .service(segmented::dash_manifest_endpoint)
+        .service(segmented::init_segment_endpoint)
+        .service(segmented::media_segment_endpoint);
+    scope
         .service(artist_source_artwork_endpoint)
         .service(artist_cover_endpoint)
         .service(album_source_artwork_endpoint)
         .service(album_artwork_endpoint)
 }
+
+/// Segmented streaming endpoints: tracks as HLS and MPEG-DASH.
+#[cfg(feature = "encoder-aac")]
+pub mod segmented;
 
 /// `OpenAPI` documentation container for file service endpoints.
 ///
@@ -73,6 +85,7 @@ pub fn bind_services<
 #[derive(utoipa::OpenApi)]
 #[openapi(
     tags((name = "Files")),
+    modifiers(&SegmentedStreamingPaths),
     paths(
         track_visualization_endpoint,
         track_visualization_stream_endpoint,
@@ -100,6 +113,19 @@ pub fn bind_services<
     ))
 )]
 pub struct Api;
+
+/// Adds the segmented streaming endpoints to [`Api`] when they are built.
+#[cfg(feature = "openapi")]
+struct SegmentedStreamingPaths;
+
+#[cfg(feature = "openapi")]
+impl utoipa::Modify for SegmentedStreamingPaths {
+    #[allow(unused_variables)]
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        #[cfg(feature = "encoder-aac")]
+        openapi.merge(<segmented::Api as utoipa::OpenApi>::openapi());
+    }
+}
 
 impl From<TrackSourceError> for actix_web::Error {
     fn from(e: TrackSourceError) -> Self {

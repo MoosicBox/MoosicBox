@@ -11370,6 +11370,7 @@ dependencies = [
  "moosicbox_audio_pipeline",
  "moosicbox_audiotags",
  "moosicbox_config",
+ "moosicbox_dash",
  "moosicbox_image",
  "moosicbox_music_api",
  "moosicbox_music_models",
@@ -11394,6 +11395,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tokio-util",
+ "url 2.5.8",
  "utoipa",
 ]
 

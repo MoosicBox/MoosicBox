@@ -42,6 +42,39 @@ already in the requested format, and each setting is its own shared run.
 Responses carry `x-moosicbox-transcode-tier` and DLNA headers (`dlna` module) describing what they
 are.
 
+### Segmented streaming (HLS and MPEG-DASH)
+
+With the `api` and `encoder-aac` features, a track can also be streamed in segments, for
+players that want HLS or DASH. The track is encoded to AAC-LC at each bitrate a client asks
+for and packaged as fragmented MP4: one initialization segment and numbered media segments of
+about the requested duration, which played in order are the whole track. Every bitrate has
+the same segments, so a player can switch bitrates between any two of them.
+
+| Endpoint | Returns |
+| --- | --- |
+| `GET /files/track/hls/master.m3u8` | The HLS multivariant playlist: a media playlist per bitrate |
+| `GET /files/track/hls/media.m3u8` | The HLS media playlist of one bitrate |
+| `GET /files/track/dash/manifest.mpd` | The DASH manifest, with a representation per bitrate |
+| `GET /files/track/{hls,dash}/init.mp4` | The initialization segment of one bitrate |
+| `GET /files/track/{hls,dash}/{number}.m4s` | Media segment `number` (from 1) of one bitrate |
+
+They all take the track's `trackId`, and optionally its `source` and source `quality`, as
+`/track` does, plus:
+
+- `bitrates`: the bitrates a playlist or manifest lists, in kbps, comma separated (320, 256,
+  192 and 128 when not given)
+- `bitrate`: the bitrate of a media playlist or segment (320 when not given)
+- `segmentDuration`: about how long each segment is, in seconds, from 1 to 30 (6 when not
+  given)
+
+Addresses in playlists and manifests are relative and keep the query they were requested
+with (so a `moosicboxProfile` or credentials there carry over), so a player only needs the
+first URL, for example `/files/track/hls/master.m3u8?trackId=123&moosicboxProfile=master`.
+
+The first request for a bitrate encodes the whole track before it answers (the DASH manifest
+encodes the first bitrate it lists). Encoded tracks are kept in memory, up to 256 MiB, and
+the least recently used are dropped first. MPEG-TS and WebM segments aren't offered.
+
 ## Installation
 
 Add this to your `Cargo.toml`:

@@ -12,6 +12,7 @@
 //! * `api` - Actix-web HTTP endpoints for file services
 //! * `files` - Core file handling and track management
 //! * `range` - Byte range parsing for partial content requests
+//! * `encoder-aac` (with `files`) - Segmented streaming: tracks as HLS and MPEG-DASH (`segmented`)
 //! * `image` / `libvips` - Image resizing and processing
 //! * Format-specific features: `format-aac`, `format-flac`, `format-mp3`, `format-opus`
 //!
@@ -63,6 +64,10 @@ pub mod api;
 /// Includes functionality for managing track files, cover images, and audio visualization data.
 #[cfg(feature = "files")]
 pub mod files;
+
+/// Segmented streaming: tracks served as HLS and MPEG-DASH, in fragmented MP4 AAC segments.
+#[cfg(all(feature = "files", feature = "encoder-aac"))]
+pub mod segmented;
 
 /// DLNA streaming headers: time seeks and content features (spec/audio-pipeline D15).
 #[cfg(feature = "files")]
