@@ -344,6 +344,60 @@ mod db_impl {
         Ok(profiles)
     }
 
+    /// Why a profile couldn't be deleted with [`delete_other_profile`].
+    #[derive(Debug, thiserror::Error)]
+    pub enum DeleteOtherProfileError {
+        /// The profile is the one in use, so deleting it would leave its user
+        /// without one.
+        #[error("Profile '{0}' is in use; switch to another profile before deleting it")]
+        InUse(String),
+        /// The profile is the only one, so there's nothing to fall back to.
+        #[error("Profile '{0}' is the only profile")]
+        OnlyProfile(String),
+        /// There's no profile by that name.
+        #[error("Profile '{0}' does not exist")]
+        NotFound(String),
+        /// Reading or deleting the profile failed.
+        #[error(transparent)]
+        DatabaseFetch(#[from] DatabaseFetchError),
+    }
+
+    /// Deletes the profile `name` unless it's the `active` one or the only one.
+    ///
+    /// What the server keeps for the profile, such as its library, goes with
+    /// it. The profile a request comes from, and the only profile left, stay:
+    /// deleting either would leave someone without a profile to fall back to.
+    ///
+    /// # Errors
+    ///
+    /// * [`DeleteOtherProfileError::InUse`] if `name` is the `active` profile
+    /// * [`DeleteOtherProfileError::NotFound`] if there's no profile `name`
+    /// * [`DeleteOtherProfileError::OnlyProfile`] if `name` is the only profile
+    /// * [`DeleteOtherProfileError::DatabaseFetch`] if a database error occurs
+    pub async fn delete_other_profile(
+        db: &ConfigDatabase,
+        name: &str,
+        active: &str,
+    ) -> Result<models::Profile, DeleteOtherProfileError> {
+        if name == active {
+            return Err(DeleteOtherProfileError::InUse(name.to_string()));
+        }
+
+        let profiles = crate::db::get_profiles(db).await?;
+        if !profiles.iter().any(|profile| profile.name == name) {
+            return Err(DeleteOtherProfileError::NotFound(name.to_string()));
+        }
+        if profiles.len() < 2 {
+            return Err(DeleteOtherProfileError::OnlyProfile(name.to_string()));
+        }
+
+        delete_profile(db, name)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| DeleteOtherProfileError::NotFound(name.to_string()))
+    }
+
     /// Creates a new profile with the given name.
     ///
     /// After creation, triggers a profile update event to notify other components.

@@ -15,6 +15,7 @@ examples = false
 
 [dependencies]
 moosicbox_assert = { workspace = true, optional = true }
+moosicbox_auth = { workspace = true, optional = true }
 moosicbox_profiles = { workspace = true, optional = true, features = [
     "events",
 ] }
@@ -42,14 +43,19 @@ switchy_fs = { workspace = true, features = ["std", "sync"], optional = true }
 thiserror  = { workspace = true, optional = true }
 
 [dev-dependencies]
-serial_test = { workspace = true }
-test-log    = { workspace = true }
+actix-web                 = { workspace = true }
+moosicbox_schema          = { workspace = true, features = ["sqlite"] }
+serial_test               = { workspace = true }
+switchy                   = { workspace = true, features = ["database-connection-sqlite-sqlx"] }
+switchy_schema_test_utils = { workspace = true, features = ["sqlite"] }
+test-log                  = { workspace = true }
 
 [features]
 default = ["api", "db", "file", "openapi"]
 
 fail-on-warnings = [
     "moosicbox_assert?/fail-on-warnings",
+    "moosicbox_auth?/fail-on-warnings",
     "moosicbox_json_utils?/fail-on-warnings",
     "moosicbox_profiles?/fail-on-warnings",
     "switchy_database?/fail-on-warnings",
@@ -77,7 +83,9 @@ file = [
 api = [
     "db",
     "dep:actix-web",
+    "dep:moosicbox_auth",
+    "moosicbox_auth?/api",
     "moosicbox_profiles?/api",
     "switchy_database?/api",
 ]
-openapi = ["api", "dep:utoipa"]
+openapi = ["api", "dep:utoipa", "moosicbox_auth?/openapi"]
