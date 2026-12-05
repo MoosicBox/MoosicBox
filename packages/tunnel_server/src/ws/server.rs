@@ -101,12 +101,18 @@ pub enum Command {
 
     /// Broadcast or send a WebSocket message to clients.
     WsMessage {
+        /// The client ID of the sender the message came from. Only that
+        /// sender's clients receive it.
+        client_id: String,
         /// The WebSocket message to send.
         message: TunnelWsResponse,
     },
 
     /// Broadcast or send a binary WebSocket message to clients.
     WsBinaryMessage {
+        /// The client ID of the sender the message came from. Only that
+        /// sender's clients receive it.
+        client_id: String,
         /// The binary WebSocket message to send.
         message: TunnelWsBinaryMessage,
     },
@@ -315,19 +321,21 @@ impl service::Processor for service::Service {
                 }
             },
 
-            Command::WsMessage { message } => {
+            Command::WsMessage { client_id, message } => {
                 ctx.read().await.route_ws_message(
-                    message.body.to_string().into(),
-                    message.to_connection_ids,
-                    message.exclude_connection_ids,
+                    &client_id,
+                    &message.body.to_string().into(),
+                    message.to_connection_ids.as_deref(),
+                    message.exclude_connection_ids.as_deref(),
                 );
             }
 
-            Command::WsBinaryMessage { message } => {
+            Command::WsBinaryMessage { client_id, message } => {
                 ctx.read().await.route_ws_message(
-                    message.bytes.into(),
-                    message.to_connection_ids,
-                    message.exclude_connection_ids,
+                    &client_id,
+                    &message.bytes.into(),
+                    message.to_connection_ids.as_deref(),
+                    message.exclude_connection_ids.as_deref(),
                 );
             }
 
@@ -458,59 +466,49 @@ impl WsServer {
         }
     }
 
-    /// Send a WebSocket message from a sender to the connections it is
-    /// addressed to: the listed connections if there are any, otherwise every
-    /// client except the excluded ones.
+    /// Send a WebSocket message from the sender for `client_id` to the
+    /// clients it is addressed to: the listed connections if there are any,
+    /// otherwise every one of its clients except the excluded ones.
+    ///
+    /// Only clients connected for `client_id` receive the message, so one
+    /// `MoosicBox` server's events never reach another server's clients. A
+    /// client that can't be reached doesn't stop the others from receiving it.
     fn route_ws_message(
         &self,
-        msg: Msg,
-        to_connection_ids: Option<Vec<ConnId>>,
-        exclude_connection_ids: Option<Vec<ConnId>>,
+        client_id: &str,
+        msg: &Msg,
+        to_connection_ids: Option<&[ConnId]>,
+        exclude_connection_ids: Option<&[ConnId]>,
     ) {
-        if let Some(to_connection_ids) = to_connection_ids {
-            for conn_id in to_connection_ids {
-                if let Err(error) = self.send_message_to(conn_id, msg.clone()) {
-                    log::error!("Failed to send ws message to {conn_id}: {error:?}");
-                }
-            }
-        } else if let Some(exclude_connection_ids) = exclude_connection_ids {
-            if let Err(error) = self.broadcast_except(&exclude_connection_ids, msg) {
-                log::error!("Failed to broadcast_except ws message: {error:?}");
-            }
-        } else if let Err(error) = self.broadcast(msg) {
-            log::error!("Failed to broadcast ws message: {error:?}");
-        }
-    }
+        log::debug!(
+            "Routing ws message client_id={client_id} to={to_connection_ids:?} exclude={exclude_connection_ids:?} size={}",
+            msg.size()
+        );
+        let recipients = self
+            .client_ids
+            .iter()
+            .filter(|(_, id)| id.as_str() == client_id)
+            .map(|(conn_id, _)| *conn_id)
+            .filter(|conn_id| {
+                to_connection_ids
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(conn_id))
+            })
+            .filter(|conn_id| {
+                exclude_connection_ids
+                    .as_ref()
+                    .is_none_or(|ids| !ids.contains(conn_id))
+            });
 
-    /// Send message directly to the user.
-    fn broadcast(&self, msg: impl Into<Msg>) -> Result<(), WebsocketMessageError> {
-        log::debug!("Broadcasting message");
-        let message = msg.into();
-
-        for session in self.clients.values() {
-            // errors if client disconnected abruptly and hasn't been timed-out yet
-            session.send(message.clone())?;
-        }
-        Ok(())
-    }
-
-    /// Send message directly to the user.
-    fn broadcast_except(
-        &self,
-        ids: &[ConnId],
-        msg: impl Into<Msg>,
-    ) -> Result<(), WebsocketMessageError> {
-        log::debug!("Broadcasting message except {ids:?}");
-        let message = msg.into();
-
-        for (id, session) in &self.clients {
-            if ids.contains(id) {
+        for conn_id in recipients {
+            let Some(client) = self.clients.get(&conn_id) else {
                 continue;
-            }
+            };
             // errors if client disconnected abruptly and hasn't been timed-out yet
-            session.send(message.clone())?;
+            if let Err(error) = client.send(msg.clone()) {
+                log::error!("Failed to send ws message to {conn_id}: {error:?}");
+            }
         }
-        Ok(())
     }
 
     /// Register new session and assign unique ID to this session
@@ -730,9 +728,10 @@ impl service::Handle {
 
     /// Broadcast or send a WebSocket message to client connections.
     ///
-    /// Sends a WebSocket message to specific connections (via `to_connection_ids`),
-    /// broadcasts to all except specific connections (via `exclude_connection_ids`),
-    /// or broadcasts to all client connections.
+    /// Sends a WebSocket message from the sender for `client_id` to specific
+    /// connections (via `to_connection_ids`), to all except specific
+    /// connections (via `exclude_connection_ids`), or to all of its clients.
+    /// Clients of other client IDs never receive it.
     ///
     /// # Errors
     ///
@@ -741,10 +740,17 @@ impl service::Handle {
     /// # Panics
     ///
     /// * Panics if sending the command to the server fails.
-    pub async fn ws_message(&self, message: TunnelWsResponse) -> Result<(), WsRequestError> {
-        self.send_command_async(Command::WsMessage { message })
-            .await
-            .unwrap();
+    pub async fn ws_message(
+        &self,
+        client_id: &str,
+        message: TunnelWsResponse,
+    ) -> Result<(), WsRequestError> {
+        self.send_command_async(Command::WsMessage {
+            client_id: client_id.to_string(),
+            message,
+        })
+        .await
+        .unwrap();
 
         Ok(())
     }
@@ -758,10 +764,14 @@ impl service::Handle {
     /// * Returns [`CommanderError`] if the server command channel is closed.
     pub async fn ws_binary_message(
         &self,
+        client_id: &str,
         message: TunnelWsBinaryMessage,
     ) -> Result<(), CommanderError> {
-        self.send_command_async(Command::WsBinaryMessage { message })
-            .await
+        self.send_command_async(Command::WsBinaryMessage {
+            client_id: client_id.to_string(),
+            message,
+        })
+        .await
     }
 
     /// Send a WebSocket response back to the originating connection.
@@ -949,9 +959,10 @@ mod tests {
         let mut client_b = add_client(&mut server, 51, "binary-test");
 
         server.route_ws_message(
-            bytes::Bytes::from_static(&[1, 2, 3]).into(),
+            "binary-test",
+            &bytes::Bytes::from_static(&[1, 2, 3]).into(),
             None,
-            Some(vec![51]),
+            Some(&[51]),
         );
 
         assert_eq!(
@@ -967,9 +978,35 @@ mod tests {
         let mut client_a = add_client(&mut server, 60, "text-test");
         let mut client_b = add_client(&mut server, 61, "text-test");
 
-        server.route_ws_message("hello".into(), Some(vec![61]), None);
+        server.route_ws_message("text-test", &"hello".into(), Some(&[61]), None);
 
         assert!(client_a.try_recv().is_err());
         assert_eq!(client_b.try_recv().unwrap(), Msg::Text("hello".to_string()));
+    }
+
+    #[test]
+    fn ws_messages_only_reach_the_senders_own_clients() {
+        let mut server = WsServer::new();
+        let mut mine = add_client(&mut server, 70, "scope-test-mine");
+        let mut theirs = add_client(&mut server, 71, "scope-test-theirs");
+
+        server.route_ws_message("scope-test-mine", &"everyone".into(), None, None);
+        server.route_ws_message("scope-test-mine", &"all but 70".into(), None, Some(&[70]));
+        server.route_ws_message("scope-test-mine", &"to 71".into(), Some(&[71]), None);
+
+        assert_eq!(mine.try_recv().unwrap(), Msg::Text("everyone".to_string()));
+        assert!(mine.try_recv().is_err());
+        assert!(theirs.try_recv().is_err());
+    }
+
+    #[test]
+    fn an_unreachable_client_does_not_stop_the_others() {
+        let mut server = WsServer::new();
+        drop(add_client(&mut server, 80, "unreachable-test"));
+        let mut reachable = add_client(&mut server, 81, "unreachable-test");
+
+        server.route_ws_message("unreachable-test", &"hi".into(), None, None);
+
+        assert_eq!(reachable.try_recv().unwrap(), Msg::Text("hi".to_string()));
     }
 }

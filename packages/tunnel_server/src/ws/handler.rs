@@ -109,7 +109,9 @@ pub async fn handle_ws(
                             if let Ok(response) = serde_json::from_str::<TunnelWsResponse>(text) {
                                 if response.request_id == 0 {
                                     log::debug!("Propagating ws message {text}");
-                                    if let Err(err) = ws_server.ws_message(response).await {
+                                    if let Err(err) =
+                                        ws_server.ws_message(&client_id, response).await
+                                    {
                                         log::error!(
                                             "Failed to propagate ws message from tunnel_server: {err:?}"
                                         );
@@ -148,7 +150,7 @@ pub async fn handle_ws(
                     } else if TunnelWsBinaryMessage::is_ws_message(&bytes) {
                         match TunnelWsBinaryMessage::try_from(bytes) {
                             Ok(message) => {
-                                ws_server.ws_binary_message(message).await?;
+                                ws_server.ws_binary_message(&client_id, message).await?;
                             }
                             Err(err) => {
                                 log::error!("Invalid binary ws message: {err:?}");
