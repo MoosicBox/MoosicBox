@@ -792,7 +792,11 @@ pub enum LibraryArtistAlbumsError {
     DatabaseFetch(#[from] DatabaseFetchError),
 }
 
-/// Retrieves a paginated list of albums for a specific artist.
+/// Retrieves a paginated list of albums for a specific artist, highest ID
+/// first.
+///
+/// The database counts the albums and reads only as many as the page
+/// reaches. Without a limit, the page holds every album from `offset` on.
 ///
 /// # Errors
 ///
@@ -808,21 +812,27 @@ pub async fn artist_albums(
     album_type: Option<LibraryAlbumType>,
 ) -> PagingResult<LibraryAlbum, LibraryArtistAlbumsError> {
     let offset = offset.unwrap_or(0);
-    let limit = limit.unwrap_or(100);
 
-    let items = db::get_artist_albums(db, artist_id).await?;
-    let items = if let Some(album_type) = album_type {
-        items
-            .into_iter()
-            .filter(|x| x.album_type == album_type)
-            .collect()
+    // Library albums don't store a type, so every one of them reads as the
+    // default type and no album has any other
+    let (items, total) = if album_type.is_some_and(|x| x != LibraryAlbumType::default()) {
+        (vec![], 0)
     } else {
-        items
+        let total =
+            u32::try_from(db::count_artist_albums(db, artist_id).await?).unwrap_or(u32::MAX);
+        let items = db::get_first_artist_albums(
+            db,
+            artist_id,
+            limit.map(|limit| rows_through(offset, limit)),
+        )
+        .await?
+        .into_iter()
+        .skip(offset as usize)
+        .collect::<Vec<_>>();
+        (items, total)
     };
+    let limit = limit.unwrap_or(total);
     log::trace!("Received artist albums response: {items:?}");
-
-    #[allow(clippy::cast_possible_truncation)]
-    let total = items.len() as u32;
 
     let db = db.to_owned();
     let artist_id = artist_id.clone();
@@ -856,7 +866,11 @@ pub enum LibraryAlbumTracksError {
     DatabaseFetch(#[from] DatabaseFetchError),
 }
 
-/// Retrieves a paginated list of tracks for a specific album.
+/// Retrieves a paginated list of tracks for a specific album, by track
+/// number.
+///
+/// The database counts the tracks and reads only as many as the page
+/// reaches. Without a limit, the page holds every track from `offset` on.
 ///
 /// # Errors
 ///
@@ -871,13 +885,15 @@ pub async fn album_tracks(
     limit: Option<u32>,
 ) -> PagingResult<LibraryTrack, LibraryAlbumTracksError> {
     let offset = offset.unwrap_or(0);
-    let limit = limit.unwrap_or(100);
-
-    let items = db::get_album_tracks(db, album_id).await?;
+    let total = u32::try_from(db::count_album_tracks(db, album_id).await?).unwrap_or(u32::MAX);
+    let items =
+        db::get_first_album_tracks(db, album_id, limit.map(|limit| rows_through(offset, limit)))
+            .await?
+            .into_iter()
+            .skip(offset as usize)
+            .collect::<Vec<_>>();
+    let limit = limit.unwrap_or(total);
     log::trace!("Received album tracks response: {items:?}");
-
-    #[allow(clippy::cast_possible_truncation)]
-    let total = items.len() as u32;
 
     let db = db.to_owned();
     let album_id = album_id.clone();

@@ -1,14 +1,15 @@
-//! Artist and track listings page in the database and still return exactly
-//! what paging the full list in memory returned. The same checks, along with
-//! the album listings, run against `PostgreSQL` when `POSTGRES_TEST_URL` is
-//! set.
+//! Artist and track listings, album tracks and artist albums page in the
+//! database and still return exactly what paging the full list in memory
+//! returned. The same checks, along with the album listings, run against
+//! `PostgreSQL` when `POSTGRES_TEST_URL` is set.
 
 use std::sync::Arc;
 
 use moosicbox_library::{
+    album_tracks, artist_albums,
     db::{self, Hidden},
     favorite_albums, favorite_artists, favorite_tracks, filter_albums,
-    models::{HiddenKind, LibraryArtist},
+    models::{HiddenKind, LibraryAlbumType, LibraryArtist},
     sort_albums,
 };
 use moosicbox_music_api_models::{AlbumFilters, AlbumsRequest};
@@ -354,6 +355,148 @@ async fn assert_album_pages_match_in_memory(db: &LibraryDatabase) {
     }
 }
 
+/// More albums for artist 1 on top of [`seed`]: one with tracks of two
+/// formats, one hidden and one without tracks, and tracks for album 8 that
+/// share a number.
+async fn seed_artist_albums(db: &LibraryDatabase) {
+    for (id, title) in [
+        (8, "Let It Be"),
+        (9, "Revolver"),
+        (10, "Hidden Beatles"),
+        (11, "No Tracks"),
+    ] {
+        add_album(db, id, 1, title, "2024-06-01 00:00:00").await;
+    }
+
+    let local = TrackApiSource::Local;
+    let tidal_track = TrackApiSource::Api(tidal());
+    let tracks: [TrackSeed<'_>; 6] = [
+        (8, &local, &[(16, 44_100), (24, 96_000)]),
+        (8, &local, &[(16, 44_100)]),
+        (8, &local, &[]),
+        (9, &local, &[(24, 192_000)]),
+        (9, &tidal_track, &[]),
+        (10, &local, &[(16, 44_100)]),
+    ];
+    for (id, (album_id, source, sizes)) in (13..).zip(tracks) {
+        add_track(db, id, album_id, source, sizes).await;
+    }
+    // Two tracks with the same number keep their order from page to page
+    db.update("tracks")
+        .value("number", 1_i64)
+        .where_in("id", vec![13_i64, 14])
+        .execute(&**db)
+        .await
+        .unwrap();
+
+    assert!(
+        db::set_hidden(db, HiddenKind::Album, 10, true)
+            .await
+            .unwrap()
+    );
+}
+
+/// Album tracks and artist albums, paged in the database, against paging
+/// the full lists in memory.
+async fn assert_album_contents_match_in_memory(db: &LibraryDatabase) {
+    let album_ids = [1_u64, 8, 6, 99];
+    for album_id in album_ids {
+        let album_id = Id::Number(album_id);
+        let all = db::get_album_tracks(db, &album_id).await.unwrap();
+        let total = u32::try_from(all.len()).unwrap();
+        assert_eq!(
+            db::count_album_tracks(db, &album_id).await.unwrap(),
+            u64::from(total)
+        );
+
+        for (offset, limit) in pages() {
+            let response = album_tracks(db, &album_id, offset, limit).await.unwrap();
+
+            assert_eq!(
+                response.total(),
+                Some(total),
+                "{album_id} {offset:?} {limit:?}"
+            );
+            assert_eq!(response.offset(), offset.unwrap_or(0));
+            assert_eq!(response.limit(), limit.unwrap_or(total));
+            assert_eq!(
+                response.items(),
+                &page_of(&all, offset, limit)[..],
+                "{album_id} {offset:?} {limit:?}"
+            );
+        }
+    }
+
+    // A track has a row for each size of its format, tracks by number
+    let tracks = db::get_album_tracks(db, &Id::Number(8)).await.unwrap();
+    assert_eq!(
+        tracks.iter().map(|x| x.id).collect::<Vec<_>>(),
+        vec![13, 13, 14, 15]
+    );
+
+    for artist_id in [1_u64, 4, 5, 99] {
+        let artist_id = Id::Number(artist_id);
+        let all = db::get_artist_albums(db, &artist_id).await.unwrap();
+        let total = u32::try_from(all.len()).unwrap();
+        assert_eq!(
+            db::count_artist_albums(db, &artist_id).await.unwrap(),
+            u64::from(total)
+        );
+
+        for album_type in [None, Some(LibraryAlbumType::Lp)] {
+            for (offset, limit) in pages() {
+                let response = artist_albums(db, &artist_id, offset, limit, album_type)
+                    .await
+                    .unwrap();
+
+                assert_eq!(
+                    response.total(),
+                    Some(total),
+                    "{artist_id} {offset:?} {limit:?}"
+                );
+                assert_eq!(response.offset(), offset.unwrap_or(0));
+                assert_eq!(response.limit(), limit.unwrap_or(total));
+                assert_eq!(
+                    response.items(),
+                    &page_of(&all, offset, limit)[..],
+                    "{artist_id} {offset:?} {limit:?}"
+                );
+            }
+        }
+
+        // Library albums have no other type
+        let response = artist_albums(
+            db,
+            &artist_id,
+            None,
+            None,
+            Some(LibraryAlbumType::EpsAndSingles),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.total(), Some(0));
+        assert!(response.items().is_empty());
+    }
+
+    // Highest ID first, without the hidden album; the one with tracks of
+    // two qualities has a version for each
+    let albums = db::get_artist_albums(db, &Id::Number(1)).await.unwrap();
+    assert_eq!(
+        albums.iter().map(|x| x.id).collect::<Vec<_>>(),
+        vec![11, 9, 8, 1]
+    );
+    assert_eq!(albums[1].versions.len(), 2);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn album_tracks_and_artist_albums_match_paging_in_memory() {
+    let db = sqlite_library().await;
+    seed(&db).await;
+    seed_artist_albums(&db).await;
+
+    assert_album_contents_match_in_memory(&db).await;
+}
+
 #[test_log::test(switchy_async::test)]
 async fn artist_pages_match_paging_in_memory() {
     let db = sqlite_library().await;
@@ -387,8 +530,9 @@ mod postgres {
     use switchy_database_connection::{Credentials, init_postgres_sqlx};
 
     use super::{
-        assert_album_pages_match_in_memory, assert_artist_pages_match_in_memory,
-        assert_track_pages_match_in_memory, seed,
+        assert_album_contents_match_in_memory, assert_album_pages_match_in_memory,
+        assert_artist_pages_match_in_memory, assert_track_pages_match_in_memory, seed,
+        seed_artist_albums,
     };
 
     async fn fresh_library(name: &str) -> Option<LibraryDatabase> {
@@ -428,5 +572,16 @@ mod postgres {
         assert_artist_pages_match_in_memory(&db).await;
         assert_track_pages_match_in_memory(&db).await;
         assert_album_pages_match_in_memory(&db).await;
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn album_contents_on_postgres() {
+        let Some(db) = fresh_library("moosicbox_library_album_contents").await else {
+            return;
+        };
+        seed(&db).await;
+        seed_artist_albums(&db).await;
+
+        assert_album_contents_match_in_memory(&db).await;
     }
 }

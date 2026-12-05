@@ -770,7 +770,8 @@ pub async fn get_album(
     })
 }
 
-/// Retrieves the tracks of an album, leaving out the ones hidden themselves.
+/// Retrieves the tracks of an album, leaving out the ones hidden themselves,
+/// by track number.
 ///
 /// # Errors
 ///
@@ -779,17 +780,65 @@ pub async fn get_album_tracks(
     db: &LibraryDatabase,
     album_id: &Id,
 ) -> Result<Vec<LibraryTrack>, DatabaseFetchError> {
-    Ok(select_tracks()
+    get_first_album_tracks(db, album_id, None).await
+}
+
+/// Retrieves the first `limit` tracks [`get_album_tracks`] returns, or all of
+/// them without a limit.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn get_first_album_tracks(
+    db: &LibraryDatabase,
+    album_id: &Id,
+    limit: Option<usize>,
+) -> Result<Vec<LibraryTrack>, DatabaseFetchError> {
+    // Tracks with the same number, and a track's rows for the sizes of its
+    // format, keep their order from page to page
+    let query = select_tracks()
         .where_eq("tracks.album_id", album_id)
         .filter(not_hidden("tracks"))
         .sort("number", SortDirection::Asc)
-        .execute(&**db)
+        .sort("tracks.id", SortDirection::Asc)
+        .sort("track_sizes.id", SortDirection::Asc);
+    let query = match limit {
+        Some(limit) => query.limit(limit),
+        None => query,
+    };
+
+    Ok(query.execute(&**db).await?.to_value_type()?)
+}
+
+/// Counts the tracks [`get_album_tracks`] returns.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn count_album_tracks(
+    db: &LibraryDatabase,
+    album_id: &Id,
+) -> Result<u64, DatabaseFetchError> {
+    let row = track_rows()
+        .where_eq("tracks.album_id", album_id)
+        .filter(not_hidden("tracks"))
+        .project_as(count_all(), "count")
+        .execute_first(&**db)
         .await?
-        .to_value_type()?)
+        .ok_or(DatabaseFetchError::InvalidRequest)?;
+
+    Ok(row.to_value("count")?)
+}
+
+/// One row per album of the artist, leaving out the ones hidden themselves.
+fn artist_album_rows(artist_id: &Id) -> SelectQuery<'static> {
+    select("albums")
+        .where_eq("albums.artist_id", artist_id)
+        .filter(not_hidden("albums"))
 }
 
 /// Retrieves the albums of an artist, leaving out the ones hidden
-/// themselves.
+/// themselves, highest ID first.
 ///
 /// # Errors
 ///
@@ -798,7 +847,43 @@ pub async fn get_artist_albums(
     db: &LibraryDatabase,
     artist_id: &Id,
 ) -> Result<Vec<LibraryAlbum>, DatabaseFetchError> {
-    db.select("albums")
+    get_first_artist_albums(db, artist_id, None).await
+}
+
+/// Retrieves the first `limit` albums [`get_artist_albums`] returns, or all
+/// of them without a limit.
+///
+/// An album has a row for each quality of its tracks, so with a limit the
+/// albums are picked by ID first and then read with their qualities.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn get_first_artist_albums(
+    db: &LibraryDatabase,
+    artist_id: &Id,
+    limit: Option<usize>,
+) -> Result<Vec<LibraryAlbum>, DatabaseFetchError> {
+    let ids = match limit {
+        None => None,
+        Some(limit) => {
+            let ids = artist_album_rows(artist_id)
+                .columns(&["albums.id"])
+                .sort("albums.id", SortDirection::Desc)
+                .limit(limit)
+                .execute(&**db)
+                .await?
+                .iter()
+                .map(|row| row.to_value::<u64>("id"))
+                .collect::<Result<Vec<_>, _>>()?;
+            if ids.is_empty() {
+                return Ok(vec![]);
+            }
+            Some(ids)
+        }
+    };
+
+    select("albums")
         .distinct()
         .columns(&[
             "albums.*",
@@ -834,10 +919,29 @@ pub async fn get_artist_albums(
         )
         .where_eq("albums.artist_id", artist_id)
         .filter(not_hidden("albums"))
+        .filter_if_some(ids.map(|ids| where_in("albums.id", ids)))
         .sort("albums.id", SortDirection::Desc)
         .execute(&**db)
         .await?
         .as_model_mapped()
+}
+
+/// Counts the albums [`get_artist_albums`] returns.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn count_artist_albums(
+    db: &LibraryDatabase,
+    artist_id: &Id,
+) -> Result<u64, DatabaseFetchError> {
+    let row = artist_album_rows(artist_id)
+        .project_as(count_all(), "count")
+        .execute_first(&**db)
+        .await?
+        .ok_or(DatabaseFetchError::InvalidRequest)?;
+
+    Ok(row.to_value("count")?)
 }
 
 /// Parameters for creating or updating track size information in the database.

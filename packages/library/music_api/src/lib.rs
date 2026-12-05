@@ -423,14 +423,13 @@ impl MusicApi for LibraryMusicApi {
         _order_direction: Option<AlbumOrderDirection>,
     ) -> PagingResult<Album, moosicbox_music_api::Error> {
         let offset = offset.unwrap_or(0);
-        let limit = limit.unwrap_or(100);
 
         Ok(if let Some(album_type) = album_type {
             artist_albums(
                 &self.db,
                 artist_id,
                 Some(offset),
-                Some(limit),
+                limit,
                 Some(album_type.into()),
             )
             .await
@@ -450,7 +449,7 @@ impl MusicApi for LibraryMusicApi {
                         &self.db,
                         artist_id,
                         Some(offset),
-                        Some(limit),
+                        limit,
                         Some(album_type),
                     )
                 }),
@@ -461,6 +460,7 @@ impl MusicApi for LibraryMusicApi {
             .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))?;
 
             let total = pages.iter().map(|page| page.total().unwrap()).sum();
+            let limit = limit.unwrap_or(total);
 
             let db = self.db.clone();
             let artist_id = artist_id.clone();
