@@ -1,8 +1,13 @@
 //! Segmented streaming endpoints: a track as HLS and MPEG-DASH (see
 //! [`crate::segmented`]).
+//!
+//! Every endpoint answers `HEAD` as well as `GET`, and a single byte range
+//! (`Range: bytes=...`) with that part of the playlist, manifest or segment.
 
 use actix_web::{
-    HttpRequest, HttpResponse, Result, route,
+    HttpRequest, HttpResponse, Result,
+    http::{StatusCode, header},
+    route,
     web::{self, Bytes},
 };
 use moosicbox_music_api::{
@@ -14,6 +19,7 @@ use serde::Deserialize;
 
 use crate::{
     files::track::get_track_id_source,
+    range::{ResolvedRange, parse_range_header},
     segmented::{
         self, DASH_CONTENT_TYPE, HLS_CONTENT_TYPE, Rendition, SEGMENT_CONTENT_TYPE, SegmentedError,
         parse_bitrates, parse_segment_duration,
@@ -66,7 +72,12 @@ impl SegmentedTrackQuery {
         Rendition::new(self.bitrate, self.segment_duration)
     }
 
-    async fn source(&self, music_apis: MusicApis) -> Result<TrackSource, SegmentedError> {
+    /// The track the query names, found in `music_apis`.
+    ///
+    /// # Errors
+    ///
+    /// * If the track, or its source, can't be found
+    pub async fn source(&self, music_apis: MusicApis) -> Result<TrackSource, SegmentedError> {
         Ok(get_track_id_source(
             music_apis,
             &Id::Number(self.track_id),
@@ -77,21 +88,168 @@ impl SegmentedTrackQuery {
     }
 }
 
+/// What a segmented streaming request asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resource {
+    /// The HLS multivariant playlist, `hls/master.m3u8`.
+    HlsMasterPlaylist,
+    /// The HLS media playlist of one bitrate, `hls/media.m3u8`.
+    HlsMediaPlaylist,
+    /// The DASH manifest, `dash/manifest.mpd`.
+    DashManifest,
+    /// The initialization segment of one bitrate, `init.mp4`.
+    InitSegment,
+    /// The numbered media segment of one bitrate, `{number}.m4s`.
+    MediaSegment(u64),
+}
+
+/// The answer to `req`, for `resource` of the track `source` resolves to.
+///
+/// The query is checked before the track is resolved, and the multivariant
+/// playlist doesn't need the track at all. The endpoints find the track in
+/// the server's music APIs; something serving a track of its own (such as a
+/// test server) can pass it directly.
+///
+/// # Errors
+///
+/// * If a bitrate or the segment duration is invalid
+/// * If the track can't be found, read, or encoded
+/// * If the track has no segment of that number
+#[allow(clippy::future_not_send)]
+pub async fn serve(
+    req: &HttpRequest,
+    query: &SegmentedTrackQuery,
+    resource: Resource,
+    source: impl Future<Output = Result<TrackSource, SegmentedError>>,
+) -> Result<HttpResponse> {
+    serve_resource(req, query, resource, source)
+        .await
+        .map_err(into_error)
+}
+
+#[allow(clippy::future_not_send)]
+async fn serve_resource(
+    req: &HttpRequest,
+    query: &SegmentedTrackQuery,
+    resource: Resource,
+    source: impl Future<Output = Result<TrackSource, SegmentedError>>,
+) -> Result<HttpResponse, SegmentedError> {
+    let request_query = req.query_string();
+    let rendition = query.rendition()?;
+    Ok(match resource {
+        Resource::HlsMasterPlaylist => {
+            let bitrates = parse_bitrates(query.bitrates.as_deref())?;
+            let body = segmented::hls::master_playlist(&bitrates, request_query);
+            playlist(req, HLS_CONTENT_TYPE, body)
+        }
+        Resource::HlsMediaPlaylist => {
+            let body =
+                segmented::hls_media_playlist(&source.await?, rendition, request_query).await?;
+            playlist(req, HLS_CONTENT_TYPE, body)
+        }
+        Resource::DashManifest => {
+            let bitrates = parse_bitrates(query.bitrates.as_deref())?;
+            let segment_duration = parse_segment_duration(query.segment_duration)?;
+            let body = segmented::dash_manifest(
+                &source.await?,
+                &bitrates,
+                segment_duration,
+                request_query,
+            )
+            .await?;
+            playlist(req, DASH_CONTENT_TYPE, body)
+        }
+        Resource::InitSegment => segment(
+            req,
+            segmented::init_segment(&source.await?, rendition.bitrate).await?,
+        ),
+        Resource::MediaSegment(number) => segment(
+            req,
+            segmented::media_segment(&source.await?, rendition, number).await?,
+        ),
+    })
+}
+
 fn into_error(error: SegmentedError) -> actix_web::Error {
-    let status = actix_web::http::StatusCode::from_u16(error.status())
-        .unwrap_or(actix_web::http::StatusCode::INTERNAL_SERVER_ERROR);
+    let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     actix_web::error::InternalError::new(error, status).into()
 }
 
-fn playlist(content_type: &str, body: String) -> HttpResponse {
-    HttpResponse::Ok().content_type(content_type).body(body)
+fn playlist(req: &HttpRequest, content_type: &str, body: String) -> HttpResponse {
+    respond(req, content_type, None, Bytes::from(body))
 }
 
-fn segment(body: Bytes) -> HttpResponse {
-    HttpResponse::Ok()
-        .content_type(SEGMENT_CONTENT_TYPE)
-        .insert_header(("cache-control", SEGMENT_CACHE_CONTROL))
-        .body(body)
+fn segment(req: &HttpRequest, body: Bytes) -> HttpResponse {
+    respond(req, SEGMENT_CONTENT_TYPE, Some(SEGMENT_CACHE_CONTROL), body)
+}
+
+/// The part of a body a request asks for.
+enum Requested {
+    /// All of it.
+    Whole,
+    /// One byte range of it.
+    Part(ResolvedRange),
+    /// A range past its end.
+    Unsatisfiable,
+}
+
+impl Requested {
+    /// The part of a `len`-byte body `req` asks for.
+    ///
+    /// Only a single range is answered: a request for several (or one with an
+    /// `If-Range`, which there is no validator to compare with) gets the whole
+    /// body, as does one whose `Range` header isn't valid.
+    fn of(req: &HttpRequest, len: u64) -> Self {
+        if req.headers().contains_key(header::IF_RANGE) {
+            return Self::Whole;
+        }
+        let ranges = req
+            .headers()
+            .get(header::RANGE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| parse_range_header(value).ok());
+        match ranges.as_deref() {
+            Some([range]) => range.resolve(len).map_or(Self::Unsatisfiable, Self::Part),
+            _ => Self::Whole,
+        }
+    }
+}
+
+/// A response with `body`, or the byte range of it the request asks for.
+/// The server leaves the body out of the answer to a `HEAD` request.
+fn respond(
+    req: &HttpRequest,
+    content_type: &str,
+    cache_control: Option<&str>,
+    body: Bytes,
+) -> HttpResponse {
+    let len = body.len() as u64;
+    let requested = Requested::of(req, len);
+    let mut response = match requested {
+        Requested::Whole => HttpResponse::Ok(),
+        Requested::Part(_) => HttpResponse::PartialContent(),
+        Requested::Unsatisfiable => HttpResponse::RangeNotSatisfiable(),
+    };
+    response
+        .content_type(content_type)
+        .insert_header((header::ACCEPT_RANGES, "bytes"));
+    if let Some(cache_control) = cache_control {
+        response.insert_header((header::CACHE_CONTROL, cache_control));
+    }
+    match requested {
+        Requested::Whole => response.body(body),
+        Requested::Part(range) => {
+            response.insert_header((header::CONTENT_RANGE, range.content_range(len)));
+            // Within the body: a resolved range never passes its length
+            #[allow(clippy::cast_possible_truncation)]
+            let part = body.slice(range.start as usize..range.end as usize);
+            response.body(part)
+        }
+        Requested::Unsatisfiable => {
+            response.insert_header((header::CONTENT_RANGE, format!("bytes */{len}")));
+            response.finish()
+        }
+    }
 }
 
 #[cfg_attr(
@@ -113,7 +271,7 @@ fn segment(body: Bytes) -> HttpResponse {
         )
     )
 )]
-#[route("/track/hls/master.m3u8", method = "GET")]
+#[route("/track/hls/master.m3u8", method = "GET", method = "HEAD")]
 #[allow(clippy::future_not_send)]
 /// Returns a track's HLS multivariant playlist.
 ///
@@ -124,12 +282,8 @@ pub async fn hls_master_playlist_endpoint(
     req: HttpRequest,
     query: web::Query<SegmentedTrackQuery>,
 ) -> Result<HttpResponse> {
-    let bitrates = parse_bitrates(query.bitrates.as_deref()).map_err(into_error)?;
-    parse_segment_duration(query.segment_duration).map_err(into_error)?;
-    Ok(playlist(
-        HLS_CONTENT_TYPE,
-        segmented::hls::master_playlist(&bitrates, req.query_string()),
-    ))
+    let no_source = async { Err(SegmentedError::BadRequest("No track".to_string())) };
+    serve(&req, &query, Resource::HlsMasterPlaylist, no_source).await
 }
 
 #[cfg_attr(
@@ -137,7 +291,7 @@ pub async fn hls_master_playlist_endpoint(
         tags = ["Files"],
         get,
         path = "/track/hls/media.m3u8",
-        description = "Get the HLS media playlist of a track at one AAC bitrate. The first request for a bitrate encodes the track.",
+        description = "Get the HLS media playlist of a track at one AAC bitrate. The first request for a bitrate starts encoding the track.",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("trackId" = u64, Query, description = "The track ID"),
@@ -151,7 +305,7 @@ pub async fn hls_master_playlist_endpoint(
         )
     )
 )]
-#[route("/track/hls/media.m3u8", method = "GET")]
+#[route("/track/hls/media.m3u8", method = "GET", method = "HEAD")]
 #[allow(clippy::future_not_send)]
 /// Returns a track's HLS media playlist at one bitrate.
 ///
@@ -164,12 +318,8 @@ pub async fn hls_media_playlist_endpoint(
     query: web::Query<SegmentedTrackQuery>,
     music_apis: MusicApis,
 ) -> Result<HttpResponse> {
-    let rendition = query.rendition().map_err(into_error)?;
-    let source = query.source(music_apis).await.map_err(into_error)?;
-    let body = segmented::hls_media_playlist(&source, rendition, req.query_string())
-        .await
-        .map_err(into_error)?;
-    Ok(playlist(HLS_CONTENT_TYPE, body))
+    let source = query.source(music_apis);
+    serve(&req, &query, Resource::HlsMediaPlaylist, source).await
 }
 
 #[cfg_attr(
@@ -177,7 +327,7 @@ pub async fn hls_media_playlist_endpoint(
         tags = ["Files"],
         get,
         path = "/track/dash/manifest.mpd",
-        description = "Get the MPEG-DASH manifest of a track, with a representation per AAC bitrate. The first request encodes the track at the first bitrate.",
+        description = "Get the MPEG-DASH manifest of a track, with a representation per AAC bitrate. The first request starts encoding the track at the first bitrate.",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("trackId" = u64, Query, description = "The track ID"),
@@ -191,7 +341,7 @@ pub async fn hls_media_playlist_endpoint(
         )
     )
 )]
-#[route("/track/dash/manifest.mpd", method = "GET")]
+#[route("/track/dash/manifest.mpd", method = "GET", method = "HEAD")]
 #[allow(clippy::future_not_send)]
 /// Returns a track's MPEG-DASH manifest.
 ///
@@ -204,13 +354,8 @@ pub async fn dash_manifest_endpoint(
     query: web::Query<SegmentedTrackQuery>,
     music_apis: MusicApis,
 ) -> Result<HttpResponse> {
-    let bitrates = parse_bitrates(query.bitrates.as_deref()).map_err(into_error)?;
-    let segment_duration = parse_segment_duration(query.segment_duration).map_err(into_error)?;
-    let source = query.source(music_apis).await.map_err(into_error)?;
-    let body = segmented::dash_manifest(&source, &bitrates, segment_duration, req.query_string())
-        .await
-        .map_err(into_error)?;
-    Ok(playlist(DASH_CONTENT_TYPE, body))
+    let source = query.source(music_apis);
+    serve(&req, &query, Resource::DashManifest, source).await
 }
 
 #[cfg_attr(
@@ -228,11 +373,13 @@ pub async fn dash_manifest_endpoint(
             ("bitrate" = Option<u32>, Query, description = "The AAC bitrate, in kbps"),
         ),
         responses(
-            (status = 200, description = "The initialization segment", content_type = "audio/mp4")
+            (status = 200, description = "The initialization segment", content_type = "audio/mp4"),
+            (status = 206, description = "The requested byte range of the initialization segment", content_type = "audio/mp4"),
+            (status = 416, description = "The requested byte range is past the end of the segment")
         )
     )
 )]
-#[route("/track/{protocol:hls|dash}/init.mp4", method = "GET")]
+#[route("/track/{protocol:hls|dash}/init.mp4", method = "GET", method = "HEAD")]
 #[allow(clippy::future_not_send)]
 /// Returns a track's initialization segment.
 ///
@@ -241,15 +388,12 @@ pub async fn dash_manifest_endpoint(
 /// * If the bitrate is invalid
 /// * If the track can't be found, read, or encoded
 pub async fn init_segment_endpoint(
+    req: HttpRequest,
     query: web::Query<SegmentedTrackQuery>,
     music_apis: MusicApis,
 ) -> Result<HttpResponse> {
-    let rendition = query.rendition().map_err(into_error)?;
-    let source = query.source(music_apis).await.map_err(into_error)?;
-    let body = segmented::init_segment(&source, rendition.bitrate)
-        .await
-        .map_err(into_error)?;
-    Ok(segment(body))
+    let source = query.source(music_apis);
+    serve(&req, &query, Resource::InitSegment, source).await
 }
 
 #[cfg_attr(
@@ -257,7 +401,7 @@ pub async fn init_segment_endpoint(
         tags = ["Files"],
         get,
         path = "/track/{protocol}/{number}.m4s",
-        description = "Get a fragmented MP4 media segment of a track at one AAC bitrate",
+        description = "Get a fragmented MP4 media segment of a track at one AAC bitrate, once it is encoded",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("protocol" = String, Path, description = "hls or dash"),
@@ -269,11 +413,17 @@ pub async fn init_segment_endpoint(
             ("segmentDuration" = Option<f64>, Query, description = "About how long each segment is, in seconds (1 to 30)"),
         ),
         responses(
-            (status = 200, description = "The media segment", content_type = "audio/mp4")
+            (status = 200, description = "The media segment", content_type = "audio/mp4"),
+            (status = 206, description = "The requested byte range of the media segment", content_type = "audio/mp4"),
+            (status = 416, description = "The requested byte range is past the end of the segment")
         )
     )
 )]
-#[route("/track/{protocol:hls|dash}/{number:\\d+}.m4s", method = "GET")]
+#[route(
+    "/track/{protocol:hls|dash}/{number:\\d+}.m4s",
+    method = "GET",
+    method = "HEAD"
+)]
 #[allow(clippy::future_not_send)]
 /// Returns one of a track's media segments.
 ///
@@ -283,15 +433,116 @@ pub async fn init_segment_endpoint(
 /// * If the track can't be found, read, or encoded
 /// * If the track has no segment of that number
 pub async fn media_segment_endpoint(
+    req: HttpRequest,
     path: web::Path<(String, u64)>,
     query: web::Query<SegmentedTrackQuery>,
     music_apis: MusicApis,
 ) -> Result<HttpResponse> {
     let (_, number) = path.into_inner();
-    let rendition = query.rendition().map_err(into_error)?;
-    let source = query.source(music_apis).await.map_err(into_error)?;
-    let body = segmented::media_segment(&source, rendition, number)
-        .await
-        .map_err(into_error)?;
-    Ok(segment(body))
+    let source = query.source(music_apis);
+    serve(&req, &query, Resource::MediaSegment(number), source).await
+}
+
+#[cfg(test)]
+mod tests {
+    use actix_web::{body::to_bytes, test::TestRequest};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    const BODY: &[u8] = b"0123456789";
+
+    #[allow(clippy::future_not_send)]
+    async fn answer(request: TestRequest) -> (StatusCode, Option<String>, Bytes) {
+        let response = respond(
+            &request.to_http_request(),
+            SEGMENT_CONTENT_TYPE,
+            Some(SEGMENT_CACHE_CONTROL),
+            Bytes::from_static(BODY),
+        );
+        let status = response.status();
+        let range = response
+            .headers()
+            .get(header::CONTENT_RANGE)
+            .map(|x| x.to_str().unwrap().to_string());
+        assert_eq!(
+            response.headers().get(header::ACCEPT_RANGES).unwrap(),
+            "bytes"
+        );
+        let body = to_bytes(response.into_body()).await.unwrap();
+        (status, range, body)
+    }
+
+    #[actix_web::test]
+    async fn answers_the_whole_body_without_a_range() {
+        assert_eq!(
+            answer(TestRequest::get()).await,
+            (StatusCode::OK, None, Bytes::from_static(BODY))
+        );
+    }
+
+    #[actix_web::test]
+    async fn answers_a_byte_range() {
+        let ranged = |range: &'static str| TestRequest::get().insert_header((header::RANGE, range));
+
+        assert_eq!(
+            answer(ranged("bytes=2-4")).await,
+            (
+                StatusCode::PARTIAL_CONTENT,
+                Some("bytes 2-4/10".to_string()),
+                Bytes::from_static(b"234")
+            )
+        );
+        assert_eq!(
+            answer(ranged("bytes=7-")).await,
+            (
+                StatusCode::PARTIAL_CONTENT,
+                Some("bytes 7-9/10".to_string()),
+                Bytes::from_static(b"789")
+            )
+        );
+        assert_eq!(
+            answer(ranged("bytes=-2")).await,
+            (
+                StatusCode::PARTIAL_CONTENT,
+                Some("bytes 8-9/10".to_string()),
+                Bytes::from_static(b"89")
+            )
+        );
+        // Past the end, the range stops at the end
+        assert_eq!(
+            answer(ranged("bytes=5-100")).await.1,
+            Some("bytes 5-9/10".to_string())
+        );
+    }
+
+    #[actix_web::test]
+    async fn refuses_a_range_past_the_end() {
+        let request = TestRequest::get().insert_header((header::RANGE, "bytes=10-"));
+
+        assert_eq!(
+            answer(request).await,
+            (
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                Some("bytes */10".to_string()),
+                Bytes::new()
+            )
+        );
+    }
+
+    #[actix_web::test]
+    async fn answers_several_ranges_or_an_invalid_one_with_the_whole_body() {
+        for range in ["bytes=0-1,4-5", "bytes=5-2", "lines=1-2"] {
+            let request = TestRequest::get().insert_header((header::RANGE, range));
+            assert_eq!(
+                answer(request).await,
+                (StatusCode::OK, None, Bytes::from_static(BODY)),
+                "{range}"
+            );
+        }
+        let request = TestRequest::get()
+            .insert_header((header::RANGE, "bytes=0-1"))
+            .insert_header((header::IF_RANGE, "\"abc\""));
+        assert_eq!(answer(request).await.0, StatusCode::OK);
+    }
 }

@@ -343,6 +343,21 @@ async fn the_endpoints_are_routed_under_files_track() {
         master.headers().get("content-type").unwrap(),
         "application/vnd.apple.mpegurl"
     );
+    // HEAD is answered too (the server leaves out the body), and byte ranges
+    let head = test::TestRequest::default()
+        .method(actix_web::http::Method::HEAD)
+        .uri("/files/track/hls/master.m3u8?trackId=1&bitrates=128")
+        .to_request();
+    let head = test::call_service(&app, head).await;
+    assert_eq!(head.status(), StatusCode::OK);
+    assert_eq!(head.headers().get("accept-ranges").unwrap(), "bytes");
+    let ranged = test::TestRequest::get()
+        .uri("/files/track/hls/master.m3u8?trackId=1&bitrates=128")
+        .insert_header(("range", "bytes=0-6"))
+        .to_request();
+    let ranged = test::call_service(&app, ranged).await;
+    assert_eq!(ranged.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(test::read_body(ranged).await, "#EXTM3U");
     // Routed, then refused for want of a profile to find the track in
     for uri in [
         "/files/track/hls/media.m3u8?trackId=1",

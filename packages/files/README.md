@@ -86,7 +86,8 @@ Media Source Extensions, such as hls.js and dash.js) start at the track's first 
 consecutive tracks without a gap. HLS and DASH have no playlist or manifest setting of their own
 for it.
 
-MPEG-TS and WebM segments aren't offered.
+Every endpoint answers `HEAD`, and a single byte range (`Range: bytes=...`) with `206 Partial
+Content`. MPEG-TS and WebM segments aren't offered.
 
 ## Installation
 
