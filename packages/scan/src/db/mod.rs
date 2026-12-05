@@ -9,7 +9,7 @@ use switchy_database::{profiles::LibraryDatabase, query::FilterableQuery};
 
 use crate::ScanOrigin;
 
-use self::models::ScanLocation;
+use self::models::{ScanLocation, ScanSettings};
 
 /// Data structures for scan location database records.
 pub mod models;
@@ -146,4 +146,76 @@ pub async fn get_scan_locations_for_origin(
         .execute(&**db)
         .await?
         .to_value_type()?)
+}
+
+/// Retrieves how the library is scanned, which is the defaults until
+/// they're changed.
+///
+/// # Errors
+///
+/// * If a database error occurs
+pub async fn get_scan_settings(db: &LibraryDatabase) -> Result<ScanSettings, DatabaseFetchError> {
+    Ok(db
+        .select("scan_settings")
+        .execute_first(&**db)
+        .await?
+        .as_ref()
+        .map(ToValueType::to_value_type)
+        .transpose()?
+        .unwrap_or_default())
+}
+
+/// Saves how the library is scanned.
+///
+/// # Errors
+///
+/// * If a database error occurs
+pub async fn set_scan_settings(
+    db: &LibraryDatabase,
+    settings: ScanSettings,
+) -> Result<(), DatabaseFetchError> {
+    db.delete("scan_settings").execute(&**db).await?;
+    db.insert("scan_settings")
+        .value("auto_scan", i64::from(settings.auto_scan))
+        .execute(&**db)
+        .await?;
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use moosicbox_schema::get_sqlite_library_migrations;
+    use switchy_schema_test_utils::MigrationTestBuilder;
+
+    use super::*;
+
+    #[test_log::test(switchy_async::test)]
+    async fn auto_scan_is_off_until_the_settings_turn_it_on() {
+        let db = LibraryDatabase {
+            database: Arc::new(
+                switchy::database_connection::init_sqlite_sqlx(None)
+                    .await
+                    .unwrap(),
+            ),
+        };
+        MigrationTestBuilder::new(get_sqlite_library_migrations().await.unwrap())
+            .with_table_name("__moosicbox_schema_migrations")
+            .run(&*db)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            get_scan_settings(&db).await.unwrap(),
+            ScanSettings { auto_scan: false }
+        );
+
+        let settings = ScanSettings { auto_scan: true };
+        set_scan_settings(&db, settings).await.unwrap();
+        set_scan_settings(&db, settings).await.unwrap();
+
+        assert_eq!(get_scan_settings(&db).await.unwrap(), settings);
+    }
 }

@@ -447,6 +447,7 @@ scan = [
     "dep:throttle",
     "moosicbox_qobuz?/scan",
     "moosicbox_scan/api",
+    "moosicbox_scan/watch",
     "moosicbox_tidal?/scan",
     "moosicbox_yt?/scan",
 ]

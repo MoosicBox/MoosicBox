@@ -46,3 +46,13 @@ impl ApiScanPathEstimate {
         !self.complete || self.files > Self::LARGE_FILE_COUNT
     }
 }
+
+/// How a profile's library is scanned.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ApiScanSettings {
+    /// Whether the local scan paths are watched, so a folder whose files
+    /// change is scanned again on its own.
+    pub auto_scan: bool,
+}

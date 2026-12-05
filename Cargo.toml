@@ -758,6 +758,7 @@ mp3lame-encoder = "0.2.5"
 nanoid = "0.5.0"
 native-tls = "0.2.18"
 net2 = "0.2.39"
+notify = { version = "9.0.0", default-features = false }
 open = "5.4.5"
 openssl = { version = "0.10.81", features = ["v110"] }
 opentelemetry = { version = "0.33.1", features = ["trace"] }

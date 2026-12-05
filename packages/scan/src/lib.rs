@@ -51,6 +51,8 @@ use thiserror::Error;
 pub mod api;
 #[cfg(feature = "local")]
 pub mod local;
+#[cfg(feature = "watch")]
+pub mod watch;
 
 /// Database operations for scan locations and origins.
 pub mod db;

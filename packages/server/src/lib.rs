@@ -1072,7 +1072,10 @@ pub async fn run<T>(
 
             log::debug!("Cancelling scan...");
             #[cfg(feature = "scan")]
-            moosicbox_scan::cancel();
+            {
+                moosicbox_scan::watch::stop_all();
+                moosicbox_scan::cancel();
+            }
             CANCELLATION_TOKEN.cancel();
 
             #[cfg(feature = "tunnel")]

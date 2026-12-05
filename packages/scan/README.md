@@ -191,12 +191,15 @@ let scan_scope = bind_services(web::scope("/scan"));
 - `POST /scan-paths?path=/music` - Add a local scan path (requires `local` feature)
 - `DELETE /scan-paths?path=/music` - Remove a local scan path (requires `local` feature)
 - `POST /run-scan-path?path=/music` - Scan a specific path (requires `local` feature)
+- `GET /settings` - Get how the library is scanned (requires `local` feature)
+- `POST /settings?autoScan=true` - Change how the library is scanned; settings left out are kept (requires `local` feature)
 
 ## Feature Flags
 
-- `default`: `["all-formats", "api", "local", "openapi"]`
+- `default`: `["all-formats", "api", "local", "openapi", "watch"]`
 - `api`: Enables REST API endpoints
 - `local`: Enables local filesystem scanning
+- `watch`: Watches the local scan paths and scans again the folders whose files change, for profiles that turn it on
 - `openapi`: Enables OpenAPI documentation
 - `all-formats`: Enables all audio format support
 - `all-os-formats`: `["aac", "flac", "opus"]`
@@ -232,6 +235,20 @@ The local scanner (`local.rs`):
 3. Extracts metadata using `moosicbox_audiotags` and `moosicbox_lofty`
 4. Searches for cover art in album directories or embedded in files
 5. Updates the library database with discovered tracks
+
+### Scanning Changed Folders
+
+With the `watch` feature, a profile whose `autoScan` setting is on (it's off
+until turned on) has its local scan paths watched for changes (`watch.rs`):
+
+1. A new, changed, moved or deleted music file or picture marks the folder it's in, and a new folder marks itself
+2. Hidden files and folders, and other kinds of files (such as half-downloaded `.part` files), are ignored
+3. Marked folders are scanned together once nothing has changed for 5 seconds, or a minute after the first change while files keep changing
+4. A folder inside one already marked is only scanned once, with the folder around it
+
+Call `moosicbox_scan::watch::refresh(profile, &db)` when a profile is loaded
+and whenever its settings or scan paths change; the API endpoints do this
+themselves. Deleting files doesn't yet remove their tracks from the library.
 
 ### Music API Scanning
 

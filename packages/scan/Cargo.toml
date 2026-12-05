@@ -24,6 +24,7 @@ moosicbox_music_api    = { workspace = true }
 moosicbox_music_models = { workspace = true }
 moosicbox_os_interop   = { workspace = true, optional = true }
 moosicbox_paging       = { workspace = true }
+moosicbox_profiles     = { workspace = true, optional = true }
 moosicbox_scan_models  = { workspace = true }
 moosicbox_search       = { workspace = true }
 
@@ -42,6 +43,9 @@ async-recursion     = { workspace = true, optional = true }
 moosicbox_audiotags = { workspace = true, optional = true }
 moosicbox_lofty     = { workspace = true, optional = true }
 mp3-duration        = { workspace = true, optional = true }
+
+# Watch Dependencies
+notify = { workspace = true, optional = true, features = ["macos_fsevent"] }
 
 futures      = { workspace = true }
 log          = { workspace = true }
@@ -67,7 +71,7 @@ tempfile = { workspace = true }
 test-log = { workspace = true }
 
 [features]
-default = ["all-formats", "api", "local", "openapi"]
+default = ["all-formats", "api", "local", "openapi", "watch"]
 
 fail-on-warnings = [
     "moosicbox_assert/fail-on-warnings",
@@ -81,6 +85,7 @@ fail-on-warnings = [
     "moosicbox_music_models/fail-on-warnings",
     "moosicbox_os_interop?/fail-on-warnings",
     "moosicbox_paging/fail-on-warnings",
+    "moosicbox_profiles?/fail-on-warnings",
     "moosicbox_scan_models/fail-on-warnings",
     "moosicbox_search/fail-on-warnings",
     "switchy_async/fail-on-warnings",
@@ -98,6 +103,7 @@ api = [
     "moosicbox_library/api",
     "moosicbox_music_api/api",
     "moosicbox_music_models/api",
+    "moosicbox_profiles?/api",
     "moosicbox_scan_models/api",
     "moosicbox_search/api",
     "switchy_database/api",
@@ -108,6 +114,13 @@ local = [
     "dep:moosicbox_lofty",
     "dep:moosicbox_os_interop",
     "dep:mp3-duration",
+]
+watch = [
+    "dep:moosicbox_profiles",
+    "dep:notify",
+    "local",
+    "switchy_async/macros",
+    "switchy_async/time",
 ]
 openapi = [
     "dep:utoipa",

@@ -18,6 +18,8 @@ use moosicbox_auth::NonTunnelRequestAuthorized;
 use moosicbox_music_api::MusicApis;
 #[cfg(feature = "local")]
 use moosicbox_os_interop::path::to_native_path;
+#[cfg(feature = "watch")]
+use moosicbox_profiles::api::ProfileName;
 use serde::Deserialize;
 use serde_json::Value;
 use switchy_database::profiles::LibraryDatabase;
@@ -81,7 +83,9 @@ pub fn bind_services<
         .service(get_scan_paths_endpoint)
         .service(add_scan_path_endpoint)
         .service(estimate_scan_path_endpoint)
-        .service(remove_scan_path_endpoint);
+        .service(remove_scan_path_endpoint)
+        .service(get_scan_settings_endpoint)
+        .service(update_scan_settings_endpoint);
 
     scope
 }
@@ -101,11 +105,14 @@ pub fn bind_services<
         add_scan_path_endpoint,
         estimate_scan_path_endpoint,
         remove_scan_path_endpoint,
+        get_scan_settings_endpoint,
+        update_scan_settings_endpoint,
     ),
     components(schemas(
         ScanOrigin,
         crate::models::api::ApiScanPath,
         crate::models::api::ApiScanPathEstimate,
+        crate::models::api::ApiScanSettings,
     ))
 )]
 /// `OpenAPI` documentation structure for scan endpoints.
@@ -524,6 +531,7 @@ pub struct AddScanPathQuery {
 pub async fn add_scan_path_endpoint(
     query: web::Query<AddScanPathQuery>,
     db: LibraryDatabase,
+    #[cfg(feature = "watch")] profile: ProfileName,
     _: NonTunnelRequestAuthorized,
 ) -> Result<Json<Value>> {
     // Validate and canonicalize the path to prevent path traversal attacks
@@ -535,6 +543,9 @@ pub async fn add_scan_path_endpoint(
             log::error!("Failed to add scan path: {e:?}");
             ErrorInternalServerError("Failed to add scan path")
         })?;
+
+    #[cfg(feature = "watch")]
+    watch_scan_paths(&profile, &db).await;
 
     Ok(Json(serde_json::json!({"success": true})))
 }
@@ -652,6 +663,7 @@ pub struct RemoveScanPathQuery {
 pub async fn remove_scan_path_endpoint(
     query: web::Query<RemoveScanPathQuery>,
     db: LibraryDatabase,
+    #[cfg(feature = "watch")] profile: ProfileName,
     _: NonTunnelRequestAuthorized,
 ) -> Result<Json<Value>> {
     crate::remove_scan_path(&db, &query.path)
@@ -661,5 +673,134 @@ pub async fn remove_scan_path_endpoint(
             ErrorInternalServerError("Failed to remove scan path")
         })?;
 
+    #[cfg(feature = "watch")]
+    watch_scan_paths(&profile, &db).await;
+
     Ok(Json(serde_json::json!({"success": true})))
+}
+
+/// Starts or stops watching `profile`'s scan paths to match its settings,
+/// logging rather than failing when it can't.
+#[cfg(feature = "watch")]
+async fn watch_scan_paths(profile: &ProfileName, db: &LibraryDatabase) {
+    if let Err(e) = crate::watch::refresh(profile.as_ref(), db).await {
+        log::error!("Failed to watch the scan paths for changes: {e:?}");
+    }
+}
+
+#[cfg(feature = "local")]
+impl From<crate::db::models::ScanSettings> for crate::models::api::ApiScanSettings {
+    fn from(value: crate::db::models::ScanSettings) -> Self {
+        Self {
+            auto_scan: value.auto_scan,
+        }
+    }
+}
+
+#[cfg(feature = "local")]
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Scan"],
+        get,
+        path = "/settings",
+        description = "Get how the library is scanned",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "How the library is scanned",
+                body = crate::models::api::ApiScanSettings,
+            )
+        )
+    )
+)]
+/// Retrieves how the library is scanned.
+///
+/// # Errors
+///
+/// * If reading the settings from the database fails
+#[actix_web::get("/settings")]
+pub async fn get_scan_settings_endpoint(
+    db: LibraryDatabase,
+    _: NonTunnelRequestAuthorized,
+) -> Result<Json<crate::models::api::ApiScanSettings>> {
+    let settings = crate::db::get_scan_settings(&db).await.map_err(|e| {
+        log::error!("Failed to get scan settings: {e:?}");
+        ErrorInternalServerError("Failed to get scan settings")
+    })?;
+
+    Ok(Json(settings.into()))
+}
+
+/// Query parameters for the update scan settings endpoint. Settings left
+/// out are kept.
+#[cfg(feature = "local")]
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateScanSettingsQuery {
+    /// Whether to watch the local scan paths and scan the folders whose
+    /// files change.
+    auto_scan: Option<bool>,
+}
+
+#[cfg(feature = "local")]
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Scan"],
+        post,
+        path = "/settings",
+        description = "Change how the library is scanned",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("autoScan" = Option<bool>, Query, description = "Whether to watch the local scan paths and scan the folders whose files change"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "The settings, changed",
+                body = crate::models::api::ApiScanSettings,
+            )
+        )
+    )
+)]
+/// Changes how the library is scanned. Settings left out of the query are
+/// kept. Turning `autoScan` on starts watching the local scan paths, and
+/// turning it off stops.
+///
+/// # Errors
+///
+/// * If reading or saving the settings in the database fails
+/// * If the scan paths can't be watched
+#[post("/settings")]
+pub async fn update_scan_settings_endpoint(
+    query: web::Query<UpdateScanSettingsQuery>,
+    db: LibraryDatabase,
+    #[cfg(feature = "watch")] profile: ProfileName,
+    _: NonTunnelRequestAuthorized,
+) -> Result<Json<crate::models::api::ApiScanSettings>> {
+    let mut settings = crate::db::get_scan_settings(&db).await.map_err(|e| {
+        log::error!("Failed to get scan settings: {e:?}");
+        ErrorInternalServerError("Failed to get scan settings")
+    })?;
+    if let Some(auto_scan) = query.auto_scan {
+        settings.auto_scan = auto_scan;
+    }
+    crate::db::set_scan_settings(&db, settings)
+        .await
+        .map_err(|e| {
+            log::error!("Failed to save scan settings: {e:?}");
+            ErrorInternalServerError("Failed to save scan settings")
+        })?;
+
+    #[cfg(feature = "watch")]
+    crate::watch::refresh(profile.as_ref(), &db)
+        .await
+        .map_err(|e| {
+            log::error!("Failed to watch the scan paths for changes: {e:?}");
+            ErrorInternalServerError("Failed to watch the scan paths for changes")
+        })?;
+
+    Ok(Json(settings.into()))
 }

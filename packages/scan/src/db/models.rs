@@ -44,6 +44,23 @@ impl AsId for ScanLocation {
     }
 }
 
+/// How a profile's library is scanned.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanSettings {
+    /// Whether the local scan paths are watched, so a folder whose files
+    /// change is scanned again on its own. Off until turned on.
+    pub auto_scan: bool,
+}
+
+impl ToValueType<ScanSettings> for &switchy_database::Row {
+    fn to_value_type(self) -> Result<ScanSettings, ParseError> {
+        Ok(ScanSettings {
+            auto_scan: self.to_value("auto_scan")?,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

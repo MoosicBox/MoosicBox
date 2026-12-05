@@ -89,6 +89,11 @@ async fn add_profile(
     let library_database =
         switchy_database::profiles::PROFILES.add_fetch(profile, library_database.clone());
 
+    #[cfg(feature = "scan")]
+    if let Err(e) = moosicbox_scan::watch::refresh(profile, &library_database).await {
+        log::error!("Failed to watch profile {profile}'s scan paths for changes: {e:?}");
+    }
+
     #[allow(clippy::redundant_clone)]
     #[cfg(feature = "library")]
     let library_music_api =
@@ -161,6 +166,8 @@ async fn remove_profile(
 ) -> Result<(), std::io::Error> {
     log::debug!("remove_profile: app_type={app_type} profile={profile}");
 
+    #[cfg(feature = "scan")]
+    moosicbox_scan::watch::stop(profile);
     switchy_database::profiles::PROFILES.remove(profile);
     moosicbox_music_api::profiles::PROFILES.remove(profile);
     #[cfg(feature = "library")]
