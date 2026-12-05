@@ -372,11 +372,14 @@ pub enum DataType {
     Jsonb, // PostgreSQL binary JSON
 
     // Specialized types
-    Uuid,             // UUID type
-    Xml,              // XML type
-    Array(Box<Self>), // PostgreSQL arrays
-    Inet,             // IP address
-    MacAddr,          // MAC address
+    Uuid, // UUID type
+    Xml,  // XML type
+    /// Array of the given element type, holding [`crate::DatabaseArray`]
+    /// values: a native array on `PostgreSQL` (`INTEGER[]`, `TEXT[]`, ...),
+    /// JSON text on every other backend (`MySQL` uses its `JSON` type)
+    Array(Box<Self>),
+    Inet,    // IP address
+    MacAddr, // MAC address
 
     // Fallback for database-specific types
     Custom(String), // For types we don't explicitly handle

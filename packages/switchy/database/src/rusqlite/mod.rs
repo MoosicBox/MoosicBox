@@ -4420,7 +4420,8 @@ fn bind_values_inner(
                 DatabaseValue::BytesOpt(None)
                 | DatabaseValue::DateOpt(None)
                 | DatabaseValue::TimeOpt(None)
-                | DatabaseValue::DateTimeTzOpt(None) => {
+                | DatabaseValue::DateTimeTzOpt(None)
+                | DatabaseValue::ArrayOpt(None) => {
                     // Bind NULL unless the query builder already inlined it.
                     if bind_nulls || !crate::query::Expression::is_null(&**value) {
                         statement.raw_bind_parameter(i, rusqlite::types::Null)?;
@@ -4453,6 +4454,8 @@ fn bind_values_inner(
                 | DatabaseValue::TimeOpt(Some(_))
                 | DatabaseValue::DateTimeTz(_)
                 | DatabaseValue::DateTimeTzOpt(Some(_))
+                | DatabaseValue::Array(_)
+                | DatabaseValue::ArrayOpt(Some(_))
                 | DatabaseValue::Other { .. } => {
                     let text =
                         crate::sqlite_common::sqlite_text_for_value(value).unwrap_or_default();

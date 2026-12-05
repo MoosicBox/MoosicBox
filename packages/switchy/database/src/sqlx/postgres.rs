@@ -41,8 +41,8 @@ use crate::sql_interval::SqlInterval;
 
 use crate::stream::{RowSink, RowStream};
 use crate::{
-    Database, DatabaseError, DatabaseValue, DeleteStatement, InsertStatement, SelectQuery,
-    UpdateStatement, UpsertMultiStatement, UpsertStatement,
+    Database, DatabaseArray, DatabaseError, DatabaseValue, DeleteStatement, InsertStatement,
+    SelectQuery, UpdateStatement, UpsertMultiStatement, UpsertStatement,
     query::{BooleanExpression, Expression, ExpressionType, Join, Sort, SortDirection},
 };
 
@@ -2003,15 +2003,9 @@ async fn postgres_sqlx_exec_create_table(
             crate::schema::DataType::Jsonb => query.push_str("JSONB"),
             crate::schema::DataType::Uuid => query.push_str("UUID"),
             crate::schema::DataType::Xml => query.push_str("XML"),
-            crate::schema::DataType::Array(ref inner_type) => match **inner_type {
-                crate::schema::DataType::Int | crate::schema::DataType::SmallIntUnsigned => {
-                    query.push_str("INTEGER[]");
-                }
-                crate::schema::DataType::BigInt
-                | crate::schema::DataType::IntUnsigned
-                | crate::schema::DataType::BigIntUnsigned => query.push_str("BIGINT[]"),
-                _ => query.push_str("TEXT[]"),
-            },
+            crate::schema::DataType::Array(ref inner_type) => {
+                query.push_str(&crate::postgres_common::array_type_sql(inner_type));
+            }
             crate::schema::DataType::Inet => query.push_str("INET"),
             crate::schema::DataType::MacAddr => query.push_str("MACADDR"),
             crate::schema::DataType::Custom(ref type_name) => query.push_str(type_name),
@@ -2424,14 +2418,9 @@ pub(crate) async fn postgres_sqlx_exec_alter_table(
                     crate::schema::DataType::Jsonb => "JSONB".to_string(),
                     crate::schema::DataType::Uuid => "UUID".to_string(),
                     crate::schema::DataType::Xml => "XML".to_string(),
-                    crate::schema::DataType::Array(inner_type) => match **inner_type {
-                        crate::schema::DataType::Int
-                        | crate::schema::DataType::SmallIntUnsigned => "INTEGER[]".to_string(),
-                        crate::schema::DataType::BigInt
-                        | crate::schema::DataType::IntUnsigned
-                        | crate::schema::DataType::BigIntUnsigned => "BIGINT[]".to_string(),
-                        _ => "TEXT[]".to_string(),
-                    },
+                    crate::schema::DataType::Array(inner_type) => {
+                        crate::postgres_common::array_type_sql(inner_type)
+                    }
                     crate::schema::DataType::Inet => "INET".to_string(),
                     crate::schema::DataType::MacAddr => "MACADDR".to_string(),
                     crate::schema::DataType::Custom(type_name) => type_name.clone(),
@@ -2568,14 +2557,9 @@ pub(crate) async fn postgres_sqlx_exec_alter_table(
                     crate::schema::DataType::Jsonb => "JSONB".to_string(),
                     crate::schema::DataType::Uuid => "UUID".to_string(),
                     crate::schema::DataType::Xml => "XML".to_string(),
-                    crate::schema::DataType::Array(inner_type) => match **inner_type {
-                        crate::schema::DataType::Int
-                        | crate::schema::DataType::SmallIntUnsigned => "INTEGER[]".to_string(),
-                        crate::schema::DataType::BigInt
-                        | crate::schema::DataType::IntUnsigned
-                        | crate::schema::DataType::BigIntUnsigned => "BIGINT[]".to_string(),
-                        _ => "TEXT[]".to_string(),
-                    },
+                    crate::schema::DataType::Array(inner_type) => {
+                        crate::postgres_common::array_type_sql(inner_type)
+                    }
                     crate::schema::DataType::Inet => "INET".to_string(),
                     crate::schema::DataType::MacAddr => "MACADDR".to_string(),
                     crate::schema::DataType::Custom(type_name) => type_name.clone(),
@@ -2752,15 +2736,80 @@ fn generic_column_value(value: &PgValueRef<'_>) -> DatabaseValue {
     }
 }
 
+/// A parameter value already encoded in the binary wire format, sent as the
+/// type it was encoded for.
+struct PgEncodedParam {
+    type_oid: u32,
+    /// `None` binds `NULL`
+    bytes: Option<Vec<u8>>,
+}
+
+impl sqlx::Type<Postgres> for PgEncodedParam {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::with_oid(sqlx::postgres::types::Oid(0))
+    }
+}
+
+impl sqlx::Encode<'_, Postgres> for PgEncodedParam {
+    fn encode_by_ref(
+        &self,
+        buf: &mut sqlx::postgres::PgArgumentBuffer,
+    ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+        Ok(self
+            .bytes
+            .as_ref()
+            .map_or(sqlx::encode::IsNull::Yes, |bytes| {
+                buf.extend_from_slice(bytes);
+                sqlx::encode::IsNull::No
+            }))
+    }
+
+    fn produces(&self) -> Option<PgTypeInfo> {
+        Some(PgTypeInfo::with_oid(sqlx::postgres::types::Oid(
+            self.type_oid,
+        )))
+    }
+}
+
+/// Bind an array (or a `NULL` array) as the parameter's type; see
+/// [`crate::postgres_common::array_param`].
+fn bind_array<'q>(
+    query: Query<'q, Postgres, PgArguments>,
+    array: Option<&DatabaseArray>,
+    param_type: Option<&PgTypeInfo>,
+) -> Result<Query<'q, Postgres, PgArguments>, DatabaseError> {
+    let param_oid = param_type.and_then(PgTypeInfo::oid).map(|oid| oid.0);
+    let encoded = match array {
+        Some(array) => {
+            let param = crate::postgres_common::array_param(array, param_oid)?;
+            PgEncodedParam {
+                type_oid: param.type_oid,
+                bytes: Some(param.bytes),
+            }
+        }
+        None => PgEncodedParam {
+            type_oid: param_oid.unwrap_or(0),
+            bytes: None,
+        },
+    };
+    Ok(query.bind(encoded))
+}
+
 /// Bind [`DatabaseValue`] variants added for lossless round-trips.
 ///
 /// [`DatabaseValue::Other`] binds as `TEXT`; the SQL may need an explicit
-/// cast to the target type (e.g. `$1::interval`).
+/// cast to the target type (e.g. `$1::interval`). `param_type` is the
+/// prepared statement's type for this parameter, when known.
 fn bind_extended_value<'q>(
     query: Query<'q, Postgres, PgArguments>,
     value: &'q DatabaseValue,
+    param_type: Option<&PgTypeInfo>,
 ) -> Result<Query<'q, Postgres, PgArguments>, DatabaseError> {
     Ok(match value {
+        DatabaseValue::Array(array) | DatabaseValue::ArrayOpt(Some(array)) => {
+            bind_array(query, Some(array), param_type)?
+        }
+        DatabaseValue::ArrayOpt(None) => bind_array(query, None, param_type)?,
         DatabaseValue::Bytes(bytes) | DatabaseValue::BytesOpt(Some(bytes)) => {
             query.bind(bytes.as_slice())
         }
@@ -2851,7 +2900,7 @@ fn bind_raw_param<'q>(
                 "Now/NowPlus parameters should be handled by query transformation".to_string(),
             ));
         }
-        other => bind_extended_value(query, other)?,
+        other => bind_extended_value(query, other, param_type)?,
     })
 }
 
@@ -3309,7 +3358,7 @@ where
             #[cfg(feature = "uuid")]
             DatabaseValue::Uuid(value) | DatabaseValue::UuidOpt(Some(value)) => query.bind(value),
             DatabaseValue::DateTime(value) => query.bind(value),
-            other => bind_extended_value(query, other)?,
+            other => bind_extended_value(query, other, param_type)?,
         };
         index += 1;
     }
@@ -4706,7 +4755,7 @@ impl PostgresSqlxDatabase {
                             .to_string(),
                     ));
                 }
-                other => bind_extended_value(query_builder, other)?,
+                other => bind_extended_value(query_builder, other, None)?,
             };
         }
 
@@ -4802,7 +4851,7 @@ impl PostgresSqlxDatabase {
                             .to_string(),
                     ));
                 }
-                other => bind_extended_value(query_builder, other)?,
+                other => bind_extended_value(query_builder, other, None)?,
             };
         }
 
@@ -4966,7 +5015,7 @@ impl PostgresSqlxTransaction {
                     // NowPlus should not be bound as parameter - it should be a SQL expression
                     panic!("NowPlus cannot be bound as parameter - use in SQL expression instead");
                 }
-                other => bind_extended_value(query_builder, other)?,
+                other => bind_extended_value(query_builder, other, None)?,
             };
         }
 
@@ -5058,7 +5107,7 @@ impl PostgresSqlxTransaction {
                     // NowPlus should not be bound as parameter - it should be a SQL expression
                     panic!("NowPlus cannot be bound as parameter - use in SQL expression instead");
                 }
-                other => bind_extended_value(query_builder, other)?,
+                other => bind_extended_value(query_builder, other, None)?,
             };
         }
 

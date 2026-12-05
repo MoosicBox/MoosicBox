@@ -2031,6 +2031,16 @@ async fn mysql_sqlx_exec_create_table(
                     query.push_str(&mysql_value_literal(default).unwrap_or_default());
                     query.push(')');
                 }
+                DatabaseValue::ArrayOpt(None) => {
+                    query.push_str("NULL");
+                }
+                // Arrays are stored as JSON, whose defaults must be
+                // parenthesized expressions
+                DatabaseValue::Array(_) | DatabaseValue::ArrayOpt(Some(_)) => {
+                    query.push('(');
+                    query.push_str(&mysql_value_literal(default).unwrap_or_default());
+                    query.push(')');
+                }
             }
         }
     }
@@ -2693,6 +2703,9 @@ fn mysql_value_literal(value: &DatabaseValue) -> Option<String> {
         DatabaseValue::Json(json) | DatabaseValue::JsonOpt(Some(json)) => {
             format!("'{}'", escape_mysql_string(&json.to_string()))
         }
+        DatabaseValue::Array(array) | DatabaseValue::ArrayOpt(Some(array)) => {
+            format!("'{}'", escape_mysql_string(&array.to_json()))
+        }
         DatabaseValue::Other { text, .. } => format!("'{}'", escape_mysql_string(text)),
         _ => return None,
     })
@@ -2758,6 +2771,10 @@ fn bind_raw_param<'q>(
         #[cfg(feature = "json")]
         DatabaseValue::JsonOpt(json) => {
             query_builder.bind(json.as_ref().map(serde_json::Value::to_string))
+        }
+        DatabaseValue::Array(array) => query_builder.bind(array.to_json()),
+        DatabaseValue::ArrayOpt(array) => {
+            query_builder.bind(array.as_ref().map(crate::DatabaseArray::to_json))
         }
         DatabaseValue::Other { text, .. } => query_builder.bind(text.as_str()),
         DatabaseValue::Now | DatabaseValue::NowPlus(_) => {

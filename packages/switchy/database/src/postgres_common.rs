@@ -21,7 +21,7 @@
 
 use std::fmt::Write as _;
 
-use crate::DatabaseValue;
+use crate::{ArrayElementType, DatabaseArray, DatabaseValue};
 
 // ---------------------------------------------------------------------------
 // Type OIDs and names
@@ -912,6 +912,9 @@ pub fn decode_binary_value(
                 .unwrap_or_else(|| render_unknown(bytes)),
         )
     };
+    if shape == TypeShape::Array || builtin_array_element(type_oid).is_some() {
+        return decode_binary_array(bytes).map_or_else(fallback, DatabaseValue::Array);
+    }
     let decoded = match type_oid {
         oid::BOOL => match bytes {
             [b] => Some(DatabaseValue::Bool(*b != 0)),
@@ -1021,6 +1024,322 @@ pub fn json_value(text: String) -> DatabaseValue {
 }
 
 // ---------------------------------------------------------------------------
+// Arrays
+// ---------------------------------------------------------------------------
+
+/// The built-in array type whose elements have type `element_oid`.
+fn builtin_array_of(element_oid: u32) -> Option<u32> {
+    BUILTIN_ARRAYS
+        .iter()
+        .find(|(_, elem)| *elem == element_oid)
+        .map(|(array, _)| *array)
+}
+
+/// The element type `PostgreSQL` stores `element` values as when the target
+/// type isn't known.
+const fn natural_element_oid(element: ArrayElementType) -> u32 {
+    match element {
+        ArrayElementType::Bool => oid::BOOL,
+        ArrayElementType::Int16 => oid::INT2,
+        ArrayElementType::Int32 => oid::INT4,
+        ArrayElementType::Int64 => oid::INT8,
+        ArrayElementType::Real32 => oid::FLOAT4,
+        ArrayElementType::Real64 => oid::FLOAT8,
+        ArrayElementType::String => oid::TEXT,
+    }
+}
+
+/// Decode a binary array into a [`DatabaseArray`].
+///
+/// Returns `None` (so the caller falls back to a text rendering) for arrays
+/// a [`DatabaseArray`] can't hold losslessly: more than one dimension, a
+/// lower bound other than 1, `NULL` elements, or an element type without a
+/// portable array form.
+#[must_use]
+pub fn decode_binary_array(bytes: &[u8]) -> Option<DatabaseArray> {
+    fn elements<T>(
+        bytes: &[u8],
+        count: usize,
+        mut at: usize,
+        decode: impl Fn(&[u8]) -> Option<T>,
+    ) -> Option<Vec<T>> {
+        let mut values = Vec::with_capacity(count);
+        for _ in 0..count {
+            let len = usize::try_from(read_i32(bytes, at)?).ok()?;
+            at += 4;
+            values.push(decode(bytes.get(at..at + len)?)?);
+            at += len;
+        }
+        (at == bytes.len()).then_some(values)
+    }
+
+    let ndim = read_i32(bytes, 0)?;
+    let has_nulls = read_i32(bytes, 4)?;
+    let element = read_u32(bytes, 8)?;
+    if has_nulls != 0 {
+        return None;
+    }
+    let (count, at) = match ndim {
+        0 => (0, 12),
+        1 => {
+            if read_i32(bytes, 16)? != 1 {
+                return None;
+            }
+            (usize::try_from(read_i32(bytes, 12)?).ok()?, 20)
+        }
+        _ => return None,
+    };
+    Some(match element {
+        oid::BOOL => DatabaseArray::Bool(elements(bytes, count, at, |b| match b {
+            [b] => Some(*b != 0),
+            _ => None,
+        })?),
+        oid::INT2 => {
+            DatabaseArray::Int16(elements(bytes, count, at, |b| exact(b, 2, read_i16(b, 0)))?)
+        }
+        oid::INT4 => {
+            DatabaseArray::Int32(elements(bytes, count, at, |b| exact(b, 4, read_i32(b, 0)))?)
+        }
+        oid::INT8 => {
+            DatabaseArray::Int64(elements(bytes, count, at, |b| exact(b, 8, read_i64(b, 0)))?)
+        }
+        oid::FLOAT4 => DatabaseArray::Real32(elements(bytes, count, at, |b| {
+            exact(b, 4, read_u32(b, 0)).map(f32::from_bits)
+        })?),
+        oid::FLOAT8 => DatabaseArray::Real64(elements(bytes, count, at, |b| {
+            exact(b, 8, read_i64(b, 0)).map(|v| f64::from_bits(v.cast_unsigned()))
+        })?),
+        oid::TEXT | oid::VARCHAR | oid::BPCHAR | oid::NAME => {
+            DatabaseArray::String(elements(bytes, count, at, utf8_text)?)
+        }
+        _ => return None,
+    })
+}
+
+/// An array encoded for a statement parameter: the parameter's type and its
+/// binary wire value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArrayParam {
+    /// The type the value is encoded as
+    pub type_oid: u32,
+    /// Binary wire representation
+    pub bytes: Vec<u8>,
+}
+
+/// Encode `array` for a prepared statement parameter of type `param_oid`.
+///
+/// Both `PostgreSQL` backends prepare statements, so the server fixes each
+/// parameter's type from its context and expects exactly that binary
+/// representation. Array parameters are written as that array type
+/// (converting integer widths and floats as needed); text and JSON
+/// parameters get the array's JSON text. When the type is unknown, the
+/// array's own element type is used (`int4[]` for [`DatabaseArray::Int32`],
+/// and so on).
+///
+/// # Errors
+///
+/// * [`crate::DatabaseError::UnsupportedDataType`] if the parameter's type
+///   can't hold the array, or an element doesn't fit the parameter's
+///   element type
+pub fn array_param(
+    array: &DatabaseArray,
+    param_oid: Option<u32>,
+) -> Result<ArrayParam, crate::DatabaseError> {
+    let unsupported = |type_name: String| {
+        crate::DatabaseError::UnsupportedDataType(format!(
+            "cannot store an array of {:?} as {type_name}",
+            array.element_type()
+        ))
+    };
+    let param_oid = param_oid.filter(|oid| *oid != 0 && *oid != oid::UNKNOWN);
+    let (type_oid, element_oid) = match param_oid {
+        None => {
+            let element = natural_element_oid(array.element_type());
+            (builtin_array_of(element).unwrap_or(0), element)
+        }
+        Some(text_oid @ (oid::TEXT | oid::VARCHAR | oid::BPCHAR | oid::NAME | oid::JSON)) => {
+            return Ok(ArrayParam {
+                type_oid: text_oid,
+                bytes: array.to_json().into_bytes(),
+            });
+        }
+        Some(oid::JSONB) => {
+            let mut bytes = vec![1];
+            bytes.extend_from_slice(array.to_json().as_bytes());
+            return Ok(ArrayParam {
+                type_oid: oid::JSONB,
+                bytes,
+            });
+        }
+        Some(type_oid) => (
+            type_oid,
+            builtin_array_element(type_oid)
+                .ok_or_else(|| unsupported(canonical_type_name(Some(type_oid), "")))?,
+        ),
+    };
+
+    let elements = encode_array_elements(array, element_oid)?
+        .ok_or_else(|| unsupported(canonical_type_name(Some(type_oid), "")))?;
+
+    let too_large = || crate::DatabaseError::UnsupportedDataType("array too large".to_string());
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&i32::from(!elements.is_empty()).to_be_bytes());
+    bytes.extend_from_slice(&0i32.to_be_bytes());
+    bytes.extend_from_slice(&element_oid.to_be_bytes());
+    if !elements.is_empty() {
+        let len = i32::try_from(elements.len()).map_err(|_| too_large())?;
+        bytes.extend_from_slice(&len.to_be_bytes());
+        bytes.extend_from_slice(&1i32.to_be_bytes());
+    }
+    for element in elements {
+        let len = i32::try_from(element.len()).map_err(|_| too_large())?;
+        bytes.extend_from_slice(&len.to_be_bytes());
+        bytes.extend_from_slice(&element);
+    }
+    Ok(ArrayParam { type_oid, bytes })
+}
+
+/// The binary wire value of each element of `array` as type `element_oid`,
+/// or `None` if the elements can't be stored as that type.
+///
+/// # Errors
+///
+/// * [`crate::DatabaseError::UnsupportedDataType`] if an integer doesn't fit
+///   the element type
+fn encode_array_elements(
+    array: &DatabaseArray,
+    element_oid: u32,
+) -> Result<Option<Vec<Vec<u8>>>, crate::DatabaseError> {
+    let out_of_range = |value: i64, element_name: &str| {
+        crate::DatabaseError::UnsupportedDataType(format!(
+            "integer {value} is out of range for type {element_name}"
+        ))
+    };
+    let mut elements: Vec<Vec<u8>> = Vec::with_capacity(array.len());
+    match (array, element_oid) {
+        (DatabaseArray::Bool(values), oid::BOOL) => {
+            elements.extend(values.iter().map(|v| vec![u8::from(*v)]));
+        }
+        (DatabaseArray::Int16(_) | DatabaseArray::Int32(_) | DatabaseArray::Int64(_), _) => {
+            let integers: Vec<i64> = match array {
+                DatabaseArray::Int16(values) => values.iter().copied().map(i64::from).collect(),
+                DatabaseArray::Int32(values) => values.iter().copied().map(i64::from).collect(),
+                DatabaseArray::Int64(values) => values.clone(),
+                _ => unreachable!("matched an integer array"),
+            };
+            for value in integers {
+                elements.push(match element_oid {
+                    oid::INT2 => i16::try_from(value)
+                        .map_err(|_| out_of_range(value, "smallint"))?
+                        .to_be_bytes()
+                        .to_vec(),
+                    oid::INT4 => i32::try_from(value)
+                        .map_err(|_| out_of_range(value, "integer"))?
+                        .to_be_bytes()
+                        .to_vec(),
+                    oid::INT8 => value.to_be_bytes().to_vec(),
+                    _ => return Ok(None),
+                });
+            }
+        }
+        (DatabaseArray::Real32(values), oid::FLOAT4) => {
+            elements.extend(values.iter().map(|v| v.to_bits().to_be_bytes().to_vec()));
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        (DatabaseArray::Real64(values), oid::FLOAT4) => {
+            elements.extend(
+                values
+                    .iter()
+                    .map(|v| (*v as f32).to_bits().to_be_bytes().to_vec()),
+            );
+        }
+        (DatabaseArray::Real32(values), oid::FLOAT8) => {
+            elements.extend(
+                values
+                    .iter()
+                    .map(|v| f64::from(*v).to_bits().to_be_bytes().to_vec()),
+            );
+        }
+        (DatabaseArray::Real64(values), oid::FLOAT8) => {
+            elements.extend(values.iter().map(|v| v.to_bits().to_be_bytes().to_vec()));
+        }
+        (DatabaseArray::String(values), oid::TEXT | oid::VARCHAR | oid::BPCHAR | oid::NAME) => {
+            elements.extend(values.iter().map(|v| v.as_bytes().to_vec()));
+        }
+        _ => return Ok(None),
+    }
+    Ok(Some(elements))
+}
+
+/// A `PostgreSQL` array literal (`ARRAY[1,2]::INTEGER[]`).
+#[must_use]
+pub fn array_literal(array: &DatabaseArray) -> String {
+    fn join<T>(values: &[T], render: impl Fn(&T) -> String) -> String {
+        values.iter().map(render).collect::<Vec<_>>().join(",")
+    }
+    fn float(value: f64) -> String {
+        if value.is_finite() {
+            value.to_string()
+        } else if value.is_nan() {
+            "'NaN'".to_string()
+        } else if value > 0.0 {
+            "'Infinity'".to_string()
+        } else {
+            "'-Infinity'".to_string()
+        }
+    }
+
+    let (elements, type_name) = match array {
+        DatabaseArray::Bool(values) => (join(values, ToString::to_string), "BOOLEAN"),
+        DatabaseArray::Int16(values) => (join(values, ToString::to_string), "SMALLINT"),
+        DatabaseArray::Int32(values) => (join(values, ToString::to_string), "INTEGER"),
+        DatabaseArray::Int64(values) => (join(values, ToString::to_string), "BIGINT"),
+        DatabaseArray::Real32(values) => (join(values, |v| float(f64::from(*v))), "REAL"),
+        DatabaseArray::Real64(values) => (join(values, |v| float(*v)), "DOUBLE PRECISION"),
+        DatabaseArray::String(values) => {
+            (join(values, |v| format!("'{}'", escape_literal(v))), "TEXT")
+        }
+    };
+    format!("ARRAY[{elements}]::{type_name}[]")
+}
+
+/// The `PostgreSQL` column type for arrays of `element`
+/// ([`DataType::Array`](crate::schema::DataType::Array)).
+///
+/// Element types without a matching array type are stored as `TEXT[]`.
+#[cfg(feature = "schema")]
+#[must_use]
+pub fn array_type_sql(element: &crate::schema::DataType) -> String {
+    use crate::schema::DataType;
+
+    let element = match element {
+        DataType::Bool => "BOOLEAN".to_string(),
+        DataType::TinyInt | DataType::SmallInt | DataType::TinyIntUnsigned => {
+            "SMALLINT".to_string()
+        }
+        DataType::Int | DataType::SmallIntUnsigned | DataType::Serial => "INTEGER".to_string(),
+        DataType::BigInt
+        | DataType::IntUnsigned
+        | DataType::BigIntUnsigned
+        | DataType::BigSerial => "BIGINT".to_string(),
+        DataType::Real => "REAL".to_string(),
+        DataType::Double => "DOUBLE PRECISION".to_string(),
+        DataType::Decimal(precision, scale) => format!("NUMERIC({precision}, {scale})"),
+        DataType::VarChar(size) => format!("VARCHAR({size})"),
+        DataType::Char(size) => format!("CHAR({size})"),
+        DataType::Date => "DATE".to_string(),
+        DataType::Time => "TIME".to_string(),
+        DataType::DateTime | DataType::Timestamp => "TIMESTAMP".to_string(),
+        DataType::Uuid => "UUID".to_string(),
+        DataType::Blob | DataType::Binary(_) => "BYTEA".to_string(),
+        DataType::Jsonb => "JSONB".to_string(),
+        DataType::Json => "JSON".to_string(),
+        _ => "TEXT".to_string(),
+    };
+    format!("{element}[]")
+}
+
+// ---------------------------------------------------------------------------
 // SQL literal rendering for value variants without dedicated handling
 // ---------------------------------------------------------------------------
 
@@ -1061,6 +1380,8 @@ pub fn extended_value_literal(value: &DatabaseValue) -> Option<String> {
         DatabaseValue::Json(json) | DatabaseValue::JsonOpt(Some(json)) => {
             format!("'{}'::jsonb", escape_literal(&json.to_string()))
         }
+        DatabaseValue::ArrayOpt(None) => "NULL".to_string(),
+        DatabaseValue::Array(array) | DatabaseValue::ArrayOpt(Some(array)) => array_literal(array),
         DatabaseValue::Other { text, .. } => format!("'{}'", escape_literal(text)),
         _ => return None,
     })
@@ -2083,5 +2404,115 @@ mod tests {
             Some("NULL")
         );
         assert_eq!(extended_value_literal(&DatabaseValue::Int32(1)), None);
+    }
+
+    #[test]
+    fn arrays_round_trip_through_the_binary_format() {
+        let arrays = [
+            DatabaseArray::Bool(vec![true, false]),
+            DatabaseArray::Int16(vec![i16::MIN, 7]),
+            DatabaseArray::Int32(vec![1, -2, i32::MAX]),
+            DatabaseArray::Int64(vec![i64::MIN, i64::MAX]),
+            DatabaseArray::Real32(vec![0.5, f32::INFINITY]),
+            DatabaseArray::Real64(vec![-1.25e300, 0.0]),
+            DatabaseArray::String(vec![String::new(), "a,\"b\"\\{c}".to_string()]),
+            DatabaseArray::Int32(vec![]),
+        ];
+        for array in arrays {
+            let param = array_param(&array, None).unwrap();
+            assert_eq!(
+                builtin_array_element(param.type_oid),
+                Some(natural_element_oid(array.element_type()))
+            );
+            assert_eq!(decode_binary_array(&param.bytes), Some(array.clone()));
+            assert_eq!(
+                decode_binary_value(param.type_oid, "array", TypeShape::Array, &param.bytes),
+                DatabaseValue::Array(array)
+            );
+        }
+    }
+
+    #[test]
+    fn array_params_take_the_parameter_type() {
+        const INT8_ARRAY: u32 = 1016;
+        const INT2_ARRAY: u32 = 1005;
+        const FLOAT4_ARRAY: u32 = 1021;
+
+        let param = array_param(&DatabaseArray::Int32(vec![1, 2]), Some(INT8_ARRAY)).unwrap();
+        assert_eq!(param.type_oid, INT8_ARRAY);
+        assert_eq!(
+            decode_binary_array(&param.bytes),
+            Some(DatabaseArray::Int64(vec![1, 2]))
+        );
+
+        assert!(matches!(
+            array_param(&DatabaseArray::Int32(vec![70_000]), Some(INT2_ARRAY)),
+            Err(crate::DatabaseError::UnsupportedDataType(_))
+        ));
+        assert!(matches!(
+            array_param(&DatabaseArray::String(vec![]), Some(FLOAT4_ARRAY)),
+            Err(crate::DatabaseError::UnsupportedDataType(_))
+        ));
+        assert!(matches!(
+            array_param(&DatabaseArray::Int32(vec![1]), Some(oid::INT4)),
+            Err(crate::DatabaseError::UnsupportedDataType(_))
+        ));
+
+        let param = array_param(&DatabaseArray::Int32(vec![1, 2]), Some(oid::TEXT)).unwrap();
+        assert_eq!(param.type_oid, oid::TEXT);
+        assert_eq!(param.bytes, b"[1,2]");
+        let param = array_param(&DatabaseArray::Bool(vec![true]), Some(oid::JSONB)).unwrap();
+        assert_eq!(param.bytes, b"\x01[true]");
+    }
+
+    #[test]
+    fn arrays_with_nulls_or_dimensions_stay_text() {
+        // {1,NULL}: ndim, has-nulls flag, element type, length, lower
+        // bound, then each element's length and value (-1 for NULL)
+        let mut bytes = Vec::new();
+        for word in [1i32, 1, 23, 2, 1, 4, 1, -1] {
+            bytes.extend_from_slice(&word.to_be_bytes());
+        }
+        assert_eq!(decode_binary_array(&bytes), None);
+        assert_eq!(
+            decode_binary_value(1007, "int4[]", TypeShape::Array, &bytes),
+            DatabaseValue::Other {
+                type_name: "int4[]".to_string(),
+                text: "{1,NULL}".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn renders_array_literals() {
+        assert_eq!(
+            extended_value_literal(&DatabaseValue::from(vec!["it's", "b"])).as_deref(),
+            Some("ARRAY['it''s','b']::TEXT[]")
+        );
+        assert_eq!(
+            extended_value_literal(&DatabaseValue::Array(DatabaseArray::Real64(vec![
+                f64::NAN,
+                1.5
+            ])))
+            .as_deref(),
+            Some("ARRAY['NaN',1.5]::DOUBLE PRECISION[]")
+        );
+        assert_eq!(
+            extended_value_literal(&DatabaseValue::ArrayOpt(None)).as_deref(),
+            Some("NULL")
+        );
+    }
+
+    #[cfg(feature = "schema")]
+    #[test]
+    fn array_column_types() {
+        use crate::schema::DataType;
+
+        assert_eq!(array_type_sql(&DataType::Int), "INTEGER[]");
+        assert_eq!(array_type_sql(&DataType::BigIntUnsigned), "BIGINT[]");
+        assert_eq!(array_type_sql(&DataType::Bool), "BOOLEAN[]");
+        assert_eq!(array_type_sql(&DataType::Double), "DOUBLE PRECISION[]");
+        assert_eq!(array_type_sql(&DataType::VarChar(20)), "VARCHAR(20)[]");
+        assert_eq!(array_type_sql(&DataType::Xml), "TEXT[]");
     }
 }

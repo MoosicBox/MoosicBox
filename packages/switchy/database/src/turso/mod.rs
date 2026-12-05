@@ -505,7 +505,11 @@ pub(crate) fn database_value_to_turso_value(
         DatabaseValue::BytesOpt(None)
         | DatabaseValue::DateOpt(None)
         | DatabaseValue::TimeOpt(None)
-        | DatabaseValue::DateTimeTzOpt(None) => Ok(TursoValue::Null),
+        | DatabaseValue::DateTimeTzOpt(None)
+        | DatabaseValue::ArrayOpt(None) => Ok(TursoValue::Null),
+        DatabaseValue::Array(array) | DatabaseValue::ArrayOpt(Some(array)) => {
+            Ok(TursoValue::Text(array.to_json()))
+        }
         DatabaseValue::Other { text, .. } => Ok(TursoValue::Text(text.clone())),
     }
 }
@@ -540,6 +544,9 @@ fn new_variant_sql_literal(value: &DatabaseValue) -> Option<String> {
         #[cfg(feature = "json")]
         DatabaseValue::Json(json) | DatabaseValue::JsonOpt(Some(json)) => {
             Some(quote(&json.to_string()))
+        }
+        DatabaseValue::Array(array) | DatabaseValue::ArrayOpt(Some(array)) => {
+            Some(quote(&array.to_json()))
         }
         DatabaseValue::Other { text, .. } => Some(quote(text)),
         value if value.is_null() => Some("NULL".to_string()),

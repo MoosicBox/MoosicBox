@@ -234,13 +234,15 @@ pub fn sqlite_text_for_value(value: &crate::DatabaseValue) -> Option<String> {
         }
         #[cfg(feature = "json")]
         DatabaseValue::Json(json) | DatabaseValue::JsonOpt(Some(json)) => Some(json.to_string()),
+        // `SQLite` has no array type; arrays are stored as JSON text.
+        DatabaseValue::Array(array) | DatabaseValue::ArrayOpt(Some(array)) => Some(array.to_json()),
         DatabaseValue::Other { text, .. } => Some(text.clone()),
         _ => None,
     }
 }
 
 /// Render a value as an `SQLite` SQL literal for the newer variants
-/// (`Bytes`, `Date`, `Time`, `DateTimeTz`, `Json`, `Other`).
+/// (`Bytes`, `Date`, `Time`, `DateTimeTz`, `Json`, `Array`, `Other`).
 ///
 /// Returns `None` for variants not covered here; nulls render as `NULL`.
 #[must_use]
@@ -254,7 +256,8 @@ pub fn sqlite_literal_for_value(value: &crate::DatabaseValue) -> Option<String> 
         DatabaseValue::BytesOpt(None)
         | DatabaseValue::DateOpt(None)
         | DatabaseValue::TimeOpt(None)
-        | DatabaseValue::DateTimeTzOpt(None) => Some("NULL".to_string()),
+        | DatabaseValue::DateTimeTzOpt(None)
+        | DatabaseValue::ArrayOpt(None) => Some("NULL".to_string()),
         #[cfg(feature = "json")]
         DatabaseValue::JsonOpt(None) => Some("NULL".to_string()),
         other => sqlite_text_for_value(other).map(|text| format!("'{}'", text.replace('\'', "''"))),

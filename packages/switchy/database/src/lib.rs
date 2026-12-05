@@ -86,6 +86,31 @@
 //! value with `TryFrom` (for example `chrono::NaiveDate::try_from(value)`)
 //! parses that text, so the same code reads these columns on every backend.
 //!
+//! ### Arrays
+//!
+//! [`schema::DataType::Array`] columns hold [`DatabaseArray`] values: one
+//! dimension of `bool`, `i16`, `i32`, `i64`, `f32`, `f64` or `String`
+//! elements. `PostgreSQL` stores them as native arrays (`INTEGER[]`,
+//! `TEXT[]`, ...). Every other backend stores the array as JSON text
+//! (`[1,2,3]`) in a text column (`MySQL` uses its `JSON` type).
+//!
+//! ```rust
+//! use switchy_database::DatabaseValue;
+//!
+//! // Bind with `From<Vec<T>>`...
+//! let value = DatabaseValue::from(vec![1i32, 2, 3]);
+//! // ...and read either form back with `TryFrom`.
+//! assert_eq!(Vec::<i64>::try_from(value).unwrap(), vec![1, 2, 3]);
+//! let stored_as_text = DatabaseValue::String("[\"a\",\"b\"]".to_string());
+//! assert_eq!(Vec::<String>::try_from(stored_as_text).unwrap(), vec!["a", "b"]);
+//! ```
+//!
+//! The trade-off: only `PostgreSQL` can index arrays or filter on their
+//! elements (`= ANY(...)`, `@>`, ...). Elsewhere the JSON text is opaque to the
+//! database, so arrays are read and written whole. `NULL` elements and
+//! multi-dimensional arrays aren't supported; `PostgreSQL` arrays like that
+//! are read as [`DatabaseValue::Other`].
+//!
 //! ### Known Limitations
 //!
 //! Schema introspection has some limitations that vary by backend:
@@ -192,6 +217,8 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
+/// Portable array values (native on `PostgreSQL`, JSON text elsewhere)
+pub mod array;
 #[cfg(feature = "clickhouse")]
 /// `ClickHouse` backend over the HTTP interface
 pub mod clickhouse;
@@ -278,6 +305,7 @@ pub struct SqliteChangeObservation {
 use async_trait::async_trait;
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime};
 
+pub use crate::array::{ArrayElementType, DatabaseArray};
 use crate::sql_interval::SqlInterval;
 use query::{
     DeleteStatement, InsertStatement, SelectQuery, UpdateStatement, UpsertMultiStatement,
@@ -388,6 +416,13 @@ pub enum DatabaseValue {
     #[cfg(feature = "json")]
     /// Nullable JSON document (requires `json` feature)
     JsonOpt(Option<serde_json::Value>),
+    /// Non-nullable array of typed elements
+    ///
+    /// Stored as a native array on `PostgreSQL` and as JSON text on every
+    /// other backend; see [`DatabaseArray`].
+    Array(DatabaseArray),
+    /// Nullable array of typed elements
+    ArrayOpt(Option<DatabaseArray>),
     /// Last-resort representation of a value whose native type has no
     /// dedicated variant.
     ///
@@ -589,7 +624,8 @@ impl DatabaseValue {
             | Self::BytesOpt(None)
             | Self::DateOpt(None)
             | Self::TimeOpt(None)
-            | Self::DateTimeTzOpt(None) => true,
+            | Self::DateTimeTzOpt(None)
+            | Self::ArrayOpt(None) => true,
             #[cfg(feature = "decimal")]
             Self::DecimalOpt(None) => true,
             #[cfg(feature = "uuid")]
@@ -647,6 +683,20 @@ impl DatabaseValue {
     pub fn as_json(&self) -> Option<&serde_json::Value> {
         match self {
             Self::Json(value) | Self::JsonOpt(Some(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// Extracts the array if this value is an `Array` type
+    ///
+    /// Backends without native arrays return the JSON text the array is
+    /// stored as; use [`DatabaseArray::try_from_value`] or
+    /// `Vec::<T>::try_from` to read either form.
+    #[must_use]
+    #[allow(clippy::missing_const_for_fn)]
+    pub fn as_array(&self) -> Option<&DatabaseArray> {
+        match self {
+            Self::Array(value) | Self::ArrayOpt(Some(value)) => Some(value),
             _ => None,
         }
     }
@@ -4577,6 +4627,22 @@ mod tests {
             assert_eq!(db_value.as_json(), Some(&value));
             assert!(DatabaseValue::JsonOpt(None).is_null());
             assert_eq!(serde_json::Value::try_from(db_value).unwrap(), value);
+        }
+
+        #[test_log::test]
+        fn array_accessors() {
+            let db_value = DatabaseValue::from(vec![1i64, 2]);
+            assert_eq!(db_value.as_array(), Some(&DatabaseArray::Int64(vec![1, 2])));
+            assert!(!db_value.is_null());
+            assert!(DatabaseValue::ArrayOpt(None).is_null());
+            assert_eq!(DatabaseValue::String("[1,2]".into()).as_array(), None);
+        }
+
+        #[cfg(feature = "json")]
+        #[test_log::test]
+        fn arrays_read_from_json_values() {
+            let value = DatabaseValue::from(serde_json::json!(["a", "b"]));
+            assert_eq!(Vec::<String>::try_from(value).unwrap(), vec!["a", "b"]);
         }
 
         #[test_log::test]

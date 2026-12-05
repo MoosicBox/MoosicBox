@@ -759,7 +759,12 @@ fn database_value_to_json(value: DatabaseValue) -> serde_json::Value {
         DatabaseValue::BytesOpt(None)
         | DatabaseValue::DateOpt(None)
         | DatabaseValue::TimeOpt(None)
-        | DatabaseValue::DateTimeTzOpt(None) => serde_json::Value::Null,
+        | DatabaseValue::DateTimeTzOpt(None)
+        | DatabaseValue::ArrayOpt(None) => serde_json::Value::Null,
+        DatabaseValue::Array(array) | DatabaseValue::ArrayOpt(Some(array)) => {
+            let json = array.to_json();
+            serde_json::from_str(&json).unwrap_or(serde_json::Value::String(json))
+        }
         DatabaseValue::Other { text, .. } => serde_json::Value::String(text),
         // Feature-gated variants (e.g. `json`) enabled through feature unification
         #[allow(unreachable_patterns)]

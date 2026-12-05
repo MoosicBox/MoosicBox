@@ -119,6 +119,12 @@ mod duckdb_data_type_tests {
         let suite = DuckDbDataTypeTests;
         suite.test_date_and_time_types().await;
     }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_duckdb_array_types() {
+        let suite = DuckDbDataTypeTests;
+        suite.test_array_types().await;
+    }
 }
 
 // ===== RUSQLITE BACKEND TESTS =====
@@ -251,6 +257,12 @@ mod rusqlite_data_type_tests {
     async fn test_rusqlite_date_and_time_types() {
         let suite = RusqliteDataTypeTests;
         suite.test_date_and_time_types().await;
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_rusqlite_array_types() {
+        let suite = RusqliteDataTypeTests;
+        suite.test_array_types().await;
     }
 }
 
@@ -407,6 +419,12 @@ mod sqlite_sqlx_data_type_tests {
         let suite = SqliteSqlxDataTypeTests;
         suite.test_date_and_time_types().await;
     }
+
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn test_sqlite_sqlx_array_types() {
+        let suite = SqliteSqlxDataTypeTests;
+        suite.test_array_types().await;
+    }
 }
 
 #[cfg(feature = "turso")]
@@ -521,6 +539,12 @@ mod turso_data_type_tests {
         let suite = TursoDataTypeTests;
         suite.test_date_and_time_types().await;
     }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_turso_array_types() {
+        let suite = TursoDataTypeTests;
+        suite.test_array_types().await;
+    }
 }
 
 // ===== POSTGRES RAW BACKEND TESTS =====
@@ -533,6 +557,10 @@ mod postgres_data_type_tests {
 
     impl DataTypeTestSuite for PostgresDataTypeTests {
         type DatabaseType = PostgresDatabase;
+
+        fn native_arrays(&self) -> bool {
+            true
+        }
 
         fn get_table_name(&self, test_suffix: &str) -> String {
             format!("data_type_test_postgres_tokio_{}", test_suffix)
@@ -673,6 +701,12 @@ mod postgres_data_type_tests {
         let suite = PostgresDataTypeTests;
         suite.test_date_and_time_types().await;
     }
+
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn test_postgres_array_types() {
+        let suite = PostgresDataTypeTests;
+        suite.test_array_types().await;
+    }
 }
 
 // ===== POSTGRES SQLX BACKEND TESTS =====
@@ -688,6 +722,10 @@ mod postgres_sqlx_data_type_tests {
 
     impl DataTypeTestSuite for PostgresSqlxDataTypeTests {
         type DatabaseType = PostgresSqlxDatabase;
+
+        fn native_arrays(&self) -> bool {
+            true
+        }
 
         fn get_table_name(&self, test_suffix: &str) -> String {
             format!("data_type_test_postgres_sqlx_{test_suffix}")
@@ -815,6 +853,12 @@ mod postgres_sqlx_data_type_tests {
     async fn test_postgres_sqlx_date_and_time_types() {
         let suite = PostgresSqlxDataTypeTests;
         suite.test_date_and_time_types().await;
+    }
+
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn test_postgres_sqlx_array_types() {
+        let suite = PostgresSqlxDataTypeTests;
+        suite.test_array_types().await;
     }
 }
 
@@ -958,5 +1002,11 @@ mod mysql_sqlx_data_type_tests {
     async fn test_mysql_sqlx_date_and_time_types() {
         let suite = MysqlSqlxDataTypeTests;
         suite.test_date_and_time_types().await;
+    }
+
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn test_mysql_sqlx_array_types() {
+        let suite = MysqlSqlxDataTypeTests;
+        suite.test_array_types().await;
     }
 }

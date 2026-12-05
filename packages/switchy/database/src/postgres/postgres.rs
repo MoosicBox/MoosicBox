@@ -1940,20 +1940,7 @@ async fn postgres_exec_create_table(
             crate::schema::DataType::Uuid => query.push_str("UUID"),
             crate::schema::DataType::Xml => query.push_str("XML"),
             crate::schema::DataType::Array(ref inner_type) => {
-                // Recursively handle the inner type
-                match **inner_type {
-                    crate::schema::DataType::Text => query.push_str("TEXT[]"),
-                    crate::schema::DataType::Int | crate::schema::DataType::SmallIntUnsigned => {
-                        query.push_str("INTEGER[]");
-                    }
-                    crate::schema::DataType::BigInt
-                    | crate::schema::DataType::IntUnsigned
-                    | crate::schema::DataType::BigIntUnsigned => query.push_str("BIGINT[]"),
-                    _ => {
-                        // For complex nested types, fall back to Custom
-                        query.push_str("TEXT[]");
-                    }
-                }
+                query.push_str(&crate::postgres_common::array_type_sql(inner_type));
             }
             crate::schema::DataType::Inet => query.push_str("INET"),
             crate::schema::DataType::MacAddr => query.push_str("MACADDR"),
@@ -2355,14 +2342,9 @@ pub(crate) async fn postgres_exec_alter_table(
                     crate::schema::DataType::Jsonb => "JSONB".to_string(),
                     crate::schema::DataType::Uuid => "UUID".to_string(),
                     crate::schema::DataType::Xml => "XML".to_string(),
-                    crate::schema::DataType::Array(inner_type) => match **inner_type {
-                        crate::schema::DataType::Int
-                        | crate::schema::DataType::SmallIntUnsigned => "INTEGER[]".to_string(),
-                        crate::schema::DataType::BigInt
-                        | crate::schema::DataType::IntUnsigned
-                        | crate::schema::DataType::BigIntUnsigned => "BIGINT[]".to_string(),
-                        _ => "TEXT[]".to_string(),
-                    },
+                    crate::schema::DataType::Array(inner_type) => {
+                        crate::postgres_common::array_type_sql(inner_type)
+                    }
                     crate::schema::DataType::Inet => "INET".to_string(),
                     crate::schema::DataType::MacAddr => "MACADDR".to_string(),
                     crate::schema::DataType::Custom(type_name) => type_name.clone(),
@@ -2489,14 +2471,9 @@ pub(crate) async fn postgres_exec_alter_table(
                     crate::schema::DataType::Jsonb => "JSONB".to_string(),
                     crate::schema::DataType::Uuid => "UUID".to_string(),
                     crate::schema::DataType::Xml => "XML".to_string(),
-                    crate::schema::DataType::Array(inner_type) => match **inner_type {
-                        crate::schema::DataType::Int
-                        | crate::schema::DataType::SmallIntUnsigned => "INTEGER[]".to_string(),
-                        crate::schema::DataType::BigInt
-                        | crate::schema::DataType::IntUnsigned
-                        | crate::schema::DataType::BigIntUnsigned => "BIGINT[]".to_string(),
-                        _ => "TEXT[]".to_string(),
-                    },
+                    crate::schema::DataType::Array(inner_type) => {
+                        crate::postgres_common::array_type_sql(inner_type)
+                    }
                     crate::schema::DataType::Inet => "INET".to_string(),
                     crate::schema::DataType::MacAddr => "MACADDR".to_string(),
                     crate::schema::DataType::Custom(type_name) => type_name.clone(),
@@ -3785,6 +3762,7 @@ impl tokio_postgres::types::ToSql for PgDatabaseValue {
         tokio_postgres::types::Format::Binary
     }
 
+    #[allow(clippy::too_many_lines)]
     fn to_sql_checked(
         &self,
         ty: &tokio_postgres::types::Type,
@@ -3884,6 +3862,14 @@ impl tokio_postgres::types::ToSql for PgDatabaseValue {
             #[cfg(feature = "json")]
             DatabaseValue::Json(value) | DatabaseValue::JsonOpt(Some(value)) => {
                 value.to_sql(ty, out)?
+            }
+            DatabaseValue::ArrayOpt(None) => IsNull::Yes,
+            // Written as the parameter's array type, or as JSON text for text
+            // and JSON parameters
+            DatabaseValue::Array(array) | DatabaseValue::ArrayOpt(Some(array)) => {
+                let param = crate::postgres_common::array_param(array, Some(ty.oid()))?;
+                out.extend_from_slice(&param.bytes);
+                IsNull::No
             }
             // Sent in text format (see `encode_format`) so the server parses it
             // as the parameter's inferred type.

@@ -31,11 +31,14 @@ fn literal(text: &str) -> String {
 }
 
 /// The SQL Server type a [`DataType`] is stored as.
-fn type_sql(data_type: &DataType) -> Result<String, DatabaseError> {
-    Ok(match data_type {
+fn type_sql(data_type: &DataType) -> String {
+    match data_type {
         DataType::VarChar(size) => format!("NVARCHAR({size})"),
         DataType::Char(size) => format!("NCHAR({size})"),
-        DataType::Text | DataType::Json | DataType::Jsonb => "NVARCHAR(MAX)".to_string(),
+        // SQL Server has no array type; arrays are stored as JSON text.
+        DataType::Text | DataType::Json | DataType::Jsonb | DataType::Array(_) => {
+            "NVARCHAR(MAX)".to_string()
+        }
         // tinyint is unsigned (0-255) in SQL Server; DataType::TinyInt is signed.
         DataType::TinyInt | DataType::SmallInt => "SMALLINT".to_string(),
         DataType::TinyIntUnsigned => "TINYINT".to_string(),
@@ -58,13 +61,8 @@ fn type_sql(data_type: &DataType) -> Result<String, DatabaseError> {
         DataType::Xml => "XML".to_string(),
         DataType::Inet => "VARCHAR(45)".to_string(),
         DataType::MacAddr => "VARCHAR(17)".to_string(),
-        DataType::Array(_) => {
-            return Err(DatabaseError::UnsupportedDataType(
-                "arrays (SQL Server has no array type)".to_string(),
-            ));
-        }
         DataType::Custom(name) => name.clone(),
-    })
+    }
 }
 
 /// A column default as a T-SQL literal or expression.
@@ -106,6 +104,7 @@ fn default_sql(value: &DatabaseValue) -> String {
         }
         #[cfg(feature = "json")]
         V::Json(value) | V::JsonOpt(Some(value)) => literal(&value.to_string()),
+        V::Array(value) | V::ArrayOpt(Some(value)) => literal(&value.to_json()),
         V::Other { text, .. } => literal(text),
         _ => "NULL".to_string(),
     }
@@ -118,8 +117,8 @@ fn column_sql(
     nullable: bool,
     identity: bool,
     default: Option<&DatabaseValue>,
-) -> Result<String, DatabaseError> {
-    let mut sql = format!("{} {}", identifier(name), type_sql(data_type)?);
+) -> String {
+    let mut sql = format!("{} {}", identifier(name), type_sql(data_type));
     if identity || matches!(data_type, DataType::Serial | DataType::BigSerial) {
         sql.push_str(" IDENTITY(1, 1)");
     }
@@ -127,7 +126,7 @@ fn column_sql(
     if let Some(default) = default {
         write!(sql, " DEFAULT {}", default_sql(default)).ok();
     }
-    Ok(sql)
+    sql
 }
 
 /// `CREATE TABLE` for `statement` (guarded by `IF OBJECT_ID(...) IS NULL`
@@ -137,7 +136,6 @@ fn column_sql(
 ///
 /// * [`DatabaseError::InvalidSchema`] for a table without columns or a
 ///   constraint that can't be rendered
-/// * [`DatabaseError::UnsupportedDataType`] for array columns
 pub(super) fn create_table_sql(
     statement: &crate::schema::CreateTableStatement<'_>,
 ) -> Result<String, DatabaseError> {
@@ -159,7 +157,7 @@ pub(super) fn create_table_sql(
                 column.default.as_ref(),
             )
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Vec<_>>();
     if let Some(primary_key) = statement.primary_key {
         parts.push(format!("PRIMARY KEY ({})", identifier(primary_key)));
     }
@@ -449,7 +447,6 @@ async fn is_nullable(
 ///
 /// # Errors
 ///
-/// * [`DatabaseError::UnsupportedDataType`] for array columns
 /// * [`DatabaseError::InvalidSchema`] if a `CHECK` can't be rendered or a
 ///   modified column doesn't exist
 /// * If a statement fails
@@ -468,7 +465,7 @@ pub(super) async fn alter_table(
             } => {
                 let mut sql = format!(
                     "ALTER TABLE {table} ADD {}",
-                    column_sql(name, data_type, *nullable, false, default.as_ref())?
+                    column_sql(name, data_type, *nullable, false, default.as_ref())
                 );
                 if let Some(check) = statement.column_checks.get(name) {
                     write!(sql, " CHECK ({})", check.render('"')?).ok();
@@ -519,7 +516,7 @@ pub(super) async fn alter_table(
                         &format!(
                             "ALTER TABLE {table} ALTER COLUMN {} {}{}",
                             identifier(name),
-                            type_sql(new_data_type)?,
+                            type_sql(new_data_type),
                             if nullable { " NULL" } else { " NOT NULL" }
                         ),
                         &[],
@@ -592,7 +589,7 @@ mod tests {
 
     #[test]
     fn unsigned_types_fit_their_whole_range() {
-        let sql = |data_type| type_sql(&data_type).unwrap();
+        let sql = |data_type| type_sql(&data_type);
         assert_eq!(sql(DataType::TinyIntUnsigned), "TINYINT");
         assert_eq!(sql(DataType::SmallIntUnsigned), "INT");
         assert_eq!(sql(DataType::IntUnsigned), "BIGINT");
@@ -600,11 +597,11 @@ mod tests {
     }
 
     #[test]
-    fn arrays_are_refused_and_indexes_are_guarded() {
-        assert!(matches!(
+    fn arrays_are_json_text_and_indexes_are_guarded() {
+        assert_eq!(
             type_sql(&DataType::Array(Box::new(DataType::Int))),
-            Err(DatabaseError::UnsupportedDataType(_))
-        ));
+            "NVARCHAR(MAX)"
+        );
         let statement = crate::schema::create_index("albums_title")
             .table("albums")
             .column("title")

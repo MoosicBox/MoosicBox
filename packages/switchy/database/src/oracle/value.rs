@@ -124,6 +124,9 @@ impl Bind {
             V::Json(value) | V::JsonOpt(Some(value)) => text(&value.to_string()),
             #[cfg(feature = "json")]
             V::JsonOpt(None) => Self::Null(OracleType::Varchar2(1)),
+            // Stored as JSON text (Oracle has no array column type)
+            V::Array(value) | V::ArrayOpt(Some(value)) => text(&value.to_json()),
+            V::ArrayOpt(None) => Self::Null(OracleType::Varchar2(1)),
             V::Other { text: value, .. } => text(value),
         }
     }

@@ -1161,9 +1161,11 @@ fn bind_values_inner(
                 | DatabaseValue::TimeOpt(Some(_))
                 | DatabaseValue::DateTimeTz(_)
                 | DatabaseValue::DateTimeTzOpt(Some(_))
+                | DatabaseValue::Array(_)
+                | DatabaseValue::ArrayOpt(Some(_))
                 | DatabaseValue::Other { .. } => {
-                    // Bound as ISO-8601 / native text; DuckDB casts it to the
-                    // target column type.
+                    // Bound as ISO-8601 / native text (JSON for arrays);
+                    // DuckDB casts it to the target column type.
                     let text = duckdb_text_param(value).unwrap_or_default();
                     statement
                         .raw_bind_parameter(i, text)
@@ -1214,6 +1216,8 @@ fn duckdb_text_param(value: &DatabaseValue) -> Option<String> {
         ),
         #[cfg(feature = "json")]
         DatabaseValue::Json(v) | DatabaseValue::JsonOpt(Some(v)) => Some(v.to_string()),
+        // Arrays are stored as JSON text, like on `SQLite`
+        DatabaseValue::Array(v) | DatabaseValue::ArrayOpt(Some(v)) => Some(v.to_json()),
         DatabaseValue::Other { text, .. } => Some(text.clone()),
         _ => None,
     }
@@ -1671,7 +1675,9 @@ fn duckdb_data_type_to_sql(data_type: &crate::schema::DataType) -> String {
         | DataType::Jsonb
         | DataType::Xml
         | DataType::Inet
-        | DataType::MacAddr => "TEXT".to_string(),
+        | DataType::MacAddr
+        // Arrays are stored as JSON text, as on every backend but `PostgreSQL`
+        | DataType::Array(_) => "TEXT".to_string(),
         DataType::VarChar(n) => format!("VARCHAR({n})"),
         DataType::Char(n) => format!("CHAR({n})"),
         DataType::TinyInt => "TINYINT".to_string(),
@@ -1693,7 +1699,6 @@ fn duckdb_data_type_to_sql(data_type: &crate::schema::DataType) -> String {
         DataType::Blob | DataType::Binary(None) => "BLOB".to_string(),
         DataType::Binary(Some(n)) => format!("BLOB({n})"),
         DataType::Uuid => "UUID".to_string(),
-        DataType::Array(inner) => format!("{}[]", duckdb_data_type_to_sql(inner)),
         DataType::Custom(s) => s.clone(),
     }
 }

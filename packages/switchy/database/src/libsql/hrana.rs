@@ -136,6 +136,9 @@ impl Value {
             DatabaseValue::Json(value) | DatabaseValue::JsonOpt(Some(value)) => {
                 Self::text(value.to_string())
             }
+            DatabaseValue::Array(array) | DatabaseValue::ArrayOpt(Some(array)) => {
+                Self::text(array.to_json())
+            }
             DatabaseValue::DateTime(value) => {
                 Self::text(value.format("%Y-%m-%d %H:%M:%S").to_string())
             }

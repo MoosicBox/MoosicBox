@@ -1374,6 +1374,20 @@ impl Digest for DatabaseValue {
                 hasher.update(b":");
                 hasher.update(text.as_bytes());
             }
+            Self::Array(array) => {
+                hasher.update(b"ARRAY:");
+                hasher.update(format!("{:?}:", array.element_type()).as_bytes());
+                hasher.update(array.to_json().as_bytes());
+            }
+            Self::ArrayOpt(opt) => {
+                hasher.update(b"ARRAYOPT:");
+                if let Some(array) = opt {
+                    hasher.update(format!("{:?}:", array.element_type()).as_bytes());
+                    hasher.update(array.to_json().as_bytes());
+                } else {
+                    hasher.update(b"NONE");
+                }
+            }
             // Feature-gated variants (e.g. `json`) enabled through feature unification
             #[allow(unreachable_patterns)]
             other => {

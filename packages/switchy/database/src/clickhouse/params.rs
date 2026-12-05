@@ -166,6 +166,10 @@ fn type_name(value: &DatabaseValue) -> String {
         V::Json(_) => "String".to_string(),
         #[cfg(feature = "json")]
         V::JsonOpt(_) => nullable("String"),
+        // Arrays are stored as JSON text, like on the other backends without
+        // native arrays.
+        V::Array(_) => "String".to_string(),
+        V::ArrayOpt(_) => nullable("String"),
     }
 }
 
@@ -226,6 +230,8 @@ fn escaped(value: &DatabaseValue) -> Vec<u8> {
         V::Json(value) => text(&value.to_string()),
         #[cfg(feature = "json")]
         V::JsonOpt(value) => or_null(value.as_ref().map(ToString::to_string)),
+        V::Array(value) => text(&value.to_json()),
+        V::ArrayOpt(value) => or_null(value.as_ref().map(crate::DatabaseArray::to_json)),
     }
 }
 

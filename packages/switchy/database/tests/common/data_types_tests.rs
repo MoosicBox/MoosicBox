@@ -1845,6 +1845,153 @@ pub trait DataTypeTestSuite {
             .unwrap();
         assert_eq!(found.len(), 1);
     }
+
+    /// Whether array columns are stored as native arrays (`PostgreSQL`)
+    /// rather than JSON text.
+    fn native_arrays(&self) -> bool {
+        false
+    }
+
+    async fn test_array_types(&self) {
+        use switchy_database::DatabaseArray;
+
+        let Some(db) = self.get_database().await else {
+            return;
+        };
+
+        let array = |element| DataType::Array(Box::new(element));
+        let table_name = self.get_table_name("array_test");
+        recreate_table(
+            &*db,
+            &table_name,
+            vec![
+                value_column("ints", array(DataType::Int)),
+                value_column("bigs", array(DataType::BigInt)),
+                value_column("texts", array(DataType::Text)),
+                value_column("bools", array(DataType::Bool)),
+                value_column("reals", array(DataType::Double)),
+            ],
+        )
+        .await;
+
+        let ints = vec![1, -2, i32::MAX, i32::MIN];
+        let bigs = vec![i64::MIN, 0, i64::MAX];
+        let texts: Vec<String> = [
+            "",
+            "plain",
+            "comma, separated",
+            "double \"quotes\"",
+            "single 'quotes'",
+            "back\\slash",
+            "{braces} [brackets]",
+            "NULL",
+            "line\nbreak\ttab",
+            "unicode é 漢字 🎵",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let bools = vec![true, false, true];
+        let reals = vec![0.5, -1.25e300, 3.0];
+
+        db.insert(&table_name)
+            .value("id", 1i64)
+            .value("ints", ints.clone())
+            .value("bigs", bigs.clone())
+            .value("texts", texts.clone())
+            .value("bools", bools.clone())
+            .value("reals", reals.clone())
+            .execute(&*db)
+            .await
+            .unwrap();
+        db.insert(&table_name)
+            .value("id", 2i64)
+            .value("ints", Vec::<i32>::new())
+            .value("bigs", Vec::<i64>::new())
+            .value("texts", Vec::<String>::new())
+            .value("bools", Vec::<bool>::new())
+            .value("reals", Vec::<f64>::new())
+            .execute(&*db)
+            .await
+            .unwrap();
+        db.insert(&table_name)
+            .value("id", 3i64)
+            .value("ints", DatabaseValue::ArrayOpt(None))
+            .value("bigs", DatabaseValue::ArrayOpt(None))
+            .value("texts", DatabaseValue::ArrayOpt(None))
+            .value("bools", DatabaseValue::ArrayOpt(None))
+            .value("reals", DatabaseValue::ArrayOpt(None))
+            .execute(&*db)
+            .await
+            .unwrap();
+        // A NULL array becomes a value, and an int array goes into a
+        // wider column.
+        db.insert(&table_name)
+            .value("id", 4i64)
+            .value("bigs", vec![7i32, 8])
+            .execute(&*db)
+            .await
+            .unwrap();
+        db.update(&table_name)
+            .value("ints", vec![42])
+            .where_eq("id", 4i64)
+            .execute(&*db)
+            .await
+            .unwrap();
+
+        let stored = db
+            .select(&table_name)
+            .sort("id", SortDirection::Asc)
+            .execute(&*db)
+            .await
+            .unwrap();
+        assert_eq!(stored.len(), 4);
+
+        let row = &stored[0];
+        let get = |name: &str| row.get(name).unwrap();
+        assert_eq!(get("ints").as_array().is_some(), self.native_arrays());
+        if self.native_arrays() {
+            assert_eq!(
+                get("ints"),
+                DatabaseValue::Array(DatabaseArray::Int32(ints.clone()))
+            );
+        }
+        assert_eq!(Vec::<i32>::try_from(get("ints")).unwrap(), ints);
+        assert_eq!(
+            Vec::<i64>::try_from(get("ints")).unwrap(),
+            vec![1, -2, 2_147_483_647, -2_147_483_648]
+        );
+        assert_eq!(Vec::<i64>::try_from(get("bigs")).unwrap(), bigs);
+        assert_eq!(Vec::<String>::try_from(get("texts")).unwrap(), texts);
+        assert_eq!(Vec::<bool>::try_from(get("bools")).unwrap(), bools);
+        assert_eq!(Vec::<f64>::try_from(get("reals")).unwrap(), reals);
+
+        let row = &stored[1];
+        let get = |name: &str| row.get(name).unwrap();
+        assert!(Vec::<i32>::try_from(get("ints")).unwrap().is_empty());
+        assert!(Vec::<i64>::try_from(get("bigs")).unwrap().is_empty());
+        assert!(Vec::<String>::try_from(get("texts")).unwrap().is_empty());
+        assert!(Vec::<bool>::try_from(get("bools")).unwrap().is_empty());
+        assert!(Vec::<f64>::try_from(get("reals")).unwrap().is_empty());
+
+        let row = &stored[2];
+        for name in ["ints", "bigs", "texts", "bools", "reals"] {
+            let value = row.get(name).unwrap();
+            assert!(value.is_null(), "{name}: {value:?}");
+            assert!(Vec::<i64>::try_from(value).is_err(), "{name}");
+        }
+
+        let row = &stored[3];
+        assert_eq!(
+            Vec::<i32>::try_from(row.get("ints").unwrap()).unwrap(),
+            vec![42]
+        );
+        assert_eq!(
+            Vec::<i64>::try_from(row.get("bigs").unwrap()).unwrap(),
+            vec![7, 8]
+        );
+        assert!(row.get("texts").unwrap().is_null());
+    }
 }
 
 /// A nullable, non-key column named `name`.

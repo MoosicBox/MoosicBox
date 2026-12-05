@@ -92,6 +92,11 @@ impl ToSql for Param<'_> {
             }
             #[cfg(feature = "json")]
             V::JsonOpt(None) => ColumnData::String(None),
+            // Stored as JSON text (SQL Server has no array type)
+            V::Array(value) | V::ArrayOpt(Some(value)) => {
+                ColumnData::String(Some(Cow::Owned(value.to_json())))
+            }
+            V::ArrayOpt(None) => ColumnData::String(None),
             V::Other { text, .. } => ColumnData::String(Some(Cow::Borrowed(text))),
         }
     }

@@ -623,6 +623,7 @@ The `DatabaseValue` enum supports the following types:
 - **Date/Time**: `Date`, `Time`, `DateTimeTz` (offset-aware) and their `*Opt` variants
 - **Binary**: `Bytes`, `BytesOpt`
 - **JSON**: `Json`, `JsonOpt` (with `json` feature)
+- **Arrays**: `Array`, `ArrayOpt` holding a `DatabaseArray` (see [Arrays](#arrays))
 - **Fallback**: `Other { type_name, text }` for native types without a dedicated variant
   (row decoding never fails on unknown column types)
 - **Null**: `Null`
@@ -648,6 +649,36 @@ The `schema::DataType` enum provides database-agnostic type definitions:
 Reading a value with `TryFrom` works the same on every backend: SQLite stores
 dates, times, JSON, UUIDs and decimals as text, and converting the value (for
 example `chrono::NaiveDate::try_from(row.get("released").unwrap())`) parses it.
+
+### Arrays
+
+`DataType::Array(element)` columns hold one-dimensional arrays of `bool`, `i16`,
+`i32`, `i64`, `f32`, `f64` or `String` values (`DatabaseArray`).
+
+- **PostgreSQL** stores native arrays (`INTEGER[]`, `TEXT[]`, ...) and returns
+  `DatabaseValue::Array`.
+- **Every other backend** stores the array as JSON text (`[1,2,3]`) in a text
+  column (`TEXT`, `NVARCHAR(MAX)`, `CLOB`; MySQL uses `JSON`) and returns the text.
+
+`Vec<T>::try_from(value)` accepts both forms, so the same code works everywhere:
+
+```rust
+use switchy_database::query::FilterableQuery as _;
+
+db.insert("albums")
+    .value("id", 1i64)
+    .value("tags", vec!["live", "remastered"])
+    .execute(&*db)
+    .await?;
+
+let row = db.select("albums").where_eq("id", 1i64).execute_first(&*db).await?.unwrap();
+let tags = Vec::<String>::try_from(row.get("tags").unwrap())?;
+```
+
+The trade-off: only PostgreSQL can index arrays or query inside them
+(`= ANY(...)`, `@>`, ...). Elsewhere the JSON is opaque to the database, so arrays
+are read and written as a whole. Arrays with `NULL` elements or more than one
+dimension aren't supported; PostgreSQL returns those as `DatabaseValue::Other`.
 
 ## Architecture
 
