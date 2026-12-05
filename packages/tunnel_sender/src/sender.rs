@@ -570,6 +570,9 @@ impl TunnelSender {
                                     log::debug!("Cancelling retry");
                                     break;
                                 }
+                                _ = enabled_rx.wait_for(|enabled| !*enabled) => {
+                                    log::info!("Tunnel turned off while fetching its token");
+                                }
                             );
                             continue;
                         }
@@ -751,6 +754,10 @@ impl TunnelSender {
                             log::warn!("start_tunnel: Pinger failed to finish: {e:?}");
                         }
                         state.connected.store(false, Ordering::SeqCst);
+                        // The count belonged to the closed connection.
+                        state
+                            .remote_client_count
+                            .store(UNKNOWN_CLIENT_COUNT, Ordering::SeqCst);
                         log::info!("WebSocket connection closed");
 
                         if !*enabled_rx.borrow() {
@@ -779,6 +786,10 @@ impl TunnelSender {
                         () = cancellation_token.cancelled() => {
                             log::debug!("Cancelling retry");
                             break;
+                        }
+                        _ = enabled_rx.wait_for(|enabled| !*enabled) => {
+                            log::info!("Tunnel turned off while waiting to reconnect");
+                            sender_arc.write().unwrap().take();
                         }
                     );
                 } else {
