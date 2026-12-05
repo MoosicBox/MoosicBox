@@ -374,6 +374,16 @@ pub struct Levels {
 }
 
 impl Levels {
+    /// Levels recorded at `rate` from a track whose container doesn't state its length.
+    #[cfg(test)]
+    pub(crate) const fn decoded(levels: Vec<u8>, rate: u32) -> Self {
+        Self {
+            levels,
+            duration: None,
+            rate: NonZeroU32::new(rate),
+        }
+    }
+
     /// How many frames the whole track will have: the length its container states, or
     /// else `hint`, counted at the decoded sample rate. `None` until the first audio is
     /// decoded, or when neither length is known.

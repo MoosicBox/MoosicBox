@@ -1091,10 +1091,7 @@ pub fn stream_track_visualization(
     Ok(futures::stream::unfold(
         Some(VisualizationProgress {
             recording,
-            max,
-            duration,
-            downsampler: None,
-            sent: 0,
+            partial: PartialVisualization::new(max, duration),
         }),
         |progress| async move {
             let mut progress = progress?;
@@ -1108,7 +1105,7 @@ pub fn stream_track_visualization(
                     Ok(Ok(())) => {
                         let levels = progress.recording.into_levels().await;
                         let update = VisualizationUpdate {
-                            points: shape_visualization(&levels, progress.max),
+                            points: shape_visualization(&levels, progress.partial.max),
                             progress: Some(1.0),
                             done: true,
                         };
@@ -1118,7 +1115,8 @@ pub fn stream_track_visualization(
                         return Some((Err(TrackInfoError::Pipeline(Box::new(error))), None));
                     }
                     Err(_elapsed) => {
-                        if let Some(update) = progress.update() {
+                        let VisualizationProgress { recording, partial } = &mut progress;
+                        if let Some(update) = recording.with_levels(|x| partial.update(x)) {
                             return Some((Ok(update), Some(progress)));
                         }
                     }
@@ -1131,6 +1129,12 @@ pub fn stream_track_visualization(
 /// A visualization being streamed: the decode, and the points made from it so far.
 struct VisualizationProgress {
     recording: super::track_stream::LevelRecording,
+    partial: PartialVisualization,
+}
+
+/// The points of a track that is still decoding, made a piece at a time.
+#[derive(Debug)]
+struct PartialVisualization {
     max: u16,
     /// The track's length, when its container doesn't state it.
     duration: Option<std::time::Duration>,
@@ -1140,32 +1144,40 @@ struct VisualizationProgress {
     sent: usize,
 }
 
-impl VisualizationProgress {
-    /// The points decoded so far, when there are more than in the last update.
-    fn update(&mut self) -> Option<VisualizationUpdate> {
+impl PartialVisualization {
+    const fn new(max: u16, duration: Option<std::time::Duration>) -> Self {
+        Self {
+            max,
+            duration,
+            downsampler: None,
+            sent: 0,
+        }
+    }
+
+    /// The points of the levels decoded so far, when there are more than in the last
+    /// update. `None` while the track's length is unknown.
+    fn update(&mut self, levels: &super::track_stream::Levels) -> Option<VisualizationUpdate> {
         let max = usize::from(self.max);
-        let (points, progress) = self.recording.with_levels(|levels| {
-            let expected = levels.expected_frames(self.duration).filter(|x| *x > 0)?;
+        let expected = levels.expected_frames(self.duration).filter(|x| *x > 0)?;
+        #[allow(clippy::cast_precision_loss)]
+        let progress = (levels.levels.len() as f64 / expected as f64).min(1.0);
+        let points = if expected > u64::from(self.max) && self.max > 0 {
             #[allow(clippy::cast_precision_loss)]
-            let progress = (levels.levels.len() as f64 / expected as f64).min(1.0);
-            let points = if expected > u64::from(self.max) && self.max > 0 {
-                #[allow(clippy::cast_precision_loss)]
-                let offset = expected as f64 / f64::from(self.max);
-                let downsampler = self
-                    .downsampler
-                    .get_or_insert_with(|| Downsampler::new(offset));
-                downsampler.advance(&levels.levels);
-                downsampler.points[..downsampler.points.len().min(max)].to_vec()
-            } else {
-                levels.levels[..levels.levels.len().min(max)].to_vec()
-            };
-            Some((points, progress))
-        })?;
+            let offset = expected as f64 / f64::from(self.max);
+            let downsampler = self
+                .downsampler
+                .get_or_insert_with(|| Downsampler::new(offset));
+            downsampler.advance(&levels.levels);
+            &downsampler.points[..downsampler.points.len().min(max)]
+        } else {
+            &levels.levels[..levels.levels.len().min(max)]
+        };
 
         if points.len() <= self.sent {
             return None;
         }
         self.sent = points.len();
+        let points = points.to_vec();
 
         Some(VisualizationUpdate {
             points: stretch_and_smooth(points),
@@ -1687,6 +1699,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::files::track_stream::Levels;
 
     #[cfg(feature = "format-aac")]
     #[test_log::test]
@@ -1997,5 +2010,45 @@ mod tests {
             shape_visualization(&levels, 333),
             stretch_and_smooth(expected)
         );
+    }
+
+    #[test_log::test]
+    fn a_partly_decoded_track_shows_more_points_as_it_decodes() {
+        // 10 seconds at 1 kHz
+        let levels = ramp(10_000);
+        let mut partial = PartialVisualization::new(333, Some(std::time::Duration::from_secs(10)));
+
+        assert_eq!(partial.update(&Levels::decoded(vec![], 1_000)), None);
+
+        let mut updates = vec![];
+        for end in [1_000, 2_500, 2_510, 7_000, 10_000] {
+            if let Some(update) = partial.update(&Levels::decoded(levels[..end].to_vec(), 1_000)) {
+                updates.push((end, update));
+            }
+        }
+
+        // A few more levels than last time can make no new point, so no update
+        let ends = updates.iter().map(|(end, _)| *end).collect::<Vec<_>>();
+        assert_eq!(ends, [1_000, 2_500, 7_000, 10_000]);
+        for (end, update) in &updates {
+            assert!(!update.done);
+            #[allow(clippy::cast_precision_loss)]
+            let covered = *end as f64 / 10_000.0;
+            assert_eq!(update.progress, Some(covered));
+            // One point per 30 levels or so
+            let expected = end * 333 / 10_000;
+            assert!(
+                update.points.len().abs_diff(expected) <= 1,
+                "{end}: {} points",
+                update.points.len()
+            );
+        }
+        assert!(updates.last().unwrap().1.points.len() <= 333);
+    }
+
+    #[test_log::test]
+    fn a_track_of_unknown_length_has_no_partial_points() {
+        let mut partial = PartialVisualization::new(333, None);
+        assert_eq!(partial.update(&Levels::decoded(ramp(5_000), 1_000)), None);
     }
 }
