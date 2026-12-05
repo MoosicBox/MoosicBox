@@ -46,8 +46,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !root.is_absolute() {
             return Err("MOOSICBOX_CONFIG_DIR must be an absolute path".into());
         }
+        // Config files are read from the same place, so nothing of the user's is read
+        moosicbox_config::file::set_config_home_dir(root.clone());
         moosicbox_config::set_root_dir(root);
     }
+
+    // A broken config file doesn't stop the app; it's reported once logging is up
+    let (file_config, file_config_error) =
+        match moosicbox_config::file::load_global_config(moosicbox_config::AppType::App) {
+            Ok(config) => (config, None),
+            Err(e) => (moosicbox_config::file::GlobalConfig::default(), Some(e)),
+        };
 
     let _log_handle = if cfg!(feature = "profiling-tracing") {
         // no global tracing defined here
@@ -74,6 +83,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
         let mut log_config = moosicbox_log_runtime::init::InitConfig::new(&paths);
         log_config.source_mode = moosicbox_log_runtime::init::SourceMode::Both;
+        log_config.default_env_filter = file_config
+            .logging
+            .as_ref()
+            .and_then(moosicbox_config::file::LoggingConfig::filter_directives);
         if let Some(filename) = filename {
             log_config.sinks.file = Some(moosicbox_log_runtime::init::FileSinkConfig {
                 mode: moosicbox_log_runtime::init::FileMode::Exact(filename),
@@ -84,6 +97,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         log_config.extra_layers = layers;
         Some(moosicbox_log_runtime::init::init(log_config).expect("Failed to initialize logging"))
     };
+
+    if let Some(e) = file_config_error {
+        log::error!("Ignoring the config file: {e}");
+    } else if let Some(path) =
+        moosicbox_config::file::find_global_config_file(moosicbox_config::AppType::App)
+    {
+        log::info!("Using config file {}", path.display());
+    }
 
     #[cfg(all(feature = "html", feature = "_canvas"))]
     moosicbox_app_native::visualization::disable_interval();

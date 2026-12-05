@@ -201,6 +201,25 @@ The web interface supports additional deployment options:
 
 Note: Server connection settings are configured through the in-app settings interface rather than environment variables.
 
+### Config File
+
+The app reads `$XDG_CONFIG_HOME/moosicbox/app/config.json5` (`~/.config/moosicbox/app/config.json5`
+by default on Linux, `~/Library/Application Support/moosicbox/app/config.json5` on macOS,
+`%APPDATA%\moosicbox\app\config.json5` on Windows) at startup. Today it uses the log level
+from it, which `MOOSICBOX_LOG` and `RUST_LOG` override:
+
+```json5
+{
+    logging: {
+        level: 'debug',
+    },
+}
+```
+
+A malformed config file is logged and otherwise ignored. With `MOOSICBOX_CONFIG_DIR` set,
+the app reads `$MOOSICBOX_CONFIG_DIR/app/config.json5` instead. See the
+[`moosicbox_config` README](../../config/README.md#configuration-file-format) for the full format.
+
 ## Features
 
 ### Audio Formats Support

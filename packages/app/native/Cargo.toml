@@ -65,7 +65,7 @@ moosicbox_assert = { workspace = true }
 moosicbox_audio_pipeline = { workspace = true }
 moosicbox_audio_pipeline_models = { workspace = true, features = ["serde"] }
 moosicbox_audio_zone_models = { workspace = true }
-moosicbox_config = { workspace = true }
+moosicbox_config = { workspace = true, features = ["file"] }
 moosicbox_downloader = { workspace = true, features = ["api"] }
 moosicbox_log_runtime = { workspace = true, features = [
     "env-filter",

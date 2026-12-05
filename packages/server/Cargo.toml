@@ -30,7 +30,7 @@ moosicbox_audio_output = { workspace = true }
 moosicbox_audio_pipeline = { workspace = true, optional = true }
 moosicbox_audio_zone = { workspace = true, features = ["api", "events"] }
 moosicbox_auth = { workspace = true, optional = true }
-moosicbox_config = { workspace = true, features = ["api", "db"] }
+moosicbox_config = { workspace = true, features = ["api", "db", "file"] }
 moosicbox_files = { workspace = true, features = [
     "files",
     "image",

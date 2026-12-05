@@ -109,6 +109,30 @@ async fn start() -> std::io::Result<()> {
 
 ## Configuration
 
+### Config File
+
+The server reads `$XDG_CONFIG_HOME/moosicbox/server/config.json5` (`~/.config/moosicbox/server/config.json5`
+by default on Linux, `~/Library/Application Support/moosicbox/server/config.json5` on macOS,
+`%APPDATA%\moosicbox\server\config.json5` on Windows) at startup:
+
+```json5
+{
+    server: {
+        host: '127.0.0.1',
+        port: 8001,
+    },
+    logging: {
+        level: 'debug', // or full directives, e.g. 'moosicbox=debug,hyperchad=info'
+    },
+}
+```
+
+Environment variables and the port argument win over the file, so the order is: the port
+argument, then `PORT`/`BIND_ADDR`/`MOOSICBOX_LOG`/`RUST_LOG`, then the config file, then the
+defaults below. The server won't start with a malformed config file. See the
+[`moosicbox_config` README](../config/README.md#configuration-file-format) for the full
+format and where else the file is looked for.
+
 ### Environment Variables
 
 | Variable              | Description                                                                      | Default   |
