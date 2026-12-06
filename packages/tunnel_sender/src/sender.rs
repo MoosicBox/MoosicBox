@@ -1509,6 +1509,12 @@ impl TunnelSender {
 
         if user_agent_header {
             builder = builder.header("user-agent", "MOOSICBOX_TUNNEL");
+
+            // The tunnel server already checked who the request is from, and
+            // this only goes to this server's own address
+            if let Some(secret) = moosicbox_auth::internal_auth_secret() {
+                builder = builder.header(moosicbox_auth::INTERNAL_AUTH_HEADER, secret);
+            }
         }
 
         if let Some(body) = payload {

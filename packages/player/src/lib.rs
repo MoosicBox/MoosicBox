@@ -362,7 +362,7 @@ pub async fn get_track_url(
                         .expect("Missing SERVICE_PORT value")
                 ),
                 &None,
-                None,
+                Some(LOCAL_REQUEST_HEADERS.read().unwrap().clone()).filter(|x| !x.is_empty()),
             )
         }
     };
@@ -1536,6 +1536,22 @@ pub static SERVICE_PORT: LazyLock<RwLock<Option<u16>>> = LazyLock::new(|| RwLock
 /// * If the `SERVICE_PORT` `RwLock` is poisoned
 pub fn set_service_port(service_port: u16) {
     SERVICE_PORT.write().unwrap().replace(service_port);
+}
+
+/// Headers sent with local playback's requests to this process's own server,
+/// such as the credentials a server that requires sign-in takes from itself.
+static LOCAL_REQUEST_HEADERS: LazyLock<RwLock<BTreeMap<String, String>>> =
+    LazyLock::new(|| RwLock::new(BTreeMap::new()));
+
+/// Sets the headers local playback sends with its requests to this process's
+/// own server (see [`set_service_port`]). They're never put in URLs handed to
+/// other devices, such as `UPnP` renderers.
+///
+/// # Panics
+///
+/// * If the `LOCAL_REQUEST_HEADERS` `RwLock` is poisoned
+pub fn set_local_request_headers(headers: BTreeMap<String, String>) {
+    *LOCAL_REQUEST_HEADERS.write().unwrap() = headers;
 }
 
 /// Callback function type for playback state change events.

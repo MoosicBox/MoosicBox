@@ -54,7 +54,7 @@
 #![allow(clippy::multiple_crate_versions)]
 
 mod api;
-#[cfg(feature = "static-token-auth")]
+#[cfg(all(feature = "static-token-auth", not(feature = "auth-api")))]
 mod auth;
 mod backup;
 #[cfg(feature = "sqlite")]
@@ -540,6 +540,20 @@ pub async fn run<T>(
 
     switchy_database::config::init(config_database.clone().into());
 
+    #[cfg(feature = "auth-api")]
+    let device_auth = {
+        #[cfg(feature = "static-token-auth")]
+        let static_token = Some(std::env!("STATIC_TOKEN").to_string());
+        #[cfg(not(feature = "static-token-auth"))]
+        let static_token = None;
+
+        let device_auth = moosicbox_auth::DeviceAuth::init(config_database.clone(), static_token)
+            .await
+            .expect("Failed to initialize device sign-in");
+        device_auth.log_setup_code();
+        actix_web::web::Data::new(device_auth)
+    };
+
     ensure_bundled_app_profile(app_type, &config_database)
         .await
         .expect("Failed to ensure bundled app profile");
@@ -570,6 +584,13 @@ pub async fn run<T>(
     #[cfg(feature = "player")]
     {
         moosicbox_player::set_service_port(service_port);
+        #[cfg(feature = "auth-api")]
+        if let Some(secret) = moosicbox_auth::internal_auth_secret() {
+            moosicbox_player::set_local_request_headers(std::collections::BTreeMap::from([(
+                moosicbox_auth::INTERNAL_AUTH_HEADER.to_string(),
+                secret.to_string(),
+            )]));
+        }
         moosicbox_player::on_playback_event(crate::events::playback_event::on_event);
     }
 
@@ -709,7 +730,21 @@ pub async fn run<T>(
                 .wrap(metrics_handler.request_middleware())
                 .wrap(switchy_telemetry::RequestTracing::new());
 
-            #[cfg(feature = "static-token-auth")]
+            // Device sign-in also takes the static token, when there is one
+            #[cfg(feature = "auth-api")]
+            let app = app.app_data(device_auth.clone()).wrap({
+                let middleware =
+                    moosicbox_auth::DeviceAuthMiddleware::new(device_auth.get_ref().clone());
+                // A browser coming back from Qobuz's sign-in page has no
+                // token. It can only finish a sign-in an authorized request
+                // started, which its unguessable `state` identifies
+                #[cfg(feature = "qobuz")]
+                let middleware =
+                    middleware.with_public_path(None, moosicbox_qobuz::sign_in::CALLBACK_PATH);
+                middleware
+            });
+
+            #[cfg(all(feature = "static-token-auth", not(feature = "auth-api")))]
             let app = app.wrap(crate::auth::StaticTokenAuth::new(
                 std::env!("STATIC_TOKEN").into(),
             ));
