@@ -92,6 +92,9 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
+// The crate only re-exports, so without `std` it is `no_std` like the core
+// crates it forwards that feature to.
+#![cfg_attr(not(feature = "std"), no_std)]
 
 /// Action system and event handling APIs.
 #[cfg(feature = "actions")]

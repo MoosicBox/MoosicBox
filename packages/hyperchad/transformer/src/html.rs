@@ -3,7 +3,8 @@
 //! This module provides functionality to parse HTML strings into [`Container`](crate::Container) trees
 //! and generate HTML/CSS output from container structures. Requires the `html` feature to be enabled.
 
-use std::{borrow::Cow, collections::BTreeMap, iter::once, str::FromStr};
+use alloc::{borrow::Cow, collections::BTreeMap};
+use core::{iter::once, str::FromStr};
 
 use hyperchad_actions::{Action, ActionEffect, ActionTrigger, ActionType};
 use hyperchad_color::{Color, ParseHexError};
@@ -852,7 +853,7 @@ fn get_actions(tag: &HTMLTag) -> Vec<Action> {
 /// Parse maybe reactive value
 fn pmrv<
     'a,
-    T: for<'de> Deserialize<'de> + Clone + std::fmt::Debug,
+    T: for<'de> Deserialize<'de> + Clone + core::fmt::Debug,
     O: IntoIterator<Item = OverrideItem>,
     E: Into<ParseAttrError>,
 >(
@@ -878,7 +879,7 @@ fn pmrv<
 
 #[allow(unused_variables, clippy::ptr_arg, clippy::needless_pass_by_ref_mut)]
 fn pmrv_inner<
-    T: for<'de> Deserialize<'de> + Clone + std::fmt::Debug,
+    T: for<'de> Deserialize<'de> + Clone + core::fmt::Debug,
     O: IntoIterator<Item = OverrideItem>,
     E: Into<ParseAttrError>,
 >(
@@ -939,7 +940,7 @@ fn pmrv_inner<
 }
 
 macro_rules! iter_once {
-    ($val:expr) => {{ |x| std::iter::once($val(x)) }};
+    ($val:expr) => {{ |x| core::iter::once($val(x)) }};
 }
 
 #[allow(clippy::too_many_lines)]
@@ -948,8 +949,8 @@ fn parse_element(
     node: &Node<'_>,
     parser: &Parser<'_>,
 ) -> Result<crate::Container, ParseAttrWrapperError> {
-    static CURRENT_ID: std::sync::LazyLock<std::sync::Arc<std::sync::atomic::AtomicUsize>> =
-        std::sync::LazyLock::new(|| std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(1)));
+    static CURRENT_ID: std::sync::LazyLock<alloc::sync::Arc<core::sync::atomic::AtomicUsize>> =
+        std::sync::LazyLock::new(|| alloc::sync::Arc::new(core::sync::atomic::AtomicUsize::new(1)));
 
     let mut overrides = vec![];
 
@@ -959,10 +960,10 @@ fn parse_element(
         &mut overrides,
         parse_number,
         |x| {
-            std::iter::once(OverrideItem::BorderTopLeftRadius(x.clone())).chain(
-                std::iter::once(OverrideItem::BorderTopRightRadius(x.clone())).chain(
-                    std::iter::once(OverrideItem::BorderBottomLeftRadius(x.clone()))
-                        .chain(std::iter::once(OverrideItem::BorderBottomRightRadius(x))),
+            core::iter::once(OverrideItem::BorderTopLeftRadius(x.clone())).chain(
+                core::iter::once(OverrideItem::BorderTopRightRadius(x.clone())).chain(
+                    core::iter::once(OverrideItem::BorderBottomLeftRadius(x.clone()))
+                        .chain(core::iter::once(OverrideItem::BorderBottomRightRadius(x))),
                 ),
             )
         },
@@ -973,8 +974,8 @@ fn parse_element(
         &mut overrides,
         parse_number,
         |x| {
-            std::iter::once(OverrideItem::BorderTopLeftRadius(x.clone()))
-                .chain(std::iter::once(OverrideItem::BorderTopRightRadius(x)))
+            core::iter::once(OverrideItem::BorderTopLeftRadius(x.clone()))
+                .chain(core::iter::once(OverrideItem::BorderTopRightRadius(x)))
         },
     )?;
     let border_radius_right = pmrv(
@@ -983,8 +984,8 @@ fn parse_element(
         &mut overrides,
         parse_number,
         |x| {
-            std::iter::once(OverrideItem::BorderTopRightRadius(x.clone()))
-                .chain(std::iter::once(OverrideItem::BorderBottomRightRadius(x)))
+            core::iter::once(OverrideItem::BorderTopRightRadius(x.clone()))
+                .chain(core::iter::once(OverrideItem::BorderBottomRightRadius(x)))
         },
     )?;
     let border_radius_bottom = pmrv(
@@ -993,8 +994,8 @@ fn parse_element(
         &mut overrides,
         parse_number,
         |x| {
-            std::iter::once(OverrideItem::BorderBottomLeftRadius(x.clone()))
-                .chain(std::iter::once(OverrideItem::BorderBottomRightRadius(x)))
+            core::iter::once(OverrideItem::BorderBottomLeftRadius(x.clone()))
+                .chain(core::iter::once(OverrideItem::BorderBottomRightRadius(x)))
         },
     )?;
     let border_radius_left = pmrv(
@@ -1003,8 +1004,8 @@ fn parse_element(
         &mut overrides,
         parse_number,
         |x| {
-            std::iter::once(OverrideItem::BorderTopLeftRadius(x.clone()))
-                .chain(std::iter::once(OverrideItem::BorderBottomLeftRadius(x)))
+            core::iter::once(OverrideItem::BorderTopLeftRadius(x.clone()))
+                .chain(core::iter::once(OverrideItem::BorderBottomLeftRadius(x)))
         },
     )?;
     let border_top_left_radius = pmrv(
@@ -1049,10 +1050,10 @@ fn parse_element(
     .or_else(|| border_radius.clone());
 
     let margin = pmrv(tag, once("sx-margin"), &mut overrides, parse_number, |x| {
-        std::iter::once(OverrideItem::MarginTop(x.clone())).chain(
-            std::iter::once(OverrideItem::MarginRight(x.clone())).chain(
-                std::iter::once(OverrideItem::MarginBottom(x.clone()))
-                    .chain(std::iter::once(OverrideItem::MarginLeft(x))),
+        core::iter::once(OverrideItem::MarginTop(x.clone())).chain(
+            core::iter::once(OverrideItem::MarginRight(x.clone())).chain(
+                core::iter::once(OverrideItem::MarginBottom(x.clone()))
+                    .chain(core::iter::once(OverrideItem::MarginLeft(x))),
             ),
         )
     })?;
@@ -1062,8 +1063,8 @@ fn parse_element(
         &mut overrides,
         parse_number,
         |x| {
-            std::iter::once(OverrideItem::MarginLeft(x.clone()))
-                .chain(std::iter::once(OverrideItem::MarginRight(x)))
+            core::iter::once(OverrideItem::MarginLeft(x.clone()))
+                .chain(core::iter::once(OverrideItem::MarginRight(x)))
         },
     )?;
     let margin_y = pmrv(
@@ -1072,8 +1073,8 @@ fn parse_element(
         &mut overrides,
         parse_number,
         |x| {
-            std::iter::once(OverrideItem::MarginTop(x.clone()))
-                .chain(std::iter::once(OverrideItem::MarginBottom(x)))
+            core::iter::once(OverrideItem::MarginTop(x.clone()))
+                .chain(core::iter::once(OverrideItem::MarginBottom(x)))
         },
     )?;
     let margin_left = pmrv(
@@ -1110,10 +1111,10 @@ fn parse_element(
     .or_else(|| margin_y.clone().or_else(|| margin.clone()));
 
     let padding = pmrv(tag, once("sx-padding"), &mut overrides, parse_number, |x| {
-        std::iter::once(OverrideItem::PaddingTop(x.clone())).chain(
-            std::iter::once(OverrideItem::PaddingRight(x.clone())).chain(
-                std::iter::once(OverrideItem::PaddingBottom(x.clone()))
-                    .chain(std::iter::once(OverrideItem::PaddingLeft(x))),
+        core::iter::once(OverrideItem::PaddingTop(x.clone())).chain(
+            core::iter::once(OverrideItem::PaddingRight(x.clone())).chain(
+                core::iter::once(OverrideItem::PaddingBottom(x.clone()))
+                    .chain(core::iter::once(OverrideItem::PaddingLeft(x))),
             ),
         )
     })?;
@@ -1123,8 +1124,8 @@ fn parse_element(
         &mut overrides,
         parse_number,
         |x| {
-            std::iter::once(OverrideItem::PaddingLeft(x.clone()))
-                .chain(std::iter::once(OverrideItem::PaddingRight(x)))
+            core::iter::once(OverrideItem::PaddingLeft(x.clone()))
+                .chain(core::iter::once(OverrideItem::PaddingRight(x)))
         },
     )?;
     let padding_y = pmrv(
@@ -1133,8 +1134,8 @@ fn parse_element(
         &mut overrides,
         parse_number,
         |x| {
-            std::iter::once(OverrideItem::PaddingTop(x.clone()))
-                .chain(std::iter::once(OverrideItem::PaddingBottom(x)))
+            core::iter::once(OverrideItem::PaddingTop(x.clone()))
+                .chain(core::iter::once(OverrideItem::PaddingBottom(x)))
         },
     )?;
     let padding_left = pmrv(
@@ -1183,7 +1184,7 @@ fn parse_element(
         once("sx-text-decoration-color"),
         &mut overrides,
         Color::try_from_hex,
-        |_| std::iter::empty(),
+        |_| core::iter::empty(),
     )? {
         if let Some(text_decoration) = &mut text_decoration {
             text_decoration.color = Some(color);
@@ -1199,7 +1200,7 @@ fn parse_element(
         once("sx-text-decoration-line"),
         &mut overrides,
         parse_text_decoration_lines,
-        |_| std::iter::empty(),
+        |_| core::iter::empty(),
     )? {
         if let Some(text_decoration) = &mut text_decoration {
             text_decoration.line = line;
@@ -1215,7 +1216,7 @@ fn parse_element(
         once("sx-text-decoration-style"),
         &mut overrides,
         parse_text_decoration_style,
-        |_| std::iter::empty(),
+        |_| core::iter::empty(),
     )? {
         if let Some(text_decoration) = &mut text_decoration {
             text_decoration.style = Some(style);
@@ -1231,7 +1232,7 @@ fn parse_element(
         once("sx-text-decoration-thickness"),
         &mut overrides,
         parse_number,
-        |_| std::iter::empty(),
+        |_| core::iter::empty(),
     )? {
         if let Some(text_decoration) = &mut text_decoration {
             text_decoration.thickness = Some(thickness);
@@ -1256,7 +1257,7 @@ fn parse_element(
         once("sx-flex-grow"),
         &mut overrides,
         parse_number,
-        |_| std::iter::empty(),
+        |_| core::iter::empty(),
     )? {
         if let Some(flex) = &mut flex {
             flex.grow = grow;
@@ -1272,7 +1273,7 @@ fn parse_element(
         once("sx-flex-shrink"),
         &mut overrides,
         parse_number,
-        |_| std::iter::empty(),
+        |_| core::iter::empty(),
     )? {
         if let Some(flex) = &mut flex {
             flex.shrink = shrink;
@@ -1288,7 +1289,7 @@ fn parse_element(
         once("sx-flex-basis"),
         &mut overrides,
         parse_number,
-        |_| std::iter::empty(),
+        |_| core::iter::empty(),
     )? {
         if let Some(flex) = &mut flex {
             flex.basis = basis;
@@ -1309,10 +1310,10 @@ fn parse_element(
     )?;
 
     let border = pmrv(tag, once("sx-border"), &mut overrides, parse_border, |x| {
-        std::iter::once(OverrideItem::BorderTop(x.clone())).chain(
-            std::iter::once(OverrideItem::BorderRight(x.clone())).chain(
-                std::iter::once(OverrideItem::BorderBottom(x.clone()))
-                    .chain(std::iter::once(OverrideItem::BorderLeft(x))),
+        core::iter::once(OverrideItem::BorderTop(x.clone())).chain(
+            core::iter::once(OverrideItem::BorderRight(x.clone())).chain(
+                core::iter::once(OverrideItem::BorderBottom(x.clone()))
+                    .chain(core::iter::once(OverrideItem::BorderLeft(x))),
             ),
         )
     })?;
@@ -1323,8 +1324,8 @@ fn parse_element(
         &mut overrides,
         parse_border,
         |x| {
-            std::iter::once(OverrideItem::BorderRight(x.clone()))
-                .chain(std::iter::once(OverrideItem::BorderLeft(x)))
+            core::iter::once(OverrideItem::BorderRight(x.clone()))
+                .chain(core::iter::once(OverrideItem::BorderLeft(x)))
         },
     )?;
 
@@ -1334,8 +1335,8 @@ fn parse_element(
         &mut overrides,
         parse_border,
         |x| {
-            std::iter::once(OverrideItem::BorderTop(x.clone()))
-                .chain(std::iter::once(OverrideItem::BorderBottom(x)))
+            core::iter::once(OverrideItem::BorderTop(x.clone()))
+                .chain(core::iter::once(OverrideItem::BorderBottom(x)))
         },
     )?;
 
@@ -1374,7 +1375,7 @@ fn parse_element(
 
     #[allow(clippy::needless_update)]
     Ok(crate::Container {
-        id: CURRENT_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+        id: CURRENT_ID.fetch_add(1, core::sync::atomic::Ordering::SeqCst),
         str_id: pmrv(
             tag,
             once("id"),
@@ -1982,8 +1983,8 @@ mod test {
             pub right: String,
         }
 
-        impl std::fmt::Display for Diff {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        impl core::fmt::Display for Diff {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 write!(f, "{}: {} vs {}", self.path, self.left, self.right)
             }
         }

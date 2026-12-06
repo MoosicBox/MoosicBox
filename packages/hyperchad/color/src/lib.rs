@@ -11,6 +11,7 @@
 //! * Optional integration with egui (via `egui` feature)
 //! * Optional property testing support (via `arb` feature)
 //! * Optional serialization support (via `serde` feature)
+//! * `no_std` support: turn off the default `std` feature and the crate only needs `alloc`
 //!
 //! # Examples
 //!
@@ -34,7 +35,12 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
+// Unit tests always link `std`, so they keep its prelude.
+#![cfg_attr(not(any(test, feature = "std")), no_std)]
 
+extern crate alloc;
+
+use alloc::string::String;
 /// Re-export of the `color_from_hex!` macro from the `color-hex` crate.
 ///
 /// This macro provides compile-time hex color parsing. Use it when you need
@@ -49,6 +55,22 @@
 /// ```
 pub use color_hex::color_from_hex;
 use thiserror::Error;
+
+/// Returns `$err` from the enclosing function when `$cond` is false.
+///
+/// With `std` this goes through `moosicbox_assert`, which aborts instead when
+/// `ENABLE_ASSERT=1`. Without `std` there is no environment to read, so it
+/// always returns the error.
+macro_rules! assert_or_err {
+    ($cond:expr, $err:expr $(,)?) => {
+        #[cfg(feature = "std")]
+        moosicbox_assert::assert_or_err!($cond, $err,);
+        #[cfg(not(feature = "std"))]
+        if !($cond) {
+            return Err($err);
+        }
+    };
+}
 
 /// Property testing support via proptest.
 ///
@@ -209,7 +231,7 @@ impl Color {
             }
         }
 
-        moosicbox_assert::assert_or_err!(
+        assert_or_err!(
             maybe_a.is_none() || a.is_some(),
             ParseHexError::InvalidLength,
         );
@@ -288,8 +310,8 @@ impl From<&Color> for egui::Color32 {
 /// Outputs uppercase hex format with '#' prefix:
 /// * RGB colors: `#RRGGBB` (6 characters)
 /// * RGBA colors: `#RRGGBBAA` (8 characters)
-impl std::fmt::Display for Color {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for Color {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         if let Some(a) = self.a {
             f.write_fmt(format_args!(
                 "#{:02X}{:02X}{:02X}{:02X}",

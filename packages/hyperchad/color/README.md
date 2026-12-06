@@ -214,6 +214,7 @@ pub enum ParseHexError {
 
 ## Feature Flags
 
+- **`std`** (default): Builds against the standard library. Without it the crate is `no_std` and only needs `alloc`; `egui` and `arb` turn `std` on
 - **`serde`**: Enable serialization/deserialization
 - **`egui`**: Enable egui Color32 conversion
 - **`arb`**: Enable arbitrary data generation for testing
@@ -224,7 +225,7 @@ pub enum ParseHexError {
 
 - **color-hex**: Core hex parsing functionality
 - **thiserror**: Error handling and display
-- **moosicbox_assert**: Assertion utilities
+- **moosicbox_assert**: Assertion utilities (with `std`)
 - **log**: Logging functionality
 
 ### Optional Dependencies

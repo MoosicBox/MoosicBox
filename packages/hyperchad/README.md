@@ -234,7 +234,18 @@ impl<R: Renderer + /* ... */> App<R> {
 
 ```toml
 [features]
-default = ["all"]
+default = ["all", "std"]
+
+# Builds against the standard library. Without it, `actions`, `color`,
+# `template`, `transformer` and `transformer-models` are `no_std` and only
+# need `alloc`, and so is this crate when only those are enabled.
+std = [
+    "hyperchad_actions?/std",
+    "hyperchad_color?/std",
+    "hyperchad_template?/std",
+    "hyperchad_transformer?/std",
+    "hyperchad_transformer_models?/std",
+]
 
 # Renderer features
 renderer-egui = ["hyperchad_renderer_egui"]

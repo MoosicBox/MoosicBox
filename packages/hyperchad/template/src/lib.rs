@@ -149,6 +149,18 @@ pub use hyperchad_transformer_models as transformer_models;
 #[allow(clippy::mixed_attributes_style)]
 pub mod prelude {
     //! Re-exports the traits, helpers, and crate aliases most templates need.
+    //!
+    //! It also brings in the `alloc` names the `container!` expansion uses, so
+    //! templates expand the same way in `no_std` crates.
+
+    pub use alloc::{
+        borrow::ToOwned,
+        boxed::Box,
+        format,
+        string::{String, ToString},
+        vec,
+        vec::Vec,
+    };
 
     pub use crate::{
         self as hyperchad_template, ContainerVecExt, ContainerVecMethods, IntoActionEffect,
@@ -1699,14 +1711,14 @@ pub mod color_functions {
                 Self::Float(f) => {
                     // Clamp to 0.0-1.0 range and convert to 0-255
                     let clamped = f.clamp(0.0, 1.0);
-                    (clamped * 255.0).round() as u8
+                    libm::roundf(clamped * 255.0) as u8
                 }
                 Self::Integer(i) => i,
                 #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
                 Self::Percentage(p) => {
                     // Clamp to 0.0-100.0 range and convert to 0-255
                     let clamped = p.clamp(0.0, 100.0);
-                    (clamped / 100.0 * 255.0).round() as u8
+                    libm::roundf(clamped / 100.0 * 255.0) as u8
                 }
             }
         }
@@ -1862,7 +1874,7 @@ pub mod color_functions {
         #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
         fn to_rgb_value(self) -> u8 {
             // Clamp to 0-255 range
-            self.clamp(0.0, 255.0).round() as u8
+            libm::roundf(self.clamp(0.0, 255.0)) as u8
         }
     }
 
@@ -1870,7 +1882,7 @@ pub mod color_functions {
         #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
         fn to_rgb_value(self) -> u8 {
             // Clamp to 0-255 range
-            self.clamp(0.0, 255.0).round() as u8
+            libm::round(self.clamp(0.0, 255.0)) as u8
         }
     }
 }

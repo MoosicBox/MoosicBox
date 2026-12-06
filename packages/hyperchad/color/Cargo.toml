@@ -17,13 +17,13 @@ examples = false
 group = "hyperchad"
 
 [dependencies]
-moosicbox_assert = { workspace = true }
+moosicbox_assert = { workspace = true, optional = true }
 
 color-hex = { workspace = true }
 egui      = { workspace = true, optional = true }
 log       = { workspace = true }
 proptest  = { workspace = true, optional = true }
-serde     = { workspace = true, optional = true }
+serde     = { workspace = true, optional = true, features = ["alloc"] }
 thiserror = { workspace = true }
 
 [dev-dependencies]
@@ -31,12 +31,15 @@ pretty_assertions = { workspace = true }
 test-log          = { workspace = true }
 
 [features]
-default = ["arb", "egui"]
+default = ["arb", "egui", "std"]
 
-fail-on-warnings = ["moosicbox_assert/fail-on-warnings"]
+fail-on-warnings = ["moosicbox_assert?/fail-on-warnings"]
 
-egui = ["dep:egui"]
+# Builds against `std`. Without it the crate only needs `core` and `alloc`.
+std = ["dep:moosicbox_assert", "serde?/std", "thiserror/std"]
 
-arb = ["dep:proptest"]
+egui = ["dep:egui", "std"]
+
+arb = ["dep:proptest", "std"]
 
 serde = ["dep:serde"]

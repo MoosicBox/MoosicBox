@@ -199,7 +199,7 @@ pub trait ActionContainer {
         Self: Sized;
 
     /// Get data attributes
-    fn get_data_attrs(&self) -> Option<&std::collections::BTreeMap<String, String>>;
+    fn get_data_attrs(&self) -> Option<&alloc::collections::BTreeMap<String, String>>;
 
     /// Get calculated dimensions if available
     fn get_calculated_dimensions(&self) -> Option<(f32, f32)>;
@@ -224,7 +224,7 @@ pub trait ActionContext {
     /// # Errors
     ///
     /// * If navigation fails
-    fn navigate(&self, url: String) -> Result<(), Box<dyn std::error::Error + Send>>;
+    fn navigate(&self, url: String) -> Result<(), Box<dyn core::error::Error + Send>>;
 
     /// Send custom action request
     ///
@@ -235,7 +235,7 @@ pub trait ActionContext {
         &self,
         action: String,
         value: Option<Value>,
-    ) -> Result<(), Box<dyn std::error::Error + Send>>;
+    ) -> Result<(), Box<dyn core::error::Error + Send>>;
 
     /// Log a message
     fn log(&self, level: LogLevel, message: &str);
@@ -346,10 +346,10 @@ impl<T> StyleManager<T> for BTreeMapStyleManager<T> {
     fn add_override(&mut self, element_id: usize, trigger: StyleTrigger, value: T) {
         let style_override = StyleOverride { trigger, value };
         match self.overrides.entry(element_id) {
-            std::collections::btree_map::Entry::Occupied(mut entry) => {
+            alloc::collections::btree_map::Entry::Occupied(mut entry) => {
                 entry.get_mut().push(style_override);
             }
-            std::collections::btree_map::Entry::Vacant(entry) => {
+            alloc::collections::btree_map::Entry::Vacant(entry) => {
                 entry.insert(vec![style_override]);
             }
         }
@@ -423,7 +423,7 @@ impl ExecutionReceipt {
 #[derive(Debug, Default)]
 struct BindingState {
     throttle: BTreeMap<Vec<usize>, u64>,
-    unique: std::collections::BTreeSet<Vec<usize>>,
+    unique: alloc::collections::BTreeSet<Vec<usize>>,
     variables: BTreeMap<String, crate::dsl::Expression>,
 }
 
@@ -1295,7 +1295,7 @@ where
                 self.unhandle_action(action, trigger, self_id, context);
             }
             ActionType::Logic(_) => {
-                let receipts = std::mem::take(&mut self.legacy_receipts);
+                let receipts = core::mem::take(&mut self.legacy_receipts);
                 for (source, owner, receipt) in receipts {
                     if source == self_id && owner == trigger {
                         for StyleWrite {
@@ -1597,20 +1597,20 @@ pub mod example_integration {
             self.get_mouse_position()
         }
 
-        fn navigate(&self, url: String) -> Result<(), Box<dyn std::error::Error + Send>> {
+        fn navigate(&self, url: String) -> Result<(), Box<dyn core::error::Error + Send>> {
             self.navigation_sender
                 .send(url)
-                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)
+                .map_err(|e| Box::new(e) as Box<dyn core::error::Error + Send>)
         }
 
         fn request_custom_action(
             &self,
             action: String,
             value: Option<Value>,
-        ) -> Result<(), Box<dyn std::error::Error + Send>> {
+        ) -> Result<(), Box<dyn core::error::Error + Send>> {
             self.action_sender
                 .send((action, value))
-                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)
+                .map_err(|e| Box::new(e) as Box<dyn core::error::Error + Send>)
         }
 
         fn log(&self, level: LogLevel, message: &str) {
@@ -2122,17 +2122,17 @@ mod tests {
 
     /// Mock action context for testing `ActionHandler`
     struct MockActionContext {
-        repaint_called: std::cell::Cell<bool>,
+        repaint_called: core::cell::Cell<bool>,
         mouse_position: Option<(f32, f32)>,
-        logs: std::cell::RefCell<Vec<(LogLevel, String)>>,
+        logs: core::cell::RefCell<Vec<(LogLevel, String)>>,
     }
 
     impl Default for MockActionContext {
         fn default() -> Self {
             Self {
-                repaint_called: std::cell::Cell::new(false),
+                repaint_called: core::cell::Cell::new(false),
                 mouse_position: None,
-                logs: std::cell::RefCell::new(Vec::new()),
+                logs: core::cell::RefCell::new(Vec::new()),
             }
         }
     }
@@ -2150,7 +2150,7 @@ mod tests {
             self.mouse_position
         }
 
-        fn navigate(&self, _url: String) -> Result<(), Box<dyn std::error::Error + Send>> {
+        fn navigate(&self, _url: String) -> Result<(), Box<dyn core::error::Error + Send>> {
             Ok(())
         }
 
@@ -2158,7 +2158,7 @@ mod tests {
             &self,
             _action: String,
             _value: Option<Value>,
-        ) -> Result<(), Box<dyn std::error::Error + Send>> {
+        ) -> Result<(), Box<dyn core::error::Error + Send>> {
             Ok(())
         }
 

@@ -380,7 +380,8 @@ use alloc::string::String;
 
 The package supports the following feature flags:
 
-- **`default`**: Enables the `logic` feature
+- **`default`**: Enables the `logic` and `std` features
+- **`std`**: Builds against the standard library. Without it the crate and everything it depends on are `no_std` and only need `alloc`, and `container!` templates expand in `no_std` crates too
 - **`logic`**: Enables logic features in actions and transformer (conditional rendering, responsive values)
 - **`fail-on-warnings`**: Enables strict compilation mode across all dependencies
 

@@ -22,6 +22,7 @@
 //! let if_action = condition.then(ActionType::show_by_id("my-element"));
 //! ```
 
+use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use hyperchad_transformer_models::{LayoutDirection, Visibility};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -418,19 +419,19 @@ impl<T, C> IfExpression<T, C> {
 }
 
 #[cfg(feature = "serde")]
-impl<T: Serialize, C: Serialize> std::fmt::Display for IfExpression<T, C> {
+impl<T: Serialize, C: Serialize> core::fmt::Display for IfExpression<T, C> {
     /// Formats the conditional expression as JSON
     ///
     /// # Panics
     ///
     /// * If serialization fails (should not happen for valid conditional expressions)
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(&serde_json::to_string(self).unwrap())
     }
 }
 
 #[cfg(feature = "serde")]
-impl<T: for<'de> Deserialize<'de>, C: for<'de> Deserialize<'de>> std::str::FromStr
+impl<T: for<'de> Deserialize<'de>, C: for<'de> Deserialize<'de>> core::str::FromStr
     for IfExpression<T, C>
 {
     type Err = serde_json::Error;
@@ -628,19 +629,19 @@ impl If {
 }
 
 #[cfg(feature = "serde")]
-impl std::fmt::Display for If {
+impl core::fmt::Display for If {
     /// Formats the conditional as JSON
     ///
     /// # Panics
     ///
     /// * If serialization fails (should not happen for valid conditionals)
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(&serde_json::to_string(self).unwrap())
     }
 }
 
 #[cfg(feature = "serde")]
-impl std::str::FromStr for If {
+impl core::str::FromStr for If {
     type Err = serde_json::Error;
 
     /// Parses an `If` conditional from a JSON string

@@ -395,6 +395,7 @@ let calc = Number::Calc(Calculation::Add(
 
 ## Feature Flags
 
+- **`std`** (default): Builds against the standard library. Without it the crate is `no_std` and only needs `alloc`; the container model, calculations, parsing and HTML output all work there. `layout`, `html`, `format`, `syntax-highlighting`, `benchmark` and the profiling features turn `std` on
 - **`html`**: Enable HTML generation and parsing
 - **`layout`**: Enable layout calculation system
 - **`layout-offset`**: Enable offset calculations (requires `layout`)

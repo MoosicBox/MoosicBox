@@ -46,7 +46,18 @@ hyperchad_transformer              = { workspace = true, optional = true }
 hyperchad_transformer_models       = { workspace = true, optional = true }
 
 [features]
-default = ["all"]
+default = ["all", "std"]
+
+# Builds the core crates against `std`. Without it `actions`, `color`,
+# `template`, `transformer` and `transformer-models` are `no_std` and only need
+# `alloc`.
+std = [
+    "hyperchad_actions?/std",
+    "hyperchad_color?/std",
+    "hyperchad_template?/std",
+    "hyperchad_transformer?/std",
+    "hyperchad_transformer_models?/std",
+]
 
 fail-on-warnings = [
     "hyperchad_actions?/fail-on-warnings",

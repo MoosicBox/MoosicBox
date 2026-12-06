@@ -14,6 +14,13 @@
 //! * **Responsive Design** - Conditional styling and responsive breakpoints via override system
 //! * **Tree Traversal** - Efficient container tree navigation and manipulation
 //!
+//! # `no_std`
+//!
+//! With the default `std` feature turned off the crate is `no_std` and only needs
+//! `alloc`. The container model, calculations, parsing and HTML output all work
+//! there; `layout`, `html`, `format`, `syntax-highlighting`, `benchmark` and the
+//! profiling features need `std`.
+//!
 //! # Example
 //!
 //! ```rust
@@ -52,10 +59,21 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
+// Unit tests always link `std`, so they keep its prelude.
+#![cfg_attr(not(any(test, feature = "std")), no_std)]
 
-use std::{any::Any, collections::BTreeMap, io::Write};
+extern crate alloc;
 
-use switchy_env::var;
+use alloc::{
+    borrow::ToOwned,
+    boxed::Box,
+    collections::BTreeMap,
+    format,
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
+use core::{any::Any, fmt::Write};
 
 use hyperchad_actions::Action;
 use hyperchad_color::Color;
@@ -71,6 +89,51 @@ use serde_json::Value;
 pub use hyperchad_actions as actions;
 pub use hyperchad_transformer_models as models;
 use strum::{EnumDiscriminants, EnumIter};
+
+/// Returns `$err` from the enclosing function when `$cond` is false.
+///
+/// With `std` this goes through `moosicbox_assert`, which aborts instead when
+/// `ENABLE_ASSERT=1`. Without `std` there is no environment to read, so it
+/// always returns the error.
+macro_rules! assert_or_err {
+    ($cond:expr, $err:expr $(,)?) => {
+        #[cfg(feature = "std")]
+        moosicbox_assert::assert_or_err!($cond, $err,);
+        #[cfg(not(feature = "std"))]
+        if !($cond) {
+            return Err($err);
+        }
+    };
+}
+
+/// Panics with `$message` when `$cond` is false.
+///
+/// With `std` this goes through `moosicbox_assert`, which aborts instead when
+/// `ENABLE_ASSERT=1`.
+macro_rules! assert_or_panic {
+    ($cond:expr, $message:literal $(,)?) => {
+        #[cfg(feature = "std")]
+        moosicbox_assert::assert_or_panic!($cond, $message);
+        #[cfg(not(feature = "std"))]
+        assert!($cond, $message);
+    };
+}
+
+/// Whether the environment variable `name` is set to `1` or `true`.
+///
+/// Without `std` there is no environment, so it is never set.
+#[cfg_attr(not(feature = "std"), allow(clippy::missing_const_for_fn))]
+fn env_flag(name: &str) -> bool {
+    #[cfg(feature = "std")]
+    {
+        matches!(switchy_env::var(name).as_deref(), Ok("1" | "true"))
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        let _ = name;
+        false
+    }
+}
 
 #[cfg(test)]
 /// Arbitrary value generation for property-based testing with proptest.
@@ -230,8 +293,8 @@ impl Calculation {
     }
 }
 
-impl std::fmt::Display for Calculation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for Calculation {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Number(number) => f.write_str(&number.to_string()),
             Self::Add(left, right) => f.write_fmt(format_args!("{left} + {right}")),
@@ -817,6 +880,7 @@ mod test_container_methods {
             str_id: Some("card".into()),
             classes: vec!["album".into()],
             width: Some(Number::Integer(160)),
+            #[cfg(feature = "layout")]
             calculated_width: Some(160.0),
             children: vec![Container {
                 id: 4,
@@ -1797,8 +1861,8 @@ impl PartialEq for Number {
     }
 }
 
-impl std::fmt::Display for Number {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for Number {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Real(x) => {
                 if x.abs() < EPSILON {
@@ -3372,7 +3436,7 @@ impl Container {
     pub fn iter_overrides(&self, recurse: bool) -> impl Iterator<Item = (&Self, &ConfigOverride)> {
         let mut iter: Box<dyn Iterator<Item = (&Self, &ConfigOverride)>> =
             if self.overrides.is_empty() {
-                Box::new(std::iter::empty())
+                Box::new(core::iter::empty())
             } else {
                 Box::new(self.overrides.iter().map(move |x| (self, x)))
             };
@@ -4185,7 +4249,7 @@ impl Container {
     ) -> Option<Vec<Self>> {
         let parent = self.find_element_by_id_mut(id)?;
 
-        let original = std::mem::take(&mut parent.children);
+        let original = core::mem::take(&mut parent.children);
 
         parent.children = replacement;
 
@@ -4208,7 +4272,7 @@ impl Container {
     ) -> Option<Vec<Self>> {
         let parent = self.find_element_by_str_id_mut(id)?;
 
-        let original = std::mem::take(&mut parent.children);
+        let original = core::mem::take(&mut parent.children);
 
         parent.children = replacement;
 
@@ -4573,7 +4637,7 @@ struct Attrs {
 /// Represents a value that may have been replaced with a string.
 ///
 /// Used for tracking template substitutions and variable replacements.
-pub enum MaybeReplaced<T: std::fmt::Display> {
+pub enum MaybeReplaced<T: core::fmt::Display> {
     /// Original unreplaced value.
     NotReplaced(T),
     /// Value replaced with a string.
@@ -4587,7 +4651,7 @@ impl Attrs {
     }
 
     #[allow(unused)]
-    fn with_attr<K: Into<String>, V: std::fmt::Display + 'static>(
+    fn with_attr<K: Into<String>, V: core::fmt::Display + 'static>(
         mut self,
         name: K,
         value: V,
@@ -4596,7 +4660,7 @@ impl Attrs {
         self
     }
 
-    fn with_attr_opt<K: Into<String>, V: std::fmt::Display + 'static>(
+    fn with_attr_opt<K: Into<String>, V: core::fmt::Display + 'static>(
         mut self,
         name: K,
         value: Option<V>,
@@ -4621,7 +4685,11 @@ impl Attrs {
     }
 
     #[allow(unused)]
-    fn replace_or_add<V: std::fmt::Display>(&mut self, name: &str, new_value: V) -> Option<String> {
+    fn replace_or_add<V: core::fmt::Display>(
+        &mut self,
+        name: &str,
+        new_value: V,
+    ) -> Option<String> {
         match self.replace(name, new_value) {
             MaybeReplaced::NotReplaced(x) => {
                 self.add(name, x);
@@ -4632,7 +4700,7 @@ impl Attrs {
     }
 
     #[allow(unused)]
-    fn replace<V: std::fmt::Display>(&mut self, name: &str, new_value: V) -> MaybeReplaced<V> {
+    fn replace<V: core::fmt::Display>(&mut self, name: &str, new_value: V) -> MaybeReplaced<V> {
         for (key, value) in &mut self.values {
             if key == name {
                 let mut encoded =
@@ -4640,7 +4708,7 @@ impl Attrs {
                         .to_string()
                         .replace('\n', "&#10;");
 
-                std::mem::swap(value, &mut encoded);
+                core::mem::swap(value, &mut encoded);
 
                 let old_value = encoded;
 
@@ -4651,7 +4719,7 @@ impl Attrs {
         MaybeReplaced::NotReplaced(new_value)
     }
 
-    fn add<K: Into<String>, V: std::fmt::Display>(&mut self, name: K, value: V) {
+    fn add<K: Into<String>, V: core::fmt::Display>(&mut self, name: K, value: V) {
         self.values.push((
             name.into(),
             html_escape::encode_double_quoted_attribute(value.to_string().as_str())
@@ -4660,7 +4728,7 @@ impl Attrs {
         ));
     }
 
-    fn add_opt<K: Into<String>, V: std::fmt::Display>(&mut self, name: K, value: Option<V>) {
+    fn add_opt<K: Into<String>, V: core::fmt::Display>(&mut self, name: K, value: Option<V>) {
         if let Some(value) = value {
             self.values.push((
                 name.into(),
@@ -4672,7 +4740,7 @@ impl Attrs {
     }
 
     #[cfg(feature = "layout")]
-    fn add_opt_skip_default<K: Into<String>, V: Default + PartialEq + std::fmt::Display>(
+    fn add_opt_skip_default<K: Into<String>, V: Default + PartialEq + core::fmt::Display>(
         &mut self,
         name: K,
         value: Option<V>,
@@ -5217,8 +5285,7 @@ impl Container {
 
         #[cfg(feature = "layout")]
         if with_debug_attrs {
-            let skip_default =
-                matches!(var("SKIP_DEFAULT_DEBUG_ATTRS").as_deref(), Ok("1" | "true"));
+            let skip_default = env_flag("SKIP_DEFAULT_DEBUG_ATTRS");
 
             attrs.add_opt_skip_default("calc-x", self.calculated_x, skip_default);
             attrs.add_opt_skip_default("calc-y", self.calculated_y, skip_default);
@@ -5429,7 +5496,7 @@ impl Container {
         f: &mut dyn Write,
         with_debug_attrs: bool,
         wrap_raw_in_element: bool,
-    ) -> Result<(), std::io::Error> {
+    ) -> Result<(), core::fmt::Error> {
         match &self.element {
             Element::Raw { value } => {
                 if wrap_raw_in_element {
@@ -5720,7 +5787,7 @@ impl Container {
         &self,
         with_debug_attrs: bool,
         wrap_raw_in_element: bool,
-    ) -> Result<String, Box<dyn std::error::Error>> {
+    ) -> Result<String, Box<dyn core::error::Error>> {
         self.display_to_string(
             with_debug_attrs,
             wrap_raw_in_element,
@@ -5746,7 +5813,7 @@ impl Container {
         &self,
         with_debug_attrs: bool,
         wrap_raw_in_element: bool,
-    ) -> Result<String, Box<dyn std::error::Error>> {
+    ) -> Result<String, Box<dyn core::error::Error>> {
         self.display_to_string(
             with_debug_attrs,
             wrap_raw_in_element,
@@ -5778,16 +5845,16 @@ impl Container {
         wrap_raw_in_element: bool,
         #[cfg(feature = "format")] format: bool,
         #[cfg(feature = "syntax-highlighting")] highlight: bool,
-    ) -> Result<String, Box<dyn std::error::Error>> {
-        let mut data = Vec::new();
+    ) -> Result<String, Box<dyn core::error::Error>> {
+        let mut xml = String::new();
 
-        let _ = self.display(&mut data, with_debug_attrs, wrap_raw_in_element);
+        let _ = self.display(&mut xml, with_debug_attrs, wrap_raw_in_element);
 
         #[cfg(feature = "format")]
-        let data = if format {
-            if data[0] == b'<' {
+        let xml = if format {
+            if xml.starts_with('<') {
                 use xml::{reader::ParserConfig, writer::EmitterConfig};
-                let data: &[u8] = &data;
+                let data: &[u8] = xml.as_bytes();
 
                 let reader = ParserConfig::new()
                     .trim_whitespace(true)
@@ -5809,15 +5876,13 @@ impl Container {
                     }
                 }
 
-                dest
+                String::from_utf8(dest)?
             } else {
-                data
+                xml
             }
         } else {
-            data
+            xml
         };
-
-        let xml = String::from_utf8(data)?;
 
         // Remove doctype header thing
         let xml = if let Some((_, xml)) = xml.split_once('\n') {
@@ -5917,20 +5982,20 @@ const fn override_item_to_attr_name(item: &OverrideItem) -> &'static str {
 }
 
 #[cfg_attr(feature = "profiling", profiling::all_functions)]
-impl std::fmt::Display for Container {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for Container {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(
             &self
                 .display_to_string(
                     if cfg!(test) {
                         true
                     } else {
-                        matches!(var("DEBUG_ATTRS").as_deref(), Ok("1" | "true"))
+                        env_flag("DEBUG_ATTRS")
                     },
                     if cfg!(test) {
                         true
                     } else {
-                        matches!(var("DEBUG_RAW_ATTRS").as_deref(), Ok("1" | "true"))
+                        env_flag("DEBUG_RAW_ATTRS")
                     },
                     #[cfg(feature = "format")]
                     true,
@@ -5949,7 +6014,7 @@ fn display_elements(
     f: &mut dyn Write,
     with_debug_attrs: bool,
     wrap_raw_in_element: bool,
-) -> Result<(), std::io::Error> {
+) -> Result<(), core::fmt::Error> {
     for element in elements {
         element.display(f, with_debug_attrs, wrap_raw_in_element)?;
     }
@@ -6091,7 +6156,7 @@ impl Container {
     where
         'a: 'b,
     {
-        moosicbox_assert::assert_or_panic!(self.element == Element::Table, "Not a table");
+        assert_or_panic!(self.element == Element::Table, "Not a table");
 
         let mut headings_builder: Vec<Box<dyn Iterator<Item = &'b Self>>> = Vec::new();
         let mut rows_builder: Vec<Box<dyn Iterator<Item = &'b Self>>> = Vec::new();
@@ -6152,7 +6217,7 @@ impl Container {
     where
         'a: 'b,
     {
-        moosicbox_assert::assert_or_panic!(self.element == Element::Table, "Not a table");
+        assert_or_panic!(self.element == Element::Table, "Not a table");
 
         let mut headings_builder: Vec<Box<dyn Iterator<Item = &'b mut Self>>> = Vec::new();
         let mut rows_builder: Vec<Box<dyn Iterator<Item = &'b mut Self>>> = Vec::new();
@@ -6205,8 +6270,8 @@ pub enum HeaderSize {
     H6,
 }
 
-impl std::fmt::Display for HeaderSize {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for HeaderSize {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::H1 => f.write_str("h1"),
             Self::H2 => f.write_str("h2"),
@@ -6277,7 +6342,7 @@ pub enum Input {
 
 #[cfg_attr(feature = "profiling", profiling::all_functions)]
 impl Input {
-    fn display(&self, f: &mut dyn Write, attrs: Attrs) -> Result<(), std::io::Error> {
+    fn display(&self, f: &mut dyn Write, attrs: Attrs) -> Result<(), core::fmt::Error> {
         match self {
             Self::Checkbox { checked } => {
                 let attrs = attrs.with_attr_opt("checked", checked.map(|x| x.to_string()));
@@ -6304,7 +6369,7 @@ impl Input {
                     attrs = attrs.to_string_pad_left(),
                 ))?;
             }
-            Self::File => f.write_all(b"<input type=\"file\" />")?,
+            Self::File => f.write_str("<input type=\"file\" />")?,
             Self::Hidden { value } => {
                 let attrs = attrs.with_attr_opt("value", value.to_owned());
                 f.write_fmt(format_args!(
@@ -6319,8 +6384,8 @@ impl Input {
 }
 
 #[cfg_attr(feature = "profiling", profiling::all_functions)]
-impl std::fmt::Display for Input {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for Input {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Checkbox { checked } => {
                 let attrs = Attrs::new().with_attr_opt("checked", checked.map(|x| x.to_string()));

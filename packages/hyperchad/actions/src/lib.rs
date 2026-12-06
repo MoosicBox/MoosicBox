@@ -18,6 +18,8 @@
 //! * `handler` - Provides action handler implementation for processing actions
 //! * `arb` - Adds property-based testing support via `proptest`
 //! * `serde` - Enables serialization/deserialization support
+//! * `std` (default) - Builds against the standard library. Without it the crate is
+//!   `no_std` and only needs `alloc`; `handler` and `arb` need `std`
 //!
 //! # Example
 //!
@@ -35,8 +37,12 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
+// Unit tests always link `std`, so they keep its prelude.
+#![cfg_attr(not(any(test, feature = "std")), no_std)]
 
-use std::collections::BTreeMap;
+extern crate alloc;
+
+use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 
 use hyperchad_transformer_models::Visibility;
 
@@ -318,9 +324,9 @@ impl Key {
     }
 }
 
-impl std::fmt::Display for Key {
+impl core::fmt::Display for Key {
     /// Formats the key as its string representation
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(self.as_str())
     }
 }
@@ -425,13 +431,13 @@ pub struct Action {
 }
 
 #[cfg(feature = "serde")]
-impl std::fmt::Display for Action {
+impl core::fmt::Display for Action {
     /// Formats the action as JSON
     ///
     /// # Panics
     ///
     /// * If serialization fails (should not happen for valid actions)
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(&serde_json::to_string(self).unwrap())
     }
 }
@@ -523,13 +529,13 @@ impl From<Box<ActionType>> for ActionEffect {
 }
 
 #[cfg(feature = "serde")]
-impl std::fmt::Display for ActionEffect {
+impl core::fmt::Display for ActionEffect {
     /// Formats the action effect as JSON
     ///
     /// # Panics
     ///
     /// * If serialization fails (should not happen for valid action effects)
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(&serde_json::to_string(self).unwrap())
     }
 }
@@ -1359,19 +1365,19 @@ impl From<ActionType> for Action {
 }
 
 #[cfg(feature = "serde")]
-impl std::fmt::Display for ActionType {
+impl core::fmt::Display for ActionType {
     /// Formats the action type as JSON
     ///
     /// # Panics
     ///
     /// * If serialization fails (should not happen for valid action types)
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(&serde_json::to_string(self).unwrap())
     }
 }
 
 #[cfg(feature = "serde")]
-impl std::str::FromStr for ActionType {
+impl core::str::FromStr for ActionType {
     type Err = serde_json::Error;
 
     /// Parses an `ActionType` from a JSON string
@@ -1415,19 +1421,19 @@ pub enum StyleAction {
 }
 
 #[cfg(feature = "serde")]
-impl std::fmt::Display for StyleAction {
+impl core::fmt::Display for StyleAction {
     /// Formats the style action as JSON
     ///
     /// # Panics
     ///
     /// * If serialization fails (should not happen for valid style actions)
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(&serde_json::to_string(self).unwrap())
     }
 }
 
 #[cfg(feature = "serde")]
-impl std::str::FromStr for StyleAction {
+impl core::str::FromStr for StyleAction {
     type Err = serde_json::Error;
 
     /// Parses a `StyleAction` from a JSON string

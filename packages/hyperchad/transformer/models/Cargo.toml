@@ -18,17 +18,21 @@ tests    = false
 group = "hyperchad"
 
 [dependencies]
+libm          = { workspace = true }
 proptest      = { workspace = true, optional = true }
-serde         = { workspace = true, optional = true }
+serde         = { workspace = true, optional = true, features = ["alloc"] }
 test-strategy = { workspace = true, optional = true }
 thiserror     = { workspace = true }
 
 [features]
-default = ["arb", "layout", "serde"]
+default = ["arb", "layout", "serde", "std"]
 
 fail-on-warnings = []
 
-arb    = ["dep:proptest", "dep:test-strategy"]
+# Builds against `std`. Without it the crate only needs `core` and `alloc`.
+std = ["serde?/std", "thiserror/std"]
+
+arb    = ["dep:proptest", "dep:test-strategy", "std"]
 layout = []
 
 serde = ["dep:serde"]

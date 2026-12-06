@@ -4,7 +4,11 @@
 //! `/cover/200 1x, /cover/400 2x`, so a renderer can pick the resolution that
 //! fits the screen instead of always loading one size.
 
-use std::fmt::Write as _;
+use alloc::{
+    string::{String, ToString},
+    vec::Vec,
+};
+use core::fmt::Write as _;
 
 /// What a [`SourceSet`] candidate is meant for.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -16,8 +20,8 @@ pub enum SourceSetDescriptor {
     Density(f32),
 }
 
-impl std::fmt::Display for SourceSetDescriptor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for SourceSetDescriptor {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Width(width) => write!(f, "{width}w"),
             Self::Density(density) => write!(f, "{density}x"),
@@ -82,8 +86,7 @@ impl SourceSet {
             .filter(|density| density.is_finite() && *density > 0.0)
         {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let pixels = (f64::from(width) * f64::from(density))
-                .round()
+            let pixels = libm::round(f64::from(width) * f64::from(density))
                 .clamp(1.0, f64::from(u32::MAX)) as u32;
             set.push(url(pixels), SourceSetDescriptor::Density(density));
         }
@@ -115,8 +118,8 @@ impl SourceSet {
     }
 }
 
-impl std::fmt::Display for SourceSet {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for SourceSet {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         for (index, (url, descriptor)) in self.candidates.iter().enumerate() {
             if index > 0 {
                 f.write_str(", ")?;

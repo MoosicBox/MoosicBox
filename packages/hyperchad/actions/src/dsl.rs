@@ -3,6 +3,13 @@
 //! This module provides a flexible AST that can represent Rust-like syntax
 //! for defining actions in `HyperChad` templates.
 
+use alloc::{
+    boxed::Box,
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
+
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
@@ -313,16 +320,16 @@ pub enum Expression {
     RawRust(String),
 }
 
-impl std::fmt::Display for Expression {
+impl core::fmt::Display for Expression {
     /// Formats the expression (only supports literals and variables currently)
     ///
     /// # Panics
     ///
     /// * If the expression type is not yet implemented for display
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Literal(literal) => std::fmt::Display::fmt(literal, f),
-            Self::Variable(variable) => std::fmt::Display::fmt(variable, f),
+            Self::Literal(literal) => core::fmt::Display::fmt(literal, f),
+            Self::Variable(variable) => core::fmt::Display::fmt(variable, f),
             Self::ElementRef(..) => unimplemented!("element_ref"),
             Self::ElementByIdRef(..) => unimplemented!("element_by_id_ref"),
             Self::Call { .. } => unimplemented!("call"),
@@ -440,9 +447,9 @@ impl Literal {
     }
 }
 
-impl std::fmt::Display for Literal {
+impl core::fmt::Display for Literal {
     /// Formats the literal value as a string
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::String(x) => f.write_str(x),
             Self::Integer(x) => write!(f, "{x}"),
@@ -608,7 +615,7 @@ pub enum BuiltinFunction {
 #[derive(Clone, Debug, Default)]
 pub struct EvalContext {
     /// Variables in scope
-    pub variables: std::collections::BTreeMap<String, DslValue>,
+    pub variables: alloc::collections::BTreeMap<String, DslValue>,
 }
 
 /// DSL values that can be stored in variables or used in expressions

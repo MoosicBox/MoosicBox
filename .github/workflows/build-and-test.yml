@@ -337,6 +337,30 @@ jobs:
                   name: feature-validation-report
                   path: validation-report.json
 
+    # hyperchad_template and the crates under it build without `std`. A target
+    # with no standard library at all catches anything that pulls it back in.
+    no-std:
+        name: Build hyperchad_template without std
+        runs-on: ubuntu-latest
+
+        steps:
+            - uses: actions/checkout@v6
+
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: thumbv7em-none-eabihf
+
+            - name: Build without std
+              run: |
+                  build() { cargo build --locked --target thumbv7em-none-eabihf --no-default-features "$@"; }
+                  build -p hyperchad_template --features fail-on-warnings
+                  build -p hyperchad_template --features fail-on-warnings,logic
+                  build -p hyperchad_transformer --features fail-on-warnings,canvas,logic
+                  build -p hyperchad_actions --features fail-on-warnings,logic,serde
+                  build -p hyperchad_color --features fail-on-warnings,serde
+                  build -p hyperchad_transformer_models --features fail-on-warnings,layout,serde
+                  build -p hyperchad --features fail-on-warnings,actions,color,template,transformer,transformer-models
+
     build:
         name: ${{ matrix.package.name }}${{ matrix.package.hasMultipleOs && format(' {0}', matrix.package.osEmoji) || '' }}${{ matrix.package.osCount > 1 && format(' {0}', matrix.package.osIndex) || '' }}${{ matrix.package.stackSuffix }}
         runs-on: ${{ matrix.package.os }}

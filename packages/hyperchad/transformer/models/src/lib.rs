@@ -14,6 +14,8 @@
 //!
 //! # Features
 //!
+//! * `std` (default) - Builds against the standard library. Without it the crate is
+//!   `no_std` and only needs `alloc`
 //! * `serde` - Enables serialization/deserialization for all public types
 //! * `arb` - Provides `Arbitrary` implementations for property-based testing
 //! * `layout` - Enables the [`LayoutPosition`] type for grid-based layouts
@@ -21,6 +23,12 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
+// Unit tests always link `std`, so they keep its prelude.
+#![cfg_attr(not(any(test, feature = "std")), no_std)]
+
+extern crate alloc;
+
+use alloc::string::{String, ToString};
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -50,8 +58,8 @@ pub enum LayoutDirection {
     Column,
 }
 
-impl std::fmt::Display for LayoutDirection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for LayoutDirection {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Row => f.write_str("row"),
             Self::Column => f.write_str("col"),
@@ -85,8 +93,8 @@ pub enum LayoutOverflow {
     Hidden,
 }
 
-impl std::fmt::Display for LayoutOverflow {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for LayoutOverflow {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Auto => f.write_str("auto"),
             Self::Scroll => f.write_str("scroll"),
@@ -119,8 +127,8 @@ pub enum JustifyContent {
     SpaceEvenly,
 }
 
-impl std::fmt::Display for JustifyContent {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for JustifyContent {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Start => f.write_str("start"),
             Self::Center => f.write_str("center"),
@@ -148,8 +156,8 @@ pub enum AlignItems {
     End,
 }
 
-impl std::fmt::Display for AlignItems {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for AlignItems {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Start => f.write_str("start"),
             Self::Center => f.write_str("center"),
@@ -177,8 +185,8 @@ pub enum TextAlign {
     Justify,
 }
 
-impl std::fmt::Display for TextAlign {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for TextAlign {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Start => f.write_str("start"),
             Self::Center => f.write_str("center"),
@@ -288,8 +296,8 @@ impl Selector {
 #[derive(Debug, thiserror::Error)]
 pub struct ParseSelectorError;
 
-impl std::fmt::Display for ParseSelectorError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for ParseSelectorError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("Invalid selector")
     }
 }
@@ -333,7 +341,7 @@ impl TryFrom<&str> for Selector {
     }
 }
 
-impl std::str::FromStr for Selector {
+impl core::str::FromStr for Selector {
     type Err = ParseSelectorError;
 
     /// Attempts to parse a selector from a string slice.
@@ -380,8 +388,8 @@ impl std::str::FromStr for Selector {
     }
 }
 
-impl std::fmt::Display for Selector {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for Selector {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Id(id) => write!(f, "#{id}"),
             Self::Class(class) => write!(f, ".{class}"),
@@ -488,8 +496,8 @@ impl ElementTarget {
     }
 }
 
-impl std::fmt::Display for ElementTarget {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for ElementTarget {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::ById(target) => {
                 if let Some(s) = target.as_str() {
@@ -553,8 +561,8 @@ pub enum SwapStrategy {
     None,
 }
 
-impl std::fmt::Display for SwapStrategy {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for SwapStrategy {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::This => f.write_str("this"),
             Self::Children => f.write_str("children"),
@@ -664,7 +672,7 @@ pub struct RouteTrigger<'a> {
     /// The event name, such as `click`, `input` or `revealed`.
     pub event: &'a str,
     /// How long the event must be quiet before the route fires.
-    pub delay: Option<std::time::Duration>,
+    pub delay: Option<core::time::Duration>,
 }
 
 impl<'a> RouteTrigger<'a> {
@@ -682,7 +690,7 @@ impl<'a> RouteTrigger<'a> {
 }
 
 /// Parses an htmx time interval such as `200ms`, `1.5s` or a bare `200` (milliseconds).
-fn parse_duration(value: &str) -> Option<std::time::Duration> {
+fn parse_duration(value: &str) -> Option<core::time::Duration> {
     let (amount, millis_per_unit) = value.strip_suffix("ms").map_or_else(
         || {
             value
@@ -696,7 +704,7 @@ fn parse_duration(value: &str) -> Option<std::time::Duration> {
         .parse::<f64>()
         .ok()
         .filter(|amount| amount.is_finite() && *amount >= 0.0)
-        .map(|amount| std::time::Duration::from_secs_f64(amount * millis_per_unit / 1000.0))
+        .map(|amount| core::time::Duration::from_secs_f64(amount * millis_per_unit / 1000.0))
 }
 
 /// Mouse cursor style.
@@ -760,8 +768,8 @@ pub enum Cursor {
     ZoomOut,
 }
 
-impl std::fmt::Display for Cursor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for Cursor {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Auto => f.write_str("auto"),
             Self::Pointer => f.write_str("pointer"),
@@ -828,8 +836,8 @@ impl Position {
     }
 }
 
-impl std::fmt::Display for Position {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for Position {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Static => f.write_str("static"),
             Self::Relative => f.write_str("relative"),
@@ -855,8 +863,8 @@ pub enum Visibility {
     Hidden,
 }
 
-impl std::fmt::Display for Visibility {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for Visibility {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Visible => f.write_str("visible"),
             Self::Hidden => f.write_str("hidden"),
@@ -879,8 +887,8 @@ pub enum ImageLoading {
     Lazy,
 }
 
-impl std::fmt::Display for ImageLoading {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for ImageLoading {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Eager => f.write_str("eager"),
             Self::Lazy => f.write_str("lazy"),
@@ -909,8 +917,8 @@ pub enum ImageFit {
     None,
 }
 
-impl std::fmt::Display for ImageFit {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for ImageFit {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Default => f.write_str("default"),
             Self::Contain => f.write_str("contain"),
@@ -942,8 +950,8 @@ pub enum TextDecorationLine {
     LineThrough,
 }
 
-impl std::fmt::Display for TextDecorationLine {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for TextDecorationLine {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Inherit => f.write_str("inherit"),
             Self::None => f.write_str("none"),
@@ -977,8 +985,8 @@ pub enum TextDecorationStyle {
     Wavy,
 }
 
-impl std::fmt::Display for TextDecorationStyle {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for TextDecorationStyle {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Inherit => f.write_str("inherit"),
             Self::Solid => f.write_str("solid"),
@@ -1011,8 +1019,8 @@ pub enum LinkTarget {
     Custom(String),
 }
 
-impl std::fmt::Display for LinkTarget {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for LinkTarget {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::SelfTarget => f.write_str("_self"),
             Self::Blank => f.write_str("_blank"),
@@ -1074,8 +1082,8 @@ pub enum FontWeight {
     Weight900,
 }
 
-impl std::fmt::Display for FontWeight {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for FontWeight {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             // Named variants output their semantic names
             Self::Thin => f.write_str("thin"),
@@ -1120,8 +1128,8 @@ pub enum WhiteSpace {
     PreserveWrap,
 }
 
-impl std::fmt::Display for WhiteSpace {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for WhiteSpace {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Normal => f.write_str("normal"),
             Self::Preserve => f.write_str("preserve"),
@@ -1149,8 +1157,8 @@ pub enum UserSelect {
     All,
 }
 
-impl std::fmt::Display for UserSelect {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for UserSelect {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Auto => f.write_str("auto"),
             Self::None => f.write_str("none"),
@@ -1177,8 +1185,8 @@ pub enum OverflowWrap {
     Anywhere,
 }
 
-impl std::fmt::Display for OverflowWrap {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for OverflowWrap {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Normal => f.write_str("normal"),
             Self::BreakWord => f.write_str("break-word"),
@@ -1202,8 +1210,8 @@ pub enum TextOverflow {
     Ellipsis,
 }
 
-impl std::fmt::Display for TextOverflow {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for TextOverflow {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Clip => f.write_str("clip"),
             Self::Ellipsis => f.write_str("ellipsis"),
@@ -1286,7 +1294,7 @@ mod tests {
     }
 
     mod route_trigger {
-        use std::time::Duration;
+        use core::time::Duration;
 
         use super::super::{Route, RouteTrigger, Selector, SwapStrategy};
 

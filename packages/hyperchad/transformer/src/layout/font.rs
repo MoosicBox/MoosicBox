@@ -170,8 +170,8 @@ pub enum TextMeasureError {
     },
 }
 
-impl std::fmt::Display for TextMeasureError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for TextMeasureError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::InvalidRequest { message }
             | Self::UnsupportedStyle { message }
@@ -180,7 +180,7 @@ impl std::fmt::Display for TextMeasureError {
     }
 }
 
-impl std::error::Error for TextMeasureError {}
+impl core::error::Error for TextMeasureError {}
 
 /// Trait for measuring logical text dimensions with a resolved style.
 pub trait FontMetrics {

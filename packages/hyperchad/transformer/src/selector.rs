@@ -6,18 +6,19 @@
 //! leading `>` relative to the scope. Anything else is rejected, never guessed.
 
 use crate::{Container, Element};
+use alloc::{borrow::ToOwned, string::String, vec::Vec};
 
 /// A selector outside the supported subset.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SelectorError(pub String);
 
-impl std::fmt::Display for SelectorError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for SelectorError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "unsupported selector: {:?}", self.0)
     }
 }
 
-impl std::error::Error for SelectorError {}
+impl core::error::Error for SelectorError {}
 
 /// One compound selector: every part must match the same element.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -264,7 +265,7 @@ pub fn matches_chain<T: SelectorTree, E>(
 pub fn matches<T: SelectorTree>(tree: &T, node: T::Node, list: &SelectorList) -> bool {
     list.iter().any(|chain| {
         matches_chain(tree, node, chain, &mut |_| {
-            Ok::<_, std::convert::Infallible>(())
+            Ok::<_, core::convert::Infallible>(())
         })
         .unwrap_or_else(|never| match never {})
     })

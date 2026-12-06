@@ -24,7 +24,7 @@ fn reset_text_wrap_metadata(root: &mut Container) {
 
 #[derive(Clone)]
 struct TextStyle {
-    family: Option<std::rc::Rc<Vec<String>>>,
+    family: Option<alloc::rc::Rc<Vec<String>>>,
     weight: TextFontWeight,
     whitespace: Option<hyperchad_transformer_models::WhiteSpace>,
     overflow_wrap: Option<hyperchad_transformer_models::OverflowWrap>,
@@ -43,9 +43,9 @@ type MeasurementKey = (usize, usize, usize, u32);
 // and so is each node's text, so measurements of it are reused across passes.
 struct TextMeasurements<'a, F: FontMetrics> {
     metrics: &'a F,
-    styles: std::collections::BTreeMap<usize, TextStyle>,
-    measured: std::cell::RefCell<std::collections::BTreeMap<MeasurementKey, FontMetricsBounds>>,
-    failure: std::cell::RefCell<Option<LayoutError>>,
+    styles: alloc::collections::BTreeMap<usize, TextStyle>,
+    measured: core::cell::RefCell<alloc::collections::BTreeMap<MeasurementKey, FontMetricsBounds>>,
+    failure: core::cell::RefCell<Option<LayoutError>>,
 }
 
 /// Whether the HTML renderer emits this element as a block (or inline)
@@ -129,7 +129,7 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
         root: &Container,
         defaults: CalculatorDefaults,
     ) -> Result<Self, LayoutError> {
-        let mut styles = std::collections::BTreeMap::new();
+        let mut styles = alloc::collections::BTreeMap::new();
         let initial = TextStyle {
             family: None,
             weight: TextFontWeight::CompatibilityDefault,
@@ -142,9 +142,9 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
         let vh = root.calculated_height.unwrap_or_default();
         let mut stack = vec![(root, initial)];
         while let Some((node, mut style)) = stack.pop() {
-            let addr = std::ptr::from_ref(node).addr();
+            let addr = core::ptr::from_ref(node).addr();
             if let Some(family) = &node.font_family {
-                style.family = Some(std::rc::Rc::new(family.clone()));
+                style.family = Some(alloc::rc::Rc::new(family.clone()));
             }
             if let Some(weight) = node.font_weight {
                 style.weight = super::font::resolve_text_weight(
@@ -185,14 +185,14 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
         Ok(Self {
             metrics,
             styles,
-            measured: std::cell::RefCell::default(),
-            failure: std::cell::RefCell::new(None),
+            measured: core::cell::RefCell::default(),
+            failure: core::cell::RefCell::new(None),
         })
     }
 
     /// The child-index path of the node whose style has `parent`.
     fn path_in(
-        styles: &std::collections::BTreeMap<usize, TextStyle>,
+        styles: &alloc::collections::BTreeMap<usize, TextStyle>,
         mut parent: Option<(usize, usize)>,
     ) -> Vec<usize> {
         let mut path = Vec::new();
@@ -216,7 +216,7 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
         let start = text.as_ptr().addr().checked_sub(value.as_ptr().addr())?;
         (start + text.len() <= value.len()).then(|| {
             (
-                std::ptr::from_ref(node).addr(),
+                core::ptr::from_ref(node).addr(),
                 start,
                 text.len(),
                 width.to_bits(),
@@ -230,7 +230,7 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
         text: &str,
         width: f32,
     ) -> Result<FontMetricsBounds, LayoutError> {
-        let style = &self.styles[&std::ptr::from_ref(node).addr()];
+        let style = &self.styles[&core::ptr::from_ref(node).addr()];
         let request = TextMeasureRequest {
             text,
             family: style
@@ -289,7 +289,7 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
         ) {
             return Ok(None);
         }
-        let style = &self.styles[&std::ptr::from_ref(node).addr()];
+        let style = &self.styles[&core::ptr::from_ref(node).addr()];
         let count = |value: Option<&Number>, default: f32| -> Result<f32, LayoutError> {
             let value = match value {
                 None => default,
@@ -456,7 +456,7 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
 // Table tracks are solved in the shared passes, before text reflow and ancestor
 // allocation. Paths (never IDs) identify cells, including duplicate-ID trees.
 mod table_layout {
-    use std::collections::BTreeSet;
+    use alloc::collections::BTreeSet;
 
     use super::{Container, FontMetrics, LayoutError, LayoutErrorKind, TableSpanAxis};
     use crate::{Element, Number};
@@ -941,7 +941,7 @@ mod table_layout {
         let content = match &node.element {
             Element::Raw { value } | Element::Text { value } => {
                 let mut width = 0.0_f32;
-                let style = &measurements.styles[&std::ptr::from_ref(node).addr()];
+                let style = &measurements.styles[&core::ptr::from_ref(node).addr()];
                 if style.whitespace == Some(hyperchad_transformer_models::WhiteSpace::Preserve) {
                     width = measurements.measure(node, value, f32::INFINITY)?.width();
                 } else if style.overflow_wrap
@@ -950,7 +950,7 @@ mod table_layout {
                     // `anywhere` may break between any two characters, so
                     // its min-content size is the widest one. (`break-word`
                     // breaks only overflowing lines and keeps the words.)
-                    let mut seen = std::collections::BTreeSet::new();
+                    let mut seen = alloc::collections::BTreeSet::new();
                     for character in value.chars().filter(|c| !c.is_whitespace()) {
                         if seen.insert(character) {
                             let mut buffer = [0; 4];
@@ -1234,7 +1234,7 @@ pub(super) mod flex_layout {
     /// (css-flexbox-1 §9.3): each line takes items while their hypothetical
     /// outer sizes and the gaps between them fit, and always at least one.
     /// The wrap pass breaks the resolved sizes the same way.
-    pub fn lines(items: &[Item], gap: f32, available: f32) -> Vec<std::ops::Range<usize>> {
+    pub fn lines(items: &[Item], gap: f32, available: f32) -> Vec<core::ops::Range<usize>> {
         let mut lines = vec![];
         let mut start = 0;
         let mut used = 0.0;
@@ -1610,7 +1610,7 @@ macro_rules! time {
 
 macro_rules! update_changed {
     ($changed:ident, $($reason:tt)+) => {{
-        if std::option_env!("LOG_ON_CHANGED") == Some("1") {
+        if core::option_env!("LOG_ON_CHANGED") == Some("1") {
             let reason = format!($($reason)*);
             log::info!("change triggered because {reason}");
         }
@@ -1769,7 +1769,7 @@ macro_rules! calc_size_on_axis {
 
         // Traversal does not move containers; compare addresses, never authored
         // IDs (which may be zero or duplicated). No raw pointer is dereferenced.
-        let root_ptr = std::ptr::from_ref::<Container>($container);
+        let root_ptr = core::ptr::from_ref::<Container>($container);
         let defaults = $self.defaults;
         let view_width = $container.calculated_width.expect("Missing view_width");
         let view_height = $container.calculated_height.expect("Missing view_height");
@@ -1779,7 +1779,7 @@ macro_rules! calc_size_on_axis {
             Container::default(),
             $container,
             |parent, mut context| {
-                if std::ptr::eq(std::ptr::from_ref(parent), root_ptr) {
+                if core::ptr::eq(core::ptr::from_ref(parent), root_ptr) {
                     context.calculated_font_size = Some(defaults.font_size);
                     context.calculated_margin_top = Some(defaults.font_margin_top);
                     context.calculated_margin_bottom = Some(defaults.font_margin_bottom);
@@ -2098,7 +2098,7 @@ macro_rules! calc_size_on_axis {
                     && direction == LayoutDirection::Row
                     && matches!(parent.overflow_x, LayoutOverflow::Wrap { .. })
                 {
-                    let mut lines = std::collections::BTreeMap::<u32, f32>::new();
+                    let mut lines = alloc::collections::BTreeMap::<u32, f32>::new();
                     for child in parent.relative_positioned_elements() {
                         if let Some(crate::models::LayoutPosition::Wrap { row, .. }) = child.calculated_position {
                             let height = child.calculated_preferred_height.unwrap_or_default();
@@ -2149,7 +2149,7 @@ macro_rules! flex_on_axis {
 
         log::trace!("{LABEL}:\n{}", $container);
 
-        let root_ptr = std::ptr::from_ref::<Container>($container);
+        let root_ptr = core::ptr::from_ref::<Container>($container);
         let view_width = $container.calculated_width.expect("Missing view_width");
         let view_height = $container.calculated_height.expect("Missing view_height");
         let mut rect = crate::layout::Rect::default();
@@ -2160,7 +2160,7 @@ macro_rules! flex_on_axis {
             &mut rect,
             $container,
             |parent, relative_container| {
-                if std::ptr::eq(std::ptr::from_ref(parent), root_ptr) {
+                if core::ptr::eq(core::ptr::from_ref(parent), root_ptr) {
                     relative_container.x = 0.0;
                     relative_container.y = 0.0;
                     relative_container.width = view_width;
@@ -3417,7 +3417,7 @@ mod pass_positioning {
         ) -> bool {
             log::trace!("position_elements:\n{container}");
 
-            let root_ptr = std::ptr::from_ref::<Container>(container);
+            let root_ptr = core::ptr::from_ref::<Container>(container);
             let root_text_align = container.text_align;
             let view_width = container.calculated_width.expect("Missing view_width");
             let view_height = container.calculated_height.expect("Missing view_height");
@@ -3430,7 +3430,7 @@ mod pass_positioning {
                 context,
                 container,
                 |parent, relative_container| {
-                    if std::ptr::eq(std::ptr::from_ref(parent), root_ptr) {
+                    if core::ptr::eq(core::ptr::from_ref(parent), root_ptr) {
                         relative_container.calculated_x = Some(0.0);
                         relative_container.calculated_y = Some(0.0);
                         relative_container.calculated_width = Some(view_width);
@@ -3453,7 +3453,7 @@ mod pass_positioning {
                 },
                 |parent, relative_container| {
                     if crate::layout::calc::table_layout::structural(parent) { return; }
-                    let is_top_level = std::ptr::eq(std::ptr::from_ref(parent), root_ptr);
+                    let is_top_level = core::ptr::eq(core::ptr::from_ref(parent), root_ptr);
                     let direction = parent.direction;
                     // A button that isn't a flex container centers its
                     // content both ways (the browser's button layout).

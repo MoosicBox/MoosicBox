@@ -1606,25 +1606,23 @@ impl Generator {
                     AttributeType::Normal { value, .. } => {
                         let value_tokens = Self::markup_to_string_tokens(value.clone());
                         data_entries.push(quote! {
-                            (#data_key.to_string(), #value_tokens)
+                            Some((#data_key.to_string(), #value_tokens))
                         });
                     }
                     AttributeType::Optional { toggler, .. } => {
                         let cond = &toggler.cond;
                         data_entries.push(quote! {
-                            {
-                                if let Some(val) = (#cond) {
-                                    Some((#data_key.to_string(), val.to_string()))
-                                } else {
-                                    None
-                                }
+                            if let Some(val) = (#cond) {
+                                Some((#data_key.to_string(), val.to_string()))
+                            } else {
+                                None
                             }
                         });
                     }
                     AttributeType::Empty(_) => {
                         // For empty data attributes, set value to empty string
                         data_entries.push(quote! {
-                            (#data_key.to_string(), String::new())
+                            Some((#data_key.to_string(), String::new()))
                         });
                     }
                 }
@@ -1634,30 +1632,11 @@ impl Generator {
         if data_entries.is_empty() {
             None
         } else {
-            // Check if we have any optional entries that need special handling
-            let has_optional = named_attrs.iter().any(|(name, attr_type)| {
-                name.to_string().starts_with("data-")
-                    && matches!(attr_type, AttributeType::Optional { .. })
-            });
-
-            if has_optional {
-                // Use a more complex construction to handle optional data attributes
-                Some(quote! {
-                    data: {
-                        let mut data_map = std::collections::BTreeMap::new();
-                        let entries: Vec<Option<(String, String)>> = vec![#(#data_entries),*];
-                        for entry in entries.into_iter().flatten() {
-                            data_map.insert(entry.0, entry.1);
-                        }
-                        data_map
-                    }
-                })
-            } else {
-                // Simple case - all data attributes are present
-                Some(quote! {
-                    data: std::collections::BTreeMap::from([#(#data_entries),*])
-                })
-            }
+            // Every entry is an `Option`, so optional data attributes that are
+            // `None` drop out and the rest collect into the map.
+            Some(quote! {
+                data: [#(#data_entries),*].into_iter().flatten().collect()
+            })
         }
     }
 
@@ -2810,13 +2789,13 @@ impl Generator {
                                     name: __target,
                                 },
                                 overrides: vec![hyperchad_transformer::OverrideItem::#override_item_ident(
-                                    <hyperchad_transformer::Number as std::convert::From<_>>::from(
+                                    <hyperchad_transformer::Number as ::core::convert::From<_>>::from(
                                         __responsive_value,
                                     ),
                                 )],
                                 default: __if_expr.default.map(|__default_value| {
                                     hyperchad_transformer::OverrideItem::#override_item_ident(
-                                        <hyperchad_transformer::Number as std::convert::From<_>>::from(
+                                        <hyperchad_transformer::Number as ::core::convert::From<_>>::from(
                                             __default_value,
                                         ),
                                     )
@@ -2831,13 +2810,13 @@ impl Generator {
                                             name: __target,
                                         },
                                     overrides: vec![hyperchad_transformer::OverrideItem::#override_item_ident(
-                                        <hyperchad_transformer::Number as std::convert::From<_>>::from(
+                                        <hyperchad_transformer::Number as ::core::convert::From<_>>::from(
                                             __responsive_value.clone(),
                                         ),
                                     )],
                                     default: __if_expr.default.clone().map(|__default_value| {
                                         hyperchad_transformer::OverrideItem::#override_item_ident(
-                                            <hyperchad_transformer::Number as std::convert::From<_>>::from(
+                                            <hyperchad_transformer::Number as ::core::convert::From<_>>::from(
                                                 __default_value,
                                             ),
                                         )
@@ -3335,7 +3314,7 @@ impl Generator {
                         let field_ident = format_ident!("{}", name_str.replace('-', "_"));
                         Some(quote! {
                             #field_ident: if let Some(val) = (#cond) {
-                                Some(<hyperchad_transformer::Number as std::convert::From<_>>::from(val))
+                                Some(<hyperchad_transformer::Number as ::core::convert::From<_>>::from(val))
                             } else { None }
                         })
                     }
@@ -3588,7 +3567,7 @@ impl Generator {
                         quote! {
                             {
                                 let result = { #expr };
-                                <hyperchad_transformer::Number as std::convert::From<_>>::from(result)
+                                <hyperchad_transformer::Number as ::core::convert::From<_>>::from(result)
                             }
                         }
                     }
@@ -3710,7 +3689,7 @@ impl Generator {
         quote! {
             {
                 let val = #expr;
-                <hyperchad_transformer::Number as std::convert::From<_>>::from(val)
+                <hyperchad_transformer::Number as ::core::convert::From<_>>::from(val)
             }
         }
     }
@@ -4119,7 +4098,7 @@ impl Generator {
                     quote! {
                         {
                             let result = { #expr };
-                            <hyperchad_transformer_models::#enum_ident as std::convert::From<_>>::from(result)
+                            <hyperchad_transformer_models::#enum_ident as ::core::convert::From<_>>::from(result)
                         }
                     }
                 }
@@ -4136,7 +4115,7 @@ impl Generator {
         quote! {
             {
                 let val = #expr;
-                <hyperchad_transformer_models::#enum_ident as std::convert::From<_>>::from(val)
+                <hyperchad_transformer_models::#enum_ident as ::core::convert::From<_>>::from(val)
             }
         }
     }
@@ -4221,7 +4200,7 @@ impl Generator {
                     quote! {
                         {
                             let result = { #expr };
-                            <hyperchad_transformer_models::FontWeight as std::convert::From<_>>::from(result)
+                            <hyperchad_transformer_models::FontWeight as ::core::convert::From<_>>::from(result)
                         }
                     }
                 }
@@ -4367,7 +4346,7 @@ impl Generator {
                     quote! {
                         {
                             let result = { #expr };
-                            <hyperchad_color::Color as std::convert::From<_>>::from(result)
+                            <hyperchad_color::Color as ::core::convert::From<_>>::from(result)
                         }
                     }
                 }
@@ -4380,7 +4359,7 @@ impl Generator {
         quote! {
             {
                 let val = #expr;
-                <hyperchad_color::Color as std::convert::From<_>>::from(val)
+                <hyperchad_color::Color as ::core::convert::From<_>>::from(val)
             }
         }
     }

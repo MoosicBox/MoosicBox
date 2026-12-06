@@ -257,13 +257,14 @@ let clamped = mouse_x.clamp(0.0, 100.0);
 
 ## Feature Flags
 
+- **`std`**: Builds against the standard library. Without it the crate is `no_std` and only needs `alloc`; `handler` and `arb` turn `std` on
 - **`handler`**: Enable action handler implementation (includes `logic` feature, requires `hyperchad_color`)
 - **`logic`**: Enable conditional logic, parameterized actions, and value calculations
 - **`serde`**: Enable serialization/deserialization support
 - **`arb`**: Enable arbitrary data generation for property-based testing
 - **`fail-on-warnings`**: Treat compiler warnings as errors (development only)
 
-**Default features**: `handler`, `logic`, `serde`, `arb`
+**Default features**: `handler`, `logic`, `serde`, `arb`, `std`
 
 ## Dependencies
 

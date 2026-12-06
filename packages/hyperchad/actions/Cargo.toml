@@ -23,12 +23,12 @@ moosicbox_arb = { workspace = true, optional = true, features = [
     "serde",
     "xml",
 ] }
-switchy_time = { workspace = true, features = ["std"] }
+switchy_time = { workspace = true, optional = true, features = ["std"] }
 
 log        = { workspace = true }
 proptest   = { workspace = true, optional = true }
-serde      = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
+serde      = { workspace = true, optional = true, features = ["alloc"] }
+serde_json = { workspace = true, optional = true, features = ["alloc"] }
 
 [dev-dependencies]
 flume                        = { workspace = true }
@@ -37,13 +37,22 @@ moosicbox_arb                = { workspace = true, features = ["serde", "xml"] }
 test-log                     = { workspace = true }
 
 [features]
-default = ["arb", "handler", "logic", "serde"]
+default = ["arb", "handler", "logic", "serde", "std"]
 
 fail-on-warnings = [
     "hyperchad_color?/fail-on-warnings",
     "hyperchad_transformer_models/fail-on-warnings",
     "moosicbox_arb?/fail-on-warnings",
-    "switchy_time/fail-on-warnings",
+    "switchy_time?/fail-on-warnings",
+]
+
+# Builds against `std`. Without it the crate only needs `core` and `alloc`.
+std = [
+    "hyperchad_color?/std",
+    "hyperchad_transformer_models/std",
+    "serde?/std",
+    "serde_json?/std",
+    "switchy_time?/std",
 ]
 
 arb = [
@@ -51,6 +60,7 @@ arb = [
     "dep:proptest",
     "hyperchad_color?/arb",
     "hyperchad_transformer_models/arb",
+    "std",
 ]
 logic = []
 
@@ -62,4 +72,4 @@ serde = [
     "moosicbox_arb?/serde",
 ]
 
-handler = ["dep:hyperchad_color", "logic"]
+handler = ["dep:hyperchad_color", "dep:switchy_time", "logic", "std"]

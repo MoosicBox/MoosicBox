@@ -281,6 +281,7 @@ assert_eq!(TextOverflow::Ellipsis.to_string(), "ellipsis");
 
 ## Feature Flags
 
+- **`std`** (default): Builds against the standard library. Without it the crate is `no_std` and only needs `alloc`; `arb` turns `std` on
 - **`serde`**: Enable serialization/deserialization
 - **`layout`**: Enable layout positioning models
 - **`arb`**: Enable arbitrary data generation for testing
@@ -289,8 +290,7 @@ assert_eq!(TextOverflow::Ellipsis.to_string(), "ellipsis");
 
 Core dependencies:
 
-- **log**: Logging support
-- **moosicbox_assert**: Assertion utilities
+- **libm**: Float rounding without `std`
 - **thiserror**: Error type definitions
 
 Optional dependencies:

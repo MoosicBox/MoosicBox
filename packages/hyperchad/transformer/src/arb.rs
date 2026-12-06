@@ -3,7 +3,7 @@
 //! This module implements the [`Arbitrary`](proptest::arbitrary::Arbitrary) trait for transformer types,
 //! enabling property-based testing with proptest. Only available in test builds.
 
-use std::collections::BTreeMap;
+use alloc::collections::BTreeMap;
 
 use moosicbox_arb::{
     css::CssIdentifierString,

@@ -4,7 +4,7 @@
 //! and size calculations. It includes utilities for floating-point comparisons, rectangle operations,
 //! and the [`Calc`](crate::layout::Calc) trait for implementing custom layout algorithms. Requires the `layout` feature.
 
-use std::sync::atomic::AtomicU16;
+use core::sync::atomic::AtomicU16;
 
 use crate::Container;
 
@@ -42,13 +42,13 @@ pub struct StickyAxis {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StickyError;
 
-impl std::fmt::Display for StickyError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for StickyError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("nonfinite or inverted sticky geometry")
     }
 }
 
-impl std::error::Error for StickyError {}
+impl core::error::Error for StickyError {}
 
 /// Computes sticky displacement without changing normal flow or scroll extents.
 ///
@@ -235,12 +235,12 @@ macro_rules! max_float {
 /// Gets the current scrollbar size in pixels.
 #[must_use]
 pub fn get_scrollbar_size() -> u16 {
-    SCROLLBAR_SIZE.load(std::sync::atomic::Ordering::SeqCst)
+    SCROLLBAR_SIZE.load(core::sync::atomic::Ordering::SeqCst)
 }
 
 /// Sets the scrollbar size in pixels for layout calculations.
 pub fn set_scrollbar_size(size: u16) {
-    SCROLLBAR_SIZE.store(size, std::sync::atomic::Ordering::SeqCst);
+    SCROLLBAR_SIZE.store(size, core::sync::atomic::Ordering::SeqCst);
 }
 
 /// A root-relative structural diagnostic from checked layout.
@@ -289,13 +289,13 @@ pub enum LayoutErrorKind {
     InvalidGeometry,
 }
 
-impl std::fmt::Display for LayoutError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for LayoutError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "layout error at {:?}: {:?}", self.path, self.kind)
     }
 }
 
-impl std::error::Error for LayoutError {}
+impl core::error::Error for LayoutError {}
 
 /// Trait for types that can perform layout calculations on containers.
 pub trait Calc {
@@ -340,13 +340,13 @@ pub struct Rect {
 #[allow(clippy::trivially_copy_pass_by_ref)]
 #[inline]
 #[must_use]
-pub(crate) fn order_float(a: &f32, b: &f32) -> std::cmp::Ordering {
+pub(crate) fn order_float(a: &f32, b: &f32) -> core::cmp::Ordering {
     if a > b {
-        std::cmp::Ordering::Greater
+        core::cmp::Ordering::Greater
     } else if a < b {
-        std::cmp::Ordering::Less
+        core::cmp::Ordering::Less
     } else {
-        std::cmp::Ordering::Equal
+        core::cmp::Ordering::Equal
     }
 }
 
@@ -534,20 +534,20 @@ mod tests {
 
     #[test_log::test]
     fn order_float_returns_greater_when_a_greater_than_b() {
-        assert_eq!(order_float(&2.0, &1.0), std::cmp::Ordering::Greater);
-        assert_eq!(order_float(&100.5, &100.4), std::cmp::Ordering::Greater);
+        assert_eq!(order_float(&2.0, &1.0), core::cmp::Ordering::Greater);
+        assert_eq!(order_float(&100.5, &100.4), core::cmp::Ordering::Greater);
     }
 
     #[test_log::test]
     fn order_float_returns_less_when_a_less_than_b() {
-        assert_eq!(order_float(&1.0, &2.0), std::cmp::Ordering::Less);
-        assert_eq!(order_float(&-5.0, &0.0), std::cmp::Ordering::Less);
+        assert_eq!(order_float(&1.0, &2.0), core::cmp::Ordering::Less);
+        assert_eq!(order_float(&-5.0, &0.0), core::cmp::Ordering::Less);
     }
 
     #[test_log::test]
     fn order_float_returns_equal_when_values_equal() {
-        assert_eq!(order_float(&1.0, &1.0), std::cmp::Ordering::Equal);
-        assert_eq!(order_float(&0.0, &0.0), std::cmp::Ordering::Equal);
+        assert_eq!(order_float(&1.0, &1.0), core::cmp::Ordering::Equal);
+        assert_eq!(order_float(&0.0, &0.0), core::cmp::Ordering::Equal);
     }
 
     #[test_log::test]

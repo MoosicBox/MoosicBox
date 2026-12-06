@@ -5,6 +5,12 @@
 
 #![allow(clippy::module_name_repetitions)]
 
+use alloc::{
+    boxed::Box,
+    format,
+    string::{String, ToString},
+    vec,
+};
 use thiserror::Error;
 
 use crate::{Calculation, Number};
@@ -44,7 +50,7 @@ pub fn split_on_char(
                 pop_stack.insert(0, '}');
             }
             '}' => {
-                moosicbox_assert::assert_or_err!(
+                assert_or_err!(
                     pop_stack.first() == Some(&'}'),
                     GetNumberError::Parse(format!(
                         "Failed to find ending match to '{{' in \"{haystack}\""
@@ -56,7 +62,7 @@ pub fn split_on_char(
                 pop_stack.insert(0, ')');
             }
             ')' => {
-                moosicbox_assert::assert_or_err!(
+                assert_or_err!(
                     pop_stack.first() == Some(&')'),
                     GetNumberError::Parse(format!(
                         "Failed to find ending match to '(' in \"{haystack}\""
