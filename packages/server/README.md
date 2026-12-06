@@ -63,7 +63,7 @@ cargo install --path packages/server --no-default-features --features slim
 - SQLite (`sqlite-sqlx`)
 
 It leaves out everything that reaches other services or is only for development:
-Tidal, Qobuz, the tunnel (so there is no remote access),
+Tidal and Qobuz, the tunnel (so there is no remote access),
 UPnP, the downloader, the audio pipeline API, the OpenAPI docs, telemetry, and
 profiling.
 

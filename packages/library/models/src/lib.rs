@@ -135,8 +135,6 @@ pub struct ApiLibraryArtist {
     pub tidal_id: Option<u64>,
     /// Qobuz service artist ID, if available
     pub qobuz_id: Option<u64>,
-    /// `YouTube` Music artist ID, if available
-    pub yt_id: Option<u64>,
 }
 
 /// Type classification for library albums.

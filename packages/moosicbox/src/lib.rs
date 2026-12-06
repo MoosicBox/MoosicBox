@@ -7,7 +7,7 @@
 //!
 //! * `all` - Enable all available components
 //! * `all-default` - Enable all components with their default features
-//! * `all-sources` - Enable all streaming sources (Qobuz, Tidal, `YouTube`)
+//! * `all-sources` - Enable all streaming sources (Qobuz, Tidal)
 //!
 //! Individual components can be enabled through their respective feature flags (e.g., `player`, `auth`, `library`).
 

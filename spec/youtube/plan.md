@@ -95,6 +95,14 @@ play, library and favorites, and download, all with audio-only presentation.
       `packages/app/tauri/src-tauri/README.md`,
       `packages/library/models/README.md`; crate docs in
       `packages/server/src/lib.rs` and `packages/app/state/src/lib.rs`.
+    - PROOF (verification follow-up): the remaining "YouTube Music"
+      mentions are gone from `packages/app/native/README.md`, the slim
+      feature comment in `packages/server/Cargo.toml`, and the crate docs in
+      `packages/moosicbox/src/lib.rs`, `packages/server/src/lib.rs`,
+      `packages/server/src/events/profiles_event.rs`, and
+      `packages/app/tauri/src-tauri/src/lib.rs`. The never-populated
+      `ApiLibraryArtist::yt_id` field in `packages/library/models/src/lib.rs`
+      is removed too. Nothing read or wrote it.
 - [x] Remove registrations: `server/src/lib.rs`, `profiles_event.rs`,
       `api/openapi.rs`, `app/native/src/lib.rs`
     - PROOF: `packages/server/src/lib.rs` (`ApiSource::register("Yt", ...)`

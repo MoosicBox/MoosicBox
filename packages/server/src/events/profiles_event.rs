@@ -2,7 +2,7 @@
 //!
 //! This module handles profile lifecycle events including creating and removing profiles,
 //! initializing profile-specific databases, and setting up music API instances for each
-//! profile's enabled services (Library, Tidal, Qobuz, `YouTube` Music).
+//! profile's enabled services (Library, Tidal, Qobuz).
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -34,7 +34,7 @@ pub enum AddProfileError {
 /// Adds a new profile with its database connection and music API instances.
 ///
 /// This function creates a profile-specific database, runs migrations, and initializes music
-/// APIs for all enabled services (Library, Tidal, Qobuz, `YouTube` Music).
+/// APIs for all enabled services (Library, Tidal, Qobuz).
 ///
 /// # Errors
 ///
@@ -178,7 +178,7 @@ async fn remove_profile(
 ///
 /// This function sets up event handlers for profile additions and removals, then loads all
 /// existing profiles from the database. Each profile gets its own database connection and
-/// music API instances for enabled services (Tidal, Qobuz, `YouTube` Music, etc.).
+/// music API instances for enabled services (Tidal, Qobuz, etc.).
 ///
 /// # Errors
 ///

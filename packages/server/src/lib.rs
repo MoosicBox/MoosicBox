@@ -4,7 +4,7 @@
 //! management platform. It orchestrates various components including:
 //!
 //! * Audio playback and streaming
-//! * Music library management with support for multiple sources (local, Tidal, Qobuz, `YouTube` Music)
+//! * Music library management with support for multiple sources (local, Tidal, Qobuz)
 //! * WebSocket communication for real-time updates
 //! * Audio zone management for multi-room audio
 //! * Player management (local and UPnP/DLNA devices)

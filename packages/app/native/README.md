@@ -9,7 +9,7 @@ The MoosicBox Native App is a desktop client that provides:
 - **Cross-Platform Support**: Windows, macOS, and Linux
 - **Multiple UI Backends**: Egui (GPU-accelerated), FLTK (lightweight), Web (HTML/JS)
 - **Music Streaming**: Connect to local or remote MoosicBox servers
-- **Multi-Source Support**: Local library, Tidal, Qobuz, YouTube Music
+- **Multi-Source Support**: Local library, Tidal, Qobuz
 - **High-Quality Audio**: Support for FLAC, AAC, MP3, Opus formats
 - **Modern Interface**: Responsive design with native look and feel
 - **Download Support**: Download music for offline playback
@@ -234,7 +234,6 @@ the app reads `$MOOSICBOX_CONFIG_DIR/app/config.json5` instead. See the
 - **Local Library** - Your personal music collection
 - **Tidal** - Hi-Fi streaming service
 - **Qobuz** - Hi-Res audio streaming
-- **YouTube Music** - Google's music service
 
 ### Playback Features
 

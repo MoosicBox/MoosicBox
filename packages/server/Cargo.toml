@@ -148,8 +148,8 @@ default = [
 ]
 
 # A small local server: your library, its files, and local playback, with
-# nothing that talks to outside services. Leaves out Tidal, Qobuz, YouTube
-# Music, the tunnel, UPnP, the downloader, the audio pipeline API, OpenAPI
+# nothing that talks to outside services. Leaves out Tidal, Qobuz, the
+# tunnel, UPnP, the downloader, the audio pipeline API, OpenAPI
 # docs, telemetry, and profiling. Build it with
 # `--no-default-features --features slim`.
 slim = [
