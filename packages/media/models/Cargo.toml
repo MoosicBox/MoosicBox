@@ -1,0 +1,65 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools", "multimedia"]
+description = "MoosicBox media models package"
+edition     = { workspace = true }
+keywords    = ["media", "models", "stream", "track", "video"]
+license     = { workspace = true }
+name        = "moosicbox_media_models"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.5.0"
+
+[package.metadata]
+examples = false
+tests    = true
+
+[dependencies]
+moosicbox_json_utils   = { workspace = true, features = ["serde_json"] }
+moosicbox_music_models = { workspace = true, features = ["api"] }
+moosicbox_video_models = { workspace = true }
+switchy_database       = { workspace = true, optional = true }
+
+# API Dependencies
+utoipa = { workspace = true, optional = true }
+
+serde        = { workspace = true, features = ["derive", "std"] }
+serde_json   = { workspace = true, features = ["std"] }
+strum        = { workspace = true, features = ["derive", "std"] }
+strum_macros = { workspace = true }
+thiserror    = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+test-log          = { workspace = true }
+
+[features]
+default = ["all-formats", "db", "openapi"]
+
+fail-on-warnings = [
+    "moosicbox_json_utils/fail-on-warnings",
+    "moosicbox_music_models/fail-on-warnings",
+    "moosicbox_video_models/fail-on-warnings",
+    "switchy_database?/fail-on-warnings",
+]
+
+openapi = [
+    "dep:utoipa",
+    "moosicbox_music_models/openapi",
+    "moosicbox_video_models/openapi",
+]
+
+db = [
+    "dep:switchy_database",
+    "moosicbox_json_utils/database",
+    "moosicbox_music_models/db",
+    "moosicbox_video_models/db",
+]
+
+all-formats    = ["all-os-formats", "mp3"]
+all-os-formats = ["aac", "flac", "opus"]
+
+aac  = ["moosicbox_music_models/aac"]
+flac = ["moosicbox_music_models/flac"]
+mp3  = ["moosicbox_music_models/mp3"]
+opus = ["moosicbox_music_models/opus"]
