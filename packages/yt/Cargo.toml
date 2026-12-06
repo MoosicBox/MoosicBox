@@ -41,11 +41,11 @@ chrono          = { workspace = true }
 futures         = { workspace = true }
 log             = { workspace = true }
 open            = { workspace = true }
-serde           = { workspace = true, features = ["derive"] }
-serde_json      = { workspace = true }
-strum           = { workspace = true }
+serde           = { workspace = true, features = ["derive", "std"] }
+serde_json      = { workspace = true, features = ["std"] }
+strum           = { workspace = true, features = ["std"] }
 strum_macros    = { workspace = true }
-thiserror       = { workspace = true }
+thiserror       = { workspace = true, features = ["std"] }
 url             = { workspace = true }
 
 [dev-dependencies]

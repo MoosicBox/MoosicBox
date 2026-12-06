@@ -20,7 +20,7 @@ switchy_schema   = { workspace = true, features = ["code"] }
 
 log                         = { workspace = true }
 moosicbox_schema_migrations = { workspace = true, optional = true }
-thiserror                   = { workspace = true }
+thiserror                   = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 moosicbox_json_utils = { workspace = true, features = ["database"] }

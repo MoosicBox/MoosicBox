@@ -28,9 +28,9 @@ actix-web = { workspace = true, optional = true }
 itertools = { workspace = true }
 log       = { workspace = true }
 regex     = { workspace = true }
-serde     = { workspace = true }
+serde     = { workspace = true, features = ["std"] }
 tantivy   = { workspace = true }
-thiserror = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 moosicbox_config = { workspace = true }

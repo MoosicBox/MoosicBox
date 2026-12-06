@@ -24,8 +24,8 @@ reqwest = { workspace = true, features = [
     "query",
 ], optional = true }
 rusqlite = { workspace = true, optional = true }
-serde = { workspace = true, features = ["derive"], optional = true }
-serde_json = { workspace = true, optional = true }
+serde = { workspace = true, features = ["derive", "std"], optional = true }
+serde_json = { workspace = true, optional = true, features = ["std"] }
 sha2 = { workspace = true, optional = true }
 
 [dev-dependencies]

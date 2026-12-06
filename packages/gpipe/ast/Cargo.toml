@@ -14,11 +14,11 @@ version     = "0.5.0"
 examples = false
 
 [dependencies]
-serde      = { workspace = true, features = ["derive"] }
+serde      = { workspace = true, features = ["derive", "std"] }
 serde_yaml = { workspace = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
 test-log   = { workspace = true }
 
 [features]

@@ -17,14 +17,14 @@ examples = true
 group = "switchy"
 
 [dependencies]
-serde              = { workspace = true, optional = true }
+serde              = { workspace = true, optional = true, features = ["std"] }
 switchy_simulation = { workspace = true, optional = true }
 switchy_random     = { workspace = true, optional = true, features = ["rand"] }
 uuid               = { workspace = true, optional = true }
 
 [dev-dependencies]
 bmux_codec = { workspace = true, features = ["serde", "stable"] }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
 test-log = { workspace = true }
 
 [features]

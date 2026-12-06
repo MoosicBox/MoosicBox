@@ -15,7 +15,7 @@ examples = false
 tests    = false
 
 [dependencies]
-serde = { workspace = true }
+serde = { workspace = true, features = ["std"] }
 
 moosicbox_music_api_api = { workspace = true, optional = true }
 

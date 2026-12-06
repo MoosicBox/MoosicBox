@@ -39,10 +39,10 @@ futures-util = { workspace = true }
 async-trait = { workspace = true }
 bytes       = { workspace = true }
 paste       = { workspace = true }
-serde       = { workspace = true, optional = true }
-serde_json  = { workspace = true, optional = true }
-strum       = { workspace = true, features = ["derive"] }
-thiserror   = { workspace = true }
+serde       = { workspace = true, optional = true, features = ["std"] }
+serde_json  = { workspace = true, optional = true, features = ["std"] }
+strum       = { workspace = true, features = ["derive", "std"] }
+thiserror   = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 futures-util = { workspace = true }

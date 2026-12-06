@@ -35,8 +35,8 @@ utoipa = { workspace = true, optional = true }
 
 actix-web = { workspace = true, optional = true }
 log       = { workspace = true }
-serde     = { workspace = true, features = ["derive"] }
-thiserror = { workspace = true }
+serde     = { workspace = true, features = ["derive", "std"] }
+thiserror = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 test-log = { workspace = true }

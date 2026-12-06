@@ -32,7 +32,7 @@ actix-web = { workspace = true, optional = true }
 utoipa    = { workspace = true, optional = true }
 
 # Serialization (used by both file and API modules)
-serde      = { workspace = true }
+serde      = { workspace = true, features = ["std"] }
 serde_with = { workspace = true, features = ["macros"], optional = true }
 
 home       = { workspace = true }
@@ -40,7 +40,7 @@ json5      = { workspace = true, optional = true }
 log        = { workspace = true }
 switchy_env = { workspace = true, features = ["std"], optional = true }
 switchy_fs = { workspace = true, features = ["std", "sync"], optional = true }
-thiserror  = { workspace = true, optional = true }
+thiserror  = { workspace = true, optional = true, features = ["std"] }
 
 [dev-dependencies]
 actix-web                 = { workspace = true }

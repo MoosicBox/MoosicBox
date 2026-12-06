@@ -48,8 +48,8 @@ log               = { workspace = true }
 profiling         = { workspace = true, optional = true }
 raw-window-handle = { workspace = true, optional = true, features = ["std"] }
 rfd               = { workspace = true, features = ["wayland", "xdg-portal"] }
-serde             = { workspace = true, optional = true, features = ["derive"] }
-serde_json        = { workspace = true, optional = true }
+serde             = { workspace = true, optional = true, features = ["derive", "std"] }
+serde_json        = { workspace = true, optional = true, features = ["std"] }
 
 [features]
 default = ["bundled-fonts", "wayland", "wgpu", "x11"]

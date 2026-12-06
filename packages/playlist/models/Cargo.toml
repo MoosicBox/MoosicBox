@@ -20,7 +20,7 @@ moosicbox_music_models = { workspace = true, features = ["api"] }
 # API Dependencies
 utoipa = { workspace = true, optional = true }
 
-serde = { workspace = true, features = ["derive"] }
+serde = { workspace = true, features = ["derive", "std"] }
 
 [features]
 default = ["openapi"]

@@ -15,7 +15,7 @@ examples = false
 
 [dependencies]
 proptest   = { workspace = true }
-serde_json = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true, features = ["std"] }
 
 [dev-dependencies]
 test-log = { workspace = true }

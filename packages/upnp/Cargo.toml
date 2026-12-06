@@ -39,7 +39,7 @@ futures      = { workspace = true }
 log          = { workspace = true }
 rupnp        = { workspace = true }
 strum_macros = { workspace = true }
-thiserror    = { workspace = true }
+thiserror    = { workspace = true, features = ["std"] }
 tokio        = { workspace = true, features = ["macros", "tracing"] }
 xml          = { workspace = true }
 

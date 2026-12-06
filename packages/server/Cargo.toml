@@ -115,11 +115,11 @@ futures-util     = { workspace = true }
 local-ip-address = { workspace = true }
 log              = { workspace = true }
 openssl          = { workspace = true, optional = true }
-serde            = { workspace = true, features = ["derive"], optional = true }
-serde_json       = { workspace = true }
-strum            = { workspace = true }
+serde            = { workspace = true, features = ["derive", "std"], optional = true }
+serde_json       = { workspace = true, features = ["std"] }
+strum            = { workspace = true, features = ["std"] }
 strum_macros     = { workspace = true }
-thiserror        = { workspace = true }
+thiserror        = { workspace = true, features = ["std"] }
 throttle         = { workspace = true, optional = true }
 tokio            = { workspace = true, features = ["macros", "rt", "time", "tracing"] }
 tokio-util       = { workspace = true }

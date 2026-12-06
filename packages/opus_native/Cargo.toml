@@ -15,7 +15,7 @@ examples = false
 
 [dependencies]
 log       = { workspace = true }
-thiserror = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 proptest  = { workspace = true }

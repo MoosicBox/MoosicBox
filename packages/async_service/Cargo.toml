@@ -24,7 +24,7 @@ switchy_async = { workspace = true, features = [
     "tokio",
     "util",
 ] }
-thiserror = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }

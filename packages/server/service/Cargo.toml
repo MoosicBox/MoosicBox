@@ -15,7 +15,7 @@ examples = false
 
 [dependencies]
 log       = { workspace = true, optional = true }
-thiserror = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
 
 # autostart
 auto-launch = { workspace = true, optional = true }

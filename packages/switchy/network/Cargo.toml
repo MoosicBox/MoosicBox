@@ -21,7 +21,7 @@ switchy_simulation = { workspace = true }
 switchy_time       = { workspace = true, features = ["simulator"] }
 
 log       = { workspace = true }
-thiserror = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 test-log = { workspace = true }

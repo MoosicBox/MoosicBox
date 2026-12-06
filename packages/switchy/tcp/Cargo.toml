@@ -29,7 +29,7 @@ switchy_network = { workspace = true, optional = true }
 async-trait = { workspace = true }
 log         = { workspace = true }
 paste       = { workspace = true }
-thiserror   = { workspace = true }
+thiserror   = { workspace = true, features = ["std"] }
 tokio       = { workspace = true, optional = true, features = ["net"] }
 
 # Simulator

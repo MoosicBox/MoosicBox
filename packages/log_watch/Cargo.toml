@@ -24,8 +24,8 @@ bmux_tui              = { workspace = true, optional = true }
 bmux_tui_components   = { workspace = true, features = ["pane"], optional = true }
 clap                  = { workspace = true, features = ["derive", "env"], optional = true }
 moosicbox_log_runtime = { workspace = true, optional = true }
-serde                 = { workspace = true, features = ["derive"], optional = true }
-serde_json            = { workspace = true, optional = true }
+serde                 = { workspace = true, features = ["derive", "std"], optional = true }
+serde_json            = { workspace = true, optional = true, features = ["std"] }
 
 [features]
 default          = []

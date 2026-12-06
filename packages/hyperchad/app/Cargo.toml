@@ -47,8 +47,8 @@ flume       = { workspace = true }
 libc        = { workspace = true, optional = true }
 log         = { workspace = true }
 open        = { workspace = true }
-serde_json  = { workspace = true }
-thiserror   = { workspace = true }
+serde_json  = { workspace = true, features = ["std"] }
+thiserror   = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }

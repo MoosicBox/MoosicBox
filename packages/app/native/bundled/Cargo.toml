@@ -19,11 +19,11 @@ moosicbox_config        = { workspace = true }
 moosicbox_server        = { workspace = true, features = ["app-apis", "sqlite-sqlx"] }
 
 log           = { workspace = true }
-strum         = { workspace = true }
+strum         = { workspace = true, features = ["std"] }
 strum_macros  = { workspace = true }
 switchy_async = { workspace = true, features = ["sync", "tokio"] }
 tauri         = { workspace = true }
-thiserror     = { workspace = true }
+thiserror     = { workspace = true, features = ["std"] }
 
 [features]
 default = ["all-decoders", "all-sources"]

@@ -44,7 +44,7 @@ aws-sdk-ssm = { workspace = true, optional = true }
 
 log           = { workspace = true }
 switchy_async = { workspace = true, optional = true }
-thiserror     = { workspace = true }
+thiserror     = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }

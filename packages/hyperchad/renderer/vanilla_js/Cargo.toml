@@ -29,7 +29,7 @@ hyperchad_transformer   = { workspace = true, features = ["html", "logic"] }
 async-trait  = { workspace = true }
 const_format = { workspace = true }
 convert_case = { workspace = true }
-html-escape  = { workspace = true }
+html-escape  = { workspace = true, features = ["std"] }
 log          = { workspace = true }
 maud         = { workspace = true }
 md5          = { workspace = true, optional = true }

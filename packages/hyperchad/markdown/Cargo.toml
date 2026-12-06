@@ -22,7 +22,7 @@ hyperchad_transformer        = { workspace = true, default-features = false }
 hyperchad_transformer_models = { workspace = true, default-features = false }
 
 log       = { workspace = true }
-thiserror = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
 
 gh-emoji       = { workspace = true, optional = true }
 pulldown-cmark = { workspace = true }

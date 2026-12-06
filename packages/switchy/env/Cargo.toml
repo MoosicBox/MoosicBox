@@ -19,7 +19,7 @@ group = "switchy"
 [dependencies]
 log                = { workspace = true }
 switchy_simulation = { workspace = true, optional = true }
-thiserror          = { workspace = true }
+thiserror          = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 serial_test = { workspace = true }

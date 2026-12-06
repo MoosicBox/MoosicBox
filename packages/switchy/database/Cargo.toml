@@ -49,7 +49,7 @@ async-trait = { workspace = true }
 chrono      = { workspace = true }
 futures     = { workspace = true }
 log         = { workspace = true }
-thiserror   = { workspace = true }
+thiserror   = { workspace = true, features = ["std"] }
 tokio       = { workspace = true }
 tokio-util  = { workspace = true, optional = true }
 turso       = { workspace = true, optional = true }
@@ -57,7 +57,7 @@ turso       = { workspace = true, optional = true }
 # Remote libSQL (Hrana over HTTP) and ClickHouse (HTTP) dependencies
 base64  = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
-serde   = { workspace = true, optional = true }
+serde   = { workspace = true, optional = true, features = ["std"] }
 
 # SQL Server (TDS) dependencies
 tiberius = { workspace = true, optional = true, features = [
@@ -80,7 +80,7 @@ rust_decimal = { workspace = true, optional = true, features = [
 uuid = { workspace = true, optional = true }
 
 # JSON support
-serde_json = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true, features = ["std"] }
 
 [dev-dependencies]
 criterion = { workspace = true }

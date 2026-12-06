@@ -25,11 +25,11 @@ base64 = { workspace = true, optional = true }
 bytes        = { workspace = true }
 futures-util = { workspace = true }
 log          = { workspace = true }
-serde        = { workspace = true, features = ["derive"] }
-serde_json   = { workspace = true }
-strum        = { workspace = true }
+serde        = { workspace = true, features = ["derive", "std"] }
+serde_json   = { workspace = true, features = ["std"] }
+strum        = { workspace = true, features = ["std"] }
 strum_macros = { workspace = true }
-thiserror    = { workspace = true }
+thiserror    = { workspace = true, features = ["std"] }
 tokio        = { workspace = true, features = ["rt", "tracing"] }
 
 [dev-dependencies]

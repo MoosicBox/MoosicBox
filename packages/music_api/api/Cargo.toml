@@ -23,7 +23,7 @@ moosicbox_profiles     = { workspace = true, features = ["api"] }
 utoipa                 = { workspace = true, optional = true }
 
 log   = { workspace = true }
-serde = { workspace = true, features = ["derive"] }
+serde = { workspace = true, features = ["derive", "std"] }
 
 [features]
 default = ["api", "db", "openapi"]
@@ -60,5 +60,5 @@ async-trait            = { workspace = true }
 moosicbox_menu_models  = { workspace = true }
 moosicbox_music_models = { workspace = true }
 moosicbox_paging       = { workspace = true }
-serde_json             = { workspace = true }
+serde_json             = { workspace = true, features = ["std"] }
 test-log               = { workspace = true }

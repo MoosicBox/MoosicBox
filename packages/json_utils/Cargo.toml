@@ -24,12 +24,12 @@ rusqlite = { workspace = true, optional = true }
 tantivy = { workspace = true, optional = true }
 
 # serde_json dependencies
-serde_json = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true, features = ["std"] }
 
 async-trait = { workspace = true, optional = true }
 chrono      = { workspace = true, optional = true }
 log         = { workspace = true }
-thiserror   = { workspace = true }
+thiserror   = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 test-log = { workspace = true }

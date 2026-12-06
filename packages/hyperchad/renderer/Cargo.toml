@@ -24,9 +24,9 @@ switchy_async         = { workspace = true, features = ["rt-multi-thread", "toki
 async-trait = { workspace = true }
 bytes       = { workspace = true }
 log         = { workspace = true }
-serde       = { workspace = true, optional = true }
-serde_json  = { workspace = true, optional = true }
-thiserror   = { workspace = true }
+serde       = { workspace = true, optional = true, features = ["std"] }
+serde_json  = { workspace = true, optional = true, features = ["std"] }
+thiserror   = { workspace = true, features = ["std"] }
 url         = { workspace = true }
 
 [dev-dependencies]

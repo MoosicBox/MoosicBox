@@ -58,12 +58,12 @@ futures-core        = { workspace = true }
 log                 = { workspace = true }
 moosicbox_audiotags = { workspace = true }
 regex               = { workspace = true }
-serde               = { workspace = true, features = ["derive"] }
-serde_json          = { workspace = true, optional = true }
-strum               = { workspace = true, optional = true }
+serde               = { workspace = true, features = ["derive", "std"] }
+serde_json          = { workspace = true, optional = true, features = ["std"] }
+strum               = { workspace = true, optional = true, features = ["std"] }
 strum_macros        = { workspace = true, optional = true }
 symphonia           = { workspace = true, optional = true }
-thiserror           = { workspace = true }
+thiserror           = { workspace = true, features = ["std"] }
 tokio               = { workspace = true }
 tokio-stream        = { workspace = true, optional = true }
 tokio-util          = { workspace = true, optional = true }

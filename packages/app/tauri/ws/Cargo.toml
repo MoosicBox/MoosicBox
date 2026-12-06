@@ -30,7 +30,7 @@ bytes             = { workspace = true }
 futures-channel   = { workspace = true }
 futures-util      = { workspace = true }
 log               = { workspace = true }
-thiserror         = { workspace = true }
+thiserror         = { workspace = true, features = ["std"] }
 tokio             = { workspace = true, features = ["macros", "time", "tracing"] }
 tokio-tungstenite = { workspace = true }
 

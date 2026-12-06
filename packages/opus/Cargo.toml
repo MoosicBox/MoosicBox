@@ -23,7 +23,7 @@ moosicbox_opus_native = { workspace = true, features = [
     "silk",
 ] }
 symphonia = { workspace = true }
-thiserror = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }

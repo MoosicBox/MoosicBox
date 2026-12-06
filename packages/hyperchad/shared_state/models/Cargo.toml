@@ -20,8 +20,8 @@ group = "hyperchad"
 
 base64     = { workspace = true }
 bmux_codec = { workspace = true, features = ["serde", "stable"] }
-serde      = { workspace = true, features = ["derive"] }
-thiserror  = { workspace = true }
+serde      = { workspace = true, features = ["derive", "std"] }
+thiserror  = { workspace = true, features = ["std"] }
 
 [features]
 default = []

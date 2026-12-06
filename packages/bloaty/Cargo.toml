@@ -30,8 +30,8 @@ bytesize          = { workspace = true }
 cargo_metadata    = { workspace = true }
 clap              = { workspace = true, features = ["derive"] }
 pretty_env_logger = { workspace = true }
-serde             = { workspace = true, features = ["derive"] }
-serde_json        = { workspace = true }
+serde             = { workspace = true, features = ["derive", "std"] }
+serde_json        = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 assert_cmd = { workspace = true }

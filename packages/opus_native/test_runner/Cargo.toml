@@ -18,7 +18,7 @@ required-features = ["hybrid"]
 [dependencies]
 moosicbox_opus_native              = { workspace = true }
 moosicbox_opus_native_test_vectors = { workspace = true }
-serde_json                         = { workspace = true }
+serde_json                         = { workspace = true, features = ["std"] }
 sha2                               = { workspace = true }
 
 [features]

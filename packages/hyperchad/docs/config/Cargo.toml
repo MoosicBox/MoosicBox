@@ -17,6 +17,6 @@ fail-on-warnings = ["hyperchad_docs_config_derive/fail-on-warnings"]
 
 [dev-dependencies]
 hyperchad_docs_config_derive = { workspace = true }
-serde                        = { workspace = true, features = ["derive"] }
-serde_json                   = { workspace = true }
+serde                        = { workspace = true, features = ["derive", "std"] }
+serde_json                   = { workspace = true, features = ["std"] }
 toml                         = { workspace = true, features = ["display"] }

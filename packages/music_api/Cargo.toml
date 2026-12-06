@@ -27,7 +27,7 @@ actix-web = { workspace = true, optional = true }
 async-trait = { workspace = true }
 futures     = { workspace = true }
 log         = { workspace = true }
-thiserror   = { workspace = true }
+thiserror   = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }

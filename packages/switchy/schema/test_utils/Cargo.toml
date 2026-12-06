@@ -23,11 +23,11 @@ log                         = { workspace = true }
 switchy_database            = { workspace = true, features = ["schema"] }
 switchy_database_connection = { workspace = true, optional = true }
 switchy_schema              = { workspace = true, features = ["directory", "embedded"] }
-thiserror                   = { workspace = true }
+thiserror                   = { workspace = true, features = ["std"] }
 
 insta      = { workspace = true, features = ["filters", "json"], optional = true }
-serde      = { workspace = true, features = ["derive"], optional = true }
-serde_json = { workspace = true, optional = true }
+serde      = { workspace = true, features = ["derive", "std"], optional = true }
+serde_json = { workspace = true, optional = true, features = ["std"] }
 
 [dev-dependencies]
 switchy_async = { workspace = true, features = ["macros", "time", "tokio"] }

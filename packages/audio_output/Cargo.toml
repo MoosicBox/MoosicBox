@@ -22,14 +22,14 @@ switchy_time  = { workspace = true, features = ["std"] }
 # API Dependencies
 actix-web        = { workspace = true, optional = true }
 moosicbox_paging = { workspace = true, optional = true }
-serde            = { workspace = true, optional = true }
+serde            = { workspace = true, optional = true, features = ["std"] }
 utoipa           = { workspace = true, optional = true }
 
 # CPAL
 cpal = { workspace = true, optional = true }
 
 log       = { workspace = true }
-thiserror = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 switchy_async = { workspace = true, features = ["macros", "sync", "tokio"] }

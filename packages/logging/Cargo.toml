@@ -19,7 +19,7 @@ moosicbox_env_utils = { workspace = true, optional = true }
 
 free_log_client = { workspace = true, optional = true }
 log             = { workspace = true }
-thiserror       = { workspace = true }
+thiserror       = { workspace = true, features = ["std"] }
 
 # Tokio console
 console-subscriber = { workspace = true, optional = true }

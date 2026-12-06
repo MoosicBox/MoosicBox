@@ -20,7 +20,7 @@ group = "hyperchad"
 hyperchad_router              = { workspace = true }
 hyperchad_shared_state_models = { workspace = true }
 
-thiserror = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
 
 [features]
 default = []

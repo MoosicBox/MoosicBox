@@ -25,6 +25,6 @@ serde            = ["switchy_web_server/serde"]
 simulator        = ["switchy_web_server/simulator"]
 
 [dependencies]
-serde              = { workspace = true }
-serde_json         = { workspace = true }
+serde              = { workspace = true, features = ["std"] }
+serde_json         = { workspace = true, features = ["std"] }
 switchy_web_server = { workspace = true, features = ["serde", "simulator"] }

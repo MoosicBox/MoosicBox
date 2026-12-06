@@ -19,7 +19,7 @@ moosicbox_audio_pipeline = { workspace = true }
 bytes          = { workspace = true }
 moosicbox_opus = { workspace = true, optional = true }
 symphonia      = { workspace = true }
-thiserror      = { workspace = true }
+thiserror      = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 async-trait            = { workspace = true }

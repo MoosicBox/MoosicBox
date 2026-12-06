@@ -21,7 +21,7 @@ switchy_database     = { workspace = true }
 # API Dependencies
 utoipa = { workspace = true, optional = true }
 
-serde = { workspace = true }
+serde = { workspace = true, features = ["std"] }
 
 [features]
 default = ["api", "openapi"]

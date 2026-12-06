@@ -45,10 +45,10 @@ futures-channel   = { workspace = true }
 futures-util      = { workspace = true }
 log               = { workspace = true }
 regex             = { workspace = true }
-serde             = { workspace = true, features = ["derive"] }
+serde             = { workspace = true, features = ["derive", "std"] }
 serde-aux         = { workspace = true }
-serde_json        = { workspace = true }
-thiserror         = { workspace = true }
+serde_json        = { workspace = true, features = ["std"] }
+thiserror         = { workspace = true, features = ["std"] }
 tokio             = { workspace = true, features = ["sync", "tracing"] }
 tokio-tungstenite = { workspace = true }
 

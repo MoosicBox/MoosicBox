@@ -18,7 +18,7 @@ tests    = false
 moosicbox_stream_utils_models = { workspace = true }
 
 roxmltree = { workspace = true }
-thiserror = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
 url       = { workspace = true }
 
 [dev-dependencies]

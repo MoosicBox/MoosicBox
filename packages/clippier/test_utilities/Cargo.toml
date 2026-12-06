@@ -16,8 +16,8 @@ tests    = false
 
 [dependencies]
 clippier = { workspace = true, features = ["test-utils"] }
-serde = { workspace = true }
-serde_json = { workspace = true }
+serde = { workspace = true, features = ["std"] }
+serde_json = { workspace = true, features = ["std"] }
 switchy_fs = { workspace = true, features = [
     "simulator-real-fs",
     "std",

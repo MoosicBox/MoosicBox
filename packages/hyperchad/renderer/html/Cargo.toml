@@ -30,12 +30,12 @@ switchy_http_models                = { workspace = true }
 async-trait = { workspace = true }
 bytes       = { workspace = true }
 flume       = { workspace = true }
-html-escape = { workspace = true }
+html-escape = { workspace = true, features = ["std"] }
 log         = { workspace = true }
 maud        = { workspace = true }
 qstring     = { workspace = true }
-serde_json  = { workspace = true }
-thiserror   = { workspace = true, optional = true }
+serde_json  = { workspace = true, features = ["std"] }
+thiserror   = { workspace = true, optional = true, features = ["std"] }
 uaparser    = { workspace = true, optional = true }
 
 [features]

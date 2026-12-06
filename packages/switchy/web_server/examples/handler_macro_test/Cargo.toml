@@ -17,7 +17,7 @@ tests = false
 group = "switchy"
 
 [dependencies]
-serde              = { workspace = true, features = ["derive"] }
+serde              = { workspace = true, features = ["derive", "std"] }
 switchy_async      = { workspace = true, features = ["macros", "tokio"] }
 switchy_web_server = { workspace = true, features = ["serde"] }
 

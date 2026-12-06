@@ -11,13 +11,13 @@ version     = { workspace = true }
 examples = false
 
 [dependencies]
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
 sha2       = { workspace = true }
-thiserror  = { workspace = true }
+thiserror  = { workspace = true, features = ["std"] }
 
 [build-dependencies]
 cmake      = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
 sha2       = { workspace = true }
 
 [features]

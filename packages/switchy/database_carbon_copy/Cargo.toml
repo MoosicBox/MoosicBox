@@ -17,7 +17,7 @@ group = "switchy"
 futures          = { workspace = true }
 log              = { workspace = true }
 switchy_database = { workspace = true, features = ["schema"] }
-thiserror        = { workspace = true }
+thiserror        = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }

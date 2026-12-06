@@ -53,13 +53,13 @@ futures-util = { workspace = true }
 hex = { workspace = true }
 log = { workspace = true }
 qstring = { workspace = true }
-serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
 sha2 = { workspace = true }
-strum = { workspace = true }
+strum = { workspace = true, features = ["std"] }
 strum_macros = { workspace = true }
 subtle = { workspace = true }
-thiserror = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = [
     "macros",
     "rt-multi-thread",

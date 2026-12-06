@@ -33,14 +33,14 @@ futures   = { workspace = true }
 log       = { workspace = true }
 os_info   = { workspace = true }
 qstring   = { workspace = true }
-thiserror = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
 
 base64           = { workspace = true, optional = true }
 hyper_old        = { package = "hyper", version = "=0.10", optional = true, default-features = false }
 mime_multipart   = { workspace = true }
 mime_old         = { package = "mime", version = "=0.2", optional = true, default-features = false }
-serde            = { workspace = true, optional = true, features = ["derive"] }
-serde_json       = { workspace = true, optional = true }
+serde            = { workspace = true, optional = true, features = ["derive", "std"] }
+serde_json       = { workspace = true, optional = true, features = ["std"] }
 serde_urlencoded = { workspace = true, optional = true }
 
 [features]

@@ -37,10 +37,10 @@ const_format      = { workspace = true, optional = true }
 futures           = { workspace = true }
 log               = { workspace = true }
 paste             = { workspace = true }
-serde             = { workspace = true }
+serde             = { workspace = true, features = ["std"] }
 serde-querystring = { workspace = true }
-serde_json        = { workspace = true, optional = true }
-thiserror         = { workspace = true }
+serde_json        = { workspace = true, optional = true, features = ["std"] }
+thiserror         = { workspace = true, features = ["std"] }
 urlencoding       = { workspace = true }
 utoipa            = { workspace = true, optional = true }
 utoipa-rapidoc    = { workspace = true, optional = true }

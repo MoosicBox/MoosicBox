@@ -17,7 +17,7 @@ switchy_http  = { workspace = true, features = ["reqwest"] }
 
 log               = { workspace = true }
 pretty_env_logger = { workspace = true }
-thiserror         = { workspace = true }
+thiserror         = { workspace = true, features = ["std"] }
 
 [features]
 default = []

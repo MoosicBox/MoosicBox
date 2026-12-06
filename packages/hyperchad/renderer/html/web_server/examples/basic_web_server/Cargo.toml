@@ -37,7 +37,7 @@ switchy_time = { workspace = true }
 # Logging and utilities
 env_logger = { workspace = true }
 log        = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
 
 [features]
 default = ["actix"]

@@ -14,7 +14,7 @@ version     = "0.5.0"
 examples = true
 
 [dependencies]
-thiserror = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 test-log = { workspace = true }

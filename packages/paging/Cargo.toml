@@ -19,12 +19,12 @@ utoipa = { workspace = true, optional = true }
 
 futures       = { workspace = true }
 log           = { workspace = true }
-serde         = { workspace = true, features = ["derive"] }
+serde         = { workspace = true, features = ["derive", "std"] }
 switchy_async = { workspace = true, features = ["sync", "tokio"] }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
 switchy_async = { workspace = true, features = [
     "macros",
     "sync",

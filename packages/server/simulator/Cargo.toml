@@ -39,8 +39,8 @@ switchy_telemetry = { workspace = true }
 actix-web  = { workspace = true }
 log        = { workspace = true }
 net2       = { workspace = true }
-serde_json = { workspace = true }
-strum      = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["std"] }
+strum      = { workspace = true, features = ["derive", "std"] }
 tokio      = { workspace = true }
 
 [dev-dependencies]

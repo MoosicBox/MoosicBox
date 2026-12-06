@@ -35,7 +35,7 @@ futures             = { workspace = true }
 log                 = { workspace = true }
 moosicbox_audiotags = { workspace = true }
 switchy_async       = { workspace = true, features = ["macros", "tokio"] }
-thiserror           = { workspace = true }
+thiserror           = { workspace = true, features = ["std"] }
 
 [features]
 default = ["aac", "flac", "mp3", "opus"]

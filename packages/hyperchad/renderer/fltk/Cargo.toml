@@ -36,7 +36,7 @@ fltk        = { workspace = true, features = ["use-ninja"] }
 flume       = { workspace = true }
 image       = { workspace = true }
 log         = { workspace = true }
-thiserror   = { workspace = true }
+thiserror   = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 test-log = { workspace = true }

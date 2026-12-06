@@ -14,7 +14,7 @@ version     = "0.5.0"
 age          = { workspace = true, optional = true, features = ["ssh"] }
 switchy_random = { workspace = true, optional = true }
 sha2         = { workspace = true, optional = true }
-thiserror    = { workspace = true }
+thiserror    = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 # Differential oracle for the owned backend's interop tests only.

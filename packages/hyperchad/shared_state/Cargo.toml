@@ -25,7 +25,7 @@ flume            = { workspace = true }
 log              = { workspace = true }
 switchy_database = { workspace = true, features = ["schema"] }
 switchy_schema   = { workspace = true, features = ["code"] }
-thiserror        = { workspace = true }
+thiserror        = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 switchy_async               = { workspace = true, features = ["macros", "tokio"] }

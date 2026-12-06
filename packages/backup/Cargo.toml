@@ -23,20 +23,20 @@ switchy_time     = { workspace = true, features = ["std"] }
 
 async-trait = { workspace = true }
 log         = { workspace = true }
-thiserror   = { workspace = true }
+thiserror   = { workspace = true, features = ["std"] }
 
 # SQLite dependencies
 rusqlite = { workspace = true, optional = true, features = ["backup"] }
 
 # API dependencies
 actix-web = { workspace = true, optional = true }
-serde     = { workspace = true, optional = true, features = ["derive"] }
+serde     = { workspace = true, optional = true, features = ["derive", "std"] }
 utoipa    = { workspace = true, optional = true }
 
 [dev-dependencies]
 actix-web                   = { workspace = true, features = ["macros"] }
 pretty_assertions           = { workspace = true }
-serde_json                  = { workspace = true }
+serde_json                  = { workspace = true, features = ["std"] }
 switchy_async               = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "tokio", "util"] }
 switchy_database_connection = { workspace = true, features = ["sqlite-rusqlite", "sqlite-sqlx"] }
 tempfile                    = { workspace = true }

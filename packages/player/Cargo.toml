@@ -44,9 +44,9 @@ local-ip-address = { workspace = true }
 log              = { workspace = true }
 profiling        = { workspace = true, optional = true }
 regex            = { workspace = true }
-serde            = { workspace = true, features = ["derive"] }
+serde            = { workspace = true, features = ["derive", "std"] }
 symphonia        = { workspace = true }
-thiserror        = { workspace = true }
+thiserror        = { workspace = true, features = ["std"] }
 url              = { workspace = true }
 
 [dev-dependencies]

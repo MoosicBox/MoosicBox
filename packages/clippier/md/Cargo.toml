@@ -32,7 +32,7 @@ globset    = { workspace = true }
 ignore     = { workspace = true }
 imara-diff = { workspace = true }
 markdown   = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
 toml       = { workspace = true }
 
 [dev-dependencies]

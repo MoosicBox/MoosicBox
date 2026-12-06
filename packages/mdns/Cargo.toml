@@ -22,7 +22,7 @@ switchy_async = { workspace = true, features = ["macros", "sync", "tokio"] }
 kanal     = { workspace = true }
 log       = { workspace = true }
 mdns-sd   = { workspace = true }
-thiserror = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 switchy_async = { workspace = true, features = ["macros", "sync", "tokio"] }

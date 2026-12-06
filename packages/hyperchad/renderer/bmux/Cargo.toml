@@ -42,12 +42,12 @@ hyperchad_transformer_models = { workspace = true }
 image = { workspace = true, features = ["gif", "jpeg", "png", "webp"] }
 log = { workspace = true }
 resvg = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
 # Not referenced directly: selects switchy_async's Tokio backend, which takes
 # precedence over bmux_tui_runtime's native runtime. This renderer drives the
 # bmux runtime from Tokio (alongside the application's own Tokio work).
 switchy_async = { workspace = true, features = ["tokio"] }
-thiserror = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = [
     "macros",
     "rt-multi-thread",

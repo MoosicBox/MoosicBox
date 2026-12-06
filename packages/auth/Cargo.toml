@@ -35,11 +35,11 @@ futures    = { workspace = true }
 hex        = { workspace = true }
 log        = { workspace = true }
 pasetors   = { workspace = true, features = ["v4"] }
-serde      = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
+serde      = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
 sha2       = { workspace = true }
 subtle     = { workspace = true }
-thiserror  = { workspace = true }
+thiserror  = { workspace = true, features = ["std"] }
 url        = { workspace = true }
 
 [dev-dependencies]

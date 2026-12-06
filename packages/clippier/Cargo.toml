@@ -79,8 +79,8 @@ rayon = { workspace = true, optional = true }
 regex = { workspace = true }
 reqwest = { workspace = true, optional = true, features = ["blocking", "json"] }
 semver = { workspace = true, optional = true }
-serde = { workspace = true }
-serde_json = { workspace = true, features = ["preserve_order"] }
+serde = { workspace = true, features = ["std"] }
+serde_json = { workspace = true, features = ["preserve_order", "std"] }
 serde_yaml = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 syn = { workspace = true, optional = true, features = [
@@ -90,7 +90,7 @@ syn = { workspace = true, optional = true, features = [
 ] }
 tar = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
-thiserror = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
 tokio = { workspace = true, optional = true, features = ["rt", "sync", "time"] }
 toml = { workspace = true }
 toml_edit = { workspace = true, optional = true, features = [

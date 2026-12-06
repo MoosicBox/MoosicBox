@@ -26,11 +26,11 @@ clap          = { workspace = true, optional = true }
 image         = { workspace = true, optional = true }
 log           = { workspace = true }
 profiling     = { workspace = true, optional = true }
-strum         = { workspace = true }
+strum         = { workspace = true, features = ["std"] }
 strum_macros  = { workspace = true }
 switchy_async = { workspace = true, features = ["macros", "tokio"] }
 switchy_fs    = { workspace = true, features = ["std"], optional = true }
-thiserror     = { workspace = true }
+thiserror     = { workspace = true, features = ["std"] }
 webp          = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]

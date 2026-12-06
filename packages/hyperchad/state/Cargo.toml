@@ -18,9 +18,9 @@ group = "hyperchad"
 
 [dependencies]
 async-trait = { workspace = true }
-serde       = { workspace = true, features = ["derive"] }
-serde_json  = { workspace = true }
-thiserror   = { workspace = true }
+serde       = { workspace = true, features = ["derive", "std"] }
+serde_json  = { workspace = true, features = ["std"] }
+thiserror   = { workspace = true, features = ["std"] }
 
 switchy = { workspace = true, optional = true, features = [
     "database-connection-sqlite-sqlx",
