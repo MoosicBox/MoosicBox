@@ -1,0 +1,173 @@
+# YouTube Provider Architecture
+
+## System Overview
+
+`moosicbox_youtube` is a `VideoApi` implementation built from three layers:
+
+1. an **InnerTube client** (native Rust, `switchy_http`) for everything except
+   stream URLs
+2. a **`StreamExtractor`** trait that turns a video id into playable stream
+   formats (first backend: yt-dlp)
+3. the **provider** that maps both onto `Video`/`Channel`/`VideoPlaylist`,
+   `MediaStreamSource`, and library operations
+
+The server always proxies media bytes. googlevideo URLs are bound to the IP
+that resolved them and expire after about 6 hours, so clients never receive
+them directly.
+
+```
+ client ──/media-api/search──► server ──► YoutubeVideoApi ──► InnerTube (search/browse/next)
+ client ──/files/media?type=VIDEO&source=YOUTUBE&id=…──► server
+            └─► MediaApis.resolve_source ──► YoutubeVideoApi.video_source
+                    └─► StreamExtractor (yt-dlp -J, cached w/ expiry)
+                          └─► MediaStreamSource::RemoteUrl{googlevideo, headers, expires_at}
+            └─► files passthrough (chunked Range fetch) or audio pipeline transcode ──► client
+```
+
+## Design Goals
+
+### Primary Objectives
+
+- **Reliable playback**: rely on yt-dlp's upkeep for signature, n-param,
+  PO-token, and client rotation. Re-resolve transparently on 403 or expiry.
+- **Fast browsing**: native InnerTube calls (no process spawn) with
+  continuation-token paging mapped onto `moosicbox_paging`
+- **Configurable everything**: auth mode, cookies source, PO-token provider,
+  yt-dlp provisioning, preferred audio format, and request pacing
+- **Video-ready**: formats are captured as full `StreamFormat` (including
+  video). Only the selection policy is audio-only for now.
+
+### Secondary Objectives
+
+- Native Rust `StreamExtractor` backend (InnerTube `player` + embedded JS
+  decipher) as a drop-in
+- YouTube Music mode (`MusicApi`) on the same InnerTube core
+- SponsorBlock segment skipping, chapters, captions as lyrics, and live streams
+
+## Component Architecture
+
+### Crates
+
+```
+packages/youtube/models/   moosicbox_youtube_models  (InnerTube DTOs, config enums, extractor format types)
+packages/youtube/          moosicbox_youtube
+  src/lib.rs               YoutubeVideoApi + builder, API_SOURCE registration ("Youtube", "YouTube")
+  src/innertube/           client contexts, request signing (visitorData, SAPISIDHASH when cookied),
+                           endpoints: search, browse, next, player(metadata), guide/library
+  src/innertube/parse.rs   renderer → model mapping (videoRenderer, lockupViewModel, channel tabs, ...)
+  src/extract/mod.rs       StreamExtractor trait, StreamFormatSelection
+  src/extract/ytdlp.rs     YtDlpExtractor (+ YtDlpRunner trait for process abstraction/fakes)
+  src/extract/provision.rs YtDlpProvisioning: System | Path | Managed{channel, auto_update}
+  src/auth.rs              Anonymous | Cookies | OAuth (PollAuth) | browser-cookies
+  src/cache.rs             resolved-stream cache keyed by (video_id, selection), honoring expiry
+  src/db/                  youtube_config persistence
+  src/api.rs               /youtube/* actix routes (status, provisioning, cookie upload, sync)
+```
+
+### StreamExtractor
+
+```rust
+#[async_trait]
+pub trait StreamExtractor: Send + Sync {
+    fn name(&self) -> &'static str;
+    async fn status(&self) -> ExtractorStatus;       // available, version, outdated?
+    async fn extract(&self, video_id: &str, ctx: &ExtractContext) -> Result<ExtractedVideo, ExtractError>;
+}
+pub struct ExtractContext { pub cookies: Option<CookieSource>, pub po_token: Option<PoTokenConfig>, pub client_hints: Vec<String> }
+pub struct ExtractedVideo { pub formats: Vec<ExtractedFormat>, pub expires_at: Option<SystemTime>, pub metadata: VideoMetadata }
+pub struct ExtractedFormat { pub itag: u32, pub url: String, pub headers: BTreeMap<String,String>,
+                             pub format: StreamFormat, pub filesize: Option<u64>, pub segmented: Option<SegmentedStream> }
+```
+
+Format selection is a pure function:
+`select(formats, MediaQualityRequest) -> ExtractedFormat`.
+
+- With `VideoPreference::None`, it prefers audio-only formats: Opus/WebM
+  (itag 251 and similar) or AAC/MP4 (itag 140), chosen by
+  `AudioQualityTier` and the configured preference
+- It falls back to the lowest muxed format, whose audio gets demuxed
+- Drm, premium, and SABR-only formats are skipped
+
+### yt-dlp backend
+
+- Runs `yt-dlp -J --no-playlist --no-warnings [--cookies FILE | --cookies-from-browser B]
+  [--extractor-args "youtube:po_token=…;player_client=…"] -- <id>` through a
+  `YtDlpRunner` trait. The real impl uses an async process with a timeout and
+  bounded concurrency. Tests use a fake returning captured fixtures.
+- Provisioning (`YtDlpProvisioning`), every option configurable in
+  config, env, and settings:
+    - `System`: PATH lookup (default)
+    - `Path(PathBuf)`: an explicit binary
+    - `Managed { channel: Stable | Nightly, auto_update: bool, update_interval }`:
+      downloads the standalone binary from GitHub releases into the MoosicBox
+      data dir, verifies the release `SHA2-256SUMS`, and atomically swaps it in
+    - The Nix flake ships `yt-dlp` in the devShell, and the server package
+      wraps it on PATH
+- `status()` surfaces missing or outdated binaries to the settings UI and the
+  `/youtube/status` endpoint
+- Latency mitigation: the extract cache lasts until `expires_at - margin`, and
+  the next queue item is prefetched-resolved
+
+### Auth modes (all configurable)
+
+| Mode | Mechanism | Enables |
+|---|---|---|
+| Anonymous | visitorData only | search, browse, play public videos |
+| Cookies (pasted/uploaded) | Netscape cookies.txt stored in `youtube_config` (encrypted at rest with server key if available) | + age-restricted, account library, fewer bot checks; InnerTube uses SAPISIDHASH |
+| Cookies from browser | yt-dlp `--cookies-from-browser` (local server only) | same, extraction only; InnerTube reads exported jar |
+| OAuth device flow | `PollAuth` (TV client) - flagged experimental, may be blocked by Google | account library |
+
+PO token: `None | Static(String) | ProviderUrl(Url)` (a bgutil-style HTTP
+provider), passed to yt-dlp as extractor args. The settings UI uses the
+`Secret`/form auth kind from `spec/media/` for cookies and the existing Poll UI
+for OAuth.
+
+### Mapping
+
+| YouTube | MoosicBox |
+|---|---|
+| video | `Video` (`channel`, `thumbnails`, `published_at`, `is_live`) |
+| channel (`UC…`, @handle) | `Channel`; tabs: uploads → `channel_videos`, playlists → `channel_playlists` |
+| playlist (`PL…`, `OLAK…`, `LL`, `WL`) | `VideoPlaylist` + `video_playlist_items` |
+| likes / subscriptions / user playlists | library sync (when authed): liked → favorite videos, subscriptions → favorite channels |
+| continuation tokens | `PagingResponse` with opaque cursor state per (endpoint, query) |
+
+Ids stay as `Id::String`. The source id is `"Youtube"`.
+
+### Persistence
+
+`youtube_config` (sqlite + postgres): auth_mode, cookies (encrypted), oauth
+tokens, po_token config, preferred_audio_format, extractor settings,
+provisioning settings, visitor_data, updated. The `yt_config` table is dropped.
+
+### Server and app wiring
+
+- Features: `youtube`, `youtube-api`, plus inclusion in `all-sources`, in
+  server, moosicbox, app/native(+bundled), app/state, and app/tauri.
+  The `yt*` features are removed.
+- Registration: server `lib.rs`, `profiles_event.rs` (into `MediaApis` as a
+  video API), the `/youtube` scope, OpenAPI, and native client registration
+
+## Testing Strategy
+
+- InnerTube parsers: golden JSON fixtures per endpoint and renderer variant
+  (captured in Phase 0, refreshed by an `#[ignore]`d live-capture test)
+- Format selection: table tests over captured yt-dlp `-J` fixtures
+- Extractor: fake `YtDlpRunner` covering success, a missing binary, a timeout,
+  "Sign in to confirm you're not a bot", age gating, and malformed JSON
+- Provisioning: checksum mismatch is rejected, the swap is atomic, and
+  auto-update interval logic runs under `switchy_time` simulation
+- Playback: fake googlevideo server (`switchy_http` test server) returning
+  WebM-Opus with Range, a 403 after N requests (re-resolve path), and
+  throttling
+- `#[ignore]`d live smoke tests (search → play first 10s → seek) for manual
+  and CI-nightly runs
+
+## Risks
+
+- **YouTube changes and bot checks**: isolated behind the extractor trait, with
+  yt-dlp upkeep and an auto-update option. Clear error surfaces in the UI.
+- **Account bans with cookies or OAuth**: settings copy warns. Pacing and
+  concurrency limits are configurable.
+- **ToS**: personal-use self-hosted tool. No redistribution features.
+- **Process spawn cost**: caching plus prefetch. A native extractor follows later.
