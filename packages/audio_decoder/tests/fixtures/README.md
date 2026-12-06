@@ -59,3 +59,48 @@ Native must match that fixed-point oracle exactly.
 nodes and compares against that oracle exactly; no tolerance, zero expectation, or
 native-generated reference is used. (The libopus 1.6.1 capture of the same sequence
 that checked the C runtime backend is no longer kept: Opus decodes natively.)
+
+## Video containers (spec/media Phase 0)
+
+`tests/video_containers.rs` characterizes the containers YouTube serves. The
+fixtures are 2 s of a 440 Hz sine at 48 kHz stereo; the ones with video carry a
+32x32, 5 fps `testsrc2` track placed **first** in the container, so the demuxer
+has to pick the audio track past it. Generated with FFmpeg 9.0.2:
+
+```sh
+A="sine=frequency=440:sample_rate=48000:duration=2"
+V="testsrc2=size=32x32:rate=5:duration=2"
+ffmpeg -f lavfi -i "$A" -ac 2 -c:a libopus -b:a 32k \
+  -map_metadata -1 -fflags +bitexact -f webm sine_opus.webm
+ffmpeg -f lavfi -i "$V" -f lavfi -i "$A" -map 0:v -map 1:a \
+  -c:v libvpx-vp9 -b:v 20k -deadline realtime -c:a libopus -ac 2 -b:a 32k \
+  -map_metadata -1 -fflags +bitexact -f webm vp9_opus.webm
+ffmpeg -f lavfi -i "$V" -f lavfi -i "$A" -map 0:v -map 1:a \
+  -c:v libx264 -preset ultrafast -pix_fmt yuv420p -b:v 20k -c:a aac -ac 2 -b:a 48k \
+  -map_metadata -1 -fflags +bitexact -movflags +faststart -f mp4 h264_aac.mp4
+ffmpeg -f lavfi -i "$A" -ac 2 -c:a aac -b:a 48k \
+  -map_metadata -1 -fflags +bitexact -f ipod sine_aac.m4a
+ffmpeg -f lavfi -i "$A" -ac 2 -c:a aac -b:a 48k -map_metadata -1 -fflags +bitexact \
+  -movflags +frag_keyframe+empty_moov+default_base_moof -frag_duration 500000 \
+  -f mp4 sine_aac_fragmented.m4a
+```
+
+* `sine_opus.webm`: Opus in WebM, audio only (YouTube itag 251's shape)
+* `vp9_opus.webm`: VP9 video, then Opus audio, in WebM
+* `h264_aac.mp4`: H.264 video, then AAC-LC audio, fast start (itag 18's shape)
+* `sine_aac.m4a`: AAC-LC in MP4 with the `moov` atom at the end
+* `sine_aac_fragmented.m4a`: AAC-LC in fragmented MP4 (DASH-style, itag 140's shape)
+
+SHA-256:
+
+```text
+fa5550e98fed5581579bccaa0597e68801fb2ae5d8ae190eee780255ac233c3c  sine_opus.webm
+0a66c898c96093b5a444994770461eeee2f09676d8c6e0c8a95b0a34a2acd31e  vp9_opus.webm
+17b1a9791a2026fb6c7bc19c1bc5b1721ec8653fa7aaad3d9894e72fd2e388bc  h264_aac.mp4
+11071428a94bbae7d48b7b14945d4f4ef17eceb6c4e82385c3f04c96297d07da  sine_aac.m4a
+ba110d318d53f01f76842afc2560b60a9b59a6cb3e149bd80ebaa778320c8fc6  sine_aac_fragmented.m4a
+```
+
+FFmpeg decodes `sine_opus.webm` with a -20.9 dBFS peak (0.0899); with the
+Matroska channel description accepted, the native Opus decoder matched that
+(peak 0.0897) during the spike.
