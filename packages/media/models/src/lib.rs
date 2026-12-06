@@ -357,7 +357,6 @@ fn non_empty(value: &str) -> Option<&str> {
 }
 
 /// A track's stream format from its audio properties.
-#[allow(clippy::too_many_arguments)]
 fn track_stream_format(
     format: Option<moosicbox_music_models::AudioFormat>,
     sample_rate: Option<u32>,
