@@ -12585,6 +12585,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_video_models"
+version = "0.5.0"
+dependencies = [
+ "moosicbox_date_utils",
+ "moosicbox_json_utils",
+ "moosicbox_music_models",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "switchy_async",
+ "switchy_database",
+ "switchy_database_connection",
+ "test-log",
+ "thiserror 2.0.21",
+ "utoipa",
+]
+
+[[package]]
 name = "moosicbox_ws"
 version = "0.5.0"
 dependencies = [

@@ -1,0 +1,303 @@
+//! Wire forms of the video types, as the HTTP and WebSocket APIs send them.
+//!
+//! Like `ApiTrack`, the ids are named for their kind (`videoId`, `channelId`,
+//! `playlistId`). Thumbnails are sent as they are: they are the sources' own public image
+//! URLs.
+
+use moosicbox_date_utils::chrono::NaiveDateTime;
+use moosicbox_music_models::{ApiSource, ApiSources, id::Id};
+use serde::{Deserialize, Serialize};
+
+use crate::{Channel, ChannelRef, Thumbnail, Video, VideoPlaylist, VideoSource, best_thumbnail};
+
+/// A video on the wire.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ApiVideo {
+    /// The video's id in [`ApiVideo::api_source`].
+    pub video_id: Id,
+    /// Its title.
+    pub title: String,
+    /// Its length in seconds.
+    pub duration: f64,
+    /// The channel that published it.
+    pub channel: Option<ChannelRef>,
+    /// When it was published.
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub published_at: Option<NaiveDateTime>,
+    /// Its description.
+    pub description: Option<String>,
+    /// Its thumbnail in the sizes the source offers.
+    pub thumbnails: Vec<Thumbnail>,
+    /// How many times it has been viewed.
+    pub view_count: Option<u64>,
+    /// Whether it is a live stream.
+    pub is_live: bool,
+    /// Where it comes from.
+    pub source: VideoSource,
+    /// The source API [`ApiVideo::video_id`] belongs to.
+    pub api_source: ApiSource,
+    /// Its ids in every source that has it.
+    pub sources: ApiSources,
+}
+
+impl ApiVideo {
+    /// The thumbnail to show as artwork.
+    #[must_use]
+    pub fn thumbnail(&self) -> Option<&Thumbnail> {
+        best_thumbnail(&self.thumbnails)
+    }
+
+    /// The channel's name, if the video has a channel.
+    #[must_use]
+    pub fn channel_name(&self) -> Option<&str> {
+        self.channel.as_ref().map(|channel| channel.name.as_str())
+    }
+}
+
+impl From<Video> for ApiVideo {
+    fn from(value: Video) -> Self {
+        Self {
+            video_id: value.id,
+            title: value.title,
+            duration: value.duration,
+            channel: value.channel,
+            published_at: value.published_at,
+            description: value.description,
+            thumbnails: value.thumbnails,
+            view_count: value.view_count,
+            is_live: value.is_live,
+            source: value.source,
+            api_source: value.api_source,
+            sources: value.sources,
+        }
+    }
+}
+
+impl From<ApiVideo> for Video {
+    fn from(value: ApiVideo) -> Self {
+        Self {
+            id: value.video_id,
+            title: value.title,
+            duration: value.duration,
+            channel: value.channel,
+            published_at: value.published_at,
+            description: value.description,
+            thumbnails: value.thumbnails,
+            view_count: value.view_count,
+            is_live: value.is_live,
+            source: value.source,
+            api_source: value.api_source,
+            sources: value.sources,
+        }
+    }
+}
+
+/// A channel on the wire.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ApiChannel {
+    /// The channel's id in [`ApiChannel::api_source`].
+    pub channel_id: Id,
+    /// Its name.
+    pub title: String,
+    /// Its handle.
+    pub handle: Option<String>,
+    /// Its description.
+    pub description: Option<String>,
+    /// Its avatar in the sizes the source offers.
+    pub thumbnails: Vec<Thumbnail>,
+    /// Its banner image.
+    pub banner: Option<Thumbnail>,
+    /// How many subscribers it has.
+    pub subscriber_count: Option<u64>,
+    /// Where it comes from.
+    pub source: VideoSource,
+    /// The source API [`ApiChannel::channel_id`] belongs to.
+    pub api_source: ApiSource,
+    /// Its ids in every source that has it.
+    pub sources: ApiSources,
+}
+
+impl From<Channel> for ApiChannel {
+    fn from(value: Channel) -> Self {
+        Self {
+            channel_id: value.id,
+            title: value.title,
+            handle: value.handle,
+            description: value.description,
+            thumbnails: value.thumbnails,
+            banner: value.banner,
+            subscriber_count: value.subscriber_count,
+            source: value.source,
+            api_source: value.api_source,
+            sources: value.sources,
+        }
+    }
+}
+
+impl From<ApiChannel> for Channel {
+    fn from(value: ApiChannel) -> Self {
+        Self {
+            id: value.channel_id,
+            title: value.title,
+            handle: value.handle,
+            description: value.description,
+            thumbnails: value.thumbnails,
+            banner: value.banner,
+            subscriber_count: value.subscriber_count,
+            source: value.source,
+            api_source: value.api_source,
+            sources: value.sources,
+        }
+    }
+}
+
+/// A video playlist on the wire.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ApiVideoPlaylist {
+    /// The playlist's id in [`ApiVideoPlaylist::api_source`].
+    pub playlist_id: Id,
+    /// Its title.
+    pub title: String,
+    /// Its description.
+    pub description: Option<String>,
+    /// The channel that owns it.
+    pub owner: Option<ChannelRef>,
+    /// How many videos it has.
+    pub item_count: Option<u32>,
+    /// Its thumbnail in the sizes the source offers.
+    pub thumbnails: Vec<Thumbnail>,
+    /// Where it comes from.
+    pub source: VideoSource,
+    /// The source API [`ApiVideoPlaylist::playlist_id`] belongs to.
+    pub api_source: ApiSource,
+    /// Its ids in every source that has it.
+    pub sources: ApiSources,
+}
+
+impl From<VideoPlaylist> for ApiVideoPlaylist {
+    fn from(value: VideoPlaylist) -> Self {
+        Self {
+            playlist_id: value.id,
+            title: value.title,
+            description: value.description,
+            owner: value.owner,
+            item_count: value.item_count,
+            thumbnails: value.thumbnails,
+            source: value.source,
+            api_source: value.api_source,
+            sources: value.sources,
+        }
+    }
+}
+
+impl From<ApiVideoPlaylist> for VideoPlaylist {
+    fn from(value: ApiVideoPlaylist) -> Self {
+        Self {
+            id: value.playlist_id,
+            title: value.title,
+            description: value.description,
+            owner: value.owner,
+            item_count: value.item_count,
+            thumbnails: value.thumbnails,
+            source: value.source,
+            api_source: value.api_source,
+            sources: value.sources,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use moosicbox_date_utils::chrono::parse_date_time;
+    use moosicbox_music_models::{ApiSource, ApiSources, id::Id};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn source() -> ApiSource {
+        ApiSource::register("VideoApiModelsYouTube", "YouTube")
+    }
+
+    #[test_log::test]
+    fn an_api_video_names_its_id_and_converts_both_ways() {
+        let source = source();
+        let video = Video {
+            id: Id::String("abc".into()),
+            title: "A Video".into(),
+            duration: 61.5,
+            channel: Some(ChannelRef {
+                id: Id::String("UC1".into()),
+                name: "A Channel".into(),
+            }),
+            published_at: Some(parse_date_time("2024-10-24T12:30:45Z").unwrap()),
+            description: None,
+            thumbnails: vec![Thumbnail::new("t").with_size(320, 180)],
+            view_count: None,
+            is_live: true,
+            source: VideoSource::Api(source.clone()),
+            api_source: source.clone(),
+            sources: ApiSources::default().with_source(source, Id::String("abc".into())),
+        };
+        let api = ApiVideo::from(video.clone());
+        let json = serde_json::to_value(&api).unwrap();
+        assert_eq!(json["videoId"], "abc");
+        assert_eq!(json["publishedAt"], "2024-10-24T12:30:45");
+        assert_eq!(json["isLive"], true);
+        assert!(json.get("id").is_none());
+        assert_eq!(serde_json::from_value::<ApiVideo>(json).unwrap(), api);
+        assert_eq!(api.thumbnail().unwrap().url, "t");
+        assert_eq!(api.channel_name(), Some("A Channel"));
+        assert_eq!(Video::from(api), video);
+        assert_eq!(ApiVideo::default().channel_name(), None);
+    }
+
+    #[test_log::test]
+    fn api_channels_and_playlists_convert_both_ways() {
+        let source = source();
+        let channel = Channel {
+            id: Id::String("UC1".into()),
+            title: "A Channel".into(),
+            handle: Some("@a".into()),
+            description: Some("d".into()),
+            thumbnails: vec![Thumbnail::new("a")],
+            banner: None,
+            subscriber_count: Some(7),
+            source: VideoSource::Api(source.clone()),
+            api_source: source,
+            sources: ApiSources::default(),
+        };
+        let api = ApiChannel::from(channel.clone());
+        let json = serde_json::to_value(&api).unwrap();
+        assert_eq!(json["channelId"], "UC1");
+        assert_eq!(json["subscriberCount"], 7);
+        assert_eq!(serde_json::from_value::<ApiChannel>(json).unwrap(), api);
+        assert_eq!(Channel::from(api), channel);
+
+        let playlist = VideoPlaylist {
+            id: Id::String("PL1".into()),
+            title: "A Playlist".into(),
+            description: None,
+            owner: Some(channel.channel_ref()),
+            item_count: Some(12),
+            thumbnails: vec![],
+            source: VideoSource::Local,
+            api_source: ApiSource::library(),
+            sources: ApiSources::default(),
+        };
+        let api = ApiVideoPlaylist::from(playlist.clone());
+        let json = serde_json::to_value(&api).unwrap();
+        assert_eq!(json["playlistId"], "PL1");
+        assert_eq!(json["source"], "LOCAL");
+        assert_eq!(
+            serde_json::from_value::<ApiVideoPlaylist>(json).unwrap(),
+            api
+        );
+        assert_eq!(VideoPlaylist::from(api), playlist);
+    }
+}

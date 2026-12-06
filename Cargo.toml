@@ -202,6 +202,7 @@ default-members = [
     "packages/tunnel_sender",
     "packages/tunnel_server",
     "packages/upnp",
+    "packages/video/models",
     "packages/ws",
 ]
 members = [
@@ -412,6 +413,7 @@ members = [
     "packages/tunnel_sender",
     "packages/tunnel_server",
     "packages/upnp",
+    "packages/video/models",
     "packages/ws",
 ]
 
@@ -546,6 +548,7 @@ moosicbox_tidal                    = { version = "0.5.0", default-features = fal
 moosicbox_tunnel                   = { version = "0.5.0", default-features = false, path = "packages/tunnel" }
 moosicbox_tunnel_sender            = { version = "0.5.0", default-features = false, path = "packages/tunnel_sender" }
 moosicbox_upnp                     = { version = "0.5.0", default-features = false, path = "packages/upnp" }
+moosicbox_video_models             = { version = "0.5.0", default-features = false, path = "packages/video/models" }
 moosicbox_ws                       = { version = "0.5.0", default-features = false, path = "packages/ws" }
 switchy_web_server                 = { version = "0.5.0", default-features = false, path = "packages/switchy/web_server" }
 switchy_web_server_actix           = { version = "0.5.0", default-features = false, path = "packages/switchy/web_server/actix" }

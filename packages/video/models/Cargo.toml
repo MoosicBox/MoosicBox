@@ -1,0 +1,53 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools", "multimedia"]
+description = "MoosicBox video models package"
+edition     = { workspace = true }
+keywords    = ["channel", "models", "playlist", "video"]
+license     = { workspace = true }
+name        = "moosicbox_video_models"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.5.0"
+
+[package.metadata]
+examples = false
+tests    = false
+
+[dependencies]
+moosicbox_date_utils   = { workspace = true, features = ["chrono"] }
+moosicbox_json_utils   = { workspace = true, features = ["serde_json"] }
+moosicbox_music_models = { workspace = true }
+switchy_database       = { workspace = true, optional = true }
+
+# API Dependencies
+utoipa = { workspace = true, optional = true }
+
+serde      = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+thiserror  = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+pretty_assertions           = { workspace = true }
+switchy_async               = { workspace = true, features = ["macros", "tokio"] }
+switchy_database            = { workspace = true, features = ["raw-sql"] }
+switchy_database_connection = { workspace = true, features = ["sqlite-rusqlite"] }
+test-log                    = { workspace = true }
+
+[features]
+default = ["db", "openapi"]
+
+fail-on-warnings = [
+    "moosicbox_date_utils/fail-on-warnings",
+    "moosicbox_json_utils/fail-on-warnings",
+    "moosicbox_music_models/fail-on-warnings",
+    "switchy_database?/fail-on-warnings",
+]
+
+openapi = ["dep:utoipa", "moosicbox_music_models/openapi"]
+
+db = [
+    "dep:switchy_database",
+    "moosicbox_json_utils/database",
+    "moosicbox_music_models/db",
+]
