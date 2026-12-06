@@ -33,6 +33,23 @@ restrictions on destructive or otherwise high-risk operations.
 - **Rust lint enforce no warnings**: `cargo clippy --all-targets -- -D warnings`
 - **Format**: `cargo fmt` (Rust) for ALL packages in the workspace
 
+## Android App
+
+The Android app is the Tauri app in `packages/app/tauri` (see its README). Build it
+in `nix develop .#android`, never with a system or Android Studio SDK.
+`packages/app/tauri/scripts/android.sh` runs it on a local headless emulator and
+enters `nix develop .#android-emulator` by itself:
+
+- `start` (once per session), `install`, `launch`, `stop` when finished
+- See it: `screenshot` (prints a PNG path; view the image), `ui` (visible elements
+  with tap coordinates), `logcat` (the app's lines and crashes), `devtools` (the
+  WebView's devtools on `localhost:9222`)
+- Drive it: `tap --text T` / `tap --id ID` / `tap X Y`, `type TEXT`, `key BACK`,
+  `wait --text T [--gone]`
+
+For changes to the Android app or code it runs, install it on the emulator, look
+at it with `screenshot` and `ui`, and report what you saw.
+
 ## Code Style Guidelines
 
 ### Rust Patterns

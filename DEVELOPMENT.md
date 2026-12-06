@@ -38,7 +38,8 @@ nix develop .#egui-native          # Native app with Vulkan/WGPU
 nix develop .#egui-player          # Egui music player
 
 # Android development
-nix develop .#android              # Android SDK, NDK, Java, Gradle
+nix develop .#android              # Android SDK 36, NDK r30, Rust Android targets, Java, Node
+nix develop .#android-emulator     # the same plus the emulator and an Android 16 image
 ```
 
 ### List All Available Environments
@@ -70,14 +71,17 @@ nix flake show
 - **Audio**: ALSA, PortAudio, PipeWire
 - **Use cases**: Modern GPU-accelerated interfaces, immediate mode GUIs
 
-### Android Development (`android`)
+### Android Development (`android`, `android-emulator`)
 
-- **SDK**: Android SDK with API levels 33, 34
-- **NDK**: Android NDK for native development
-- **Tools**: ADB, Gradle, platform tools
-- **Java**: OpenJDK 17 for Android builds
-- **Rust targets**: Automatically installs Android Rust targets
-- **Use cases**: Building Android apps with Tauri v2
+- **SDK**: compile SDK 36, build tools 35.0.0 and NDK r30, matching
+  `packages/app/tauri/src-tauri/gen/android/app/build.gradle.kts`
+- **Rust**: the pinned toolchain with the std for every Android ABI the app ships
+- **Tools**: ADB, Gradle, OpenJDK 17, Node and pnpm for the Tauri CLI
+- **Emulator** (`android-emulator` only): the emulator and an x86_64 Android 16
+  image, kept out of `android` because the image is a large download
+- **Use cases**: building the Tauri app for Android, and running it on an
+  emulator with `packages/app/tauri/scripts/android.sh` (see
+  `packages/app/tauri/README.md`)
 
 ## What's Included
 
@@ -115,8 +119,17 @@ nix develop ../../..#tauri-hyperchad-vanilla-js --command pnpm tauri dev \
   --features desktop,client
 cd ../../..
 
-# Work on Android development
-nix develop .#android --command bash -c 'cargo tauri android init && cargo tauri android build'
+# Build the Android app
+cd packages/app/tauri
+nix develop ../../..#android --command bash -c \
+  'pnpm install && pnpm tauri android build --features android,bundled'
+cd ../../..
+
+# Run it on a local emulator and see it
+packages/app/tauri/scripts/android.sh start
+packages/app/tauri/scripts/android.sh install
+packages/app/tauri/scripts/android.sh launch
+packages/app/tauri/scripts/android.sh screenshot
 ```
 
 ### Using direnv (Automatic Loading)

@@ -497,15 +497,21 @@
             ++ baseBuildTools;
 
             shellHook = ''
-              echo "📱 MoosicBox ${name} Environment"
-              echo "Rust: $(rustc --version)"
-              echo "Java: $(java --version | head -1)"
+              # packages/app/tauri/scripts/android.sh re-enters this shell for each
+              # command and sets MOOSICBOX_SHELL_QUIET to keep its output to what it reports.
+              if [ -z "''${MOOSICBOX_SHELL_QUIET:-}" ]; then
+                echo "📱 MoosicBox ${name} Environment"
+                echo "Rust: $(rustc --version)"
+                echo "Java: $(java --version | head -1)"
+              fi
 
               export TUNNEL_ACCESS_TOKEN=123
               export STATIC_TOKEN=123
 
               export ANDROID_HOME="${sdk.androidsdk}/libexec/android-sdk"
               export ANDROID_SDK_ROOT="$ANDROID_HOME"
+              # Marks this flake's SDK, apart from any global ANDROID_HOME.
+              export MOOSICBOX_ANDROID_SDK="$ANDROID_HOME"
               export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk-bundle"
               export NDK_HOME="$ANDROID_NDK_ROOT"
               # The aapt2 the Android Gradle plugin downloads from Maven is a generic
@@ -517,8 +523,11 @@
                 pkgs.lib.makeLibraryPath [ pkgs.xz ]
               }''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
-              echo "Android SDK: $ANDROID_HOME"
-              echo "Build the app: cd packages/app/tauri && pnpm install && pnpm tauri android build --debug --features android,bundled"
+              if [ -z "''${MOOSICBOX_SHELL_QUIET:-}" ]; then
+                echo "Android SDK: $ANDROID_HOME"
+                echo "Build the app: cd packages/app/tauri && pnpm install && pnpm tauri android build --debug --features android,bundled"
+                echo "Run it on an emulator: packages/app/tauri/scripts/android.sh (see packages/app/tauri/README.md)"
+              fi
 
               # Only exec fish if we're in an interactive shell (not running a command)
               if [ -z "$IN_NIX_SHELL_FISH" ] && [ -z "$BASH_EXECUTION_STRING" ]; then
