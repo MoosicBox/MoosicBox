@@ -1,14 +1,14 @@
 //! SHA-256 (FIPS 180-4, section 6.2): message padding and buffering, and the choice of block
 //! compression backend.
 
-use std::fmt;
+use core::fmt;
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(sha256_armv8)]
 mod aarch64;
 mod portable;
 #[cfg(test)]
 mod tests;
-#[cfg(target_arch = "x86_64")]
+#[cfg(sha256_sha_ni)]
 mod x86_64;
 
 /// Length of a SHA-256 digest in bytes.
@@ -59,21 +59,23 @@ enum Backend {
     /// Portable Rust, on every target.
     Portable,
     /// The `ARMv8` cryptography extension's SHA-256 instructions.
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(sha256_armv8)]
     Armv8,
     /// Intel SHA extensions (SHA-NI) with SSSE3 and SSE4.1.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(sha256_sha_ni)]
     ShaNi,
 }
 
 impl Backend {
     /// The fastest backend this CPU runs.
+    // It could be `const` only on targets that build no hardware backend.
+    #[allow(clippy::missing_const_for_fn)]
     fn detect() -> Self {
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(sha256_armv8)]
         if aarch64::supported() {
             return Self::Armv8;
         }
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(sha256_sha_ni)]
         if x86_64::supported() {
             return Self::ShaNi;
         }
@@ -83,18 +85,18 @@ impl Backend {
     fn compress(self, state: &mut [u32; 8], blocks: &[[u8; BLOCK_LEN]]) {
         match self {
             Self::Portable => portable::compress(state, blocks),
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(sha256_armv8)]
             // SAFETY: `Armv8` is only chosen when the CPU has the `sha2` feature.
             Self::Armv8 => unsafe { aarch64::compress(state, blocks) },
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(sha256_sha_ni)]
             // SAFETY: `ShaNi` is only chosen when the CPU has the features it enables.
             Self::ShaNi => unsafe { x86_64::compress(state, blocks) },
         }
     }
 }
 
-/// A streaming SHA-256 hasher: feed it with [`Sha256::update`] (or as an [`std::io::Write`]),
-/// then take the digest with [`Sha256::finalize`].
+/// A streaming SHA-256 hasher: feed it with [`Sha256::update`] (or, with the `std` feature, as
+/// a `std::io::Write`), then take the digest with [`Sha256::finalize`].
 #[derive(Clone)]
 pub struct Sha256 {
     state: [u32; 8],
@@ -137,7 +139,7 @@ impl Sha256 {
                 return;
             }
             self.backend
-                .compress(&mut self.state, std::slice::from_ref(&self.pending));
+                .compress(&mut self.state, core::slice::from_ref(&self.pending));
             self.pending_len = 0;
         }
         let (blocks, rest) = bytes.as_chunks::<BLOCK_LEN>();
@@ -158,12 +160,12 @@ impl Sha256 {
         self.pending[self.pending_len + 1..].fill(0);
         if self.pending_len + 1 > length_at {
             self.backend
-                .compress(&mut self.state, std::slice::from_ref(&self.pending));
+                .compress(&mut self.state, core::slice::from_ref(&self.pending));
             self.pending = [0; BLOCK_LEN];
         }
         self.pending[length_at..].copy_from_slice(&self.message_len.wrapping_mul(8).to_be_bytes());
         self.backend
-            .compress(&mut self.state, std::slice::from_ref(&self.pending));
+            .compress(&mut self.state, core::slice::from_ref(&self.pending));
         let mut digest = [0_u8; SHA256_LEN];
         for (bytes, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
             *bytes = word.to_be_bytes();
@@ -186,6 +188,7 @@ impl fmt::Debug for Sha256 {
     }
 }
 
+#[cfg(feature = "std")]
 impl std::io::Write for Sha256 {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.update(bytes);

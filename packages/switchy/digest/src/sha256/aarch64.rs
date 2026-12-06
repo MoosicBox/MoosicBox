@@ -1,6 +1,6 @@
 //! Block compression with the `ARMv8` cryptography extension's SHA-256 instructions.
 
-use std::arch::aarch64::{
+use core::arch::aarch64::{
     uint32x4_t, vaddq_u32, vld1q_u8, vld1q_u32, vreinterpretq_u32_u8, vrev32q_u8, vsha256h2q_u32,
     vsha256hq_u32, vsha256su0q_u32, vsha256su1q_u32, vst1q_u32,
 };
@@ -8,8 +8,16 @@ use std::arch::aarch64::{
 use super::{BLOCK_LEN, ROUND_CONSTANTS};
 
 /// Whether this CPU has the instructions [`compress`] uses (a fixed property of the machine).
+#[cfg(feature = "std")]
 pub(super) fn supported() -> bool {
     std::arch::is_aarch64_feature_detected!("sha2")
+}
+
+/// Whether this CPU has the instructions [`compress`] uses: without `std` this module is only
+/// built when the target enables them (see `build.rs`).
+#[cfg(not(feature = "std"))]
+pub(super) const fn supported() -> bool {
+    true
 }
 
 /// # Safety
@@ -34,7 +42,7 @@ pub(super) unsafe fn compress(state: &mut [u32; 8], blocks: &[[u8; BLOCK_LEN]]) 
     for block in blocks {
         let (initial_abcd, initial_efgh) = (abcd, efgh);
         let words = block.as_chunks::<16>().0;
-        let mut schedule: [uint32x4_t; 4] = std::array::from_fn(|at| {
+        let mut schedule: [uint32x4_t; 4] = core::array::from_fn(|at| {
             // SAFETY: `words[at]` is sixteen initialized bytes.
             let bytes = unsafe { vld1q_u8(words[at].as_ptr()) };
             vreinterpretq_u32_u8(vrev32q_u8(bytes))

@@ -16,6 +16,8 @@ group = "switchy"
 [dependencies]
 
 [features]
-default = []
+default = ["std"]
+
+std = []
 
 fail-on-warnings = []

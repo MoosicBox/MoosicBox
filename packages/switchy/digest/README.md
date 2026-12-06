@@ -29,6 +29,18 @@ hasher with the standard library's runtime feature detection, and in portable Ru
 
 Every backend computes the same function, so a digest never depends on the machine.
 
+## `no_std`
+
+With the default `std` feature off the crate is `no_std` (it needs `alloc` for the hex
+strings). There is no runtime feature detection then, so the hardware backends are used
+only when the build enables their target features (for example
+`-C target-feature=+sha,+ssse3,+sse4.1`), and the `std::io::Write` impl is gone:
+
+```toml
+[dependencies]
+switchy_digest = { version = "0.5.0", default-features = false }
+```
+
 ## Determinism
 
 Digests are pure functions of their input. The only machine state read is the CPU's feature

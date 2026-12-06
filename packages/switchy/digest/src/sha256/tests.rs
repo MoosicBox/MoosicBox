@@ -10,16 +10,15 @@ const MONTE_CARLO: &str = include_str!("../../tests/data/SHA256Monte.rsp");
 
 /// The backends this machine can run.
 fn backends() -> Vec<Backend> {
-    let mut backends = vec![Backend::Portable];
-    #[cfg(target_arch = "aarch64")]
-    if super::aarch64::supported() {
-        backends.push(Backend::Armv8);
-    }
-    #[cfg(target_arch = "x86_64")]
-    if super::x86_64::supported() {
-        backends.push(Backend::ShaNi);
-    }
-    backends
+    let hardware: &[Option<Backend>] = &[
+        #[cfg(sha256_armv8)]
+        super::aarch64::supported().then_some(Backend::Armv8),
+        #[cfg(sha256_sha_ni)]
+        super::x86_64::supported().then_some(Backend::ShaNi),
+    ];
+    std::iter::once(Backend::Portable)
+        .chain(hardware.iter().flatten().copied())
+        .collect()
 }
 
 fn digest(backend: Backend, message: &[u8]) -> [u8; SHA256_LEN] {
@@ -72,7 +71,7 @@ fn message_cases(file: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
 #[test]
 fn hardware_backend_is_detected_where_every_cpu_has_it() {
     // Every Apple silicon CPU has the ARMv8 SHA-256 instructions.
-    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    #[cfg(all(feature = "std", target_arch = "aarch64", target_os = "macos"))]
     assert_eq!(Backend::detect(), Backend::Armv8);
     assert!(backends().contains(&Backend::detect()));
 }
@@ -226,9 +225,7 @@ fn streaming_matches_one_shot_at_every_split() {
 }
 
 #[test]
-fn streaming_byte_at_a_time_and_through_io_write() {
-    use std::io::Write as _;
-
+fn streaming_byte_at_a_time() {
     let message = pseudo_random_bytes(3 * 64 + 9, 7);
     for backend in backends() {
         let expected = digest(backend, &message);
@@ -237,7 +234,17 @@ fn streaming_byte_at_a_time_and_through_io_write() {
             bytewise.update([*byte]);
         }
         assert_eq!(bytewise.finalize(), expected);
+    }
+}
 
+#[cfg(feature = "std")]
+#[test]
+fn streaming_through_io_write() {
+    use std::io::Write as _;
+
+    let message = pseudo_random_bytes(3 * 64 + 9, 7);
+    for backend in backends() {
+        let expected = digest(backend, &message);
         let mut writer = Sha256::with_backend(backend);
         std::io::copy(&mut message.as_slice(), &mut writer).unwrap();
         writer.write_all(&[]).unwrap();

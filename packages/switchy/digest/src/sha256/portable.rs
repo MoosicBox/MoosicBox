@@ -17,8 +17,8 @@ fn compress_block(state: &mut [u32; 8], block: &[u8; BLOCK_LEN]) {
     let (words, []) = block.as_chunks::<4>() else {
         unreachable!("a block is sixteen words");
     };
-    let mut current: [u32; 8] = std::array::from_fn(|at| u32::from_be_bytes(words[at]));
-    let mut following: [u32; 8] = std::array::from_fn(|at| u32::from_be_bytes(words[8 + at]));
+    let mut current: [u32; 8] = core::array::from_fn(|at| u32::from_be_bytes(words[at]));
+    let mut following: [u32; 8] = core::array::from_fn(|at| u32::from_be_bytes(words[8 + at]));
 
     // Eight rounds at a time, so the working variables return to their places and are renamed
     // rather than moved: each round writes its new `a` into the old `h` and its new `e` into

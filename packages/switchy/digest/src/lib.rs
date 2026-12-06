@@ -19,20 +19,34 @@
 //! assert_eq!(switchy_digest::sha256_hex(b"abc"), switchy_digest::hex(&digest));
 //! ```
 //!
-//! Streaming, including from any reader through [`std::io::Write`]:
+//! Streaming, including from any reader through `std::io::Write` (with the `std` feature):
 //!
 //! ```
+//! # #[cfg(feature = "std")]
+//! # {
 //! use switchy_digest::Sha256;
 //!
 //! let mut hasher = Sha256::new();
 //! hasher.update(b"a");
 //! std::io::copy(&mut &b"bc"[..], &mut hasher).unwrap();
 //! assert_eq!(hasher.finalize(), switchy_digest::sha256(b"abc"));
+//! # }
 //! ```
+//!
+//! # Features
+//!
+//! * `std` (default): runtime CPU feature detection for the hardware backends and the
+//!   `std::io::Write` impl. Without it the crate is `no_std` (it needs `alloc` for the hex
+//!   strings) and uses a hardware backend only when the build enables its target features.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
+#![cfg_attr(not(any(feature = "std", test)), no_std)]
+
+extern crate alloc;
+
+use alloc::string::String;
 
 mod sha256;
 

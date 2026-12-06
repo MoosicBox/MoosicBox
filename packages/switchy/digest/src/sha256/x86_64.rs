@@ -4,7 +4,7 @@
 //! The hardware keeps the eight working variables as two vectors, `ABEF` and `CDGH`, and runs
 //! two rounds per `sha256rnds2`.
 
-use std::arch::x86_64::{
+use core::arch::x86_64::{
     __m128i, _mm_add_epi32, _mm_alignr_epi8, _mm_blend_epi16, _mm_loadu_si128, _mm_set_epi64x,
     _mm_sha256msg1_epu32, _mm_sha256msg2_epu32, _mm_sha256rnds2_epu32, _mm_shuffle_epi8,
     _mm_shuffle_epi32, _mm_storeu_si128,
@@ -13,11 +13,19 @@ use std::arch::x86_64::{
 use super::{BLOCK_LEN, ROUND_CONSTANTS};
 
 /// Whether this CPU has the instructions [`compress`] uses (a fixed property of the machine).
+#[cfg(feature = "std")]
 pub(super) fn supported() -> bool {
     std::arch::is_x86_feature_detected!("sha")
         && std::arch::is_x86_feature_detected!("sse2")
         && std::arch::is_x86_feature_detected!("ssse3")
         && std::arch::is_x86_feature_detected!("sse4.1")
+}
+
+/// Whether this CPU has the instructions [`compress`] uses: without `std` this module is only
+/// built when the target enables them (see `build.rs`).
+#[cfg(not(feature = "std"))]
+pub(super) const fn supported() -> bool {
+    true
 }
 
 /// # Safety
@@ -52,7 +60,7 @@ pub(super) unsafe fn compress(state: &mut [u32; 8], blocks: &[[u8; BLOCK_LEN]]) 
     for block in blocks {
         let (initial_abef, initial_cdgh) = (abef, cdgh);
         let words = block.as_chunks::<16>().0;
-        let mut schedule: [__m128i; 4] = std::array::from_fn(|at| {
+        let mut schedule: [__m128i; 4] = core::array::from_fn(|at| {
             // SAFETY: `words[at]` is sixteen initialized bytes.
             let bytes = unsafe { _mm_loadu_si128(words[at].as_ptr().cast::<__m128i>()) };
             _mm_shuffle_epi8(bytes, byte_swap)
