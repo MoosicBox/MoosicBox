@@ -223,8 +223,12 @@ impl DatabaseArray {
 
     /// Convert to an array of `element` values.
     ///
-    /// Integers widen freely and narrow when every element fits, `f32` and
-    /// `f64` convert to each other, and the other types must match.
+    /// Integers widen freely and narrow when every element fits, integers
+    /// convert to floating point numbers, `f32` and `f64` convert to each
+    /// other, and the other types must match.
+    ///
+    /// Integers convert to floats the same way the JSON text form parses
+    /// them, so an integer array reads as `Vec<f64>` on every backend.
     ///
     /// # Errors
     ///
@@ -239,24 +243,42 @@ impl DatabaseArray {
             return Ok(self);
         }
         let error = || TryFromError::CouldNotConvert(format!("array of {element:?}"));
-        let integers = match &self {
-            Self::Int16(values) => Some(values.iter().copied().map(i64::from).collect()),
-            Self::Int32(values) => Some(values.iter().copied().map(i64::from).collect()),
-            Self::Int64(values) => Some(values.clone()),
-            _ => None,
-        };
-        let converted = match (self, element) {
-            (_, ArrayElementType::Int16) => integers.and_then(ints).map(Self::Int16),
-            (_, ArrayElementType::Int32) => integers.and_then(ints).map(Self::Int32),
-            (_, ArrayElementType::Int64) => integers.map(Self::Int64),
+        let integers: Option<Vec<i64>> = match self {
+            Self::Int16(values) => Some(values.into_iter().map(i64::from).collect()),
+            Self::Int32(values) => Some(values.into_iter().map(i64::from).collect()),
+            Self::Int64(values) => Some(values),
+            Self::Real32(values) => {
+                return match element {
+                    ArrayElementType::Real64 => {
+                        Ok(Self::Real64(values.into_iter().map(f64::from).collect()))
+                    }
+                    _ => Err(error()),
+                };
+            }
             #[allow(clippy::cast_possible_truncation)]
-            (Self::Real64(values), ArrayElementType::Real32) => {
-                Some(Self::Real32(values.into_iter().map(|v| v as f32).collect()))
+            Self::Real64(values) => {
+                return match element {
+                    ArrayElementType::Real32 => {
+                        Ok(Self::Real32(values.into_iter().map(|v| v as f32).collect()))
+                    }
+                    _ => Err(error()),
+                };
             }
-            (Self::Real32(values), ArrayElementType::Real64) => {
-                Some(Self::Real64(values.into_iter().map(f64::from).collect()))
-            }
-            _ => None,
+            Self::Bool(_) | Self::String(_) => None,
+        };
+        let integers = integers.ok_or_else(error)?;
+        #[allow(clippy::cast_precision_loss)]
+        let converted = match element {
+            ArrayElementType::Int16 => ints(integers).map(Self::Int16),
+            ArrayElementType::Int32 => ints(integers).map(Self::Int32),
+            ArrayElementType::Int64 => Some(Self::Int64(integers)),
+            ArrayElementType::Real32 => Some(Self::Real32(
+                integers.into_iter().map(|v| v as f32).collect(),
+            )),
+            ArrayElementType::Real64 => Some(Self::Real64(
+                integers.into_iter().map(|v| v as f64).collect(),
+            )),
+            ArrayElementType::Bool | ArrayElementType::String => None,
         };
         converted.ok_or_else(error)
     }
@@ -629,6 +651,16 @@ mod tests {
             .unwrap(),
             vec![0.5]
         );
+        // The native form converts like the JSON text form parses
+        assert_eq!(
+            Vec::<f64>::try_from(DatabaseValue::from(vec![1i32, -2])).unwrap(),
+            vec![1.0, -2.0]
+        );
+        assert_eq!(
+            Vec::<f64>::try_from(DatabaseValue::String("[1,-2]".to_string())).unwrap(),
+            vec![1.0, -2.0]
+        );
+        assert!(Vec::<i32>::try_from(DatabaseValue::from(vec![1.0f64])).is_err());
         assert!(Vec::<bool>::try_from(DatabaseValue::Null).is_err());
         assert!(Vec::<String>::try_from(DatabaseValue::from(vec![1i32])).is_err());
     }

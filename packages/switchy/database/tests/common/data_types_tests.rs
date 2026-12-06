@@ -1852,6 +1852,11 @@ pub trait DataTypeTestSuite {
         false
     }
 
+    /// The raw SQL placeholder for the `index`th (1-based) parameter.
+    fn placeholder(&self, _index: usize) -> String {
+        "?".to_string()
+    }
+
     async fn test_array_types(&self) {
         use switchy_database::DatabaseArray;
 
@@ -1870,6 +1875,12 @@ pub trait DataTypeTestSuite {
                 value_column("texts", array(DataType::Text)),
                 value_column("bools", array(DataType::Bool)),
                 value_column("reals", array(DataType::Double)),
+                value_column("smalls", array(DataType::SmallInt)),
+                value_column("floats", array(DataType::Real)),
+                Column {
+                    default: Some(DatabaseValue::from(vec!["it's", "new"])),
+                    ..value_column("tags", array(DataType::Text))
+                },
             ],
         )
         .await;
@@ -1901,6 +1912,8 @@ pub trait DataTypeTestSuite {
             .value("texts", texts.clone())
             .value("bools", bools.clone())
             .value("reals", reals.clone())
+            .value("smalls", vec![i16::MIN, 3])
+            .value("floats", vec![0.25f32, -1.5])
             .execute(&*db)
             .await
             .unwrap();
@@ -1965,6 +1978,14 @@ pub trait DataTypeTestSuite {
         assert_eq!(Vec::<String>::try_from(get("texts")).unwrap(), texts);
         assert_eq!(Vec::<bool>::try_from(get("bools")).unwrap(), bools);
         assert_eq!(Vec::<f64>::try_from(get("reals")).unwrap(), reals);
+        assert_eq!(
+            Vec::<i16>::try_from(get("smalls")).unwrap(),
+            vec![i16::MIN, 3]
+        );
+        assert_eq!(
+            Vec::<f32>::try_from(get("floats")).unwrap(),
+            vec![0.25, -1.5]
+        );
 
         let row = &stored[1];
         let get = |name: &str| row.get(name).unwrap();
@@ -1991,6 +2012,71 @@ pub trait DataTypeTestSuite {
             vec![7, 8]
         );
         assert!(row.get("texts").unwrap().is_null());
+        // Array column defaults
+        assert_eq!(
+            Vec::<String>::try_from(row.get("tags").unwrap()).unwrap(),
+            vec!["it's", "new"]
+        );
+
+        // Raw parameterized statements bind arrays the same way.
+        db.exec_raw_params(
+            &format!(
+                "INSERT INTO {table_name} (id, ints, bigs, texts) VALUES ({}, {}, {}, {})",
+                self.placeholder(1),
+                self.placeholder(2),
+                self.placeholder(3),
+                self.placeholder(4),
+            ),
+            &[
+                DatabaseValue::Int64(5),
+                DatabaseValue::from(vec![9i32, 10]),
+                DatabaseValue::from(vec![11i32]),
+                DatabaseValue::ArrayOpt(None),
+            ],
+        )
+        .await
+        .unwrap();
+        let found = db
+            .query_raw_params(
+                &format!(
+                    "SELECT ints, bigs, texts FROM {table_name} WHERE id = {}",
+                    self.placeholder(1)
+                ),
+                &[DatabaseValue::Int64(5)],
+            )
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            Vec::<i32>::try_from(found[0].get("ints").unwrap()).unwrap(),
+            vec![9, 10]
+        );
+        assert_eq!(
+            Vec::<i64>::try_from(found[0].get("bigs").unwrap()).unwrap(),
+            vec![11]
+        );
+        assert!(found[0].get("texts").unwrap().is_null());
+
+        // Only native arrays can be compared and searched by the database.
+        if self.native_arrays() {
+            let found = db
+                .query_raw_params(
+                    &format!(
+                        "SELECT id FROM {table_name} WHERE ints = {} OR {} = ANY(bigs)",
+                        self.placeholder(1),
+                        self.placeholder(2)
+                    ),
+                    &[DatabaseValue::from(vec![9i32, 10]), DatabaseValue::Int64(8)],
+                )
+                .await
+                .unwrap();
+            let mut ids: Vec<i64> = found
+                .iter()
+                .map(|row| i64::try_from(row.get("id").unwrap()).unwrap())
+                .collect();
+            ids.sort_unstable();
+            assert_eq!(ids, vec![4, 5]);
+        }
     }
 }
 

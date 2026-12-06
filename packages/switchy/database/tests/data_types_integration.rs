@@ -562,6 +562,10 @@ mod postgres_data_type_tests {
             true
         }
 
+        fn placeholder(&self, index: usize) -> String {
+            format!("${index}")
+        }
+
         fn get_table_name(&self, test_suffix: &str) -> String {
             format!("data_type_test_postgres_tokio_{}", test_suffix)
         }
@@ -725,6 +729,10 @@ mod postgres_sqlx_data_type_tests {
 
         fn native_arrays(&self) -> bool {
             true
+        }
+
+        fn placeholder(&self, index: usize) -> String {
+            format!("${index}")
         }
 
         fn get_table_name(&self, test_suffix: &str) -> String {
