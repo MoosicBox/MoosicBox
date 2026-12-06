@@ -46,7 +46,7 @@ xml          = { workspace = true }
 [dev-dependencies]
 switchy_async = { workspace = true, features = ["macros", "net", "tokio"] }
 test-log      = { workspace = true }
-tokio         = { workspace = true }
+tokio         = { workspace = true, features = ["io-util", "net", "rt"] }
 
 [features]
 default = ["api", "listener", "openapi", "player", "simulator"]

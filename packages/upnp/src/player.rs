@@ -31,7 +31,7 @@ use moosicbox_player::{
 };
 
 use switchy_upnp::{
-    get_transport_info, pause, play, seek as upnp_seek, set_av_transport_uri, stop,
+    get_current_uri, get_transport_info, pause, play, seek as upnp_seek, set_av_transport_uri, stop,
 };
 
 use crate::listener::Handle;
@@ -360,6 +360,82 @@ impl UpnpPlayer {
         }
     }
 
+    /// Whether the renderer is still playing the stream this player last handed it.
+    ///
+    /// Asks the renderer for the URI it's set to play and compares it to the one this player
+    /// gave it. A renderer this player never played on, one that moved on to something else
+    /// (another app or another server), or one that can't be reached is not ours.
+    pub async fn is_playing_own_stream(&self) -> bool {
+        let Some(own_uri) = self.transport_uri.read().await.clone() else {
+            log::debug!("is_playing_own_stream: id={} never played here", self.id);
+            return false;
+        };
+
+        match get_current_uri(&self.service, self.device.url(), self.instance_id).await {
+            Ok(Some(current_uri)) => {
+                let own = is_same_uri(&own_uri, &current_uri);
+                log::debug!(
+                    "is_playing_own_stream: id={} own={own} (ours={own_uri} current={current_uri})",
+                    self.id,
+                );
+                own
+            }
+            Ok(None) => {
+                log::debug!("is_playing_own_stream: id={} has nothing loaded", self.id);
+                false
+            }
+            Err(e) => {
+                log::warn!(
+                    "is_playing_own_stream: id={} could not read the current URI: {e:?}",
+                    self.id
+                );
+                false
+            }
+        }
+    }
+
+    /// Stops playback through `handler` if the renderer is still playing this player's
+    /// stream, and leaves it alone otherwise.
+    ///
+    /// Returns whether it was stopped.
+    ///
+    /// # Errors
+    ///
+    /// * If the renderer is playing this player's stream and stopping it failed
+    pub async fn stop_if_own_stream(
+        &self,
+        handler: &mut PlaybackHandler,
+    ) -> Result<bool, PlayerError> {
+        if !self.is_playing_own_stream().await {
+            log::debug!(
+                "stop_if_own_stream: leaving id={} alone, it isn't playing our stream",
+                self.id
+            );
+            return Ok(false);
+        }
+
+        handler
+            .update_playback(
+                true,
+                None,
+                Some(true),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                true,
+                None,
+            )
+            .await?;
+
+        Ok(true)
+    }
+
     async fn update_av_transport(&self) -> Result<String, PlayerError> {
         log::debug!("update_av_transport");
         let Some(playback) = self.playback.read().unwrap().clone() else {
@@ -652,6 +728,13 @@ impl From<UpnpAvTransportService> for AudioOutputInfo {
     }
 }
 
+/// Whether the URI a renderer reports is the one it was handed. Renderers report it either
+/// as given or still XML-escaped.
+fn is_same_uri(handed: &str, reported: &str) -> bool {
+    let reported = reported.trim();
+    reported == handed || reported == xml::escape::escape_str_attribute(handed)
+}
+
 /// The MIME type and DLNA features (`protocolInfo`'s fourth field) of what the server serves
 /// for a track in `source` played at `quality`: the source file itself, or its transcode (a
 /// source already in the format is re-encoded when a bitrate is asked for).
@@ -757,5 +840,322 @@ mod served_format_tests {
             let (mime, _) = served_format(Some(quality.format), quality.format.into());
             assert_eq!(mime, "audio/mp4");
         }
+    }
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use std::sync::Mutex;
+
+    use moosicbox_music_api::MusicApi;
+    use moosicbox_music_models::ApiSource;
+    use tokio::{
+        io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+        net::TcpListener,
+    };
+
+    use super::*;
+
+    const SERVICE_TYPE: &str = "urn:schemas-upnp-org:service:AVTransport:1";
+    const OUR_URI: &str = "http://192.168.1.2:8001/track?trackId=1&source=LIBRARY";
+    const OTHER_URI: &str = "http://other-server/stream.mp3";
+
+    struct NoMusicApis;
+
+    impl SourceToMusicApi for NoMusicApis {
+        fn get(&self, _source: &ApiSource) -> Option<Arc<Box<dyn MusicApi>>> {
+            None
+        }
+    }
+
+    /// The URIs a mock renderer reports: `CurrentURI` from `GetMediaInfo` and `TrackURI` from
+    /// `GetPositionInfo`.
+    #[derive(Clone, Copy)]
+    struct Reported<'a> {
+        media: Option<&'a str>,
+        track: Option<&'a str>,
+    }
+
+    impl<'a> Reported<'a> {
+        /// The renderer reports `uri` (or nothing) from both actions.
+        const fn both(uri: Option<&'a str>) -> Self {
+            Self {
+                media: uri,
+                track: uri,
+            }
+        }
+    }
+
+    /// A renderer on a local port that reports the given URIs as what it's playing and
+    /// records the actions it's sent.
+    struct MockRenderer {
+        url: rupnp::http::Uri,
+        actions: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl MockRenderer {
+        async fn start(reported: Reported<'_>) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let actions = Arc::new(Mutex::new(vec![]));
+            let escape = |uri: Option<&str>| {
+                uri.map(|uri| xml::escape::escape_str_pcdata(uri).to_string())
+                    .unwrap_or_default()
+            };
+            let uris = Arc::new((escape(reported.media), escape(reported.track)));
+
+            tokio::spawn({
+                let actions = actions.clone();
+                async move {
+                    while let Ok((stream, _)) = listener.accept().await {
+                        let actions = actions.clone();
+                        let uris = uris.clone();
+                        tokio::spawn(async move {
+                            respond(stream, &actions, &uris.0, &uris.1).await;
+                        });
+                    }
+                }
+            });
+
+            Self {
+                url: format!("http://127.0.0.1:{port}/description.xml")
+                    .parse()
+                    .unwrap(),
+                actions,
+            }
+        }
+
+        fn actions(&self) -> Vec<String> {
+            self.actions.lock().unwrap().clone()
+        }
+
+        async fn player(&self) -> UpnpPlayer {
+            let device = Device::from_url(self.url.clone()).await.unwrap();
+            let service = device
+                .services_iter()
+                .find(|service| service.service_id() == "urn:upnp-org:serviceId:AVTransport")
+                .unwrap()
+                .clone();
+            let handle =
+                crate::listener::Service::new(crate::listener::UpnpContext::new()).handle();
+
+            UpnpPlayer::new(
+                Arc::new(Box::new(NoMusicApis)),
+                device,
+                service,
+                PlayerSource::Local,
+                handle,
+            )
+        }
+    }
+
+    async fn respond(
+        stream: tokio::net::TcpStream,
+        actions: &Mutex<Vec<String>>,
+        media_uri: &str,
+        track_uri: &str,
+    ) {
+        let mut reader = BufReader::new(stream);
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line).await.unwrap();
+
+        let mut content_length = 0;
+        let mut action = None;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            let (name, value) = line.split_once(':').unwrap();
+            match name.to_ascii_lowercase().as_str() {
+                "content-length" => content_length = value.trim().parse().unwrap(),
+                "soapaction" => {
+                    action = value
+                        .trim()
+                        .trim_matches('"')
+                        .split_once('#')
+                        .map(|(_, action)| action.to_string());
+                }
+                _ => {}
+            }
+        }
+        let mut body = vec![0; content_length];
+        reader.read_exact(&mut body).await.unwrap();
+
+        let body = action.map_or_else(description, |action| {
+            let response = action_response(&action, media_uri, track_uri);
+            actions.lock().unwrap().push(action);
+            response
+        });
+
+        let response = format!(
+            "HTTP/1.1 200 OK\r\n\
+             Content-Type: text/xml; charset=\"utf-8\"\r\n\
+             Content-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+            body.len()
+        );
+        reader
+            .into_inner()
+            .write_all(response.as_bytes())
+            .await
+            .unwrap();
+    }
+
+    fn description() -> String {
+        format!(
+            r#"<?xml version="1.0"?>
+<root xmlns="urn:schemas-upnp-org:device-1-0">
+  <specVersion><major>1</major><minor>0</minor></specVersion>
+  <device>
+    <deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>
+    <friendlyName>Mock Renderer</friendlyName>
+    <manufacturer>MoosicBox</manufacturer>
+    <modelName>Mock</modelName>
+    <UDN>uuid:mock-renderer</UDN>
+    <serviceList>
+      <service>
+        <serviceType>{SERVICE_TYPE}</serviceType>
+        <serviceId>urn:upnp-org:serviceId:AVTransport</serviceId>
+        <SCPDURL>/AVTransport/scpd.xml</SCPDURL>
+        <controlURL>/AVTransport/control</controlURL>
+        <eventSubURL>/AVTransport/event</eventSubURL>
+      </service>
+    </serviceList>
+  </device>
+</root>"#
+        )
+    }
+
+    fn action_response(action: &str, media_uri: &str, track_uri: &str) -> String {
+        let values = match action {
+            "GetMediaInfo" => format!(
+                "<NrTracks>1</NrTracks><MediaDuration>00:03:00</MediaDuration>\
+                 <CurrentURI>{media_uri}</CurrentURI>\
+                 <CurrentURIMetaData>NOT_IMPLEMENTED</CurrentURIMetaData>\
+                 <PlayMedium>NETWORK</PlayMedium>"
+            ),
+            "GetPositionInfo" => format!(
+                "<Track>1</Track><TrackDuration>00:03:00</TrackDuration>\
+                 <TrackURI>{track_uri}</TrackURI><RelTime>00:00:10</RelTime>\
+                 <AbsTime>00:00:10</AbsTime><RelCount>0</RelCount><AbsCount>0</AbsCount>"
+            ),
+            "GetTransportInfo" => "<CurrentTransportState>PLAYING</CurrentTransportState>\
+                 <CurrentTransportStatus>OK</CurrentTransportStatus>\
+                 <CurrentSpeed>1</CurrentSpeed>"
+                .to_string(),
+            _ => String::new(),
+        };
+        format!(
+            r#"<?xml version="1.0"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+  <s:Body><u:{action}Response xmlns:u="{SERVICE_TYPE}">{values}</u:{action}Response></s:Body>
+</s:Envelope>"#
+        )
+    }
+
+    /// A handler for `player` with a playback session, as after playing through it.
+    async fn handler_with_playback(player: &UpnpPlayer) -> PlaybackHandler {
+        let mut handler =
+            PlaybackHandler::new(player.clone()).with_playback(player.playback.clone());
+        handler
+            .update_playback(
+                false,
+                None,
+                None,
+                Some(true),
+                None,
+                None,
+                None,
+                Some(vec![]),
+                None,
+                Some(1),
+                Some("test".to_string()),
+                None,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        handler
+    }
+
+    /// A player on `renderer` that last handed it `handed` (if anything).
+    async fn player_that_handed(
+        renderer: &MockRenderer,
+        handed: Option<&str>,
+    ) -> (UpnpPlayer, PlaybackHandler) {
+        let player = renderer.player().await;
+        *player.transport_uri.write().await = handed.map(ToOwned::to_owned);
+        let handler = handler_with_playback(&player).await;
+        (player, handler)
+    }
+
+    #[test]
+    fn is_same_uri_accepts_the_uri_as_given_or_escaped() {
+        let escaped = xml::escape::escape_str_attribute(OUR_URI).to_string();
+        assert_ne!(escaped, OUR_URI);
+        assert!(is_same_uri(OUR_URI, OUR_URI));
+        assert!(is_same_uri(OUR_URI, &escaped));
+        assert!(is_same_uri(OUR_URI, &format!(" {OUR_URI}\n")));
+        assert!(!is_same_uri(OUR_URI, OTHER_URI));
+    }
+
+    #[tokio::test]
+    async fn stops_a_renderer_still_playing_our_stream() {
+        let renderer = MockRenderer::start(Reported::both(Some(OUR_URI))).await;
+        let (player, mut handler) = player_that_handed(&renderer, Some(OUR_URI)).await;
+
+        assert!(player.stop_if_own_stream(&mut handler).await.unwrap());
+        let actions = renderer.actions();
+        assert_eq!(actions.first().map(String::as_str), Some("GetMediaInfo"));
+        assert!(actions.iter().any(|action| action == "Stop"), "{actions:?}");
+    }
+
+    #[tokio::test]
+    async fn leaves_a_renderer_that_moved_on_alone() {
+        let renderer = MockRenderer::start(Reported::both(Some(OTHER_URI))).await;
+        let (player, mut handler) = player_that_handed(&renderer, Some(OUR_URI)).await;
+
+        assert!(!player.stop_if_own_stream(&mut handler).await.unwrap());
+        assert_eq!(renderer.actions(), ["GetMediaInfo"]);
+    }
+
+    #[tokio::test]
+    async fn leaves_a_renderer_with_nothing_loaded_alone() {
+        let renderer = MockRenderer::start(Reported::both(None)).await;
+        let (player, mut handler) = player_that_handed(&renderer, Some(OUR_URI)).await;
+
+        assert!(!player.stop_if_own_stream(&mut handler).await.unwrap());
+        assert_eq!(renderer.actions(), ["GetMediaInfo", "GetPositionInfo"]);
+    }
+
+    #[tokio::test]
+    async fn leaves_a_renderer_it_never_played_on_alone() {
+        let renderer = MockRenderer::start(Reported::both(Some(OTHER_URI))).await;
+        let (player, mut handler) = player_that_handed(&renderer, None).await;
+
+        assert!(!player.stop_if_own_stream(&mut handler).await.unwrap());
+        assert!(renderer.actions().is_empty(), "{:?}", renderer.actions());
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_the_track_uri_when_the_media_uri_is_empty() {
+        let renderer = MockRenderer::start(Reported {
+            media: None,
+            track: Some(OUR_URI),
+        })
+        .await;
+        let (player, mut handler) = player_that_handed(&renderer, Some(OUR_URI)).await;
+
+        assert!(player.stop_if_own_stream(&mut handler).await.unwrap());
+        let actions = renderer.actions();
+        assert_eq!(
+            actions.get(..2),
+            Some(["GetMediaInfo".to_string(), "GetPositionInfo".to_string()].as_slice())
+        );
+        assert!(actions.iter().any(|action| action == "Stop"), "{actions:?}");
     }
 }

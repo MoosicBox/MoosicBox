@@ -1039,30 +1039,23 @@ pub async fn run<T>(
                     binding.drain(..).collect::<Vec<_>>()
                 };
 
+                // Only stop renderers still playing a stream this server started: one
+                // that moved on to another app or server is left alone.
                 for (_output, upnp_player, mut player) in players {
                     log::debug!("Shutting down player id={}", upnp_player.id);
-                    if let Err(err) = player
-                        .update_playback(
-                            true,
-                            None,
-                            Some(true),
-                            None,
-                            None,
-                            None,
-                            None,
-                            None,
-                            None,
-                            None,
-                            None,
-                            None,
-                            true,
-                            None,
-                        )
-                        .await
-                    {
-                        log::error!("Failed to stop player id={}: {err:?}", upnp_player.id);
-                    } else {
-                        log::debug!("Successfully shut down player id={}", upnp_player.id);
+                    match upnp_player.stop_if_own_stream(&mut player).await {
+                        Ok(true) => {
+                            log::debug!("Successfully shut down player id={}", upnp_player.id);
+                        }
+                        Ok(false) => {
+                            log::debug!(
+                                "Left player id={} alone, it isn't playing our stream",
+                                upnp_player.id
+                            );
+                        }
+                        Err(err) => {
+                            log::error!("Failed to stop player id={}: {err:?}", upnp_player.id);
+                        }
                     }
                 }
             }
