@@ -46,16 +46,24 @@ Proposed:
 ### New crates
 
 ```
-packages/video/models/      moosicbox_video_models   (leaf _models crate)
+packages/video/models/      moosicbox_video_models   (_models crate)
+  depends on: moosicbox_music_models (Id, ApiSource, ApiSources only)
   Video, Channel, VideoPlaylist, ApiVideo, ApiChannel, ApiVideoPlaylist,
-  VideoOrId, VideoSource (Local | Api(ApiSource))
+  VideoOrId, VideoSource (Local | Api(ApiSource)), Thumbnail, ChannelRef
 
 packages/media/models/      moosicbox_media_models   (_models crate)
   depends on: moosicbox_music_models, moosicbox_video_models
-  MediaKind, MediaItem, ApiMediaItem, MediaRef, MediaOrigin, Playable,
-  ContainerFormat, AudioCodec, VideoCodec, StreamFormat, VideoStreamInfo,
-  MediaQualityRequest, AudioQualityTier, VideoPreference
+  MediaKind, MediaItem, ApiMediaItem, MediaRef, MediaOrigin, ArtworkRef,
+  Playable, ContainerFormat, AudioCodec, VideoCodec, StreamFormat,
+  AudioStreamInfo, VideoStreamInfo, MediaQualityRequest, AudioQualityTier,
+  VideoPreference
 ```
+
+The video models depend on the music models only for the source-neutral id
+types (`Id`, `ApiSource`, `ApiSources`), which every catalog shares. They are
+still a leaf with respect to media: `moosicbox_media_models` depends on them,
+never the reverse, which is why `Video` carries no `StreamFormat` (that type
+lives in the media models).
 
 `moosicbox_music_api_models` gains a dependency on `moosicbox_media_models`
 (for `MediaStreamSource`). `moosicbox_music_models` does **not** depend on
@@ -75,21 +83,26 @@ pub struct Video {
     pub thumbnails: Vec<Thumbnail>,        // multiple sizes; picks the best for artwork
     pub view_count: Option<u64>,
     pub is_live: bool,
-    pub source: VideoSource,               // Local | Api(ApiSource)
+    pub source: VideoSource,               // Local | Api(ApiSource): where it comes from
+    pub api_source: ApiSource,             // the source `id` belongs to, like Track.api_source
     pub sources: ApiSources,               // cross-source ids, same as Track
-    pub stream: Option<StreamFormat>,      // known stream properties, if any
 }
-pub struct Channel { id, title, handle, thumbnails, banner, subscriber_count, source, sources }
-pub struct VideoPlaylist { id, title, owner: Option<ChannelRef>, item_count, thumbnails, source, sources }
+pub struct Channel { id, title, handle, description, thumbnails, banner: Option<Thumbnail>,
+                     subscriber_count, source, api_source, sources }
+pub struct VideoPlaylist { id, title, description, owner: Option<ChannelRef>, item_count,
+                           thumbnails, source, api_source, sources }
+pub struct Thumbnail { url, width: Option<u32>, height: Option<u32> }
 
 // moosicbox_media_models
 #[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum MediaItem { Track(Track), Video(Video) }
-pub enum ApiMediaItem { Track(ApiTrack), Video(ApiVideo) }  // the wire form
+pub enum MediaItem { Track(Track), Video(Video) }           // Serialize only
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ApiMediaItem { Track(ApiTrack), Video(ApiVideo) }  // the wire and storage form
 pub enum MediaKind { Track, Video }
 
 pub struct MediaRef { pub kind: MediaKind, pub id: Id, pub origin: MediaOrigin }
-pub enum MediaOrigin { Local, Api(ApiSource) }  // replaces TrackApiSource
+pub enum MediaOrigin { Local, Api(ApiSource) }  // "LOCAL" / "API:<id>", like TrackApiSource
+pub enum ArtworkRef { AlbumCover { album_id, api_source }, Image(Thumbnail) }
 
 /// What every playback path needs, whatever the kind.
 pub trait Playable {
@@ -98,12 +111,12 @@ pub trait Playable {
     fn duration(&self) -> f64;
     fn subtitle(&self) -> Option<&str>;          // artist name / channel name
     fn artwork(&self) -> Option<ArtworkRef>;     // album cover / thumbnail
-    fn stream_format(&self) -> Option<&StreamFormat>;
+    fn stream_format(&self) -> Option<StreamFormat>;  // owned: a Track builds it from its fields
 }
 
-pub enum ContainerFormat { Flac, Mp3, Ogg, Mp4, Matroska /* incl. WebM */, MpegTs, Adts, Wav, Unknown }
+pub enum ContainerFormat { Flac, Mp3, Ogg, Mp4, WebM, Matroska, MpegTs, Adts, Wav, Unknown }
 pub enum AudioCodec { Aac, Flac, Mp3, Opus, Vorbis, Alac, Pcm, Unknown }
-pub enum VideoCodec { H264, H265, Vp9, Av1, Unknown }
+pub enum VideoCodec { H264, H265, Vp8, Vp9, Av1, Unknown }
 
 pub struct StreamFormat {
     pub container: ContainerFormat,
@@ -112,9 +125,36 @@ pub struct StreamFormat {
 }
 
 pub enum AudioQualityTier { Low, Standard, Lossless, HiRes, Highest }  // replaces FLAC-named TrackAudioQuality
-pub enum VideoPreference { None, MaxHeight(u32), Best }
+pub enum VideoPreference { None, MaxHeight(u32), Best }  // "NONE" / "MAX_HEIGHT:720" / "BEST"
 pub struct MediaQualityRequest { pub audio: AudioQualityTier, pub video: VideoPreference }
 ```
+
+Notes on the types (as built in Phase 1):
+
+- **`MediaRef.origin` is the id's source**, derived from `api_source` for both
+  kinds (the library is `MediaOrigin::Local`). That is what resolution
+  dispatches on. Whether the *bytes* are local (the player's local-file
+  shortcut) is a per-kind detail (`Track.track_source`, `Video.source`).
+- **`MediaOrigin` mirrors `TrackApiSource`** and serializes the same way, with
+  conversions to and from `TrackApiSource` and `VideoSource`. It replaces
+  `TrackApiSource` in playable paths; `Track.track_source` keeps its type
+  because the music models can't depend on the media models.
+- **`MediaItem` is `Serialize` only.** `Track`'s `Deserialize` reads a
+  different shape (`source`, `apiIds`) than its `Serialize` writes, so a
+  `Track` never round-trips through JSON. Stored and sent items are
+  `ApiMediaItem`s; `ApiTrack` re-serializes byte for byte, so migrating legacy
+  rows is adding `"type":"TRACK"` (checked against the Phase 0 fixtures).
+- **No `StreamFormat` on `Video`.** A source offers one video in many formats,
+  so the format belongs to the resolved `MediaStreamSource`; the library may
+  record what it downloaded in its own row type. `Playable::stream_format`
+  returns an owned value: `Track` builds one from its `format`, sample rate,
+  channels, bit depth, and bitrate; `Video` returns `None`.
+- **`WebM` is its own container** (a Matroska profile) so content types can be
+  `audio/webm`/`video/webm` rather than `x-matroska`. `VideoCodec::Vp8` is
+  there for older WebM.
+- `StreamFormat` has the extension (`from_extension`, `extension`), MIME
+  (`from_mime` with RFC 6381 `codecs`, `content_type`), and `AudioFormat`
+  (`from_audio_format`, `as_audio_format` for pass-through decisions) helpers.
 
 `AudioFormat` stays the **output/transcode** format used by `PlaybackQuality`,
 because that's what the player asks the server to produce. It's no longer used
@@ -160,10 +200,12 @@ music and video APIs.
 
 New library tables, sqlite + postgres:
 
-- `videos(id, title, duration, channel_id, published_at, description, thumbnail, is_live, source, stream_format JSON, hidden, created, updated)`
-- `channels(id, title, handle, thumbnail, source, ...)`
-- `video_playlists(id, title, owner_channel_id, thumbnail, source, ...)` and
+- `videos(id, title, duration, channel_id, channel_title, published_at, description, thumbnails JSON, view_count, is_live, source, hidden, created, updated)`
+- `channels(id, title, handle, description, thumbnails JSON, banner JSON, subscriber_count, source, ...)`
+- `video_playlists(id, title, description, owner_channel_id, owner_channel_title, item_count, thumbnails JSON, source, ...)` and
   `video_playlist_items(playlist_id, video_id, position)`
+- These are the columns `moosicbox_video_models`' `db` row conversions read
+  (Phase 1); Phase 4's migrations create them
 - `api_sources.entity_type` adds `videos`, `channels`, `video_playlists`
 - The cached `api_sources` JSON column is added to the new tables
 

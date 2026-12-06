@@ -8,9 +8,9 @@ model so that MoosicBox can play non-music media, starting with YouTube videos
 video-capable. This is a hard break on the wire and in the DB, with every
 in-repo client updated in lockstep. Presentation stays audio-only.
 
-**Current Status:** 🟡 **In Progress** - Phase 0 complete
+**Current Status:** 🟡 **In Progress** - Phases 0 and 1 complete
 
-**Completion Estimate:** ~0% complete
+**Completion Estimate:** ~15% complete
 
 ## Status Legend
 
@@ -148,26 +148,94 @@ forward-only source (`ReadOnlySource`, like a plain HTTP body).
       "Spike findings" above; `cargo test -p moosicbox_audio_decoder
       --features opus,aac --test video_containers` passes (5 tests)
 
-## Phase 1: `moosicbox_video_models` and `moosicbox_media_models` 🔴 **NOT STARTED**
+## Phase 1: `moosicbox_video_models` and `moosicbox_media_models` ✅ **COMPLETE**
 
-- [ ] Create both crates: clippy header, `fail-on-warnings`, `openapi` and
+- [x] Create both crates: clippy header, `fail-on-warnings`, `openapi` and
       `db` features, workspace deps
-- [ ] Video types (`Video`, `Channel`, `VideoPlaylist`, `Api*`, `VideoOrId`,
+      `packages/video/models/` (`moosicbox_video_models`, features `db`,
+      `openapi`) and `packages/media/models/` (`moosicbox_media_models`,
+      features `db`, `openapi`, and `aac`/`flac`/`mp3`/`opus`/`all-formats`
+      forwarded to the music models for the `AudioFormat` mappings). Both are
+      workspace members and `[workspace.dependencies]` entries in the root
+      `Cargo.toml`; every dependency is `workspace = true`.
+- [x] Video types (`Video`, `Channel`, `VideoPlaylist`, `Api*`, `VideoOrId`,
       `Thumbnail`, `ChannelRef`) with `ToValueType` DB conversions behind `db`
-- [ ] Media types (`MediaItem`, `ApiMediaItem`, `MediaKind`, `MediaRef`,
+      `packages/video/models/src/lib.rs` (domain types, `VideoSource`,
+      `VideoOrId`, `Thumbnail`, `best_thumbnail`, `ChannelRef`),
+      `src/api.rs` (`ApiVideo`, `ApiChannel`, `ApiVideoPlaylist` with
+      `videoId`/`channelId`/`playlistId`), `src/db.rs` (`ToValueType` for
+      `VideoSource` values and `Video`/`Channel`/`VideoPlaylist` rows, `AsId`,
+      `DatabaseValue` conversions). The row columns are documented in
+      `db.rs` and `architecture.md` for Phase 4's migrations.
+- [x] Media types (`MediaItem`, `ApiMediaItem`, `MediaKind`, `MediaRef`,
       `MediaOrigin`, `Playable` impls for Track and Video, `StreamFormat` and
       codec/container enums, `MediaQualityRequest`)
-- [ ] `ContainerFormat` ↔ extension and MIME helpers, replacing
+      `packages/media/models/src/lib.rs` (`MediaKind`, `MediaOrigin`,
+      `MediaRef`, `ArtworkRef`, `Playable` for `Track`, `ApiTrack`, `Video`,
+      `ApiVideo`, `MediaItem`, `ApiMediaItem`), `src/stream.rs`
+      (`ContainerFormat`, `AudioCodec`, `VideoCodec`, `AudioStreamInfo`,
+      `VideoStreamInfo`, `StreamFormat`), `src/quality.rs`
+      (`AudioQualityTier`, `VideoPreference`, `MediaQualityRequest`),
+      `src/db.rs` (`MediaKind`, `MediaOrigin`, `AudioQualityTier`, and
+      `ApiMediaItem` JSON from `DatabaseValue`).
+- [x] `ContainerFormat` ↔ extension and MIME helpers, replacing
       `from_extension_to_audio_format` for source description
-- [ ] Tests: serde tagging snapshots, `Playable` behavior, MIME and extension
+      `ContainerFormat::{from_extension, from_mime, audio_mime, video_mime,
+      implied_audio_codec}`, `StreamFormat::{from_extension, from_mime,
+      content_type, extension, as_audio_format, from_audio_format}`,
+      `AudioCodec::from_codec_string`, `VideoCodec::from_codec_string` in
+      `packages/media/models/src/stream.rs`. Callers move over in Phase 2.
+- [x] Tests: serde tagging snapshots, `Playable` behavior, MIME and extension
       tables
+      Unit tests in each module (video models: 13; media models: 27) and
+      `packages/media/models/tests/legacy_fixtures.rs` (5): every Phase 0
+      wire and DB fixture parses, each stored `data` string re-serializes
+      byte for byte, and its item form is the same JSON with `"type":"TRACK"`
+      first. Failure paths: unregistered or malformed origins/sources,
+      untagged and unknown-kind items, invalid video preferences, old
+      `TrackAudioQuality` names, invalid DB rows and JSON columns.
+
+### Phase 1 deviations from the original design
+
+Recorded in `architecture.md` ("Notes on the types"):
+
+- `Video` has **no `stream: Option<StreamFormat>`**: `StreamFormat` lives in the
+  media models, which depend on the video models, so the field would be a
+  cycle. A source offers a video in many formats anyway; the format belongs to
+  the resolved `MediaStreamSource`.
+- `Video`, `Channel`, and `VideoPlaylist` gained **`api_source`** (the source
+  their `id` belongs to), like `Track`/`Album`/`Artist`; `source` says where
+  the item comes from. `Channel` and `VideoPlaylist` gained `description`.
+- `MediaItem` is **`Serialize` only**: `Track` JSON doesn't round-trip (Phase 0
+  finding), so `ApiMediaItem` is the only deserializable item form.
+- `Playable::stream_format` returns an **owned** `Option<StreamFormat>`: a
+  `Track` has no `StreamFormat` field to borrow.
+- `MediaOrigin` replaces `TrackApiSource` in playable paths only;
+  `Track.track_source` stays a `TrackApiSource` (the music models can't
+  depend on the media models). Conversions both ways live in the media models.
+- `ContainerFormat` has a separate **`WebM`** (for `audio/webm`/`video/webm`),
+  and `VideoCodec` has **`Vp8`**.
+- `VideoPreference` (de)serializes as the strings `NONE`, `BEST`, and
+  `MAX_HEIGHT:<pixels>` so it works the same in JSON and query strings.
+- `ArtworkRef` (not spelled out before) is `AlbumCover { album_id,
+  api_source }` or `Image(Thumbnail)`.
 
 #### Phase 1 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -p moosicbox_video_models -p moosicbox_media_models -- -D warnings`
-- [ ] `cargo test -p moosicbox_video_models -p moosicbox_media_models`
-- [ ] `cargo machete`
+- [x] `cargo fmt`
+- [x] `cargo clippy --all-targets -p moosicbox_video_models -p moosicbox_media_models -- -D warnings`
+      Clean with default features, `--no-default-features`, and each of
+      `db`, `openapi`, `flac` alone.
+- [x] `cargo test -p moosicbox_video_models -p moosicbox_media_models`
+      45 tests pass (13 + 27 + 5); 20 media unit tests pass with
+      `--no-default-features`.
+- [x] `cargo machete`
+      Clean for `moosicbox_video_models`. For `moosicbox_media_models` it
+      reports `strum`, which the `strum_macros` derives need; it is ignored
+      in `packages/media/models/clippier.toml` the way
+      `moosicbox_session_models` ignores it, and
+      `clippier machete check --allow-incomplete --packages
+      moosicbox_media_models` finds nothing unused.
 
 ## Phase 2: Stream Sources and Quality Requests 🔴 **NOT STARTED**
 
@@ -175,6 +243,9 @@ forward-only source (`ReadOnlySource`, like a plain HTTP body).
       `expires_at`
 - [ ] `TrackAudioQuality` → `MediaQualityRequest` / `AudioQualityTier`.
       Update Tidal and Qobuz quality mapping.
+      `download_tasks.quality` stores `TrackAudioQuality` names
+      (`FLAC_HIGHEST_RES`, ...): map them on read or migrate them
+      (Phase 0 inventory finding).
 - [ ] `MusicApi::track_source` → `media_source`, `track_size` → `media_size`.
       Update library, tidal, qobuz, and remote_library impls.
 - [ ] `files`: `stream_format_to_content_type`. The track-source cache honors
@@ -244,6 +315,9 @@ forward-only source (`ReadOnlySource`, like a plain HTTP body).
 - [ ] DB migrations: rename tables and columns, and rewrite `data` JSON into
       tagged form (code migrations, sqlite + postgres, fixture-driven tests
       from Phase 0)
+      Handle `create_session`'s legacy rows (NULL `data`, `type` `'LIBRARY'`,
+      the column default the 2025-05-31 rename missed) and register sources
+      before parsing stored JSON (`ApiSource` panics on unknown ones).
 - [ ] `playlist`, liked, and history APIs accept and return `ApiMediaItem`
 - [ ] Tests: migrated legacy fixtures load. A mixed track+video queue
       round-trips.
