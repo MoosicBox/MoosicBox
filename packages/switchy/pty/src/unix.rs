@@ -543,10 +543,11 @@ impl Child {
                 return Err(error);
             }
         }
-        #[cfg(target_os = "linux")]
+        // libc exposes si_status as a method on Linux and Android (bionic), a field elsewhere.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         // SAFETY: waitid filled `info` for a child state change, where si_status is valid.
         let status = unsafe { info.si_status() };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         let status = info.si_status;
         Ok(match info.si_code {
             libc::CLD_EXITED => ChildExit::with_exit_code(u32::from_ne_bytes(status.to_ne_bytes())),
