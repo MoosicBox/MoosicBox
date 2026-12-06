@@ -10825,7 +10825,6 @@ dependencies = [
  "moosicbox_tunnel",
  "moosicbox_tunnel_sender",
  "moosicbox_ws",
- "moosicbox_yt",
 ]
 
 [[package]]
@@ -12271,7 +12270,6 @@ dependencies = [
  "moosicbox_tunnel_sender",
  "moosicbox_upnp",
  "moosicbox_ws",
- "moosicbox_yt",
  "openssl",
  "profiling",
  "puffin",
@@ -12607,41 +12605,6 @@ dependencies = [
  "test-log",
  "thiserror 2.0.21",
  "tokio",
-]
-
-[[package]]
-name = "moosicbox_yt"
-version = "0.5.0"
-dependencies = [
- "actix-web",
- "async-recursion",
- "async-trait",
- "chrono",
- "futures",
- "log 0.4.34",
- "moosicbox_assert",
- "moosicbox_date_utils",
- "moosicbox_files",
- "moosicbox_json_utils",
- "moosicbox_menu_models",
- "moosicbox_music_api",
- "moosicbox_music_api_helpers",
- "moosicbox_music_models",
- "moosicbox_paging",
- "open",
- "pretty_assertions",
- "serde",
- "serde_json",
- "strum 0.28.0",
- "strum_macros 0.28.0",
- "switchy_async",
- "switchy_database",
- "switchy_http",
- "switchy_time",
- "test-log",
- "thiserror 2.0.21",
- "url 2.5.8",
- "utoipa",
 ]
 
 [[package]]

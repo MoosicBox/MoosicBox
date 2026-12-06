@@ -46,7 +46,7 @@
 //! * `tunnel` - Remote access tunneling
 //! * `telemetry` - Metrics and observability
 //! * `sqlite` / `postgres` - Database backend options
-//! * Music source integrations: `tidal`, `qobuz`, `yt`
+//! * Music source integrations: `tidal`, `qobuz`
 //! * Audio format support: `format-flac`, `format-mp3`, `format-aac`, `format-opus`
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
@@ -502,9 +502,6 @@ pub async fn run<T>(
     #[cfg(feature = "qobuz")]
     ApiSource::register("Qobuz", "Qobuz");
 
-    #[cfg(feature = "yt")]
-    ApiSource::register("Yt", "YouTube Music");
-
     #[cfg(feature = "sqlite")]
     let config_db_path = {
         if cfg!(feature = "simulator") {
@@ -868,11 +865,6 @@ pub async fn run<T>(
             #[cfg(feature = "upnp-api")]
             let app = app.service(switchy_upnp::api::bind_services(actix_web::web::scope(
                 "/upnp",
-            )));
-
-            #[cfg(all(feature = "yt", feature = "yt-api"))]
-            let app = app.service(moosicbox_yt::api::bind_services(actix_web::web::scope(
-                "/yt",
             )));
 
             app

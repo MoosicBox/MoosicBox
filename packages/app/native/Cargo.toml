@@ -349,7 +349,6 @@ all-sources = [
     "moosicbox_app_state/all-sources",
     "qobuz",
     "tidal",
-    "yt",
 ]
 
 qobuz = [
@@ -363,11 +362,6 @@ tidal = [
     "moosicbox_app_native_bundled?/tidal",
     "moosicbox_app_state/tidal",
     "moosicbox_music_api_api/auth-poll",
-]
-yt = [
-    "format-flac",
-    "moosicbox_app_native_bundled?/yt",
-    "moosicbox_app_state/yt",
 ]
 
 assets        = ["hyperchad/renderer-assets"]

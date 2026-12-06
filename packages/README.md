@@ -28,7 +28,6 @@ Selected package and example directories. This is a navigation aid, not a count 
 
 - **[moosicbox_tidal](tidal)** - Tidal music service integration with comprehensive API
 - **[moosicbox_qobuz](qobuz)** - Qobuz hi-fi music service integration
-- **[moosicbox_yt](yt)** - YouTube Music API integration
 
 ### Library & Search
 

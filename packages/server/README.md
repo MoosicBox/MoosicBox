@@ -8,7 +8,7 @@ The MoosicBox Server is the core component that provides:
 
 - **Music Library Management**: Index and serve your local music collection
 - **Multi-Format Audio Support**: AAC, FLAC, MP3, Opus encoding on-the-fly
-- **Streaming Sources Integration**: Tidal, Qobuz, and YouTube Music support
+- **Streaming Sources Integration**: Tidal and Qobuz support
 - **Multi-Zone Audio**: Control playback across multiple devices and zones
 - **Web API**: RESTful API with OpenAPI documentation
 - **WebSocket Support**: Real-time communication for clients
@@ -63,7 +63,7 @@ cargo install --path packages/server --no-default-features --features slim
 - SQLite (`sqlite-sqlx`)
 
 It leaves out everything that reaches other services or is only for development:
-Tidal, Qobuz, and YouTube Music, the tunnel (so there is no remote access),
+Tidal, Qobuz, the tunnel (so there is no remote access),
 UPnP, the downloader, the audio pipeline API, the OpenAPI docs, telemetry, and
 profiling.
 
@@ -379,7 +379,6 @@ The server supports various feature flags for customization:
 
 - `qobuz` - Qobuz streaming integration
 - `tidal` - Tidal streaming integration
-- `yt` - YouTube Music integration
 - `all-sources` - Enable all sources
 
 ### Audio Outputs
@@ -415,7 +414,6 @@ The server supports various feature flags for customization:
 - `session-api` - Session management API
 - `tidal-api` - Tidal-specific API endpoints
 - `upnp-api` - UPnP/DLNA API
-- `yt-api` - YouTube Music-specific API endpoints
 - `all-apis` - Enable all APIs (includes `app-apis`, `player-api`, `upnp-api`)
 
 ### Additional Features

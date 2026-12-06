@@ -203,7 +203,6 @@ default-members = [
     "packages/tunnel_server",
     "packages/upnp",
     "packages/ws",
-    "packages/yt",
 ]
 members = [
     "packages/aconverter",
@@ -414,7 +413,6 @@ members = [
     "packages/tunnel_server",
     "packages/upnp",
     "packages/ws",
-    "packages/yt",
 ]
 
 resolver = "2"
@@ -549,7 +547,6 @@ moosicbox_tunnel                   = { version = "0.5.0", default-features = fal
 moosicbox_tunnel_sender            = { version = "0.5.0", default-features = false, path = "packages/tunnel_sender" }
 moosicbox_upnp                     = { version = "0.5.0", default-features = false, path = "packages/upnp" }
 moosicbox_ws                       = { version = "0.5.0", default-features = false, path = "packages/ws" }
-moosicbox_yt                       = { version = "0.5.0", default-features = false, path = "packages/yt" }
 switchy_web_server                 = { version = "0.5.0", default-features = false, path = "packages/switchy/web_server" }
 switchy_web_server_actix           = { version = "0.5.0", default-features = false, path = "packages/switchy/web_server/actix" }
 switchy_web_server_core            = { version = "0.5.0", default-features = false, path = "packages/switchy/web_server/core" }

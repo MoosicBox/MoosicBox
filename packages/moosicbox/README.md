@@ -52,7 +52,6 @@ This package re-exports the following MoosicBox components as optional dependenc
 
 - **moosicbox_qobuz** - Qobuz streaming integration (optional)
 - **moosicbox_tidal** - Tidal streaming integration (optional)
-- **moosicbox_yt** - YouTube Music integration (optional)
 - **moosicbox_remote_library** - Remote library access
 
 ### Utilities
@@ -140,8 +139,7 @@ This package provides feature flags that enable specific components and pass thr
 
 - `qobuz` - Enable Qobuz streaming support
 - `tidal` - Enable Tidal streaming support
-- `yt` - Enable YouTube Music support
-- `all-sources` - Enable all streaming sources (qobuz, tidal, yt)
+- `all-sources` - Enable all streaming sources (qobuz, tidal)
 
 ### Component Enablement
 
@@ -207,7 +205,7 @@ moosicbox (re-export umbrella)
 ├── Audio Engine (player, audio_decoder, audio_encoder, audio_output, resampler)
 ├── Library Management (library, library_models, scan)
 ├── Session & Zones (session, session_models, audio_zone, audio_zone_models)
-├── Streaming Sources (qobuz, tidal, yt, remote_library)
+├── Streaming Sources (qobuz, tidal, remote_library)
 ├── API Layer (music_api, auth, profiles)
 ├── Utilities (files, image, downloader, search, paging, menu)
 ├── Infrastructure (config, logging, schema, async_service, stream_utils)

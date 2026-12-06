@@ -106,8 +106,7 @@ opus = [
     "moosicbox_ws/opus",
 ]
 
-all-sources = ["qobuz", "tidal", "yt"]
+all-sources = ["qobuz", "tidal"]
 
 qobuz = []
 tidal = []
-yt    = []

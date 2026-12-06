@@ -13,7 +13,7 @@ MoosicBox serves a local music library, integrates music services, and provides 
 ## Music platform
 
 - Local library indexing, search, and streaming.
-- Tidal, Qobuz, and YouTube integration code; availability depends on provider APIs, account access, and build features.
+- Tidal and Qobuz integration code; availability depends on provider APIs, account access, and build features.
 - Feature-gated AAC, FLAC, MP3, and Opus encoding, decoding, and resampling infrastructure.
 - Playback sessions, audio zones, and multiple output devices.
 - Web, Tauri desktop, and HyperChad-based client implementations. Android work is experimental; do not infer mobile support from desktop artifacts.

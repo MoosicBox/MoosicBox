@@ -52,7 +52,7 @@ The MoosicBox Library Models package provides:
 
 #### ApiLibraryArtist
 
-- API-compatible artist model with ID fields for external sources (Tidal, Qobuz, YT)
+- API-compatible artist model with ID fields for external sources (Tidal, Qobuz)
 - `contains_cover` flag instead of cover path
 
 #### ApiLibraryAlbum (available with `api` feature)

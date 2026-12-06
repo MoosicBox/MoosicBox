@@ -56,7 +56,6 @@ moosicbox_tidal         = { workspace = true, optional = true }
 moosicbox_tunnel        = { workspace = true, optional = true }
 moosicbox_tunnel_sender = { workspace = true, optional = true }
 moosicbox_ws            = { workspace = true, optional = true }
-moosicbox_yt            = { workspace = true, optional = true }
 
 [features]
 default = ["all-default"]
@@ -103,7 +102,6 @@ fail-on-warnings = [
     "moosicbox_tunnel?/fail-on-warnings",
     "moosicbox_tunnel_sender?/fail-on-warnings",
     "moosicbox_ws?/fail-on-warnings",
-    "moosicbox_yt?/fail-on-warnings",
 ]
 
 all = [
@@ -190,7 +188,7 @@ all-default = [
     "ws-default",
 ]
 
-all-sources = ["qobuz", "tidal", "yt"]
+all-sources = ["qobuz", "tidal"]
 
 _flac = ["moosicbox_app_native_ui?/flac"]
 
@@ -204,7 +202,6 @@ tidal = [
     "dep:moosicbox_tidal",
     "moosicbox_app_models?/auth-poll",
 ]
-yt = ["_flac", "dep:moosicbox_yt"]
 
 tunnel-base64        = ["moosicbox_tunnel?/base64"]
 tunnel-sender-base64 = ["moosicbox_tunnel_sender?/base64"]
@@ -248,7 +245,6 @@ scan = [
     "dep:moosicbox_scan",
     "moosicbox_qobuz?/scan",
     "moosicbox_tidal?/scan",
-    "moosicbox_yt?/scan",
 ]
 schema = ["dep:moosicbox_schema"]
 search = ["dep:moosicbox_search"]

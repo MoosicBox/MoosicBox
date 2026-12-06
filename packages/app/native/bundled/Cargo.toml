@@ -67,8 +67,7 @@ decoder-flac = ["moosicbox_server/decoder-flac"]
 decoder-mp3  = ["moosicbox_server/decoder-mp3"]
 decoder-opus = ["moosicbox_server/decoder-opus"]
 
-all-sources = ["moosicbox_server/all-sources", "qobuz", "tidal", "yt"]
+all-sources = ["moosicbox_server/all-sources", "qobuz", "tidal"]
 
 qobuz = ["format-flac", "moosicbox_server/qobuz"]
 tidal = ["format-flac", "moosicbox_server/tidal"]
-yt    = ["format-flac", "moosicbox_server/yt"]

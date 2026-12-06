@@ -35,7 +35,7 @@ The MoosicBox Tauri Application provides:
 
 ### Streaming Integration
 
-- **Multiple Sources**: Support for Tidal, Qobuz, YouTube Music, and local files
+- **Multiple Sources**: Support for Tidal, Qobuz, and local files
 - **Real-time Sync**: Real-time synchronization with other clients
 - **Session Management**: Multi-device session management
 - **Quality Control**: Configurable audio quality settings
@@ -174,7 +174,6 @@ cargo tauri build --bundles rpm  # Linux RPM
 
 - **`tidal`**: Tidal streaming integration
 - **`qobuz`**: Qobuz streaming integration
-- **`yt`**: YouTube Music integration
 
 ### Development Features
 
@@ -300,6 +299,6 @@ sudo apt install libappindicator3-1
 This application integrates with:
 
 - **MoosicBox Server**: Core music streaming backend
-- **Streaming Services**: Tidal, Qobuz, YouTube Music
+- **Streaming Services**: Tidal, Qobuz
 - **Local Files**: Local music library
 - **System Audio**: Native audio system integration

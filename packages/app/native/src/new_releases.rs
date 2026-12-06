@@ -183,12 +183,12 @@ mod tests {
     fn only_services_that_list_new_releases_are_offered_split_by_sign_in() {
         let tidal = ApiSource::register("Tidal", "Tidal");
         let qobuz = ApiSource::register("Qobuz", "Qobuz");
-        let yt = ApiSource::register("Yt", "YouTube Music");
+        let other = ApiSource::register("Other", "Other Service");
 
         let sources = new_release_sources([
             music_api(&tidal, true, true),
             music_api(&qobuz, false, true),
-            music_api(&yt, true, false),
+            music_api(&other, true, false),
         ]);
 
         assert_eq!(

@@ -14,7 +14,7 @@
 //!
 //! * `upnp` - Enables UPnP/DLNA device discovery and playback support
 //! * Audio codec features: `aac`, `flac`, `mp3`, `opus`
-//! * Music source features: `qobuz`, `tidal`, `yt`
+//! * Music source features: `qobuz`, `tidal`
 //!
 //! # Example
 //!

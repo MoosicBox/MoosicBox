@@ -86,7 +86,6 @@ moosicbox_upnp = { workspace = true, optional = true, features = [
     "listener",
     "player",
 ] }
-moosicbox_yt = { workspace = true, features = ["db"], optional = true }
 switchy_upnp = { workspace = true, optional = true, features = ["api"] }
 
 # Tunnel dependencies
@@ -207,7 +206,6 @@ fail-on-warnings = [
     "moosicbox_tunnel_sender?/fail-on-warnings",
     "moosicbox_upnp?/fail-on-warnings",
     "moosicbox_ws/fail-on-warnings",
-    "moosicbox_yt?/fail-on-warnings",
     "switchy_async/fail-on-warnings",
     "switchy_database/fail-on-warnings",
     "switchy_database_connection/fail-on-warnings",
@@ -487,12 +485,11 @@ scan = [
     "moosicbox_scan/api",
     "moosicbox_scan/watch",
     "moosicbox_tidal?/scan",
-    "moosicbox_yt?/scan",
 ]
 search = ["moosicbox_search/api"]
 upnp = ["dep:moosicbox_upnp", "dep:switchy_upnp", "player"]
 
-all-sources = ["qobuz", "tidal", "yt"]
+all-sources = ["qobuz", "tidal"]
 
 qobuz = [
     "dep:moosicbox_qobuz",
@@ -506,7 +503,6 @@ tidal = [
     "moosicbox_music_api_api?/auth-poll",
     "moosicbox_tidal?/embedded-client",
 ]
-yt = ["dep:moosicbox_yt"]
 
 # APIs
 all-apis = ["app-apis", "player-api", "upnp-api"]
@@ -528,7 +524,6 @@ app-apis = [
     "search-api",
     "session-api",
     "tidal-api",
-    "yt-api",
 ]
 
 audio-output-api = ["moosicbox_audio_output/api"]
@@ -553,7 +548,6 @@ search-api = ["dep:moosicbox_search", "search"]
 session-api = ["moosicbox_session/api"]
 tidal-api = ["moosicbox_tidal?/api"]
 upnp-api = ["dep:moosicbox_upnp", "dep:switchy_upnp", "upnp"]
-yt-api = ["moosicbox_yt?/api"]
 
 openapi = [
     "dep:utoipa",
@@ -581,7 +575,6 @@ openapi = [
     "moosicbox_session/openapi",
     "moosicbox_tidal?/openapi",
     "moosicbox_upnp?/openapi",
-    "moosicbox_yt?/openapi",
     "switchy_upnp?/openapi",
 ]
 

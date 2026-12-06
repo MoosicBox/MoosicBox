@@ -138,6 +138,3 @@ pub use moosicbox_tunnel_sender as tunnel_sender;
 /// WebSocket message handling for real-time communication.
 #[cfg(feature = "ws")]
 pub use moosicbox_ws as ws;
-/// `YouTube` Music API client implementing `MusicApi` trait.
-#[cfg(feature = "yt")]
-pub use moosicbox_yt as yt;

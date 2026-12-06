@@ -29,10 +29,6 @@ pub enum AddProfileError {
     #[cfg(feature = "qobuz")]
     #[error(transparent)]
     QobuzConfig(#[from] moosicbox_qobuz::QobuzConfigError),
-    /// `YouTube` Music service configuration error.
-    #[cfg(feature = "yt")]
-    #[error(transparent)]
-    YtConfig(#[from] moosicbox_yt::YtConfigError),
 }
 
 /// Adds a new profile with its database connection and music API instances.
@@ -45,7 +41,6 @@ pub enum AddProfileError {
 /// * [`AddProfileError::DatabaseFetch`] - If database operations fail
 /// * [`AddProfileError::TidalConfig`] - If Tidal API initialization fails (with `tidal` feature)
 /// * [`AddProfileError::QobuzConfig`] - If Qobuz API initialization fails (with `qobuz` feature)
-/// * [`AddProfileError::YtConfig`] - If `YouTube` Music API initialization fails (with `yt` feature)
 ///
 /// # Panics
 ///
@@ -124,18 +119,6 @@ async fn add_profile(
         Arc::new(Box::new(
             #[allow(clippy::redundant_clone)]
             moosicbox_qobuz::QobuzMusicApi::builder()
-                .with_db(library_database.clone())
-                .build()
-                .await?
-                .cached(),
-        )),
-    );
-    #[cfg(feature = "yt")]
-    apis_map.insert(
-        moosicbox_yt::API_SOURCE.clone(),
-        Arc::new(Box::new(
-            #[allow(clippy::redundant_clone)]
-            moosicbox_yt::YtMusicApi::builder()
                 .with_db(library_database.clone())
                 .build()
                 .await?
