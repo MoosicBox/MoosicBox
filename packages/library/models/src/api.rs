@@ -349,6 +349,38 @@ impl From<ApiLibraryTrack> for Track {
     }
 }
 
+/// What removing a library item from the library takes with it.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ApiItemRemoval {
+    /// How many tracks the item holds.
+    pub tracks: usize,
+    /// How many of those tracks are music files on the server's disk, which
+    /// removing the item can delete too when asked.
+    pub files: usize,
+}
+
+/// What removing a library item from the library removed.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ApiRemovedItems {
+    /// How many artists were removed: the artist removed, and those left
+    /// without albums.
+    pub artists: usize,
+    /// How many albums were removed: the albums removed, and those left
+    /// without tracks.
+    pub albums: usize,
+    /// How many tracks were removed.
+    pub tracks: usize,
+    /// How many music files were deleted from the server's disk.
+    pub files_deleted: usize,
+    /// The music files that couldn't be deleted. Scans leave them out, as
+    /// they do the files of items removed from the library only.
+    pub files_not_deleted: Vec<String>,
+}
+
 /// The library items the user hid, each kind in title order.
 ///
 /// Only items hidden themselves are listed: the albums and tracks of a hidden

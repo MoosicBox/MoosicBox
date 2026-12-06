@@ -53,18 +53,18 @@ use moosicbox_music_models::{
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, EnumString};
 
-/// A kind of library item the user can hide.
+/// A kind of library item: an artist, an album or a track.
 ///
-/// Hiding leaves an item out of the library's listings, search and shuffle
-/// without deleting it. Hiding an artist hides their albums and tracks too,
-/// and hiding an album hides its tracks.
+/// Items of every kind can be hidden or removed from the library. What's done
+/// to an artist is done to their albums and tracks too, and what's done to an
+/// album to its tracks.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, EnumString, AsRefStr,
 )]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub enum HiddenKind {
+pub enum LibraryItemKind {
     /// An artist, with their albums and tracks.
     Artist,
     /// An album, with its tracks.
@@ -73,7 +73,14 @@ pub enum HiddenKind {
     Track,
 }
 
-impl std::fmt::Display for HiddenKind {
+/// A kind of library item the user can hide.
+///
+/// Hiding leaves an item out of the library's listings, search and shuffle
+/// without deleting it. Hiding an artist hides their albums and tracks too,
+/// and hiding an album hides its tracks.
+pub type HiddenKind = LibraryItemKind;
+
+impl std::fmt::Display for LibraryItemKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_ref())
     }

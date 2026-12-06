@@ -32,7 +32,7 @@ pub mod models;
 
 use crate::{
     db::models::LibraryConfig,
-    models::{HiddenKind, LibraryAlbum, LibraryArtist, LibraryTrack},
+    models::{HiddenKind, LibraryAlbum, LibraryArtist, LibraryItemKind, LibraryTrack},
 };
 
 /// Creates or updates a library authentication configuration.
@@ -168,11 +168,11 @@ pub enum Hidden {
 }
 
 /// The table that holds `kind` of item.
-const fn table(kind: HiddenKind) -> &'static str {
+const fn table(kind: LibraryItemKind) -> &'static str {
     match kind {
-        HiddenKind::Artist => "artists",
-        HiddenKind::Album => "albums",
-        HiddenKind::Track => "tracks",
+        LibraryItemKind::Artist => "artists",
+        LibraryItemKind::Album => "albums",
+        LibraryItemKind::Track => "tracks",
     }
 }
 
@@ -1654,12 +1654,15 @@ pub async fn purge_missing_tracks(
         return Ok(RemovedItems::default());
     }
 
-    remove_from_library(db, &ids, &[], &[]).await
+    remove_from_library(db, &ids, &[], &[], &[]).await
 }
 
-/// Deletes the tracks with `track_ids` and what's known about them, then the
-/// albums among theirs and `album_ids` left without tracks, then the artists
-/// among theirs and `artist_ids` left without albums. It's all or nothing.
+/// Deletes the tracks with `track_ids`, all or nothing.
+///
+/// What's known about them goes too, then the albums among theirs and
+/// `album_ids` left without tracks, then the artists among theirs and
+/// `artist_ids` left without albums. The files `exclude` are left out of
+/// scans from then on.
 ///
 /// # Errors
 ///
@@ -1669,9 +1672,13 @@ async fn remove_from_library(
     track_ids: &[u64],
     album_ids: &[u64],
     artist_ids: &[u64],
+    exclude: &[String],
 ) -> Result<RemovedItems, DatabaseFetchError> {
     let tx = db.begin_transaction().await?;
-    let result = remove_rows(&*tx, track_ids, album_ids, artist_ids).await;
+    let result = match add_excluded_files(&*tx, exclude).await {
+        Ok(()) => remove_rows(&*tx, track_ids, album_ids, artist_ids).await,
+        Err(e) => Err(e.into()),
+    };
 
     match result {
         Ok(removed) => {
@@ -1731,6 +1738,174 @@ async fn delete_with_api_sources(
             .len();
     }
     Ok(deleted)
+}
+
+/// A track of a library item, with its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemTrack {
+    /// The track's ID.
+    pub id: u64,
+    /// The path of the track's music file, for local tracks.
+    pub file: Option<String>,
+}
+
+/// The tracks, albums and artist a library item is made of.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibraryItem {
+    /// The item's tracks: an artist's or album's, or the track itself.
+    pub tracks: Vec<ItemTrack>,
+    /// The item's albums: an artist's, or the album itself. A track's album
+    /// isn't counted, as it isn't removed with the track unless it's left
+    /// empty.
+    pub albums: Vec<u64>,
+    /// The artist, when the item is one.
+    pub artists: Vec<u64>,
+}
+
+impl LibraryItem {
+    /// The music files of the item's local tracks.
+    #[must_use]
+    pub fn files(&self) -> Vec<String> {
+        self.tracks.iter().filter_map(|x| x.file.clone()).collect()
+    }
+}
+
+/// Retrieves what the library item of `kind` with `id` is made of, or `None`
+/// when there's no such item.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn get_library_item(
+    db: &LibraryDatabase,
+    kind: LibraryItemKind,
+    id: u64,
+) -> Result<Option<LibraryItem>, DatabaseFetchError> {
+    let exists = db
+        .select(table(kind))
+        .columns(&["id"])
+        .where_eq("id", id)
+        .execute_first(&**db)
+        .await?
+        .is_some();
+    if !exists {
+        return Ok(None);
+    }
+
+    let (albums, artists) = match kind {
+        LibraryItemKind::Track => (vec![], vec![]),
+        LibraryItemKind::Album => (vec![id], vec![]),
+        LibraryItemKind::Artist => (
+            ids_where_in(&**db, "albums", "id", "artist_id", &[id])
+                .await?
+                .into_iter()
+                .collect(),
+            vec![id],
+        ),
+    };
+    let (column, ids) = match kind {
+        LibraryItemKind::Track => ("id", vec![id]),
+        LibraryItemKind::Album | LibraryItemKind::Artist => ("album_id", albums.clone()),
+    };
+
+    let mut tracks = vec![];
+    for ids in ids.chunks(IDS_PER_QUERY) {
+        for row in &db
+            .select("tracks")
+            .columns(&["id", "file", "source"])
+            .where_in(column, ids.to_vec())
+            .sort("id", SortDirection::Asc)
+            .execute(&**db)
+            .await?
+        {
+            let local = row.to_value::<String>("source")? == TrackApiSource::Local.to_string();
+            tracks.push(ItemTrack {
+                id: row.to_value("id")?,
+                file: if local { row.to_value("file")? } else { None },
+            });
+        }
+    }
+
+    Ok(Some(LibraryItem {
+        tracks,
+        albums,
+        artists,
+    }))
+}
+
+/// Removes `item` from the library, all or nothing.
+///
+/// Its tracks go with what's known about them, then its albums and artist,
+/// and the albums and artists it leaves without tracks. The files `exclude`
+/// are left out of scans from then on.
+///
+/// # Errors
+///
+/// * If there was a database error, in which case nothing is removed
+pub async fn remove_library_item(
+    db: &LibraryDatabase,
+    item: &LibraryItem,
+    exclude: &[String],
+) -> Result<RemovedItems, DatabaseFetchError> {
+    let tracks = item.tracks.iter().map(|x| x.id).collect::<Vec<_>>();
+    remove_from_library(db, &tracks, &item.albums, &item.artists, exclude).await
+}
+
+/// Leaves the music files `paths` out of scans, so they stay out of the
+/// library until they're let back in with [`remove_excluded_file`].
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn exclude_files(db: &LibraryDatabase, paths: &[String]) -> Result<(), DatabaseError> {
+    add_excluded_files(&**db, paths).await
+}
+
+async fn add_excluded_files(db: &dyn Database, paths: &[String]) -> Result<(), DatabaseError> {
+    for paths in paths.chunks(IDS_PER_QUERY) {
+        db.upsert_multi("excluded_files")
+            .unique(boxed![identifier("path")])
+            .values(
+                paths
+                    .iter()
+                    .map(|path| vec![("path", DatabaseValue::String(path.clone()))])
+                    .collect(),
+            )
+            .execute(db)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Retrieves the music files scans leave out, in path order.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn get_excluded_files(db: &LibraryDatabase) -> Result<Vec<String>, DatabaseFetchError> {
+    db.select("excluded_files")
+        .columns(&["path"])
+        .sort("path", SortDirection::Asc)
+        .execute(&**db)
+        .await?
+        .iter()
+        .map(|row| Ok(row.to_value("path")?))
+        .collect()
+}
+
+/// Lets the music file at `path` back into scans, so the next scan of its
+/// folder adds it to the library again. Returns whether it was left out.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn remove_excluded_file(db: &LibraryDatabase, path: &str) -> Result<bool, DatabaseError> {
+    Ok(!db
+        .delete("excluded_files")
+        .where_eq("path", path)
+        .execute(&**db)
+        .await?
+        .is_empty())
 }
 
 /// [`remove_from_library`]'s work, in `db`'s transaction.
@@ -2622,5 +2797,64 @@ mod tests {
         assert_eq!(count(&db, "track_sizes").await, 1);
         assert_eq!(artists(&db).await, ["Second"]);
         assert_eq!(albums(&db, Hidden::Include).await, ["Two"]);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_removing_an_album_keeps_an_artist_with_other_albums() {
+        let Library { db, first, one, .. } = two_artists().await;
+        #[allow(clippy::cast_possible_wrap)]
+        let other = insert(
+            &db,
+            "albums",
+            vec![
+                ("title", "Other".into()),
+                ("artist_id", DatabaseValue::Int64(first as i64)),
+            ],
+        )
+        .await;
+
+        let item = get_library_item(&db, LibraryItemKind::Album, one)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(item.files(), ["/music/a.flac", "/music/b.flac"]);
+        let removed = remove_library_item(&db, &item, &item.files())
+            .await
+            .unwrap();
+        assert_eq!(
+            removed,
+            RemovedItems {
+                artists: 0,
+                albums: 1,
+                tracks: 2,
+            }
+        );
+        assert_eq!(artists(&db).await, ["First", "Second"]);
+        assert_eq!(
+            get_excluded_files(&db).await.unwrap(),
+            ["/music/a.flac", "/music/b.flac"]
+        );
+
+        // The artist then goes with their last album
+        let item = get_library_item(&db, LibraryItemKind::Artist, first)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(item.albums, [other]);
+        assert_eq!(
+            remove_library_item(&db, &item, &[]).await.unwrap(),
+            RemovedItems {
+                artists: 1,
+                albums: 1,
+                tracks: 0,
+            }
+        );
+        assert_eq!(artists(&db).await, ["Second"]);
+        assert!(
+            get_library_item(&db, LibraryItemKind::Artist, first)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }

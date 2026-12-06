@@ -253,6 +253,10 @@ A scan only marks tracks missing when it can tell their files are gone:
 - Tracks in a folder that's there but can't be read are left as they are
 - A folder deleted from a scan path that's there takes its tracks with it
 
+Music files removed from the library (see the library package's Removing
+section) are left out of scans until they're let back in, and don't count
+as missing.
+
 Tracks missing for longer than 30 days are purged after a scan: deleted from
 the library, with the albums and artists they leave without tracks.
 `MOOSICBOX_PURGE_MISSING_TRACKS_AFTER_DAYS` changes how many days, and `0`

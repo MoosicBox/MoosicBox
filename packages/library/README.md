@@ -307,6 +307,8 @@ async fn example(db: &LibraryDatabase) -> Result<(), Box<dyn std::error::Error>>
 - `reindex_global_search_index()` - Rebuild the search index from library data
 - `clear_library()` - Delete every artist, album and track in the library; scan paths, playlists and likes stay
 - `set_hidden()` - Hide an artist, album or track, or show it again
+- `item_removal()` - What removing an artist, album or track would take with it
+- `remove_item()` - Remove an artist, album or track from the library, and delete its files when asked
 
 ### Hiding
 
@@ -331,12 +333,34 @@ Listings show hidden items too when asked: `AlbumsRequest::include_hidden`,
 or `includeHidden=true` on the `/favorites/albums`, `/favorites/artists`
 and `/favorites/tracks` endpoints.
 
+### Removing
+
+`remove_item()` removes an artist with their albums and tracks, an album
+with its tracks, or a track from the library and its search, along with
+what's known about them. Albums and artists left without tracks go too, as
+when missing tracks are purged. Likes, playlists and play history keep the
+tracks they had.
+
+By default only the library forgets the item: the music files of its local
+tracks stay on disk, and scans leave them out from then on, so a rescan
+doesn't bring the item back. `db::get_excluded_files()` lists those files and
+`db::remove_excluded_file()` lets one back in, after which the next scan of
+its folder adds it again. Asked to delete the files too, it deletes them
+instead; their folders, covers and other files stay, and a file that can't
+be deleted is left out of scans. Items from music services have no files and
+are only removed from the library; a music service scan adds them again
+while they're in the service's favorites.
+
 ### API Integration (`api` feature)
 
 - `api::bind_services()` - Register all library HTTP endpoints on an Actix-web scope
 - `GET /hidden` - List the hidden artists, albums and tracks
 - `POST /hidden?kind=ALBUM&id=1` - Hide an item (`kind` is `ARTIST`, `ALBUM` or `TRACK`)
 - `DELETE /hidden?kind=ALBUM&id=1` - Show it again
+- `GET /items/removal?kind=ALBUM&id=1` - How many tracks removing an item takes, and how many of them are files on disk
+- `DELETE /items?kind=ALBUM&id=1&confirm=true` - Remove an item from the library, keeping its files out of scans; add `deleteFiles=true` to delete its files too, which can't be done through the tunnel
+- `GET /excluded-files` - List the music files scans leave out
+- `DELETE /excluded-files?path=...` - Let one back into scans
 
 ### Management Functions
 

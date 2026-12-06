@@ -1559,6 +1559,104 @@ pub async fn set_hidden(
     Ok(())
 }
 
+/// Errors that can occur when removing a library item.
+#[derive(Debug, Error)]
+pub enum RemoveItemError {
+    /// There's no such item.
+    #[error("Not found")]
+    NotFound,
+    /// Database fetch operation failed.
+    #[error(transparent)]
+    DatabaseFetch(#[from] DatabaseFetchError),
+    /// Database operation failed.
+    #[error(transparent)]
+    Database(#[from] DatabaseError),
+}
+
+/// What [`remove_item`] removed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ItemRemoval {
+    /// The artists, albums and tracks removed from the library.
+    pub removed: db::RemovedItems,
+    /// How many music files were deleted from disk.
+    pub files_deleted: usize,
+    /// The music files that couldn't be deleted, which scans leave out.
+    pub files_not_deleted: Vec<String>,
+}
+
+/// Retrieves what removing the library item of `kind` with `id` would take
+/// with it: its tracks, and the music files of the local ones.
+///
+/// # Errors
+///
+/// * If there's no such item
+/// * If there was a database error
+pub async fn item_removal(
+    db: &LibraryDatabase,
+    kind: models::LibraryItemKind,
+    id: u64,
+) -> Result<db::LibraryItem, RemoveItemError> {
+    db::get_library_item(db, kind, id)
+        .await?
+        .ok_or(RemoveItemError::NotFound)
+}
+
+/// Removes the library item of `kind` with `id` from the library: an artist
+/// with their albums and tracks, an album with its tracks, or a track.
+///
+/// Albums and artists left without tracks go too, and the search index is
+/// rebuilt; if that fails, the item is still removed and the failure is
+/// logged. Likes, playlists and play history keep the tracks they had.
+///
+/// Unless `delete_files`, the music files of its local tracks stay on disk,
+/// and scans leave them out so they don't come back; see
+/// [`db::remove_excluded_file`] to let one back in. With `delete_files`,
+/// they're deleted. Their folders, and other files in them such as covers,
+/// stay. A file that can't be deleted is left out of scans instead.
+///
+/// # Errors
+///
+/// * If there's no such item
+/// * If there was a database error, in which case nothing is removed
+pub async fn remove_item(
+    db: &LibraryDatabase,
+    kind: models::LibraryItemKind,
+    id: u64,
+    delete_files: bool,
+) -> Result<ItemRemoval, RemoveItemError> {
+    let item = item_removal(db, kind, id).await?;
+    let files = item.files();
+    let exclude = if delete_files { &[][..] } else { &files[..] };
+
+    let removed = db::remove_library_item(db, &item, exclude).await?;
+    log::info!("remove_item: removed {kind} {id}: {removed:?}");
+
+    let mut removal = ItemRemoval {
+        removed,
+        ..ItemRemoval::default()
+    };
+    if delete_files {
+        for file in files {
+            match switchy_fs::unsync::remove_file(&file).await {
+                Ok(()) => removal.files_deleted += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    log::warn!("remove_item: couldn't delete {file}: {e}");
+                    removal.files_not_deleted.push(file);
+                }
+            }
+        }
+        db::exclude_files(db, &removal.files_not_deleted).await?;
+    }
+
+    cache::clear_cache();
+    if let Err(e) = reindex_global_search_index(db).await {
+        log::error!("Failed to update the search index after removing {kind} {id}: {e:?}");
+    }
+
+    Ok(removal)
+}
+
 #[cfg(test)]
 mod test {
     use moosicbox_music_api_models::AlbumFilters;

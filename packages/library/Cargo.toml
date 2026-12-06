@@ -28,6 +28,7 @@ moosicbox_paging = { workspace = true }
 moosicbox_search = { workspace = true, features = ["api", "db"] }
 switchy_async = { workspace = true, features = ["sync", "tokio"] }
 switchy_database = { workspace = true, features = ["schema"] }
+switchy_fs = { workspace = true, features = ["tokio"] }
 switchy_time = { workspace = true, features = ["std"] }
 
 # API Dependencies
@@ -58,6 +59,7 @@ switchy_database_connection = { workspace = true, features = [
     "sqlite-rusqlite",
 ] }
 switchy_schema_test_utils = { workspace = true, features = ["sqlite"] }
+tempfile = { workspace = true }
 test-log = { workspace = true }
 
 [features]
@@ -75,6 +77,7 @@ fail-on-warnings = [
     "moosicbox_search/fail-on-warnings",
     "switchy_async/fail-on-warnings",
     "switchy_database/fail-on-warnings",
+    "switchy_fs/fail-on-warnings",
     "switchy_time/fail-on-warnings",
 ]
 

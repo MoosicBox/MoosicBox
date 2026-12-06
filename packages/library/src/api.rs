@@ -10,7 +10,7 @@
 use actix_web::{
     Result, Scope,
     dev::{ServiceFactory, ServiceRequest},
-    error::{ErrorBadRequest, ErrorInternalServerError, ErrorNotFound},
+    error::{ErrorBadRequest, ErrorInternalServerError, ErrorNotFound, ErrorUnauthorized},
     route,
     web::{self, Json},
 };
@@ -35,12 +35,16 @@ use crate::{
     LibraryFavoriteAlbumsError, LibraryFavoriteArtistsError, LibraryFavoriteTracksError,
     LibraryRemoveFavoriteAlbumError, LibraryRemoveFavoriteArtistError,
     LibraryRemoveFavoriteTrackError, LibraryTrack, LibraryTrackError, LibraryTrackFileUrlError,
-    LibraryTrackOrder, LibraryTrackOrderDirection, ReindexError, SearchType, SetHiddenError,
-    add_favorite_album, add_favorite_artist, add_favorite_track, album, album_tracks, artist,
-    artist_albums, clear_library, db, favorite_albums, favorite_artists, favorite_tracks,
-    models::{HiddenKind, api::ApiHiddenItems},
+    LibraryTrackOrder, LibraryTrackOrderDirection, ReindexError, RemoveItemError, SearchType,
+    SetHiddenError, add_favorite_album, add_favorite_artist, add_favorite_track, album,
+    album_tracks, artist, artist_albums, clear_library, db, favorite_albums, favorite_artists,
+    favorite_tracks, item_removal,
+    models::{
+        HiddenKind, LibraryItemKind,
+        api::{ApiHiddenItems, ApiItemRemoval, ApiRemovedItems},
+    },
     reindex_global_search_index, remove_favorite_album, remove_favorite_artist,
-    remove_favorite_track, search, set_hidden, track, track_file_url,
+    remove_favorite_track, remove_item, search, set_hidden, track, track_file_url,
 };
 
 /// Binds all library API service endpoints to an Actix-web scope.
@@ -74,6 +78,10 @@ pub fn bind_services<
         .service(hidden_endpoint)
         .service(hide_endpoint)
         .service(unhide_endpoint)
+        .service(item_removal_endpoint)
+        .service(remove_item_endpoint)
+        .service(excluded_files_endpoint)
+        .service(include_file_endpoint)
 }
 
 #[cfg(feature = "openapi")]
@@ -102,6 +110,10 @@ pub fn bind_services<
         hidden_endpoint,
         hide_endpoint,
         unhide_endpoint,
+        item_removal_endpoint,
+        remove_item_endpoint,
+        excluded_files_endpoint,
+        include_file_endpoint,
     ),
     components(schemas(
         LibraryTrackQuery,
@@ -125,8 +137,10 @@ pub fn bind_services<
         LibraryTrackOrderDirection,
         SearchType,
         LibraryAudioQuality,
-        HiddenKind,
+        LibraryItemKind,
         ApiHiddenItems,
+        ApiItemRemoval,
+        ApiRemovedItems,
     ))
 )]
 /// `OpenAPI` documentation structure for the library API.
@@ -1450,7 +1464,7 @@ async fn hidden_items(db: &LibraryDatabase) -> Result<ApiHiddenItems, DatabaseFe
         description = "Hide an artist, album or track from the library's listings, search and shuffle",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
-            ("kind" = HiddenKind, Query, description = "The kind of item"),
+            ("kind" = LibraryItemKind, Query, description = "The kind of item"),
             ("id" = u64, Query, description = "The item's ID"),
         ),
         responses(
@@ -1486,7 +1500,7 @@ pub async fn hide_endpoint(
         description = "Show a hidden artist, album or track again",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
-            ("kind" = HiddenKind, Query, description = "The kind of item"),
+            ("kind" = LibraryItemKind, Query, description = "The kind of item"),
             ("id" = u64, Query, description = "The item's ID"),
         ),
         responses(
@@ -1514,6 +1528,237 @@ pub async fn unhide_endpoint(
     Ok(Json(serde_json::json!({"success": true})))
 }
 
+impl From<RemoveItemError> for actix_web::Error {
+    fn from(err: RemoveItemError) -> Self {
+        match err {
+            RemoveItemError::NotFound => ErrorNotFound(err.to_string()),
+            RemoveItemError::DatabaseFetch(_) | RemoveItemError::Database(_) => {
+                log::error!("{err:?}");
+                ErrorInternalServerError(err.to_string())
+            }
+        }
+    }
+}
+
+/// Query parameters naming a library item.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryItemQuery {
+    /// The kind of item.
+    kind: LibraryItemKind,
+    /// The item's library ID.
+    id: u64,
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Library"],
+        get,
+        path = "/items/removal",
+        description = "What removing an artist, album or track from the library would take with it",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("kind" = LibraryItemKind, Query, description = "The kind of item"),
+            ("id" = u64, Query, description = "The item's ID"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "How many tracks the item holds, and how many of them are music files on the server",
+                body = ApiItemRemoval,
+            ),
+            (status = 404, description = "No such item"),
+        )
+    )
+)]
+#[route("/items/removal", method = "GET")]
+/// Tells what removing an artist, album or track would take with it: how
+/// many tracks, and how many music files on the server's disk.
+///
+/// # Errors
+///
+/// * If there's no such item
+/// * If there was a database error
+pub async fn item_removal_endpoint(
+    query: web::Query<LibraryItemQuery>,
+    db: LibraryDatabase,
+) -> Result<Json<ApiItemRemoval>> {
+    let item = item_removal(&db, query.kind, query.id).await?;
+
+    Ok(Json(ApiItemRemoval {
+        tracks: item.tracks.len(),
+        files: item.files().len(),
+    }))
+}
+
+/// Query parameters for removing a library item.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveItemQuery {
+    /// The kind of item.
+    kind: LibraryItemKind,
+    /// The item's library ID.
+    id: u64,
+    /// Must be `true`: the item can't be brought back by scanning
+    #[serde(default)]
+    confirm: bool,
+    /// Whether to delete the music files of its local tracks from disk too.
+    #[serde(default)]
+    delete_files: bool,
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Library"],
+        delete,
+        path = "/items",
+        description = "Remove an artist with their albums and tracks, an album with its tracks, or a track from the library. Albums and artists left without tracks go too. The music files stay on disk and scans leave them out, unless deleteFiles is true, which deletes them.",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("kind" = LibraryItemKind, Query, description = "The kind of item"),
+            ("id" = u64, Query, description = "The item's ID"),
+            ("confirm" = bool, Query, description = "Must be true"),
+            ("deleteFiles" = Option<bool>, Query, description = "Delete the music files of its local tracks from the server's disk too"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "What was removed, and which files were deleted",
+                body = ApiRemovedItems,
+            ),
+            (status = 400, description = "Not confirmed"),
+            (status = 401, description = "Asked to delete files through the tunnel"),
+            (status = 404, description = "No such item"),
+        )
+    )
+)]
+#[route("/items", method = "DELETE")]
+/// Removes an artist, album or track from the library, and with
+/// `deleteFiles=true` deletes its music files from disk. Files can't be
+/// deleted through the tunnel.
+///
+/// # Errors
+///
+/// * If `confirm` isn't `true`
+/// * If `deleteFiles` is `true` and the request comes through the tunnel
+/// * If there's no such item
+/// * If there was a database error, in which case nothing is removed
+pub async fn remove_item_endpoint(
+    query: web::Query<RemoveItemQuery>,
+    db: LibraryDatabase,
+    music_apis: MusicApis,
+    not_tunnel: Option<NonTunnelRequestAuthorized>,
+) -> Result<Json<ApiRemovedItems>> {
+    if !query.confirm {
+        return Err(ErrorBadRequest(
+            "Scanning won't bring it back; send confirm=true to remove it",
+        ));
+    }
+    if query.delete_files && not_tunnel.is_none() {
+        return Err(ErrorUnauthorized(
+            "Files can't be deleted through the tunnel",
+        ));
+    }
+
+    let removal = remove_item(&db, query.kind, query.id, query.delete_files).await?;
+
+    // What the library's music API remembers about it is gone too
+    if let Some(api) = music_apis.get(&ApiSource::library()) {
+        api.clear_cache().await;
+    }
+
+    Ok(Json(ApiRemovedItems {
+        artists: removal.removed.artists,
+        albums: removal.removed.albums,
+        tracks: removal.removed.tracks,
+        files_deleted: removal.files_deleted,
+        files_not_deleted: removal.files_not_deleted,
+    }))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Library"],
+        get,
+        path = "/excluded-files",
+        description = "List the music files removed from the library that scans leave out",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "The paths of the files, in order",
+                body = Vec<String>,
+            )
+        )
+    )
+)]
+#[route("/excluded-files", method = "GET")]
+/// Lists the music files removed from the library that scans leave out.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn excluded_files_endpoint(db: LibraryDatabase) -> Result<Json<Vec<String>>> {
+    Ok(Json(db::get_excluded_files(&db).await.map_err(|e| {
+        log::error!("{e:?}");
+        ErrorInternalServerError(e.to_string())
+    })?))
+}
+
+/// Query parameters naming a music file.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExcludedFileQuery {
+    /// The file's path.
+    path: String,
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Library"],
+        delete,
+        path = "/excluded-files",
+        description = "Let a music file removed from the library back into scans; the next scan of its folder adds it again",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("path" = String, Query, description = "The file's path"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "Success message",
+                body = Value,
+            ),
+            (status = 404, description = "Scans don't leave the file out"),
+        )
+    )
+)]
+#[route("/excluded-files", method = "DELETE")]
+/// Lets a music file removed from the library back into scans.
+///
+/// # Errors
+///
+/// * If scans don't leave the file out
+/// * If there was a database error
+pub async fn include_file_endpoint(
+    query: web::Query<ExcludedFileQuery>,
+    db: LibraryDatabase,
+) -> Result<Json<Value>> {
+    let removed = db::remove_excluded_file(&db, &query.path)
+        .await
+        .map_err(|e| {
+            log::error!("{e:?}");
+            ErrorInternalServerError(e.to_string())
+        })?;
+    if !removed {
+        return Err(ErrorNotFound("Scans don't leave that file out"));
+    }
+
+    Ok(Json(serde_json::json!({"success": true})))
+}
+
 #[cfg(test)]
 mod tests {
     use std::{collections::BTreeMap, sync::Arc};
@@ -1521,7 +1766,7 @@ mod tests {
     use actix_web::{App, http::StatusCode, test};
     use moosicbox_schema::get_sqlite_library_migrations;
     use pretty_assertions::assert_eq;
-    use switchy_database::{Database, profiles::PROFILES};
+    use switchy_database::{Database, profiles::PROFILES, query::FilterableQuery as _};
     use switchy_schema_test_utils::MigrationTestBuilder;
 
     use super::*;
@@ -1647,6 +1892,186 @@ mod tests {
         }
         assert_eq!(count(&db, "scan_locations").await, 1);
         assert_eq!(count(&db, "liked_tracks").await, 1);
+
+        PROFILES.remove(PROFILE);
+        moosicbox_music_api::profiles::PROFILES.remove(PROFILE);
+    }
+
+    #[actix_web::test]
+    async fn removing_an_item_needs_confirming_and_keeps_its_files_out_of_scans() {
+        const PROFILE: &str = "removing_an_item";
+        let db = profile(PROFILE).await;
+        fill(&db).await;
+        moosicbox_config::set_root_dir(moosicbox_config::get_tests_dir_path());
+
+        let app =
+            test::init_service(App::new().service(bind_services(web::scope("/library")))).await;
+        let request = |method: test::TestRequest, uri: &str| {
+            method
+                .uri(&format!("/library{uri}"))
+                .insert_header(("moosicbox-profile", PROFILE))
+                .to_request()
+        };
+
+        let response = test::call_service(
+            &app,
+            request(test::TestRequest::get(), "/items/removal?kind=ALBUM&id=1"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: ApiItemRemoval = test::read_body_json(response).await;
+        assert_eq!(
+            body,
+            ApiItemRemoval {
+                tracks: 2,
+                files: 2
+            }
+        );
+        let response = test::call_service(
+            &app,
+            request(test::TestRequest::get(), "/items/removal?kind=ALBUM&id=404"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        // Unconfirmed, or deleting files through the tunnel, removes nothing
+        let response = test::call_service(
+            &app,
+            request(test::TestRequest::delete(), "/items?kind=TRACK&id=1"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let response = test::call_service(
+            &app,
+            test::TestRequest::delete()
+                .uri("/library/items?kind=TRACK&id=1&confirm=true&deleteFiles=true")
+                .insert_header(("moosicbox-profile", PROFILE))
+                .insert_header(("user-agent", "MOOSICBOX_TUNNEL"))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(count(&db, "tracks").await, 2);
+
+        // A track goes on its own while its album has another
+        let response = test::call_service(
+            &app,
+            request(
+                test::TestRequest::delete(),
+                "/items?kind=TRACK&id=1&confirm=true",
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: ApiRemovedItems = test::read_body_json(response).await;
+        assert_eq!(
+            body,
+            ApiRemovedItems {
+                tracks: 1,
+                ..ApiRemovedItems::default()
+            }
+        );
+        assert_eq!(count(&db, "albums").await, 1);
+
+        // The last one takes its album and artist with it
+        let response = test::call_service(
+            &app,
+            request(
+                test::TestRequest::delete(),
+                "/items?kind=TRACK&id=2&confirm=true",
+            ),
+        )
+        .await;
+        let body: ApiRemovedItems = test::read_body_json(response).await;
+        assert_eq!(
+            body,
+            ApiRemovedItems {
+                artists: 1,
+                albums: 1,
+                tracks: 1,
+                ..ApiRemovedItems::default()
+            }
+        );
+        for table in ["artists", "albums", "tracks", "track_sizes", "api_sources"] {
+            assert_eq!(count(&db, table).await, 0, "{table}");
+        }
+        assert_eq!(count(&db, "liked_tracks").await, 1);
+
+        // Their files stay out of scans until they're let back in
+        let response =
+            test::call_service(&app, request(test::TestRequest::get(), "/excluded-files")).await;
+        let body: Vec<String> = test::read_body_json(response).await;
+        assert_eq!(body, ["/music/1.flac", "/music/2.flac"]);
+        let response = test::call_service(
+            &app,
+            request(
+                test::TestRequest::delete(),
+                "/excluded-files?path=%2Fmusic%2F1.flac",
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = test::call_service(
+            &app,
+            request(
+                test::TestRequest::delete(),
+                "/excluded-files?path=%2Fmusic%2F1.flac",
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            db::get_excluded_files(&db).await.unwrap(),
+            ["/music/2.flac"]
+        );
+
+        PROFILES.remove(PROFILE);
+        moosicbox_music_api::profiles::PROFILES.remove(PROFILE);
+    }
+
+    #[actix_web::test]
+    async fn removing_an_artist_with_files_deletes_them() {
+        const PROFILE: &str = "removing_an_artist_with_files";
+        let db = profile(PROFILE).await;
+        fill(&db).await;
+        moosicbox_config::set_root_dir(moosicbox_config::get_tests_dir_path());
+
+        let folder = tempfile::tempdir().unwrap();
+        let first = folder.path().join("1.flac");
+        std::fs::write(&first, b"music").unwrap();
+        db.update("tracks")
+            .value("file", first.to_str().unwrap())
+            .where_eq("id", 1)
+            .execute(&*db)
+            .await
+            .unwrap();
+        // Track 2's file at /music/2.flac was never there
+
+        let app =
+            test::init_service(App::new().service(bind_services(web::scope("/library")))).await;
+        let response = test::call_service(
+            &app,
+            test::TestRequest::delete()
+                .uri("/library/items?kind=ARTIST&id=1&confirm=true&deleteFiles=true")
+                .insert_header(("moosicbox-profile", PROFILE))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: ApiRemovedItems = test::read_body_json(response).await;
+        assert_eq!(
+            body,
+            ApiRemovedItems {
+                artists: 1,
+                albums: 1,
+                tracks: 2,
+                files_deleted: 1,
+                files_not_deleted: vec![],
+            }
+        );
+        assert!(!first.exists());
+        assert!(folder.path().exists());
+        assert_eq!(count(&db, "excluded_files").await, 0);
 
         PROFILES.remove(PROFILE);
         moosicbox_music_api::profiles::PROFILES.remove(PROFILE);

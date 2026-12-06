@@ -6,7 +6,10 @@
 use std::{path::Path, sync::Arc};
 
 use moosicbox_date_utils::chrono::{TimeDelta, Utc};
-use moosicbox_library::db::{self, Hidden};
+use moosicbox_library::{
+    db::{self, Hidden},
+    models::LibraryItemKind,
+};
 use moosicbox_music_models::{ApiSource, ApiSources, id::Id};
 use moosicbox_scan::{Scanner, event::ScanTask, local, output::ScanOutput};
 use pretty_assertions::assert_eq;
@@ -269,6 +272,99 @@ async fn missing_files_come_and_go(db: &LibraryDatabase, month_ago: DatabaseValu
     );
 }
 
+/// The library ID of the album titled `title`.
+async fn album_id(db: &LibraryDatabase, title: &str) -> u64 {
+    db::get_all_albums(db)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|x| x.title == title)
+        .unwrap()
+        .id
+}
+
+/// An album removed from the library only stays out of scans until its
+/// files are let back in, and one removed with its files is gone from disk
+/// and stays out without being missing.
+async fn removed_items_stay_out_of_scans(db: &LibraryDatabase) {
+    let config = tempfile::tempdir().unwrap();
+    moosicbox_config::set_root_dir(config.path().to_path_buf());
+
+    let folder = music_folder();
+    add_scan_path(db, folder.path()).await;
+    scan(db, folder.path()).await;
+    let everything = listings(db).await;
+
+    // Removed from the library only, Album A's files stay and scans leave
+    // them out
+    let album_a = album_id(db, "Album A").await;
+    let removal = moosicbox_library::item_removal(db, LibraryItemKind::Album, album_a)
+        .await
+        .unwrap();
+    assert_eq!((removal.tracks.len(), removal.files().len()), (2, 2));
+    let removed = moosicbox_library::remove_item(db, LibraryItemKind::Album, album_a, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            removed.removed.artists,
+            removed.removed.albums,
+            removed.removed.tracks,
+            removed.files_deleted
+        ),
+        (1, 1, 2, 0)
+    );
+    let without_album_a = (
+        vec!["Artist Two".to_string()],
+        vec!["Artist Two - Album B".to_string()],
+        vec!["1. Third (Album B)".to_string()],
+    );
+    assert_eq!(listings(db).await, without_album_a);
+    assert!(
+        folder
+            .path()
+            .join("Artist One/Album A/01 First.flac")
+            .exists()
+    );
+    let excluded = db::get_excluded_files(db).await.unwrap();
+    assert_eq!(excluded.len(), 2);
+
+    scan(db, folder.path()).await;
+    assert_eq!(listings(db).await, without_album_a);
+    assert_eq!(missing(db).await, Vec::<u64>::new());
+
+    // Let back in, its files come back with the next scan
+    for file in &excluded {
+        assert!(db::remove_excluded_file(db, file).await.unwrap());
+    }
+    scan(db, folder.path()).await;
+    assert_eq!(listings(db).await, everything);
+
+    // Removed with its files, Album B is gone from disk too, and scanning
+    // doesn't find it missing
+    let album_b = album_id(db, "Album B").await;
+    let removed = moosicbox_library::remove_item(db, LibraryItemKind::Album, album_b, true)
+        .await
+        .unwrap();
+    assert_eq!(removed.files_deleted, 1);
+    assert_eq!(removed.files_not_deleted, Vec::<String>::new());
+    assert!(
+        !folder
+            .path()
+            .join("Artist Two/Album B/01 Third.mp3")
+            .exists()
+    );
+    assert!(folder.path().join("Artist Two/Album B").exists());
+    assert_eq!(
+        db::get_excluded_files(db).await.unwrap(),
+        Vec::<String>::new()
+    );
+    scan(db, folder.path()).await;
+    assert_eq!(listings(db).await.0, ["Artist One"]);
+    assert_eq!(missing(db).await, Vec::<u64>::new());
+    assert_eq!(track_count(db).await, 2);
+}
+
 async fn sqlite() -> LibraryDatabase {
     let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
     moosicbox_schema::migrate_library_sqlite(&*db)
@@ -291,6 +387,21 @@ async fn missing_files_on_sqlite() {
         DatabaseValue::NowPlus(SqlInterval::from_days(-31)),
     )
     .await;
+}
+
+#[test_log::test(switchy_async::test)]
+#[serial_test::serial]
+async fn removed_items_on_sqlite() {
+    removed_items_stay_out_of_scans(&sqlite().await).await;
+}
+
+/// Skipped when `POSTGRES_TEST_URL` is unset.
+#[test_log::test(switchy_async::test)]
+#[serial_test::serial]
+async fn removed_items_on_postgres() {
+    if let Some(db) = postgres("moosicbox_scan_removed").await {
+        removed_items_stay_out_of_scans(&db).await;
+    }
 }
 
 /// Skipped when `POSTGRES_TEST_URL` is unset.

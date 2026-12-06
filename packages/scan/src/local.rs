@@ -15,6 +15,7 @@ use moosicbox_lofty::{
 use moosicbox_music_models::{Album, ApiSource, Artist, AudioFormat, Track, TrackApiSource};
 use regex::Regex;
 use std::{
+    collections::BTreeSet,
     fs::Metadata,
     num::ParseIntError,
     path::{Path, PathBuf},
@@ -66,6 +67,9 @@ pub enum ScanError {
 /// [`crate::missing`]. Tracks missing for longer than
 /// [`crate::missing::purge_after_days`] are then purged.
 ///
+/// Music files removed from the library (see
+/// [`moosicbox_library::db::get_excluded_files`]) are left out.
+///
 /// # Errors
 ///
 /// * If the scan fails
@@ -76,7 +80,18 @@ pub async fn scan(
     scanner: Scanner,
 ) -> Result<(), ScanError> {
     let directory = Path::new(directory);
-    let listing = scan_dir(directory.to_path_buf(), token.clone(), scanner.clone()).await?;
+    let excluded = moosicbox_library::db::get_excluded_files(db)
+        .await?
+        .into_iter()
+        .map(PathBuf::from)
+        .collect::<BTreeSet<_>>();
+    let listing = scan_dir(
+        directory.to_path_buf(),
+        token.clone(),
+        scanner.clone(),
+        Arc::new(excluded),
+    )
+    .await?;
 
     crate::missing::update_missing_tracks(db, directory, &listing).await?;
     crate::missing::purge_missing_tracks(db).await?;
@@ -747,13 +762,15 @@ async fn process_dir_entry(
     p: DirEntry,
     token: CancellationToken,
     scanner: Scanner,
+    excluded: Arc<BTreeSet<PathBuf>>,
 ) -> Result<Listing, ScanError> {
     let metadata = p.metadata().await?;
 
     if metadata.is_dir() {
-        Ok(scan_dir(p.path(), token.clone(), scanner.clone()).await?)
+        Ok(scan_dir(p.path(), token.clone(), scanner.clone(), excluded).await?)
     } else if metadata.is_file()
         && MUSIC_FILE_PATTERN.is_match(p.path().file_name().unwrap().to_str().unwrap())
+        && !excluded.contains(&p.path())
     {
         scanner.increase_total(1).await;
         Ok(Listing {
@@ -769,13 +786,14 @@ async fn process_dir_entry(
     }
 }
 
-/// Lists the music files in the folder at `path` and the folders in it. A
-/// folder that isn't there has nothing in it, and one that can't be read is
-/// listed as unreadable.
+/// Lists the music files in the folder at `path` and the folders in it,
+/// leaving out the files `excluded`. A folder that isn't there has nothing in
+/// it, and one that can't be read is listed as unreadable.
 async fn scan_dir(
     path: PathBuf,
     token: CancellationToken,
     scanner: Scanner,
+    excluded: Arc<BTreeSet<PathBuf>>,
 ) -> Result<Listing, ScanError> {
     let mut dir = match fs::read_dir(&path).await {
         Ok(dir) => dir,
@@ -801,7 +819,9 @@ async fn scan_dir(
     let mut listing = Listing::default();
 
     for entry in entries {
-        listing.extend(process_dir_entry(entry, token.clone(), scanner.clone()).await?);
+        listing.extend(
+            process_dir_entry(entry, token.clone(), scanner.clone(), excluded.clone()).await?,
+        );
     }
 
     Ok(listing)
