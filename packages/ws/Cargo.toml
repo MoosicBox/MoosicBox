@@ -23,7 +23,7 @@ switchy_database     = { workspace = true }
 
 async-trait = { workspace = true, optional = true }
 log         = { workspace = true, optional = true }
-thiserror   = { workspace = true, optional = true, features = ["std"] }
+thiserror   = { workspace = true, features = ["std"], optional = true }
 
 serde        = { workspace = true, features = ["derive", "std"] }
 serde_json   = { workspace = true, features = ["std"] }

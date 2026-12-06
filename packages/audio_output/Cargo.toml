@@ -22,7 +22,7 @@ switchy_time  = { workspace = true, features = ["std"] }
 # API Dependencies
 actix-web        = { workspace = true, optional = true }
 moosicbox_paging = { workspace = true, optional = true }
-serde            = { workspace = true, optional = true, features = ["std"] }
+serde            = { workspace = true, features = ["std"], optional = true }
 utoipa           = { workspace = true, optional = true }
 
 # CPAL

@@ -24,7 +24,7 @@ actix-web    = { workspace = true, optional = true }
 actix-ws     = { workspace = true, optional = true }
 bytes        = { workspace = true }
 futures-core = { workspace = true, optional = true }
-serde        = { workspace = true, optional = true, features = ["std"] }
+serde        = { workspace = true, features = ["std"], optional = true }
 serde_json   = { workspace = true, optional = true, features = ["std"] }
 rubato    = { workspace = true, optional = true }
 thiserror = { workspace = true, features = ["std"] }

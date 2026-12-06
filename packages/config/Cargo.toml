@@ -40,7 +40,7 @@ json5      = { workspace = true, optional = true }
 log        = { workspace = true }
 switchy_env = { workspace = true, features = ["std"], optional = true }
 switchy_fs = { workspace = true, features = ["std", "sync"], optional = true }
-thiserror  = { workspace = true, optional = true, features = ["std"] }
+thiserror  = { workspace = true, features = ["std"], optional = true }
 
 [dev-dependencies]
 actix-web                 = { workspace = true }

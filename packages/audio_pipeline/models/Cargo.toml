@@ -14,7 +14,7 @@ version     = "0.1.0"
 examples = false
 
 [dependencies]
-serde = { workspace = true, optional = true, features = ["std"] }
+serde = { workspace = true, features = ["std"], optional = true }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }

@@ -23,8 +23,8 @@ color-hex = { workspace = true }
 egui      = { workspace = true, optional = true }
 log       = { workspace = true }
 proptest  = { workspace = true, optional = true }
-serde     = { workspace = true, optional = true, features = ["alloc"] }
-thiserror = { workspace = true }
+serde     = { workspace = true, features = ["alloc", "std"], optional = true }
+thiserror = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }

@@ -34,7 +34,7 @@ bytes       = { workspace = true }
 futures     = { workspace = true }
 log         = { workspace = true }
 pin-project = { workspace = true }
-thiserror   = { workspace = true, optional = true, features = ["std"] }
+thiserror   = { workspace = true, features = ["std"], optional = true }
 
 [dev-dependencies]
 switchy_time = { workspace = true, features = ["std"] }

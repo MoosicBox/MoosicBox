@@ -20,9 +20,9 @@ group = "hyperchad"
 [dependencies]
 libm          = { workspace = true }
 proptest      = { workspace = true, optional = true }
-serde         = { workspace = true, optional = true, features = ["alloc"] }
+serde         = { workspace = true, features = ["alloc", "std"], optional = true }
 test-strategy = { workspace = true, optional = true }
-thiserror     = { workspace = true }
+thiserror     = { workspace = true, features = ["std"] }
 
 [features]
 default = ["arb", "layout", "serde", "std"]

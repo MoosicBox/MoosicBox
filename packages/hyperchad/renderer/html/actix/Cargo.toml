@@ -38,7 +38,7 @@ flume               = { workspace = true }
 futures-util        = { workspace = true }
 log                 = { workspace = true }
 qstring             = { workspace = true, optional = true }
-serde               = { workspace = true, optional = true, features = ["std"] }
+serde               = { workspace = true, features = ["std"], optional = true }
 serde_json          = { workspace = true, optional = true, features = ["std"] }
 switchy_http_models = { workspace = true, optional = true }
 thiserror           = { workspace = true, features = ["std"] }

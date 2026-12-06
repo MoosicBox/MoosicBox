@@ -57,7 +57,7 @@ turso       = { workspace = true, optional = true }
 # Remote libSQL (Hrana over HTTP) and ClickHouse (HTTP) dependencies
 base64  = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
-serde   = { workspace = true, optional = true, features = ["std"] }
+serde   = { workspace = true, features = ["std"], optional = true }
 
 # SQL Server (TDS) dependencies
 tiberius = { workspace = true, optional = true, features = [

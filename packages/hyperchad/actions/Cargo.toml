@@ -27,7 +27,7 @@ switchy_time = { workspace = true, optional = true, features = ["std"] }
 
 log        = { workspace = true }
 proptest   = { workspace = true, optional = true }
-serde      = { workspace = true, optional = true, features = ["alloc"] }
+serde      = { workspace = true, features = ["alloc", "std"], optional = true }
 serde_json = { workspace = true, optional = true, features = ["alloc"] }
 
 [dev-dependencies]
