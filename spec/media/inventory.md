@@ -58,6 +58,7 @@ converts to and from `TrackApiSource` and `VideoSource` in
 | `music_api/src/lib.rs` `trait MusicApi::track_size(TrackOrId, &TrackSource, PlaybackQuality)` | playable | 2 | → `media_size`. |
 | `music_api/src/lib.rs` `CachedMusicApi` (`get_track_from_cache`, `cache_tracks*`, `remove_cache_tracks*`, `track_source`, `track_size`) | catalog (cache) + playable (forwarders) | 2 | The cache stays `Track`; the forwarders follow the trait. |
 | `music_api/src/profiles.rs` test `MusicApi` impl | playable | 2/3 | Moves to `MediaApis` per-profile storage (Phase 3). |
+| `music_api/api/tests/lyrics.rs` test `MusicApi` impl (`track_source`, `track_size`) | playable (tests) | 2 | Follows the trait rename. |
 | `library/music_api/src/lib.rs` `LibraryMusicApi::{tracks, album_tracks, track}` | catalog | - | |
 | `library/music_api/src/lib.rs` `LibraryMusicApi::{track_source, track_size, track_lyrics}` | playable | 2 | `track_lyrics` resolves a source to read embedded lyrics. |
 | `tidal/src/lib.rs` `TidalApiEndpoint`, `to_url`, `track` | catalog | - | |
@@ -86,7 +87,8 @@ converts to and from `TrackApiSource` and `VideoSource` in
 | `files/src/files/track_stream.rs` `hint`, `decode_pipeline`, `source_label`, `transcode`, `transcode_to`, `track_bytes`, `range_profile`, `range_encode` | playable | 2 | `hint` comes from `ContainerFormat` (the spike shows the probe sniffs the container anyway). |
 | `files/src/files/shared_run.rs` `complete_len`, `get_or_start`, `produce`, `track_key` | playable | 2 | |
 | `files/src/segmented.rs` `encoding`, `cache_key`, `hls_media_playlist`, `dash_manifest`, `init_segment`, `media_segment`; `segmented/encoding.rs` `Encoding`, `start` | playable | 2 | |
-| `files/src/track_http.rs` `TrackRequestError`, `TrackRequest`, `serve_track_request`, `set_provenance_headers`, `is_passthrough`, `served_format`, `serve_track`, `passthrough`, `time_seek`, `range_addressable`, `shared_run`, `body` | playable | 2, 6 | `is_passthrough` compares the source format with the output format: Phase 2 compares `StreamFormat::audio_format()`. |
+| `files/src/track_http.rs` `TrackRequestError`, `TrackRequest`, `serve_track_request`, `set_provenance_headers`, `is_passthrough`, `served_format`, `serve_track`, `passthrough`, `time_seek`, `range_addressable`, `shared_run`, `body` | playable | 2, 6 | `is_passthrough` compares the source format with the output format: Phase 2 compares `StreamFormat::as_audio_format()`. |
+| `files/src/segmented/cache.rs` tests (`TrackSource::LocalFilePath`, `TrackApiSource`) | playable (tests) | 2 | Follow `MediaStreamSource`. |
 | `files/benches/*`, `files/tests/*` (known_defects, opus_pipeline, segmented_*, streaming, track_response, transcode_characterization, visualization) | playable (tests) | 2, 6 | Construct `TrackSource`/`TrackApiSource`; follow the renames. |
 | `tunnel_sender/src/lib.rs` `GetTrackQuery { quality: TrackAudioQuality }` | playable | 6 | |
 | `tunnel_sender/src/sender.rs` `answer_tunnel_request` (`files/track`, `files/track/info`) | playable | 6 | |
@@ -159,6 +161,7 @@ converts to and from `TrackApiSource` and `VideoSource` in
 | `search/src/data.rs` `AsDataValues`/`AsDeleteTerm` for `Track` | catalog | - | |
 | `scan/src/{lib,local,missing,music_api,output}.rs` (`ScanItem::Track`, `ScanTrack`, `scan_track`, `update_missing_tracks`, ...) | catalog | - | Local scanning stays audio files only. |
 | `menu/models/src/{lib,api}.rs` `AlbumVersion`, `ApiAlbumVersion` | catalog | - | |
+| `library/tests/{album_paging,album_versions,artist_and_track_paging}.rs` (`TrackApiSource` album-version sources) | catalog (tests) | - | |
 | `menu/src/api.rs` `bind_services`; `menu/src/library/albums.rs` `remove_album` | catalog | - | |
 
 ## Clients
