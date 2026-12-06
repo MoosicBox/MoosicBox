@@ -1,6 +1,6 @@
 //! Positions in a stream's timeline, and the identifiers that order control effects.
 
-use std::{num::NonZeroU32, time::Duration};
+use core::{num::NonZeroU32, time::Duration};
 
 const NANOS_PER_SEC: u128 = 1_000_000_000;
 

@@ -16,10 +16,15 @@
 //! # Features
 //!
 //! * `serde` (default) - `Serialize`/`Deserialize` for every type
+//!
+//! The crate is `no_std`, with or without `serde`: it needs only `core` and `alloc`.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
 
 pub mod codec;
 pub mod event;

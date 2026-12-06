@@ -34,3 +34,7 @@ assert_eq!(position.rescale(NonZeroU32::new(48_000).unwrap()).frames(), 72_000);
 ## Features
 
 * `serde` (default) - `Serialize`/`Deserialize` for every type (`SCREAMING_SNAKE_CASE`)
+
+## `no_std`
+
+The crate is `no_std`, with or without `serde`: it needs only `core` and `alloc`.

@@ -1,6 +1,6 @@
 //! Point-in-time measurements of a running pipeline.
 
-use std::collections::BTreeMap;
+use alloc::{collections::BTreeMap, string::String};
 
 use crate::{
     graph::{CostUnit, NodeDescriptor, NodeId, QueueId},

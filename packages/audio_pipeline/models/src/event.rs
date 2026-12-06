@@ -1,5 +1,7 @@
 //! Observable pipeline events.
 
+use alloc::string::String;
+
 use crate::{
     graph::{EdgeId, Format, NodeDescriptor, NodeId},
     stats::PipelineState,

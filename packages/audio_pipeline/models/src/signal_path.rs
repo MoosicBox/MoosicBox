@@ -4,7 +4,7 @@
 //! Tidal, Qobuz) through optional server transcoding, transport, demux/decode,
 //! DSP/resampling/gain, and finally the physical output device.
 
-use std::collections::BTreeMap;
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
 
 /// Overall signal fidelity classification, used for the live indicator dot.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]

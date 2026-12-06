@@ -1,7 +1,11 @@
 //! The pipeline graph: identifiers, port kinds, formats on edges, and the serializable
 //! description of a built pipeline.
 
-use std::collections::BTreeMap;
+use alloc::{
+    collections::BTreeMap,
+    string::{String, ToString},
+    vec::Vec,
+};
 
 use crate::{
     codec::{Codec, Container},

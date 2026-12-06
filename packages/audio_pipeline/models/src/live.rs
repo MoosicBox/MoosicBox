@@ -1,6 +1,8 @@
 //! Live pipelines as the process-wide registry reports them, and what a session monitor
 //! streams (spec/audio-pipeline architecture §10.6).
 
+use alloc::{string::String, vec::Vec};
+
 use crate::{
     event::EventRecord,
     graph::PipelineDescription,
@@ -13,8 +15,8 @@ use crate::{
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PipelineId(pub u64);
 
-impl std::fmt::Display for PipelineId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for PipelineId {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "{}", self.0)
     }
 }

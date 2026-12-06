@@ -1,6 +1,6 @@
 //! Codecs, containers, output formats, and transcode delivery.
 
-use std::collections::BTreeMap;
+use alloc::{collections::BTreeMap, string::String};
 
 use crate::spec::SampleFormat;
 
