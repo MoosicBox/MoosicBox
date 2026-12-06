@@ -1273,6 +1273,46 @@ mod sqlite_tests {
 
     #[test_log::test(switchy_async::test)]
     #[serial_test::serial]
+    async fn test_yt_config_table_is_dropped() {
+        let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
+        migrate_library_sqlite_until(&*db, Some("2026-12-05-200100_create_excluded_files"))
+            .await
+            .unwrap();
+        assert!(db.table_exists("yt_config").await.unwrap());
+        db.exec_raw(
+            "
+            INSERT INTO yt_config (access_token, user_id, user_email, user_public_id)
+                VALUES ('token', 1, 'user@example.com', 'public');
+            ",
+        )
+        .await
+        .unwrap();
+
+        migrate_library_sqlite_until(&*db, None).await.unwrap();
+        assert!(!db.table_exists("yt_config").await.unwrap());
+
+        // Re-running is a no-op and rolling back restores an empty table.
+        migrate_library_sqlite_until(&*db, None).await.unwrap();
+        assert!(!db.table_exists("yt_config").await.unwrap());
+
+        let migrations = get_sqlite_library_migrations().await.unwrap();
+        let migration = migrations
+            .iter()
+            .find(|migration| migration.id() == "2026-12-06-120000_drop_yt_config_table")
+            .expect("drop yt_config migration is registered");
+        migration.down(&*db).await.unwrap();
+        assert!(db.table_exists("yt_config").await.unwrap());
+        assert_eq!(
+            db.select("yt_config").execute(&*db).await.unwrap().len(),
+            0,
+            "rollback recreates the table without the dropped rows"
+        );
+        migration.up(&*db).await.unwrap();
+        assert!(!db.table_exists("yt_config").await.unwrap());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn test_api_sources_column_migration() {
         let tidal = ApiSource::register("Tidal", "Tidal");
         let qobuz = ApiSource::register("Qobuz", "Qobuz");
@@ -1594,6 +1634,40 @@ mod postgres_tests {
 
         migrate_library_postgres(&*db).await.unwrap();
         migrate_library_postgres(&*db).await.unwrap();
+    }
+
+    #[test_log::test(tokio::test)]
+    #[serial_test::serial]
+    async fn yt_config_table_is_dropped() {
+        let Some(db) = fresh_database("moosicbox_schema_drop_yt_config").await else {
+            return;
+        };
+
+        migrate_library_postgres_until(&*db, Some("2026-12-05-200100_create_excluded_files"))
+            .await
+            .unwrap();
+        assert!(db.table_exists("yt_config").await.unwrap());
+        db.exec_raw(
+            "
+            INSERT INTO yt_config (access_token, user_id, user_email, user_public_id)
+                VALUES ('token', 1, 'user@example.com', 'public');
+            ",
+        )
+        .await
+        .unwrap();
+
+        migrate_library_postgres(&*db).await.unwrap();
+        assert!(!db.table_exists("yt_config").await.unwrap());
+
+        let migrations = get_postgres_library_migrations().await.unwrap();
+        let migration = migrations
+            .iter()
+            .find(|migration| migration.id() == "2026-12-06-120000_drop_yt_config_table")
+            .expect("drop yt_config migration is registered");
+        migration.down(&*db).await.unwrap();
+        assert!(db.table_exists("yt_config").await.unwrap());
+        migration.up(&*db).await.unwrap();
+        assert!(!db.table_exists("yt_config").await.unwrap());
     }
 
     #[test_log::test(tokio::test)]
