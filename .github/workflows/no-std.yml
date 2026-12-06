@@ -1,0 +1,96 @@
+name: no_std
+
+# Builds every crate that supports no_std for targets that have no standard
+# library, so a change that pulls std back in fails here. Add a crate to
+# CRATES when it gains no_std support (see spec/no_std/audit.md).
+
+on:
+    push:
+        branches: ["master"]
+        paths:
+            - Cargo.toml
+            - Cargo.lock
+            - packages/audio_pipeline/models/**
+            - packages/backup/models/**
+            - packages/dash/**
+            - packages/env_utils/**
+            - packages/fft/**
+            - packages/parsing_utils/**
+            - packages/scan/models/**
+            - packages/stream_utils/models/**
+            - packages/switchy/digest/**
+            - .github/workflows/no-std.yml
+            - "!**/*.md"
+    pull_request:
+        branches: ["master"]
+        paths:
+            - Cargo.toml
+            - Cargo.lock
+            - packages/audio_pipeline/models/**
+            - packages/backup/models/**
+            - packages/dash/**
+            - packages/env_utils/**
+            - packages/fft/**
+            - packages/parsing_utils/**
+            - packages/scan/models/**
+            - packages/stream_utils/models/**
+            - packages/switchy/digest/**
+            - .github/workflows/no-std.yml
+            - "!**/*.md"
+    workflow_dispatch:
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+    CARGO_TERM_COLOR: always
+    # One crate per line: the package, then the features to build it with on
+    # top of --no-default-features (none when blank).
+    CRATES: |
+        moosicbox_audio_pipeline_models
+        moosicbox_audio_pipeline_models serde
+        moosicbox_backup_models
+        moosicbox_dash
+        moosicbox_env_utils
+        moosicbox_fft
+        moosicbox_parsing_utils
+        moosicbox_scan_models
+        moosicbox_scan_models api
+        moosicbox_stream_utils_models
+        switchy_digest
+
+jobs:
+    build:
+        name: Build (${{ matrix.target }})
+        runs-on: ubuntu-latest
+
+        strategy:
+            fail-fast: false
+            matrix:
+                target:
+                    # 32-bit Arm microcontrollers
+                    - thumbv7em-none-eabihf
+                    # Bare-metal x86-64, which also turns SSE off
+                    - x86_64-unknown-none
+                    - aarch64-unknown-none
+
+        steps:
+            - uses: actions/checkout@v6
+
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: ${{ matrix.target }}
+
+            - name: Build each crate without std
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  while read -r package features; do
+                      [[ -z "$package" ]] && continue
+                      args=(--locked --target ${{ matrix.target }} -p "$package" --no-default-features)
+                      [[ -n "$features" ]] && args+=(--features "$features")
+                      echo "::group::$package ${features:-(no features)}"
+                      cargo build "${args[@]}"
+                      echo "::endgroup::"
+                  done <<< "$CRATES"
