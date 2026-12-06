@@ -1,8 +1,9 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
+#![cfg_attr(not(any(feature = "std", test)), no_std)]
 
-//! Fast Fourier transforms of any length, written from scratch with no dependencies.
+//! Fast Fourier transforms of any length, written from scratch in plain Rust.
 //!
 //! * [`Fft`]: a reusable plan for the forward and inverse complex DFT of one length.
 //!   Powers of two use an iterative radix-2 transform with precomputed twiddle factors and
@@ -16,6 +17,11 @@
 //!
 //! The forward transform is `X[k] = Σ x[j]·e^(−2πi·jk/n)`, unscaled; the inverse is scaled
 //! by `1/n`, so a round trip returns the input.
+//!
+//! # Features
+//!
+//! * `std` (default): uses the standard library's floating-point functions. Without it the
+//!   crate is `no_std` (it still needs `alloc`) and takes those functions from `libm`.
 //!
 //! # Examples
 //!
@@ -43,8 +49,11 @@
 //! # Ok::<(), moosicbox_fft::FftError>(())
 //! ```
 
+extern crate alloc;
+
 mod complex;
 mod fft;
+mod math;
 mod real;
 pub mod spectrum;
 mod window;
@@ -75,8 +84,8 @@ pub enum FftError {
     InvalidRealLength(usize),
 }
 
-impl std::fmt::Display for FftError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for FftError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::LengthMismatch { expected, actual } => {
                 write!(f, "expected a buffer of {expected} values, got {actual}")
@@ -94,4 +103,4 @@ impl std::fmt::Display for FftError {
     }
 }
 
-impl std::error::Error for FftError {}
+impl core::error::Error for FftError {}

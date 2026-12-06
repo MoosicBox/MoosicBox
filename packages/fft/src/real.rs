@@ -1,6 +1,7 @@
 //! Real-input FFT plans.
 
-use std::f64::consts::TAU;
+use alloc::{vec, vec::Vec};
+use core::f64::consts::TAU;
 
 use crate::{Complex, Fft, FftError};
 

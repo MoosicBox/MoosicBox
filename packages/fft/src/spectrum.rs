@@ -1,6 +1,8 @@
 //! Turning transform bins into magnitudes, powers, levels, and frequencies.
 
-use crate::{Complex, Window};
+use alloc::vec::Vec;
+
+use crate::{Complex, Window, math};
 
 /// Each bin's magnitude `|X[k]|`.
 #[must_use]
@@ -56,14 +58,14 @@ pub fn amplitudes(bins: &[Complex], len: usize, window: Window) -> Vec<f64> {
 /// (negative infinity for an amplitude of 0).
 #[must_use]
 pub fn amplitude_to_db(amplitude: f64, reference: f64) -> f64 {
-    20.0 * (amplitude / reference).log10()
+    20.0 * math::log10(amplitude / reference)
 }
 
 /// `power` relative to `reference` in decibels: `10·log10(power / reference)` (negative
 /// infinity for a power of 0).
 #[must_use]
 pub fn power_to_db(power: f64, reference: f64) -> f64 {
-    10.0 * (power / reference).log10()
+    10.0 * math::log10(power / reference)
 }
 
 /// Each bin's magnitude relative to `reference` in decibels, no lower than `floor_db`.

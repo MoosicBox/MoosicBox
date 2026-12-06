@@ -1,7 +1,6 @@
 # MoosicBox FFT
 
-Fast Fourier transforms of any length, written from scratch in plain Rust with no
-dependencies: complex and real-input transforms, their inverses, window functions, and
+Fast Fourier transforms of any length, written from scratch in plain Rust: complex and real-input transforms, their inverses, window functions, and
 spectrum helpers.
 
 ## Features
@@ -23,6 +22,17 @@ spectrum helpers.
 The forward transform is `X[k] = Σ x[j]·e^(−2πi·jk/n)`, unscaled; inverses are scaled by
 `1/n`, so a round trip returns the input. Results agree with a naive DFT to about
 `1e-15` relative error.
+
+## `no_std`
+
+The crate is `no_std` (with `alloc`) when its default `std` feature is off. It then takes
+its sine, cosine, and logarithm from [`libm`](https://crates.io/crates/libm) instead of the
+standard library:
+
+```toml
+[dependencies]
+moosicbox_fft = { version = "0.1.0", default-features = false }
+```
 
 ## Installation
 

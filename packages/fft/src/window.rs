@@ -1,6 +1,9 @@
 //! Window functions for spectral analysis.
 
-use std::f64::consts::TAU;
+use alloc::{vec, vec::Vec};
+use core::f64::consts::TAU;
+
+use crate::math;
 
 /// A window function: a taper applied to a block of samples before transforming it, so the
 /// block's abrupt ends don't smear energy across the spectrum.
@@ -53,7 +56,11 @@ impl Window {
     pub fn at(self, x: f64) -> f64 {
         let [a0, a1, a2] = self.coefficients();
         let angle = TAU * x;
-        a2.mul_add((2.0 * angle).cos(), a1.mul_add(-angle.cos(), a0))
+        math::mul_add(
+            a2,
+            math::cos(2.0 * angle),
+            math::mul_add(a1, -math::cos(angle), a0),
+        )
     }
 
     /// The window's `len` weights for spectral analysis: sample `i` at `x = i/len`, so the
@@ -105,7 +112,7 @@ impl Window {
     #[must_use]
     pub fn power_gain(self) -> f64 {
         let [a0, a1, a2] = self.coefficients();
-        (0.5 * a2).mul_add(a2, (0.5 * a1).mul_add(a1, a0 * a0))
+        math::mul_add(0.5 * a2, a2, math::mul_add(0.5 * a1, a1, a0 * a0))
     }
 
     /// The window's equivalent noise bandwidth, in bins: 1.0 for rectangular, 1.5 for

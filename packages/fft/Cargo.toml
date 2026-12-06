@@ -13,7 +13,12 @@ version     = "0.1.0"
 [package.metadata]
 examples = true
 
+[dependencies]
+libm = { workspace = true }
+
 [features]
-default = []
+default = ["std"]
+
+std = []
 
 fail-on-warnings = []

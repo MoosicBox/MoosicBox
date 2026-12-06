@@ -1,10 +1,12 @@
 //! A double-precision complex number.
 
-use std::{
+use core::{
     fmt,
     iter::Sum,
     ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign},
 };
+
+use crate::math;
 
 /// A complex number `re + im·i` in double precision.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -32,7 +34,7 @@ impl Complex {
     /// The point at `angle` radians on the unit circle: `cos(angle) + sin(angle)·i`.
     #[must_use]
     pub fn cis(angle: f64) -> Self {
-        let (sin, cos) = angle.sin_cos();
+        let (sin, cos) = math::sin_cos(angle);
         Self::new(cos, sin)
     }
 
@@ -51,19 +53,19 @@ impl Complex {
     /// The magnitude (absolute value) `√(re² + im²)`, computed without undue overflow.
     #[must_use]
     pub fn norm(self) -> f64 {
-        self.re.hypot(self.im)
+        math::hypot(self.re, self.im)
     }
 
     /// The squared magnitude `re² + im²` (the power).
     #[must_use]
     pub fn norm_sqr(self) -> f64 {
-        self.re.mul_add(self.re, self.im * self.im)
+        math::mul_add(self.re, self.re, self.im * self.im)
     }
 
     /// The phase angle in radians, in `(-π, π]`.
     #[must_use]
     pub fn arg(self) -> f64 {
-        self.im.atan2(self.re)
+        math::atan2(self.im, self.re)
     }
 
     /// Both parts multiplied by `factor`.

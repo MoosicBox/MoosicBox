@@ -11431,6 +11431,9 @@ dependencies = [
 [[package]]
 name = "moosicbox_fft"
 version = "0.1.0"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "moosicbox_files"

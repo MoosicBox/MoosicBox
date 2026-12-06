@@ -15,7 +15,7 @@ examples = false
 
 [dependencies]
 moosicbox_audio_pipeline_models = { workspace = true }
-moosicbox_fft                   = { workspace = true }
+moosicbox_fft                   = { workspace = true, features = ["std"] }
 switchy_async                   = { workspace = true, features = ["tokio"] }
 switchy_thread                  = { workspace = true, features = ["std"] }
 switchy_time                    = { workspace = true, features = ["std"] }

@@ -1,6 +1,7 @@
 //! Complex FFT plans for any length.
 
-use std::f64::consts::{PI, TAU};
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::f64::consts::{PI, TAU};
 
 use crate::{Complex, FftError};
 
