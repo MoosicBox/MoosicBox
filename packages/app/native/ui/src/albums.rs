@@ -220,7 +220,7 @@ pub fn album_page_content(
                         )) }
                     }
                     div direction=row gap=5 padding-top=5 {
-                        @for version in album.versions.iter().cloned() {
+                        @for version in versions.iter().map(AlbumVersionQuality::from) {
                             @let selected = selected_version.is_some_and(|x| same_version(&version, &x.into()));
                             anchor
                                 href=(
@@ -1356,6 +1356,53 @@ mod tests {
         .collect();
 
         assert!(html.contains("sampleRate=96000"), "{html}");
+    }
+
+    #[test_log::test]
+    fn test_album_page_shows_a_pill_per_version_not_per_quality() {
+        let state = State {
+            connection: Some(moosicbox_app_models::Connection {
+                name: "Test".into(),
+                api_url: "http://host".into(),
+                profile: None,
+                token: None,
+            }),
+            ..State::default()
+        };
+        // One version holding tracks in two qualities: the album lists both
+        // qualities, but there is only one version to pick
+        let version = ApiAlbumVersion {
+            tracks: vec![],
+            format: Some(moosicbox_music_models::AudioFormat::Source),
+            bit_depth: Some(16),
+            sample_rate: Some(44_100),
+            channels: None,
+            source: TrackApiSource::Local,
+        };
+        let album = ApiAlbum {
+            versions: [44_100, 96_000]
+                .into_iter()
+                .map(|sample_rate| AlbumVersionQuality {
+                    sample_rate: Some(sample_rate),
+                    ..(&version).into()
+                })
+                .collect(),
+            ..ApiAlbum::default()
+        };
+
+        let html: String = album_page_content(
+            &state,
+            &album,
+            std::slice::from_ref(&version),
+            None,
+            &LikedTracks::default(),
+        )
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+
+        assert!(html.contains("sampleRate=44100"), "{html}");
+        assert!(!html.contains("sampleRate=96000"), "{html}");
     }
 
     mod show_played_albums_tests {
