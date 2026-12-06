@@ -43,6 +43,7 @@ async-recursion     = { workspace = true, optional = true }
 moosicbox_audiotags = { workspace = true, optional = true }
 moosicbox_lofty     = { workspace = true, optional = true }
 mp3-duration        = { workspace = true, optional = true }
+switchy_env         = { workspace = true, optional = true, features = ["std"] }
 
 # Watch Dependencies
 notify = { workspace = true, optional = true, features = ["macos_fsevent"] }
@@ -93,6 +94,7 @@ fail-on-warnings = [
     "moosicbox_search/fail-on-warnings",
     "switchy_async/fail-on-warnings",
     "switchy_database/fail-on-warnings",
+    "switchy_env?/fail-on-warnings",
     "switchy_http/fail-on-warnings",
     "switchy_time/fail-on-warnings",
 ]
@@ -117,6 +119,7 @@ local = [
     "dep:moosicbox_lofty",
     "dep:moosicbox_os_interop",
     "dep:mp3-duration",
+    "dep:switchy_env",
 ]
 watch = [
     "dep:moosicbox_profiles",

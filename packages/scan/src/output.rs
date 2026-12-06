@@ -908,6 +908,9 @@ impl ScanOutput {
                 .as_millis()
         );
 
+        // An album that was missing is back once it has a track that's there
+        db::update_missing_albums_and_artists(db).await?;
+
         let end = switchy_time::now();
         log::info!(
             "Finished db update for scan in {}ms",

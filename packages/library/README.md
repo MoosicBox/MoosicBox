@@ -316,6 +316,17 @@ and tracks, and hiding an album hides its tracks. A hidden album or artist
 still opens by its ID, and lists what it holds apart from items hidden
 themselves. Tracks asked for by ID, like those in a queue or playlist, come
 back whether they're hidden or not.
+
+### Missing Tracks
+
+A scan marks a local track missing when its file is gone
+(`db::set_tracks_missing()`). Missing tracks are left out of listings, search
+and album and artist playback whatever `Hidden` says, and so are albums all of
+whose tracks are missing and artists all of whose albums are. They still come
+back by ID, and a missing album opened by its ID shows what it was.
+`db::purge_missing_tracks()` deletes the tracks missing for longer than a
+number of days with the albums and artists they leave empty; the scan package
+decides when.
 Listings show hidden items too when asked: `AlbumsRequest::include_hidden`,
 or `includeHidden=true` on the `/favorites/albums`, `/favorites/artists`
 and `/favorites/tracks` endpoints.

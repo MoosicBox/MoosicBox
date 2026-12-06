@@ -252,7 +252,7 @@ pub async fn get_albums(db: &LibraryDatabase) -> Result<Arc<Vec<LibraryAlbum>>, 
     let start = switchy_time::now();
     let albums = get_or_set_to_cache(request, || async {
         Ok::<CacheItemType, GetAlbumsError>(CacheItemType::Albums(Arc::new(
-            db::get_albums(db, db::Hidden::Include).await?,
+            db::get_all_albums(db).await?,
         )))
     })
     .await?

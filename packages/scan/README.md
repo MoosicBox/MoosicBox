@@ -235,6 +235,28 @@ The local scanner (`local.rs`):
 3. Extracts metadata using `moosicbox_audiotags` and `moosicbox_lofty`
 4. Searches for cover art in album directories or embedded in files
 5. Updates the library database with discovered tracks
+6. Marks the tracks whose files are gone missing, finds missing ones that are back, and purges ones missing for too long (`missing.rs`, see below)
+
+### Missing Files
+
+A track whose file a scan doesn't find any more is marked missing rather than
+deleted. It stays in the library, so likes, playlists and play history keep
+it, but it's left out of the listings, search, and album and artist playback.
+Albums all of whose tracks are missing drop out too, as do artists all of
+whose albums are. When a later scan finds the file again, the track is back
+as it was.
+
+A scan only marks tracks missing when it can tell their files are gone:
+
+- When the scan path can't be reached, or is an empty folder, as an unplugged
+  drive or an unmounted network share leaves, none of its tracks are marked
+- Tracks in a folder that's there but can't be read are left as they are
+- A folder deleted from a scan path that's there takes its tracks with it
+
+Tracks missing for longer than 30 days are purged after a scan: deleted from
+the library, with the albums and artists they leave without tracks.
+`MOOSICBOX_PURGE_MISSING_TRACKS_AFTER_DAYS` changes how many days, and `0`
+keeps missing tracks until their files come back.
 
 ### Scanning Changed Folders
 
@@ -248,7 +270,7 @@ until turned on) has its local scan paths watched for changes (`watch.rs`):
 
 Call `moosicbox_scan::watch::refresh(profile, &db)` when a profile is loaded
 and whenever its settings or scan paths change; the API endpoints do this
-themselves. Deleting files doesn't yet remove their tracks from the library.
+themselves. Deleted files mark their tracks missing (see Missing Files).
 
 ### Music API Scanning
 

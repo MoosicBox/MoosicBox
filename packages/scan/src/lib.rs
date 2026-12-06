@@ -54,6 +54,8 @@ pub mod local;
 /// Lyrics of local audio files, from their tags or `.lrc` files next to them.
 #[cfg(feature = "local")]
 pub mod lyrics;
+#[cfg(feature = "local")]
+pub mod missing;
 #[cfg(feature = "watch")]
 pub mod watch;
 

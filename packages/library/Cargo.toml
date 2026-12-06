@@ -35,6 +35,7 @@ actix-web = { workspace = true, optional = true }
 utoipa    = { workspace = true, optional = true }
 
 async-recursion = { workspace = true }
+chrono          = { workspace = true }
 enum-as-inner   = { workspace = true }
 futures         = { workspace = true }
 log             = { workspace = true }

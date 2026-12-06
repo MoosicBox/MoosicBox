@@ -340,6 +340,13 @@ Database backups are set up with `MOOSICBOX_BACKUPS`, `MOOSICBOX_BACKUP_INTERVAL
 `MOOSICBOX_BACKUPS=true`; backups can be made and restored through
 `/backup` either way.
 
+A track whose file is deleted from a scan path is marked missing by the next
+scan and left out of the library until its file is back. Tracks missing for
+longer than 30 days are then purged; `MOOSICBOX_PURGE_MISSING_TRACKS_AFTER_DAYS`
+changes that, and `0` keeps them. A scan path that can't be reached or is empty,
+like an unplugged drive, marks nothing missing. See the
+[scan package](../scan/README.md#missing-files).
+
 ### Database Setup
 
 #### SQLite (Default)

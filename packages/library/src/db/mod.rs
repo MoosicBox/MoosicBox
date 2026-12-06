@@ -4,7 +4,9 @@
 //! artists, albums, tracks, and their relationships. It handles CRUD operations and
 //! complex queries for the library database.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::NaiveDateTime;
 
 use moosicbox_json_utils::{
     ParseError, ToValueType,
@@ -14,7 +16,7 @@ use moosicbox_music_models::{
     ApiSource, AudioFormat, PlaybackQuality, TrackApiSource, TrackSize, id::Id,
 };
 use switchy_database::{
-    DatabaseError, DatabaseValue, boxed,
+    Database, DatabaseError, DatabaseValue, boxed,
     profiles::LibraryDatabase,
     query::{
         BooleanExpression, FilterableQuery, JoinCondition, SelectQuery, SortDirection, coalesce,
@@ -179,14 +181,42 @@ fn not_hidden(table: &str) -> Box<dyn BooleanExpression> {
     Box::new(where_eq(format!("{table}.hidden"), DatabaseValue::Int64(0)))
 }
 
-/// The filters that keep the albums `hidden` says to, in a query that joins
-/// `albums` with `artists`.
-fn album_hidden_filters(hidden: Hidden) -> Vec<Box<dyn BooleanExpression>> {
+/// The filters that keep the albums the library lists, with the hidden ones
+/// `hidden` says to, in a query that joins `albums` with `artists`. Missing
+/// albums are never listed.
+fn listed_album_filters(hidden: Hidden) -> Vec<Box<dyn BooleanExpression>> {
+    let mut filters = vec![not_missing("albums")];
     match hidden {
-        Hidden::Exclude => vec![not_hidden("albums"), not_hidden("artists")],
-        Hidden::ExcludeOwn => vec![not_hidden("albums")],
-        Hidden::Include => vec![],
+        Hidden::Exclude => filters.extend([not_hidden("albums"), not_hidden("artists")]),
+        Hidden::ExcludeOwn => filters.push(not_hidden("albums")),
+        Hidden::Include => {}
     }
+    filters
+}
+
+/// The filter that keeps the rows of `table` that a scan found, leaving out
+/// missing ones: tracks whose file is gone, and albums and artists all of
+/// whose tracks are.
+fn not_missing(table: &str) -> Box<dyn BooleanExpression> {
+    Box::new(where_eq(
+        format!("{table}.missing_since"),
+        DatabaseValue::Null,
+    ))
+}
+
+/// The filter that keeps the rows of `table` a scan found missing.
+fn is_missing(table: &str) -> Box<dyn BooleanExpression> {
+    Box::new(where_not_eq(
+        format!("{table}.missing_since"),
+        DatabaseValue::Null,
+    ))
+}
+
+/// The condition a joined `tracks` row meets when it counts towards its
+/// album's versions: it isn't missing, unless the whole album is, so a
+/// missing album opened by its ID still shows what it was.
+fn track_counts_for_album() -> Vec<Box<dyn BooleanExpression>> {
+    vec![not_missing("tracks"), is_missing("albums")]
 }
 
 /// The filter that keeps the rows of `table` that are hidden themselves.
@@ -284,8 +314,9 @@ pub async fn get_hidden_tracks(
 }
 
 /// The artists the library lists, keeping the hidden ones `hidden` says to.
+/// Missing artists, all of whose tracks are gone, are never listed.
 fn listed_artists(hidden: Hidden) -> SelectQuery<'static> {
-    let query = select("artists");
+    let query = select("artists").filter(not_missing("artists"));
     match hidden {
         Hidden::Exclude | Hidden::ExcludeOwn => query.filter(not_hidden("artists")),
         Hidden::Include => query,
@@ -353,7 +384,21 @@ pub async fn get_albums(
     hidden: Hidden,
 ) -> Result<Vec<LibraryAlbum>, DatabaseFetchError> {
     albums_with_versions()
-        .filters(album_hidden_filters(hidden))
+        .filters(listed_album_filters(hidden))
+        .execute(&**db)
+        .await?
+        .as_model_mapped()
+}
+
+/// Retrieves every album in the library with audio format information,
+/// hidden and missing ones too, for looking albums up rather than listing
+/// them.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn get_all_albums(db: &LibraryDatabase) -> Result<Vec<LibraryAlbum>, DatabaseFetchError> {
+    albums_with_versions()
         .execute(&**db)
         .await?
         .as_model_mapped()
@@ -428,6 +473,7 @@ fn albums_with_versions() -> SelectQuery<'static> {
         )
         .sort("albums.id", SortDirection::Desc)
         .where_or(playable_track())
+        .where_or(track_counts_for_album())
 }
 
 /// The condition a joined `tracks`/`track_sizes` row meets when it gives its
@@ -457,6 +503,7 @@ fn playable_album_ids(sources: Option<&[TrackApiSource]>) -> SelectQuery<'static
             ),
         )
         .where_or(playable_track())
+        .filter(not_missing("tracks"))
         .filter_if_some(sources.map(|sources| {
             where_in(
                 "tracks.source",
@@ -515,7 +562,7 @@ fn albums_matching(filter: &AlbumsFilter<'_>) -> SelectQuery<'static> {
         )
         .where_in("albums.id", playable_album_ids(filter.sources))
         .filter_if_some(filter.artist_id.map(|id| where_eq("albums.artist_id", id)))
-        .filters(album_hidden_filters(filter.hidden))
+        .filters(listed_album_filters(filter.hidden))
 }
 
 /// Sorts an [`albums_matching`] query into `order`.
@@ -809,6 +856,7 @@ pub async fn get_first_album_tracks(
     let query = select_tracks()
         .where_eq("tracks.album_id", album_id)
         .filter(not_hidden("tracks"))
+        .filter(not_missing("tracks"))
         .sort("number", SortDirection::Asc)
         .sort("tracks.id", SortDirection::Asc)
         .sort("track_sizes.id", SortDirection::Asc);
@@ -832,6 +880,7 @@ pub async fn count_album_tracks(
     let row = track_rows()
         .where_eq("tracks.album_id", album_id)
         .filter(not_hidden("tracks"))
+        .filter(not_missing("tracks"))
         .project_as(count_all(), "count")
         .execute_first(&**db)
         .await?
@@ -840,11 +889,13 @@ pub async fn count_album_tracks(
     Ok(row.to_value("count")?)
 }
 
-/// One row per album of the artist, leaving out the ones hidden themselves.
+/// One row per album of the artist, leaving out the ones hidden themselves
+/// and missing ones.
 fn artist_album_rows(artist_id: &Id) -> SelectQuery<'static> {
     select("albums")
         .where_eq("albums.artist_id", artist_id)
         .filter(not_hidden("albums"))
+        .filter(not_missing("albums"))
 }
 
 /// Retrieves the albums of an artist, leaving out the ones hidden
@@ -929,6 +980,8 @@ pub async fn get_first_artist_albums(
         )
         .where_eq("albums.artist_id", artist_id)
         .filter(not_hidden("albums"))
+        .filter(not_missing("albums"))
+        .where_or(track_counts_for_album())
         .filter_if_some(ids.map(|ids| where_in("albums.id", ids)))
         .sort("albums.id", SortDirection::Desc)
         .execute(&**db)
@@ -1209,12 +1262,13 @@ fn track_filters(ids: Option<&[Id]>, hidden: Hidden) -> Option<Vec<Box<dyn Boole
         (Some([]), _) => None,
         (Some(ids), _) => Some(vec![Box::new(where_in("tracks.id", ids.to_vec()))]),
         (None, Hidden::Exclude) => Some(vec![
+            not_missing("tracks"),
             not_hidden("tracks"),
             not_hidden("albums"),
             not_hidden("artists"),
         ]),
-        (None, Hidden::ExcludeOwn) => Some(vec![not_hidden("tracks")]),
-        (None, Hidden::Include) => Some(vec![]),
+        (None, Hidden::ExcludeOwn) => Some(vec![not_missing("tracks"), not_hidden("tracks")]),
+        (None, Hidden::Include) => Some(vec![not_missing("tracks")]),
     }
 }
 
@@ -1405,6 +1459,319 @@ pub async fn clear_library(db: &LibraryDatabase) -> Result<ClearedLibrary, Datab
             Err(e)
         }
     }
+}
+
+/// How many IDs go in one `IN (...)` list, well under every database's limit
+/// on bound values.
+const IDS_PER_QUERY: usize = 500;
+
+/// A local track's file, as the library last saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalTrackFile {
+    /// The track's ID.
+    pub id: u64,
+    /// The path of the track's file.
+    pub file: String,
+    /// Whether a scan found the file gone.
+    pub missing: bool,
+}
+
+/// Retrieves the files of every local track in the library, missing ones
+/// too, lowest track ID first.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn get_local_track_files(
+    db: &LibraryDatabase,
+) -> Result<Vec<LocalTrackFile>, DatabaseFetchError> {
+    db.select("tracks")
+        .columns(&["id", "file", "missing_since"])
+        .where_eq("source", TrackApiSource::Local.to_string())
+        .where_not_eq("file", DatabaseValue::Null)
+        .sort("id", SortDirection::Asc)
+        .execute(&**db)
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(LocalTrackFile {
+                id: row.to_value("id")?,
+                file: row.to_value("file")?,
+                missing: row.get("missing_since").is_some_and(|x| !x.is_null()),
+            })
+        })
+        .collect()
+}
+
+/// Marks the tracks with `ids` missing, or found again when `missing` is
+/// false. Returns how many tracks changed.
+///
+/// A track already marked missing keeps the time it went missing. Their
+/// albums and artists are then brought up to date with
+/// [`update_missing_albums_and_artists`].
+///
+/// Missing tracks stay in the library, so likes, playlists and history keep
+/// them, but they're left out of its listings, search and album and artist
+/// playback until they're found again or purged with
+/// [`purge_missing_tracks`].
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn set_tracks_missing(
+    db: &LibraryDatabase,
+    ids: &[u64],
+    missing: bool,
+) -> Result<usize, DatabaseFetchError> {
+    let mut changed = 0;
+    for ids in ids.chunks(IDS_PER_QUERY) {
+        let (value, filter) = if missing {
+            (DatabaseValue::Now, not_missing("tracks"))
+        } else {
+            (DatabaseValue::Null, is_missing("tracks"))
+        };
+        changed += db
+            .update("tracks")
+            .value("missing_since", value)
+            .where_in("tracks.id", ids.to_vec())
+            .filter(filter)
+            .execute(&**db)
+            .await?
+            .len();
+    }
+
+    if changed > 0 {
+        update_missing_albums_and_artists(db).await?;
+    }
+
+    Ok(changed)
+}
+
+/// Brings which albums and artists are missing up to date with their tracks.
+///
+/// An album is missing while it has tracks and every one of them is
+/// missing, and an artist while they have albums and every one of them is.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn update_missing_albums_and_artists(db: &LibraryDatabase) -> Result<(), DatabaseError> {
+    let found_tracks = || {
+        select("tracks")
+            .project(qualified_column("tracks", "album_id"))
+            .filter(not_missing("tracks"))
+    };
+    db.update("albums")
+        .value("missing_since", DatabaseValue::Null)
+        .filter(is_missing("albums"))
+        .where_in("albums.id", found_tracks())
+        .execute(&**db)
+        .await?;
+    db.update("albums")
+        .value("missing_since", DatabaseValue::Now)
+        .filter(not_missing("albums"))
+        .where_in(
+            "albums.id",
+            select("tracks").project(qualified_column("tracks", "album_id")),
+        )
+        .where_not_in("albums.id", found_tracks())
+        .execute(&**db)
+        .await?;
+
+    let found_albums = || {
+        select("albums")
+            .project(qualified_column("albums", "artist_id"))
+            .filter(not_missing("albums"))
+    };
+    db.update("artists")
+        .value("missing_since", DatabaseValue::Null)
+        .filter(is_missing("artists"))
+        .where_in("artists.id", found_albums())
+        .execute(&**db)
+        .await?;
+    db.update("artists")
+        .value("missing_since", DatabaseValue::Now)
+        .filter(not_missing("artists"))
+        .where_in(
+            "artists.id",
+            select("albums").project(qualified_column("albums", "artist_id")),
+        )
+        .where_not_in("artists.id", found_albums())
+        .execute(&**db)
+        .await?;
+
+    Ok(())
+}
+
+/// What was removed from the library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RemovedItems {
+    /// How many artists were removed.
+    pub artists: usize,
+    /// How many albums were removed.
+    pub albums: usize,
+    /// How many tracks were removed.
+    pub tracks: usize,
+}
+
+/// Deletes the tracks that have been missing for more than `days` days, with
+/// what's known about them, then the albums and artists they leave without
+/// tracks. It's all or nothing.
+///
+/// # Errors
+///
+/// * If there was a database error, in which case nothing is deleted
+pub async fn purge_missing_tracks(
+    db: &LibraryDatabase,
+    days: u32,
+) -> Result<RemovedItems, DatabaseFetchError> {
+    // Compared here rather than in SQL, as not every database can subtract
+    // days from now in a filter
+    let now = switchy_time::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |x| x.as_secs());
+    let cutoff = i64::try_from(now.saturating_sub(u64::from(days) * 24 * 60 * 60))
+        .ok()
+        .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0))
+        .map(|x| x.naive_utc())
+        .unwrap_or_default();
+
+    let mut ids = vec![];
+    for row in &db
+        .select("tracks")
+        .columns(&["id", "missing_since"])
+        .filter(is_missing("tracks"))
+        .execute(&**db)
+        .await?
+    {
+        let since: NaiveDateTime = row.to_value("missing_since")?;
+        if since < cutoff {
+            ids.push(row.to_value::<u64>("id")?);
+        }
+    }
+
+    if ids.is_empty() {
+        return Ok(RemovedItems::default());
+    }
+
+    remove_from_library(db, &ids, &[], &[]).await
+}
+
+/// Deletes the tracks with `track_ids` and what's known about them, then the
+/// albums among theirs and `album_ids` left without tracks, then the artists
+/// among theirs and `artist_ids` left without albums. It's all or nothing.
+///
+/// # Errors
+///
+/// * If there was a database error, in which case nothing is deleted
+async fn remove_from_library(
+    db: &LibraryDatabase,
+    track_ids: &[u64],
+    album_ids: &[u64],
+    artist_ids: &[u64],
+) -> Result<RemovedItems, DatabaseFetchError> {
+    let tx = db.begin_transaction().await?;
+    let result = remove_rows(&*tx, track_ids, album_ids, artist_ids).await;
+
+    match result {
+        Ok(removed) => {
+            tx.commit().await?;
+            Ok(removed)
+        }
+        Err(e) => {
+            tx.rollback().await?;
+            Err(e)
+        }
+    }
+}
+
+/// The IDs in the `column` of `table`'s rows whose `filter_column` is one of
+/// `ids`.
+async fn ids_where_in(
+    db: &dyn Database,
+    table: &str,
+    column: &str,
+    filter_column: &str,
+    ids: &[u64],
+) -> Result<BTreeSet<u64>, DatabaseFetchError> {
+    let mut found = BTreeSet::new();
+    for ids in ids.chunks(IDS_PER_QUERY) {
+        for row in db
+            .select(table)
+            .columns(&[column])
+            .where_in(filter_column, ids.to_vec())
+            .execute(db)
+            .await?
+        {
+            found.insert(row.to_value(column)?);
+        }
+    }
+    Ok(found)
+}
+
+/// Deletes the rows of `table`, and their `api_sources`, whose IDs are `ids`.
+/// Returns how many rows of `table` were deleted.
+async fn delete_with_api_sources(
+    db: &dyn Database,
+    table: &str,
+    ids: &[u64],
+) -> Result<usize, DatabaseError> {
+    let mut deleted = 0;
+    for ids in ids.chunks(IDS_PER_QUERY) {
+        db.delete("api_sources")
+            .where_eq("entity_type", table)
+            .where_in("entity_id", ids.to_vec())
+            .execute(db)
+            .await?;
+        deleted += db
+            .delete(table)
+            .where_in("id", ids.to_vec())
+            .execute(db)
+            .await?
+            .len();
+    }
+    Ok(deleted)
+}
+
+/// [`remove_from_library`]'s work, in `db`'s transaction.
+async fn remove_rows(
+    db: &dyn Database,
+    track_ids: &[u64],
+    album_ids: &[u64],
+    artist_ids: &[u64],
+) -> Result<RemovedItems, DatabaseFetchError> {
+    let mut removed = RemovedItems::default();
+
+    let mut albums = ids_where_in(db, "tracks", "album_id", "id", track_ids).await?;
+    albums.extend(album_ids);
+
+    for ids in track_ids.chunks(IDS_PER_QUERY) {
+        db.delete("track_sizes")
+            .where_in("track_id", ids.to_vec())
+            .execute(db)
+            .await?;
+    }
+    removed.tracks = delete_with_api_sources(db, "tracks", track_ids).await?;
+
+    let albums = albums.into_iter().collect::<Vec<_>>();
+    let kept_albums = ids_where_in(db, "tracks", "album_id", "album_id", &albums).await?;
+    let empty_albums = albums
+        .into_iter()
+        .filter(|id| !kept_albums.contains(id))
+        .collect::<Vec<_>>();
+    let mut artists = ids_where_in(db, "albums", "artist_id", "id", &empty_albums).await?;
+    artists.extend(artist_ids);
+    removed.albums = delete_with_api_sources(db, "albums", &empty_albums).await?;
+
+    let artists = artists.into_iter().collect::<Vec<_>>();
+    let kept_artists = ids_where_in(db, "albums", "artist_id", "artist_id", &artists).await?;
+    let empty_artists = artists
+        .into_iter()
+        .filter(|id| !kept_artists.contains(id))
+        .collect::<Vec<_>>();
+    removed.artists = delete_with_api_sources(db, "artists", &empty_artists).await?;
+
+    Ok(removed)
 }
 
 /// Adds a single artist to the database and returns the created/existing artist.
@@ -1877,6 +2244,8 @@ mod tests {
 
     use moosicbox_music_api_models::{AlbumFilters, AlbumsRequest};
 
+    use switchy_database::sql_interval::SqlInterval;
+
     use super::*;
 
     async fn library() -> LibraryDatabase {
@@ -2113,5 +2482,145 @@ mod tests {
         let db = library().await;
 
         assert!(!set_hidden(&db, HiddenKind::Album, 404, true).await.unwrap());
+    }
+
+    async fn count(db: &LibraryDatabase, table: &str) -> usize {
+        db.select(table).execute(&**db).await.unwrap().len()
+    }
+
+    /// Makes the missing track `id` look like it went missing `days` ago.
+    async fn missing_for(db: &LibraryDatabase, id: u64, days: i32) {
+        db.update("tracks")
+            .value(
+                "missing_since",
+                DatabaseValue::NowPlus(SqlInterval::from_days(-days)),
+            )
+            .where_eq("id", id)
+            .execute(&**db)
+            .await
+            .unwrap();
+    }
+
+    /// The IDs of the tracks "a", "b" and "c".
+    async fn track_ids(db: &LibraryDatabase) -> Vec<u64> {
+        get_local_track_files(db)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|x| x.id)
+            .collect()
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_a_missing_track_is_left_out_of_listings_but_found_by_id() {
+        let Library { db, one, a, .. } = two_artists().await;
+
+        assert_eq!(set_tracks_missing(&db, &[a], true).await.unwrap(), 1);
+        // Marking it again changes nothing
+        assert_eq!(set_tracks_missing(&db, &[a], true).await.unwrap(), 0);
+
+        assert_eq!(all_tracks(&db).await, ["b", "c"]);
+        assert_eq!(count_tracks(&db, None, Hidden::Include).await.unwrap(), 2);
+        assert_eq!(
+            titles(get_album_tracks(&db, &one.into()).await.unwrap()),
+            ["b"]
+        );
+        assert_eq!(count_album_tracks(&db, &one.into()).await.unwrap(), 1);
+        assert_eq!(
+            titles(get_tracks(&db, Some(&[a.into()])).await.unwrap()),
+            ["a"]
+        );
+        assert_eq!(albums(&db, Hidden::Exclude).await, ["One", "Two"]);
+        assert_eq!(artists(&db).await, ["First", "Second"]);
+        let files = get_local_track_files(&db).await.unwrap();
+        assert_eq!(
+            files.iter().map(|x| x.missing).collect::<Vec<_>>(),
+            [true, false, false]
+        );
+
+        assert_eq!(set_tracks_missing(&db, &[a], false).await.unwrap(), 1);
+        assert_eq!(all_tracks(&db).await, ["a", "b", "c"]);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_an_album_whose_tracks_are_all_missing_drops_out_with_its_artist() {
+        let Library {
+            db, first, one, a, ..
+        } = two_artists().await;
+        let ids = track_ids(&db).await;
+
+        set_tracks_missing(&db, &ids[..2], true).await.unwrap();
+
+        assert_eq!(all_tracks(&db).await, ["c"]);
+        for hidden in [Hidden::Exclude, Hidden::ExcludeOwn, Hidden::Include] {
+            assert_eq!(albums(&db, hidden).await, ["Two"]);
+        }
+        assert_eq!(artists(&db).await, ["Second"]);
+        assert_eq!(count_artists(&db, Hidden::Include).await.unwrap(), 1);
+        assert_eq!(
+            count_albums(&db, &AlbumsFilter::default()).await.unwrap(),
+            1
+        );
+        assert_eq!(count_artist_albums(&db, &first.into()).await.unwrap(), 0);
+        // It still opens by its ID, with what it was
+        let opened = get_albums_by_ids(&db, &[one]).await.unwrap();
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].title, "One");
+        assert!(
+            get_artist(&db, ApiSource::library_ref(), &first.into())
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        // One track coming back brings back the album and the artist
+        set_tracks_missing(&db, &[a], false).await.unwrap();
+        assert_eq!(albums(&db, Hidden::Exclude).await, ["One", "Two"]);
+        assert_eq!(artists(&db).await, ["First", "Second"]);
+        assert_eq!(
+            titles(get_album_tracks(&db, &one.into()).await.unwrap()),
+            ["a"]
+        );
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_purging_deletes_long_missing_tracks_and_what_they_leave_empty() {
+        let Library { db, .. } = two_artists().await;
+        let ids = track_ids(&db).await;
+        let (a, b) = (ids[0], ids[1]);
+
+        set_tracks_missing(&db, &[a, b], true).await.unwrap();
+        // Missing only since now, nothing is old enough
+        assert_eq!(
+            purge_missing_tracks(&db, 30).await.unwrap(),
+            RemovedItems::default()
+        );
+        assert_eq!(count(&db, "tracks").await, 3);
+
+        missing_for(&db, a, 40).await;
+        missing_for(&db, b, 10).await;
+        assert_eq!(
+            purge_missing_tracks(&db, 30).await.unwrap(),
+            RemovedItems {
+                tracks: 1,
+                ..RemovedItems::default()
+            }
+        );
+        assert_eq!(count(&db, "track_sizes").await, 2);
+        assert_eq!(count(&db, "albums").await, 2);
+
+        missing_for(&db, b, 31).await;
+        assert_eq!(
+            purge_missing_tracks(&db, 30).await.unwrap(),
+            RemovedItems {
+                artists: 1,
+                albums: 1,
+                tracks: 1,
+            }
+        );
+        assert_eq!(count(&db, "tracks").await, 1);
+        assert_eq!(count(&db, "track_sizes").await, 1);
+        assert_eq!(artists(&db).await, ["Second"]);
+        assert_eq!(albums(&db, Hidden::Include).await, ["Two"]);
     }
 }

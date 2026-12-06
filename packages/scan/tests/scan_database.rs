@@ -5,12 +5,16 @@
 
 use std::{path::Path, sync::Arc};
 
+use moosicbox_date_utils::chrono::{TimeDelta, Utc};
 use moosicbox_library::db::{self, Hidden};
 use moosicbox_music_models::{ApiSource, ApiSources, id::Id};
 use moosicbox_scan::{Scanner, event::ScanTask, local, output::ScanOutput};
 use pretty_assertions::assert_eq;
 use switchy_async::util::CancellationToken;
-use switchy_database::profiles::LibraryDatabase;
+use switchy_database::{
+    DatabaseValue, profiles::LibraryDatabase, query::FilterableQuery as _,
+    sql_interval::SqlInterval,
+};
 
 /// The music folder that gets scanned: two artists, each with an album.
 fn music_folder() -> tempfile::TempDir {
@@ -121,29 +125,200 @@ async fn scan_twice_then_add_sources(db: &LibraryDatabase) {
     );
 }
 
-#[test_log::test(switchy_async::test)]
-#[serial_test::serial]
-async fn scanning_a_folder_on_sqlite() {
+/// The IDs of the library's local tracks that are missing.
+async fn missing(db: &LibraryDatabase) -> Vec<u64> {
+    db::get_local_track_files(db)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|x| x.missing)
+        .map(|x| x.id)
+        .collect()
+}
+
+async fn track_count(db: &LibraryDatabase) -> usize {
+    db::get_local_track_files(db).await.unwrap().len()
+}
+
+async fn add_scan_path(db: &LibraryDatabase, path: &Path) {
+    db.insert("scan_locations")
+        .value("origin", "LOCAL")
+        .value("path", path.to_str().unwrap())
+        .execute(&**db)
+        .await
+        .unwrap();
+}
+
+/// Moves `file` in `folder` aside into `aside`, or back when `back`.
+fn move_file(folder: &Path, aside: &Path, file: &str, back: bool) {
+    let (from, to) = (folder.join(file), aside.join(file));
+    let (from, to) = if back { (to, from) } else { (from, to) };
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    std::fs::rename(from, to).unwrap();
+}
+
+/// Files deleted from the scan path go missing and come back, an
+/// unreachable or empty scan path marks nothing missing, a deleted folder
+/// inside a scan path does, and long-missing tracks are purged.
+/// `month_ago` is a time 31 days ago as `db` takes it.
+async fn missing_files_come_and_go(db: &LibraryDatabase, month_ago: DatabaseValue) {
+    let config = tempfile::tempdir().unwrap();
+    moosicbox_config::set_root_dir(config.path().to_path_buf());
+
+    let folder = music_folder();
+    let aside = tempfile::tempdir().unwrap();
+    add_scan_path(db, folder.path()).await;
+    scan(db, folder.path()).await;
+    let (artists, albums, tracks) = listings(db).await;
+    let ids = db::get_local_track_files(db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|x| x.id)
+        .collect::<Vec<_>>();
+
+    // The only track of Artist Two's album is deleted, so the album and the
+    // artist drop out with it, but the track is still there by its ID
+    let third = "Artist Two/Album B/01 Third.mp3";
+    move_file(folder.path(), aside.path(), third, false);
+    scan(db, folder.path()).await;
+    assert_eq!(
+        listings(db).await,
+        (
+            vec!["Artist One".to_string()],
+            vec!["Artist One - Album A".to_string()],
+            vec![
+                "1. First (Album A)".to_string(),
+                "2. Second (Album A)".to_string(),
+            ],
+        )
+    );
+    let gone = missing(db).await;
+    assert_eq!(gone.len(), 1);
+    assert_eq!(
+        db::get_tracks(db, Some(&[gone[0].into()]))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Back where it was, it's the same track again
+    move_file(folder.path(), aside.path(), third, true);
+    scan(db, folder.path()).await;
+    assert_eq!(
+        listings(db).await,
+        (artists.clone(), albums.clone(), tracks.clone())
+    );
+    assert_eq!(missing(db).await, Vec::<u64>::new());
+    let ids_again = db::get_local_track_files(db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|x| x.id)
+        .collect::<Vec<_>>();
+    assert_eq!(ids_again, ids);
+
+    // The whole scan path gone, as when its drive is unplugged, or an empty
+    // folder in its place, as an unmounted share leaves, marks nothing
+    let unplugged = aside.path().join("unplugged");
+    std::fs::rename(folder.path(), &unplugged).unwrap();
+    scan(db, folder.path()).await;
+    assert_eq!(missing(db).await, Vec::<u64>::new());
+    std::fs::create_dir(folder.path()).unwrap();
+    scan(db, folder.path()).await;
+    assert_eq!(missing(db).await, Vec::<u64>::new());
+    assert_eq!(
+        listings(db).await,
+        (artists.clone(), albums.clone(), tracks.clone())
+    );
+    std::fs::remove_dir(folder.path()).unwrap();
+    std::fs::rename(&unplugged, folder.path()).unwrap();
+
+    // A folder deleted from a scan path that's there, as the folder watcher
+    // scans it, takes its tracks with it
+    let album_a = folder.path().join("Artist One/Album A");
+    std::fs::rename(&album_a, aside.path().join("Album A")).unwrap();
+    scan(db, &album_a).await;
+    assert_eq!(missing(db).await.len(), 2);
+    assert_eq!(listings(db).await.0, ["Artist Two"]);
+
+    // Missing for longer than 30 days, they're purged with their album
+    // and artist
+    db.update("tracks")
+        .value("missing_since", month_ago)
+        .where_not_eq("missing_since", DatabaseValue::Null)
+        .execute(&**db)
+        .await
+        .unwrap();
+    scan(db, folder.path()).await;
+    assert_eq!(missing(db).await, Vec::<u64>::new());
+    assert_eq!(track_count(db).await, 1);
+    assert_eq!(
+        listings(db).await,
+        (
+            vec!["Artist Two".to_string()],
+            vec!["Artist Two - Album B".to_string()],
+            vec!["1. Third (Album B)".to_string()],
+        )
+    );
+    assert_eq!(
+        db::get_all_albums(db).await.unwrap().len(),
+        1,
+        "the emptied album is gone"
+    );
+}
+
+async fn sqlite() -> LibraryDatabase {
     let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
     moosicbox_schema::migrate_library_sqlite(&*db)
         .await
         .unwrap();
-    let db = LibraryDatabase::from(Arc::new(db));
+    LibraryDatabase::from(Arc::new(db))
+}
 
-    scan_twice_then_add_sources(&db).await;
+#[test_log::test(switchy_async::test)]
+#[serial_test::serial]
+async fn scanning_a_folder_on_sqlite() {
+    scan_twice_then_add_sources(&sqlite().await).await;
+}
+
+#[test_log::test(switchy_async::test)]
+#[serial_test::serial]
+async fn missing_files_on_sqlite() {
+    missing_files_come_and_go(
+        &sqlite().await,
+        DatabaseValue::NowPlus(SqlInterval::from_days(-31)),
+    )
+    .await;
 }
 
 /// Skipped when `POSTGRES_TEST_URL` is unset.
 #[test_log::test(switchy_async::test)]
 #[serial_test::serial]
 async fn scanning_a_folder_on_postgres() {
+    if let Some(db) = postgres("moosicbox_scan_database").await {
+        scan_twice_then_add_sources(&db).await;
+    }
+}
+
+/// Skipped when `POSTGRES_TEST_URL` is unset.
+#[test_log::test(switchy_async::test)]
+#[serial_test::serial]
+async fn missing_files_on_postgres() {
+    if let Some(db) = postgres("moosicbox_scan_missing").await {
+        let month_ago = Utc::now() - TimeDelta::days(31);
+        missing_files_come_and_go(&db, DatabaseValue::DateTime(month_ago.naive_utc())).await;
+    }
+}
+
+/// A new, migrated `PostgreSQL` library database called `name`, or `None`
+/// when `POSTGRES_TEST_URL` is unset.
+async fn postgres(name: &str) -> Option<LibraryDatabase> {
     use switchy_database::Database;
     use switchy_database_connection::{Credentials, init_postgres_sqlx};
 
-    let Ok(url) = std::env::var("POSTGRES_TEST_URL") else {
-        return;
-    };
-    let name = "moosicbox_scan_database";
+    let url = std::env::var("POSTGRES_TEST_URL").ok()?;
     let admin = Credentials::from_url(&url).unwrap();
     let creds = Credentials::new(
         admin.host().to_string(),
@@ -166,7 +341,5 @@ async fn scanning_a_folder_on_postgres() {
     moosicbox_schema::migrate_library_postgres(&*db)
         .await
         .unwrap();
-    let db = LibraryDatabase::from(Arc::new(db));
-
-    scan_twice_then_add_sources(&db).await;
+    Some(LibraryDatabase::from(Arc::new(db)))
 }

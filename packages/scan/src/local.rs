@@ -61,6 +61,11 @@ pub enum ScanError {
 
 /// Scans a local filesystem directory for music files.
 ///
+/// The library's tracks in the directory whose files are gone are marked
+/// missing, and missing ones that are back are found again: see
+/// [`crate::missing`]. Tracks missing for longer than
+/// [`crate::missing::purge_after_days`] are then purged.
+///
 /// # Errors
 ///
 /// * If the scan fails
@@ -70,14 +75,13 @@ pub async fn scan(
     token: CancellationToken,
     scanner: Scanner,
 ) -> Result<(), ScanError> {
-    let items = scan_dir(
-        Path::new(directory).to_path_buf(),
-        token.clone(),
-        scanner.clone(),
-    )
-    .await?;
+    let directory = Path::new(directory);
+    let listing = scan_dir(directory.to_path_buf(), token.clone(), scanner.clone()).await?;
 
-    scan_items(items, db, token, scanner).await
+    crate::missing::update_missing_tracks(db, directory, &listing).await?;
+    crate::missing::purge_missing_tracks(db).await?;
+
+    scan_items(listing.items, db, token, scanner).await
 }
 
 /// Processes scanned items and updates the database with extracted metadata.
@@ -713,13 +717,37 @@ pub enum ScanItem {
     },
 }
 
-#[allow(clippy::type_complexity)]
+/// What a scan found in a folder and the folders in it.
+#[derive(Default)]
+pub struct Listing {
+    /// The music files found.
+    pub items: Vec<ScanItem>,
+    /// The folders that are there but couldn't be read, so what's in them
+    /// is unknown.
+    pub unreadable: Vec<PathBuf>,
+}
+
+impl Listing {
+    fn extend(&mut self, other: Self) {
+        self.items.extend(other.items);
+        self.unreadable.extend(other.unreadable);
+    }
+
+    /// The paths of the music files found.
+    pub fn track_paths(&self) -> impl Iterator<Item = &Path> {
+        self.items.iter().filter_map(|item| match item {
+            ScanItem::Track { path, .. } => Some(path.as_path()),
+            ScanItem::AlbumCover { .. } | ScanItem::ArtistCover { .. } => None,
+        })
+    }
+}
+
 #[async_recursion]
 async fn process_dir_entry(
     p: DirEntry,
     token: CancellationToken,
     scanner: Scanner,
-) -> Result<Vec<ScanItem>, ScanError> {
+) -> Result<Listing, ScanError> {
     let metadata = p.metadata().await?;
 
     if metadata.is_dir() {
@@ -728,25 +756,37 @@ async fn process_dir_entry(
         && MUSIC_FILE_PATTERN.is_match(p.path().file_name().unwrap().to_str().unwrap())
     {
         scanner.increase_total(1).await;
-        Ok(vec![ScanItem::Track {
-            path: p.path(),
-            metadata,
-            track: None,
-        }])
+        Ok(Listing {
+            items: vec![ScanItem::Track {
+                path: p.path(),
+                metadata,
+                track: None,
+            }],
+            unreadable: vec![],
+        })
     } else {
-        Ok(vec![])
+        Ok(Listing::default())
     }
 }
 
-#[allow(clippy::type_complexity)]
+/// Lists the music files in the folder at `path` and the folders in it. A
+/// folder that isn't there has nothing in it, and one that can't be read is
+/// listed as unreadable.
 async fn scan_dir(
     path: PathBuf,
     token: CancellationToken,
     scanner: Scanner,
-) -> Result<Vec<ScanItem>, ScanError> {
-    let mut dir = match fs::read_dir(path).await {
+) -> Result<Listing, ScanError> {
+    let mut dir = match fs::read_dir(&path).await {
         Ok(dir) => dir,
-        Err(_err) => return Ok(vec![]),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Listing::default()),
+        Err(e) => {
+            log::warn!("Couldn't read the folder {}: {e}", path.display());
+            return Ok(Listing {
+                items: vec![],
+                unreadable: vec![path],
+            });
+        }
     };
 
     let mut entries = vec![];
@@ -758,13 +798,13 @@ async fn scan_dir(
     // Sort entries for deterministic processing
     entries.sort_by_key(tokio::fs::DirEntry::file_name);
 
-    let mut handles = vec![];
+    let mut listing = Listing::default();
 
     for entry in entries {
-        handles.extend(process_dir_entry(entry, token.clone(), scanner.clone()).await?);
+        listing.extend(process_dir_entry(entry, token.clone(), scanner.clone()).await?);
     }
 
-    Ok(handles)
+    Ok(listing)
 }
 
 #[cfg(test)]
