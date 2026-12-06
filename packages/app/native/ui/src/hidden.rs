@@ -122,7 +122,7 @@ pub fn listed_card(
 ) -> Containers {
     if hidden.contains(kind, id) {
         let url = format!("{}&{}", hidden_item_url(kind, id), from.query());
-        dimmed_card(&card_id(kind, id), card, &unhide_button(&url))
+        dimmed_card(&card_id(kind, id), card, &undo_button("Unhide", &url))
     } else if let Some(holder) = holder_hidden {
         dimmed_card(
             &card_id(kind, id),
@@ -155,14 +155,22 @@ fn dimmed_card(id: &str, card: &Containers, note: &Containers) -> Containers {
 
 /// Renders the hidden items page.
 #[must_use]
-pub fn hidden_page(state: &State, host: &str, items: &ApiHiddenItems) -> Containers {
-    page(state, &hidden_content(host, items))
+pub fn hidden_page(
+    state: &State,
+    host: &str,
+    items: &ApiHiddenItems,
+    excluded_files: &[String],
+) -> Containers {
+    page(state, &hidden_content(host, items, excluded_files))
 }
 
-/// Renders the hidden artists, albums and tracks, each with a way to unhide
-/// it. The unhide routes answer with this again.
+/// Renders the hidden artists, albums and tracks, and the removed files.
+///
+/// Each hidden item has a way to unhide it, and each music file removed from
+/// the library, which scans leave out, a way to let it back in. The routes
+/// that do either answer with this again.
 #[must_use]
-pub fn hidden_content(host: &str, items: &ApiHiddenItems) -> Containers {
+pub fn hidden_content(host: &str, items: &ApiHiddenItems, excluded_files: &[String]) -> Containers {
     let unhide = |kind, id: &Id| format!("{}&from=hidden", hidden_item_url(kind, id));
     let nothing_hidden =
         items.artists.is_empty() && items.albums.is_empty() && items.tracks.is_empty();
@@ -216,12 +224,13 @@ pub fn hidden_content(host: &str, items: &ApiHiddenItems) -> Containers {
                     }
                 }))
             }
+            (crate::removal::excluded_files(excluded_files))
         }
     }
 }
 
-/// Renders a titled list of hidden items.
-fn section(title: &str, rows: &Containers) -> Containers {
+/// Renders a titled list of the page's items.
+pub(crate) fn section(title: &str, rows: &Containers) -> Containers {
     container! {
         section gap=5 {
             h2 { (title) }
@@ -248,23 +257,24 @@ fn item_row(
                     div color=#888 { (subtitle) }
                 }
             }
-            (unhide_button(unhide_url))
+            (undo_button("Unhide", unhide_url))
         }
     }
 }
 
-/// Renders a button that unhides an item with a `DELETE` to `unhide_url`.
-fn unhide_button(unhide_url: &str) -> Containers {
+/// Renders a button labelled `label` that undoes something with a `DELETE`
+/// to `url`, like unhiding an item or letting a removed file back in.
+pub(crate) fn undo_button(label: &str, url: &str) -> Containers {
     container! {
         button
-            hx-delete=(unhide_url)
+            hx-delete=(url)
             border-radius=5
             background=#111
             border="2, #222"
             padding-x=10
             padding-y=5
         {
-            "Unhide"
+            (label)
         }
     }
 }
@@ -315,7 +325,7 @@ mod tests {
 
     #[test_log::test]
     fn test_the_hidden_page_unhides_each_item() {
-        let html = render(&hidden_content("http://host", &items()));
+        let html = render(&hidden_content("http://host", &items(), &[]));
 
         for title in ["Band", "Record", "Song"] {
             assert!(html.contains(title), "missing {title}");
@@ -329,7 +339,11 @@ mod tests {
 
     #[test_log::test]
     fn test_the_hidden_page_says_when_nothing_is_hidden() {
-        let html = render(&hidden_content("http://host", &ApiHiddenItems::default()));
+        let html = render(&hidden_content(
+            "http://host",
+            &ApiHiddenItems::default(),
+            &[],
+        ));
 
         assert!(html.contains("Nothing is hidden"));
         assert!(!html.contains("Unhide"));

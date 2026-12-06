@@ -24,6 +24,7 @@ pub mod playback_quality;
 pub mod playback_sessions;
 pub mod playlists;
 pub mod profile;
+pub mod removal;
 pub mod schedules;
 pub mod search;
 pub mod server;
@@ -1694,6 +1695,9 @@ pub enum DialogChoice<'a> {
     DeleteThenGo(&'a str, String, &'a str),
     /// Sends a `POST` to a route, whose response closes the dialog.
     Post(&'a str, String),
+    /// Loads a route, whose response replaces the dialog, like another
+    /// dialog that asks something further.
+    Get(&'a str, String),
     /// Closes the dialog without doing anything.
     Dismiss(&'a str),
 }
@@ -1822,6 +1826,18 @@ pub(crate) fn dialog_button(choice: DialogChoice<'_>) -> Containers {
                 padding-x=15
                 padding-y=8
                 hx-post=(url)
+            {
+                (label)
+            }
+        },
+        DialogChoice::Get(label, url) => container! {
+            button
+                border-radius=5
+                background=#111
+                border="2, #222"
+                padding-x=15
+                padding-y=8
+                hx-get=(url)
             {
                 (label)
             }

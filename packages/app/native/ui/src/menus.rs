@@ -11,7 +11,7 @@ use hyperchad::{
     actions::{ActionEffect, ActionType},
     template::{Containers, IntoActionEffect, container},
 };
-use moosicbox_library_models::HiddenKind;
+use moosicbox_library_models::{HiddenKind, LibraryItemKind};
 use moosicbox_music_models::{
     ApiSource, TrackApiSource,
     api::{ApiAlbum, ApiArtist, ApiTrack},
@@ -20,7 +20,7 @@ use moosicbox_music_models::{
 
 use crate::{
     Action, DIALOG_ID, DialogChoice, albums, artists::artist_page_url, dialog, dialog_button,
-    hidden, playlists, public_img,
+    hidden, playlists, public_img, removal::RemovedItem,
 };
 
 const ICON_SIZE: u16 = 16;
@@ -54,8 +54,8 @@ pub fn show_artist_menu(artist_id: &Id, api_source: &ApiSource) -> Action {
 }
 
 /// Renders a track's menu: queue it, add it to a playlist, like it, download
-/// it, hide it, or go to its album or artist. `liked` is whether it's liked,
-/// and `hidden` whether it's hidden.
+/// it, hide or remove it, or go to its album or artist. `liked` is whether
+/// it's liked, and `hidden` whether it's hidden.
 #[must_use]
 pub fn track_menu(track: &ApiTrack, liked: bool, hidden: bool) -> Containers {
     let queue = |next| Action::QueueTracks {
@@ -101,6 +101,7 @@ pub fn track_menu(track: &ApiTrack, liked: bool, hidden: bool) -> Containers {
                 )))
             }
             (hide_item(HiddenKind::Track, &track.track_id, &track.api_source, hidden))
+            (remove_item(LibraryItemKind::Track, &track.track_id, &track.api_source, &track.title))
             (link_item("Go to album", public_img!("album.svg"), &album_url))
             (link_item("Go to artist", public_img!("speaker-white.svg"), &artist_url))
         },
@@ -108,8 +109,8 @@ pub fn track_menu(track: &ApiTrack, liked: bool, hidden: bool) -> Containers {
 }
 
 /// Renders an album's menu: play or queue it, add it to a playlist,
-/// download it, hide it, or go to its artist. `hidden` is whether it's
-/// hidden.
+/// download it, hide or remove it, or go to its artist. `hidden` is whether
+/// it's hidden.
 #[must_use]
 pub fn album_menu(album: &ApiAlbum, hidden: bool) -> Containers {
     let album_query = format!(
@@ -153,14 +154,15 @@ pub fn album_menu(album: &ApiAlbum, hidden: bool) -> Containers {
                 (post_item("Download", public_img!("download-white.svg"), &format!("/download?{album_query}")))
             }
             (hide_item(HiddenKind::Album, &album.album_id, &album.api_source, hidden))
+            (remove_item(LibraryItemKind::Album, &album.album_id, &album.api_source, &album.title))
             (link_item("Go to artist", public_img!("speaker-white.svg"), &artist_url))
         },
     )
 }
 
 /// Renders an artist's menu: play or shuffle their albums and singles, queue
-/// them, hide the artist, or go to the artist's page. `hidden` is whether
-/// the artist is hidden.
+/// them, hide or remove the artist, or go to the artist's page. `hidden` is
+/// whether the artist is hidden.
 #[must_use]
 pub fn artist_menu(artist: &ApiArtist, hidden: bool) -> Containers {
     let play = |shuffle| Action::PlayArtist {
@@ -188,6 +190,7 @@ pub fn artist_menu(artist: &ApiArtist, hidden: bool) -> Containers {
             (action_item("Play next", public_img!("next-button-white.svg"), queue(true)))
             (action_item("Add to queue", public_img!("plus-white.svg"), queue(false)))
             (hide_item(HiddenKind::Artist, &artist.artist_id, &artist.api_source, hidden))
+            (remove_item(LibraryItemKind::Artist, &artist.artist_id, &artist.api_source, &artist.title))
             (link_item("Go to artist", public_img!("speaker-white.svg"), &artist_url))
         },
     )
@@ -205,6 +208,19 @@ fn hide_item(kind: HiddenKind, id: &Id, source: &ApiSource, hidden: bool) -> Con
             } @else {
                 (post_item("Hide", public_img!("eye-off-white.svg"), &url))
             }
+        }
+    }
+}
+
+/// Renders the item that asks whether to remove the item of `kind` with
+/// `id`, titled `title`, from the library. Only library items can be
+/// removed; others get no item.
+fn remove_item(kind: LibraryItemKind, id: &Id, source: &ApiSource, title: &str) -> Containers {
+    let item = RemovedItem { kind, id, title };
+
+    container! {
+        @if source.is_library() {
+            (get_item("Remove from library…", public_img!("trash-white.svg"), &item.confirm_url(false)))
         }
     }
 }
@@ -377,6 +393,29 @@ mod tests {
 
         let html = render(&album_menu(&album, true));
         assert!(html.contains("Unhide") && !html.contains(">Hide<"));
+    }
+
+    #[test_log::test]
+    fn test_library_items_can_be_removed_from_their_menus() {
+        let album = ApiAlbum {
+            album_id: Id::Number(3),
+            title: "Record".into(),
+            api_source: ApiSource::library(),
+            ..ApiAlbum::default()
+        };
+
+        let html = render(&album_menu(&album, false));
+        assert!(html.contains("Remove from library"));
+        assert!(
+            html.contains("hx-get=\"/library-items?kind=ALBUM&amp;id=3&amp;title=Record\""),
+            "{html}"
+        );
+
+        let streamed = ApiAlbum {
+            api_source: ApiSource::register("Remove", "Remove"),
+            ..album
+        };
+        assert!(!render(&album_menu(&streamed, false)).contains("/library-items"));
     }
 
     #[test_log::test]

@@ -45,8 +45,8 @@ pub async fn hidden_route(req: RouteRequest) -> Result<Content, RouteError> {
     let request = match req.method {
         Method::Get => {
             let state = convert_state(&STATE).await;
-            let items = fetch(&host).await?;
-            return Ok(titled(ui::hidden_page(&state, &host, &items), "Hidden").into());
+            let (items, excluded) = fetch(&host).await?;
+            return Ok(titled(ui::hidden_page(&state, &host, &items, &excluded), "Hidden").into());
         }
         Method::Post => CLIENT.post(&url),
         Method::Delete => CLIENT.delete(&url),
@@ -75,9 +75,9 @@ pub async fn hidden_route(req: RouteRequest) -> Result<Content, RouteError> {
     // A listing that unhid an item from its card gets the card back in place
     Ok(match req.query.get("from").map(String::as_str) {
         Some("hidden") => {
-            let items = fetch(&host).await?;
+            let (items, excluded) = fetch(&host).await?;
             Content::builder()
-                .with_fragments(ui::hidden_content(&host, &items))
+                .with_fragments(ui::hidden_content(&host, &items, &excluded))
                 .build()
         }
         Some("albums") => {
@@ -94,7 +94,7 @@ pub async fn hidden_route(req: RouteRequest) -> Result<Content, RouteError> {
             )
             .await?;
             // The album stays dimmed while its artist is hidden
-            let hidden = ui::HiddenItems::new(&fetch(&host).await?);
+            let hidden = ui::HiddenItems::new(&fetch_items(&host).await?);
             answer
                 .with_fragments(albums::listed_album(&host, &album, size, &hidden))
                 .build()
@@ -124,9 +124,22 @@ pub async fn hidden_route(req: RouteRequest) -> Result<Content, RouteError> {
 /// * [`RouteError::RouteFailed`] if the server returns an error response
 pub async fn fetch_hidden_items() -> Result<ui::HiddenItems, RouteError> {
     let host = server_host().await?;
-    Ok(ui::HiddenItems::new(&fetch(&host).await?))
+    Ok(ui::HiddenItems::new(&fetch_items(&host).await?))
 }
 
-async fn fetch(host: &str) -> Result<ApiHiddenItems, RouteError> {
+/// Fetches the hidden items, and the music files removed from the library
+/// that scans leave out, for the hidden items page.
+///
+/// # Errors
+///
+/// * [`RouteError::Reqwest`] if a request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn fetch(host: &str) -> Result<(ApiHiddenItems, Vec<String>), RouteError> {
+    let items = fetch_items(host).await?;
+    let excluded = server_json(CLIENT.get(&format!("{host}/library/excluded-files"))).await?;
+    Ok((items, excluded))
+}
+
+async fn fetch_items(host: &str) -> Result<ApiHiddenItems, RouteError> {
     server_json(CLIENT.get(&format!("{host}/library/hidden"))).await
 }

@@ -44,6 +44,7 @@ mod lyrics;
 mod new_releases;
 mod playlists;
 mod queue;
+mod removal;
 #[cfg(feature = "bmux")]
 pub mod renderer_bmux;
 mod routes;
@@ -260,6 +261,14 @@ impl AppRoutes for Router {
         .with_route_result("/hidden", |req| async move {
             routes::answer(req, hidden::hidden_route).await
         })
+        .with_route_result(
+            moosicbox_app_native_ui::removal::REMOVE_ROUTE,
+            |req| async move { routes::answer(req, removal::library_items_route).await },
+        )
+        .with_route_result(
+            moosicbox_app_native_ui::removal::EXCLUDED_FILES_ROUTE,
+            |req| async move { routes::answer(req, removal::excluded_files_route).await },
+        )
         .with_route_result("/playlists/add", |req| async move {
             routes::answer(req, playlists::add_to_playlist_route).await
         })

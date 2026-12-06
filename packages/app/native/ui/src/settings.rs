@@ -131,7 +131,7 @@ fn hidden_items() -> Containers {
         section #settings-hidden gap=10 {
             h2 { "Hidden" }
             div color=#aaa {
-                "Artists, albums and tracks you hide stay out of your library, search and shuffle."
+                "Artists, albums and tracks you hide stay out of your library, search and shuffle. The music files of what you remove from your library are listed there too, to let back in."
             }
             div direction=row {
                 anchor
