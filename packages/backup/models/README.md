@@ -22,3 +22,9 @@ itself.
 [dependencies]
 moosicbox_backup_models = "0.5.0"
 ```
+
+## Features
+
+- `openapi`: OpenAPI schema support via utoipa (enabled by default, needs `std`)
+- `std`: the standard library, also for `serde` (enabled by default). Without it, and without `openapi`, the
+  crate is `no_std` and needs only `core` and `alloc`

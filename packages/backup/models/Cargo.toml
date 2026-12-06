@@ -18,14 +18,15 @@ examples = false
 # API Dependencies
 utoipa = { workspace = true, optional = true }
 
-serde = { workspace = true, features = ["derive", "std"] }
+serde = { workspace = true, features = ["alloc", "derive"] }
 
 [dev-dependencies]
 serde_json = { workspace = true, features = ["std"] }
 
 [features]
-default = ["openapi"]
+default = ["openapi", "std"]
 
 fail-on-warnings = []
 
-openapi = ["dep:utoipa"]
+openapi = ["dep:utoipa", "std"]
+std     = ["serde/std"]
