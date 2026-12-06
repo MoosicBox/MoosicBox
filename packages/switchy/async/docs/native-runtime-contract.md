@@ -103,7 +103,10 @@ preconditions, `else =>`), `join!` (24), `try_join!`, `pin!` (20).
 `readable`/`writable`, `try_read`/`try_write`), `UnixListener` (`bind`, `accept`,
 `from_std`), `unix::SocketAddr` (`as_pathname`), `TcpStream` (`connect`,
 `into_split`, `peer_addr`, `local_addr`), `TcpListener` (`bind`, `accept`,
-`local_addr`), `lookup_host`. Windows: `windows::named_pipe::{ServerOptions,
+`local_addr`), `UdpSocket` (`bind`, `connect`, `send`/`recv`, `send_to`/`recv_from`
+and their `poll_*`/`try_*` forms, `readable`/`writable`, `from_std`/`into_std`, broadcast,
+TTL and multicast options; overlapped `WSASendTo`/`WSARecvFrom` on Windows), `lookup_host`.
+Windows: `windows::named_pipe::{ServerOptions,
 ClientOptions, NamedPipeServer (connect), NamedPipeClient}`.
 
 ## Process
