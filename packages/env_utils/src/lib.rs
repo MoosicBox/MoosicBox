@@ -10,6 +10,7 @@
 //! * Macros for reading environment variables as numeric types at compile time
 //! * Support for optional environment variables with default values
 //! * Zero runtime overhead - all parsing happens at compile time
+//! * `no_std`: the crate needs only `core`
 //!
 //! # Examples
 //!
@@ -30,6 +31,7 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
+#![cfg_attr(not(test), no_std)]
 
 /// Error type for integer parsing operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

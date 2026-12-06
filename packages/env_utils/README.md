@@ -9,6 +9,7 @@ A utility library for parsing and handling environment variables with compile-ti
 - **Const-Compatible Parsing**: Const-friendly integer parsing functions for compile-time evaluation
 - **Optional Values**: Handle missing environment variables gracefully with Option types
 - **Zero Runtime Cost**: Macro-based extraction evaluates at compile time
+- **`no_std`**: The crate needs only `core`, so it works on targets without the standard library
 
 ## Installation
 
