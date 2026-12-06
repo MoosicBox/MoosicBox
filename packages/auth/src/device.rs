@@ -1,0 +1,1742 @@
+//! Device sign-in: pairing, tokens and signed-in devices.
+//!
+//! # Pairing
+//!
+//! A new device asks to pair ([`DeviceAuth::start_pairing`]) and gets a
+//! secret device code and a short user code. It shows the user code and asks
+//! for tokens with the device code every few seconds ([`DeviceAuth::poll`])
+//! while someone approves it from a device that's already signed in
+//! ([`DeviceAuth::approve`]), checking the code it shows matches. This is the
+//! OAuth 2.0 Device Authorization Grant (RFC 8628).
+//!
+//! The server's first device needs no approval: while no device is signed in,
+//! a device on the server's own network becomes its owner as soon as it
+//! asks, and so does one anywhere else that gives the one-time setup code the
+//! server logs.
+//!
+//! # Tokens
+//!
+//! Access tokens are PASETO `v4.public` tokens: Ed25519 signatures over a
+//! small JSON body naming the device, valid for [`ACCESS_TOKEN_TTL`]. PASETO
+//! was picked over JWT because a token can't choose its own algorithm: `v4`
+//! always means Ed25519, so there's no `alg` header to downgrade or confuse,
+//! and no algorithm list to get wrong. The signing key never leaves the
+//! server's config database.
+//!
+//! Refresh tokens are 256 random bits, kept only as SHA-256 hashes. Each one
+//! works once: [`DeviceAuth::refresh`] marks it used and hands out a new one.
+//! A used refresh token coming back means two copies exist, so the device is
+//! signed out ([`DeviceAuth::revoke_device`]) and has to pair again.
+//!
+//! The one exception is a device that never got the answer to its last
+//! refresh, such as when its connection dropped: for [`REFRESH_REUSE_GRACE`]
+//! after a refresh, the token it used still works once more if nothing has
+//! been refreshed since. The tokens the lost answer carried are marked used
+//! instead of dropped, so if they were real after all (and the retry was a
+//! copy), using them later still signs the device out.
+//!
+//! Signing a device out takes effect at once: the server keeps the signed-in
+//! devices in memory and checks every access token against them.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
+    sync::{
+        Arc, Mutex, PoisonError, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, UNIX_EPOCH},
+};
+
+use moosicbox_auth_models::{
+    DEVICE_CODE_GRANT_TYPE, Device, DeviceAuthorizationResponse, Devices, PendingDevice,
+    REFRESH_TOKEN_GRANT_TYPE, TokenErrorCode, TokenRequest, TokenResponse,
+};
+use moosicbox_json_utils::{ParseError, database::DatabaseFetchError, database::ToValue as _};
+use pasetors::{
+    Public,
+    keys::{AsymmetricKeyPair, AsymmetricPublicKey, AsymmetricSecretKey, Generate as _},
+    token::UntrustedToken,
+    version4::{PublicToken, V4},
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+use subtle::ConstantTimeEq as _;
+use switchy_database::{
+    DatabaseError, DatabaseValue, config::ConfigDatabase, query::FilterableQuery,
+};
+use thiserror::Error;
+
+/// How long an access token works for.
+pub const ACCESS_TOKEN_TTL: Duration = Duration::from_hours(1);
+
+/// How long a refresh token works for if it isn't used. Every refresh hands
+/// out a new one, so a device that's used at least this often stays signed
+/// in.
+pub const REFRESH_TOKEN_TTL: Duration = Duration::from_hours(90 * 24);
+
+/// How long after a refresh the refresh token used for it still works once
+/// more, for a device that never got the answer. See the [module docs](self).
+pub const REFRESH_REUSE_GRACE: Duration = Duration::from_mins(2);
+
+/// How long a pairing request waits to be approved.
+pub const PAIRING_TTL: Duration = Duration::from_mins(10);
+
+/// How many seconds a new device waits between asking for its tokens, to
+/// start with. Asking sooner adds 5 seconds ([`TokenErrorCode::SlowDown`]).
+pub const POLL_INTERVAL_SECS: u64 = 3;
+
+/// How many pairing requests can wait at once.
+pub const MAX_PENDING_PAIRINGS: usize = 20;
+
+/// How many pairing requests can wait at once from one address.
+pub const MAX_PENDING_PAIRINGS_PER_ADDRESS: usize = 3;
+
+/// How many wrong setup codes the server takes before it makes (and logs) a
+/// new one and stops taking setup codes for [`SETUP_CODE_LOCKOUT`].
+pub const MAX_SETUP_CODE_ATTEMPTS: u32 = 5;
+
+/// How long the server stops taking setup codes after too many wrong ones,
+/// so they can't be guessed quickly.
+pub const SETUP_CODE_LOCKOUT: Duration = Duration::from_mins(1);
+
+/// The letters user codes and setup codes are made of: consonants only, so
+/// they can't spell words, without vowels or look-alikes. Eight of them give
+/// about 34.5 bits.
+const CODE_ALPHABET: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
+
+/// How many letters user codes and setup codes have.
+const CODE_LENGTH: usize = 8;
+
+/// Ties access tokens to this use, so a `v4.public` token signed for anything
+/// else with the same key can't stand in for one (PASETO's implicit
+/// assertion).
+const ACCESS_TOKEN_ASSERTION: &[u8] = b"moosicbox:device-access-token";
+
+/// Errors from device sign-in's storage or key handling.
+#[derive(Debug, Error)]
+pub enum DeviceAuthError {
+    /// A database query failed.
+    #[error(transparent)]
+    Database(#[from] DatabaseError),
+    /// A database row couldn't be read.
+    #[error(transparent)]
+    DatabaseFetch(#[from] DatabaseFetchError),
+    /// A database value couldn't be read.
+    #[error(transparent)]
+    Parse(#[from] ParseError),
+    /// The operating system's random number source failed.
+    #[error("The operating system's random number source failed: {0}")]
+    Entropy(#[from] std::io::Error),
+    /// A signing key or token couldn't be made or read.
+    #[error("Token error: {0}")]
+    Token(String),
+    /// A token's contents couldn't be written.
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+}
+
+impl From<pasetors::errors::Error> for DeviceAuthError {
+    fn from(value: pasetors::errors::Error) -> Self {
+        Self::Token(format!("{value:?}"))
+    }
+}
+
+/// Why a pairing request was turned down.
+#[derive(Debug, Error)]
+pub enum PairingError {
+    /// The device's name is empty or too long.
+    #[error("The device needs a name of at most 64 characters")]
+    InvalidName,
+    /// The setup code isn't the one the server logged.
+    #[error("That setup code isn't right")]
+    WrongSetupCode,
+    /// Too many pairing requests are waiting, or too many wrong setup codes
+    /// were given.
+    #[error("Too many devices are trying to pair. Try again in a few minutes.")]
+    TooManyRequests,
+    /// Storage or key handling failed.
+    #[error(transparent)]
+    DeviceAuth(#[from] DeviceAuthError),
+}
+
+/// Why tokens weren't handed out.
+#[derive(Debug, Error)]
+pub enum TokenError {
+    /// The request was turned down, for the reason the code gives.
+    #[error("{0:?}")]
+    Rejected(TokenErrorCode),
+    /// Storage or key handling failed.
+    #[error(transparent)]
+    DeviceAuth(#[from] DeviceAuthError),
+}
+
+impl From<TokenErrorCode> for TokenError {
+    fn from(value: TokenErrorCode) -> Self {
+        Self::Rejected(value)
+    }
+}
+
+impl From<DatabaseError> for TokenError {
+    fn from(value: DatabaseError) -> Self {
+        Self::DeviceAuth(value.into())
+    }
+}
+
+/// Who a request comes from, as far as sign-in goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Principal {
+    /// A signed-in device, by ID.
+    Device(String),
+    /// Someone with the server's static token.
+    StaticToken,
+    /// Someone with the access token a magic link hands out.
+    LegacyToken,
+    /// This server itself, such as its tunnel passing on a request the tunnel
+    /// server already checked.
+    Internal,
+    /// Nobody in particular, on a server that doesn't require sign-in.
+    Anonymous,
+}
+
+impl Principal {
+    /// Whether the request carried credentials the server accepted.
+    #[must_use]
+    pub const fn is_signed_in(&self) -> bool {
+        !matches!(self, Self::Anonymous)
+    }
+
+    /// The signed-in device's ID, if it's a device.
+    #[must_use]
+    pub fn device_id(&self) -> Option<&str> {
+        match self {
+            Self::Device(id) => Some(id),
+            _ => None,
+        }
+    }
+}
+
+/// Where a pairing request comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PairingOrigin {
+    /// The address it came from, when it's known.
+    pub address: Option<IpAddr>,
+    /// Whether it came straight from the server's own network, rather than
+    /// through the tunnel or a proxy.
+    pub local_network: bool,
+}
+
+impl PairingOrigin {
+    /// A request from `address`, which counts as the server's network when
+    /// it's a loopback, private or link-local address and `direct` (not passed
+    /// on by the tunnel or a proxy).
+    #[must_use]
+    pub fn new(address: Option<IpAddr>, direct: bool) -> Self {
+        Self {
+            address,
+            local_network: direct && address.is_some_and(is_local_network_address),
+        }
+    }
+}
+
+/// Whether `address` is on the local network: loopback, private (RFC 1918),
+/// link-local, or an IPv6 unique local address.
+#[must_use]
+pub fn is_local_network_address(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_local_network_address(IpAddr::V4(v4));
+            }
+            let first = v6.segments()[0];
+            v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PairingStatus {
+    Pending,
+    Approved { owner: bool },
+    Denied,
+}
+
+#[derive(Debug, Clone)]
+struct Pairing {
+    user_code: String,
+    name: String,
+    address: Option<IpAddr>,
+    expires: Duration,
+    interval: u64,
+    last_poll: Option<Duration>,
+    status: PairingStatus,
+}
+
+struct SetupCode {
+    code: String,
+    failures: u32,
+    locked_until: Option<Duration>,
+}
+
+struct SigningKey {
+    secret: AsymmetricSecretKey<V4>,
+    public: AsymmetricPublicKey<V4>,
+}
+
+struct SigningKeys {
+    current: String,
+    keys: BTreeMap<String, SigningKey>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct AccessClaims {
+    sub: String,
+    iat: u64,
+    exp: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct AccessFooter {
+    kid: String,
+}
+
+struct Inner {
+    db: ConfigDatabase,
+    static_token: Option<String>,
+    keys: RwLock<SigningKeys>,
+    require_sign_in: AtomicBool,
+    active_devices: RwLock<BTreeSet<String>>,
+    pairings: Mutex<BTreeMap<String, Pairing>>,
+    setup_code: Mutex<SetupCode>,
+    /// Set while the owner's pairing is being turned into a device, between
+    /// leaving the waiting pairings and being signed in.
+    signing_in_owner: AtomicBool,
+}
+
+/// Device sign-in for one server: pairing, tokens and signed-in devices.
+///
+/// Cloning is cheap and clones share everything.
+#[derive(Clone)]
+pub struct DeviceAuth {
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for DeviceAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceAuth")
+            .field("require_sign_in", &self.require_sign_in())
+            .finish_non_exhaustive()
+    }
+}
+
+impl DeviceAuth {
+    /// Loads device sign-in from the config database, making the signing key
+    /// the first time.
+    ///
+    /// With a `static_token`, the server always requires sign-in and also
+    /// takes that token.
+    ///
+    /// # Errors
+    ///
+    /// * [`DeviceAuthError::Database`] or [`DeviceAuthError::DatabaseFetch`]
+    ///   if the database can't be read or written
+    /// * [`DeviceAuthError::Token`] if a stored signing key is invalid or a
+    ///   new one can't be made
+    /// * [`DeviceAuthError::Entropy`] if the operating system's random number
+    ///   source fails
+    pub async fn init(
+        db: ConfigDatabase,
+        static_token: Option<String>,
+    ) -> Result<Self, DeviceAuthError> {
+        let keys = load_signing_keys(&db).await?;
+        let require_sign_in = static_token.is_some() || load_require_sign_in(&db).await?;
+        let active_devices = load_active_devices(&db).await?;
+
+        Ok(Self {
+            inner: Arc::new(Inner {
+                db,
+                static_token: static_token.filter(|token| !token.is_empty()),
+                keys: RwLock::new(keys),
+                require_sign_in: AtomicBool::new(require_sign_in),
+                active_devices: RwLock::new(active_devices),
+                pairings: Mutex::new(BTreeMap::new()),
+                setup_code: Mutex::new(SetupCode {
+                    code: random_code()?,
+                    failures: 0,
+                    locked_until: None,
+                }),
+                signing_in_owner: AtomicBool::new(false),
+            }),
+        })
+    }
+
+    /// Whether the server turns away requests that aren't signed in.
+    #[must_use]
+    pub fn require_sign_in(&self) -> bool {
+        self.inner.require_sign_in.load(Ordering::Relaxed)
+    }
+
+    /// Turns requiring sign-in on or off. A server with a static token always
+    /// requires it.
+    ///
+    /// # Errors
+    ///
+    /// * [`DeviceAuthError::Database`] if the setting can't be saved
+    pub async fn set_require_sign_in(&self, require: bool) -> Result<(), DeviceAuthError> {
+        let require = require || self.inner.static_token.is_some();
+        let db = &self.inner.db;
+        db.delete("auth_settings").execute(&**db).await?;
+        db.insert("auth_settings")
+            .value("require_sign_in", i64::from(require))
+            .execute(&**db)
+            .await?;
+        self.inner.require_sign_in.store(require, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Whether any device is signed in.
+    #[must_use]
+    pub fn has_devices(&self) -> bool {
+        !read(&self.inner.active_devices).is_empty()
+    }
+
+    fn is_active(&self, device_id: &str) -> bool {
+        read(&self.inner.active_devices).contains(device_id)
+    }
+
+    /// Logs the one-time setup code while no device is signed in, so the
+    /// first device can pair from outside the server's network.
+    pub fn log_setup_code(&self) {
+        if self.has_devices() {
+            return;
+        }
+        let code = format_code(&lock(&self.inner.setup_code).code);
+        log::info!(
+            "No devices are signed in to this server yet. The first device to pair from this \
+             server's network becomes its owner. To pair the first device from anywhere else, \
+             use the setup code {code}"
+        );
+    }
+
+    /// Starts pairing a new device called `name`.
+    ///
+    /// While no device is signed in, the request is approved at once, making
+    /// the device the server's owner, when it comes from the server's own
+    /// network or gives the logged setup code. Otherwise it waits for a
+    /// signed-in device to [`approve`](Self::approve) it.
+    ///
+    /// # Errors
+    ///
+    /// * [`PairingError::InvalidName`] if `name` is empty or longer than 64
+    ///   characters
+    /// * [`PairingError::WrongSetupCode`] if `setup_code` isn't the logged
+    ///   one. After [`MAX_SETUP_CODE_ATTEMPTS`] wrong ones the server makes and
+    ///   logs a new one.
+    /// * [`PairingError::TooManyRequests`] if [`MAX_PENDING_PAIRINGS`]
+    ///   requests are waiting, or [`MAX_PENDING_PAIRINGS_PER_ADDRESS`] from
+    ///   this address, or if a setup code is given within
+    ///   [`SETUP_CODE_LOCKOUT`] of too many wrong ones
+    /// * [`PairingError::DeviceAuth`] if the operating system's random number
+    ///   source fails
+    pub fn start_pairing(
+        &self,
+        name: &str,
+        setup_code: Option<&str>,
+        origin: PairingOrigin,
+    ) -> Result<DeviceAuthorizationResponse, PairingError> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 64 {
+            return Err(PairingError::InvalidName);
+        }
+
+        // The setup code only matters until the first device signs in
+        let setup_code_matches = match setup_code.map(normalize_code) {
+            Some(code) if !code.is_empty() && !self.has_devices() => {
+                Some(self.check_setup_code(&code)?)
+            }
+            _ => None,
+        };
+        if setup_code_matches == Some(false) {
+            return Err(PairingError::WrongSetupCode);
+        }
+
+        let now = now();
+        let device_code = random_hex(32).map_err(DeviceAuthError::from)?;
+
+        let mut pairings = lock(&self.inner.pairings);
+        pairings.retain(|_, pairing| pairing.expires > now);
+
+        if pairings.len() >= MAX_PENDING_PAIRINGS
+            || origin.address.is_some_and(|address| {
+                pairings
+                    .values()
+                    .filter(|pairing| pairing.address == Some(address))
+                    .count()
+                    >= MAX_PENDING_PAIRINGS_PER_ADDRESS
+            })
+        {
+            return Err(PairingError::TooManyRequests);
+        }
+
+        // Only one device can become the owner, even if two ask at once
+        let owner_taken = self.inner.signing_in_owner.load(Ordering::SeqCst)
+            || pairings
+                .values()
+                .any(|pairing| pairing.status == PairingStatus::Approved { owner: true });
+        let becomes_owner = !self.has_devices()
+            && !owner_taken
+            && (origin.local_network || setup_code_matches == Some(true));
+
+        let user_code = loop {
+            let code = random_code().map_err(DeviceAuthError::from)?;
+            if !pairings.values().any(|pairing| pairing.user_code == code) {
+                break code;
+            }
+        };
+
+        pairings.insert(
+            hash_token(&device_code),
+            Pairing {
+                user_code: user_code.clone(),
+                name: name.to_string(),
+                address: origin.address,
+                expires: now + PAIRING_TTL,
+                interval: POLL_INTERVAL_SECS,
+                last_poll: None,
+                status: if becomes_owner {
+                    PairingStatus::Approved { owner: true }
+                } else {
+                    PairingStatus::Pending
+                },
+            },
+        );
+        drop(pairings);
+
+        if becomes_owner {
+            log::info!("'{name}' is pairing as this server's owner");
+        } else {
+            log::info!(
+                "'{name}' is waiting to pair with the code {}",
+                format_code(&user_code)
+            );
+        }
+
+        Ok(DeviceAuthorizationResponse {
+            device_code,
+            user_code: format_code(&user_code),
+            expires_in: PAIRING_TTL.as_secs(),
+            interval: POLL_INTERVAL_SECS,
+        })
+    }
+
+    /// Checks a setup code. After too many wrong ones it makes a new one and
+    /// stops taking any for a while.
+    fn check_setup_code(&self, code: &str) -> Result<bool, PairingError> {
+        let now = now();
+        let mut setup = lock(&self.inner.setup_code);
+        if setup.locked_until.is_some_and(|until| until > now) {
+            return Err(PairingError::TooManyRequests);
+        }
+
+        if bool::from(code.as_bytes().ct_eq(setup.code.as_bytes())) {
+            // It works once
+            setup.code = random_code().map_err(DeviceAuthError::from)?;
+            setup.failures = 0;
+            return Ok(true);
+        }
+
+        setup.failures += 1;
+        if setup.failures >= MAX_SETUP_CODE_ATTEMPTS {
+            setup.code = random_code().map_err(DeviceAuthError::from)?;
+            setup.failures = 0;
+            setup.locked_until = Some(now + SETUP_CODE_LOCKOUT);
+            drop(setup);
+            log::warn!(
+                "Too many wrong setup codes, so there's a new one, which works in {} seconds",
+                SETUP_CODE_LOCKOUT.as_secs()
+            );
+            self.log_setup_code();
+        }
+        Ok(false)
+    }
+
+    /// Answers a token request: a pairing's device code or a refresh token.
+    ///
+    /// # Errors
+    ///
+    /// * [`TokenError::Rejected`] with [`TokenErrorCode::UnsupportedGrantType`]
+    ///   or [`TokenErrorCode::InvalidRequest`] for a malformed request, or the
+    ///   reasons [`poll`](Self::poll) and [`refresh`](Self::refresh) give
+    /// * [`TokenError::DeviceAuth`] if storage or signing fails
+    pub async fn token(&self, request: &TokenRequest) -> Result<TokenResponse, TokenError> {
+        match request.grant_type.as_str() {
+            DEVICE_CODE_GRANT_TYPE => {
+                let code = request
+                    .device_code
+                    .as_deref()
+                    .ok_or(TokenErrorCode::InvalidRequest)?;
+                self.poll(code).await
+            }
+            REFRESH_TOKEN_GRANT_TYPE => {
+                let token = request
+                    .refresh_token
+                    .as_deref()
+                    .ok_or(TokenErrorCode::InvalidRequest)?;
+                self.refresh(token).await
+            }
+            _ => Err(TokenErrorCode::UnsupportedGrantType.into()),
+        }
+    }
+
+    /// Asks for a pairing's tokens with its device code. Once it's approved
+    /// this signs the device in and hands them out, once.
+    ///
+    /// # Errors
+    ///
+    /// * [`TokenError::Rejected`] with
+    ///   * [`TokenErrorCode::AuthorizationPending`] until it's approved
+    ///   * [`TokenErrorCode::SlowDown`] when asked again sooner than the
+    ///     interval, which grows by 5 seconds
+    ///   * [`TokenErrorCode::AccessDenied`] if it was turned down
+    ///   * [`TokenErrorCode::ExpiredToken`] if it expired
+    ///   * [`TokenErrorCode::InvalidGrant`] for an unknown device code
+    /// * [`TokenError::DeviceAuth`] if storage or signing fails
+    pub async fn poll(&self, device_code: &str) -> Result<TokenResponse, TokenError> {
+        let hash = hash_token(device_code);
+        let now = now();
+
+        let (name, owner) = self.take_approved_pairing(&hash, now)?;
+
+        let device_id = self.create_device(&name, owner).await;
+        if owner {
+            self.inner.signing_in_owner.store(false, Ordering::SeqCst);
+        }
+        let device_id = device_id?;
+        log::info!("'{name}' paired");
+        Ok(self.issue_tokens(&device_id).await?)
+    }
+
+    /// Takes an approved pairing out of the waiting ones, giving its device's
+    /// name and whether it becomes the owner, or says why it can't yet.
+    fn take_approved_pairing(
+        &self,
+        hash: &str,
+        now: Duration,
+    ) -> Result<(String, bool), TokenErrorCode> {
+        let mut pairings = lock(&self.inner.pairings);
+        let pairing = pairings.get_mut(hash).ok_or(TokenErrorCode::InvalidGrant)?;
+
+        let too_soon = pairing
+            .last_poll
+            .is_some_and(|last| now.saturating_sub(last) < Duration::from_secs(pairing.interval));
+        pairing.last_poll = Some(now);
+
+        let error = match pairing.status {
+            _ if pairing.expires <= now => TokenErrorCode::ExpiredToken,
+            PairingStatus::Denied => TokenErrorCode::AccessDenied,
+            PairingStatus::Pending if too_soon => {
+                pairing.interval += 5;
+                return Err(TokenErrorCode::SlowDown);
+            }
+            PairingStatus::Pending => return Err(TokenErrorCode::AuthorizationPending),
+            PairingStatus::Approved { owner } => {
+                let name = std::mem::take(&mut pairing.name);
+                pairings.remove(hash);
+                if owner {
+                    self.inner.signing_in_owner.store(true, Ordering::SeqCst);
+                }
+                return Ok((name, owner));
+            }
+        };
+
+        // Expired and turned-down requests are only answered once
+        pairings.remove(hash);
+        drop(pairings);
+        Err(error)
+    }
+
+    /// Approves the pairing request with `user_code`, signing its device in
+    /// the next time it asks.
+    ///
+    /// Returns `false` if no request with that code is waiting.
+    #[must_use]
+    pub fn approve(&self, user_code: &str) -> bool {
+        self.decide(user_code, PairingStatus::Approved { owner: false })
+    }
+
+    /// Turns down the pairing request with `user_code`.
+    ///
+    /// Returns `false` if no request with that code is waiting.
+    #[must_use]
+    pub fn deny(&self, user_code: &str) -> bool {
+        self.decide(user_code, PairingStatus::Denied)
+    }
+
+    fn decide(&self, user_code: &str, status: PairingStatus) -> bool {
+        let code = normalize_code(user_code);
+        let now = now();
+        let mut pairings = lock(&self.inner.pairings);
+        let Some(pairing) = pairings.values_mut().find(|pairing| {
+            pairing.status == PairingStatus::Pending
+                && pairing.expires > now
+                && bool::from(pairing.user_code.as_bytes().ct_eq(code.as_bytes()))
+        }) else {
+            return false;
+        };
+        pairing.status = status;
+        let name = pairing.name.clone();
+        drop(pairings);
+        let decision = if status == PairingStatus::Denied {
+            "turned down"
+        } else {
+            "approved"
+        };
+        log::info!("Pairing '{name}' was {decision}");
+        true
+    }
+
+    /// Exchanges a refresh token for new tokens. The refresh token stops
+    /// working.
+    ///
+    /// # Errors
+    ///
+    /// * [`TokenError::Rejected`] with [`TokenErrorCode::InvalidGrant`] if
+    ///   the refresh token is unknown, expired, was already used or belongs
+    ///   to a signed-out device. A refresh token used twice also signs its
+    ///   device out, unless it's a device asking again within
+    ///   [`REFRESH_REUSE_GRACE`] for the answer it lost (see the
+    ///   [module docs](self)).
+    /// * [`TokenError::DeviceAuth`] if storage or signing fails
+    pub async fn refresh(&self, refresh_token: &str) -> Result<TokenResponse, TokenError> {
+        let db = &self.inner.db;
+        let hash = hash_token(refresh_token);
+        let now = now().as_secs();
+
+        let Some(row) = db
+            .select("auth_refresh_tokens")
+            .where_eq("token_hash", hash.as_str())
+            .execute_first(&**db)
+            .await?
+        else {
+            return Err(TokenErrorCode::InvalidGrant.into());
+        };
+
+        let device_id: String = (&row)
+            .to_value("device_id")
+            .map_err(DeviceAuthError::from)?;
+        let used: Option<i64> = (&row).to_value("used").map_err(DeviceAuthError::from)?;
+        let expires: i64 = (&row).to_value("expires").map_err(DeviceAuthError::from)?;
+
+        if !self.is_active(&device_id) || expires <= to_i64(now) {
+            return Err(TokenErrorCode::InvalidGrant.into());
+        }
+        if let Some(used) = used {
+            if self.lost_last_refresh(&device_id, &hash, used, now).await? {
+                log::info!("Device {device_id} asked again for the tokens of its last refresh");
+                return Ok(self.issue_tokens(&device_id).await?);
+            }
+            self.signal_reuse(&device_id).await?;
+            return Err(TokenErrorCode::InvalidGrant.into());
+        }
+
+        // Only one of two requests racing with the same token gets through
+        let claimed = db
+            .update("auth_refresh_tokens")
+            .value("used", to_i64(now))
+            .where_eq("token_hash", hash.as_str())
+            .where_eq("used", DatabaseValue::Null)
+            .execute(&**db)
+            .await?;
+        if claimed.is_empty() {
+            self.signal_reuse(&device_id).await?;
+            return Err(TokenErrorCode::InvalidGrant.into());
+        }
+
+        // Used tokens are kept until they'd have expired, to catch reuse
+        db.delete("auth_refresh_tokens")
+            .where_eq("device_id", device_id.as_str())
+            .where_lte("expires", to_i64(now))
+            .execute(&**db)
+            .await?;
+
+        Ok(self.issue_tokens(&device_id).await?)
+    }
+
+    /// Whether the refresh token with `hash`, which `device_id` used at
+    /// `used`, is coming back because the answer to that refresh was lost:
+    /// it's within [`REFRESH_REUSE_GRACE`] and no other refresh token was used
+    /// since (or in the same second, to be safe). If so, the tokens that
+    /// answer carried are marked used.
+    async fn lost_last_refresh(
+        &self,
+        device_id: &str,
+        hash: &str,
+        used: i64,
+        now: u64,
+    ) -> Result<bool, DeviceAuthError> {
+        if to_i64(now).saturating_sub(used) > to_i64(REFRESH_REUSE_GRACE.as_secs()) {
+            return Ok(false);
+        }
+
+        let db = &self.inner.db;
+        let refreshed_since = db
+            .select("auth_refresh_tokens")
+            .columns(&["token_hash"])
+            .where_eq("device_id", device_id)
+            .where_not_eq("token_hash", hash)
+            .where_gte("used", used)
+            .execute_first(&**db)
+            .await?
+            .is_some();
+        if refreshed_since {
+            return Ok(false);
+        }
+
+        db.update("auth_refresh_tokens")
+            .value("used", to_i64(now))
+            .where_eq("device_id", device_id)
+            .where_eq("used", DatabaseValue::Null)
+            .execute(&**db)
+            .await?;
+        Ok(true)
+    }
+
+    async fn signal_reuse(&self, device_id: &str) -> Result<(), DeviceAuthError> {
+        log::warn!(
+            "A refresh token for device {device_id} was used twice, which means it was copied, so \
+             the device is signed out"
+        );
+        self.revoke_device(device_id).await?;
+        Ok(())
+    }
+
+    async fn create_device(&self, name: &str, owner: bool) -> Result<String, DeviceAuthError> {
+        let db = &self.inner.db;
+        let id = switchy_uuid::new_v4_string();
+        let now = to_i64(now().as_secs());
+        db.insert("auth_devices")
+            .value("id", id.as_str())
+            .value("name", name)
+            .value("owner", i64::from(owner))
+            .value("created", now)
+            .value("last_used", now)
+            .execute(&**db)
+            .await?;
+        write(&self.inner.active_devices).insert(id.clone());
+        Ok(id)
+    }
+
+    /// Hands out a new access token and refresh token to a signed-in device.
+    async fn issue_tokens(&self, device_id: &str) -> Result<TokenResponse, DeviceAuthError> {
+        let db = &self.inner.db;
+        let now = now().as_secs();
+        let refresh_token = random_hex(32)?;
+
+        db.insert("auth_refresh_tokens")
+            .value("token_hash", hash_token(&refresh_token))
+            .value("device_id", device_id)
+            .value("created", to_i64(now))
+            .value("expires", to_i64(now + REFRESH_TOKEN_TTL.as_secs()))
+            .execute(&**db)
+            .await?;
+        db.update("auth_devices")
+            .value("last_used", to_i64(now))
+            .where_eq("id", device_id)
+            .execute(&**db)
+            .await?;
+
+        Ok(TokenResponse {
+            access_token: self.sign_access_token(device_id, now)?,
+            token_type: "Bearer".to_string(),
+            expires_in: ACCESS_TOKEN_TTL.as_secs(),
+            refresh_token,
+            device_id: device_id.to_string(),
+        })
+    }
+
+    fn sign_access_token(&self, device_id: &str, now: u64) -> Result<String, DeviceAuthError> {
+        let claims = AccessClaims {
+            sub: device_id.to_string(),
+            iat: now,
+            exp: now + ACCESS_TOKEN_TTL.as_secs(),
+        };
+        let payload = serde_json::to_vec(&claims)?;
+        let keys = read(&self.inner.keys);
+        let footer = serde_json::to_vec(&AccessFooter {
+            kid: keys.current.clone(),
+        })?;
+        let token = PublicToken::sign(
+            &keys.keys[&keys.current].secret,
+            &payload,
+            Some(&footer),
+            Some(ACCESS_TOKEN_ASSERTION),
+        );
+        drop(keys);
+        Ok(token?)
+    }
+
+    /// The signed-in device an access token belongs to, if it's a valid,
+    /// unexpired token for a device that's still signed in.
+    #[must_use]
+    pub fn verify_access_token(&self, token: &str) -> Option<String> {
+        let token = UntrustedToken::<Public, V4>::try_from(token).ok()?;
+        let footer = token.untrusted_footer();
+        let kid = serde_json::from_slice::<AccessFooter>(footer).ok()?.kid;
+
+        let keys = read(&self.inner.keys);
+        let trusted = PublicToken::verify(
+            &keys.keys.get(&kid)?.public,
+            &token,
+            Some(footer),
+            Some(ACCESS_TOKEN_ASSERTION),
+        );
+        drop(keys);
+        let claims = serde_json::from_str::<AccessClaims>(trusted.ok()?.payload()).ok()?;
+
+        let now = now().as_secs();
+        // A minute's leeway for a token signed just before the clock stepped
+        if claims.exp <= now || claims.iat > now + 60 {
+            return None;
+        }
+        self.is_active(&claims.sub).then_some(claims.sub)
+    }
+
+    /// Works out who a request is from, given its bearer token and the value
+    /// of its [`crate::INTERNAL_AUTH_HEADER`] header. Returns `None` when
+    /// neither is one the server takes.
+    ///
+    /// The bearer token can be a device's access token, the static token, or
+    /// the access token magic links hand out.
+    ///
+    /// # Errors
+    ///
+    /// * [`DeviceAuthError::DatabaseFetch`] if the magic link tokens can't be
+    ///   read
+    pub async fn authenticate(
+        &self,
+        token: Option<&str>,
+        internal: Option<&str>,
+    ) -> Result<Option<Principal>, DeviceAuthError> {
+        if internal.is_some_and(crate::is_internal_auth_secret) {
+            return Ok(Some(Principal::Internal));
+        }
+
+        let Some(token) = token.filter(|token| !token.is_empty()) else {
+            return Ok(None);
+        };
+
+        if token.starts_with(PublicToken::HEADER) {
+            return Ok(self.verify_access_token(token).map(Principal::Device));
+        }
+
+        if let Some(expected) = &self.inner.static_token
+            && bool::from(token.as_bytes().ct_eq(expected.as_bytes()))
+        {
+            return Ok(Some(Principal::StaticToken));
+        }
+
+        let legacy = crate::db::get_client_access_tokens(&self.inner.db).await?;
+        if legacy
+            .iter()
+            .any(|legacy| bool::from(token.as_bytes().ct_eq(legacy.as_bytes())))
+        {
+            return Ok(Some(Principal::LegacyToken));
+        }
+
+        Ok(None)
+    }
+
+    /// The signed-in devices and the ones waiting to be approved.
+    /// `current_device` is marked as the one asking.
+    ///
+    /// # Errors
+    ///
+    /// * [`DeviceAuthError::Database`] or [`DeviceAuthError::Parse`] if the
+    ///   devices can't be read
+    pub async fn devices(&self, current_device: Option<&str>) -> Result<Devices, DeviceAuthError> {
+        let db = &self.inner.db;
+        let rows = db
+            .select("auth_devices")
+            .where_eq("revoked", DatabaseValue::Null)
+            .execute(&**db)
+            .await?;
+
+        let mut devices = rows
+            .iter()
+            .map(|row| {
+                let id: String = row.to_value("id")?;
+                Ok(Device {
+                    current: current_device == Some(id.as_str()),
+                    id,
+                    name: row.to_value("name")?,
+                    owner: row.to_value("owner")?,
+                    created: row.to_value("created")?,
+                    last_used: row.to_value("last_used")?,
+                })
+            })
+            .collect::<Result<Vec<_>, ParseError>>()?;
+        devices.sort_by(|a, b| a.created.cmp(&b.created).then_with(|| a.id.cmp(&b.id)));
+
+        let now = now();
+        let mut pending = lock(&self.inner.pairings)
+            .values()
+            .filter(|pairing| pairing.status == PairingStatus::Pending && pairing.expires > now)
+            .map(|pairing| PendingDevice {
+                user_code: format_code(&pairing.user_code),
+                name: pairing.name.clone(),
+                expires_in: pairing.expires.saturating_sub(now).as_secs(),
+            })
+            .collect::<Vec<_>>();
+        pending.sort_by_key(|pending| std::cmp::Reverse(pending.expires_in));
+
+        Ok(Devices {
+            devices,
+            pending,
+            require_sign_in: self.require_sign_in(),
+        })
+    }
+
+    /// Signs a device out: its access token stops working at once, and its
+    /// refresh tokens are deleted. Its row stays, marked as signed out.
+    ///
+    /// Returns `false` if it wasn't signed in.
+    ///
+    /// # Errors
+    ///
+    /// * [`DeviceAuthError::Database`] if the device can't be updated
+    pub async fn revoke_device(&self, device_id: &str) -> Result<bool, DeviceAuthError> {
+        let db = &self.inner.db;
+        let revoked = db
+            .update("auth_devices")
+            .value("revoked", to_i64(now().as_secs()))
+            .where_eq("id", device_id)
+            .where_eq("revoked", DatabaseValue::Null)
+            .execute(&**db)
+            .await?;
+        db.delete("auth_refresh_tokens")
+            .where_eq("device_id", device_id)
+            .execute(&**db)
+            .await?;
+        let was_active = write(&self.inner.active_devices).remove(device_id);
+
+        if was_active {
+            log::info!("Device {device_id} was signed out");
+            self.log_setup_code();
+        }
+        Ok(was_active || !revoked.is_empty())
+    }
+}
+
+async fn load_signing_keys(db: &ConfigDatabase) -> Result<SigningKeys, DeviceAuthError> {
+    let rows = db.select("auth_signing_keys").execute(&**db).await?;
+
+    let mut keys = BTreeMap::new();
+    let mut newest: Option<(i64, String)> = None;
+    for row in &rows {
+        let id: String = row.to_value("id")?;
+        let created: i64 = row.to_value("created")?;
+        let secret: String = row.to_value("secret_key")?;
+        let secret = hex::decode(secret).map_err(|e| DeviceAuthError::Token(e.to_string()))?;
+        let secret = AsymmetricSecretKey::<V4>::from(&secret)?;
+        let public = AsymmetricPublicKey::<V4>::try_from(&secret)?;
+        if newest.as_ref().is_none_or(|(newest, _)| created > *newest) {
+            newest = Some((created, id.clone()));
+        }
+        keys.insert(id, SigningKey { secret, public });
+    }
+
+    if let Some((_, current)) = newest {
+        return Ok(SigningKeys { current, keys });
+    }
+
+    let pair = AsymmetricKeyPair::<V4>::generate()?;
+    let id = random_hex(8)?;
+    db.insert("auth_signing_keys")
+        .value("id", id.as_str())
+        .value("secret_key", hex::encode(pair.secret.as_bytes()))
+        .value("created", to_i64(now().as_secs()))
+        .execute(&**db)
+        .await?;
+    keys.insert(
+        id.clone(),
+        SigningKey {
+            secret: pair.secret,
+            public: pair.public,
+        },
+    );
+    Ok(SigningKeys { current: id, keys })
+}
+
+async fn load_require_sign_in(db: &ConfigDatabase) -> Result<bool, DeviceAuthError> {
+    Ok(db
+        .select("auth_settings")
+        .execute_first(&**db)
+        .await?
+        .map(|row| row.to_value::<bool>("require_sign_in"))
+        .transpose()?
+        .unwrap_or(false))
+}
+
+async fn load_active_devices(db: &ConfigDatabase) -> Result<BTreeSet<String>, DeviceAuthError> {
+    Ok(db
+        .select("auth_devices")
+        .where_eq("revoked", DatabaseValue::Null)
+        .execute(&**db)
+        .await?
+        .iter()
+        .map(|row| row.to_value("id"))
+        .collect::<Result<_, _>>()?)
+}
+
+/// SHA-256 of a token, in hex. Tokens are 256 random bits, so a fast hash is
+/// enough: there's nothing to guess.
+fn hash_token(token: &str) -> String {
+    hex::encode(Sha256::digest(token.as_bytes()))
+}
+
+fn random_bytes<const N: usize>() -> std::io::Result<[u8; N]> {
+    let mut bytes = [0; N];
+    switchy_random::os_fill_bytes(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn random_hex(len: usize) -> std::io::Result<String> {
+    let mut bytes = vec![0; len];
+    switchy_random::os_fill_bytes(&mut bytes)?;
+    Ok(hex::encode(bytes))
+}
+
+/// A random code of [`CODE_LENGTH`] letters from [`CODE_ALPHABET`].
+fn random_code() -> std::io::Result<String> {
+    // 256 % 20 isn't 0, so bytes past the last whole multiple of 20 are
+    // skipped rather than biasing the first letters
+    const LIMIT: u8 = u8::MAX - (u8::MAX % 20) - 1;
+    let mut code = String::with_capacity(CODE_LENGTH);
+    while code.len() < CODE_LENGTH {
+        for byte in random_bytes::<16>()? {
+            if byte <= LIMIT && code.len() < CODE_LENGTH {
+                code.push(char::from(
+                    CODE_ALPHABET[usize::from(byte) % CODE_ALPHABET.len()],
+                ));
+            }
+        }
+    }
+    Ok(code)
+}
+
+/// A code as people type it: upper case, without dashes or spaces.
+fn normalize_code(code: &str) -> String {
+    code.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+/// A code as it's shown: `BCDF-GHJK`.
+fn format_code(code: &str) -> String {
+    let (first, second) = code.split_at(code.len() / 2);
+    format!("{first}-{second}")
+}
+
+fn now() -> Duration {
+    switchy_time::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+}
+
+fn to_i64(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn read<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{net::Ipv4Addr, sync::Arc};
+
+    use moosicbox_schema::get_sqlite_config_migrations;
+    use pretty_assertions::assert_eq;
+    use switchy_schema_test_utils::MigrationTestBuilder;
+
+    use super::*;
+
+    const LAN: PairingOrigin = PairingOrigin {
+        address: Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20))),
+        local_network: true,
+    };
+
+    const REMOTE: PairingOrigin = PairingOrigin {
+        address: Some(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7))),
+        local_network: false,
+    };
+
+    async fn config_db() -> ConfigDatabase {
+        let db = ConfigDatabase {
+            database: Arc::new(
+                switchy::database_connection::init_sqlite_sqlx(None)
+                    .await
+                    .unwrap(),
+            ),
+        };
+        MigrationTestBuilder::new(get_sqlite_config_migrations().await.unwrap())
+            .with_table_name("__moosicbox_schema_migrations")
+            .run(&*db)
+            .await
+            .unwrap();
+        db
+    }
+
+    async fn auth() -> DeviceAuth {
+        DeviceAuth::init(config_db().await, None).await.unwrap()
+    }
+
+    fn rejected(result: Result<TokenResponse, TokenError>) -> TokenErrorCode {
+        match result {
+            Err(TokenError::Rejected(code)) => code,
+            other => panic!("expected a rejection, got {other:?}"),
+        }
+    }
+
+    /// Lets the next poll through without waiting out the interval.
+    fn forget_last_poll(auth: &DeviceAuth) {
+        for pairing in lock(&auth.inner.pairings).values_mut() {
+            pairing.last_poll = None;
+        }
+    }
+
+    /// Pairs the first device from the server's network.
+    async fn owner(auth: &DeviceAuth) -> TokenResponse {
+        let pairing = auth.start_pairing("Owner's laptop", None, LAN).unwrap();
+        auth.poll(&pairing.device_code).await.unwrap()
+    }
+
+    /// Pairs another device, approved by code.
+    async fn paired(auth: &DeviceAuth, name: &str) -> TokenResponse {
+        let pairing = auth.start_pairing(name, None, LAN).unwrap();
+        assert!(auth.approve(&pairing.user_code));
+        auth.poll(&pairing.device_code).await.unwrap()
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn the_first_device_on_the_network_becomes_the_owner() {
+        let auth = auth().await;
+        assert!(!auth.has_devices());
+
+        let tokens = owner(&auth).await;
+
+        assert_eq!(tokens.token_type, "Bearer");
+        assert!(tokens.access_token.starts_with("v4.public."));
+        assert_eq!(
+            auth.verify_access_token(&tokens.access_token),
+            Some(tokens.device_id.clone())
+        );
+
+        let devices = auth.devices(Some(&tokens.device_id)).await.unwrap();
+        assert_eq!(devices.devices.len(), 1);
+        let device = &devices.devices[0];
+        assert_eq!(device.name, "Owner's laptop");
+        assert!(device.owner);
+        assert!(device.current);
+        assert_eq!(devices.pending, vec![]);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn only_one_device_becomes_the_owner() {
+        let auth = auth().await;
+
+        let first = auth.start_pairing("First", None, LAN).unwrap();
+        let second = auth.start_pairing("Second", None, LAN).unwrap();
+
+        auth.poll(&first.device_code).await.unwrap();
+        assert_eq!(
+            rejected(auth.poll(&second.device_code).await),
+            TokenErrorCode::AuthorizationPending
+        );
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn no_one_else_becomes_the_owner_while_the_owner_signs_in() {
+        let auth = auth().await;
+        let first = auth.start_pairing("First", None, LAN).unwrap();
+
+        // The owner's pairing has left the waiting ones, but its device isn't
+        // saved yet
+        assert_eq!(
+            auth.take_approved_pairing(&hash_token(&first.device_code), now()),
+            Ok(("First".to_string(), true))
+        );
+        let second = auth.start_pairing("Second", None, LAN).unwrap();
+        assert_eq!(
+            rejected(auth.poll(&second.device_code).await),
+            TokenErrorCode::AuthorizationPending
+        );
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_device_from_outside_the_network_waits_for_approval() {
+        let auth = auth().await;
+        let pairing = auth.start_pairing("Phone", None, REMOTE).unwrap();
+        assert_eq!(pairing.user_code.len(), 9);
+        assert_eq!(&pairing.user_code[4..5], "-");
+
+        assert_eq!(
+            rejected(auth.poll(&pairing.device_code).await),
+            TokenErrorCode::AuthorizationPending
+        );
+
+        let pending = auth.devices(None).await.unwrap().pending;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].name, "Phone");
+        assert_eq!(pending[0].user_code, pairing.user_code);
+
+        // People can type the code in lower case, without the dash
+        let typed = pairing.user_code.replace('-', "").to_lowercase();
+        assert!(auth.approve(&typed));
+        assert!(!auth.approve(&typed), "a code can only be approved once");
+
+        forget_last_poll(&auth);
+        let tokens = auth.poll(&pairing.device_code).await.unwrap();
+        assert!(auth.verify_access_token(&tokens.access_token).is_some());
+
+        let devices = auth.devices(None).await.unwrap();
+        assert_eq!(devices.pending, vec![]);
+        assert!(!devices.devices[0].owner);
+
+        // Tokens are handed out once
+        assert_eq!(
+            rejected(auth.poll(&pairing.device_code).await),
+            TokenErrorCode::InvalidGrant
+        );
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn later_devices_need_approval_even_on_the_network() {
+        let auth = auth().await;
+        owner(&auth).await;
+
+        let pairing = auth.start_pairing("Kitchen tablet", None, LAN).unwrap();
+        assert_eq!(
+            rejected(auth.poll(&pairing.device_code).await),
+            TokenErrorCode::AuthorizationPending
+        );
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn the_setup_code_signs_in_the_first_device_from_anywhere_once() {
+        let auth = auth().await;
+        let code = format_code(&lock(&auth.inner.setup_code).code);
+
+        let pairing = auth.start_pairing("Phone", Some(&code), REMOTE).unwrap();
+        let tokens = auth.poll(&pairing.device_code).await.unwrap();
+        assert!(auth.devices(None).await.unwrap().devices[0].owner);
+        assert!(auth.verify_access_token(&tokens.access_token).is_some());
+
+        // Once a device is signed in, a setup code doesn't skip approval
+        let other = auth
+            .start_pairing("Other phone", Some(&code), REMOTE)
+            .unwrap();
+        assert_eq!(
+            rejected(auth.poll(&other.device_code).await),
+            TokenErrorCode::AuthorizationPending
+        );
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn wrong_setup_codes_are_turned_down_and_the_code_changes_after_too_many() {
+        let auth = auth().await;
+        let code = lock(&auth.inner.setup_code).code.clone();
+
+        for _ in 0..MAX_SETUP_CODE_ATTEMPTS {
+            assert!(matches!(
+                auth.start_pairing("Phone", Some("XXXX-XXXX"), REMOTE),
+                Err(PairingError::WrongSetupCode)
+            ));
+        }
+
+        assert_ne!(lock(&auth.inner.setup_code).code, code);
+
+        // Even the new code isn't taken for a while
+        let new_code = lock(&auth.inner.setup_code).code.clone();
+        assert!(matches!(
+            auth.start_pairing("Phone", Some(&new_code), REMOTE),
+            Err(PairingError::TooManyRequests)
+        ));
+
+        lock(&auth.inner.setup_code).locked_until = Some(now());
+        assert!(matches!(
+            auth.start_pairing("Phone", Some(&code), REMOTE),
+            Err(PairingError::WrongSetupCode)
+        ));
+        let pairing = auth
+            .start_pairing("Phone", Some(&new_code), REMOTE)
+            .unwrap();
+        auth.poll(&pairing.device_code).await.unwrap();
+        assert!(auth.has_devices());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn asking_too_often_slows_the_device_down() {
+        let auth = auth().await;
+        let pairing = auth.start_pairing("Phone", None, REMOTE).unwrap();
+
+        assert_eq!(
+            rejected(auth.poll(&pairing.device_code).await),
+            TokenErrorCode::AuthorizationPending
+        );
+        assert_eq!(
+            rejected(auth.poll(&pairing.device_code).await),
+            TokenErrorCode::SlowDown
+        );
+        let interval = lock(&auth.inner.pairings).values().next().unwrap().interval;
+        assert_eq!(interval, POLL_INTERVAL_SECS + 5);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_turned_down_device_is_told_once() {
+        let auth = auth().await;
+        let pairing = auth.start_pairing("Stranger", None, REMOTE).unwrap();
+
+        assert!(auth.deny(&pairing.user_code));
+        assert_eq!(
+            rejected(auth.poll(&pairing.device_code).await),
+            TokenErrorCode::AccessDenied
+        );
+        assert_eq!(
+            rejected(auth.poll(&pairing.device_code).await),
+            TokenErrorCode::InvalidGrant
+        );
+        assert!(!auth.has_devices());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn an_expired_pairing_request_cant_be_approved_or_used() {
+        let auth = auth().await;
+        let pairing = auth.start_pairing("Phone", None, REMOTE).unwrap();
+
+        for pairing in lock(&auth.inner.pairings).values_mut() {
+            pairing.expires = now().saturating_sub(Duration::from_secs(1));
+        }
+
+        assert!(!auth.approve(&pairing.user_code));
+        assert_eq!(auth.devices(None).await.unwrap().pending, vec![]);
+        assert_eq!(
+            rejected(auth.poll(&pairing.device_code).await),
+            TokenErrorCode::ExpiredToken
+        );
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn pairing_requests_are_limited() {
+        let auth = auth().await;
+
+        for i in 0..MAX_PENDING_PAIRINGS_PER_ADDRESS {
+            auth.start_pairing(&format!("Device {i}"), None, REMOTE)
+                .unwrap();
+        }
+        assert!(matches!(
+            auth.start_pairing("One more", None, REMOTE),
+            Err(PairingError::TooManyRequests)
+        ));
+
+        for i in MAX_PENDING_PAIRINGS_PER_ADDRESS..MAX_PENDING_PAIRINGS {
+            let origin = PairingOrigin {
+                address: Some(IpAddr::V4(Ipv4Addr::new(
+                    198,
+                    51,
+                    100,
+                    u8::try_from(i).unwrap(),
+                ))),
+                local_network: false,
+            };
+            auth.start_pairing(&format!("Device {i}"), None, origin)
+                .unwrap();
+        }
+        let elsewhere = PairingOrigin {
+            address: Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 250))),
+            local_network: false,
+        };
+        assert!(matches!(
+            auth.start_pairing("One more", None, elsewhere),
+            Err(PairingError::TooManyRequests)
+        ));
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn names_must_be_given_and_short() {
+        let auth = auth().await;
+        assert!(matches!(
+            auth.start_pairing("  ", None, LAN),
+            Err(PairingError::InvalidName)
+        ));
+        assert!(matches!(
+            auth.start_pairing(&"x".repeat(65), None, LAN),
+            Err(PairingError::InvalidName)
+        ));
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn refreshing_replaces_both_tokens() {
+        let auth = auth().await;
+        let tokens = owner(&auth).await;
+
+        let refreshed = auth.refresh(&tokens.refresh_token).await.unwrap();
+
+        assert_ne!(refreshed.refresh_token, tokens.refresh_token);
+        assert_eq!(refreshed.device_id, tokens.device_id);
+        assert_eq!(
+            auth.verify_access_token(&refreshed.access_token),
+            Some(tokens.device_id.clone())
+        );
+
+        let again = auth.refresh(&refreshed.refresh_token).await.unwrap();
+        assert!(auth.verify_access_token(&again.access_token).is_some());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_refresh_token_used_twice_signs_the_device_out() {
+        let auth = auth().await;
+        let owner = owner(&auth).await;
+        let tokens = paired(&auth, "Phone").await;
+
+        let refreshed = auth.refresh(&tokens.refresh_token).await.unwrap();
+        used_ago(&auth, &tokens.refresh_token, REFRESH_REUSE_GRACE).await;
+
+        // Someone with a copy of the old refresh token tries it
+        assert_eq!(
+            rejected(auth.refresh(&tokens.refresh_token).await),
+            TokenErrorCode::InvalidGrant
+        );
+
+        // The device is signed out, so its newer tokens stop working too
+        assert_eq!(auth.verify_access_token(&refreshed.access_token), None);
+        assert_eq!(
+            rejected(auth.refresh(&refreshed.refresh_token).await),
+            TokenErrorCode::InvalidGrant
+        );
+
+        // Other devices aren't affected
+        assert!(auth.verify_access_token(&owner.access_token).is_some());
+        let devices = auth.devices(None).await.unwrap().devices;
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].id, owner.device_id);
+    }
+
+    /// Makes `refresh_token` look used `ago`, plus a second.
+    async fn used_ago(auth: &DeviceAuth, refresh_token: &str, ago: Duration) {
+        let db = &auth.inner.db;
+        db.update("auth_refresh_tokens")
+            .value("used", to_i64(now().as_secs() - ago.as_secs() - 1))
+            .where_eq("token_hash", hash_token(refresh_token))
+            .execute(&**db)
+            .await
+            .unwrap();
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_device_that_lost_the_answer_to_a_refresh_can_ask_again() {
+        let auth = auth().await;
+        let tokens = owner(&auth).await;
+
+        // The answer never arrives
+        let lost = auth.refresh(&tokens.refresh_token).await.unwrap();
+
+        let retried = auth.refresh(&tokens.refresh_token).await.unwrap();
+        assert!(auth.verify_access_token(&retried.access_token).is_some());
+        let refreshed = auth.refresh(&retried.refresh_token).await.unwrap();
+
+        // Once refreshed since, the old token is a copy again, and so are the
+        // lost tokens if they turn up
+        assert_eq!(
+            rejected(auth.refresh(&lost.refresh_token).await),
+            TokenErrorCode::InvalidGrant
+        );
+        assert_eq!(auth.verify_access_token(&refreshed.access_token), None);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn the_lost_answer_to_a_refresh_signs_the_device_out_if_it_turns_up_later() {
+        let auth = auth().await;
+        let tokens = owner(&auth).await;
+
+        let lost = auth.refresh(&tokens.refresh_token).await.unwrap();
+        auth.refresh(&tokens.refresh_token).await.unwrap();
+
+        // The lost answer was real, and whoever asked again had a copy
+        used_ago(&auth, &lost.refresh_token, REFRESH_REUSE_GRACE).await;
+        assert_eq!(
+            rejected(auth.refresh(&lost.refresh_token).await),
+            TokenErrorCode::InvalidGrant
+        );
+        assert!(!auth.has_devices());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_signed_out_device_loses_access_at_once() {
+        let auth = auth().await;
+        let owner = owner(&auth).await;
+        let tokens = paired(&auth, "Phone").await;
+
+        assert!(auth.revoke_device(&tokens.device_id).await.unwrap());
+        assert!(!auth.revoke_device(&tokens.device_id).await.unwrap());
+
+        assert_eq!(auth.verify_access_token(&tokens.access_token), None);
+        assert_eq!(
+            rejected(auth.refresh(&tokens.refresh_token).await),
+            TokenErrorCode::InvalidGrant
+        );
+        assert!(auth.verify_access_token(&owner.access_token).is_some());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn expired_tokens_stop_working() {
+        let auth = auth().await;
+        let tokens = owner(&auth).await;
+
+        let issued = now().as_secs() - ACCESS_TOKEN_TTL.as_secs() - 1;
+        let old = auth.sign_access_token(&tokens.device_id, issued).unwrap();
+        assert_eq!(auth.verify_access_token(&old), None);
+
+        let db = &auth.inner.db;
+        db.update("auth_refresh_tokens")
+            .value("expires", to_i64(now().as_secs()) - 1)
+            .execute(&**db)
+            .await
+            .unwrap();
+        assert_eq!(
+            rejected(auth.refresh(&tokens.refresh_token).await),
+            TokenErrorCode::InvalidGrant
+        );
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn tampered_and_foreign_tokens_are_refused() {
+        let auth = auth().await;
+        let tokens = owner(&auth).await;
+
+        let mut tampered = tokens.access_token.clone().into_bytes();
+        let i = "v4.public.".len() + 10;
+        tampered[i] = if tampered[i] == b'A' { b'B' } else { b'A' };
+        let tampered = String::from_utf8(tampered).unwrap();
+        assert_eq!(auth.verify_access_token(&tampered), None);
+
+        // Another server signs with its own key
+        let other = DeviceAuth::init(config_db().await, None).await.unwrap();
+        let foreign = owner(&other).await;
+        assert_eq!(auth.verify_access_token(&foreign.access_token), None);
+
+        assert_eq!(auth.verify_access_token("not a token"), None);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn sign_in_survives_a_restart() {
+        let db = config_db().await;
+        let auth = DeviceAuth::init(db.clone(), None).await.unwrap();
+        let tokens = owner(&auth).await;
+        auth.set_require_sign_in(true).await.unwrap();
+
+        let restarted = DeviceAuth::init(db, None).await.unwrap();
+
+        assert!(restarted.require_sign_in());
+        assert!(restarted.has_devices());
+        assert_eq!(
+            restarted.verify_access_token(&tokens.access_token),
+            Some(tokens.device_id.clone())
+        );
+        restarted.refresh(&tokens.refresh_token).await.unwrap();
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn requests_sign_in_with_any_kind_of_token() {
+        let db = config_db().await;
+        db.insert("client_access_tokens")
+            .value("token", "magic-link-token")
+            .value("client_id", "client")
+            .execute(&*db)
+            .await
+            .unwrap();
+        let auth = DeviceAuth::init(db, Some("static-secret".to_string()))
+            .await
+            .unwrap();
+        assert!(
+            auth.require_sign_in(),
+            "a static token always requires sign-in"
+        );
+        let tokens = owner(&auth).await;
+
+        let check = |token: &'static str| {
+            let auth = auth.clone();
+            async move { auth.authenticate(Some(token), None).await.unwrap() }
+        };
+        assert_eq!(check("static-secret").await, Some(Principal::StaticToken));
+        assert_eq!(
+            check("magic-link-token").await,
+            Some(Principal::LegacyToken)
+        );
+        assert_eq!(check("static-secreT").await, None);
+        assert_eq!(check("v4.public.nope").await, None);
+        assert_eq!(
+            auth.authenticate(Some(&tokens.access_token), None)
+                .await
+                .unwrap(),
+            Some(Principal::Device(tokens.device_id))
+        );
+        assert_eq!(
+            auth.authenticate(None, crate::internal_auth_secret())
+                .await
+                .unwrap(),
+            Some(Principal::Internal)
+        );
+        assert_eq!(auth.authenticate(None, Some("guess")).await.unwrap(), None);
+        assert_eq!(auth.authenticate(None, None).await.unwrap(), None);
+    }
+
+    #[test_log::test]
+    fn only_direct_requests_from_the_local_network_count_as_local() {
+        let lan = Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)));
+        assert!(PairingOrigin::new(lan, true).local_network);
+        assert!(!PairingOrigin::new(lan, false).local_network);
+        assert!(!PairingOrigin::new(None, true).local_network);
+        assert!(!PairingOrigin::new(REMOTE.address, true).local_network);
+
+        for local in [
+            "127.0.0.1",
+            "192.168.0.2",
+            "172.16.4.4",
+            "169.254.1.1",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:192.168.1.1",
+        ] {
+            assert!(is_local_network_address(local.parse().unwrap()), "{local}");
+        }
+        for remote in ["8.8.8.8", "2001:db8::1", "::ffff:8.8.8.8"] {
+            assert!(
+                !is_local_network_address(remote.parse().unwrap()),
+                "{remote}"
+            );
+        }
+    }
+
+    #[test_log::test]
+    fn codes_use_the_unambiguous_letters() {
+        for _ in 0..100 {
+            let code = random_code().unwrap();
+            assert_eq!(code.len(), CODE_LENGTH);
+            assert!(code.bytes().all(|c| CODE_ALPHABET.contains(&c)), "{code}");
+        }
+        assert_eq!(normalize_code(" bcdf-ghjk "), "BCDFGHJK");
+        assert_eq!(format_code("BCDFGHJK"), "BCDF-GHJK");
+    }
+}

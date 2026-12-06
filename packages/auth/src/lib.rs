@@ -6,6 +6,11 @@
 //!
 //! # Features
 //!
+//! * Device sign-in ([`device`]): pairing new devices with a short code
+//!   (RFC 8628), short-lived PASETO access tokens, rotating refresh tokens
+//!   with reuse detection, and signing devices out
+//! * [`DeviceAuthMiddleware`], which checks every request's credentials and
+//!   turns away unsigned requests on a server that requires sign-in
 //! * Client ID and access token generation and storage
 //! * Magic token creation and exchange for temporary authentication
 //! * Actix-web request guards for authorization
@@ -49,16 +54,55 @@
 pub mod api;
 
 mod db;
+pub mod device;
+pub mod middleware;
+
+use std::sync::LazyLock;
 
 use actix_web::{FromRequest, HttpRequest, dev::Payload, error::ErrorUnauthorized, http};
 use futures::future::{Ready, err, ok};
 use moosicbox_json_utils::{ParseError, database::DatabaseFetchError, serde_json::ToValue};
 use serde_json::Value;
+use subtle::ConstantTimeEq as _;
 use switchy_database::config::ConfigDatabase;
 use switchy_uuid::new_v4_string;
 use thiserror::Error;
 
 use crate::db::{create_client_access_token, get_client_access_token};
+
+pub use device::{DeviceAuth, DeviceAuthError, PairingError, PairingOrigin, Principal, TokenError};
+pub use middleware::{DeviceAuthMiddleware, SignedIn};
+
+/// The header a server's own requests to itself carry, such as its tunnel
+/// passing on requests the tunnel server already checked, with
+/// [`internal_auth_secret`] as the value.
+pub const INTERNAL_AUTH_HEADER: &str = "moosicbox-internal-auth";
+
+/// 256 random bits made when the server starts, which never leave its
+/// process. `None` where the operating system's random number source isn't
+/// available (such as a simulation build), so nothing matches it.
+static INTERNAL_AUTH_SECRET: LazyLock<Option<String>> = LazyLock::new(|| {
+    let mut bytes = [0_u8; 32];
+    switchy_random::os_fill_bytes(&mut bytes)
+        .inspect_err(|e| log::warn!("No internal auth secret: {e}"))
+        .ok()?;
+    Some(hex::encode(bytes))
+});
+
+/// The value for the [`INTERNAL_AUTH_HEADER`] header on the server's requests
+/// to itself. Never send it anywhere else.
+#[must_use]
+pub fn internal_auth_secret() -> Option<&'static str> {
+    INTERNAL_AUTH_SECRET.as_deref()
+}
+
+/// Whether `value` is this process's [`internal_auth_secret`], compared in
+/// constant time.
+#[must_use]
+pub fn is_internal_auth_secret(value: &str) -> bool {
+    internal_auth_secret()
+        .is_some_and(|secret| bool::from(value.as_bytes().ct_eq(secret.as_bytes())))
+}
 
 /// Authentication errors that can occur during auth operations.
 #[derive(Debug, Error)]

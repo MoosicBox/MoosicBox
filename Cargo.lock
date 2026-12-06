@@ -4283,6 +4283,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "ct-codecs"
+version = "1.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8fd9f3db6f2cfef61c10613071955154ffdc9e515daebff26de4b54e35038fdd"
+
+[[package]]
 name = "ctor"
 version = "1.0.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4342,7 +4348,7 @@ dependencies = [
  "cpufeatures 0.2.17",
  "curve25519-dalek-derive",
  "digest 0.10.7",
- "fiat-crypto",
+ "fiat-crypto 0.2.9",
  "rustc_version",
  "subtle",
  "zeroize",
@@ -5053,6 +5059,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ed25519-compact"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9547879431a90e352a35863a54416d92898a787b9af09e6ae2e09a96bd78be80"
+dependencies = [
+ "getrandom 0.4.3",
+]
+
+[[package]]
 name = "ed25519-dalek"
 version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5717,6 +5732,12 @@ name = "fiat-crypto"
 version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
+
+[[package]]
+name = "fiat-crypto"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "field-offset"
@@ -10898,6 +10919,7 @@ dependencies = [
  "moosicbox_audio_pipeline",
  "moosicbox_audio_pipeline_models",
  "moosicbox_audio_zone_models",
+ "moosicbox_auth_models",
  "moosicbox_backup_models",
  "moosicbox_config",
  "moosicbox_downloader",
@@ -10962,6 +10984,7 @@ dependencies = [
  "moosicbox_app_models",
  "moosicbox_audio_pipeline_models",
  "moosicbox_audio_zone_models",
+ "moosicbox_auth_models",
  "moosicbox_backup_models",
  "moosicbox_date_utils",
  "moosicbox_downloader",
@@ -10993,6 +11016,7 @@ dependencies = [
  "moosicbox_audio_output",
  "moosicbox_audio_pipeline_models",
  "moosicbox_audio_zone",
+ "moosicbox_auth_models",
  "moosicbox_logging",
  "moosicbox_music_api",
  "moosicbox_music_models",
@@ -11222,18 +11246,40 @@ version = "0.5.0"
 dependencies = [
  "actix-web",
  "futures",
+ "hex",
  "log 0.4.34",
+ "moosicbox_auth_models",
  "moosicbox_json_utils",
  "moosicbox_middleware",
+ "moosicbox_schema",
+ "pasetors",
+ "pretty_assertions",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
+ "subtle",
+ "switchy",
+ "switchy_async",
  "switchy_database",
  "switchy_env",
  "switchy_http",
+ "switchy_random",
+ "switchy_schema_test_utils",
+ "switchy_time",
  "switchy_uuid",
  "test-log",
  "thiserror 2.0.21",
  "url 2.5.8",
+ "utoipa",
+]
+
+[[package]]
+name = "moosicbox_auth_models"
+version = "0.5.0"
+dependencies = [
+ "pretty_assertions",
+ "serde",
+ "serde_json",
  "utoipa",
 ]
 
@@ -14077,6 +14123,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "orion"
+version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce166f9a98c32a49ccf0684ea3be1a99cdebc0694d96e487ee5df844591a3403"
+dependencies = [
+ "cmov",
+ "fiat-crypto 0.3.0",
+ "subtle",
+]
+
+[[package]]
 name = "os_info"
 version = "3.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -14303,6 +14360,20 @@ dependencies = [
  "redox_syscall 0.9.5",
  "smallvec",
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "pasetors"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ec9d69d491936c29fa2684dcb50d4c7503a405f4e972066e344ff2a4f639195"
+dependencies = [
+ "ct-codecs",
+ "ed25519-compact",
+ "getrandom 0.4.3",
+ "orion",
+ "subtle",
+ "zeroize",
 ]
 
 [[package]]

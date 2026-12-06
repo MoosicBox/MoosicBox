@@ -1,16 +1,161 @@
 # MoosicBox Authentication
 
-Basic authentication utilities for client registration and token management in the MoosicBox ecosystem.
+Signing devices in to a MoosicBox server: pairing, access and refresh tokens,
+and the middleware that checks them, alongside the older client registration
+and magic tokens.
 
 ## Overview
 
 The MoosicBox Auth package provides:
 
+- **Device Sign-in**: Pair devices, hand out and refresh tokens, sign devices out
 - **Client Registration**: Register clients and manage access tokens
 - **Signature Token Fetching**: Retrieve signature tokens for secure operations
 - **Request Authorization**: Basic request authorization middleware
 - **Database Integration**: Store and retrieve client credentials
 - **API Endpoints**: Optional REST API for magic token management (requires `api` feature)
+
+## Device sign-in
+
+Devices sign in to a server by pairing, and get short-lived access tokens
+plus refresh tokens. It's built for the fewest steps: a new device shows a
+code, and you approve it with one tap from a device that's already signed in.
+
+### Pairing
+
+Pairing follows the OAuth 2.0 Device Authorization Grant (RFC 8628):
+
+1. The new device sends `POST /auth/device/code` with its `name` (form or
+   JSON). The server answers with a secret `device_code`, a short `user_code`
+   such as `BCDF-GHJK`, `expires_in` (10 minutes) and `interval` (3 seconds).
+2. The device shows the `user_code` and sends `POST /auth/token` with
+   `grant_type=urn:ietf:params:oauth:grant-type:device_code` and the
+   `device_code` every `interval` seconds. Until it's approved the answer is
+   `400 {"error": "authorization_pending"}`; asking sooner than the interval
+   gets `slow_down` and adds 5 seconds to it.
+3. On a signed-in device, `GET /auth/devices` lists the waiting devices with
+   their codes, and `POST /auth/devices/pending/{user_code}/approve` (or
+   `/deny`) answers one. You check the code matches what the new device
+   shows, so a stranger's request can't be approved by mistake.
+4. The new device's next token request gets its tokens.
+
+The first device needs no approval. While no device is signed in, a pairing
+request is approved at once, making that device the server's owner, when:
+
+* it comes straight from the server's own network (a loopback, private or
+  link-local address, with no `Forwarded`, `X-Forwarded-For` or `X-Real-IP`
+  header and not through the tunnel), or
+* it gives the one-time setup code the server logs at startup as
+  `setup_code`. Five wrong codes make the server log a new one.
+
+Only one device becomes the owner, even if two ask at once. The same rules
+apply again if every device is signed out, so the owner can't be locked out
+for good.
+
+### Tokens
+
+Access tokens are PASETO `v4.public` tokens: an Ed25519 signature over
+`{"sub": <device id>, "iat": ..., "exp": ...}`, with the signing key's ID in
+the footer and `moosicbox:device-access-token` as the implicit assertion.
+They last an hour.
+
+PASETO was picked over JWT because the token can't name its own algorithm.
+`v4.public` always means Ed25519, so there's no `alg` header to downgrade to
+`none` or switch to HMAC with the public key, and nothing to pin or get
+wrong. JWT can be made safe by pinning `EdDSA`, but that's one more rule
+every verifier has to remember.
+
+Refresh tokens are 256 random bits from the operating system and are stored
+only as SHA-256 hashes. Each works once: `POST /auth/token` with
+`grant_type=refresh_token` marks it used and hands out a new access token and
+refresh token. A used refresh token coming back means someone has a copy, so
+the server signs that device out and both copies stop working (reuse
+detection). Refresh tokens expire after 90 days without use.
+
+A device whose connection dropped before the answer to a refresh arrived
+would otherwise be signed out when it tries again. So for 2 minutes after a
+refresh, the refresh token used for it works once more, as long as nothing
+was refreshed since. The tokens from the lost answer are marked used rather
+than dropped: if they turn up later, the retry was a copy, and the device is
+signed out.
+
+Signing a device out (`DELETE /auth/devices/{id}`) takes effect at once: the
+server keeps its signed-in devices in memory and checks every access token
+against them, and deletes the device's refresh tokens. The device's row
+stays, marked as signed out, so you can see who had access.
+
+### Requiring sign-in
+
+`DeviceAuthMiddleware` works out who each request is from and puts a
+`Principal` in its extensions. Requests sign in with
+`Authorization: Bearer <token>`, or an `authorization` query parameter for
+images and WebSockets. The token can be:
+
+* a device's access token
+* the server's static token (the `static-token-auth` server feature)
+* the access token magic links hand out (`client_access_tokens`)
+
+The server's own requests to itself, such as the tunnel passing on a request
+the tunnel server already checked, carry the `moosicbox-internal-auth` header
+with a secret made at startup that never leaves the process.
+
+Whether requests without credentials are turned away is the server's
+"Require sign-in" setting (`GET`/`POST /auth/settings`), off by default so
+existing installs keep working. Only a signed-in request can turn it on. A
+server built with a static token always requires sign-in. Pairing,
+`/auth/token`, exchanging a magic link, `/health` and `/favicon.ico` never
+need it.
+
+### Migrating
+
+Nothing changes for existing installs until you turn on "Require sign-in":
+static tokens, magic links and access tokens pasted into the app keep
+working, before and after.
+
+To move to device sign-in:
+
+1. Update the server and the app. The app pairs when it connects during
+   setup, or from "Pair this app" next to the connection in Settings. On a
+   server with no signed-in devices, the first app on its network becomes the
+   owner without any code.
+2. Pair your other apps, approving each from Settings, then Devices, on one
+   that's signed in.
+3. Turn on "Require sign-in" in Settings, under Devices.
+
+Apps that reach the server through the tunnel still sign in with magic links:
+the tunnel server checks those itself and doesn't pass `Authorization`
+headers on.
+
+### Security notes
+
+* Secrets are compared in constant time: the setup code, user codes, the
+  static token, magic link tokens and the internal secret. Device codes and
+  refresh tokens are looked up by their SHA-256 hash, so their value is never
+  compared directly.
+* Tokens, device codes and setup codes come from the operating system's
+  random number source, and token answers carry `Cache-Control: no-store`.
+* Credentials only travel in headers or the URL, never in cookies, so a page
+  on another site can't make a browser send them: there's nothing for
+  cross-site request forgery to use.
+* Any signed-in device can approve new devices, sign devices out and change
+  whether sign-in is required: the owner is the first device, not an admin.
+* Pairing is limited to 20 waiting requests, 3 from one address, each for 10
+  minutes. Polling faster than the interval is slowed down. After 5 wrong
+  setup codes the server makes a new one and takes none for a minute.
+* The signing key is kept in the config database, like the server's other
+  secrets: anyone who can read that database can sign tokens.
+* Access tokens in query parameters can end up in logs, so they last only an
+  hour.
+
+### Not done yet
+
+* Passkeys (WebAuthn) for signing in from a browser without a device to
+  approve from.
+* Showing a QR code for the pairing code.
+* Device sign-in through the tunnel: the tunnel server would need to pass on
+  `Authorization` headers and accept the server's tokens.
+* `UPnP` renderers can't sign in, so they can't play from a server that
+  requires sign-in.
 
 ## Features
 
@@ -37,7 +182,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-moosicbox_auth = "0.1.4"
+moosicbox_auth = "0.5.0"
 ```
 
 ### Available Features
@@ -50,7 +195,7 @@ To use without API endpoints:
 
 ```toml
 [dependencies]
-moosicbox_auth = { version = "0.1.4", default-features = false }
+moosicbox_auth = { version = "0.5.0", default-features = false }
 ```
 
 ## Usage
@@ -143,6 +288,15 @@ async fn protected_handler(_auth: NonTunnelRequestAuthorized) -> Result<HttpResp
 ## Database Schema
 
 The package uses the following database tables:
+
+### Device sign-in
+
+- `auth_signing_keys`: the Ed25519 keys access tokens are signed with
+- `auth_devices`: paired devices, with `owner`, `created`, `last_used` and
+  `revoked` (set when a device is signed out)
+- `auth_refresh_tokens`: SHA-256 hashes of refresh tokens, their device,
+  `expires`, and `used` once exchanged
+- `auth_settings`: whether the server requires sign-in
 
 ### `client_access_tokens`
 

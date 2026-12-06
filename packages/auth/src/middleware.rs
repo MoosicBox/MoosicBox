@@ -1,0 +1,222 @@
+//! Actix-web middleware that works out who each request is from and, on a
+//! server that requires sign-in, turns away the ones that aren't signed in.
+//!
+//! Requests can sign in with:
+//!
+//! * `Authorization: Bearer <token>` (or the token alone), or an
+//!   `authorization` query parameter for requests that can't set headers,
+//!   such as images and `WebSocket`s. The token can be a device's access token,
+//!   the server's static token, or the access token magic links hand out.
+//! * The [`crate::INTERNAL_AUTH_HEADER`] header, for the server's requests to
+//!   itself.
+//!
+//! The answer is a [`Principal`] in the request's extensions, which handlers
+//! read with [`SignedIn`] (signed in only) or [`Principal`] itself.
+//!
+//! Credentials only ever travel in headers or the URL, never in cookies, so
+//! a page on another site can't make a browser send them: there's no
+//! cross-site request forgery to defend against.
+
+use std::{
+    collections::BTreeSet,
+    future::{Ready, ready},
+    rc::Rc,
+    sync::Arc,
+};
+
+use actix_web::{
+    FromRequest, HttpMessage as _, HttpRequest, HttpResponse,
+    dev::{Payload, Service, ServiceRequest, ServiceResponse, Transform, forward_ready},
+    error::{ErrorInternalServerError, InternalError},
+    http::{self, Method},
+};
+use futures::future::LocalBoxFuture;
+
+use crate::device::{DeviceAuth, Principal};
+
+/// Middleware factory for device sign-in. See the [module docs](self).
+///
+/// `/health`, `/favicon.ico`, `OPTIONS` requests, pairing (`POST
+/// /auth/device/code`), tokens (`POST /auth/token`) and exchanging a magic
+/// link (`GET /auth/magic-token`) never need sign-in; more can be added with
+/// [`with_public_path`](Self::with_public_path).
+#[derive(Clone)]
+pub struct DeviceAuthMiddleware {
+    auth: DeviceAuth,
+    public: Arc<BTreeSet<(Option<String>, String)>>,
+}
+
+impl DeviceAuthMiddleware {
+    /// Creates the middleware for `auth`.
+    #[must_use]
+    pub fn new(auth: DeviceAuth) -> Self {
+        let public = [
+            (None, "/health"),
+            (None, "/favicon.ico"),
+            (Some(Method::POST), "/auth/device/code"),
+            (Some(Method::POST), "/auth/token"),
+            (Some(Method::GET), "/auth/magic-token"),
+        ]
+        .into_iter()
+        .map(|(method, path)| (method.map(|m| m.to_string()), path.to_string()))
+        .collect();
+        Self {
+            auth,
+            public: Arc::new(public),
+        }
+    }
+
+    /// Lets requests to `path` through without sign-in: requests with
+    /// `method`, or any method when it's `None`.
+    #[must_use]
+    pub fn with_public_path(mut self, method: Option<Method>, path: impl Into<String>) -> Self {
+        Arc::make_mut(&mut self.public).insert((method.map(|m| m.to_string()), path.into()));
+        self
+    }
+
+    fn is_public(&self, method: &Method, path: &str) -> bool {
+        *method == Method::OPTIONS
+            || self.public.contains(&(None, path.to_string()))
+            || self
+                .public
+                .contains(&(Some(method.to_string()), path.to_string()))
+    }
+}
+
+impl<S, B> Transform<S, ServiceRequest> for DeviceAuthMiddleware
+where
+    S: Service<ServiceRequest, Response = ServiceResponse<B>, Error = actix_web::Error> + 'static,
+    S::Future: 'static,
+    B: 'static,
+{
+    type Response = ServiceResponse<B>;
+    type Error = actix_web::Error;
+    type InitError = ();
+    type Transform = DeviceAuthService<S>;
+    type Future = Ready<Result<Self::Transform, Self::InitError>>;
+
+    fn new_transform(&self, service: S) -> Self::Future {
+        ready(Ok(DeviceAuthService {
+            service: Rc::new(service),
+            config: self.clone(),
+        }))
+    }
+}
+
+/// The service [`DeviceAuthMiddleware`] wraps around the app.
+pub struct DeviceAuthService<S> {
+    service: Rc<S>,
+    config: DeviceAuthMiddleware,
+}
+
+impl<S, B> Service<ServiceRequest> for DeviceAuthService<S>
+where
+    S: Service<ServiceRequest, Response = ServiceResponse<B>, Error = actix_web::Error> + 'static,
+    S::Future: 'static,
+    B: 'static,
+{
+    type Response = ServiceResponse<B>;
+    type Error = actix_web::Error;
+    type Future = LocalBoxFuture<'static, Result<Self::Response, Self::Error>>;
+
+    forward_ready!(service);
+
+    fn call(&self, req: ServiceRequest) -> Self::Future {
+        let service = self.service.clone();
+        let auth = self.config.auth.clone();
+        let public = self.config.is_public(req.method(), req.path());
+        let token = bearer_token(req.request());
+        let internal = req
+            .headers()
+            .get(crate::INTERNAL_AUTH_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .map(ToString::to_string);
+
+        Box::pin(async move {
+            let principal = auth
+                .authenticate(token.as_deref(), internal.as_deref())
+                .await
+                .map_err(|e| {
+                    log::error!("Failed to check sign-in: {e:?}");
+                    ErrorInternalServerError("Failed to check sign-in")
+                })?;
+
+            let principal = match principal {
+                Some(principal) => principal,
+                None if public || !auth.require_sign_in() => Principal::Anonymous,
+                None => {
+                    log::warn!("Unauthorized {} request to '{}'", req.method(), req.path());
+                    return Err(unauthorized());
+                }
+            };
+
+            req.extensions_mut().insert(principal);
+            service.call(req).await
+        })
+    }
+}
+
+/// A 401 that says to sign in with a bearer token.
+fn unauthorized() -> actix_web::Error {
+    InternalError::from_response(
+        "Unauthorized",
+        HttpResponse::Unauthorized()
+            .insert_header((http::header::WWW_AUTHENTICATE, "Bearer realm=\"MoosicBox\""))
+            .body("Unauthorized"),
+    )
+    .into()
+}
+
+/// The bearer token from the `Authorization` header (with or without
+/// `Bearer `), or else the `authorization` query parameter.
+fn bearer_token(req: &HttpRequest) -> Option<String> {
+    if let Some(header) = req.headers().get(http::header::AUTHORIZATION)
+        && let Ok(header) = header.to_str()
+    {
+        let token = match header.split_once(' ') {
+            Some((scheme, token)) if scheme.eq_ignore_ascii_case("bearer") => token.trim(),
+            _ => header.trim(),
+        };
+        return Some(token.to_string());
+    }
+
+    url::form_urlencoded::parse(req.query_string().as_bytes())
+        .find(|(key, _)| key.eq_ignore_ascii_case("authorization"))
+        .map(|(_, value)| value.into_owned())
+}
+
+impl FromRequest for Principal {
+    type Error = actix_web::Error;
+    type Future = Ready<Result<Self, actix_web::Error>>;
+
+    /// Who the request is from, or [`Principal::Anonymous`] where the
+    /// middleware isn't installed.
+    fn from_request(req: &HttpRequest, _: &mut Payload) -> Self::Future {
+        ready(Ok(req
+            .extensions()
+            .get::<Self>()
+            .cloned()
+            .unwrap_or(Self::Anonymous)))
+    }
+}
+
+/// Request guard for signed-in requests only, even on a server that doesn't
+/// require sign-in, holding who it's from.
+#[derive(Debug, Clone)]
+pub struct SignedIn(pub Principal);
+
+impl FromRequest for SignedIn {
+    type Error = actix_web::Error;
+    type Future = Ready<Result<Self, actix_web::Error>>;
+
+    fn from_request(req: &HttpRequest, _: &mut Payload) -> Self::Future {
+        let principal = req.extensions().get::<Principal>().cloned();
+        ready(match principal {
+            Some(principal) if principal.is_signed_in() => Ok(Self(principal)),
+            _ => {
+                log::warn!("Request to '{}' isn't signed in", req.path());
+                Err(unauthorized())
+            }
+        })
+    }
+}

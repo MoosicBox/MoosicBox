@@ -45,6 +45,30 @@ pub async fn get_client_access_token(
         .transpose()?)
 }
 
+/// Retrieves every valid (non-expired) client access token: the tokens magic
+/// links hand out.
+///
+/// # Errors
+///
+/// * Database query fails
+/// * Token data cannot be parsed to the expected type
+pub async fn get_client_access_tokens(
+    db: &ConfigDatabase,
+) -> Result<Vec<String>, DatabaseFetchError> {
+    Ok(db
+        .select("client_access_tokens")
+        .where_or(boxed![
+            where_eq("expires", DatabaseValue::Null),
+            where_gt("expires", DatabaseValue::Now),
+        ])
+        .execute(&**db)
+        .await?
+        .iter()
+        .filter_map(|row| row.get("token"))
+        .map(ToValueType::to_value_type)
+        .collect::<Result<_, ParseError>>()?)
+}
+
 /// Creates or updates a client access token in the database.
 ///
 /// Stores the client ID and access token pair, creating a new record or updating
