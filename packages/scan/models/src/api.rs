@@ -5,6 +5,8 @@
 
 #![allow(clippy::module_name_repetitions)]
 
+use alloc::string::String;
+
 use serde::{Deserialize, Serialize};
 
 /// Represents a file system path to be scanned.

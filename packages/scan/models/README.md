@@ -33,7 +33,9 @@ moosicbox_scan_models = { path = "../scan/models", features = ["openapi"] }
 Available features:
 
 - `api`: API models (enabled by default)
-- `openapi`: OpenAPI schema support via utoipa (enabled by default)
+- `openapi`: OpenAPI schema support via utoipa (enabled by default, needs `std`)
+- `std`: the standard library, also for `serde` (enabled by default). Without it, and without `openapi`, the
+  crate is `no_std` and needs only `core` and `alloc`
 
 ## Usage
 

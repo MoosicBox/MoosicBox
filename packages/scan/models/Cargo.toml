@@ -19,12 +19,13 @@ tests    = false
 # API Dependencies
 utoipa = { workspace = true, optional = true }
 
-serde = { workspace = true, features = ["derive", "std"] }
+serde = { workspace = true, features = ["alloc", "derive"] }
 
 [features]
-default = ["api", "openapi"]
+default = ["api", "openapi", "std"]
 
 fail-on-warnings = []
 
 api     = []
-openapi = ["api", "dep:utoipa"]
+openapi = ["api", "dep:utoipa", "std"]
+std     = ["serde/std"]
