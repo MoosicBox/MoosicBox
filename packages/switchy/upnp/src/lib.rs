@@ -937,6 +937,46 @@ pub async fn get_media_info(
     })
 }
 
+/// Retrieves the URI a `UPnP` `AVTransport` service is currently set to play.
+///
+/// Reads `CurrentURI` from `GetMediaInfo`, falling back to `TrackURI` from
+/// `GetPositionInfo` when the renderer leaves it empty or can't answer. Only the URI is
+/// read, so renderers whose metadata isn't DIDL-Lite (another app's stream) still answer.
+///
+/// Returns `None` when the renderer has no URI loaded.
+///
+/// # Errors
+///
+/// * If both actions failed to execute
+pub async fn get_current_uri(
+    service: &Service,
+    url: &Uri,
+    instance_id: u32,
+) -> Result<Option<String>, ActionError> {
+    fn non_empty(uri: Option<&String>) -> Option<String> {
+        uri.map(|uri| uri.trim())
+            .filter(|uri| !uri.is_empty() && *uri != "NOT_IMPLEMENTED")
+            .map(ToOwned::to_owned)
+    }
+
+    let args = format!("<InstanceID>{instance_id}</InstanceID>");
+
+    let media_error = match service.action(url, "GetMediaInfo", &args).await {
+        Ok(map) => {
+            if let Some(uri) = non_empty(map.get("CurrentURI")) {
+                return Ok(Some(uri));
+            }
+            None
+        }
+        Err(e) => Some(e),
+    };
+
+    match service.action(url, "GetPositionInfo", &args).await {
+        Ok(map) => Ok(non_empty(map.get("TrackURI"))),
+        Err(e) => Err(media_error.unwrap_or(e).into()),
+    }
+}
+
 /// Subscribes to events from a `UPnP` service.
 ///
 /// # Errors
