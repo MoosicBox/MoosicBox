@@ -540,17 +540,10 @@ where
     ///
     /// * Returns [`ParseError`] if the non-null value fails to convert to type `T`
     fn to_value_type(self) -> Result<Option<T>, ParseError> {
-        match self {
-            Self::Null
-            | Self::BoolOpt(None)
-            | Self::StringOpt(None)
-            | Self::Int64Opt(None)
-            | Self::UInt64Opt(None)
-            | Self::Real64Opt(None)
-            | Self::Real32Opt(None) => Ok(None),
-            #[cfg(feature = "decimal")]
-            Self::DecimalOpt(None) => Ok(None),
-            _ => self.to_value_type().map(Some),
+        if self.is_null() {
+            Ok(None)
+        } else {
+            self.to_value_type().map(Some)
         }
     }
 
@@ -900,6 +893,45 @@ pub trait AsModelResultMappedMut<T, E> {
     fn as_model_mapped_mut(&mut self) -> Result<Vec<T>, E>;
 }
 
+// Array columns: a native array on `PostgreSQL`, JSON text elsewhere. Both
+// forms are read through `switchy_database`'s `TryFrom<DatabaseValue>` for
+// `Vec<T>`.
+macro_rules! array_value_types {
+    ($($element:ty),* $(,)?) => {
+        $(
+            impl ToValueType<Vec<$element>> for &DatabaseValue {
+                /// Converts an array column value (native or JSON text) to a vector.
+                ///
+                /// # Errors
+                ///
+                /// * Returns [`ParseError::ConvertType`] if the value isn't an
+                ///   array of convertible elements
+                fn to_value_type(self) -> Result<Vec<$element>, ParseError> {
+                    self.clone().to_value_type()
+                }
+            }
+
+            impl ToValueType<Vec<$element>> for DatabaseValue {
+                /// Converts an array column value (native or JSON text) to a vector.
+                ///
+                /// # Errors
+                ///
+                /// * Returns [`ParseError::ConvertType`] if the value isn't an
+                ///   array of convertible elements
+                fn to_value_type(self) -> Result<Vec<$element>, ParseError> {
+                    Vec::<$element>::try_from(self).map_err(|_| {
+                        ParseError::ConvertType(stringify!(Vec<$element>).into())
+                    })
+                }
+            }
+
+            impl MissingValue<Vec<$element>> for &Row {}
+        )*
+    };
+}
+
+array_value_types!(bool, i16, i32, i64, f32, f64, String);
+
 /// Trait for converting database rows into models with database query support.
 #[async_trait]
 pub trait AsModelResultMappedQuery<T, E> {
@@ -964,6 +996,40 @@ pub trait AsModelQuery<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_log::test]
+    fn test_to_value_type_array_native_and_json() {
+        let native = DatabaseValue::from(vec![1i32, 2]);
+        assert_eq!(
+            ToValueType::<Vec<i64>>::to_value_type(&native).unwrap(),
+            vec![1, 2]
+        );
+        let json = DatabaseValue::String(r#"["a","b"]"#.to_string());
+        assert_eq!(
+            ToValueType::<Vec<String>>::to_value_type(json).unwrap(),
+            vec!["a", "b"]
+        );
+        assert!(matches!(
+            ToValueType::<Vec<bool>>::to_value_type(DatabaseValue::Int64(1)),
+            Err(ParseError::ConvertType(_))
+        ));
+    }
+
+    #[test_log::test]
+    fn test_to_value_type_optional_array() {
+        let row = Row {
+            columns: vec![
+                ("tags".to_string(), DatabaseValue::from(vec!["x"])),
+                ("none".to_string(), DatabaseValue::ArrayOpt(None)),
+            ],
+        };
+        let tags: Option<Vec<String>> = (&row).to_value("tags").unwrap();
+        assert_eq!(tags, Some(vec!["x".to_string()]));
+        let none: Option<Vec<String>> = (&row).to_value("none").unwrap();
+        assert_eq!(none, None);
+        let owned: Option<Vec<i32>> = DatabaseValue::ArrayOpt(None).to_value_type().unwrap();
+        assert_eq!(owned, None);
+    }
 
     #[test_log::test]
     fn test_to_value_type_u64() {
