@@ -3,7 +3,8 @@
 //!
 //! Each profile whose [`ScanSettings::auto_scan`] is on has a watcher on its
 //! scan paths. A change to a music file or a picture marks the folder it's in
-//! for scanning, and a new folder marks itself. Marked folders are scanned
+//! for scanning, and a new folder marks itself, as does a folder removed or
+//! moved away, so the scan finds its tracks missing. Marked folders are scanned
 //! together once no change has come for [`QUIET_PERIOD`], or at the latest
 //! [`LONGEST_WAIT`] after the first change, so copying in a whole album scans
 //! it once.
@@ -23,7 +24,7 @@ use std::{
 use moosicbox_json_utils::database::DatabaseFetchError;
 use notify::{
     Event, EventKind, RecursiveMode, Watcher as _,
-    event::{AccessKind, AccessMode, ModifyKind},
+    event::{AccessKind, AccessMode, ModifyKind, RemoveKind},
 };
 use switchy_async::util::CancellationToken;
 use switchy_database::profiles::LibraryDatabase;
@@ -193,10 +194,33 @@ impl Debouncer {
         }
 
         for path in &event.paths {
-            if let Some(folder) = folder_to_scan(roots, path, path.is_dir()) {
+            let folder = folder_to_scan(roots, path, path.is_dir())
+                .or_else(|| removed_folder(roots, event.kind, path));
+            if let Some(folder) = folder {
                 self.add(folder, now);
             }
         }
+    }
+}
+
+/// The folder to scan when `path`, which isn't a music file or picture, may
+/// have been a folder that an event of `kind` removed or moved away: the
+/// folder itself, which a scan finds gone, so its tracks go missing.
+///
+/// A folder moved out of the scan paths gives no event for the files in it,
+/// and once it's gone it can't be told from a file by looking.
+fn removed_folder(roots: &[PathBuf], kind: EventKind, path: &Path) -> Option<PathBuf> {
+    let may_be_folder = matches!(
+        kind,
+        EventKind::Any
+            | EventKind::Remove(RemoveKind::Any | RemoveKind::Folder | RemoveKind::Other)
+            | EventKind::Modify(ModifyKind::Name(_) | ModifyKind::Any)
+    );
+
+    if may_be_folder && !path.exists() {
+        folder_to_scan(roots, path, true)
+    } else {
+        None
     }
 }
 
@@ -352,7 +376,7 @@ async fn scan_changes(
 
 #[cfg(test)]
 mod tests {
-    use notify::event::{CreateKind, DataChange, Flag, MetadataKind, RemoveKind};
+    use notify::event::{CreateKind, DataChange, Flag, MetadataKind, RenameMode};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -584,6 +608,40 @@ mod tests {
         );
 
         assert_eq!(debouncer.folders(), &BTreeSet::from([album]));
+    }
+
+    #[test_log::test]
+    fn a_folder_moved_away_is_scanned_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        // Gone from disk, as a folder moved out of the scan path is
+        let album = root.join("Artist").join("Album. Vol 2");
+        let now = Instant::now();
+
+        let mut debouncer = Debouncer::new(Duration::from_secs(5), Duration::from_secs(60));
+        debouncer.add_event(
+            std::slice::from_ref(&root),
+            &Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::From)))
+                .add_path(album.clone()),
+            now,
+        );
+        assert_eq!(debouncer.folders(), &BTreeSet::from([album.clone()]));
+
+        // A removed file isn't a folder, nor is a path that's still there
+        let mut debouncer = Debouncer::new(Duration::from_secs(5), Duration::from_secs(60));
+        debouncer.add_event(
+            std::slice::from_ref(&root),
+            &Event::new(EventKind::Remove(RemoveKind::File)).add_path(album),
+            now,
+        );
+        let notes = root.join("notes.txt");
+        std::fs::write(&notes, "").unwrap();
+        debouncer.add_event(
+            std::slice::from_ref(&root),
+            &Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::To))).add_path(notes),
+            now,
+        );
+        assert!(debouncer.folders().is_empty());
     }
 
     #[test_log::test(switchy_async::test(real_time))]

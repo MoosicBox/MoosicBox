@@ -93,8 +93,19 @@ pub async fn scan(
     )
     .await?;
 
-    crate::missing::update_missing_tracks(db, directory, &listing).await?;
-    crate::missing::purge_missing_tracks(db).await?;
+    let changes = crate::missing::update_missing_tracks(db, directory, &listing).await?;
+    let purged = crate::missing::purge_missing_tracks(db).await?;
+
+    // A folder that's gone, like a removed file the watcher took for one,
+    // has nothing to add; unless it took tracks with it, there's nothing to
+    // write or search again
+    if listing.items.is_empty()
+        && changes == crate::missing::MissingTracks::default()
+        && purged == moosicbox_library::db::RemovedItems::default()
+        && !fs::try_exists(directory).await.unwrap_or(true)
+    {
+        return Ok(());
+    }
 
     scan_items(listing.items, db, token, scanner).await
 }
