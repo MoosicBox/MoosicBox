@@ -5,7 +5,8 @@ use std::sync::Mutex;
 use log::warn;
 use symphonia::core::{
     audio::{
-        AsGenericAudioBufferRef, AudioBuffer, AudioMut, AudioSpec, GenericAudioBufferRef, Position,
+        AsGenericAudioBufferRef, AudioBuffer, AudioMut, AudioSpec, Channels, GenericAudioBufferRef,
+        Position,
     },
     codecs::{
         CodecInfo,
@@ -100,7 +101,7 @@ pub struct OpusDecoder {
 /// Return packet channel indices in Symphonia's canonical speaker order.
 fn opus_channel_order(
     head: &moosicbox_ogg_opus::OpusHead,
-    channels: &symphonia::core::audio::Channels,
+    channels: &Channels,
 ) -> Result<Vec<usize>> {
     use symphonia::core::audio::Position as P;
 
@@ -170,6 +171,29 @@ fn opus_channel_order(
     Ok(order)
 }
 
+/// The speaker layout for a track whose container gives only a channel count.
+///
+/// Symphonia's Matroska/`WebM` reader reports every audio track as
+/// `Channels::Discrete(n)`. The `OpusHead` it carries says where the channels
+/// go, so when the counts agree the head's layout is the track's.
+///
+/// # Errors
+///
+/// * The discrete count differs from the head's channel count
+/// * The head's mapping family and channel count have no speaker layout
+fn discrete_channels_from_head(
+    head: &moosicbox_ogg_opus::OpusHead,
+    channels: Channels,
+) -> Result<Channels> {
+    match channels {
+        Channels::Discrete(count) if count == u16::from(head.channels) => {
+            crate::format::opus_channels(head)
+        }
+        Channels::Discrete(_) => Err(Error::DecodeError("opus header channel count mismatch")),
+        channels => Ok(channels),
+    }
+}
+
 impl OpusDecoder {
     /// Create a decoder.
     ///
@@ -213,6 +237,12 @@ impl OpusDecoder {
             .map(moosicbox_ogg_opus::OpusHead::parse)
             .transpose()
             .map_err(|_| Error::DecodeError("invalid opus identification header"))?;
+        let channels = match (&head, channels) {
+            (Some(head), channels @ Channels::Discrete(_)) => {
+                discrete_channels_from_head(head, channels)?
+            }
+            (_, channels) => channels,
+        };
         let channel_order = if let Some(head) = &head {
             if usize::from(head.channels) != channel_count {
                 return Err(Error::DecodeError("opus header channel count mismatch"));
@@ -360,5 +390,56 @@ mod channel_tests {
                 expected
             );
         }
+    }
+
+    fn head(mapping_family: u8, channels: u8) -> moosicbox_ogg_opus::OpusHead {
+        let mut head = moosicbox_ogg_opus::OpusHead::new(1, 0, 48_000).unwrap();
+        head.mapping_family = mapping_family;
+        head.channels = channels;
+        head
+    }
+
+    #[test]
+    fn discrete_channels_take_the_head_layout_when_counts_match() {
+        for (family, count) in [(0, 1), (0, 2), (1, 2), (1, 6), (1, 8)] {
+            let head = head(family, count);
+            let channels =
+                discrete_channels_from_head(&head, Channels::Discrete(count.into())).unwrap();
+            assert_eq!(channels, crate::format::opus_channels(&head).unwrap());
+            assert!(opus_channel_order(&head, &channels).is_ok());
+        }
+    }
+
+    #[test]
+    fn discrete_channels_with_another_count_are_rejected() {
+        let error = discrete_channels_from_head(&head(0, 2), Channels::Discrete(1)).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::DecodeError("opus header channel count mismatch")
+            ),
+            "{error}"
+        );
+        let error = discrete_channels_from_head(&head(1, 6), Channels::Discrete(8)).unwrap_err();
+        assert!(matches!(error, Error::DecodeError(_)), "{error}");
+    }
+
+    #[test]
+    fn discrete_channels_without_a_speaker_layout_are_rejected() {
+        // Mapping family 255 has no defined speaker positions.
+        let error = discrete_channels_from_head(&head(255, 2), Channels::Discrete(2)).unwrap_err();
+        assert!(matches!(error, Error::Unsupported(_)), "{error}");
+    }
+
+    #[test]
+    fn positioned_channels_pass_through_unchanged() {
+        let stereo: Channels = (Position::FRONT_LEFT | Position::FRONT_RIGHT).into();
+        assert_eq!(
+            discrete_channels_from_head(&head(0, 2), stereo.clone()).unwrap(),
+            stereo
+        );
+        // Positions that disagree with the head are still caught by the channel order.
+        let mono: Channels = Position::FRONT_CENTER.into();
+        assert!(opus_channel_order(&head(0, 2), &mono).is_err());
     }
 }

@@ -4,17 +4,17 @@
 //! WebM, AAC in MP4 next to an H.264 video track, and AAC in plain and fragmented MP4,
 //! through the pipeline decode nodes (`SymphoniaDemuxer -> SymphoniaDecoder`).
 //!
-//! What holds today:
+//! What holds:
 //!
 //! * AAC in MP4 decodes and seeks with a video track first in the container: the demuxer
 //!   skips the video track and never fails because of it.
 //! * The probe sniffs the container, so the extension hint does not change the result.
 //! * An MP4 with its `moov` atom at the end cannot be read from a source that can't seek;
 //!   a fast-start or fragmented MP4 can.
-//! * Opus in WebM does not decode: symphonia's Matroska reader describes the channels as
-//!   `Channels::Discrete`, and `moosicbox_opus` rejects anything but the positioned
-//!   channels of the `OpusHead` mapping. spec/media Phase 2 fixes this and turns
-//!   `opus_in_webm_is_rejected_by_the_opus_decoder` into a decode and seek test.
+//! * Opus in WebM decodes and seeks, with or without a VP9 track first. symphonia's
+//!   Matroska reader describes the channels as `Channels::Discrete`; `moosicbox_opus`
+//!   takes the speaker layout from the `OpusHead` when the counts agree (spec/media
+//!   Phase 2; the Phase 0 spike found it rejected).
 //!
 //! The fixtures and how they were made are in `tests/fixtures/README.md`.
 
@@ -42,6 +42,15 @@ const AAC_FRAMES: usize = 97_280;
 const AAC_FRAMES_AFTER_1S: usize = 49_280;
 /// A sine at FFmpeg's default amplitude of 1/8, as AAC decodes it.
 const AAC_PEAK: f32 = 0.126;
+
+/// 2 s of 48 kHz Opus plus one 20 ms packet's worth of frames the decoder doesn't trim
+/// (it isn't gapless by default).
+const OPUS_FRAMES: usize = 96_960;
+/// Frames decoded after seeking an Opus fixture to 1 s.
+const OPUS_FRAMES_AFTER_1S: usize = 48_720;
+/// A sine at FFmpeg's default amplitude of 1/8, as Opus decodes it (FFmpeg's own decode
+/// of the same file peaks at -20.9 dBFS).
+const OPUS_PEAK: f32 = 0.0897;
 
 /// Every extension hint the server could give today, and none.
 const HINTS: [Option<&str>; 7] = [
@@ -132,6 +141,19 @@ impl Decoded {
         assert!((self.peak - AAC_PEAK).abs() < 0.01, "{what}: {}", self.peak);
         assert_eq!(self.end_of_streams, 1, "{what}");
     }
+
+    fn assert_whole_opus(&self, what: &str) {
+        assert_eq!(self.frames, OPUS_FRAMES, "{what}");
+        assert_eq!(self.first_pts, Some(MediaPos::new(0, rate())), "{what}");
+        assert_eq!(self.rates, [48_000], "{what}");
+        assert_eq!(self.layouts, [ChannelLayout::Stereo], "{what}");
+        assert!(
+            (self.peak - OPUS_PEAK).abs() < 0.005,
+            "{what}: {}",
+            self.peak
+        );
+        assert_eq!(self.end_of_streams, 1, "{what}");
+    }
 }
 
 fn decode(name: &str, extension: Option<&str>, input: Input) -> Result<Decoded, PipelineError> {
@@ -209,25 +231,33 @@ fn a_forward_only_source_needs_the_moov_atom_up_front() {
 }
 
 #[test_log::test]
-fn opus_in_webm_is_rejected_by_the_opus_decoder() {
+fn opus_in_webm_decodes_whatever_the_hint_and_input() {
     for name in ["sine_opus.webm", "vp9_opus.webm"] {
         for input in [Input::Seekable, Input::Forward] {
             for hint in HINTS {
-                let error = decode(name, hint, input).unwrap_err();
-                // The container probes and the Opus track is selected (past the VP9 one);
-                // it is the decoder that turns the Matroska channel description down.
-                assert_eq!(
-                    error.kind,
-                    ErrorKind::Unsupported,
-                    "{name} {input:?} {hint:?}"
-                );
-                assert!(
-                    error
-                        .message
-                        .contains("Opus channel positions do not match header"),
-                    "{name} {input:?} {hint:?}: {error:?}"
-                );
+                let what = format!("{name} {input:?} {hint:?}");
+                // The container probes, the Opus track is selected (past the VP9 one), and
+                // the decoder takes its speaker layout from the `OpusHead`.
+                decode(name, hint, input)
+                    .unwrap_or_else(|error| panic!("{what}: {error:?}"))
+                    .assert_whole_opus(&what);
             }
         }
+    }
+}
+
+#[test_log::test]
+fn opus_in_webm_seeks() {
+    for name in ["sine_opus.webm", "vp9_opus.webm"] {
+        let (landed, decoded) = decode_after_seek(name, Duration::from_secs(1));
+        assert_eq!(landed, MediaPos::new(48_000, rate()), "{name}");
+        assert_eq!(
+            decoded.first_pts,
+            Some(MediaPos::new(48_000, rate())),
+            "{name}"
+        );
+        assert_eq!(decoded.frames, OPUS_FRAMES_AFTER_1S, "{name}");
+        assert_eq!(decoded.layouts, [ChannelLayout::Stereo], "{name}");
+        assert_eq!(decoded.end_of_streams, 1, "{name}");
     }
 }
