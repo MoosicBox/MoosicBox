@@ -42,7 +42,11 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-use std::{cmp::Ordering, sync::Arc};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use models::{LibraryAlbum, LibraryArtist, LibraryTrack};
 
@@ -966,8 +970,9 @@ pub async fn album(
 
 /// Sorts album versions by audio quality metrics.
 ///
-/// Sorts in descending order of sample rate, then bit depth, then by source.
-/// This places higher quality versions first.
+/// Versions are ordered by source first, then by bit depth (highest first),
+/// then by sample rate (highest first). The sort is stable, so versions that
+/// tie keep the order they came in.
 pub fn sort_album_versions(versions: &mut [AlbumVersion]) {
     versions.sort_by(|a, b| {
         b.sample_rate
@@ -982,7 +987,11 @@ pub fn sort_album_versions(versions: &mut [AlbumVersion]) {
     versions.sort_by(|a, b| a.source.cmp(&b.source));
 }
 
-/// Retrieves all available versions of an album with different audio qualities.
+/// Retrieves the versions of an album: the separate copies of it the library
+/// holds, from each source.
+///
+/// See [`group_album_versions`] for how the album's tracks are split into
+/// versions.
 ///
 /// # Errors
 ///
@@ -1012,46 +1021,148 @@ pub async fn album_versions(
         .await?;
     log::trace!("Got {} album id={album_id} tracks", tracks.len());
 
-    let mut versions = vec![];
+    Ok(group_album_versions(tracks))
+}
 
-    for track in tracks {
-        if versions.is_empty() {
-            log::trace!("No versions exist yet. Creating first version");
-            versions.push(AlbumVersion {
-                tracks: vec![track.clone().into()],
-                format: track.format,
-                bit_depth: track.bit_depth,
-                sample_rate: track.sample_rate,
-                channels: track.channels,
-                source: track.source,
-            });
-            continue;
+/// Splits an album's tracks into versions.
+///
+/// A version is one copy of the album. Tracks are only split into separate
+/// versions when the album holds the same track more than once, so an album
+/// whose tracks come in different qualities (some 16-bit/44.1 kHz, some
+/// 24-bit/96 kHz, or a mix of formats) stays a single version with all of its
+/// tracks, wherever its files live.
+///
+/// The rules:
+///
+/// * Tracks from different sources (local files, each streaming service) are
+///   always separate versions.
+/// * Within a source, tracks with the same number and title (ignoring case)
+///   are copies of one track.
+/// * The tracks of one folder stay together. When a folder holds several
+///   copies of a track, its best copies (by bit depth, then sample rate) go
+///   together, then its next best copies, and so on.
+/// * Those groups of tracks are then combined into as few versions as
+///   possible: a group joins the first version that doesn't already have any
+///   of its tracks. So disc folders, or tracks in mixed qualities, make one
+///   version, while a full hi-res copy of an album next to the standard one
+///   makes two versions with the full track list each.
+/// * A version reports the quality of its lowest quality track, so the
+///   quality it shows is one every track in it reaches.
+///
+/// Versions come back sorted with [`sort_album_versions`], so the best
+/// quality version comes first, and that's the one played when an album is
+/// played without picking a version. Each version keeps its tracks in the
+/// order they were given, except when its track numbers repeat (disc folders
+/// that each start at track 1): then its tracks go folder by folder, so disc 1
+/// plays before disc 2. Rows for the same track id (one per stored size of its
+/// format) are kept once.
+#[must_use]
+pub fn group_album_versions(tracks: Vec<LibraryTrack>) -> Vec<AlbumVersion> {
+    struct Version<'a> {
+        source: &'a TrackApiSource,
+        slots: BTreeSet<(u32, String)>,
+        tracks: Vec<usize>,
+    }
+
+    fn quality(track: &LibraryTrack) -> (u8, u32) {
+        (
+            track.bit_depth.unwrap_or_default(),
+            track.sample_rate.unwrap_or_default(),
+        )
+    }
+
+    let mut seen = BTreeSet::new();
+    let tracks = tracks
+        .into_iter()
+        .filter(|track| seen.insert(track.id))
+        .collect::<Vec<_>>();
+    let slot = |track: &LibraryTrack| (track.number, track.title.trim().to_lowercase());
+
+    // The copies of each track in each folder, as indices into `tracks`
+    let mut copies: BTreeMap<_, Vec<usize>> = BTreeMap::new();
+    for (index, track) in tracks.iter().enumerate() {
+        copies
+            .entry((&track.source, track.directory(), slot(track)))
+            .or_default()
+            .push(index);
+    }
+
+    // The folders' tracks, split into their best copies, next best copies...
+    let mut groups: BTreeMap<_, Vec<usize>> = BTreeMap::new();
+    for ((source, directory, _), mut indices) in copies {
+        indices.sort_by(|&a, &b| {
+            quality(&tracks[b])
+                .cmp(&quality(&tracks[a]))
+                .then_with(|| tracks[a].id.cmp(&tracks[b].id))
+        });
+        for (rank, index) in indices.into_iter().enumerate() {
+            groups
+                .entry((source, rank, directory.clone()))
+                .or_default()
+                .push(index);
         }
+    }
 
-        if let Some(existing_version) = versions.iter_mut().find(|v| {
-            v.sample_rate == track.sample_rate
-                && v.bit_depth == track.bit_depth
-                && v.tracks[0].directory() == track.directory()
-                && v.source == track.source
-        }) {
-            log::trace!("Adding track to existing version");
-            existing_version.tracks.push(track.into());
+    let mut versions: Vec<Version> = vec![];
+    for ((source, _, _), indices) in groups {
+        let slots = indices
+            .iter()
+            .map(|&index| slot(&tracks[index]))
+            .collect::<BTreeSet<_>>();
+
+        if let Some(version) = versions
+            .iter_mut()
+            .find(|version| version.source == source && version.slots.is_disjoint(&slots))
+        {
+            version.slots.extend(slots);
+            version.tracks.extend(indices);
         } else {
-            log::trace!("Adding track to new version");
-            versions.push(AlbumVersion {
-                tracks: vec![track.clone().into()],
-                format: track.format,
-                bit_depth: track.bit_depth,
-                sample_rate: track.sample_rate,
-                channels: track.channels,
-                source: track.source,
+            versions.push(Version {
+                source,
+                slots,
+                tracks: indices,
             });
         }
     }
 
+    let mut versions = versions
+        .into_iter()
+        .filter_map(|mut version| {
+            version.tracks.sort_unstable();
+            let mut numbers = BTreeSet::new();
+            if !version
+                .tracks
+                .iter()
+                .all(|&index| numbers.insert(tracks[index].number))
+            {
+                version
+                    .tracks
+                    .sort_by_cached_key(|&index| (tracks[index].directory(), index));
+            }
+            let lowest = version
+                .tracks
+                .iter()
+                .map(|&index| &tracks[index])
+                .min_by_key(|track| quality(track))?;
+
+            Some(AlbumVersion {
+                format: lowest.format,
+                bit_depth: lowest.bit_depth,
+                sample_rate: lowest.sample_rate,
+                channels: lowest.channels,
+                source: lowest.source.clone(),
+                tracks: version
+                    .tracks
+                    .iter()
+                    .map(|&index| tracks[index].clone().into())
+                    .collect(),
+            })
+        })
+        .collect::<Vec<_>>();
+
     sort_album_versions(&mut versions);
 
-    Ok(versions)
+    versions
 }
 
 /// Errors that can occur when retrieving an artist.
@@ -2276,6 +2387,78 @@ mod test {
 
         // Should be case-insensitive: apple, Banana, ZOO
         assert_eq!(result, vec![&lower, &mixed, &upper]);
+    }
+
+    fn version_track(id: u64, source: TrackApiSource, sample_rate: u32) -> LibraryTrack {
+        LibraryTrack {
+            id,
+            number: u32::try_from(id).unwrap(),
+            title: format!("Track {id}"),
+            file: Some(format!("/music/Album/{id}.flac")),
+            bit_depth: Some(16),
+            sample_rate: Some(sample_rate),
+            source,
+            ..Default::default()
+        }
+    }
+
+    fn version_track_ids(versions: &[AlbumVersion]) -> Vec<Vec<Id>> {
+        versions
+            .iter()
+            .map(|version| {
+                version
+                    .tracks
+                    .iter()
+                    .map(|track| track.id.clone())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test_log::test]
+    fn group_album_versions_keeps_each_track_id_once() {
+        // A track has a row for each stored size of its format
+        let tracks = vec![
+            version_track(1, TrackApiSource::Local, 44_100),
+            version_track(1, TrackApiSource::Local, 44_100),
+            version_track(2, TrackApiSource::Local, 96_000),
+        ];
+
+        let versions = group_album_versions(tracks);
+
+        assert_eq!(
+            version_track_ids(&versions),
+            vec![vec![Id::Number(1), Id::Number(2)]]
+        );
+    }
+
+    #[test_log::test]
+    fn group_album_versions_splits_sources() {
+        let tidal = TrackApiSource::Api(ApiSource::register("Tidal", "Tidal"));
+        let tracks = vec![
+            version_track(1, TrackApiSource::Local, 44_100),
+            version_track(2, tidal.clone(), 44_100),
+            version_track(3, TrackApiSource::Local, 96_000),
+        ];
+
+        let versions = group_album_versions(tracks);
+
+        assert_eq!(
+            versions
+                .iter()
+                .map(|version| version.source.clone())
+                .collect::<Vec<_>>(),
+            vec![TrackApiSource::Local, tidal],
+        );
+        assert_eq!(
+            version_track_ids(&versions),
+            vec![vec![Id::Number(1), Id::Number(3)], vec![Id::Number(2)]]
+        );
+    }
+
+    #[test_log::test]
+    fn group_album_versions_of_no_tracks_is_empty() {
+        assert!(group_album_versions(vec![]).is_empty());
     }
 
     #[test_log::test]
