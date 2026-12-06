@@ -73,23 +73,87 @@ play, library and favorites, and download, all with audio-only presentation.
       audio pipeline over `HttpRangeSource`. Reuses the `spec/media/` Phase 0
       spike.
 
-## Phase 1: Remove `packages/yt` 🔴 **NOT STARTED**
+## Phase 1: Remove `packages/yt` ✅ **COMPLETE**
 
-- [ ] Delete `packages/yt`. Remove the `yt` and `yt-api` features and deps from
+- [x] Delete `packages/yt`. Remove the `yt` and `yt-api` features and deps from
       the root `Cargo.toml` (members, default-members, workspace deps) and
       from `server`, `moosicbox`, `app/native` (+bundled), `app/state`, and
       `app/tauri`.
-- [ ] Remove registrations: `server/src/lib.rs`, `profiles_event.rs`,
+    - PROOF: `packages/yt/` deleted (git rm). Root `Cargo.toml` lost both
+      `packages/yt` entries and the `moosicbox_yt` workspace dep;
+      `Cargo.lock` no longer lists `moosicbox_yt`.
+    - PROOF: `packages/server/Cargo.toml` (dep, `fail-on-warnings`, `scan`,
+      `all-sources`, `yt`, `app-apis`/`yt-api`, `openapi`),
+      `packages/moosicbox/Cargo.toml` (dep, `fail-on-warnings`, `all-sources`,
+      `yt`, `scan`), `packages/app/native/Cargo.toml` (`all-sources`, `yt`),
+      `packages/app/native/bundled/Cargo.toml`, `packages/app/state/Cargo.toml`,
+      `packages/app/tauri/src-tauri/Cargo.toml`. No `.github` workflow,
+      `clippier.toml`, or nix file referenced the crate or features.
+    - PROOF (docs): `README.md`, `packages/README.md`,
+      `packages/moosicbox/README.md`, `packages/server/README.md`,
+      `packages/app/native/bundled/README.md`, `packages/app/state/README.md`,
+      `packages/app/tauri/src-tauri/README.md`,
+      `packages/library/models/README.md`; crate docs in
+      `packages/server/src/lib.rs` and `packages/app/state/src/lib.rs`.
+- [x] Remove registrations: `server/src/lib.rs`, `profiles_event.rs`,
       `api/openapi.rs`, `app/native/src/lib.rs`
-- [ ] Migration dropping `yt_config` (sqlite + postgres)
+    - PROOF: `packages/server/src/lib.rs` (`ApiSource::register("Yt", ...)`
+      and the `/yt` service scope), `packages/server/src/events/profiles_event.rs`
+      (`AddProfileError::YtConfig` and the `YtMusicApi` insert),
+      `packages/server/src/api/openapi.rs` (`/yt` nest),
+      `packages/app/native/src/lib.rs` (`register_api_sources` `Yt` entry),
+      `packages/moosicbox/src/lib.rs` (`pub use moosicbox_yt as yt`).
+      `packages/app/native/src/new_releases.rs` test used a `Yt` source as a
+      generic third service; it now registers `Other` instead.
+- [x] Migration dropping `yt_config` (sqlite + postgres)
+    - PROOF: `packages/schema/migrations/server/library/{sqlite,postgres}/2026-12-06-120000_drop_yt_config_table/`
+      (`up.sql` drops the table if it exists; `down.sql` recreates the
+      original 2024-07-10 shape).
+    - PROOF (tests): `packages/schema/src/lib.rs`
+      `sqlite_tests::test_yt_config_table_is_dropped` and
+      `postgres_tests::yt_config_table_is_dropped` (table exists with a row
+      before, is gone after, re-run is a no-op, `down` restores an empty
+      table, `up` drops it again). The postgres test ran against a local
+      PostgreSQL 18 via `POSTGRES_TEST_URL`.
+    - Note: historical migrations still mention `YT`/`Yt` source ids (the
+      2025-05-31 api source rename and the 2026-12-04 scan origin rename);
+      applied migrations are immutable, so they stay. The verification `rg`
+      below covers Rust and TOML only.
 
 #### Phase 1 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] `cargo test`
-- [ ] `cargo machete`
-- [ ] `rg -i '\byt\b|moosicbox_yt|yt-api' --type rust --type toml` is clean
+- [x] `cargo fmt`
+    - PROOF: `cargo fmt --check` is clean.
+- [x] `cargo clippy --all-targets -- -D warnings`
+    - PROOF: whole workspace, default features, finished with exit 0.
+- [x] `cargo test`
+    - PROOF: every touched package passes on its own:
+      `moosicbox_schema` (32 + 7 tests, plus the 3 postgres tests against a
+      live PostgreSQL), `moosicbox_server --lib` (22), `moosicbox_app_native
+      --lib` (58), `moosicbox_app_state --lib` (61), `moosicbox`.
+    - Pre-existing, unrelated: a workspace-wide `cargo test --no-fail-fast`
+      fails 33 targets in crates this phase did not touch (e.g.
+      `moosicbox_files`, `moosicbox_audio_pipeline`, `moosicbox_player`,
+      `switchy_async`, `clippier`). The panics are "there is no reactor
+      running" and simulator-runtime panics from workspace feature
+      unification, and a few tests hang (`moosicbox_app_ws`,
+      `moosicbox_audio_pipeline --test api`, `moosicbox_files --test
+      known_defects`, `moosicbox_player --lib`, `switchy_pty --test
+      conformance`). `moosicbox_yt` enabled no feature (`switchy_async/tokio`,
+      `switchy_http/reqwest`, `switchy_time/chrono`,
+      `moosicbox_files/format-flac`, `moosicbox_music_api_helpers/scan`, ...)
+      that other workspace members (`moosicbox_tidal`, `moosicbox_qobuz`,
+      `moosicbox_files`, `moosicbox_auth`, `switchy_database`) don't also
+      enable, so removing it
+      doesn't change the unified feature set those tests see.
+- [x] `cargo machete`
+    - PROOF: `cargo-machete` isn't installed; the repo's
+      `clippier machete check --static-only` reports no findings in any
+      touched package (only 4 INCOMPLETE entries in unrelated crates:
+      `moosicbox_audio_zone`/log, `hyperchad_color`/log,
+      `moosicbox_player`/bytes, `moosicbox_qobuz`/md5).
+- [x] `rg -i '\byt\b|moosicbox_yt|yt-api' --type rust --type toml` is clean
+    - PROOF: no matches (exit 1).
 
 ## Phase 2: Crate Skeleton, Models, Config 🔴 **NOT STARTED**
 
