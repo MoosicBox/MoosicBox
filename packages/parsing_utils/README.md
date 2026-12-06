@@ -32,6 +32,11 @@ The Parsing Utils package provides:
 - **Size Limits**: Prevent memory exhaustion from large ranges
 - **Panic Edge Cases**: `parse_integer_ranges` can panic for reverse/equal ranges
 
+### `no_std`
+
+- The crate needs only `core` and `alloc`, so it builds for targets without the standard
+  library
+
 ## Installation
 
 Add this to your `Cargo.toml`:

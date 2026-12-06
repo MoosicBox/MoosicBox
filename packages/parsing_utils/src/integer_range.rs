@@ -3,6 +3,8 @@
 //! This module provides functions to parse comma-separated integers and hyphen-separated ranges
 //! from strings into vectors of `u64` values.
 
+use alloc::{format, string::String, vec::Vec};
+
 use thiserror::Error;
 
 /// Errors that can occur when parsing integer sequences or ranges.
@@ -44,14 +46,14 @@ pub enum ParseIntegersError {
 /// * `ParseIntegersError::ParseId` - If any segment cannot be parsed as a valid `u64` integer
 pub fn parse_integer_sequences(
     integers: &str,
-) -> std::result::Result<Vec<u64>, ParseIntegersError> {
+) -> core::result::Result<Vec<u64>, ParseIntegersError> {
     integers
         .split(',')
         .map(|id| {
             id.parse::<u64>()
                 .map_err(|_| ParseIntegersError::ParseId(id.into()))
         })
-        .collect::<std::result::Result<Vec<_>, _>>()
+        .collect::<core::result::Result<Vec<_>, _>>()
 }
 
 /// Parses a string containing comma-separated integers and hyphen-separated ranges into a vector of `u64` values.
@@ -84,7 +86,7 @@ pub fn parse_integer_sequences(
 /// Panics if range segments contain empty values between commas (e.g., `"1,,3-5"` or `"1-,3"`), which would result in indexing empty vectors
 pub fn parse_integer_ranges(
     integer_ranges: &str,
-) -> std::result::Result<Vec<u64>, ParseIntegersError> {
+) -> core::result::Result<Vec<u64>, ParseIntegersError> {
     let ranges = integer_ranges.split('-').collect::<Vec<_>>();
 
     if ranges.len() == 1 {

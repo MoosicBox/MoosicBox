@@ -3,6 +3,8 @@
 //! This crate provides utilities for parsing integers from strings, including support for
 //! comma-separated sequences and hyphen-separated ranges.
 //!
+//! The crate is `no_std`: it needs only `core` and `alloc`.
+//!
 //! # Examples
 //!
 //! Parse comma-separated integers:
@@ -32,5 +34,8 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
 
 pub mod integer_range;
