@@ -8,7 +8,7 @@ model so that MoosicBox can play non-music media, starting with YouTube videos
 video-capable. This is a hard break on the wire and in the DB, with every
 in-repo client updated in lockstep. Presentation stays audio-only.
 
-**Current Status:** 🔴 **Not Started** - Specification phase
+**Current Status:** 🟡 **In Progress** - Phase 0 complete
 
 **Completion Estimate:** ~0% complete
 
@@ -69,25 +69,84 @@ in-repo client updated in lockstep. Presentation stays audio-only.
 - **Decision**: `moosicbox_video_models` (leaf) and `moosicbox_media_models`
   (depends on music and video models). No generic "common" crate.
 
-## Phase 0: Audit and Characterization 🔴 **NOT STARTED**
+## Phase 0: Audit and Characterization ✅ **COMPLETE**
 
-- [ ] Inventory every use of `Track`, `ApiTrack`, `TrackSource`,
+- [x] Inventory every use of `Track`, `ApiTrack`, `TrackSource`,
       `TrackApiSource`, `TrackAudioQuality`, `TrackOrId`, and `/files/track` in
       playback/queue/serving paths. Record it in `spec/media/inventory.md`, with
       each site classified as *catalog* (stays Track) or *playable*
       (becomes MediaItem).
-- [ ] Capture fixtures of current wire JSON (session update, WS session
+      Written to `spec/media/inventory.md`: every site grouped by enclosing
+      item, classified catalog / playable / definition / conversion, with the
+      phase that changes it, plus "not ours" name collisions and the findings
+      later phases need (legacy NULL rows, `'LIBRARY'` default, unregistered
+      `ApiSource` panics, asymmetric `Track` serde, stored quality strings).
+- [x] Capture fixtures of current wire JSON (session update, WS session
       events, `/files/track/info`) and DB rows (session_playlist_tracks,
       playlist_tracks, liked_tracks, play_history) for the migration tests.
-- [ ] Spike: Opus-in-WebM and AAC-in-MP4 (with a video track present) through
+      `packages/media/models/tests/fixtures/{wire,db}/*.json`, captured by
+      running the real session, playlist, ws, and files code (throwaway tests)
+      against a migrated in-memory SQLite library DB. Provenance in
+      `packages/media/models/tests/fixtures/README.md`. Phase 1's
+      `tests/legacy_fixtures.rs` parses every one of them.
+- [x] Spike: Opus-in-WebM and AAC-in-MP4 (with a video track present) through
       the current symphonia demuxer and `moosicbox_opus`. Record decode and
       seek results.
+      Characterization tests in `packages/audio_decoder/tests/video_containers.rs`
+      with fixtures `packages/audio_decoder/tests/fixtures/{sine_opus.webm,
+      vp9_opus.webm,h264_aac.mp4,sine_aac.m4a,sine_aac_fragmented.m4a}`
+      (FFmpeg commands and SHA-256 in that directory's `README.md`). Findings
+      below.
+
+### Spike findings
+
+All five fixtures are 2 s of a 48 kHz stereo sine; the video fixtures put a
+32x32 video track **first**, so the demuxer has to look past it. Every case was
+run through `SymphoniaDemuxer -> SymphoniaDecoder` with each of the hints `mp4`,
+`m4a`, `webm`, `mkv`, `opus`, `flac`, and none, from a seekable file and from a
+forward-only source (`ReadOnlySource`, like a plain HTTP body).
+
+| Fixture | Result | Seek to 1 s |
+| --- | --- | --- |
+| `h264_aac.mp4` (H.264 + AAC, fast start) | Decodes: 97 280 frames (2 s + 1024 priming + 256 padding, not trimmed without gapless), 48 kHz stereo, peak 0.126. Same for every hint, seekable or forward-only. | Lands at frame 48 000; 49 280 frames follow. |
+| `sine_aac.m4a` (AAC, `moov` at the end) | Decodes from a seekable source, any hint. Forward-only: `Unsupported`, "isomp4: missing moov atom". | Lands at 48 000. |
+| `sine_aac_fragmented.m4a` (fragmented MP4) | Decodes, any hint, seekable or forward-only. | Lands at 48 000. |
+| `sine_opus.webm` (Opus) | **Fails** at negotiation, any hint, any source: `Unsupported`, "Opus channel positions do not match header". | n/a |
+| `vp9_opus.webm` (VP9 + Opus) | **Fails** the same way: the probe and track selection work, the decoder rejects the track. | n/a |
+
+* **Video tracks are already harmless.** `select_track`'s `first_supported`
+  picks the first track with audio codec parameters, so a leading H.264 or VP9
+  track is skipped. Phase 2's `select_track` work is about choosing the
+  *default* audio track among several, not about video.
+* **Hints don't matter for these containers.** symphonia probes by content, so
+  an Opus-in-WebM source labelled `AudioFormat::Opus` (hint `opus`) still
+  probes as Matroska. Container hints are still worth getting right (cheaper
+  probing, formats without magic numbers like ADTS).
+* **Opus in Matroska/WebM is broken in `moosicbox_opus`.**
+  symphonia-format-mkv 0.6.1 reports `Channels::Discrete(n)` for every audio
+  track (`codecs.rs`: `with_channels(Channels::Discrete(..))`), and
+  `opus_channel_order` (`packages/opus/src/decoder.rs`) rejects anything but the
+  positioned layout of the `OpusHead` mapping. With a local experiment that
+  accepted `Discrete(n)` when `n` equals the head's channel count (and used the
+  head's layout), both WebM fixtures decoded (96 960 frames, peak 0.0897,
+  matching FFmpeg's -20.9 dBFS decode of the same file) and seeked (landing at
+  48 000, 48 720 frames after), seekable and forward-only. Added to Phase 2 as
+  its own task.
+* **Forward-only MP4 needs `moov` first.** YouTube's progressive MP4 (itag 18)
+  is fast start and its adaptive audio is fragmented, both of which stream.
+  A non-fast-start remote MP4 needs a seekable (range-request) source, which
+  `moosicbox_stream_utils::http_range_source::HttpRangeSource` provides.
 
 #### Phase 0 Verification Checklist
 
-- [ ] Inventory reviewed, each site classified
-- [ ] Fixtures committed under `packages/media/models/tests/fixtures/`
-- [ ] Spike findings recorded here
+- [x] Inventory reviewed, each site classified
+      `spec/media/inventory.md`
+- [x] Fixtures committed under `packages/media/models/tests/fixtures/`
+      Wire and DB fixtures there; container media under
+      `packages/audio_decoder/tests/fixtures/`
+- [x] Spike findings recorded here
+      "Spike findings" above; `cargo test -p moosicbox_audio_decoder
+      --features opus,aac --test video_containers` passes (5 tests)
 
 ## Phase 1: `moosicbox_video_models` and `moosicbox_media_models` 🔴 **NOT STARTED**
 
@@ -122,6 +181,12 @@ in-repo client updated in lockstep. Presentation stays audio-only.
       `expires_at`.
 - [ ] Demuxer: `select_track` picks the default audio track among mixed tracks.
       Container-based probe hints (`session.rs` `extension()` replaced).
+- [ ] `moosicbox_opus`: accept the `Channels::Discrete(n)` layout symphonia's
+      Matroska reader reports when `n` matches the `OpusHead` channel count
+      (take the positions from the head), so Opus in WebM decodes. Flip
+      `audio_decoder/tests/video_containers.rs`
+      `opus_in_webm_is_rejected_by_the_opus_decoder` into decode and seek tests
+      (added by the Phase 0 spike).
 - [ ] Downloader: extension and tagging by container
 - [ ] Tests: the mixed audio+video fixture plays and seeks. Downloader
       extension per container.

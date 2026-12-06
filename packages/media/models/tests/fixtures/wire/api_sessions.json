@@ -1,0 +1,120 @@
+[
+  {
+    "active": false,
+    "name": "Living Room",
+    "playbackTarget": {
+      "audioZoneId": 1,
+      "type": "AUDIO_ZONE"
+    },
+    "playing": true,
+    "playlist": {
+      "sessionPlaylistId": 1,
+      "tracks": [
+        {
+          "album": "Local Album",
+          "albumId": 4,
+          "albumType": "LP",
+          "apiSource": "Library",
+          "artist": "Local Artist",
+          "artistId": 2,
+          "audioBitrate": 1411200,
+          "bitDepth": 16,
+          "blur": false,
+          "channels": 2,
+          "containsCover": true,
+          "dateAdded": "2026-11-30T18:21:07.412+00:00",
+          "dateReleased": "2019-05-24T00:00:00+00:00",
+          "duration": 215.373,
+          "explicit": false,
+          "format": "FLAC",
+          "number": 3,
+          "overallBitrate": 987654,
+          "sampleRate": 44100,
+          "sources": [
+            {
+              "id": 17,
+              "source": "Library"
+            },
+            {
+              "id": 118430715,
+              "source": "Tidal"
+            }
+          ],
+          "title": "Library Song",
+          "trackId": 17,
+          "trackSource": "LOCAL"
+        },
+        {
+          "album": "Tidal Album",
+          "albumId": 251380836,
+          "albumType": "EPS_AND_SINGLES",
+          "apiSource": "Tidal",
+          "artist": "Tidal Artist",
+          "artistId": 7804,
+          "audioBitrate": null,
+          "bitDepth": 24,
+          "blur": false,
+          "channels": 2,
+          "containsCover": true,
+          "dateAdded": null,
+          "dateReleased": "2022-09-16",
+          "duration": 182.0,
+          "explicit": true,
+          "format": "FLAC",
+          "number": 1,
+          "overallBitrate": null,
+          "sampleRate": 96000,
+          "sources": [
+            {
+              "id": 251380837,
+              "source": "Tidal"
+            }
+          ],
+          "title": "Tidal Song",
+          "trackId": 251380837,
+          "trackSource": "API:Tidal"
+        },
+        {
+          "album": "Qobuz Album",
+          "albumId": "0886445635850",
+          "albumType": "LP",
+          "apiSource": "Qobuz",
+          "artist": "Qobuz Artist",
+          "artistId": 38576,
+          "audioBitrate": null,
+          "bitDepth": 24,
+          "blur": false,
+          "channels": 2,
+          "containsCover": false,
+          "dateAdded": null,
+          "dateReleased": "2015-06-02",
+          "duration": 241.0,
+          "explicit": false,
+          "format": "FLAC",
+          "number": 7,
+          "overallBitrate": null,
+          "sampleRate": 192000,
+          "sources": [
+            {
+              "id": 64868955,
+              "source": "Qobuz"
+            }
+          ],
+          "title": "Qobuz Song",
+          "trackId": 64868955,
+          "trackSource": "API:Qobuz"
+        }
+      ]
+    },
+    "position": 0,
+    "repeat": "OFF",
+    "scheduleRuns": [],
+    "schedules": [],
+    "seek": 12.0,
+    "sessionId": 1,
+    "shuffle": {
+      "type": "OFF"
+    },
+    "volume": 1.0
+  }
+]

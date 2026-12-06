@@ -1,0 +1,26 @@
+{
+  "rows": [
+    {
+      "created": "2026-12-06T23:03:26.748",
+      "data": "{\"trackId\":64868955,\"number\":7,\"title\":\"Qobuz Song\",\"duration\":241.0,\"album\":\"Qobuz Album\",\"albumId\":\"0886445635850\",\"albumType\":\"LP\",\"dateReleased\":\"2015-06-02\",\"dateAdded\":null,\"artist\":\"Qobuz Artist\",\"artistId\":38576,\"containsCover\":false,\"blur\":false,\"explicit\":false,\"format\":\"FLAC\",\"bitDepth\":24,\"audioBitrate\":null,\"overallBitrate\":null,\"sampleRate\":192000,\"channels\":2,\"trackSource\":\"API:Qobuz\",\"apiSource\":\"Qobuz\",\"sources\":[{\"source\":\"Qobuz\",\"id\":64868955}]}",
+      "id": 1,
+      "track_id": "64868955",
+      "type": "Qobuz"
+    },
+    {
+      "created": "2026-12-06T23:03:26.748",
+      "data": "{\"trackId\":251380837,\"number\":1,\"title\":\"Tidal Song\",\"duration\":182.0,\"album\":\"Tidal Album\",\"albumId\":251380836,\"albumType\":\"EPS_AND_SINGLES\",\"dateReleased\":\"2022-09-16\",\"dateAdded\":null,\"artist\":\"Tidal Artist\",\"artistId\":7804,\"containsCover\":true,\"blur\":false,\"explicit\":true,\"format\":\"FLAC\",\"bitDepth\":24,\"audioBitrate\":null,\"overallBitrate\":null,\"sampleRate\":96000,\"channels\":2,\"trackSource\":\"API:Tidal\",\"apiSource\":\"Tidal\",\"sources\":[{\"source\":\"Tidal\",\"id\":251380837}]}",
+      "id": 2,
+      "track_id": "251380837",
+      "type": "Tidal"
+    },
+    {
+      "created": "2026-12-06T23:03:26.748",
+      "data": "{\"trackId\":17,\"number\":3,\"title\":\"Library Song\",\"duration\":215.373,\"album\":\"Local Album\",\"albumId\":4,\"albumType\":\"LP\",\"dateReleased\":\"2019-05-24T00:00:00+00:00\",\"dateAdded\":\"2026-11-30T18:21:07.412+00:00\",\"artist\":\"Local Artist\",\"artistId\":2,\"containsCover\":true,\"blur\":false,\"explicit\":false,\"format\":\"FLAC\",\"bitDepth\":16,\"audioBitrate\":1411200,\"overallBitrate\":987654,\"sampleRate\":44100,\"channels\":2,\"trackSource\":\"LOCAL\",\"apiSource\":\"Library\",\"sources\":[{\"source\":\"Library\",\"id\":17},{\"source\":\"Tidal\",\"id\":118430715}]}",
+      "id": 3,
+      "track_id": "17",
+      "type": "Library"
+    }
+  ],
+  "table": "liked_tracks"
+}

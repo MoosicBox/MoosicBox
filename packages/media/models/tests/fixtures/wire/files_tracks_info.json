@@ -1,0 +1,38 @@
+[
+  {
+    "album": "Local Album",
+    "albumId": 4,
+    "artist": "Local Artist",
+    "artistId": 2,
+    "blur": false,
+    "dateReleased": "2019-05-24T00:00:00+00:00",
+    "duration": 215.373,
+    "id": 17,
+    "number": 3,
+    "title": "Library Song"
+  },
+  {
+    "album": "Tidal Album",
+    "albumId": 251380836,
+    "artist": "Tidal Artist",
+    "artistId": 7804,
+    "blur": false,
+    "dateReleased": "2022-09-16",
+    "duration": 182.0,
+    "id": 251380837,
+    "number": 1,
+    "title": "Tidal Song"
+  },
+  {
+    "album": "Qobuz Album",
+    "albumId": "0886445635850",
+    "artist": "Qobuz Artist",
+    "artistId": 38576,
+    "blur": false,
+    "dateReleased": "2015-06-02",
+    "duration": 241.0,
+    "id": 64868955,
+    "number": 7,
+    "title": "Qobuz Song"
+  }
+]
