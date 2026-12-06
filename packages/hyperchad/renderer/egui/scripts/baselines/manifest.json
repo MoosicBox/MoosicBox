@@ -278,7 +278,7 @@
     "seeded-album-menu": {
       "captures": {
         "menu": {
-          "sha256": "63a242427b1e5872921703261c6f12b3b85e2d51a7a0a3b2e19202239e051698",
+          "sha256": "7eb28e8cc97baa1a747d8cb1241fb0b3f750b3ef70d2cef0acd9f3b950388d63",
           "size": [
             1000,
             600
@@ -558,7 +558,7 @@
     "seeded-settings": {
       "captures": {
         "settings": {
-          "sha256": "fd5631a78ec7d920a29f3edcf824abd58032a65442aed32663ccb515c15a3c81",
+          "sha256": "65dcd2581eb64bcfc11b8c6a4334acd835bef4a09bc7e2c02a616e0eedbad989",
           "size": [
             1000,
             600
@@ -601,7 +601,7 @@
     "seeded-track-menu": {
       "captures": {
         "menu": {
-          "sha256": "ec2b6ed86bcb6ebde3c5d771dc4aaf19f3041ba054234e54223966fcd4418345",
+          "sha256": "3112f75bcee1d02a98aa385905a9a924591e154d988bc57625c03cb111d7666f",
           "size": [
             1000,
             600
@@ -646,28 +646,28 @@
           ]
         },
         "name-blurred": {
-          "sha256": "abecad9cb3323dd116d225cd06630d722960613d172f84d4f0ff1f4d217e0dd6",
+          "sha256": "b42fd74af6197002907aa6a8a27f3451e67b19af1cb3eaf0f27dabf7cc090c4f",
           "size": [
             1000,
             600
           ]
         },
         "name-typed": {
-          "sha256": "6e0450c69ca7627fae7748828fff6623f11a8af271130209ae2089038e5fa1b7",
+          "sha256": "c28240d05328459a41b0b01ff0b1b38bea739c2c3741a575bd9bf04dd5ef88d9",
           "size": [
             1000,
             600
           ]
         },
         "settings": {
-          "sha256": "20e56939ac2f9f4b2884c70ca88fed4ccf056b7ac06e582b838836ed84b2e07e",
+          "sha256": "b5558087e227fe4eb77eea36b626636982fb79c3d7425d3c67fe2d7889e97d8f",
           "size": [
             1000,
             600
           ]
         },
         "settings-reset": {
-          "sha256": "20e56939ac2f9f4b2884c70ca88fed4ccf056b7ac06e582b838836ed84b2e07e",
+          "sha256": "b5558087e227fe4eb77eea36b626636982fb79c3d7425d3c67fe2d7889e97d8f",
           "size": [
             1000,
             600
