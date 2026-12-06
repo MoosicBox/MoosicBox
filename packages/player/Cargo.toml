@@ -47,7 +47,7 @@ regex            = { workspace = true }
 serde            = { workspace = true, features = ["derive", "std"] }
 symphonia        = { workspace = true }
 thiserror        = { workspace = true, features = ["std"] }
-url              = { workspace = true }
+url              = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 env_logger         = { workspace = true }

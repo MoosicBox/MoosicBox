@@ -2,8 +2,16 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 #![doc = include_str!("../README.md")]
+#![cfg_attr(not(test), no_std)]
 
-use std::{fmt::Write as _, time::Duration};
+extern crate alloc;
+
+use alloc::{
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
+use core::{fmt::Write as _, time::Duration};
 
 use moosicbox_stream_utils_models::{ByteRange, Container, Segment, SegmentedStream};
 use roxmltree::{Document, Node};
@@ -17,8 +25,11 @@ pub use manifest::{Manifest, Representation, SegmentTemplate, TimelineEntry};
 #[derive(Debug, thiserror::Error)]
 pub enum ParseError {
     /// The manifest isn't well-formed XML.
-    #[error(transparent)]
-    Xml(#[from] roxmltree::Error),
+    // Not `#[from]`: that makes the XML error the source, and without its
+    // `std` feature `roxmltree::Error` doesn't implement `Error`. It has no
+    // source of its own, so this reads the same as `#[error(transparent)]`.
+    #[error("{0}")]
+    Xml(roxmltree::Error),
     /// The document isn't an MPD.
     #[error("Not a DASH manifest")]
     NotMpd,
@@ -56,6 +67,12 @@ pub enum ParseError {
         /// Why it couldn't be resolved.
         error: url::ParseError,
     },
+}
+
+impl From<roxmltree::Error> for ParseError {
+    fn from(error: roxmltree::Error) -> Self {
+        Self::Xml(error)
+    }
 }
 
 /// Reads an on-demand DASH manifest into its best audio representation's

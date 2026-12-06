@@ -1,6 +1,7 @@
 //! Writing on-demand DASH manifests.
 
-use std::{fmt::Write as _, time::Duration};
+use alloc::{format, string::String, vec, vec::Vec};
+use core::{fmt::Write as _, time::Duration};
 
 /// An on-demand (`static`) DASH manifest of one audio adaptation set: a single
 /// period whose representations share one segment layout.
@@ -85,7 +86,7 @@ impl Manifest {
         xml
     }
 
-    fn write(&self, xml: &mut String) -> std::fmt::Result {
+    fn write(&self, xml: &mut String) -> core::fmt::Result {
         let template = &self.segments;
         writeln!(xml, r#"<?xml version="1.0" encoding="UTF-8"?>"#)?;
         writeln!(

@@ -18,13 +18,15 @@ tests    = false
 moosicbox_stream_utils_models = { workspace = true }
 
 roxmltree = { workspace = true }
-thiserror = { workspace = true, features = ["std"] }
+thiserror = { workspace = true }
 url       = { workspace = true }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }
 
 [features]
-default = []
+default = ["std"]
 
 fail-on-warnings = ["moosicbox_stream_utils_models/fail-on-warnings"]
+
+std = ["roxmltree/std", "thiserror/std", "url/std"]

@@ -27,7 +27,7 @@ log         = { workspace = true }
 serde       = { workspace = true, features = ["std"], optional = true }
 serde_json  = { workspace = true, optional = true, features = ["std"] }
 thiserror   = { workspace = true, features = ["std"] }
-url         = { workspace = true }
+url         = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

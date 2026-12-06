@@ -22,7 +22,7 @@ moosicbox_audio_pipeline = { workspace = true, optional = true, features = [
     "resample",
 ] }
 moosicbox_config = { workspace = true, optional = true }
-moosicbox_dash = { workspace = true, optional = true }
+moosicbox_dash = { workspace = true, features = ["std"], optional = true }
 moosicbox_image = { workspace = true, optional = true }
 moosicbox_music_api = { workspace = true, optional = true }
 moosicbox_music_models = { workspace = true, optional = true, features = [
@@ -78,7 +78,7 @@ moosicbox_ogg_opus = { workspace = true }
 moosicbox_stream_utils_models = { workspace = true }
 pretty_assertions = { workspace = true }
 test-log          = { workspace = true }
-url               = { workspace = true }
+url               = { workspace = true, features = ["std"] }
 
 [features]
 default = [

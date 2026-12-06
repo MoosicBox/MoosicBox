@@ -36,7 +36,7 @@ itertools       = { workspace = true }
 log             = { workspace = true }
 pin-utils       = { workspace = true }
 regex           = { workspace = true }
-roxmltree       = { workspace = true }
+roxmltree       = { workspace = true, features = ["std"] }
 rupnp           = { workspace = true }
 serde           = { workspace = true, features = ["std"] }
 thiserror       = { workspace = true, features = ["std"] }

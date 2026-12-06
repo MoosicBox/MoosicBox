@@ -15,7 +15,7 @@ examples = true
 
 [dependencies]
 moosicbox_assert = { workspace = true }
-moosicbox_dash = { workspace = true }
+moosicbox_dash = { workspace = true, features = ["std"] }
 moosicbox_date_utils = { workspace = true, features = ["chrono"] }
 moosicbox_files = { workspace = true, features = ["format-flac"] }
 moosicbox_json_utils = { workspace = true, features = [
@@ -55,7 +55,7 @@ strum           = { workspace = true, features = ["std"] }
 strum_macros    = { workspace = true }
 switchy_async   = { workspace = true, features = ["sync", "time", "tokio"] }
 thiserror       = { workspace = true, features = ["std"] }
-url             = { workspace = true }
+url             = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 ssh-key = { workspace = true, features = ["ed25519", "getrandom", "std"] }

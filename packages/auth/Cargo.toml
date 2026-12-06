@@ -40,7 +40,7 @@ serde_json = { workspace = true, features = ["std"] }
 sha2       = { workspace = true }
 subtle     = { workspace = true }
 thiserror  = { workspace = true, features = ["std"] }
-url        = { workspace = true }
+url        = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 moosicbox_schema          = { workspace = true, features = ["sqlite"] }

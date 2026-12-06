@@ -123,7 +123,7 @@ thiserror        = { workspace = true, features = ["std"] }
 throttle         = { workspace = true, optional = true }
 tokio            = { workspace = true, features = ["macros", "rt", "time", "tracing"] }
 tokio-util       = { workspace = true }
-url              = { workspace = true }
+url              = { workspace = true, features = ["std"] }
 
 # Profiling
 profiling = { workspace = true, optional = true }

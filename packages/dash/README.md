@@ -53,3 +53,9 @@ let xml = moosicbox_dash::Manifest {
 }
 .to_xml();
 ```
+
+## Features
+
+- `std` (default): the standard library features of `roxmltree`, `url` and
+  `thiserror`. Without it the crate is `no_std` and needs only `core` and
+  `alloc`.
