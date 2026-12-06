@@ -11,6 +11,8 @@ segments) both describe streams this way, so a manifest parser for either produc
 this one model, and anything that plays a segmented stream works with every source
 that provides one.
 
+The crate is `no_std`: it needs only `core` and `alloc`.
+
 ## Installation
 
 ```toml

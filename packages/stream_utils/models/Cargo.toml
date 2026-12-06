@@ -15,7 +15,7 @@ examples = false
 tests    = false
 
 [dependencies]
-serde = { workspace = true, features = ["derive", "std"] }
+serde = { workspace = true, features = ["alloc", "derive"] }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }

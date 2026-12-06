@@ -2,8 +2,12 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 #![doc = include_str!("../README.md")]
+#![cfg_attr(not(test), no_std)]
 
-use std::time::Duration;
+extern crate alloc;
+
+use alloc::{format, string::String, vec::Vec};
+use core::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
