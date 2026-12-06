@@ -33,7 +33,7 @@ use symphonia::core::{
         audio::{AudioCodecParameters, AudioDecoder, CODEC_ID_NULL_AUDIO, well_known as codecs},
     },
     errors::Error as SymphoniaError,
-    formats::{FormatOptions, FormatReader, SeekMode, SeekTo, Track, probe::Hint},
+    formats::{FormatOptions, FormatReader, SeekMode, SeekTo, Track, TrackFlags, probe::Hint},
     io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions},
     meta::MetadataOptions,
     packet::Packet,
@@ -115,10 +115,19 @@ fn audio_params(track: &Track) -> Option<&AudioCodecParameters> {
     track.codec_params.as_ref().and_then(CodecParameters::audio)
 }
 
-fn first_supported(tracks: &[Track]) -> Option<&Track> {
+fn is_supported_audio(track: &Track) -> bool {
+    audio_params(track).is_some_and(|params| params.codec != CODEC_ID_NULL_AUDIO)
+}
+
+/// The audio track to play: the first playable audio track the container flags as the
+/// default, else its first playable audio track. Video, subtitle, and other tracks are
+/// skipped wherever they are, so a video container never fails because of them.
+fn default_audio_track(tracks: &[Track]) -> Option<&Track> {
     tracks
         .iter()
-        .find(|track| audio_params(track).is_some_and(|params| params.codec != CODEC_ID_NULL_AUDIO))
+        .filter(|track| is_supported_audio(track))
+        .find(|track| track.flags.contains(TrackFlags::DEFAULT))
+        .or_else(|| tracks.iter().find(|track| is_supported_audio(track)))
 }
 
 /// Timestamp `ts` (in `track`'s time base) as frames at `rate`, clamped at 0.
@@ -201,7 +210,7 @@ impl SymphoniaDemuxer {
         demuxer
     }
 
-    /// Plays the container's track at `index` instead of the first supported one.
+    /// Plays the container's track at `index` instead of its default audio track.
     #[must_use]
     pub const fn with_track(mut self, index: usize) -> Self {
         self.track_index = Some(index);
@@ -224,7 +233,7 @@ impl SymphoniaDemuxer {
         let track = self
             .track_index
             .and_then(|index| tracks.get(index))
-            .or_else(|| first_supported(tracks))
+            .or_else(|| default_audio_track(tracks))
             .ok_or_else(|| PipelineError::new(ErrorKind::Unsupported, "no supported audio track"))?
             .clone();
         let params = audio_params(&track)
@@ -678,6 +687,64 @@ mod tests {
         let wav = probe_file(fixture("sine_s16_48000_5_1.wav")).unwrap();
         assert_eq!(wav.format.codec, Codec::Pcm(SampleFormat::S16));
         assert_eq!(wav.format.spec.channels, ChannelLayout::Surround5_1);
+    }
+
+    fn track(id: u32, params: Option<CodecParameters>, default: bool) -> Track {
+        let mut track = Track::new(id);
+        if let Some(params) = params {
+            track.with_codec_params(params);
+        }
+        if default {
+            track.flags |= TrackFlags::DEFAULT;
+        }
+        track
+    }
+
+    fn audio(codec: symphonia::core::codecs::audio::AudioCodecId) -> CodecParameters {
+        let mut params = AudioCodecParameters::new();
+        params.for_codec(codec).with_sample_rate(48_000);
+        CodecParameters::Audio(params)
+    }
+
+    fn video() -> CodecParameters {
+        CodecParameters::Video(symphonia::core::codecs::video::VideoCodecParameters::default())
+    }
+
+    fn picked(tracks: &[Track]) -> Option<u32> {
+        default_audio_track(tracks).map(|track| track.id)
+    }
+
+    #[test]
+    fn the_default_audio_track_is_picked_among_mixed_tracks() {
+        // A flagged audio track wins over an earlier unflagged one, past a flagged video.
+        let tracks = [
+            track(0, Some(video()), true),
+            track(1, Some(audio(codecs::CODEC_ID_AAC)), false),
+            track(2, Some(audio(codecs::CODEC_ID_OPUS)), true),
+        ];
+        assert_eq!(picked(&tracks), Some(2));
+        // Without a flagged audio track, the first playable audio track.
+        let tracks = [
+            track(0, Some(video()), true),
+            track(1, None, false),
+            track(2, Some(audio(CODEC_ID_NULL_AUDIO)), true),
+            track(3, Some(audio(codecs::CODEC_ID_AAC)), false),
+            track(4, Some(audio(codecs::CODEC_ID_OPUS)), false),
+        ];
+        assert_eq!(picked(&tracks), Some(3));
+    }
+
+    #[test]
+    fn a_container_without_playable_audio_has_no_default_track() {
+        assert_eq!(picked(&[]), None);
+        assert_eq!(
+            picked(&[
+                track(0, Some(video()), true),
+                track(1, Some(audio(CODEC_ID_NULL_AUDIO)), true),
+                track(2, None, true),
+            ]),
+            None
+        );
     }
 
     #[test]
