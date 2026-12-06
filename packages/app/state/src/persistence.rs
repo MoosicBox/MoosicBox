@@ -71,6 +71,8 @@ pub enum PersistenceKey {
     CloseToTray,
     /// Whether every audio output is registered, including aliases
     ShowAllAudioOutputs,
+    /// This app's sign-in to each server it paired with, by server address
+    DeviceCredentials,
 }
 
 impl From<PersistenceKey> for String {
@@ -208,11 +210,15 @@ impl AppState {
             .unwrap_or_else(|| default_profile.into());
         let connection_name = self.get_connection_name().await?;
         let connection_id = self.get_or_init_connection_id().await?;
+        let token = self.connection_access_token(&connection).await;
         let config = ConnectionConfig::new(connection.api_url, profile, connection_id)?
             .with_connection_name(connection_name)
-            .with_credentials(None, None, connection.token);
+            .with_credentials(None, None, token);
 
-        self.activate_connection(config).await
+        self.activate_connection(config).await?;
+        self.spawn_token_refresher(self.connection_generation())
+            .await;
+        Ok(())
     }
 
     /// Selects and immediately activates a persisted remote connection.
@@ -246,10 +252,14 @@ impl AppState {
             .await?;
 
         let connection_id = self.get_or_init_connection_id().await?;
+        let token = self.connection_access_token(connection).await;
         let config = ConnectionConfig::new(connection.api_url.clone(), profile, connection_id)?
             .with_connection_name(Some(connection.name.clone()))
-            .with_credentials(None, None, connection.token.clone());
-        self.replace_connection(config).await
+            .with_credentials(None, None, token);
+        self.replace_connection(config).await?;
+        self.spawn_token_refresher(self.connection_generation())
+            .await;
+        Ok(())
     }
 
     /// Activates a runtime endpoint while preserving the persisted connection identity.

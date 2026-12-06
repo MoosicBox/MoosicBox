@@ -168,7 +168,16 @@ impl AppState {
 
         self.ws_handle.write().await.replace(handle.clone());
 
-        let client = client.with_cancellation_token(token.clone());
+        // Straight to the server, the access token signs the WebSocket in.
+        // Through the tunnel, the signature token does.
+        let authorization = if client_id.is_none() {
+            self.api_token.read().await.clone()
+        } else {
+            None
+        };
+        let client = client
+            .with_cancellation_token(token.clone())
+            .with_authorization(authorization);
         let state = self.clone();
 
         let (tx, mut rx) = switchy_async::sync::mpsc::unbounded();
@@ -232,6 +241,9 @@ impl AppState {
                     let handle = handle.clone();
                     let state = self.clone();
                     move || {
+                        state
+                            .ws_connects
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         let status_state = state.clone();
                         switchy_async::runtime::Handle::current().spawn_with_name(
                             "moosicbox_app_state: ws ready",

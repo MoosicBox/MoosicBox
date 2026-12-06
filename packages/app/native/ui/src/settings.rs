@@ -105,6 +105,10 @@ pub fn settings_page_content(
                 div id=(TUNNEL_SETTINGS_ID) {}
             }
 
+            section {
+                (crate::devices::devices_section_loader())
+            }
+
             section hx-get="/settings/music-api-settings" hx-trigger="load" {
                 (music_api_settings_section(&music_api_settings, None))
             }
@@ -410,7 +414,7 @@ const APP_SETTINGS_ROUTE: &str = "/settings/app";
 
 /// Renders an on/off switch for the setting `name`, which posts the other
 /// value to `route` as `name`.
-fn setting_switch(label: &str, route: &str, name: &str, on: bool) -> Containers {
+pub(crate) fn setting_switch(label: &str, route: &str, name: &str, on: bool) -> Containers {
     container! {
         div direction=row gap=10 align-items=center {
             div { (label) }
@@ -648,6 +652,24 @@ pub(crate) fn settings_button(label: &str, route: Option<&str>) -> Containers {
             }
         },
     )
+}
+
+/// Renders a settings button that sends `DELETE` to `route`, for stopping
+/// or turning down something that's waiting, such as a pairing.
+pub(crate) fn settings_delete_button(label: &str, route: &str) -> Containers {
+    container! {
+        button
+            type=button
+            hx-delete=(route)
+            border-radius=5
+            background=#111
+            border="2, #222"
+            padding-x=10
+            padding-y=5
+        {
+            (label)
+        }
+    }
 }
 
 /// Renders a settings button for something that can't be taken back, such
@@ -1301,7 +1323,7 @@ pub fn connection_profile_field(
 }
 
 /// Whether a connection is signed in to its server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignIn {
     /// It has an access token.
     SignedIn,
@@ -1309,24 +1331,58 @@ pub enum SignIn {
     Required,
     /// The server doesn't need one.
     NotNeeded,
+    /// This app is pairing with the server, showing `user_code` until a
+    /// signed-in device approves it.
+    Pairing {
+        /// The code to approve, such as `BCDF-GHJK`.
+        user_code: String,
+    },
+    /// Pairing didn't work, for the reason given.
+    PairingFailed(String),
 }
+
+/// Where pairing with a connection's server starts (`POST`) and is cancelled
+/// (`DELETE`), by the connection's `name`.
+pub const CONNECTION_PAIR_ROUTE: &str = "/settings/connection-pair";
 
 /// Renders a connection's sign-in state.
 ///
-/// Signed in, it offers to sign out. When the server turned the app away, it
-/// asks for an access token or a magic link from the server. Without a
-/// `state`, it asks the app which applies and replaces itself.
+/// Signed in, it offers to sign out. Otherwise it offers to pair this app
+/// with the server, which shows a code to approve from a device that's
+/// already signed in, and checks back every few seconds until it is. When
+/// the server turned the app away, it also takes an access token or a magic
+/// link from the server. Without a `state`, it asks the app which applies and
+/// replaces itself.
 #[must_use]
 pub fn connection_sign_in(connection: &Connection, state: Option<SignIn>) -> Containers {
     let id = format!("connection-sign-in-{}", connection_scope(connection));
-    let url = format!(
-        "/settings/connection-sign-in?name={}",
-        crate::albums::encode_query_value(&connection.name)
-    );
+    let name = crate::albums::encode_query_value(&connection.name);
+    let url = format!("/settings/connection-sign-in?name={name}");
+    let pair_url = format!("{CONNECTION_PAIR_ROUTE}?name={name}");
 
     match state {
         None => container! { div id=(id) hx-get=(url) hx-trigger="load" {} },
-        Some(SignIn::NotNeeded) => container! { div id=(id) {} },
+        Some(SignIn::NotNeeded) => container! {
+            div id=(id) direction=row gap=10 align-items=center {
+                div color=#888 { "Not signed in" }
+                (settings_button("Pair this app", Some(&pair_url)))
+            }
+        },
+        Some(SignIn::Pairing { user_code }) => container! {
+            div id=(id) gap=5 {
+                (pairing_code(&user_code))
+                div direction=row {
+                    (settings_delete_button("Cancel", &pair_url))
+                }
+                div hx-get=(url) hx-trigger="load delay:3s" {}
+            }
+        },
+        Some(SignIn::PairingFailed(message)) => container! {
+            div id=(id) direction=row gap=10 align-items=center {
+                div color=#c66 { (message) }
+                (settings_button("Try again", Some(&pair_url)))
+            }
+        },
         Some(SignIn::SignedIn) => container! {
             div id=(id) direction=row gap=10 align-items=center {
                 div color=#aaa { "Signed in" }
@@ -1346,12 +1402,28 @@ pub fn connection_sign_in(connection: &Connection, state: Option<SignIn>) -> Con
         Some(SignIn::Required) => container! {
             div id=(id) gap=5 {
                 div color=#c84 { "This server needs you to sign in." }
+                div direction=row {
+                    (settings_button("Pair this app", Some(&pair_url)))
+                }
                 form hx-post=(url) direction=row gap=5 {
                     input type=password name="token" placeholder="Access token or magic link" flex=1;
                     (settings_button("Sign in", None))
                 }
             }
         },
+    }
+}
+
+/// Renders the code this app shows while it pairs, and where to approve it.
+#[must_use]
+pub fn pairing_code(user_code: &str) -> Containers {
+    container! {
+        div gap=5 {
+            div color=#aaa {
+                "On a device that's already signed in to this server, open Settings, then Devices, and approve this app if it shows this code:"
+            }
+            div font-size=24 font-weight=bold { (user_code) }
+        }
     }
 }
 

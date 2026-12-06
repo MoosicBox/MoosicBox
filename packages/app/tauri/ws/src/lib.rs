@@ -201,10 +201,26 @@ impl WebsocketSender for WsHandle {
     }
 }
 
+/// Percent-encodes a query parameter value, keeping only the characters
+/// that never need it.
+fn encode_query_value(value: &str) -> String {
+    use std::fmt::Write as _;
+
+    value.bytes().fold(String::new(), |mut encoded, byte| {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+        encoded
+    })
+}
+
 /// A websocket client that manages connections and message handling.
 #[derive(Clone)]
 pub struct WsClient {
     url: String,
+    authorization: Option<String>,
     sender: Arc<RwLock<Option<UnboundedSender<WsMessage>>>>,
     cancellation_token: CancellationToken,
 }
@@ -228,6 +244,7 @@ impl WsClient {
         (
             Self {
                 url,
+                authorization: None,
                 sender,
                 cancellation_token,
             },
@@ -241,6 +258,15 @@ impl WsClient {
     #[must_use]
     pub fn with_cancellation_token(mut self, token: CancellationToken) -> Self {
         self.cancellation_token = token;
+        self
+    }
+
+    /// Signs in to the server with an access token, sent as the
+    /// `authorization` query parameter since a `WebSocket` handshake can't
+    /// always carry headers.
+    #[must_use]
+    pub fn with_authorization(mut self, token: Option<String>) -> Self {
+        self.authorization = token.filter(|token| !token.is_empty());
         self
     }
 
@@ -373,7 +399,15 @@ impl WsClient {
             } else {
                 String::new()
             };
-            let url = format!("{url}{profile_param}{client_id_param}{signature_token_param}");
+            let authorization_param = self
+                .authorization
+                .as_deref()
+                .map_or_else(String::new, |token| {
+                    format!("&authorization={}", encode_query_value(token))
+                });
+            let url = format!(
+                "{url}{profile_param}{client_id_param}{signature_token_param}{authorization_param}"
+            );
             log::debug!("Connecting to WebSocket server");
             #[allow(clippy::redundant_pub_crate)]
             match select!(

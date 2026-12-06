@@ -213,6 +213,7 @@ pub async fn answer<T: Into<Content>, F: Future<Output = Result<T, RouteError>>>
     route: impl FnOnce(RouteRequest) -> F,
 ) -> Result<Content, RouteError> {
     let retry = matches!(req.method, Method::Get).then(|| request_url(&req));
+    crate::sync_server_context(&STATE).await;
     let result = route(req).await;
     let unavailable = match &result {
         Err(RouteError::BackendUnavailable(status)) => Some(status.clone()),
@@ -1091,7 +1092,12 @@ pub async fn setup_server_route(req: RouteRequest) -> Result<Content, RouteError
                 .select_connection(&connection, DEFAULT_PROFILE)
                 .await?;
 
-            moosicbox_app_native_ui::setup::music_step()
+            // Pair with the server, unless this app already did
+            if crate::devices::is_signed_in(&connection).await? {
+                moosicbox_app_native_ui::setup::music_step()
+            } else {
+                crate::devices::setup_step(crate::devices::start_pairing(&connection.api_url).await)
+            }
         }
         _ => return Err(RouteError::UnsupportedMethod),
     };
@@ -2423,10 +2429,12 @@ pub async fn settings_connection_profiles_route(req: RouteRequest) -> Result<Con
 
 /// Handles a connection's sign-in.
 ///
-/// * `GET` shows whether it's signed in, or needs to be.
+/// * `GET` shows whether it's signed in, or needs to be, checking on a
+///   pairing in progress.
 /// * `POST` signs in with the `token` form field: an access token, or a magic
 ///   link from the server, which is exchanged for one.
-/// * `DELETE` signs out.
+/// * `DELETE` signs out, signing this device out on the server too when it
+///   paired.
 ///
 /// Signing in or out reconnects when it's the active connection.
 ///
@@ -2451,13 +2459,23 @@ pub async fn settings_connection_sign_in_route(req: RouteRequest) -> Result<Cont
         .ok_or_else(|| RouteError::RouteFailed(format!("No connection named {name}").into()))?;
 
     match req.method {
-        Method::Get => {}
+        Method::Get => {
+            if let Some(state) = crate::devices::pairing_sign_in(&connection).await? {
+                return Ok(Content::builder()
+                    .with_fragments(moosicbox_app_native_ui::settings::connection_sign_in(
+                        &connection,
+                        Some(state),
+                    ))
+                    .build());
+            }
+        }
         Method::Post => {
             let SignInRequest { token } = req.parse_form()?;
             connection.token = Some(sign_in_token(&connection, token.trim()).await?);
             save_connection_credentials(name, &connection).await?;
         }
         Method::Delete => {
+            crate::devices::sign_out(&connection).await?;
             connection.token = None;
             save_connection_credentials(name, &connection).await?;
         }
@@ -2468,7 +2486,7 @@ pub async fn settings_connection_sign_in_route(req: RouteRequest) -> Result<Cont
         .get_current_connection()
         .await?
         .is_some_and(|current| current.name == connection.name);
-    let state = if connection.token.is_some() {
+    let state = if crate::devices::is_signed_in(&connection).await? {
         SignIn::SignedIn
     } else if is_current
         && matches!(

@@ -69,7 +69,10 @@ use switchy_async::util::CancellationToken;
 use switchy_http::RequestBuilder;
 use thiserror::Error;
 
+mod device_sign_in;
 mod persistence;
+
+pub use device_sign_in::{DeviceCredentials, REFRESH_EVERY};
 
 /// `WebSocket` connection management and message handling.
 ///
@@ -521,6 +524,9 @@ pub struct AppState {
     resource_publication: Arc<switchy_async::sync::Mutex<()>>,
     resource_epoch: Arc<AtomicU64>,
     resource_publication_incomplete: Arc<AtomicBool>,
+    /// How many times a `WebSocket` connected, so a reconnect the server
+    /// turns away after a working connection can refresh the sign-in again.
+    ws_connects: Arc<AtomicU64>,
     /// Join handles for output/player/fetch work owned by the active generation.
     pub connection_task_handles: ConnectionTasks,
     /// One more than the connection generation `UPnP` discovery last started
@@ -2791,6 +2797,11 @@ impl AppState {
                         return Ok(());
                     }
 
+                    // The WebSocket connections there were when the sign-in
+                    // was last refreshed for being turned away. Turned away
+                    // again without connecting since, the fresh token didn't
+                    // help
+                    let mut refreshed_at_connects = None;
                     loop {
                         if !state.is_active_connection_generation(generation) {
                             log::debug!("Ignoring stale connection generation {generation}");
@@ -2807,7 +2818,22 @@ impl AppState {
                                     e,
                                     AppStateError::ConnectWs(ConnectWsError::Unauthorized)
                                 ) {
-                                    if state.signature_token.read().await.is_none() {
+                                    // An expired access token: refresh it
+                                    // and try again
+                                    let connects = state.ws_connects.load(Ordering::SeqCst);
+                                    if refreshed_at_connects != Some(connects)
+                                        && state.client_id.read().await.is_none()
+                                        && let Some(api_url) = state.api_url.read().await.clone()
+                                        && let Ok(Some(_)) =
+                                            state.refresh_device_credentials(&api_url).await
+                                    {
+                                        refreshed_at_connects = Some(connects);
+                                        continue;
+                                    }
+
+                                    if state.client_id.read().await.is_some()
+                                        && state.signature_token.read().await.is_none()
+                                    {
                                         state.fetch_signature_token().await?;
                                         continue;
                                     }

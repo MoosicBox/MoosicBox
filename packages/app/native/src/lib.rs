@@ -36,6 +36,7 @@ use moosicbox_music_models::ApiSource;
 
 pub mod actions;
 mod backups;
+mod devices;
 mod downloads;
 mod events;
 mod hidden;
@@ -144,6 +145,15 @@ pub mod assets {
     });
 }
 
+/// Keeps server requests and the image URLs the pages render asking for the
+/// active profile, with the current access token where the server needs one.
+/// Access tokens from pairing are refreshed while the app runs, so this runs
+/// before every route as well as with every state change.
+pub(crate) async fn sync_server_context(app_state: &moosicbox_app_state::AppState) {
+    moosicbox_app_native_ui::server::set_profile(&profile().await);
+    moosicbox_app_native_ui::server::set_token(app_state.api_token.read().await.as_deref());
+}
+
 /// Converts the application state to the UI state representation.
 ///
 /// # Panics
@@ -152,10 +162,7 @@ pub mod assets {
 pub async fn convert_state(app_state: &moosicbox_app_state::AppState) -> state::State {
     let mut state = state::State::default();
 
-    // Keep server requests and the image URLs the pages render asking for
-    // the active profile, with the access token where the server needs one
-    moosicbox_app_native_ui::server::set_profile(&profile().await);
-    moosicbox_app_native_ui::server::set_token(app_state.api_token.read().await.as_deref());
+    sync_server_context(app_state).await;
 
     let buffering = app_state.buffering_sessions.read().await.clone();
     let session = app_state.get_current_session_ref().await;
@@ -218,6 +225,7 @@ pub fn init() -> Router {
         .with_library_routes()
         .with_playback_routes()
         .with_settings_routes()
+        .with_sign_in_routes()
         .with_downloads_routes();
 
     moosicbox_assert::assert_or_panic!(ROUTER.set(router.clone()).is_ok(), "Already set ROUTER");
@@ -233,6 +241,8 @@ trait AppRoutes {
     fn with_playback_routes(self) -> Self;
     /// Settings, connections and music service accounts.
     fn with_settings_routes(self) -> Self;
+    /// Pairing with servers and the devices signed in to them.
+    fn with_sign_in_routes(self) -> Self;
     /// Downloads and the download queue.
     fn with_downloads_routes(self) -> Self;
 }
@@ -365,6 +375,33 @@ impl AppRoutes for Router {
         .with_route_result("/signal-path", |req| async {
             routes::answer(req, routes::signal_path_route).await
         })
+    }
+
+    fn with_sign_in_routes(self) -> Self {
+        self.with_route_result(
+            moosicbox_app_native_ui::settings::CONNECTION_PAIR_ROUTE,
+            |req| async { routes::answer(req, devices::connection_pair_route).await },
+        )
+        .with_route_result(
+            moosicbox_app_native_ui::setup::SETUP_PAIR_ROUTE,
+            |req| async { routes::answer(req, devices::setup_pair_route).await },
+        )
+        .with_route_result(
+            moosicbox_app_native_ui::devices::DEVICES_ROUTE,
+            |req| async { routes::answer(req, devices::devices_route).await },
+        )
+        .with_route_result(
+            moosicbox_app_native_ui::devices::PENDING_DEVICES_ROUTE,
+            |req| async { routes::answer(req, devices::pending_devices_route).await },
+        )
+        .with_route_result(
+            moosicbox_app_native_ui::devices::PENDING_DEVICE_ROUTE,
+            |req| async { routes::answer(req, devices::pending_device_route).await },
+        )
+        .with_route_result(
+            moosicbox_app_native_ui::devices::DEVICE_ROUTE,
+            |req| async { routes::answer(req, devices::device_route).await },
+        )
     }
 
     fn with_settings_routes(self) -> Self {

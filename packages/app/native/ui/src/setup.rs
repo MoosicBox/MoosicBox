@@ -5,7 +5,10 @@
 //!
 //! 1. Welcome.
 //! 2. Server: pick a server found on the network, or type an address. A
-//!    bundled app runs its own server and skips this step.
+//!    bundled app runs its own server and skips this step. The app pairs
+//!    with the server: a new server's first device is signed in straight
+//!    away, and on a server with signed-in devices the app shows a code to
+//!    approve from one of them.
 //! 3. Music: add music folders and sign in to music services. A server
 //!    without the connection's profile asks for one first.
 
@@ -102,6 +105,58 @@ pub fn discovered_servers(servers: &[(String, String)]) -> Containers {
                 }
             }
             div hx-get="/setup/servers" hx-trigger="load delay:2s" {}
+        }
+    }
+}
+
+/// Where setup's pairing step checks whether the app was approved (`GET`)
+/// and pairs again (`POST`).
+pub const SETUP_PAIR_ROUTE: &str = "/setup/pair";
+
+/// Renders the pairing step: the code to approve from a device that's
+/// already signed in, checking back every few seconds until it is. Pairing
+/// can be skipped where the server doesn't require sign-in.
+#[must_use]
+pub fn pairing_step(user_code: &str) -> Containers {
+    step(
+        "Sign in to the server",
+        &container! {
+            (crate::settings::pairing_code(user_code))
+            div hx-get=(SETUP_PAIR_ROUTE) hx-trigger="load delay:3s" {}
+            (skip_pairing())
+        },
+    )
+}
+
+/// Renders why pairing didn't work, with buttons to try again or skip it.
+#[must_use]
+pub fn pairing_failed_step(message: &str) -> Containers {
+    step(
+        "Sign in to the server",
+        &container! {
+            div color=#c66 { (message) }
+            div direction=row gap=10 {
+                button
+                    hx-post=(SETUP_PAIR_ROUTE)
+                    border-radius=5
+                    background=#fff
+                    color=#000
+                    padding-x=15
+                    padding-y=8
+                {
+                    "Try again"
+                }
+            }
+            (skip_pairing())
+        },
+    )
+}
+
+/// Renders the link that moves on without pairing.
+fn skip_pairing() -> Containers {
+    container! {
+        button type=button hx-get="/setup/music" color=#888 {
+            "Skip for now. You can pair later in Settings."
         }
     }
 }

@@ -85,13 +85,14 @@ div [0 0 1000x600]
           section hidden
           section hidden
           section hidden
-          section [260 368 710x16]
-            div#settings-music-api-settings-section [260 368 710x16]
-              div [260 368 710x16]
-                text [260 368 279x16] "This server has no music services to sig…"
-          section#settings-hidden [260 394 710x58]
-            heading [260 411 710x24]
-              text [260 411 67x24] "Hidden"
+          section hidden
+          section [260 378 710x16]
+            div#settings-music-api-settings-section [260 378 710x16]
+              div [260 378 710x16]
+                text [260 378 279x16] "This server has no music services to sig…"
+          section#settings-hidden [260 404 710x48]
+            heading [260 421 710x24]
+              text [260 421 67x24] "Hidden"
             div hidden
             div hidden
           section hidden

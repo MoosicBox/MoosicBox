@@ -300,7 +300,7 @@ pub struct PlaybackStatus {
 ///
 /// # Panics
 ///
-/// * If the `SERVICE_PORT` `RwLock` is poisoned
+/// * If the `SERVICE_PORT` or `REMOTE_REQUEST_HEADERS` `RwLock` is poisoned
 ///
 /// # Errors
 ///
@@ -324,7 +324,7 @@ pub async fn get_track_url(
             static LOCALHOST: LazyLock<Regex> =
                 LazyLock::new(|| Regex::new(r"^http://localhost[:/].*?").unwrap());
 
-            let host = if use_local_network_ip && LOCALHOST.is_match(host) {
+            let host_url = if use_local_network_ip && LOCALHOST.is_match(host) {
                 host.replacen(
                     "localhost",
                     &local_ip().map_or_else(
@@ -339,7 +339,11 @@ pub async fn get_track_url(
             } else {
                 host.clone()
             };
-            (host, query, headers.to_owned())
+            (
+                host_url,
+                query,
+                with_remote_request_headers(host, headers.as_ref()),
+            )
         }
         PlayerSource::Local => {
             let ip = if use_local_network_ip {
@@ -1554,6 +1558,55 @@ pub fn set_local_request_headers(headers: BTreeMap<String, String>) {
     *LOCAL_REQUEST_HEADERS.write().unwrap() = headers;
 }
 
+/// Headers that replace the ones a [`PlayerSource::Remote`] was made with,
+/// by host (without a trailing slash). Players keep their source for as long
+/// as they live, while credentials such as short-lived access tokens change
+/// under them.
+static REMOTE_REQUEST_HEADERS: LazyLock<RwLock<BTreeMap<String, BTreeMap<String, String>>>> =
+    LazyLock::new(|| RwLock::new(BTreeMap::new()));
+
+/// Sets headers that every player streaming from `host` sends from now on,
+/// in place of the same headers in its [`PlayerSource::Remote`]. `None`
+/// stops overriding them.
+///
+/// # Panics
+///
+/// * If the `REMOTE_REQUEST_HEADERS` `RwLock` is poisoned
+pub fn set_remote_request_headers(host: &str, headers: Option<BTreeMap<String, String>>) {
+    let host = host.trim_end_matches('/').to_string();
+    let mut overrides = REMOTE_REQUEST_HEADERS.write().unwrap();
+    match headers {
+        Some(headers) => {
+            overrides.insert(host, headers);
+        }
+        None => {
+            overrides.remove(&host);
+        }
+    }
+}
+
+/// `headers` with the overrides set for `host` by
+/// [`set_remote_request_headers`] in place.
+fn with_remote_request_headers(
+    host: &str,
+    headers: Option<&BTreeMap<String, String>>,
+) -> Option<BTreeMap<String, String>> {
+    let Some(overrides) = REMOTE_REQUEST_HEADERS
+        .read()
+        .unwrap()
+        .get(host.trim_end_matches('/'))
+        .cloned()
+    else {
+        return headers.cloned();
+    };
+    let mut headers = headers.cloned().unwrap_or_default();
+    for (name, value) in overrides {
+        headers.retain(|existing, _| !existing.eq_ignore_ascii_case(&name));
+        headers.insert(name, value);
+    }
+    Some(headers)
+}
+
 /// Callback function type for playback state change events.
 ///
 /// Functions of this type receive notifications when playback state changes,
@@ -2758,6 +2811,54 @@ mod tests {
             assert!(url.contains("trackId=123"));
             assert!(url.contains("quality=FLAC_HIGHEST_RES"));
         }
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn remote_request_headers_replace_the_ones_a_player_was_made_with() {
+        let host = "http://refreshed-token.server";
+        let player_source = PlayerSource::Remote {
+            host: format!("{host}/"),
+            query: None,
+            headers: Some(BTreeMap::from([
+                ("moosicbox-profile".to_string(), "profile".to_string()),
+                ("authorization".to_string(), "expired".to_string()),
+            ])),
+        };
+        let headers = || async {
+            get_track_url(
+                &1.into(),
+                &ApiSource::library(),
+                &player_source,
+                PlaybackQuality::default(),
+                moosicbox_music_api::models::TrackAudioQuality::Low,
+                false,
+            )
+            .await
+            .unwrap()
+            .1
+            .unwrap()
+        };
+
+        set_remote_request_headers(
+            host,
+            Some(BTreeMap::from([(
+                "Authorization".to_string(),
+                "fresh".to_string(),
+            )])),
+        );
+        assert_eq!(
+            headers().await,
+            BTreeMap::from([
+                ("Authorization".to_string(), "fresh".to_string()),
+                ("moosicbox-profile".to_string(), "profile".to_string()),
+            ])
+        );
+
+        set_remote_request_headers(&format!("{host}/"), None);
+        assert_eq!(
+            headers().await.get("authorization").map(String::as_str),
+            Some("expired")
+        );
     }
 
     #[test_log::test(switchy_async::test)]
