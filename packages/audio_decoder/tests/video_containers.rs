@@ -216,7 +216,11 @@ fn opus_in_webm_is_rejected_by_the_opus_decoder() {
                 let error = decode(name, hint, input).unwrap_err();
                 // The container probes and the Opus track is selected (past the VP9 one);
                 // it is the decoder that turns the Matroska channel description down.
-                assert_eq!(error.kind, ErrorKind::Unsupported, "{name} {input:?} {hint:?}");
+                assert_eq!(
+                    error.kind,
+                    ErrorKind::Unsupported,
+                    "{name} {input:?} {hint:?}"
+                );
                 assert!(
                     error
                         .message
