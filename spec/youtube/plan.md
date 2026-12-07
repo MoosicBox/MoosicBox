@@ -8,10 +8,10 @@ and a pluggable `StreamExtractor` (yt-dlp first) for streams. Auth and yt-dlp
 provisioning are fully configurable. The first milestone covers search, browse,
 play, library and favorites, and download, all with audio-only presentation.
 
-**Current Status:** 🟡 **In Progress** - Phases 0 and 1 complete; Phase 2 onward
+**Current Status:** 🟡 **In Progress** - Phases 0, 1, and 2 complete; Phase 3 onward
 build on `spec/media/` Phases 1–6
 
-**Completion Estimate:** ~10% complete
+**Completion Estimate:** ~15% complete
 
 ## Status Legend
 
@@ -299,21 +299,83 @@ unstable) gets `c=TVHTML5` URLs that serve the whole file. Consequences:
 - [x] `rg -i '\byt\b|moosicbox_yt|yt-api' --type rust --type toml` is clean
     - PROOF: no matches (exit 1).
 
-## Phase 2: Crate Skeleton, Models, Config 🔴 **NOT STARTED**
+## Phase 2: Crate Skeleton, Models, Config ✅ **COMPLETE**
 
-- [ ] Create `moosicbox_youtube_models` and `moosicbox_youtube`: clippy
+- [x] Create `moosicbox_youtube_models` and `moosicbox_youtube`: clippy
       header, `fail-on-warnings`, features `api`, `db`, `openapi`, and
       `ytdlp`, all workspace deps
-- [ ] `API_SOURCE = ApiSource::register("Youtube", "YouTube")`
-- [ ] `YoutubeConfig` (auth mode, cookies, PO token, preferred audio format,
+    - PROOF: `packages/youtube/models/` (`moosicbox_youtube_models`, feature
+      `openapi`) and `packages/youtube/` (`moosicbox_youtube`, features `api`,
+      `db`, `openapi`, `ytdlp`, all default), each with the clippy header and
+      `fail-on-warnings`, and a README. Both are in the root `Cargo.toml`
+      `members`, `default-members`, and `[workspace.dependencies]`; every
+      dependency is `workspace = true`. No new third-party dependency.
+    - Deviation: `api` and `ytdlp` are empty features for now. Their code
+      (the `/youtube` routes, Phase 5; the yt-dlp backend, Phase 4) doesn't
+      exist yet, and adding `actix-web` with nothing using it would be an
+      unused dependency. Those phases fill them in. The models crate has no
+      `db` feature: the row conversions live in `moosicbox_youtube::db`, so the
+      models stay free of `switchy_database`.
+- [x] `API_SOURCE = ApiSource::register("Youtube", "YouTube")`
+    - PROOF: `packages/youtube/src/lib.rs` `API_SOURCE`; test
+      `the_api_source_is_registered_as_youtube` (id `Youtube`, display
+      `YouTube`, parses back, re-registering returns it).
+- [x] `YoutubeConfig` (auth mode, cookies, PO token, preferred audio format,
       provisioning, pacing/concurrency) with config-file, env, and DB layering
-- [ ] `youtube_config` migrations and `db` module, with tests against sqlite
+    - PROOF: `packages/youtube/models/src/config.rs` (`YoutubeConfigLayer` with
+      `merge` and `from_vars`, `YoutubeConfig::{from_layers, from_layer,
+      active_cookies}`, `PreferredAudioFormat`, `ExtractionConfig`,
+      `PacingConfig`, `YoutubeConfigError`, the `env` variable names),
+      `src/auth.rs` (`AuthMode`, `BrowserCookies`, `CookieSource`,
+      `PoTokenConfig`, `OAuthTokens`), `src/ytdlp.rs` (`ReleaseChannel`,
+      `YtDlpProvisioning`). `packages/youtube/src/config.rs`: `env_layer`
+      (`switchy_env`), `resolve_config`, and `load_config` (file layer passed
+      in, environment, then the profile DB). Layering and string forms are in
+      `architecture.md` "Configuration layering".
+    - PROOF (tests): models 30 unit tests (string and JSON forms of every
+      type, yt-dlp's `--cookies-from-browser` grammar, defaults, field-by-field
+      merge, inferred and explicit auth modes, cookie/mode mismatches, invalid
+      limits, every env variable and its failures, conflicting cookie
+      variables, secrets never in `Debug` or errors, the OpenAPI schemas);
+      crate `config` tests (env through the `switchy_env` simulator, DB beats
+      env beats file, each load failure kind).
+    - Deviations: precedence is file < env < DB (Tidal's order for its
+      playback client), recorded in `architecture.md`. `YtDlpProvisioning::Path`
+      is a struct variant (`Path { path }`) so the JSON is tagged by `type`
+      like the other kinds. Config-file wiring into `moosicbox_config`'s
+      `ServiceCredentials` stays in Phase 8 (its checkbox); this phase gives
+      the deserializable layer it will embed. Which browsers and keyrings the
+      installed yt-dlp supports is Phase 6's check; this phase parses the form.
+- [x] `youtube_config` migrations and `db` module, with tests against sqlite
+    - PROOF: `packages/schema/migrations/server/library/{sqlite,postgres}/2026-12-06-130000_create_youtube_config/`
+      (`up.sql` creates the one-row table, `down.sql` drops it).
+    - PROOF: `packages/youtube/src/db/mod.rs` (`get_youtube_config`,
+      `get_youtube_settings`, `save_youtube_settings`,
+      `save_youtube_visitor_data`, `save_youtube_oauth_tokens`,
+      `clear_youtube_credentials`) and `src/db/models.rs`
+      (`YoutubeConfigRow` from a row; parse errors name the column, never the
+      value). 7 tests on a migrated sqlite library DB: fresh profile, full
+      round trip of every cookie source and provisioning kind, replace keeps
+      tokens and `visitorData`, tokens and `visitorData` set and cleared,
+      sign-out clears only credentials, every malformed column is a parse
+      error, a missing table is a database error.
+    - PROOF (postgres): `cargo test -p moosicbox_schema --features
+      postgres,sqlite postgres_tests` passes against a local PostgreSQL 18.6
+      (`POSTGRES_TEST_URL`), and a throwaway (uncommitted) test ran the same
+      save/read/clear round trip through `moosicbox_youtube::db` on it.
+    - Note: cookies are stored as written; encryption at rest is Phase 6.
 
 #### Phase 2 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -p moosicbox_youtube -p moosicbox_youtube_models -- -D warnings`
-- [ ] `cargo test -p moosicbox_youtube -p moosicbox_youtube_models`
+- [x] `cargo fmt`
+- [x] `cargo clippy --all-targets -p moosicbox_youtube -p moosicbox_youtube_models -- -D warnings`
+      Clean, also with `--no-default-features`, `--all-features`, and each of
+      `db`, `openapi`, `api,ytdlp` alone.
+- [x] `cargo test -p moosicbox_youtube -p moosicbox_youtube_models`
+      45 tests pass (15 + 30); 6 crate tests with `--no-default-features`.
+      `cargo test -p moosicbox_schema --features sqlite` still passes (32 + 7).
+      `clippier machete check --allow-incomplete --packages
+      moosicbox_youtube,moosicbox_youtube_models` finds nothing unused.
 
 ## Phase 3: InnerTube Client 🔴 **NOT STARTED**
 

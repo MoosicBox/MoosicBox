@@ -98,7 +98,7 @@ Format selection is a pure function:
 - Provisioning (`YtDlpProvisioning`), every option configurable in
   config, env, and settings:
     - `System`: PATH lookup (default)
-    - `Path(PathBuf)`: an explicit binary
+    - `Path { path }`: an explicit binary
     - `Managed { channel: Stable | Nightly, auto_update: bool, update_interval }`:
       downloads the standalone binary from GitHub releases into the MoosicBox
       data dir, verifies the release `SHA2-256SUMS`, and atomically swaps it in
@@ -147,9 +147,35 @@ Ids stay as `Id::String`. The source id is `"Youtube"`.
 
 ### Persistence
 
-`youtube_config` (sqlite + postgres): auth_mode, cookies (encrypted), oauth
-tokens, po_token config, preferred_audio_format, extractor settings,
-provisioning settings, visitor_data, updated. The `yt_config` table is dropped.
+`youtube_config` (sqlite + postgres), one row per profile: auth_mode, cookies
+(a `CookieSource` as JSON; encrypted from Phase 6), po_token, preferred_audio_format,
+ytdlp_provisioning (JSON), extract_timeout_secs, max_concurrent_extractions,
+player_clients (JSON), min_request_interval_ms, max_retries, oauth_access_token,
+oauth_refresh_token, oauth_token_type, oauth_expires_at, visitor_data, updated.
+The `yt_config` table is dropped.
+
+### Configuration layering
+
+`moosicbox_youtube_models::config` (built in Phase 2):
+
+- `YoutubeConfigLayer`: every setting optional. Three layers, later ones
+  winning field by field: the config file (`services.youtube`, camelCase JSON,
+  wired in Phase 8), the environment (`YOUTUBE_*`, listed in `config::env`),
+  and the profile database (the settings columns of `youtube_config`, `NULL` =
+  unset). This is the Tidal provider's order for its playback client: the
+  environment is a server-wide default, a profile's own setting wins.
+- `YoutubeConfig::from_layers` merges, fills defaults (anonymous, no PO token,
+  `AUTO` audio format, yt-dlp from the `PATH`, 60 s extraction timeout, 2
+  concurrent extractions, 100 ms between InnerTube requests, 3 retries on
+  `429`), and validates. An unset auth mode follows the cookie source.
+  `active_cookies()` gives the cookies only when the auth mode reads them, so
+  switching to anonymous keeps a stored jar without sending it.
+- String forms (env, DB): `AuthMode` `ANONYMOUS | COOKIES | BROWSER_COOKIES |
+  OAUTH`; `PoTokenConfig` `NONE | STATIC:<token> | PROVIDER_URL:<url>`;
+  `PreferredAudioFormat` `AUTO | OPUS | AAC`; `BrowserCookies` in yt-dlp's
+  `BROWSER[+KEYRING][:PROFILE][::CONTAINER]` form. `CookieSource` and
+  `YtDlpProvisioning` are JSON tagged by `type`. `Debug` and error messages
+  never print cookie jars, static PO tokens, or OAuth tokens.
 
 ### Server and app wiring
 
