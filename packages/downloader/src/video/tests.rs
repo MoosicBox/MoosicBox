@@ -631,6 +631,8 @@ async fn what_has_no_audio_only_stream_is_not_downloaded() {
     let path = video_download_path(directory.path(), &video(id, vec![]));
     assert!(!path.exists());
     assert!(!path.with_extension("opus.part").exists());
+    // Nor the fetched bytes: downloading it again fetches them afresh.
+    assert!(!path.with_extension("webm").exists());
 
     // A source without videos.
     let db = library().await;

@@ -380,8 +380,10 @@ packages/downloader/src/remux/webm.rs   WebmOpusReader: the audio track's OpusHe
   writer), the track's `OpusHead` (`CodecPrivate`, with the encoder delay as
   pre-skip) becomes the identification header, and the last block's
   `DiscardPadding` trims the end, so the file decodes to exactly the
-  `WebM`'s samples. AAC in MP4 is kept as `.m4a`. A stream with video, or
-  any other codec, is refused.
+  `WebM`'s samples. The Ogg file is written to `….opus.part` and renamed
+  into place; a `.webm` that can't be remuxed is removed, so a retry fetches
+  it afresh. AAC in MP4 is kept as `.m4a`. A stream with video, or any
+  other codec, is refused.
 - Tags: the title, the channel as the artist, the upload date
   (`YYYY-MM-DD`), and the largest JPEG/PNG thumbnail as the cover (WebP
   skipped; a cover that can't be fetched is logged, not fatal). Ogg Opus

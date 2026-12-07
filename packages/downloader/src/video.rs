@@ -586,7 +586,9 @@ async fn fetch(
 
 /// Remuxes the `WebM` Opus file `from` to an Ogg Opus file at `to` tagged with `tags`,
 /// then removes `from`. The Ogg file is written next to `to` and renamed into place, so
-/// `to` is never a partial file.
+/// `to` is never a partial file. A `from` that can't be remuxed is removed too, so that
+/// downloading the video again fetches it afresh rather than finding it whole and failing
+/// the same way.
 fn remux_to_ogg(from: &Path, to: &Path, tags: &VideoTags) -> Result<(), DownloadVideoError> {
     let partial = to.with_extension("opus.part");
     let result = (|| {
@@ -602,9 +604,12 @@ fn remux_to_ogg(from: &Path, to: &Path, tags: &VideoTags) -> Result<(), Download
         std::fs::rename(&partial, to)?;
         Ok::<_, DownloadVideoError>(())
     })();
-    if result.is_err() {
+    if let Err(e) = result {
         let _ = std::fs::remove_file(&partial);
-        return result;
+        if matches!(e, DownloadVideoError::Remux(_)) {
+            let _ = std::fs::remove_file(from);
+        }
+        return Err(e);
     }
     std::fs::remove_file(from)?;
     Ok(())
