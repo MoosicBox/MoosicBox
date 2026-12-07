@@ -1407,8 +1407,11 @@ async fn load_router_resource(
     if !source.starts_with('/') || source.starts_with("//") {
         return Err("asset URL must be an application-local path".to_owned());
     }
+    // The query is the route's, not part of its path
+    let request =
+        hyperchad_router::RouteRequest::from_path(source, hyperchad_router::RequestInfo::default());
     match router
-        .navigate(source)
+        .navigate(request)
         .await
         .map_err(|error| error.to_string())?
     {
@@ -1878,6 +1881,31 @@ mod tests {
             output.textures_delta.clear();
             output
         };
+    }
+
+    #[test]
+    fn raw_asset_routes_get_the_query_of_their_url() {
+        let router = hyperchad_router::Router::new().with_route("/qr", |req| async move {
+            hyperchad_renderer::Content::Raw {
+                data: req
+                    .query
+                    .get("text")
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_bytes()
+                    .into(),
+                content_type: "image/svg+xml".to_owned(),
+            }
+        });
+        let runtime = switchy_async::runtime::Builder::new().build().unwrap();
+        runtime.block_on(async {
+            assert_eq!(
+                load_router_resource(&router, "/qr?text=a%20b", 64)
+                    .await
+                    .unwrap(),
+                b"a b"
+            );
+        });
     }
 
     #[test]
