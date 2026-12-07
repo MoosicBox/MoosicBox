@@ -148,10 +148,10 @@ pub enum YoutubeAuthError {
     /// The cookie jar doesn't parse
     #[error("The cookies aren't a Netscape cookies.txt file: {0}")]
     InvalidCookies(#[from] CookieJarError),
-    /// The cookie jar has no `YouTube` sign-in cookies
+    /// The cookie jar has no unexpired `YouTube` sign-in cookies
     #[error(
-        "The cookies don't sign in to YouTube: there is no SAPISID cookie for youtube.com. \
-         Export the cookies of a youtube.com tab you are signed in on"
+        "The cookies don't sign in to YouTube: there is no unexpired SAPISID cookie for \
+         youtube.com. Export the cookies of a youtube.com tab you are signed in on"
     )]
     NotSignedIn,
     /// A cookie file couldn't be read
