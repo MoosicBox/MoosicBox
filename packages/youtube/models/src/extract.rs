@@ -82,6 +82,11 @@ pub struct ExtractedFormat {
     pub note: Option<String>,
     /// When the URL stops working, from its `expire` parameter
     pub expires_at: Option<SystemTime>,
+    /// When the URL starts working: googlevideo refuses (`403`) a freshly
+    /// extracted URL of some formats for a few seconds (yt-dlp's
+    /// `available_at`, which yt-dlp waits for before it downloads)
+    #[serde(default)]
+    pub available_at: Option<SystemTime>,
 }
 
 impl ExtractedFormat {
@@ -244,6 +249,7 @@ mod tests {
             has_drm: false,
             note: None,
             expires_at: expires.map(|secs| UNIX_EPOCH + Duration::from_secs(secs)),
+            available_at: None,
         }
     }
 

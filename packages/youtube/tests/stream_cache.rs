@@ -84,6 +84,7 @@ fn video(id: &str, expires_at: Option<SystemTime>, n: usize) -> ExtractedVideo {
             has_drm: false,
             note: None,
             expires_at,
+            available_at: None,
         }],
     )
 }

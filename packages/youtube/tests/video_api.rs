@@ -11,8 +11,8 @@ mod common;
 use std::{collections::BTreeMap, time::Duration};
 
 use common::{
-    CHANNEL, LIVE, MISSING_VIDEO, PLAYLIST, SIGNED_IN_JAR, Setup, VIDEO, extraction, innertube,
-    token_of,
+    CHANNEL, LIVE, MISSING_VIDEO, NOT_YET_AVAILABLE, NOT_YET_AVAILABLE_FOR, PLAYLIST,
+    SIGNED_IN_JAR, Setup, VIDEO, extraction, innertube, token_of,
 };
 use moosicbox_library::video::{self as library, LibraryVideoApi};
 use moosicbox_media_models::{
@@ -377,6 +377,25 @@ async fn streams_are_the_selected_format_as_a_remote_url_with_its_expiry() {
         .unwrap();
     assert_eq!(remote(resolved).0, format_url("251"));
     assert_eq!(setup.extractor.calls(), [VIDEO]);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_stream_is_answered_once_its_url_works() {
+    let setup = Setup::new().await;
+    let started = std::time::Instant::now();
+    let source = setup
+        .api
+        .video_source(sid(NOT_YET_AVAILABLE).into(), audio(AudioQualityTier::Highest))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        started.elapsed() >= NOT_YET_AVAILABLE_FOR,
+        "answered after {:?}, before its URL works",
+        started.elapsed()
+    );
+    assert_eq!(remote(source).0, format_url("251"));
+    assert_eq!(setup.extractor.calls(), [NOT_YET_AVAILABLE]);
 }
 
 #[test_log::test(switchy_async::test)]

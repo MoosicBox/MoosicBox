@@ -241,6 +241,7 @@ mod tests {
             has_drm: false,
             note: None,
             expires_at: None,
+            available_at: None,
         }
     }
 

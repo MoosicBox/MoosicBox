@@ -330,8 +330,12 @@ fn setting_error(message: String) -> Error {
 
 /// The stream `extracted` (`video_id`'s extraction) plays at `quality`: its
 /// selected format ([`select_format`]) as a remote URL, or `None` when no
-/// format can be streamed directly (live streams and premieres).
-fn selected_source(
+/// format can be streamed directly (live streams and premieres). A fresh
+/// format's URL is only answered once it works
+/// ([`stream::availability_wait`]): googlevideo refuses it for a few
+/// seconds after some extractions, which would look like an outdated
+/// extractor.
+async fn selected_source(
     video_id: &str,
     extracted: &moosicbox_youtube_models::extract::ExtractedVideo,
     config: &YoutubeConfig,
@@ -351,6 +355,14 @@ fn selected_source(
         format.format_id,
         format.format
     );
+    if let Some(wait) = stream::availability_wait(format, switchy_time::now()) {
+        log::debug!(
+            "video_source: YouTube video {video_id}'s format {} works in {} ms; waiting",
+            format.format_id,
+            wait.as_millis()
+        );
+        switchy_async::time::sleep(wait).await;
+    }
     Some(stream::remote_url(video_id, extracted, format))
 }
 
@@ -736,7 +748,7 @@ impl VideoApi for YoutubeVideoApi {
             .resolve(&video_id, &context)
             .await
             .map_err(|e| Error::Other(Box::new(e)))?;
-        Ok(selected_source(&video_id, &extracted, &config, quality))
+        Ok(selected_source(&video_id, &extracted, &config, quality).await)
     }
 
     /// googlevideo refused `refused`'s URL: the stream cache drops the
@@ -768,7 +780,7 @@ impl VideoApi for YoutubeVideoApi {
             .report_forbidden_url(&video_id, url, &context)
             .await
             .map_err(|e| Error::Other(Box::new(e)))?;
-        Ok(selected_source(&video_id, &extracted, &config, quality))
+        Ok(selected_source(&video_id, &extracted, &config, quality).await)
     }
 
     async fn video_size(

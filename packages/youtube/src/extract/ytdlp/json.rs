@@ -75,6 +75,7 @@ struct RawFormat {
     #[serde(default)]
     has_drm: Value,
     format_note: Option<String>,
+    available_at: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -217,7 +218,16 @@ fn format(format: RawFormat) -> Option<ExtractedFormat> {
         is_drc,
         has_drm,
         note,
+        available_at: format.available_at.and_then(unix_time),
     })
+}
+
+/// The time `secs` seconds after the Unix epoch, if it is one.
+fn unix_time(secs: f64) -> Option<SystemTime> {
+    (secs.is_finite() && secs >= 0.0)
+        .then(|| Duration::try_from_secs_f64(secs).ok())
+        .flatten()
+        .and_then(|after| UNIX_EPOCH.checked_add(after))
 }
 
 /// When a googlevideo URL expires: its `expire` query parameter, or the
@@ -358,6 +368,32 @@ mod tests {
         assert_eq!(video.metadata.title, "");
         assert_eq!(video.metadata.live_status, LiveStatus::None);
         assert_eq!(video.expires_at, None);
+    }
+
+    #[test]
+    fn formats_say_when_their_urls_start_working() {
+        let video = parse_json(&json!({
+            "id": "dQw4w9WgXcQ",
+            "formats": [
+                {"format_id": "251", "url": "https://x/251", "acodec": "opus", "vcodec": "none", "ext": "webm", "available_at": 1_796_681_581},
+                {"format_id": "140", "url": "https://x/140", "acodec": "mp4a.40.2", "vcodec": "none", "ext": "m4a"},
+                {"format_id": "249", "url": "https://x/249", "acodec": "opus", "vcodec": "none", "ext": "webm", "available_at": -5},
+            ],
+        }))
+        .unwrap();
+        let available: Vec<_> = video
+            .formats
+            .iter()
+            .map(|format| format.available_at)
+            .collect();
+        assert_eq!(
+            available,
+            [
+                Some(UNIX_EPOCH + Duration::from_secs(1_796_681_581)),
+                None,
+                None
+            ]
+        );
     }
 
     #[test]

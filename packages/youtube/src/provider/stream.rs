@@ -9,7 +9,7 @@
 //! video before then. Segmented (HLS or DASH manifest) formats are only
 //! offered for live streams and premieres, which aren't supported.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use moosicbox_media_models::MediaRef;
@@ -45,6 +45,19 @@ pub fn remote_url(
         }),
         expires_at: format.expires_at.or(video.expires_at),
     }
+}
+
+/// The longest [`availability_wait`] waits for a format's URL to start
+/// working.
+pub const MAX_AVAILABILITY_WAIT: Duration = Duration::from_secs(30);
+
+/// How long after `now` `format`'s URL starts working (its `available_at`;
+/// googlevideo refuses it with `403` before then), at most
+/// [`MAX_AVAILABILITY_WAIT`]. `None` when it already works.
+#[must_use]
+pub fn availability_wait(format: &ExtractedFormat, now: SystemTime) -> Option<Duration> {
+    let wait = format.available_at?.duration_since(now).ok()?;
+    (!wait.is_zero()).then(|| wait.min(MAX_AVAILABILITY_WAIT))
 }
 
 /// The size of the format of `video` whose URL is `url`, when the
@@ -235,7 +248,38 @@ mod tests {
             has_drm: false,
             note: None,
             expires_at,
+            available_at: None,
         }
+    }
+
+    #[test]
+    fn a_format_waits_until_its_url_starts_working() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_681_575);
+        let mut format = format("251", StreamProtocol::Https, None);
+        assert_eq!(availability_wait(&format, now), None, "no availability");
+
+        format.available_at = Some(now + Duration::from_secs(6));
+        assert_eq!(
+            availability_wait(&format, now),
+            Some(Duration::from_secs(6))
+        );
+        assert_eq!(
+            availability_wait(&format, now + Duration::from_secs(6)),
+            None,
+            "available now"
+        );
+        assert_eq!(
+            availability_wait(&format, now + Duration::from_mins(1)),
+            None,
+            "available already"
+        );
+
+        format.available_at = Some(now + Duration::from_hours(1));
+        assert_eq!(
+            availability_wait(&format, now),
+            Some(MAX_AVAILABILITY_WAIT),
+            "never longer than the cap"
+        );
     }
 
     #[test]

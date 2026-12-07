@@ -44,6 +44,11 @@ pub const VIDEO: &str = "SkVqJ1SGeL0";
 pub const LIVE: &str = "rFZHOHl-L8A";
 /// A video id `YouTube` doesn't have.
 pub const MISSING_VIDEO: &str = "AAAAAAAAAAA";
+/// A video whose extraction's URLs only work [`NOT_YET_AVAILABLE_FOR`]
+/// after it (yt-dlp's `available_at`): the `normal` capture.
+pub const NOT_YET_AVAILABLE: &str = "dQw4w9WgXcQ";
+/// How long [`NOT_YET_AVAILABLE`]'s URLs don't work after an extraction.
+pub const NOT_YET_AVAILABLE_FOR: Duration = Duration::from_millis(300);
 /// Blender's channel: the channel fixtures'.
 pub const CHANNEL: &str = "UCSMOQeBJ2RAnuFungnQOxLg";
 /// The playlist fixture's playlist.
@@ -351,8 +356,9 @@ impl Sleeper for NoSleep {
     }
 }
 
-/// A fake extractor answering yt-dlp's captures: `normal` for [`VIDEO`],
-/// `live` for [`LIVE`], and "not found" otherwise. It records each
+/// A fake extractor answering yt-dlp's captures: `normal` for [`VIDEO`]
+/// (and, its URLs not working yet, [`NOT_YET_AVAILABLE`]), `live` for
+/// [`LIVE`], and "not found" otherwise. It records each
 /// extraction's video and context.
 #[derive(Default)]
 pub struct FakeExtractor {
@@ -413,6 +419,14 @@ impl StreamExtractor for FakeExtractor {
             .push((video_id.to_string(), context.clone()));
         match video_id {
             VIDEO => Ok(extraction("normal")),
+            NOT_YET_AVAILABLE => {
+                let mut video = extraction("normal");
+                let available_at = switchy_time::now() + NOT_YET_AVAILABLE_FOR;
+                for format in &mut video.formats {
+                    format.available_at = Some(available_at);
+                }
+                Ok(video)
+            }
             LIVE => Ok(extraction("live")),
             _ => Err(ExtractError::NotFound {
                 message: format!("Video unavailable: {video_id}"),
